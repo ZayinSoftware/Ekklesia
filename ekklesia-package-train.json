@@ -1,0 +1,91 @@
+{
+  "packageTrain": 1,
+  "version": "0.2.13",
+  "source": {
+    "modified": false,
+    "revision": "c4aa18eb4f4a258a370438c817803a1f627fa10f"
+  },
+  "packages": [
+    {
+      "file": "ekklesia-contracts-0.2.13.tgz",
+      "integrity": "sha512-mLktXBBjwrfJs5XKM65UbYZkYoioSUezjPHEacErF/MW9ZbCuswRJ6bzjYPDxWmvcFCvFHVTrlLs9zbTzoo+eQ==",
+      "name": "@ekklesia/contracts",
+      "role": "implementation",
+      "sha256": "bb6290221ddad299b538f117c29c07690bff8195a061ce1767d1190193a14ee0",
+      "size": 145896,
+      "version": "0.2.13"
+    },
+    {
+      "file": "ekklesia-design-tokens-0.2.13.tgz",
+      "integrity": "sha512-fcdWcGpBKKAzEic/aNeyOCnz5IMwd6M0TI7apVqgoMi4YrTk65kIkCZYeK+4IeFe6Fp4+IBLmrGbLrnduoqTVQ==",
+      "name": "@ekklesia/design-tokens",
+      "role": "author-api",
+      "sha256": "fee5be27de09cde3d1bd31b622c2114d6decf15dc6bfc4d0a207ed9635521f5d",
+      "size": 40673,
+      "version": "0.2.13"
+    },
+    {
+      "file": "ekklesia-module-database-0.2.13.tgz",
+      "integrity": "sha512-2qgMsRGqUeEnl1KOC8FnDAy357vCM9NRHNYS/Igg7HJGnalYDXkEq2kU+PzFHiJJZzOo2h6pWjGCssVyYFMfuw==",
+      "name": "@ekklesia/module-database",
+      "role": "author-api",
+      "sha256": "201fd3c11e386171f490b00df42e2a6e531e59cf986cb1c4f587f8e639c734a8",
+      "size": 16816,
+      "version": "0.2.13"
+    },
+    {
+      "file": "ekklesia-module-pack-0.2.13.tgz",
+      "integrity": "sha512-5VUjnvw4xZvY4yH5mr8Lhjw9anIynlXaZc5Wth1OfiPATLIJ3m92vrci+y19gqPN5SYrOxX+FYK48SF/Ndjcgw==",
+      "name": "@ekklesia/module-pack",
+      "role": "tooling",
+      "sha256": "3646419511b31d49cad8dc11d5e831f8aaf5055e30378d3d5f68aa63cf09feda",
+      "size": 474362,
+      "version": "0.2.13"
+    },
+    {
+      "file": "ekklesia-module-sdk-0.2.13.tgz",
+      "integrity": "sha512-wZY0PRdMRh8VFc699BO6w2pvZlsyaW4HWmM6wuu3lLWsJVqLgJoEiRv7HBkGOpgQq4y8oVn2TgYUDwVTWlMlwg==",
+      "name": "@ekklesia/module-sdk",
+      "role": "author-api",
+      "sha256": "bbd745918f9850062395ed5c449d0043ba939476af56532352a6d4d659279bcc",
+      "size": 21557,
+      "version": "0.2.13"
+    },
+    {
+      "file": "ekklesia-module-ui-build-0.2.13.tgz",
+      "integrity": "sha512-Lws5x0i2YrvD8TWZyd3Nn3q+IZfJjPPSNbRDpvhLblQt4wcwFxa1nMXJujGi60wrf/RdBRWjuIkdHm4cisNRfA==",
+      "name": "@ekklesia/module-ui-build",
+      "role": "tooling",
+      "sha256": "0108e2c2d53e252b2922acddf15942b52903dd12851e1cc0d8bd20538a1d26fb",
+      "size": 25223,
+      "version": "0.2.13"
+    },
+    {
+      "file": "ekklesia-module-ui-sdk-0.2.13.tgz",
+      "integrity": "sha512-fybUwCmg8yLTU06N8SQGD0cw6m0ksA+Uv4Dw6mpOZJB9qKQ8nYUgLGmaDLSdxqtz6OsglrWM/kUVBtkKbyIOFQ==",
+      "name": "@ekklesia/module-ui-sdk",
+      "role": "author-api",
+      "sha256": "f440ebd88708b01b04a3254c2942d52a7737f5319956f3ee2696163181ae1a0a",
+      "size": 40689,
+      "version": "0.2.13"
+    },
+    {
+      "file": "ekklesia-typescript-config-0.2.13.tgz",
+      "integrity": "sha512-RFFYWJclk3VHYDVHo+okUiVV+5JO5IJYwtt8UxSl578fdumAeRY9GYq2Oz7w5nM+yDWL1g5xZG166LBgRgu1Rw==",
+      "name": "@ekklesia/typescript-config",
+      "role": "tooling",
+      "sha256": "73665872f244d2f947f66d2fb05c5abbfb6ab4944926fe9b0b539a186f4c4489",
+      "size": 12662,
+      "version": "0.2.13"
+    },
+    {
+      "file": "ekklesia-ui-0.2.13.tgz",
+      "integrity": "sha512-jhB+S4bKBCu8C31hZfjv+/23K7XXHh1qz+YXNbZtfdQj4AmQn5qM9WcH+FX2tu1gKYONCqEwXV2h6yrriH8LPA==",
+      "name": "@ekklesia/ui",
+      "role": "pre-1.0",
+      "sha256": "d8964004514b750442ea5c4eb4897b9fc3ce611c17d0cbf436a34cf8a06215f8",
+      "size": 60105,
+      "version": "0.2.13"
+    }
+  ]
+}

@@ -1,0 +1,144 @@
+{
+  "auditSignatures": "passed",
+  "packages": [
+    {
+      "integrity": "sha512-mLktXBBjwrfJs5XKM65UbYZkYoioSUezjPHEacErF/MW9ZbCuswRJ6bzjYPDxWmvcFCvFHVTrlLs9zbTzoo+eQ==",
+      "name": "@ekklesia/contracts",
+      "provenance": {
+        "bundleSha256": "db9d09020d23d71cb6a2befd5589714121e158c42a6a86b483ceca0a8c01510e",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "transparencyLogIndex": "4602675102"
+      },
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      },
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-fcdWcGpBKKAzEic/aNeyOCnz5IMwd6M0TI7apVqgoMi4YrTk65kIkCZYeK+4IeFe6Fp4+IBLmrGbLrnduoqTVQ==",
+      "name": "@ekklesia/design-tokens",
+      "provenance": {
+        "bundleSha256": "a79a3ef8d3524afb241a7d126e873236c5e3351a7fd8cfb9bf1619802bf867a6",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "transparencyLogIndex": "4602676109"
+      },
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      },
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-2qgMsRGqUeEnl1KOC8FnDAy357vCM9NRHNYS/Igg7HJGnalYDXkEq2kU+PzFHiJJZzOo2h6pWjGCssVyYFMfuw==",
+      "name": "@ekklesia/module-database",
+      "provenance": {
+        "bundleSha256": "62dc45544a38907b9547f9d2637d7a05b07127eba05b9e9286a8c369c01ac460",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "transparencyLogIndex": "4602677003"
+      },
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      },
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-5VUjnvw4xZvY4yH5mr8Lhjw9anIynlXaZc5Wth1OfiPATLIJ3m92vrci+y19gqPN5SYrOxX+FYK48SF/Ndjcgw==",
+      "name": "@ekklesia/module-pack",
+      "provenance": {
+        "bundleSha256": "35497a09b73b04b15c0758037407439d5e0eb86c29c73b73da194abd728f8f1b",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "transparencyLogIndex": "4602680439"
+      },
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      },
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-wZY0PRdMRh8VFc699BO6w2pvZlsyaW4HWmM6wuu3lLWsJVqLgJoEiRv7HBkGOpgQq4y8oVn2TgYUDwVTWlMlwg==",
+      "name": "@ekklesia/module-sdk",
+      "provenance": {
+        "bundleSha256": "cdb5661226b7d3a1403a432d113626c3965dc32af40b52d8d04e04beedf4ca3e",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "transparencyLogIndex": "4602678311"
+      },
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      },
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-Lws5x0i2YrvD8TWZyd3Nn3q+IZfJjPPSNbRDpvhLblQt4wcwFxa1nMXJujGi60wrf/RdBRWjuIkdHm4cisNRfA==",
+      "name": "@ekklesia/module-ui-build",
+      "provenance": {
+        "bundleSha256": "43eae9870d6689791e7fae8299b52c6cb627ce12c64fdb26f562a231258f0ce5",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "transparencyLogIndex": "4602679289"
+      },
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      },
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-fybUwCmg8yLTU06N8SQGD0cw6m0ksA+Uv4Dw6mpOZJB9qKQ8nYUgLGmaDLSdxqtz6OsglrWM/kUVBtkKbyIOFQ==",
+      "name": "@ekklesia/module-ui-sdk",
+      "provenance": {
+        "bundleSha256": "eb015e067a79e9a7c0641547849976cb2e3af411c3c40fa08dc97bf30e92ec1e",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "transparencyLogIndex": "4602681555"
+      },
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      },
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-RFFYWJclk3VHYDVHo+okUiVV+5JO5IJYwtt8UxSl578fdumAeRY9GYq2Oz7w5nM+yDWL1g5xZG166LBgRgu1Rw==",
+      "name": "@ekklesia/typescript-config",
+      "provenance": {
+        "bundleSha256": "69e8110f6bc9f6a0a370a1fb4e9448e7c9fdaf6773baa4e02b9d9356ca18aea1",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "transparencyLogIndex": "4602682853"
+      },
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      },
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-jhB+S4bKBCu8C31hZfjv+/23K7XXHh1qz+YXNbZtfdQj4AmQn5qM9WcH+FX2tu1gKYONCqEwXV2h6yrriH8LPA==",
+      "name": "@ekklesia/ui",
+      "provenance": {
+        "bundleSha256": "bc00487498fc012451d6c8577f8f9b6ae386dbc941e43cbffa64ec04ad3dd55b",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "transparencyLogIndex": "4602683911"
+      },
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      },
+      "version": "0.2.13"
+    }
+  ],
+  "provenanceRecord": 1,
+  "registry": "https://registry.npmjs.org/",
+  "release": {
+    "base": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+    "commit": "c4aa18eb4f4a258a370438c817803a1f627fa10f",
+    "releaseManifestSha256": "98f07b5abb3f40ef3713e74dc30f4677adb8b013a1ba1832b621423c0faf485a",
+    "version": "0.2.13"
+  },
+  "signer": {
+    "identity": "https://github.com/ZayinSoftware/Ekklesia/.github/workflows/release.yml@refs/heads/main",
+    "issuer": "https://token.actions.githubusercontent.com"
+  },
+  "verifiedAt": "2026-12-27T21:22:35.801Z"
+}

@@ -1,0 +1,375 @@
+{
+  "assets": [
+    {
+      "name": "SHA256SUMS",
+      "sha256": "d831cddf350841214ed0b4f83d9df63425623fe412b1f00c42555e9b5c26ed42",
+      "size": 888
+    },
+    {
+      "name": "ekklesia-contracts-0.2.13.tgz",
+      "sha256": "bb6290221ddad299b538f117c29c07690bff8195a061ce1767d1190193a14ee0",
+      "size": 145896
+    },
+    {
+      "name": "ekklesia-design-tokens-0.2.13.tgz",
+      "sha256": "fee5be27de09cde3d1bd31b622c2114d6decf15dc6bfc4d0a207ed9635521f5d",
+      "size": 40673
+    },
+    {
+      "name": "ekklesia-module-database-0.2.13.tgz",
+      "sha256": "201fd3c11e386171f490b00df42e2a6e531e59cf986cb1c4f587f8e639c734a8",
+      "size": 16816
+    },
+    {
+      "name": "ekklesia-module-pack-0.2.13.tgz",
+      "sha256": "3646419511b31d49cad8dc11d5e831f8aaf5055e30378d3d5f68aa63cf09feda",
+      "size": 474362
+    },
+    {
+      "name": "ekklesia-module-sdk-0.2.13.tgz",
+      "sha256": "bbd745918f9850062395ed5c449d0043ba939476af56532352a6d4d659279bcc",
+      "size": 21557
+    },
+    {
+      "name": "ekklesia-module-ui-build-0.2.13.tgz",
+      "sha256": "0108e2c2d53e252b2922acddf15942b52903dd12851e1cc0d8bd20538a1d26fb",
+      "size": 25223
+    },
+    {
+      "name": "ekklesia-module-ui-sdk-0.2.13.tgz",
+      "sha256": "f440ebd88708b01b04a3254c2942d52a7737f5319956f3ee2696163181ae1a0a",
+      "size": 40689
+    },
+    {
+      "name": "ekklesia-package-train.json",
+      "sha256": "b43bfa3a3ede0c1eec4b6b7bbc0613ebed1239b991b73dc018f5264288338401",
+      "size": 3576
+    },
+    {
+      "name": "ekklesia-typescript-config-0.2.13.tgz",
+      "sha256": "73665872f244d2f947f66d2fb05c5abbfb6ab4944926fe9b0b539a186f4c4489",
+      "size": 12662
+    },
+    {
+      "name": "ekklesia-ui-0.2.13.tgz",
+      "sha256": "d8964004514b750442ea5c4eb4897b9fc3ce611c17d0cbf436a34cf8a06215f8",
+      "size": 60105
+    }
+  ],
+  "base": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+  "branch": "release/v0.2.13",
+  "commit": "c4aa18eb4f4a258a370438c817803a1f627fa10f",
+  "images": [
+    {
+      "digest": "sha256:ae91dcc111a68c9d2d81ff2a17bda61be126426176fde6fe7d08ab13b7f50573",
+      "file": "deploy/Dockerfile",
+      "reference": "node:24.18.0-trixie-slim"
+    },
+    {
+      "digest": "sha256:5922067eb6f1ed8a632bc56101677ab4968a3b88a28806423e95ebb5eeecdebb",
+      "file": "deploy/compose.backup.yaml",
+      "reference": "restic/rest-server:0.15.0"
+    },
+    {
+      "digest": "sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a",
+      "file": "deploy/compose.backup.yaml",
+      "reference": "restic/restic:0.20.0"
+    },
+    {
+      "digest": "sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a",
+      "file": "deploy/compose.backup.yaml",
+      "reference": "restic/restic:0.20.0"
+    },
+    {
+      "digest": "sha256:6aeddd44c3078b0f9a35206472a11420648a79c184603ef95957d0a20044cb2b",
+      "file": "deploy/compose.proxy.yaml",
+      "reference": "caddy:2.11.4-alpine"
+    },
+    {
+      "digest": "sha256:072c067d25ccbe61d46e18f0d0723255f2bb5304f7317caa95b27031520ff92c",
+      "file": "deploy/compose.tunnel.yaml",
+      "reference": "cloudflare/cloudflared:2026.9.3"
+    },
+    {
+      "digest": "sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15",
+      "file": "deploy/compose.yaml",
+      "reference": "postgres:18.4-alpine3.24"
+    },
+    {
+      "digest": "sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0",
+      "file": "deploy/compose.yaml",
+      "reference": "chrislusf/seaweedfs:4.53"
+    }
+  ],
+  "main": {
+    "ci": {
+      "checkedCommit": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+      "checks": [
+        {
+          "checkRunId": 161267168364,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "deploy-smoke (same-origin)",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161267168235,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "deploy-smoke-split (lifecycle)",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161267168205,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "deploy-smoke-split (restarts)",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161267168313,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "image-build",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161267168293,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "infrastructure-smoke",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161278625810,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "installer",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161267168346,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "migration-smoke",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161267598789,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "package-publication",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161267168215,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "package-release",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161267168219,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "release-automation",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161277413971,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "storage-encryption",
+          "workflowRunId": 52152706794
+        },
+        {
+          "checkRunId": 161267168322,
+          "conclusion": "success",
+          "event": "push",
+          "headSha": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+          "name": "verify",
+          "workflowRunId": 52152706794
+        }
+      ],
+      "commit": "1a4a27fe49789d172cc95affb213e272390f2c1c",
+      "kind": "push"
+    },
+    "rules": [
+      {
+        "type": "deletion",
+        "ruleset_id": 28713957,
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "ZayinSoftware/Ekklesia"
+      },
+      {
+        "type": "non_fast_forward",
+        "ruleset_id": 28713957,
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "ZayinSoftware/Ekklesia"
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_approving_review_count": 1,
+          "dismiss_stale_reviews_on_push": true,
+          "required_reviewers": [],
+          "require_code_owner_review": true,
+          "dismissal_restriction": {
+            "enabled": false,
+            "allowed_actors": []
+          },
+          "require_last_push_approval": true,
+          "required_review_thread_resolution": false,
+          "require_extra_approval_for_unattributed_changes": true,
+          "allowed_merge_methods": [
+            "merge",
+            "squash",
+            "rebase"
+          ]
+        },
+        "ruleset_id": 28713957,
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "ZayinSoftware/Ekklesia"
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "strict_required_status_checks_policy": false,
+          "do_not_enforce_on_create": false,
+          "required_status_checks": [
+            {
+              "context": "verify",
+              "integration_id": 15368
+            },
+            {
+              "context": "deploy-smoke-split (lifecycle)",
+              "integration_id": 15368
+            },
+            {
+              "context": "deploy-smoke-split (restarts)",
+              "integration_id": 15368
+            },
+            {
+              "context": "installer",
+              "integration_id": 15368
+            },
+            {
+              "context": "release-automation",
+              "integration_id": 15368
+            },
+            {
+              "context": "migration-smoke",
+              "integration_id": 15368
+            },
+            {
+              "context": "package-release",
+              "integration_id": 15368
+            },
+            {
+              "context": "package-publication",
+              "integration_id": 15368
+            },
+            {
+              "context": "deploy-smoke (same-origin)",
+              "integration_id": 15368
+            },
+            {
+              "context": "infrastructure-smoke",
+              "integration_id": 15368
+            },
+            {
+              "context": "image-build",
+              "integration_id": 15368
+            },
+            {
+              "context": "storage-encryption",
+              "integration_id": 15368
+            }
+          ]
+        },
+        "ruleset_id": 28713957,
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "ZayinSoftware/Ekklesia"
+      },
+      {
+        "type": "merge_queue",
+        "parameters": {
+          "merge_method": "MERGE",
+          "max_entries_to_build": 2,
+          "min_entries_to_merge": 1,
+          "max_entries_to_merge": 1,
+          "min_entries_to_merge_wait_minutes": 5,
+          "grouping_strategy": "ALLGREEN",
+          "check_response_timeout_minutes": 90
+        },
+        "ruleset_id": 28713957,
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "ZayinSoftware/Ekklesia"
+      }
+    ]
+  },
+  "packages": [
+    {
+      "integrity": "sha512-mLktXBBjwrfJs5XKM65UbYZkYoioSUezjPHEacErF/MW9ZbCuswRJ6bzjYPDxWmvcFCvFHVTrlLs9zbTzoo+eQ==",
+      "name": "@ekklesia/contracts",
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-fcdWcGpBKKAzEic/aNeyOCnz5IMwd6M0TI7apVqgoMi4YrTk65kIkCZYeK+4IeFe6Fp4+IBLmrGbLrnduoqTVQ==",
+      "name": "@ekklesia/design-tokens",
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-2qgMsRGqUeEnl1KOC8FnDAy357vCM9NRHNYS/Igg7HJGnalYDXkEq2kU+PzFHiJJZzOo2h6pWjGCssVyYFMfuw==",
+      "name": "@ekklesia/module-database",
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-5VUjnvw4xZvY4yH5mr8Lhjw9anIynlXaZc5Wth1OfiPATLIJ3m92vrci+y19gqPN5SYrOxX+FYK48SF/Ndjcgw==",
+      "name": "@ekklesia/module-pack",
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-wZY0PRdMRh8VFc699BO6w2pvZlsyaW4HWmM6wuu3lLWsJVqLgJoEiRv7HBkGOpgQq4y8oVn2TgYUDwVTWlMlwg==",
+      "name": "@ekklesia/module-sdk",
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-Lws5x0i2YrvD8TWZyd3Nn3q+IZfJjPPSNbRDpvhLblQt4wcwFxa1nMXJujGi60wrf/RdBRWjuIkdHm4cisNRfA==",
+      "name": "@ekklesia/module-ui-build",
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-fybUwCmg8yLTU06N8SQGD0cw6m0ksA+Uv4Dw6mpOZJB9qKQ8nYUgLGmaDLSdxqtz6OsglrWM/kUVBtkKbyIOFQ==",
+      "name": "@ekklesia/module-ui-sdk",
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-RFFYWJclk3VHYDVHo+okUiVV+5JO5IJYwtt8UxSl578fdumAeRY9GYq2Oz7w5nM+yDWL1g5xZG166LBgRgu1Rw==",
+      "name": "@ekklesia/typescript-config",
+      "version": "0.2.13"
+    },
+    {
+      "integrity": "sha512-jhB+S4bKBCu8C31hZfjv+/23K7XXHh1qz+YXNbZtfdQj4AmQn5qM9WcH+FX2tu1gKYONCqEwXV2h6yrriH8LPA==",
+      "name": "@ekklesia/ui",
+      "version": "0.2.13"
+    }
+  ],
+  "prerelease": true,
+  "releaseManifest": 1,
+  "repository": "ZayinSoftware/Ekklesia",
+  "tag": "v0.2.13",
+  "version": "0.2.13",
+  "workflowRun": "52170549426"
+}

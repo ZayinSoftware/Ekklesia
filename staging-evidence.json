@@ -1,0 +1,111 @@
+{
+  "packageTrain": {
+    "manifestSha256": "b43bfa3a3ede0c1eec4b6b7bbc0613ebed1239b991b73dc018f5264288338401",
+    "revision": "c4aa18eb4f4a258a370438c817803a1f627fa10f",
+    "version": "0.2.13"
+  },
+  "packages": [
+    {
+      "integrity": "sha512-mLktXBBjwrfJs5XKM65UbYZkYoioSUezjPHEacErF/MW9ZbCuswRJ6bzjYPDxWmvcFCvFHVTrlLs9zbTzoo+eQ==",
+      "name": "@ekklesia/contracts",
+      "state": "published",
+      "version": "0.2.13",
+      "stageId": "94a333fc-02b7-47c2-b265-59f11e088475",
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      }
+    },
+    {
+      "integrity": "sha512-fcdWcGpBKKAzEic/aNeyOCnz5IMwd6M0TI7apVqgoMi4YrTk65kIkCZYeK+4IeFe6Fp4+IBLmrGbLrnduoqTVQ==",
+      "name": "@ekklesia/design-tokens",
+      "state": "published",
+      "version": "0.2.13",
+      "stageId": "fb4bed26-40e8-469f-9f12-5cba1b07518a",
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      }
+    },
+    {
+      "integrity": "sha512-2qgMsRGqUeEnl1KOC8FnDAy357vCM9NRHNYS/Igg7HJGnalYDXkEq2kU+PzFHiJJZzOo2h6pWjGCssVyYFMfuw==",
+      "name": "@ekklesia/module-database",
+      "state": "published",
+      "version": "0.2.13",
+      "stageId": "98f7c1dd-50f4-48d5-b8bd-eb74841f62ae",
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      }
+    },
+    {
+      "integrity": "sha512-wZY0PRdMRh8VFc699BO6w2pvZlsyaW4HWmM6wuu3lLWsJVqLgJoEiRv7HBkGOpgQq4y8oVn2TgYUDwVTWlMlwg==",
+      "name": "@ekklesia/module-sdk",
+      "state": "published",
+      "version": "0.2.13",
+      "stageId": "73284dfa-8558-41e0-9cd8-9595918a47ff",
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      }
+    },
+    {
+      "integrity": "sha512-Lws5x0i2YrvD8TWZyd3Nn3q+IZfJjPPSNbRDpvhLblQt4wcwFxa1nMXJujGi60wrf/RdBRWjuIkdHm4cisNRfA==",
+      "name": "@ekklesia/module-ui-build",
+      "state": "published",
+      "version": "0.2.13",
+      "stageId": "999fa2ec-c157-43f0-a1b8-12f8827beb67",
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      }
+    },
+    {
+      "integrity": "sha512-5VUjnvw4xZvY4yH5mr8Lhjw9anIynlXaZc5Wth1OfiPATLIJ3m92vrci+y19gqPN5SYrOxX+FYK48SF/Ndjcgw==",
+      "name": "@ekklesia/module-pack",
+      "state": "published",
+      "version": "0.2.13",
+      "stageId": "3a2d6449-dfc6-42a2-88c3-b2ec38cb6823",
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      }
+    },
+    {
+      "integrity": "sha512-fybUwCmg8yLTU06N8SQGD0cw6m0ksA+Uv4Dw6mpOZJB9qKQ8nYUgLGmaDLSdxqtz6OsglrWM/kUVBtkKbyIOFQ==",
+      "name": "@ekklesia/module-ui-sdk",
+      "state": "published",
+      "version": "0.2.13",
+      "stageId": "59882ff2-7c2a-4e55-83dd-841a1d5c2ead",
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      }
+    },
+    {
+      "integrity": "sha512-RFFYWJclk3VHYDVHo+okUiVV+5JO5IJYwtt8UxSl578fdumAeRY9GYq2Oz7w5nM+yDWL1g5xZG166LBgRgu1Rw==",
+      "name": "@ekklesia/typescript-config",
+      "state": "published",
+      "version": "0.2.13",
+      "stageId": "18d0fb6b-1e69-415c-bc83-6d2060db1199",
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      }
+    },
+    {
+      "integrity": "sha512-jhB+S4bKBCu8C31hZfjv+/23K7XXHh1qz+YXNbZtfdQj4AmQn5qM9WcH+FX2tu1gKYONCqEwXV2h6yrriH8LPA==",
+      "name": "@ekklesia/ui",
+      "state": "published",
+      "version": "0.2.13",
+      "stageId": "dc6f8884-fa20-4886-b418-5c3f83d9f712",
+      "run": {
+        "attempt": "1",
+        "id": "52164424106"
+      }
+    }
+  ],
+  "registry": "https://registry.npmjs.org/",
+  "stagingEvidence": 1,
+  "stagingTag": "ekklesia-staging"
+}
