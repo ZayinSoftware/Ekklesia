@@ -120,14 +120,10 @@ export const SHELL_STYLESHEET = `
   min-width: 0;
 }
 
-.ek-shell-brand__mark {
-  background: ${designToken("accent.base")};
-  border-radius: ${designToken("radius.md")};
-  box-shadow: inset 0 0 0 ${designToken("border.width")} ${designToken("accent.active")};
-  display: block;
-  flex: 0 0 auto;
-  height: ${designToken("spacing.xl")};
-  width: ${designToken("spacing.xl")};
+/* Collapsed, an empty identity slot takes no room above the toggle. Expanded, it stays, so the
+   toggle keeps its place at the end of the row. */
+.ek-shell-sidebar[data-sidebar="collapsed"] .ek-shell-brand:empty {
+  display: none;
 }
 
 .ek-shell-nav,

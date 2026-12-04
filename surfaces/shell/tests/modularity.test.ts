@@ -166,6 +166,11 @@ describe("the shell builds no module knowledge into its bundle", () => {
     expect(bundle).not.toContain('"/api/v1/module-ui"');
   });
 
+  it("carries its own loading and sign-in screens, which the display bundle must not", () => {
+    expect(bundle).toContain('"host-loading"');
+    expect(bundle).toContain('"host-login"');
+  });
+
   it("contains only the browser HTTP auth adapter, never Better Auth or server identity internals", () => {
     expect(bundle.toLowerCase()).not.toContain("better-auth");
     expect(bundle.toLowerCase()).not.toContain("drizzle");
@@ -247,8 +252,9 @@ describe("the display host is a separate generic browser bundle", () => {
     expect(bundle).not.toContain('"/api/v1/dashboard/navigation"');
     expect(bundle).not.toContain('"/api/auth/sign-in/email"');
     expect(bundle).not.toContain('"/api/auth/sign-out"');
-    expect(bundle).not.toContain("Loading Ekklesia");
-    expect(bundle).not.toContain("Sign in to Ekklesia");
+    // Nor the Dashboard's own loading and sign-in screens.
+    expect(bundle).not.toContain('"host-loading"');
+    expect(bundle).not.toContain('"host-login"');
     expect(bundle.toLowerCase()).not.toContain("socket.io");
     expect(bundle.toLowerCase()).not.toContain("mqtt");
   });
