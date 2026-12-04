@@ -527,6 +527,18 @@ describe("Doctor reads the modules directory from the same host configuration (A
     expect(doctorOptions.coreMigrationsDirectory).toBe("/not-rendered/core/drizzle");
   });
 
+  it("hands Doctor the installation report the deployment names (ADR 0102 §3)", () => {
+    expect(createDoctorOptions(environment(), metadata).installationReportFile).toBeUndefined();
+    expect(
+      createDoctorOptions(
+        environment({
+          EKKLESIA_INSTALLATION_REPORT_FILE: "/run/ekklesia/installation-report.json",
+        }),
+        metadata,
+      ).installationReportFile,
+    ).toBe("/run/ekklesia/installation-report.json");
+  });
+
   it("uses a configured directory, and still finds Core's migrations under the platform", () => {
     const doctorOptions = createDoctorOptions(
       environment({ EKKLESIA_MODULES_DIR: "/var/lib/ekklesia/modules" }),
