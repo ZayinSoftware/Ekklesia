@@ -17,7 +17,10 @@
     classification and `latest` (§7), the release authorization as the only statement an installer
     accepts (§18), unresolved releases decided by durable state rather than a draft, and attended
     recovery of a release that cannot be completed (§19, requirement 6; §20). Of the registry's
-    options in §7, the maintainer chose option A.
+    options in §7, the maintainer chose option A;
+  - the maintainer's final review asked how an authorized version whose release was deleted, and
+    whose original assets cannot be recovered, is recorded without losing its authorization or
+    blocking later releases: one authorization per version, and the `unavailable` record (§20).
 
   Publishing stays disabled (ADR 0105 §3) until the maintainer authorizes enabling it and approves
   the first release. Nothing here authorizes a publication, a release, a tag, a settings change or a
@@ -463,7 +466,7 @@ release-related mutation. Each remaining authority, and the defense:
 | Create a tag, or a release that would create one | None | Only the release App may create `v*` tags (§4, D10). |
 | Create, edit or delete draft releases and their assets | Could alter or delete the in-flight draft, or the stage IDs recorded on it | Drafts are never trusted. `finalize` checks every asset against the digests in `prepare`'s job outputs and stops on any difference. Stage IDs only steer resumption: npm approval and provenance decide what is released. A deleted draft is recreated by the next run, and deleting one never resolves a release (§20). |
 | Publish a draft, or create and publish a release, for a `v*` tag that already exists, including a spent version's tag | A published, immutable release the workflow did not make | `finalize` refuses a release it did not make, so that version is spent. Installers can only tell such a release apart by an attestation the release workflow made (D15). |
-| Delete a published release | Installers can no longer find it. The tag, its reserved name and the npm packages stay | Not preventable with Write. Found by the installer's refusal and the weekly drift check. Its version becomes unresolved again, so releases stop until the maintainer records it (§20); it is fixed forward with the next version. |
+| Delete a published release | Installers can no longer find it. The tag, its reserved name and the npm packages stay | Not preventable with Write. Found by the installer's refusal and the weekly drift check. Its version becomes unresolved again, so releases stop until the maintainer records it `unavailable`, keeping its authorization (§20); it is fixed forward with the next version. |
 | Edit a published release's title, notes or pre-release flag | Misleading notes | Not preventable with Write, and harmless to installs: the installer takes the pre-release classification from the signed manifest, never from GitHub's flag (§19). What an installer verifies comes from the immutable assets. |
 | Delete workflow artifacts, read logs | A deleted artifact stops a resume | Availability only: `prepare` seals byte-identical output again. Logs and summaries hold no secret. |
 | Change environments, their secrets, rulesets or Actions settings | None | These need admin. |
@@ -690,7 +693,10 @@ above or below. A slice that implements an area must meet the ones that touch it
 7. **Attestation is part of the slices that need it.**
    - R5 (installer) implements and tests #7's verification, for Core and for first-party modules.
    - R6 (release workflow) adds the `authorize` job. Only that job holds `attestations: write`, with
-     `id-token: write` and `contents: read`. It holds no App token and makes no npm call.
+     `id-token: write` and `contents: read`. It holds no App token and makes no npm call. R6 also
+     keeps each authorization beyond Write's reach, signs one authorization per version, and checks
+     `unavailable` records (§20). Until R6, the tool refuses an `unavailable` record, so the
+     planner fails closed.
    - SG1 (Signage) signs Signage's own release authorization.
    - R3 verifies module releases in the module-ranges gate (requirement 2). It also derives the
      unresolved state from durable evidence and the maintainer's record (§20).
@@ -749,7 +755,7 @@ Nothing else resolves a version, whether it is done by accident or by a writer:
 
 Evidence that cannot be read refuses, so releases fail closed. If a writer deletes a finished
 release (§17), its version is unresolved again. That stops releases until the maintainer records
-the version. It can never let a release through.
+the version `unavailable` (below). It can never let a release through.
 
 **The records are checked again on every run**, against npm and GitHub:
 
@@ -799,10 +805,89 @@ Each is resolved with this procedure. It is documented in `docs/development/rele
    The version is spent.
 6. **Fix forward.** The fix ships in the next version, which `plan` now allows.
 
-**A version that was authorized is never withdrawn.** Its authorization is permanent, so it is
-finished by resuming instead. The `abandon` job refuses when the draft or GitHub's attestation store
-holds an authorization for the version. The record states that none was signed, which the stopped
-run shows.
+**A version whose authorization verifies is never withdrawn.** Its authorization is permanent, so
+it is finished by resuming, or recorded `unavailable` when it can no longer be published (below).
+The `abandon` job refuses to resolve a version as `abandoned` or `withdrawn` when the draft,
+GitHub's attestation store or the copy kept beyond Write's reach holds an authorization for it. The
+record states that none was signed, which the stopped run shows.
+
+**One authorization per version** (maintainer review, 2026-12-04). Once `authorize` has signed a
+version's release authorization, that version's composition is fixed: the release manifest and the
+assets the authorization names, byte for byte.
+
+- `authorize` never signs a second authorization for the version.
+- `finalize` publishes only that manifest and those assets.
+- A later run whose artifacts differ is refused, for example when an asset can no longer be rebuilt
+  byte for byte. A re-run's own release manifest always differs, because it names its own run, so a
+  run after authorization publishes the authorized manifest, never its own.
+
+The version is therefore never replaced silently with other artifacts. That needs evidence of the
+authorization that outlasts anything Write can delete:
+
+- the bundle on the draft or the release, which Write can delete (§17);
+- GitHub's attestation store, from which GitHub lets attestations be deleted. GitHub does not
+  document which role may;
+- Sigstore's transparency log, which keeps the entry for good but is not where the statement is
+  read from.
+
+So R6 keeps a copy of each authorization where Write cannot delete it, before `finalize` changes
+anything, and `authorize` and `finalize` read that copy first. R6 establishes which role can delete
+a repository's attestations. If only an admin can, GitHub's attestation store is that copy.
+Otherwise `finalize` first stores the bundle under a ref that only the release App may create and
+nobody may update or delete, like the release branch (§4).
+
+**An authorized version that can no longer be published is recorded `unavailable`.** Two cases
+arise:
+
+- **Its published release was deleted** (§17). GitHub never lets the tag name of a deleted
+  immutable release be used again, so no release can be published for the version, with the
+  original assets or any others.
+- **It was authorized but never published,** and its authorized assets are lost and cannot be
+  rebuilt byte for byte.
+
+Resuming cannot finish either one, and withdrawing it would deny an authorization that verifies.
+The maintainer resolves it instead:
+
+1. **Get a copy of the authorization.** Take the bundle from wherever a copy is kept: the copy R6
+   keeps, GitHub's attestation store, or a copy an installation or the maintainer kept. A Sigstore
+   bundle verifies on its own, so a copy is as good as the original.
+2. **Record it.** Open a pull request that adds two things:
+   - one line in `.github/unfinished-releases.txt`, `<version> unavailable <date>
+     sha256:<release manifest digest> <reason>`;
+   - the bundle, as `.github/release-authorizations/v<version>.sigstore.json`.
+
+   Both paths are the maintainer's as code owner, so the maintainer reviews and merges it. On
+   `main`, the bundle keeps the authorization for good, wherever else it is deleted.
+3. **Remove a leftover draft.** If a draft is left, run the workflow with the `abandon` input. For
+   an `unavailable` record it checks the record as below, then deletes the draft and nothing else.
+4. **Fix forward.** Nothing is unpublished, deprecated, signed again or tagged again. The next
+   version ships as usual and moves the dist-tags forward (§7).
+
+Every run checks an `unavailable` record against the evidence, as it checks the others:
+
+- The bundle on `main` verifies with the pinned verifier, as an installer verifies an
+  authorization (§18). Only the checks that need a published release are left out.
+- It authorizes the recorded release manifest digest, and the packages it names are the recorded
+  version.
+- Each of the version's packages on npm has the sha512 the authorization names.
+- No published release names the tag. If one appears, the planner refuses until the maintainer has
+  looked at it: no run makes one, and one that Write published counts only if it carries the
+  authorized manifest and assets (§17). Then the version is finished and the record is removed.
+
+What the record means:
+
+- **The version is resolved and spent.** It no longer stops other versions. `plan`, `record`,
+  `authorize` and `finalize` refuse it, so no run ever makes another composition of it.
+- **Its authorization is unchanged.** It is never revoked, signed again or replaced. Its bundle on
+  `main` stays verifiable, and its entry stays in Sigstore's log.
+- **npm is untouched.** The packages are the authorized ones, so they are not deprecated, and no
+  dist-tag moves back.
+- **No installer can install the version,** because §18 requires a published, immutable release.
+  Installations already on it keep running and upgrade to a later release as usual. Reinstalling
+  that exact version is not possible.
+
+If no copy of the bundle verifies, the version cannot be shown to have been authorized. It is then
+resolved as `withdrawn`, like any other. R6's copy means a writer cannot bring that about.
 
 **A withdrawn version can never be installed by an installer.** Installers require a published,
 immutable release whose authorization verifies (§18), and none is ever made for a withdrawn
@@ -830,6 +915,10 @@ version. Anyone who installs one of its packages from npm by exact version sees 
   and a range get the pre-release.
 - A version the maintainer withdraws stays public on npm, deprecated, and is never released on
   GitHub (§20). Nothing is unpublished.
+- An authorized version whose release is deleted, or that can no longer be published with its
+  authorized assets, is recorded `unavailable` (§20). It stays authorized and spent, its npm
+  packages stay as they are, and no installer can install it again. Installations move to the next
+  release.
 - A first install needs one more operator step: verifying the release manifest with the pinned
   verifier before running the installer (§18). Installers also need to reach Sigstore's TUF origin.
 - Signage's and the template's CI stay red until the first publication, because every job installs
