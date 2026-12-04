@@ -3430,7 +3430,7 @@
         },
         "ekklesia_core_installation_branding_sidebar_check": {
           "name": "ekklesia_core_installation_branding_sidebar_check",
-          "value": "\"ekklesia_core_installation_branding\".\"sidebar\" in ('name', 'logo', 'both')"
+          "value": "\"ekklesia_core_installation_branding\".\"sidebar\" in ('name', 'logo', 'both', 'hidden')"
         },
         "ekklesia_core_installation_branding_revision_check": {
           "name": "ekklesia_core_installation_branding_revision_check",

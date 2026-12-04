@@ -9,7 +9,7 @@ CREATE TABLE "ekklesia_core_installation_branding" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "ekklesia_core_installation_branding_singleton_check" CHECK ("ekklesia_core_installation_branding"."id" = 'singleton'),
 	CONSTRAINT "ekklesia_core_installation_branding_logo_check" CHECK (("ekklesia_core_installation_branding"."logo_media_type" is null and "ekklesia_core_installation_branding"."logo_bytes" is null and "ekklesia_core_installation_branding"."logo_digest" is null) or ("ekklesia_core_installation_branding"."logo_media_type" is not null and "ekklesia_core_installation_branding"."logo_bytes" is not null and "ekklesia_core_installation_branding"."logo_digest" is not null and "ekklesia_core_installation_branding"."logo_media_type" in ('image/png', 'image/svg+xml') and octet_length("ekklesia_core_installation_branding"."logo_bytes") between 1 and 262144 and "ekklesia_core_installation_branding"."logo_digest" = encode(sha256("ekklesia_core_installation_branding"."logo_bytes"), 'hex'))),
-	CONSTRAINT "ekklesia_core_installation_branding_sidebar_check" CHECK ("ekklesia_core_installation_branding"."sidebar" in ('name', 'logo', 'both')),
+	CONSTRAINT "ekklesia_core_installation_branding_sidebar_check" CHECK ("ekklesia_core_installation_branding"."sidebar" in ('name', 'logo', 'both', 'hidden')),
 	CONSTRAINT "ekklesia_core_installation_branding_revision_check" CHECK ("ekklesia_core_installation_branding"."logo_revision" >= 0 and "ekklesia_core_installation_branding"."sidebar_revision" >= 0)
 );
 --> statement-breakpoint

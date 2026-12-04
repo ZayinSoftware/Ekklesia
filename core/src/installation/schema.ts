@@ -69,7 +69,7 @@ export const ekklesiaCoreInstallationBranding = pgTable(
     ),
     check(
       "ekklesia_core_installation_branding_sidebar_check",
-      sql`${table.sidebar} in ('name', 'logo', 'both')`,
+      sql`${table.sidebar} in ('name', 'logo', 'both', 'hidden')`,
     ),
     check(
       "ekklesia_core_installation_branding_revision_check",

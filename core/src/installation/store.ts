@@ -20,8 +20,18 @@ import {
 } from "./name.js";
 import { ekklesiaCoreInstallationBranding, ekklesiaCoreInstallationIdentity } from "./schema.js";
 
-/** How the sidebar shows the church: its name, its logo, or both (ADR 0102 §9). */
-export const INSTALLATION_SIDEBAR_CHOICES = Object.freeze(["name", "logo", "both"] as const);
+/**
+ * How the sidebar shows the church (ADR 0102 §9): its name (the default), its logo, both, or
+ * `hidden`, which leaves the sidebar with no branding card and no space for one, and never the
+ * product's branding in its place. It is the sidebar's choice only: a hidden name and logo stay
+ * stored and are still shown everywhere else they are used.
+ */
+export const INSTALLATION_SIDEBAR_CHOICES = Object.freeze([
+  "name",
+  "logo",
+  "both",
+  "hidden",
+] as const);
 export type InstallationSidebar = (typeof INSTALLATION_SIDEBAR_CHOICES)[number];
 
 export function isInstallationSidebar(value: unknown): value is InstallationSidebar {
@@ -39,6 +49,7 @@ export interface InstallationLogoReference {
  * it is served before sign-in. `name` is `null` when none is set, and the shell then uses neutral
  * wording (ADR 0046). `logo` is present only when the stored logo passed its check. `sidebar` is the
  * owner's stored choice, as chosen: a choice that needs a logo shows the name while there is none.
+ * `hidden` hides both in the sidebar only, so the name and the logo are still given here.
  */
 export interface InstallationPresentation {
   readonly name: string | null;

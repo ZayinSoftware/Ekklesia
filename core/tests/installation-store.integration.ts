@@ -238,6 +238,95 @@ describe.sequential("live installation store", () => {
     expect(await store.readLogo("not-a-digest")).toBeUndefined();
   });
 
+  it("hides the sidebar's branding, and keeps the name and logo for everything else", async () => {
+    const before = await store.readSettings();
+    expect(before.sidebar).toBe("both");
+    const logo = before.logo;
+    expect(logo).not.toBeNull();
+    const recorded = (await identityRecords(database.runtimeUrl)).length;
+
+    settings = await store.setSidebar({
+      actor,
+      expectedRevision: before.sidebarRevision,
+      sidebar: "hidden",
+    });
+    // Only the sidebar's choice and its revision change.
+    expect(settings).toEqual({
+      ...before,
+      sidebar: "hidden",
+      sidebarRevision: before.sidebarRevision + 1,
+    });
+    // Stored: another store reads it from the database, and so does the runtime role.
+    expect(await newStore().readPresentation()).toEqual({
+      logo,
+      name: before.name,
+      sidebar: "hidden",
+    });
+    expect(
+      await query(database.runtimeUrl, "SELECT sidebar FROM ekklesia_core_installation_branding"),
+    ).toEqual([{ sidebar: "hidden" }]);
+    // The name and the logo are still there for sign-in, mail and the password policy.
+    expect(await readName()).toEqual({ state: "present", value: before.name });
+    expect((await store.readLogo(logo?.digest ?? ""))?.mediaType).toBe(logo?.mediaType);
+    // Recorded as a change to the sidebar's field, never the choice.
+    const records = await identityRecords(database.runtimeUrl);
+    expect(records.slice(recorded).map((record) => record.metadata)).toEqual([
+      { change: "set", field: "sidebar" },
+    ]);
+    expect(JSON.stringify(records)).not.toContain("hidden");
+
+    // Saving it again records nothing, even from a stale view; changing it from one is refused.
+    settings = await store.setSidebar({
+      actor,
+      expectedRevision: before.sidebarRevision,
+      sidebar: "hidden",
+    });
+    expect(settings.sidebarRevision).toBe(before.sidebarRevision + 1);
+    expect(
+      await refusal(
+        store.setSidebar({ actor, expectedRevision: before.sidebarRevision, sidebar: "name" }),
+      ),
+    ).toBe("INSTALLATION_CHANGED");
+    expect((await store.readSettings()).sidebar).toBe("hidden");
+    expect(await identityRecords(database.runtimeUrl)).toHaveLength(recorded + 1);
+
+    // Back to the name and the logo, from the current revision.
+    settings = await store.setSidebar({
+      actor,
+      expectedRevision: before.sidebarRevision + 1,
+      sidebar: "both",
+    });
+    expect(settings).toMatchObject({
+      sidebar: "both",
+      sidebarRevision: before.sidebarRevision + 2,
+    });
+  });
+
+  it("refuses a sidebar choice other than the four, in the store and in the database", async () => {
+    const current = await store.readSettings();
+    for (const sidebar of ["neither", "none", "Hidden", "", null]) {
+      expect(
+        await refusal(
+          store.setSidebar({
+            actor,
+            expectedRevision: current.sidebarRevision,
+            sidebar: sidebar as never,
+          }),
+        ),
+      ).toBe("INSTALLATION_SIDEBAR_INVALID");
+    }
+    for (const sidebar of ["none", "Hidden"]) {
+      expect(
+        await attempt(
+          database.runtimeUrl,
+          "UPDATE ekklesia_core_installation_branding SET sidebar = $1",
+          [sidebar],
+        ),
+      ).toBe("23514");
+    }
+    expect(await store.readSettings()).toEqual(current);
+  });
+
   it("refuses a name or logo the checks refuse, with the refusal's code", async () => {
     expect(await refusal(store.setName({ actor, expectedRevision: 1, name: "A\nBcc: x" }))).toBe(
       "INSTALLATION_NAME_INVALID INSTALLATION_NAME_INVALID_CHARACTER",
