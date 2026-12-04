@@ -80,7 +80,7 @@ own job, so only that job holds the attestation permission (§19, requirement 7)
 
 | Job | Permissions | Does |
 | --- | --- | --- |
-| `prepare` | `contents: read`, `checks: read`; no secret, no `id-token` | Plans, makes the release commit, runs the gate, seals the train and the assets. Writes the nine packages' names, versions, staging and final dist-tags, sha512 and SHA-256 to the job summary, and passes the digests to `publish` as job outputs. |
+| `prepare` | `contents: read`, `checks: read`, `actions: read`, `pull-requests: read` (§3: the workflow run behind each check, and the merged pull request); no secret, no `id-token` | Plans, makes the release commit, runs the gate, seals the train and the assets. Writes the nine packages' names, versions, staging and final dist-tags, sha512 and SHA-256 to the job summary, and passes the digests to `publish` as job outputs. |
 | `publish` | `release` environment; `contents: read`, `id-token: write`; mints the release App's token (§4) | Revalidates (§2). Creates the release branch, the tag and the complete draft (§4). Stages the nine packages (§5), records each stage ID, and waits for approval up to a limit. |
 | `verify` | `contents: read`; no secret, no `id-token` | Reads the nine published versions anonymously, checks their bytes against the seal, and verifies their provenance (§6). Writes the evidence file. |
 | `authorize` | `release` environment; `contents: read`, `id-token: write`, `attestations: write`; no App token, no npm | When `verify` passed for all nine: signs the release authorization (§19) over the sealed manifest and the verification evidence, after checking both against `prepare`'s and `verify`'s outputs. |
