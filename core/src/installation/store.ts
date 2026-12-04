@@ -91,7 +91,7 @@ const installationStoreMessages: Readonly<Record<InstallationStoreErrorCode, str
     INSTALLATION_READ_FAILED: "The church's settings could not be read.",
     INSTALLATION_REVISION_INVALID:
       "The change could not be matched to the settings it was made from.",
-    INSTALLATION_SIDEBAR_INVALID: "Choose the name, the logo, or both.",
+    INSTALLATION_SIDEBAR_INVALID: "Choose name only, logo only, name and logo, or hidden.",
     INSTALLATION_WRITE_FAILED: "The church's settings could not be saved.",
   });
 
