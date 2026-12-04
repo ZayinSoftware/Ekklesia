@@ -1,8 +1,8 @@
 # 0106: Independent work runs concurrently: dependencies decide the order, not a limit on open pull requests
 
-- Status: **Proposed** (2026-12-04). It records the maintainer's decisions of 2026-12-04, which
+- Status: **Accepted** (2026-12-04). It records the maintainer's decisions of 2026-12-04, which
   correct how the two development tracks of 2026-12-01 were read and set how concurrent work is
-  integrated. It is accepted at the maintainer's approval of its pull request.
+  integrated.
 - Date: 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md), *Implementation slices*,
   *Order*: its last sentence, "At most two of these are open at once, for the CI runner," is
@@ -79,10 +79,11 @@ exists, and a reading of the tracks that serializes independent work.
 
    When one of these is saturated, fewer tasks start. No check, limit, timeout or review is reduced
    to make room.
-7. **Modules remain independent products.** Modules are developed, versioned and released in their
-   own repositories against published Core contracts (ADR 0053), never against an unreleased Core
-   branch. A change that needs a Core contract change is still two pull requests: Core first, then
-   the module once that Core change is released, with the compatibility boundary stated.
+7. **Modules remain independently developed, versioned and released components.** Each is
+   developed, versioned and released in its own repository against published Core contracts
+   (ADR 0053), never against an unreleased Core branch. A change that needs a Core contract change
+   is still two pull requests: Core first, then the module once that Core change is released, with
+   the compatibility boundary stated.
 8. **Every existing requirement stays in effect.** Each task keeps its own tests, pull request,
    review and CI verification, and unrelated work is never bundled into one pull request.
    Architectural changes still need an ADR, and accepted ADRs still change only through new ones.
