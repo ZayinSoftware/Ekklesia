@@ -552,7 +552,8 @@ describe.each(
         [auditBefore[0]?.position],
       );
     const prefixBefore = await auditPrefix();
-    const result = await migrate(url, undefined, true);
+    // Through 0024 alone: what this test measures is that migration's own effect.
+    const result = await migrate(url, "0024_account_identifier_alignment", true);
     expect(result.applied.map((m) => m.identity)).toEqual([
       "core:0024_account_identifier_alignment",
     ]);
