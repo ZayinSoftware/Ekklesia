@@ -564,6 +564,7 @@ describe.sequential("migration 0024 through the supported full backup and restor
     // The same installation upgraded in place, then dumped again.
     expect((await migrate(source)).applied.map((m) => m.identity)).toEqual([
       "core:0024_account_identifier_alignment",
+      "core:0025_installation_identity_branding",
     ]);
     await seal(source);
     expectReleasedObjects(await objects(source));
@@ -621,6 +622,7 @@ describe.sequential("migration 0024 through the supported full backup and restor
       // Upgraded by this release.
       expect((await migrate(target)).applied.map((m) => m.identity)).toEqual([
         "core:0024_account_identifier_alignment",
+        "core:0025_installation_identity_branding",
       ]);
       expectReleasedObjects(await objects(target));
       await seal(target);

@@ -508,3 +508,35 @@ describe("the pinned Better Auth's password.hash call sites", () => {
     });
   });
 });
+
+describe("the church's name, read for each password (ADR 0101 §10, ADR 0102 §9)", () => {
+  const SIGN_UP = {
+    body: { email: "pat.smith@example.org", name: "Pat Smith" },
+    path: "/sign-up/email",
+  };
+
+  function seamReading(installation: () => Promise<PasswordInstallationContext>) {
+    return passwordPolicyEmailAndPasswordOptions({
+      endpointContext: endpoint(SIGN_UP),
+      installation,
+    }).password.hash;
+  }
+
+  it("reads the name for each password, so a name set since applies at once", async () => {
+    let churchName: PasswordInstallationContext["churchName"] = { state: "not-configured" };
+    const reads = vi.fn(async () => ({ churchName, domains: INSTALLATION.domains }));
+    const hash = seamReading(reads);
+    const candidate = "GraceFellowship2015!";
+    expect(await verifyPassword({ hash: await hash(candidate), password: candidate })).toBe(true);
+    churchName = { state: "present", value: "Grace Fellowship" };
+    expect(await failure(hash(candidate))).toEqual({ code: "PASSWORD_PREDICTABLE", status: 400 });
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails closed, with the generic 503 and nothing hashed, when the name can't be read", async () => {
+    const hash = seamReading(async () => {
+      throw new Error("connection refused at 10.0.0.1 with password hunter2");
+    });
+    expect(await failure(hash(STRONG))).toEqual({ code: "PASSWORD_CHECK_FAILED", status: 503 });
+  });
+});
