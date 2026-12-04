@@ -31,8 +31,10 @@
 #   - storage encryption is inspected on every run and reported, never required (ADR 0102 §16): the
 #     record, status, Doctor and the report agree, and the report reaches migrate alone, read-only,
 #     with no path or storage identity in it; an operator's verification needs its command and a
-#     location this host could judge, is never applied over an inspection that failed, and is revoked
-#     only by its command; an installation from before the report gains it with no container recreated;
+#     location this host could judge, is never applied over an inspection that failed or for another
+#     installation, is kept void once void, and is revoked only by its command; a transition killed
+#     part way leaves the report saying nothing of storage encryption until one completes; an
+#     installation from before the report gains it with no container recreated;
 #   - discard refuses a mistyped name and a run without one, refuses when a credential is missing,
 #     works after an install interrupted at three points, leaves nothing behind and the other instance
 #     untouched, and refuses once an owner exists.
@@ -438,14 +440,20 @@ pass "no modules is a selection recorded explicitly: a module in storage the rec
 step "Storage encryption on instance A: inspected on every run, reported, never required"
 # The installer runs in the harness's container here, which cannot see the host's storage: every
 # location it inspects is cannot be confirmed (inside-container), and every install above still
-# succeeded. That a verification applies over the identity it was recorded against, and is void once
-# that changes, is proved by the report builder's own tests (tests/storage-encryption-report.test.ts);
-# that the identity survives a remount and changes with a new filesystem, on a real kernel (CI
-# `storage-encryption`).
+# succeeded. That a verification applies over the identity it was recorded against, and is void for
+# good once that, the host or the installation changes, is proved by the report builder's own tests
+# (tests/storage-encryption-report.test.ts) and the installer's, with Docker and the host stubbed
+# (tests/installer-storage-encryption.test.ts), every interruption among them; that the identity
+# survives a remount and changes with a new filesystem, and which Docker storage is this host's, on a
+# real kernel (CI `storage-encryption`).
 a_reinspected="$(hrun head -n 1 "${state_root}/${a}/storage-encryption.inspection")"
 [[ "$a_inspected" == "inspected "* && "$a_reinspected" == "inspected "* && "$a_inspected" != "$a_reinspected" ]] ||
   fail "the re-run did not inspect the storage again, with its own time."
 a_inspected_at="${a_reinspected#inspected }"
+# Bound to this installation and the host it was made on, by digest; never the machine-id itself.
+a_bound="^installation $(hrun jq -r .installationId "${state_root}/${a}/installation.json")"$'\n'"host (sha256:[0-9a-f]{64}|unstable)$"
+[[ "$(hrun sed -n 2,3p "${state_root}/${a}/storage-encryption.inspection")" =~ $a_bound ]] ||
+  fail "the inspection does not name A's installation and a host."
 hrun jq -e --arg at "$a_inspected_at" '.storageEncryption.detectedAt == $at
   and ([.storageEncryption.locations[].id] == ["docker", "configuration", "data", "audit-key", "swap", "backup-share"])
   and ([.storageEncryption.locations[] | select(.id != "backup-share") | [.result, .detail]]
@@ -488,29 +496,47 @@ expect_output "padded words" "--by is one line of printable ASCII, at most 120 c
 installer a-confirm-no-how 64 "${confirm[@]}" --location data --by "A. Operator"
 installer a-confirm-revoke-words 64 "${confirm[@]}" --location data --revoke --by "A. Operator"
 installer a-confirm-other 64 confirm passwords --answers "${stage}/answers/a.env" --location data --by "A. Operator" --how "Checked"
-# As one recorded on a host that could inspect the storage under data: here it is never applied.
-printf 'data\tsha256:%s\t2026-01-01T00:00:00Z\tA. Operator\tSelf-encrypting drive, checked with its tool\n' \
-  "$(printf '%064d' 0)" | put "${etc_root}/${a}/storage-encryption.verifications"
+# As one recorded for another installation, as a copied configuration would hold: an inspection
+# voids it for good, and it is kept void, never applied, until it is replaced or revoked.
+printf 'data\trecorded\t%s\tsha256:%s\tsha256:%s\t2026-01-01T00:00:00Z\tA. Operator\tSelf-encrypting drive, checked with its tool\n' \
+  00000000-0000-4000-8000-000000000000 "$(printf '%064d' 0)" "$(printf '%064d' 0)" |
+  put "${etc_root}/${a}/storage-encryption.verifications"
 installer a-confirm-recorded 1 "${confirm[@]}" --location data --by "B. Operator" --how "Checked again"
-expect_output "a recorded verification" "an independent verification of data is already recorded. Replace it with --replace, or remove it with --revoke; nothing was changed."
+expect_output "a recorded verification" "an independent verification of data is already recorded, void or not. Replace it with --replace, or remove it with --revoke; nothing was changed."
 installer a-confirm-replace 1 "${confirm[@]}" --location data --by "B. Operator" --how "Checked again" --replace
 expect_output "replacing it inside a container" "the storage under data could not be inspected from here (inside-container)"
-hrun grep -qF "A. Operator" "${etc_root}/${a}/storage-encryption.verifications" || fail "a refused replacement removed the recorded verification."
-hrun jq -e '(.storageEncryption.verifications == [{location: "data", state: "inspection-failed",
+[[ "$(hrun cut -f 1,2,7 "${etc_root}/${a}/storage-encryption.verifications")" == $'data\tvoid-installation\tA. Operator' ]] ||
+  fail "a refused replacement did not keep the other installation's verification, void."
+hrun jq -e '(.storageEncryption.verifications == [{location: "data", state: "void-installation",
     confirmedAt: "2026-01-01T00:00:00Z", by: "A. Operator", how: "Self-encrypting drive, checked with its tool"}])
   and ([.storageEncryption.locations[] | select(.id == "data")] == [{id: "data", result: "cannot-be-confirmed", detail: "inside-container"}])' \
-  "${state_root}/${a}/installation.json" >/dev/null || fail "a verification was applied over an inspection that could not judge its location."
+  "${state_root}/${a}/installation.json" >/dev/null || fail "another installation's verification was not voided, or was applied."
 host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
 installer a-status-recorded 0 status --answers "${stage}/answers/a.env"
-expect_output "status" "Verification of data by A. Operator, recorded 2026-01-01T00:00:00Z: not applied: the last inspection could not judge the location, or was made before it"
+expect_output "status" "Verification of data by A. Operator, recorded 2026-01-01T00:00:00Z: void: it was recorded for another installation"
+expect_output "status" "A void verification never applies again; only a new one replaces it (confirm storage-encryption --replace)."
+# Killed during a transition, it leaves a report that says nothing of storage encryption, which
+# status and the record say too, until a transition completes.
+fault=storage-encryption:verified
+installer a-confirm-interrupted 137 "${confirm[@]}" --location data --by "B. Operator" --how "Checked again" --replace
+fault=""
+[[ "$(hrun cat "${state_root}/${a}/report/installation-report.json")" == '{"format":"ekklesia-installation-report","version":1}' ]] ||
+  fail "an interrupted transition left a storage-encryption result in the report."
+hrun test -e "${state_root}/${a}/storage-encryption.pending" || fail "an interrupted transition left no mark."
+hrun jq -e '.storageEncryption == null' "${state_root}/${a}/installation.json" >/dev/null ||
+  fail "the record shows a storage-encryption result during an interrupted transition."
+installer a-status-interrupted 0 status --answers "${stage}/answers/a.env"
+expect_output "status" "Storage encryption: a change to what is reported was interrupted, so nothing of it is reported until the next install run, or confirm, completes one (reported, never required)."
 installer a-revoke 0 "${confirm[@]}" --location data --revoke
 expect_output "revoking" "The independent verification of data is revoked."
 hrun test ! -e "${etc_root}/${a}/storage-encryption.verifications" || fail "the revoked verification is still recorded."
+hrun test ! -e "${state_root}/${a}/storage-encryption.pending" || fail "revoking did not complete the interrupted transition."
 hrun jq -e '.storageEncryption.verifications == []' "${state_root}/${a}/installation.json" >/dev/null ||
   fail "the record still lists the revoked verification."
+host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
 installer a-revoke-again 1 "${confirm[@]}" --location data --revoke
 expect_output "revoking again" "no independent verification of data is recorded; nothing was changed."
-pass "a verification needs the command, a location inspected here, and words within their limits; one is never replaced unasked, never applied over a failed inspection, and is revoked only by the command"
+pass "a verification needs the command, a location inspected here, and words within their limits; one is never replaced unasked, never applied over a failed inspection or for another installation, kept void, and revoked only by the command; an interrupted transition leaves the report saying nothing of storage encryption"
 
 step "An installation from before the report: the next run adds it, and recreates no container"
 # What an installation made before S10c holds: resources.yaml without the report's mount, the steps

@@ -382,6 +382,7 @@ use, with
   installation.json           the record: paths, composition, limits, storage encryption, steps,
                               history; no secret
   storage-encryption.inspection      the last inspection, and when, root, 600
+  storage-encryption.pending         only while the report is being changed, root, 600
   report/installation-report.json    what Doctor reads, root, 644; mounted read-only into migrate
   steps/  logs/               what is done, and each step's output
   modules/  audit/            module storage, and the audit directory
@@ -418,10 +419,24 @@ A child is never taken to be encrypted because its parent is, and partial eviden
 *detected*: a filesystem with a device missing is not judged by the devices that are there. The
 summary is the weakest local result.
 
-**Where it goes.** The installer keeps the inspection, with its time, in
-`<STATE_ROOT>/<instance>/storage-encryption.inspection`. It puts the results and that time in the
-record, and writes the installation report. The report is a credential-free file holding results
-only: no path, device or storage identifier. It is replaced whole on every run. Only `migrate` mounts
+**Only this host's storage.** `DOCKER_HOST` or `DOCKER_CONTEXT` may name a Docker daemon on another
+machine, whose paths mean nothing on this one, however alike they look. So before it inspects
+anything, the installer starts a short container, with no network, no capabilities and nothing
+writable, to check that the daemon runs on this host's kernel. If it doesn't, or that can't be
+found out, no location is inspected: each is reported as *cannot be confirmed*. Docker's own
+storage is inspected only when both volumes use Docker's `local` driver with no options (options
+would mount other storage there, such as NFS or a device), each lies under Docker's data root, and
+a container sees exactly the directories this host does. Otherwise `docker` is reported as *cannot
+be confirmed* and *not proven to be this host's storage*.
+
+**Where it goes.** The installer keeps the inspection in
+`<STATE_ROOT>/<instance>/storage-encryption.inspection`, with its time, the installation and this
+host. It puts the results and that time in the record, and writes the installation report. The
+report is a credential-free file holding results only: no path, device or storage identifier. It is
+replaced whole on every run. While the installer changes what it says, the report says nothing of
+storage encryption, and Doctor says so. If that change is interrupted, it stays that way, and
+`status` says so, until the next install run, or `confirm`, completes one: an earlier result never
+stands in for it. Only `migrate` mounts
 it, read-only, through `resources.yaml`, so Doctor's `storage.encryption` lists each location. Doctor
 never looks at the host itself: it says it is showing the last recorded inspection, and when that
 was. It passes only when every local location is confirmed; otherwise it shows a warning, never a
@@ -449,16 +464,22 @@ sudo deploy/ekklesia-install confirm storage-encryption --instance main --locati
 - **It first inspects the host again.** A verification is accepted only for a location the host
   judged and couldn't confirm, or found on a local disk with no layer. A location where encryption is
   detected doesn't need one. A location the host couldn't judge, for example from inside a container,
-  can't take one.
-- **It is bound to the storage it was recorded against.** Each inspection identifies a location's
-  storage by identifiers the storage itself carries: a filesystem's UUID, a device-mapper device's
-  or RAID array's UUID, a partition's PARTUUID, a ZFS pool's GUID, a disk's WWID or serial. It never
-  uses a kernel device name. That identity survives a reboot. Moving the location, or a new
-  filesystem or disk under it, changes it, and the verification is then **void**. A location whose
-  storage lacks any of those identifiers has an unstable identity, and can't take a verification.
-- **A void verification is never applied**, and neither is one over an inspection that failed. It
-  stays recorded, and `status` says why it doesn't apply, until you replace or revoke it.
-  Verifications are kept in `<ETC_ROOT>/<instance>/storage-encryption.verifications`.
+  or storage not proven to be this host's, can't take one.
+- **It is bound to this installation, this host and the storage it was recorded against.** Each
+  inspection identifies a location's storage by identifiers the storage itself carries: a
+  filesystem's UUID, a device-mapper device's or RAID array's UUID, a partition's PARTUUID, a ZFS
+  pool's GUID, a disk's WWID or serial. It never uses a kernel device name. It identifies the host by
+  a digest of its machine-id (`/etc/machine-id`), never the machine-id itself. These survive a
+  reboot. Moving the location, a new filesystem or disk under it, another host (a copied
+  configuration, or a move), or another installation changes them, and the verification is then
+  **void**. A location whose storage lacks any of those identifiers, or a host without a machine-id,
+  can't take a verification.
+- **A void verification is void for good.** It is kept as void, and never applies again, even when
+  the earlier storage or host returns: only a new verification, recorded in person with
+  `--replace`, does. A restore or a recovery voids every verification in the same way. Nor is one
+  applied over an inspection that failed. It stays recorded, and `status` says why it doesn't
+  apply, until you replace or revoke it. Verifications are kept in
+  `<ETC_ROOT>/<instance>/storage-encryption.verifications`.
 
 #### Discard
 

@@ -407,6 +407,8 @@ describe("the report the installer builds (deploy/scripts/storage-encryption-rep
     "../../deploy/scripts/storage-encryption-report.sh",
   );
   const inspected = "2026-12-04T10:00:00Z";
+  const installation = "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  const host = `sha256:${"d".repeat(64)}`;
   const disk = `sha256:${"a".repeat(64)}`;
   let directory: string | undefined;
   afterEach(async () => {
@@ -414,14 +416,17 @@ describe("the report the installer builds (deploy/scripts/storage-encryption-rep
     directory = undefined;
   });
 
-  /** Builds the report from an inspection of `locations` (each `result`, `detail`; all on one disk)
-   * and the recorded verifications, and reads it back as Doctor does. */
+  /** Builds the report from an inspection of `locations` (each `result`, `detail`; all on one disk),
+   * the locations the installer excluded from it, and the recorded verifications, and reads it back
+   * as Doctor does. */
   async function built(
     locations: Readonly<Record<string, readonly [string, string]>> | undefined,
     verifications = "",
+    excluded: readonly (readonly [string, string])[] = [],
   ): Promise<{ reading: InstallationReportReading; summary: string }> {
     directory ??= await mkdtemp(path.join(tmpdir(), "installation-report-built-"));
-    const lines = [`inspected ${inspected}`];
+    const lines = [`inspected ${inspected}`, `installation ${installation}`, `host ${host}`];
+    for (const [id, detail] of excluded) lines.push(`excluded\t${id}\t${detail}`);
     if (locations !== undefined) {
       lines.push("format\tekklesia-storage-encryption\t1", "host\tvirtualization=vm\tcontainer=no");
       for (const [id, [result, detail]] of Object.entries(locations)) {
@@ -469,6 +474,16 @@ describe("the report the installer builds (deploy/scripts/storage-encryption-rep
       expect(read(reading).storageEncryption?.summary, detail).toBe(summary);
       expect(shown, detail).toBe(summary);
     }
+    // Locations the installer could not prove are this host's, or could not look into.
+    const { reading } = await built(local("detected", "dm-crypt"), "", [
+      ["docker", "unsupported"],
+      ["data", "detection-failed"],
+    ]);
+    expect(read(reading).storageEncryption?.locations.slice(0, 3)).toEqual([
+      { id: "docker", result: "cannot-be-confirmed", detail: "unsupported" },
+      { id: "configuration", result: "detected", detail: "dm-crypt" },
+      { id: "data", result: "cannot-be-confirmed", detail: "detection-failed" },
+    ]);
   });
 
   it("is read when the inspection failed, with every location unjudged", async () => {
@@ -495,7 +510,7 @@ describe("the report the installer builds (deploy/scripts/storage-encryption-rep
         ...local("detected", "dm-crypt"),
         data: ["cannot-be-confirmed", "virtual-machine"],
       },
-      `data\t${disk}\t2026-12-04T09:00:00Z\t${by}\t${how}\n`,
+      `data\trecorded\t${installation}\t${host}\t${disk}\t2026-12-04T09:00:00Z\t${by}\t${how}\n`,
     );
     const report = read(reading);
     expect(report.storageEncryption?.locations).toContainEqual({
