@@ -326,6 +326,9 @@ service may then publish one TCP port, under every one of these conditions:
    - Docker publishes the container's listener there and nowhere else.
 3. **What it serves:** HTTPS only, with the routing service's certificate from the installation CA, to
    clients that pass every check below. The socket of §12 stays as it is.
+   - **A container of its own, `routing-remote`:** the same pinned Caddy, serving the routes on the
+     TCP listener alone. It is what Docker publishes, and the exposure gate below decides whether it
+     exists at all. Closing the remote listener never touches the socket's routing service.
 4. **How the publication check changes:** its expected set is exactly that one binding. Any other
    published port, or the same port on another address, still fails the run.
 5. **Public exposure:** with `PRIVATE=no`, `PUBLIC_HOSTNAMES` still authorizes the installation (§6).
@@ -371,28 +374,42 @@ service may then publish one TCP port, under every one of these conditions:
 - Every install run and `status` lists each active certificate's end date, and warns from 30 days
   before it.
 
+**The exposure gate** (reusing ADR 0109 §6's pattern). A persisted state, `remote-listener=open` or
+`closed`, in `<ETC_ROOT>/<instance>/routing/`, enforced by Docker rather than by Caddy's
+configuration:
+- **Closed:** `routing-remote` is removed and left out of the installation's Compose overlay, so no
+  install run, container restart or host reboot starts it again. A removed container serves nothing,
+  holds no connection and keeps no TLS session-ticket key.
+- **Open:** only after a new configuration has been verified (below). Only `proxy-client` commands
+  open it, never an ordinary install run.
+- Every change of authorization goes through it. A run interrupted anywhere leaves it closed.
+
 **Revocation:** `proxy-client revoke --name <proxy> [--serial <serial>]` (maintainer: approved in
-principle, 2026-12-04).
-- **First, it persists the revocation:** it marks the pin revoked in the pin list, never deleting it,
-  and syncs the list.
-- **Then it regenerates the configuration and restarts** the routing service. That ends every
-  established connection, including other proxies' and the socket's. The README states that brief
-  interruption.
-- **Then it verifies,** from the host, that a connection with the revoked certificate is refused.
-- **It fails closed.** If the command is interrupted, or the restart fails, the revocation is
-  already persisted, and the routing service is never started without it:
-  - its configuration is generated from the persisted pin list on every start and every install run;
-  - until a restart succeeds, the remote listener stays closed;
-  - the next install run, or `revoke` again, finishes the restart and the check.
-- The restart also replaces the TLS session-ticket keys, which Caddy keeps in memory, so no session
-  can resume with a ticket issued before the revocation. A resumed connection would otherwise skip
-  the client certificate's checks. To be confirmed in the pinned Caddy: that it keeps no ticket key
-  across a restart. If it does, the listener disables session tickets.
-- `proxy-client list` shows each certificate's proxy, serial, fingerprint, dates and state.
+principle, 2026-12-04; review of #100).
+1. **Close:** persist `closed` and sync it, then remove `routing-remote`. That ends every established
+   connection on the listener, and every TLS session-ticket key with the process. The socket's routing
+   service, and its clients, are not interrupted. Remote proxies are, briefly, and the README says so.
+2. **Persist the revocation:** mark the pin revoked in the pin list, never deleting it, and sync it.
+3. **Regenerate** the listener's configuration from the persisted pin list.
+4. **Verify,** with `routing-remote` started on the installation's internal network only, unpublished:
+   - **the effective pin list:** the persisted list's active pins, recomputed, exclude the revoked one;
+   - **the running configuration:** read back from inside the container, it equals the regenerated
+     one, holds exactly the active pins, and its digest matches the container's label;
+   - **a real refused connection, where a key is at hand:** the test harness always has one. An
+     operator who still has the revoked certificate's key can pass it (`--check-key <file>`). The
+     remote proxy's key is never needed, so verification never depends on it.
+5. **Reopen:** recreate `routing-remote` published on `PROXY_LISTEN`, check it serves the verified
+   configuration, then persist `open`.
+
+**Fail closed.** If the command is interrupted, or a restart or a check fails, the gate is still
+`closed` and the revocation, once written, is never undone. `proxy-client revoke` again, or `proxy-client
+reopen`, finishes the steps from the persisted state. Nothing else reopens the listener.
+
+`proxy-client list` shows each certificate's proxy, serial, fingerprint, dates and state.
 
 **The pin list:** `<ETC_ROOT>/<instance>/routing/clients.pins`.
 - One line for each certificate ever issued: proxy name, serial, fingerprint, dates, and state
-  (active, revoked). It holds no key.
+  (active, revoked, or probe; see Readiness). It holds no key.
 - Written atomically, root-only. The routing service gets a copy of the active pins and the client
   CA's certificate, never the list's revoked history and never a key.
 
@@ -400,12 +417,12 @@ principle, 2026-12-04).
 - The client CA, the certificates and the pin list are installation configuration, backed up with
   `<ETC_ROOT>/<instance>`.
 - **A restore may bring back a pin list older than a revocation made since.** So after any restore,
-  the remote listener starts **closed**: the routing service serves the socket only (maintainer:
-  approved in principle, 2026-12-04).
+  the exposure gate is **closed**: `routing-remote` does not exist, and the socket's routing service
+  serves as before (maintainer: approved in principle, 2026-12-04).
 - **It reopens only after an attended review.** `proxy-client confirm` shows every restored pin. The
   operator removes outdated or revoked certificates (`revoke`) before confirming.
-- **Nothing else reopens it.** The closed state is recorded in the instance's configuration, and the
-  routing service's configuration is generated from it. An ordinary install run, a container restart
+- **Nothing else reopens it.** The closed gate is recorded in the instance's configuration, and the
+  Compose overlay leaves `routing-remote` out while it is closed. An ordinary install run, a container restart
   and a host reboot all keep it closed. A restore never silently authorizes a revoked client.
 - S8 and S12 carry this rule. A recovery that rotates credentials (S12) issues a new client CA, and
   every proxy is issued a new certificate.
@@ -425,9 +442,21 @@ principle, 2026-12-04).
 - **A firewall is defense in depth.** The design relies on the client certificate and its pin, never
   on the firewall.
 
-**Readiness** adds a check through the listener, from the host, with a short-lived test certificate
-the installer issues to itself. It is pinned only for that check, and revoked at once. External
-verification stays as §5 says.
+**Readiness** checks the application through the listener, from the host, with a test certificate
+the installer issues to itself. That certificate's authority is bounded twice over, so it can never
+become a permanent client:
+- **By its own lifetime:** it is valid for 10 minutes, so TLS validation itself refuses it afterwards,
+  whatever any list says.
+- **By the pin list:** its pin is recorded as `probe`, with that end time. The configuration
+  generator leaves out every probe pin past its end time, and every probe pin outside the check that
+  made it.
+- **Cleanup:** the check revokes the probe pin and deletes the key when it ends. A run interrupted
+  before then leaves a pin that has already lapsed. The next `proxy-client` command or install run
+  removes the leftover key and marks the pin revoked.
+- The probe's key lives in a root-only directory under the instance's configuration. It is never
+  mounted anywhere.
+
+External verification stays as §5 says.
 
 **Tests** (the installer suite):
 - the listener on exactly `PROXY_LISTEN`. A wildcard, a host name, or an address not this host's is
@@ -436,8 +465,14 @@ verification stays as §5 says.
 - a pinned certificate from an address outside `PROXY_CLIENTS` refused;
 - after revocation, an established connection closed, a resumed session refused, and the revoked
   certificate refused;
-- revocation interrupted before and after the pin list is written, and a restart that fails: each
-  leaves the listener closed or the certificate refused, and the next run finishes;
+- revocation interrupted after closing, after the pin list is written, and during verification, and
+  a start that fails: each leaves the gate closed and `routing-remote` absent, through install runs and
+  a restart of Docker, and `revoke` again finishes it;
+- verification without the remote proxy's key: the effective pins and the running configuration
+  alone, and with `--check-key`, a real refused connection;
+- the socket's routing service and its clients are uninterrupted by a revocation;
+- a readiness check interrupted while its probe certificate is pinned: the probe is refused once its
+  10 minutes pass, left out of the next configuration, and cleaned up by the next run;
 - renewal's overlap, then the old certificate's revocation;
 - forwarded headers taken only from an authenticated, listed proxy, never a spoofed leftmost entry;
 - the publication check passing for exactly the one binding;
@@ -448,11 +483,13 @@ verification stays as §5 says.
 - the client CA's key never in the routing service's container or configuration;
 - interrupted issuance and revocation finishing on the next run, and discard removing it all.
 
-**To be confirmed before implementation,** in the pinned Caddy:
+**To be validated before implementation** (maintainer: required), in the pinned Caddy:
 - exact-leaf pinning beside a trust pool, or the fingerprint matcher instead;
-- session-ticket keys after a restart;
-- a server for the TCP listener with its own `trusted_proxies`, beside the socket's server;
-- closing a connection from an unlisted address before any route runs.
+- that a new container keeps no session-ticket key of a removed one (the gate removes it);
+- the TCP listener's own `trusted_proxies`, now in a container of its own;
+- closing a connection from an unlisted address before any route runs;
+- reading the running configuration back from inside the container, with the administration endpoint
+  off.
 
 ## Consequences
 
