@@ -1095,7 +1095,7 @@ answer is `no-store`.
 | `PUT /api/v1/installation/mail` | Saves the settings against the `revision` the owner read (`null` for none): `host`, `port`, `security`, `username`, `password`, `fromAddress`, `fromName`, `heloName`. An omitted `password` keeps the saved one, `null` clears it, and a string sets it. Answers the new view. |
 | `DELETE /api/v1/installation/mail` | Removes the settings, against `{revision}`. Answers the new view. |
 | `POST /api/v1/installation/mail/discard` | Discards an **unresolved** change (`{changeId}`): recorded `discarded`, which never authorizes anything. Anything else pending is `409 MAIL_CHANGE_NOT_UNRESOLVED`. |
-| `POST /api/v1/installation/mail/test` | Sends Core's fixed test message to the owner's own verified sign-in address, through whichever source is in use. The body must be empty. Answers `200 {attempt, result, code?}`, `result` being `delivered`, `rejected`, `not-sent` or `unknown`. |
+| `POST /api/v1/installation/mail/test` | Sends Core's fixed test message to the owner's own verified sign-in address, through whichever source is in use. The body must be empty. Answers `200 {attempt, result, code?}`, `result` being `accepted`, `rejected`, `not-sent` or `unknown` (below). |
 
 A save or removal goes through Core's one store and its recorded transition; nothing restarts. Its
 refusals are fixed codes: `400` for a setting Core refuses (its `MailConfigError` code) or
@@ -1111,9 +1111,26 @@ last step:
 2. The owner's sign-in address isn't verified: `409 MAIL_TEST_RECIPIENT_UNVERIFIED`.
 3. The installation's limit, 3 an hour in this process: `429 MAIL_TEST_RATE_LIMITED` with
    `Retry-After`, before anything connects.
-4. The attempt is recorded (`settings.mail.test`), durably, before the relay is reached; if it can't
-   be, `503 MAIL_AUDIT_UNAVAILABLE` and nothing is sent. Its result follows
-   (`settings.mail.test.result`).
+4. The attempt is recorded (`settings.mail.test`), durably, before the relay is reached, through the
+   same durable append as a settings change: `synchronous_commit = on`, refused when PostgreSQL runs
+   with `fsync` off (`503 MAIL_AUDIT_NOT_DURABLE`); any other failure is `503 MAIL_AUDIT_UNAVAILABLE`.
+   Either way nothing is sent. Its result follows (`settings.mail.test.result`).
+
+For Dashboard mail, the attempt names the settings `revision` the gate authorized in step 1, and the
+message is sent with exactly that revision or not at all. If the settings change, are removed, or are
+blocked between the recorded attempt and the send, nothing reaches a relay: the answer is `not-sent`
+with `MAIL_SETTINGS_CHANGED` (another revision is now in use) or `MAIL_NOT_CONFIGURED` (none is). The
+gate is never asked to pick a newer revision on the attempt's behalf.
+
+**What `result` means.** It reports the relay's answer, **never delivery to an inbox**: no answer the
+API gives can confirm that, and only the owner finding the message can.
+- `accepted`: the relay accepted the message for onward delivery. It may still bounce or be filtered.
+- `rejected`: the relay refused it (`MAIL_REJECTED`, `MAIL_RECIPIENT_INVALID`).
+- `not-sent`: nothing reached a relay: no connection was made, or the settings changed first.
+- `unknown`: a connection was made and then failed, so the relay may have accepted it.
+
+Settings → Email (S5c) shows `accepted` as accepted by the mail server, with a prompt to check the
+inbox, and never as delivered or received.
 
 `apps/api/tests/installation-mail-routes.test.ts` covers each answer with fakes;
 `apps/api/tests/installation-mail.integration.ts` runs the real store against two STARTTLS relays.

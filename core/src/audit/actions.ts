@@ -1251,8 +1251,10 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       revision: { kind: "identifier" },
     },
   }),
-  // Succeeded: delivered. Failed, with the result as its reason: rejected, not-sent (no connection was
-  // made) or unknown (connected, then failed or timed out, so the relay may have accepted it).
+  // Succeeded: accepted by the relay, which is not a delivery to the inbox. Failed, with the result as
+  // its reason: rejected, not-sent (nothing reached a relay: no connection, or the settings changed
+  // after the attempt was recorded) or unknown (connected, then failed or timed out, so the relay may
+  // have accepted it).
   "settings.mail.test.result": action({
     action: "settings.mail.test.result",
     category: "administration",
@@ -1263,7 +1265,7 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     metadata: {
       attemptId: { kind: "identifier" },
-      result: { kind: "enum", values: ["delivered", "rejected", "not-sent", "unknown"] },
+      result: { kind: "enum", values: ["accepted", "rejected", "not-sent", "unknown"] },
       code: {
         kind: "enum",
         values: [
@@ -1274,6 +1276,7 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
           "MAIL_RECIPIENT_INVALID",
           "MAIL_REJECTED",
           "MAIL_SEND_FAILED",
+          "MAIL_SETTINGS_CHANGED",
         ],
       },
     },

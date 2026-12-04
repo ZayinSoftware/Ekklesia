@@ -49,7 +49,7 @@ import {
  * - **No restart (R1):** save relay A and a test message reaches A; save relay B and a password-reset
  *   email reaches B; remove the settings and the next send is `MAIL_NOT_CONFIGURED`. One process.
  * - **The password stays secret (R8):** one canary password, set through `PUT`, is searched for in
- *   every response, everything the process printed, every audit row, every delivered message, and
+ *   every response, everything the process printed, every audit row, every message a relay received, and
  *   Doctor's text and JSON. It appears nowhere (the relays receive it only in their `AUTH` exchange).
  * - **The records (R12):** each change has its intent and result, and the test message its attempt and
  *   result, with no value from the settings.
@@ -218,14 +218,14 @@ async function certificates(address: string) {
   };
 }
 
-interface Delivered {
+interface Received {
   readonly to: readonly string[];
   readonly data: string;
 }
 
 interface Relay {
   readonly port: number;
-  readonly delivered: Delivered[];
+  readonly received: Received[];
   readonly authenticated: string[];
 }
 
@@ -234,7 +234,7 @@ async function startRelay(
   address: string,
   tlsFiles: { readonly cert: string; readonly key: string },
 ): Promise<Relay> {
-  const delivered: Delivered[] = [];
+  const received: Received[] = [];
   const authenticated: string[] = [];
   const server = new SMTPServer({
     allowInsecureAuth: false,
@@ -256,7 +256,7 @@ async function startRelay(
         data += chunk.toString("utf8");
       });
       stream.on("end", () => {
-        delivered.push({ data, to: session.envelope.rcptTo.map((entry) => entry.address) });
+        received.push({ data, to: session.envelope.rcptTo.map((entry) => entry.address) });
         callback();
       });
     },
@@ -267,7 +267,7 @@ async function startRelay(
     server.listen(0, address, () => resolve());
   });
   cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  return { authenticated, delivered, port: (server.server.address() as AddressInfo).port };
+  return { authenticated, received, port: (server.server.address() as AddressInfo).port };
 }
 
 /** Everything this process prints while the API runs, to search for the canary. */
@@ -458,14 +458,14 @@ describe.sequential("Settings → Email against two relays, without a restart", 
 
     const tested = await request("POST", "/api/v1/installation/mail/test");
     expect(tested).toEqual({
-      body: { attempt: expect.any(String), result: "delivered" },
+      body: { attempt: expect.any(String), result: "accepted" },
       status: 200,
     });
-    expect(relayA.delivered).toHaveLength(1);
-    expect(relayA.delivered[0]?.to).toEqual([ownerEmail]);
-    expect(relayA.delivered[0]?.data).toContain("Subject: Test message");
+    expect(relayA.received).toHaveLength(1);
+    expect(relayA.received[0]?.to).toEqual([ownerEmail]);
+    expect(relayA.received[0]?.data).toContain("Subject: Test message");
     expect(relayA.authenticated).toEqual([RELAY_USER]);
-    expect(relayB.delivered).toEqual([]);
+    expect(relayB.received).toEqual([]);
   });
 
   it("saves relay B, keeping the password, and a password-reset email reaches B", async () => {
@@ -478,11 +478,11 @@ describe.sequential("Settings → Email against two relays, without a restart", 
     expect(revisionB).not.toBe(revisionA);
 
     expect(await requestReset()).toBe(200);
-    expect(relayB.delivered).toHaveLength(1);
-    expect(relayB.delivered[0]?.to).toEqual([ownerEmail]);
+    expect(relayB.received).toHaveLength(1);
+    expect(relayB.received[0]?.to).toEqual([ownerEmail]);
     // The kept password, never sent again by the browser, still authenticated.
     expect(relayB.authenticated).toEqual([RELAY_USER]);
-    expect(relayA.delivered).toHaveLength(1);
+    expect(relayA.received).toHaveLength(1);
   });
 
   it("refuses a save against the revision it replaced", async () => {
@@ -510,8 +510,8 @@ describe.sequential("Settings → Email against two relays, without a restart", 
       body: { code: "MAIL_NOT_CONFIGURED" },
       status: 409,
     });
-    expect(relayA.delivered).toHaveLength(1);
-    expect(relayB.delivered).toHaveLength(1);
+    expect(relayA.received).toHaveLength(1);
+    expect(relayB.received).toHaveLength(1);
   });
 
   it("recorded each change and the test message, and nothing from the settings", async () => {
@@ -532,7 +532,7 @@ describe.sequential("Settings → Email against two relays, without a restart", 
         ["settings.mail.update", "configure"],
         ["settings.mail.update.result", "configure"],
         ["settings.mail.test", undefined],
-        ["settings.mail.test.result", "delivered"],
+        ["settings.mail.test.result", "accepted"],
         ["settings.mail.update", "update"],
         ["settings.mail.update.result", "update"],
         ["settings.mail.update", "clear"],
@@ -608,8 +608,8 @@ describe.sequential("Settings → Email against two relays, without a restart", 
       ...answered,
       output.text(),
       records,
-      ...relayA.delivered.map((message) => message.data),
-      ...relayB.delivered.map((message) => message.data),
+      ...relayA.received.map((message) => message.data),
+      ...relayB.received.map((message) => message.data),
       JSON.stringify(notificationFailures),
       formatDoctorReport(report).join("\n"),
       JSON.stringify(report),

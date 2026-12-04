@@ -5,6 +5,7 @@ import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
 import {
   type DashboardMailBlock,
   type DashboardMailPendingState,
+  type DashboardMailProvider,
   type DashboardMailStore,
   DashboardMailStoreError,
   type DashboardMailStoreErrorCode,
@@ -18,6 +19,7 @@ import {
   type MailProviderConfig,
   type MailSource,
   type MailTestResult,
+  type MailTestSender,
   type MailTransitionPool,
   sendMailTestMessage,
 } from "@ekklesia/core/mail";
@@ -89,21 +91,25 @@ export function createMailTestLimiter(
 }
 
 /** The installation's mail, as `startApi` resolved it. */
-export interface InstallationMailOptions {
-  /** Which settings send (D4): the server's, Dashboard mail's, or none. */
-  readonly source: MailSource;
+/**
+ * Settings → Email's inputs. `source` and `provider` are the source as resolved (D4): the server's
+ * settings with their provider, Dashboard mail with its revision-pinned provider, or none.
+ */
+export type InstallationMailOptions = (
+  | { readonly source: "host"; readonly provider: MailProvider }
+  | { readonly source: "dashboard"; readonly provider: DashboardMailProvider }
+  | { readonly source: "none"; readonly provider?: undefined }
+) & {
   /** The server's settings, when they exist: shown read-only. */
   readonly host?: MailProviderConfig | undefined;
   /** Dashboard mail's store, whenever the deployment names its directory. */
   readonly store?: DashboardMailStore | undefined;
-  /** The resolved provider, for the test message. `undefined` exactly when the source is `none`. */
-  readonly provider?: MailProvider | undefined;
   /** The pool the test message's records are appended through. */
   readonly pool: MailTransitionPool;
   /** Tests only. */
   readonly testLimiter?: MailTestLimiter;
   readonly now?: () => number;
-}
+};
 
 export interface CreateInstallationMailRoutesOptions {
   readonly mail: InstallationMailOptions;
@@ -460,12 +466,10 @@ export function createInstallationMailRoutes(options: CreateInstallationMailRout
       if (bytes.byteLength !== 0) {
         return c.json({ code: "INVALID_REQUEST" }, 400);
       }
-      const provider = mail.provider;
-      if (mail.source === "none" || provider === undefined) {
-        return c.json({ code: "MAIL_NOT_CONFIGURED" }, 409);
-      }
-      let revision: string | null = null;
-      if (mail.source === "dashboard") {
+      let sender: MailTestSender;
+      if (mail.source === "host") {
+        sender = { provider: mail.provider, source: "host" };
+      } else if (mail.source === "dashboard") {
         if (mail.store === undefined) {
           return c.json({ code: "MAIL_NOT_CONFIGURED" }, 409);
         }
@@ -475,10 +479,17 @@ export function createInstallationMailRoutes(options: CreateInstallationMailRout
             // Nothing could be sent, so nothing is attempted, counted, or recorded.
             return c.json({ code: "MAIL_NOT_CONFIGURED" }, 409);
           }
-          revision = authorization.revision;
+          // The attempt is recorded for this revision, and sent with it or not at all.
+          sender = {
+            provider: mail.provider,
+            revision: authorization.revision,
+            source: "dashboard",
+          };
         } catch (error) {
           return failure(c, error);
         }
+      } else {
+        return c.json({ code: "MAIL_NOT_CONFIGURED" }, 409);
       }
       const actor = await actorFor(c);
       let to: string | undefined;
@@ -497,14 +508,7 @@ export function createInstallationMailRoutes(options: CreateInstallationMailRout
         return c.json({ code: "MAIL_TEST_RATE_LIMITED" }, 429);
       }
       try {
-        const outcome = await sendMailTestMessage({
-          actor,
-          pool: mail.pool,
-          provider,
-          revision,
-          source: mail.source,
-          to,
-        });
+        const outcome = await sendMailTestMessage({ actor, pool: mail.pool, sender, to });
         return c.json(
           {
             attempt: outcome.attemptId,

@@ -150,8 +150,12 @@ win; the two are never merged (`resolveMailSource`, `core/src/mail/source.ts`).
   send a test message. The password is write-only: no answer says more than whether one is set.
 - **The test message** (`core/src/mail/test-message.ts`) is fixed text, sent through whichever source
   is in use to the owner's own verified sign-in address, at most 3 an hour. Its attempt is recorded
-  durably before the relay is reached (`settings.mail.test`), and its result after
-  (`settings.mail.test.result`: `delivered`, `rejected`, `not-sent` or `unknown`, with a fixed code).
+  durably before the relay is reached (`settings.mail.test`), through the same durable append as a
+  settings change and refused when PostgreSQL runs with `fsync` off, and its result after
+  (`settings.mail.test.result`: `accepted`, `rejected`, `not-sent` or `unknown`, with a fixed code).
+  A Dashboard test is sent with exactly the settings revision its attempt names, or not at all
+  (`MAIL_SETTINGS_CHANGED`). `accepted` means the relay took the message, **not** that it reached an
+  inbox; nothing the platform reports can confirm delivery.
 
 ## The sender is host-owned
 
@@ -221,7 +225,7 @@ that demand STARTTLS with a certificate from a test CA, listening on an address 
 rules allow: save relay A and the test message reaches it; save relay B, keeping the password, and a
 password-reset email reaches it; remove the settings and the next send is `MAIL_NOT_CONFIGURED`. One
 canary password is searched for in every response, everything the process printed, every audit
-record, every delivered message, and Doctor's text and JSON, and found only in `mail.json`.
+record, every message a relay received, and Doctor's text and JSON, and found only in `mail.json`.
 
 **No test sends real email and no live credential exists in this repository or in CI.**
 

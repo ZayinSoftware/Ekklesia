@@ -26,7 +26,8 @@ permission or module contract changes.
 
 **For operators:** nothing to do. The API adds the platform owner's routes for Dashboard mail
 (`/api/v1/installation/mail`, with `test` and `discard`): save, change and remove the relay without a
-restart, and send a fixed test message to the owner's own verified address, at most 3 an hour. The
+restart, and send a fixed test message to the owner's own verified address, at most 3 an hour. A
+test reports whether the mail server **accepted** the message, not whether it reached the inbox. The
 Dashboard page that uses them follows separately. Host-configured mail (`EKKLESIA_SMTP_*`) still takes
 precedence and is shown read-only.
 

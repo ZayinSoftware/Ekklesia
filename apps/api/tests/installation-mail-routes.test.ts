@@ -6,6 +6,7 @@ import {
 } from "@ekklesia/contracts";
 import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
 import {
+  type DashboardMailProvider,
   type DashboardMailState,
   type DashboardMailStore,
   DashboardMailStoreError,
@@ -73,7 +74,7 @@ const platformOwners = {
 };
 
 /** Captures every record the test message appends, from the envelope the writer sends. */
-function fakePool(options: { failAppend?: "attempt" | "result" } = {}) {
+function fakePool(options: { failAppend?: "attempt" | "result"; fsync?: "on" | "off" } = {}) {
   const records: Record<string, unknown>[] = [];
   const statements: string[] = [];
   const pool: MailTransitionPool = {
@@ -81,6 +82,9 @@ function fakePool(options: { failAppend?: "attempt" | "result" } = {}) {
       return {
         async query(text: string, values?: unknown[]) {
           statements.push(text.trim().split(/\s+/u)[0] ?? "");
+          if (text.includes("current_setting('fsync')")) {
+            return { rows: [{ fsync: options.fsync ?? "on" }] };
+          }
           if (text.includes("ekklesia_core_security_audit_append")) {
             const envelope = JSON.parse(String(values?.[0])) as Record<string, unknown>;
             const action = envelope.action;
@@ -102,17 +106,25 @@ function fakePool(options: { failAppend?: "attempt" | "result" } = {}) {
   return { pool, records, statements };
 }
 
+/** A provider for either source. A Dashboard send records the revision it was pinned to. */
 function fakeProvider(send: MailProvider["send"] = async () => ({ messageId: "<m@relay>" })) {
   const sent: Parameters<MailProvider["send"]>[0][] = [];
-  const provider: MailProvider = {
+  const revisions: (string | undefined)[] = [];
+  const provider: DashboardMailProvider = {
     close: async () => undefined,
     send: async (message) => {
       sent.push(message);
+      revisions.push(undefined);
+      return send(message);
+    },
+    sendAtRevision: async (message, revision) => {
+      sent.push(message);
+      revisions.push(revision);
       return send(message);
     },
     verify: async () => undefined,
   };
-  return { provider, sent };
+  return { provider, revisions, sent };
 }
 
 /** An in-memory store with the real store's contract for revisions and passwords. */
@@ -203,8 +215,13 @@ const HOST_CONFIG: MailProviderConfig = Object.freeze({
   username: "office",
 });
 
+type HarnessMail = Partial<Omit<InstallationMailOptions, "provider" | "source">> & {
+  readonly source: InstallationMailOptions["source"];
+  readonly provider?: DashboardMailProvider;
+};
+
 function harness(
-  mail: Partial<InstallationMailOptions> & { readonly source: InstallationMailOptions["source"] },
+  mail: HarnessMail,
   people = [{ email: "owner@example.test", name: "Owner", userId: OWNER }] as {
     email: string;
     name: string;
@@ -646,18 +663,21 @@ describe("the test message (R11, D6)", () => {
         clock += ms;
       },
       records: pool.records,
+      revisions: sending.revisions,
       sent: sending.sent,
       store,
     };
   }
 
   it("sends one fixed message to the owner's own verified address, recorded before and after", async () => {
-    const { call, records, sent, store } = await ready();
+    const { call, records, revisions, sent, store } = await ready();
     const revision = (await store.store.describe()).revision;
     const response = await call("POST", INSTALLATION_MAIL_TEST_PATH, "owner");
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ attempt: expect.any(String), result: "delivered" });
+    expect(response.body).toEqual({ attempt: expect.any(String), result: "accepted" });
     expect(sent).toHaveLength(1);
+    // Sent pinned to the revision the attempt names, never whatever the gate allows by then.
+    expect(revisions).toEqual([revision]);
     expect(sent[0]).toMatchObject({
       subject: MAIL_TEST_MESSAGE.subject,
       text: MAIL_TEST_MESSAGE.text,
@@ -673,7 +693,7 @@ describe("the test message (R11, D6)", () => {
     const attempt = response.body?.attempt;
     expect(records.map((record) => [record.action, record.metadata])).toEqual([
       ["settings.mail.test", { attemptId: attempt, revision, source: "dashboard" }],
-      ["settings.mail.test.result", { attemptId: attempt, code: "none", result: "delivered" }],
+      ["settings.mail.test.result", { attemptId: attempt, code: "none", result: "accepted" }],
     ]);
     expect(records.map((record) => record.idempotencyKey)).toEqual([
       `settings.mail.test:${attempt}`,
@@ -685,6 +705,56 @@ describe("the test message (R11, D6)", () => {
       expect(text).not.toContain("relay.example.test");
       expect(text).not.toContain(CANARY);
     }
+  });
+
+  it("answers not-sent when the settings changed between the recorded attempt and the send", async () => {
+    const store = fakeStore();
+    const sending = fakeProvider(async () => {
+      throw new MailError("MAIL_SETTINGS_CHANGED");
+    });
+    const pool = fakePool();
+    const { call } = harness({
+      pool: pool.pool,
+      provider: sending.provider,
+      source: "dashboard",
+      store: store.store,
+    });
+    await call("PUT", INSTALLATION_MAIL_PATH, "owner", {
+      ...SETTINGS,
+      password: CANARY,
+      revision: null,
+    });
+    const revision = (await store.store.describe()).revision;
+    const response = await call("POST", INSTALLATION_MAIL_TEST_PATH, "owner");
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      attempt: expect.any(String),
+      code: "MAIL_SETTINGS_CHANGED",
+      result: "not-sent",
+    });
+    expect(sending.revisions).toEqual([revision]);
+    expect(pool.records.map((record) => [record.action, record.metadata])).toEqual([
+      ["settings.mail.test", { attemptId: response.body?.attempt, revision, source: "dashboard" }],
+      [
+        "settings.mail.test.result",
+        {
+          attemptId: response.body?.attempt,
+          code: "MAIL_SETTINGS_CHANGED",
+          result: "not-sent",
+        },
+      ],
+    ]);
+  });
+
+  it("sends nothing, and says so, when PostgreSQL can't make the record durable", async () => {
+    const sending = fakeProvider();
+    const pool = fakePool({ fsync: "off" });
+    const { call } = harness({ pool: pool.pool, provider: sending.provider, source: "host" });
+    const response = await call("POST", INSTALLATION_MAIL_TEST_PATH, "owner");
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ code: "MAIL_AUDIT_NOT_DURABLE" });
+    expect(sending.sent).toEqual([]);
+    expect(pool.records).toEqual([]);
   });
 
   it("refuses a request with a body, which has nothing to say about the message", async () => {
@@ -747,7 +817,7 @@ describe("the test message (R11, D6)", () => {
       source: "host",
     });
     const response = await call("POST", INSTALLATION_MAIL_TEST_PATH, "owner");
-    expect(response.body).toMatchObject({ result: "delivered" });
+    expect(response.body).toMatchObject({ result: "accepted" });
     expect(pool.records[0]?.metadata).toMatchObject({ revision: "none", source: "host" });
   });
 
@@ -778,7 +848,7 @@ describe("the test message (R11, D6)", () => {
     const { call } = harness({ pool: pool.pool, provider: sending.provider, source: "host" });
     const response = await call("POST", INSTALLATION_MAIL_TEST_PATH, "owner");
     expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ result: "delivered" });
+    expect(response.body).toMatchObject({ result: "accepted" });
     expect(pool.records.map((record) => record.action)).toEqual(["settings.mail.test"]);
   });
 

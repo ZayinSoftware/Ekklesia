@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createValidatedPostgresPool } from "../src/database/index.js";
 import {
+  createDashboardMailProvider,
   createDashboardMailStore,
   type DashboardMailStore,
   MAIL_DOCUMENT_FILE,
@@ -15,8 +16,10 @@ import {
   type MailChangeRequest,
   MailDirectoryError,
   type MailPendingChange,
+  type MailTransitionPool,
   type MailTransitionStep,
   parseMailDocument,
+  sendMailTestMessage,
   serializeMailDocument,
   serializeMailPendingChange,
 } from "../src/mail/index.js";
@@ -615,5 +618,199 @@ describe.sequential("Dashboard mail's transition protocol (ADR 0107, D3)", () =>
     release();
     expect((await change).status).toBe("applied");
     expect((await store.authorize()).usable).toBe(true);
+  });
+});
+
+describe("the test message against the real store (S5b)", () => {
+  let database: { readonly name: string; readonly url: string };
+
+  beforeAll(async () => {
+    database = await createDatabase("test_message");
+  }, 120_000);
+
+  /**
+   * The records' pool, with `between` run once the attempt's transaction has committed and before
+   * the send: the window in which another change or a clear can land.
+   */
+  function recordsPool(between?: () => Promise<void>): MailTransitionPool {
+    const created = createValidatedPostgresPool(database.url);
+    pools.push(created);
+    return {
+      async connect() {
+        const client = await created.pool.connect();
+        let attempt = false;
+        return {
+          async query(text: string, values?: unknown[]) {
+            const result = await client.query(text, values);
+            if (text.includes("ekklesia_core_security_audit_append")) {
+              const envelope = JSON.parse(String(values?.[0])) as { action?: string };
+              attempt = envelope.action === "settings.mail.test";
+            } else if (text === "COMMIT" && attempt) {
+              attempt = false;
+              await between?.();
+            }
+            return result;
+          },
+          release: (destroy?: boolean | Error) => client.release(destroy),
+        };
+      },
+    };
+  }
+
+  /** Stops the exchange at the relay's name, after the gate let it through: no relay is reached. */
+  function stoppingLookup() {
+    return vi.fn(async (_host: string) => {
+      throw Object.assign(new Error("stop here"), { code: "ENOTFOUND" });
+    });
+  }
+
+  async function testRecords(attemptId: string) {
+    return query<{ action: string; metadata: Record<string, unknown>; outcome: string }>(
+      database.url,
+      `SELECT action, metadata, outcome
+         FROM ekklesia_core_security_audit
+        WHERE source = 'core' AND metadata ->> 'attemptId' = $1
+        ORDER BY position`,
+      [attemptId],
+    );
+  }
+
+  /** Configured, as the route would find it: the revision the gate authorizes now. */
+  async function configured() {
+    const directory = await mailDirectory();
+    const store = storeFor(directory, database.url);
+    await store.start();
+    await store.change(configure(null));
+    const authorization = await store.authorize();
+    if (!authorization.usable) {
+      throw new Error("Expected usable mail settings.");
+    }
+    return { revision: authorization.revision, store };
+  }
+
+  it("is sent with the revision its attempt names", async () => {
+    const { revision, store } = await configured();
+    const lookup = stoppingLookup();
+    const outcome = await sendMailTestMessage({
+      actor: OWNER,
+      pool: recordsPool(),
+      sender: {
+        provider: createDashboardMailProvider({ internalHosts: [], lookup, store }),
+        revision,
+        source: "dashboard",
+      },
+      to: "owner@example.org",
+    });
+    // The gate let that revision through: the exchange got as far as the relay's name.
+    expect(lookup).toHaveBeenCalledWith(SETTINGS.host);
+    expect(outcome.code).not.toBe("MAIL_SETTINGS_CHANGED");
+    const records = await testRecords(outcome.attemptId);
+    expect(records.map((record) => record.action)).toEqual([
+      "settings.mail.test",
+      "settings.mail.test.result",
+    ]);
+    expect(records[0]?.metadata).toMatchObject({ revision, source: "dashboard" });
+  });
+
+  it("is not sent when a change lands between the recorded attempt and the send", async () => {
+    const { revision, store } = await configured();
+    const lookup = stoppingLookup();
+    let changedTo: string | null = null;
+    const outcome = await sendMailTestMessage({
+      actor: OWNER,
+      pool: recordsPool(async () => {
+        const changed = await store.change({
+          actor: OWNER,
+          expectedRevision: revision,
+          password: { keep: true },
+          settings: { ...SETTINGS, host: "other-relay.example.org" },
+        });
+        changedTo = changed.status === "applied" ? changed.revision : null;
+      }),
+      sender: {
+        provider: createDashboardMailProvider({ internalHosts: [], lookup, store }),
+        revision,
+        source: "dashboard",
+      },
+      to: "owner@example.org",
+    });
+
+    expect(changedTo).not.toBeNull();
+    expect(changedTo).not.toBe(revision);
+    // The newer revision, now the one the gate authorizes, was not used: no relay was approached.
+    expect((await store.authorize()).usable).toBe(true);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(outcome).toEqual({
+      attemptId: expect.any(String),
+      code: "MAIL_SETTINGS_CHANGED",
+      result: "not-sent",
+    });
+    const records = await testRecords(outcome.attemptId);
+    expect(records.map((record) => [record.action, record.outcome, record.metadata])).toEqual([
+      [
+        "settings.mail.test",
+        "succeeded",
+        { attemptId: outcome.attemptId, revision, source: "dashboard" },
+      ],
+      [
+        "settings.mail.test.result",
+        "failed",
+        { attemptId: outcome.attemptId, code: "MAIL_SETTINGS_CHANGED", result: "not-sent" },
+      ],
+    ]);
+    // The change committed in between, after the attempt and before its result.
+    const positions = await query<{ action: string }>(
+      database.url,
+      `SELECT action FROM ekklesia_core_security_audit
+        WHERE source = 'core'
+          AND (metadata ->> 'attemptId' = $1 OR metadata ->> 'changeId' = $2)
+        ORDER BY position`,
+      [outcome.attemptId, changedTo],
+    );
+    expect(positions.map((row) => row.action)).toEqual([
+      "settings.mail.test",
+      "settings.mail.update",
+      "settings.mail.update.result",
+      "settings.mail.test.result",
+    ]);
+  });
+
+  it("is not sent when the settings are cleared between the recorded attempt and the send", async () => {
+    const { revision, store } = await configured();
+    const lookup = stoppingLookup();
+    const outcome = await sendMailTestMessage({
+      actor: OWNER,
+      pool: recordsPool(async () => {
+        await store.change({
+          actor: OWNER,
+          expectedRevision: revision,
+          password: { keep: true },
+          settings: null,
+        });
+      }),
+      sender: {
+        provider: createDashboardMailProvider({ internalHosts: [], lookup, store }),
+        revision,
+        source: "dashboard",
+      },
+      to: "owner@example.org",
+    });
+
+    expect(await store.authorize()).toEqual({ reason: "not-configured", usable: false });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ code: "MAIL_NOT_CONFIGURED", result: "not-sent" });
+    const records = await testRecords(outcome.attemptId);
+    expect(records.map((record) => [record.action, record.outcome, record.metadata])).toEqual([
+      [
+        "settings.mail.test",
+        "succeeded",
+        { attemptId: outcome.attemptId, revision, source: "dashboard" },
+      ],
+      [
+        "settings.mail.test.result",
+        "failed",
+        { attemptId: outcome.attemptId, code: "MAIL_NOT_CONFIGURED", result: "not-sent" },
+      ],
+    ]);
   });
 });

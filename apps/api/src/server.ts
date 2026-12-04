@@ -51,6 +51,7 @@ import {
   type MailProvider,
   type MailSource,
   mailInternalHosts,
+  type ResolvedMailSource,
   resolveMailSource,
 } from "@ekklesia/core/mail";
 import {
@@ -542,6 +543,8 @@ export async function startApi(
   // still opens. A pending change is reconciled here, before the first request.
   let mailStore: DashboardMailStore | undefined;
   let mail: { readonly source: MailSource; readonly provider: MailProvider | undefined };
+  // The source as resolved, unwrapped: Settings → Email's test message sends through it.
+  let resolvedMail: ResolvedMailSource;
   try {
     mailStore =
       config.mailDirectory === undefined
@@ -567,6 +570,7 @@ export async function startApi(
             },
       host: config.mail,
     });
+    resolvedMail = resolved;
     mail = { provider: withMailStoreStop(resolved.provider, mailStore), source: resolved.source };
   } catch (error) {
     mailStore?.stop();
@@ -929,10 +933,9 @@ export async function startApi(
       // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
       // read-only, Dashboard mail's store, and the provider for the owner's test message.
       installationMail: {
+        ...resolvedMail,
         host: config.mail,
         pool: databaseHandle.mailTransitions,
-        provider: mailProvider,
-        source: mail.source,
         store: mailStore,
       },
       dashboardHostAssets,

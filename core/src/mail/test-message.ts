@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { appendSecurityAuditRecordWith, securityAuditContextFields } from "../audit/writer.js";
+import { securityAuditContextFields } from "../audit/writer.js";
 import { MailError, type MailErrorCode, validateMailMessage } from "./message.js";
 import { MailTransportError } from "./outbound.js";
 import type { MailProvider } from "./provider.js";
-import type { MailSource } from "./source.js";
+import type { DashboardMailProvider } from "./source.js";
 import {
-  type MailChangeActor,
+  appendMailRecordDurably,
   DashboardMailStoreError,
+  type MailChangeActor,
   type MailTransitionPool,
 } from "./transitions.js";
 
@@ -29,16 +30,17 @@ export const MAIL_TEST_MESSAGE = Object.freeze({
 });
 
 /**
- * What happened to the one attempt:
- * - `delivered`: the relay accepted it;
+ * What happened to the one attempt. None of these says the message reached an inbox: only the owner
+ * finding it there does.
+ * - `accepted`: the relay accepted it, taking responsibility for passing it on. Not a delivery.
  * - `rejected`: the relay refused it;
- * - `not-sent`: no connection was made, so it certainly wasn't sent;
+ * - `not-sent`: nothing was handed to a relay: no connection was made, or the settings changed;
  * - `unknown`: a connection was made and then failed or timed out, so the relay may have accepted it.
  */
-export type MailTestResult = "delivered" | "rejected" | "not-sent" | "unknown";
+export type MailTestResult = "accepted" | "rejected" | "not-sent" | "unknown";
 
 export const MAIL_TEST_RESULTS: readonly MailTestResult[] = Object.freeze([
-  "delivered",
+  "accepted",
   "rejected",
   "not-sent",
   "unknown",
@@ -48,18 +50,28 @@ export interface MailTestOutcome {
   /** The random id that links the attempt's record to its result's. */
   readonly attemptId: string;
   readonly result: MailTestResult;
-  /** The mail error's closed code, for anything but `delivered`. */
+  /** The mail error's closed code, for anything but `accepted`. */
   readonly code?: MailErrorCode;
 }
+
+/**
+ * Where the test message goes, and with which settings.
+ * - Host mail: the server's settings, which can't change while the process runs.
+ * - Dashboard mail: exactly the revision the gate authorized before the attempt was recorded. The
+ *   attempt names it, and the send uses it or nothing (`sendAtRevision`).
+ */
+export type MailTestSender =
+  | { readonly source: "host"; readonly provider: Pick<MailProvider, "send"> }
+  | {
+      readonly source: "dashboard";
+      readonly provider: Pick<DashboardMailProvider, "sendAtRevision">;
+      readonly revision: string;
+    };
 
 export interface SendMailTestMessageInput {
   /** The pool the records are appended through: the same one Dashboard mail's transitions use. */
   readonly pool: MailTransitionPool;
-  /** The installation's resolved provider, host-configured or Dashboard mail. */
-  readonly provider: MailProvider;
-  readonly source: Exclude<MailSource, "none">;
-  /** Dashboard mail's revision the gate last authorized, or `null` for host-configured mail. */
-  readonly revision: string | null;
+  readonly sender: MailTestSender;
   /** The owner's own verified address, read from the identity store. */
   readonly to: string;
   readonly actor: MailChangeActor;
@@ -68,39 +80,22 @@ export interface SendMailTestMessageInput {
 const ATTEMPT = "settings.mail.test";
 const RESULT = "settings.mail.test.result";
 
-/** Appends one record in its own transaction, with a durable commit, as the transitions' records are. */
-async function appendDurably(
-  pool: MailTransitionPool,
-  input: Parameters<typeof appendSecurityAuditRecordWith>[1],
-): Promise<void> {
-  const client = await pool.connect();
-  let destroy = false;
-  try {
-    await client.query("BEGIN");
-    await client.query("SET LOCAL synchronous_commit TO on");
-    await appendSecurityAuditRecordWith(client, input);
-    await client.query("COMMIT");
-  } catch (error) {
-    destroy = true;
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw error;
-  } finally {
-    client.release(destroy);
-  }
-}
-
 /** How a failed attempt is recorded. Only a reply from the relay, or no connection at all, is
  * certain; anything after a connection opened may have been accepted. */
 export function classifyMailTestFailure(error: unknown): {
-  readonly result: Exclude<MailTestResult, "delivered">;
+  readonly result: Exclude<MailTestResult, "accepted">;
   readonly code: MailErrorCode;
 } {
   const code: MailErrorCode = error instanceof MailError ? error.code : "MAIL_SEND_FAILED";
   if (code === "MAIL_REJECTED" || code === "MAIL_RECIPIENT_INVALID") {
     return { code, result: "rejected" };
   }
-  if (code === "MAIL_NOT_CONFIGURED" || code === "MAIL_MESSAGE_INVALID") {
-    // Refused before any connection: the gate or the message validator.
+  if (
+    code === "MAIL_NOT_CONFIGURED" ||
+    code === "MAIL_SETTINGS_CHANGED" ||
+    code === "MAIL_MESSAGE_INVALID"
+  ) {
+    // Refused before any connection: the gate, the pinned revision, or the message validator.
     return { code, result: "not-sent" };
   }
   if (error instanceof MailTransportError && !error.connected) {
@@ -112,9 +107,13 @@ export function classifyMailTestFailure(error: unknown): {
 /**
  * Records the attempt, makes the one attempt, records its result, and returns it.
  *
- * Throws `DashboardMailStoreError("MAIL_AUDIT_UNAVAILABLE")`, with nothing sent, when the attempt
- * can't be recorded. A result that can't be recorded leaves the attempt without one, which reads as
- * an unknown outcome; the outcome is still returned. Nothing retries (ADR 0037).
+ * Both records go through `appendMailRecordDurably`, the settings' own durable append. The attempt
+ * names the settings revision it is for, and a Dashboard send uses exactly that revision or nothing.
+ *
+ * Throws, with nothing sent, when the attempt can't be recorded: `MAIL_AUDIT_NOT_DURABLE` when
+ * PostgreSQL runs with `fsync` off, otherwise `MAIL_AUDIT_UNAVAILABLE`. A result that can't be
+ * recorded leaves the attempt without one, which reads as an unknown outcome; the outcome is still
+ * returned. Nothing retries (ADR 0037).
  */
 export async function sendMailTestMessage(
   input: SendMailTestMessageInput,
@@ -124,33 +123,41 @@ export async function sendMailTestMessage(
   const context = securityAuditContextFields(input.actor.context);
   const message = validateMailMessage({ ...MAIL_TEST_MESSAGE, to: input.to });
 
+  const { sender } = input;
   try {
-    await appendDurably(input.pool, {
+    await appendMailRecordDurably(input.pool, {
       action: ATTEMPT,
       actor,
       idempotencyKey: `${ATTEMPT}:${attemptId}`,
       metadata: {
         attemptId,
-        revision: input.revision ?? "none",
-        source: input.source,
+        revision: sender.source === "dashboard" ? sender.revision : "none",
+        source: sender.source,
       },
       ...context,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DashboardMailStoreError && error.code === "MAIL_AUDIT_NOT_DURABLE") {
+      throw error;
+    }
     throw new DashboardMailStoreError("MAIL_AUDIT_UNAVAILABLE");
   }
 
   let outcome: MailTestOutcome;
   try {
-    await input.provider.send(message);
-    outcome = Object.freeze({ attemptId, result: "delivered" });
+    if (sender.source === "dashboard") {
+      await sender.provider.sendAtRevision(message, sender.revision);
+    } else {
+      await sender.provider.send(message);
+    }
+    outcome = Object.freeze({ attemptId, result: "accepted" });
   } catch (error) {
     const failure = classifyMailTestFailure(error);
     outcome = Object.freeze({ attemptId, code: failure.code, result: failure.result });
   }
 
   try {
-    await appendDurably(input.pool, {
+    await appendMailRecordDurably(input.pool, {
       action: RESULT,
       actor,
       idempotencyKey: `${RESULT}:${attemptId}`,
@@ -159,7 +166,7 @@ export async function sendMailTestMessage(
         code: outcome.code ?? "none",
         result: outcome.result,
       },
-      ...(outcome.result === "delivered"
+      ...(outcome.result === "accepted"
         ? {}
         : { outcome: "failed" as const, reasonCode: outcome.result }),
       ...context,
