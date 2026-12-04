@@ -1,7 +1,7 @@
 # 0104: The installer's networking: proxy paths, an installation's own ingress network, host names of its own, and explicit public exposure
 
 - Status: **Proposed** (2026-12-03), in the pull request for ADR 0102 slice S3a, part 1, and amended
-  in the pull request for part 2a.
+  in the pull requests for part 2a and for §13's exception (design only).
   - It records the maintainer's decisions on S3 of 2026-12-03 (§1–§3, §6–§10), and of 2026-12-04 on
     `PROXY=other`, the routing service and the tunnel's origin (§12).
   - It also records the design S3a implements, for review (§4, §5, §11, §12).
@@ -206,8 +206,8 @@ fewer. A public path is a proxy with `PRIVATE=no`, and starting an existing tunn
   - **A proxy on this host:** a Unix socket (option A), restricted to an explicitly chosen group. No
     loopback TCP fallback.
   - **A proxy on another machine:** it needs an explicitly bound listener, with the authorized proxy's
-    access enforced. That is an exception to §9's rule that nothing is published, so it is designed
-    and reviewed separately before anything is built.
+    access enforced. That is an exception to §9's rule that nothing is published, designed in §13 and
+    reviewed before anything is built.
   - Nothing binds every interface by default. Verified TLS and the forwarding-header trust boundary
     are kept.
 - **D2, the routing service.** An Ekklesia-managed Caddy routing service, without ACME, serves C1 and
@@ -278,6 +278,151 @@ connector verifies the routing service's certificate with the installation CA (D
 - killed or restarted, the routing service serves a stale socket again;
 - a re-run changes nothing, an interrupted run finishes, and discard leaves the other installation as
   it was.
+
+### 13. A proxy on another machine: the exception to §9 (maintainer: R1–R5; design, for review)
+
+**Not built.** This is the completed design of the exception D1 asked for, presented for review before
+any of it is implemented (S3a part 2c, after part 2a).
+
+**The maintainer's decisions (2026-12-04).**
+- **R1:** a dedicated client CA, one for each installation.
+- **R2:** an exact pin of each authorized leaf certificate, on top of normal certificate validation.
+- **R3:** 397-day client certificates, renewed explicitly, with the old and new overlapping.
+- **R4:** the names `PROXY_LISTEN`, `PROXY_CLIENTS` and `ekklesia-install proxy-client`.
+- **R5:** the installer never changes the host's firewall.
+
+**The requirements that came with them:**
+- the client CA's private key is never mounted into the routing service;
+- client keys are made on the remote proxy where practical, and issued from a certificate signing
+  request (CSR);
+- revocation also ends established connections and TLS session resumption;
+- only the configured address and port are bound;
+- forwarded headers are trusted only after client authentication;
+- Docker's firewall interactions are documented, for IPv4 and IPv6, with how to verify the
+  restriction from another machine;
+- the private-mode and public-exposure boundaries are kept;
+- a restore never silently authorizes a revoked client again.
+
+**The exception.** §9's "nothing of the installation publishes a port" has one exception. A proxy on
+another machine is added to `PROXY=other` by `PROXY_LISTEN` and `PROXY_CLIENTS`, and the routing
+service may then publish one TCP port, under every one of these conditions:
+
+1. **What publishes it:** the routing service alone. Never the API, object storage, the database, or
+   an administrative endpoint.
+2. **Where:** exactly `PROXY_LISTEN`, one address and one port, as `<IPv4>:<port>` or `[<IPv6>]:<port>`.
+   - Never every address (`0.0.0.0`, `::`), and never a host name.
+   - The address must be one of this host's own when the run starts.
+   - With `PRIVATE=yes`: a private IPv4 address, or an IPv6 unique-local one.
+   - Docker publishes the container's listener there and nowhere else.
+3. **What it serves:** HTTPS only, with the routing service's certificate from the installation CA, to
+   clients that pass every check below. The socket of §12 stays as it is.
+4. **How the publication check changes:** its expected set is exactly that one binding. Any other
+   published port, or the same port on another address, still fails the run.
+5. **Public exposure:** with `PRIVATE=no`, `PUBLIC_HOSTNAMES` still authorizes the installation (§6).
+   The listener alone never makes it public.
+
+**The checks on the listener.** Each one is enough to refuse.
+
+| Layer | Check | On failure |
+| --- | --- | --- |
+| TLS | A client certificate is required, and must chain to the installation's client CA (`require_and_verify`, its trust pool holding that CA alone) | The handshake fails |
+| TLS or HTTP, before any route | The leaf's SHA-256 fingerprint must be an active entry of the pin list | The connection is closed |
+| HTTP, before any route | The connection's source address must be in `PROXY_CLIENTS`. A published port keeps a remote client's address | The connection is closed |
+| HTTP | `X-Forwarded-For` is trusted only from `PROXY_CLIENTS` addresses, and only on this listener, so only after the first three checks passed. The rightmost entry is taken | — |
+
+- **An authorized proxy has trusted client-address authority,** as a member of `PROXY_GROUP` has on
+  the socket. The README says so.
+- **The pin is applied at the TLS layer** if the pinned Caddy can pin exact leaves alongside its trust
+  pool. Otherwise it is applied by a matcher on the client certificate's fingerprint, ahead of every
+  route. To be confirmed before implementation.
+
+**The client CA.**
+- Made by the installer the first time `PROXY_LISTEN` is chosen, in
+  `<ETC_ROOT>/<instance>/routing/client-ca/`. The directory and the key are root-only.
+- Its key is used only by `ekklesia-install proxy-client`, on the host. It is never mounted into the
+  routing service, which gets only the CA's certificate and the generated pin list.
+- It is never the installation CA. The routing service's client trust pool holds it alone.
+
+**Issuance:** `ekklesia-install proxy-client issue --name <proxy> --csr <file>`.
+- **The preferred way.** The operator makes the key on the proxy's machine, and brings only the CSR.
+  The installer accepts an EC P-256 or RSA (3072 bits or more) key. It ignores the CSR's subject and
+  extensions, and issues a certificate for client authentication alone, named for the proxy, valid
+  for 397 days.
+- **Where a CSR is not practical,** `--generate-key` makes the key on this host instead. The key is
+  written root-only beside the certificate, to be moved to the proxy's machine and then deleted.
+  Neither is ever printed, nor passed as an argument.
+- The certificate goes to `<ETC_ROOT>/<instance>/routing/clients/<proxy>/<serial>.crt`, and its pin
+  enters the list as active. The command then regenerates the routing service's configuration and
+  restarts it.
+
+**Renewal:** `proxy-client renew --name <proxy> --csr <file>` (or `--generate-key`).
+- It issues a second certificate. Both are active until the old one is revoked, so the proxy is never
+  cut off while it changes.
+- Every install run and `status` lists each active certificate's end date, and warns from 30 days
+  before it.
+
+**Revocation:** `proxy-client revoke --name <proxy> [--serial <serial>]`.
+- It marks the pin revoked, never deletes it, regenerates the configuration, and **restarts** the
+  routing service. That ends every established connection.
+- The restart also replaces the TLS session-ticket keys, which Caddy keeps in memory, so no session
+  can resume with a ticket issued before the revocation. A resumed connection would otherwise skip
+  the client certificate's checks. To be confirmed in the pinned Caddy: that it keeps no ticket key
+  across a restart. If it does, the listener disables session tickets.
+- `proxy-client list` shows each certificate's proxy, serial, fingerprint, dates and state.
+
+**The pin list:** `<ETC_ROOT>/<instance>/routing/clients.pins`.
+- One line for each certificate ever issued: proxy name, serial, fingerprint, dates, and state
+  (active, revoked). It holds no key.
+- Written atomically, root-only. The routing service gets a copy of the active pins and the client
+  CA's certificate, never the list's revoked history and never a key.
+
+**Backup and restore** (coordinated with S6, S8 and S12):
+- The client CA, the certificates and the pin list are installation configuration, backed up with
+  `<ETC_ROOT>/<instance>`.
+- A restore may bring back a pin list older than a revocation made since. So after any restore, the
+  remote listener starts **closed**: the routing service serves the socket only. It opens when the
+  operator confirms the restored pins, revoking any that should not be there:
+  `proxy-client confirm`. A restore never silently authorizes a revoked client.
+- S8 and S12 carry this rule. A recovery that rotates credentials (S12) issues a new client CA, and
+  every proxy is issued a new certificate.
+
+**The firewall** (R5, documented, never changed by the installer):
+- **Docker and the firewall.** A port Docker publishes is reached through Docker's own NAT rules,
+  ahead of the host's usual input rules, so a ufw or firewalld rule on the host does not restrict it.
+  Docker's `DOCKER-USER` chain does, in iptables for IPv4, and in ip6tables for IPv6 when Docker's
+  IPv6 support is enabled. The README shows rules that let only `PROXY_CLIENTS` reach the port in
+  that chain. With nftables, the equivalent goes in Docker's own tables.
+- **Verifying it from another machine.**
+  - From a machine not in `PROXY_CLIENTS`, a connection to the port should be refused or time out
+    (`nc -vz <address> <port>`).
+  - From an authorized machine, without a certificate, the handshake must fail
+    (`openssl s_client -connect <address>:<port>`).
+  - With the proxy's certificate, an application request through the proxy succeeds.
+- **A firewall is defense in depth.** The design relies on the client certificate and its pin, never
+  on the firewall.
+
+**Readiness** adds a check through the listener, from the host, with a short-lived test certificate
+the installer issues to itself. It is pinned only for that check, and revoked at once. External
+verification stays as §5 says.
+
+**Tests** (the installer suite):
+- the listener on exactly `PROXY_LISTEN`. A wildcard, a host name, or an address not this host's is
+  refused before anything is made, and so is a public address with `PRIVATE=yes`;
+- no certificate, one from another CA, an unpinned one, and a revoked one, each refused;
+- a pinned certificate from an address outside `PROXY_CLIENTS` refused;
+- after revocation, an established connection closed, and a resumed session refused;
+- renewal's overlap, then the old certificate's revocation;
+- forwarded headers taken only from an authenticated, listed proxy, never a spoofed leftmost entry;
+- the publication check passing for exactly the one binding;
+- a restored installation's listener closed until `proxy-client confirm`;
+- the client CA's key never in the routing service's container or configuration;
+- interrupted issuance and revocation finishing on the next run, and discard removing it all.
+
+**To be confirmed before implementation,** in the pinned Caddy:
+- exact-leaf pinning beside a trust pool, or the fingerprint matcher instead;
+- session-ticket keys after a restart;
+- a server for the TCP listener with its own `trusted_proxies`, beside the socket's server;
+- closing a connection from an unlisted address before any route runs.
 
 ## Consequences
 
