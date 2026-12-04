@@ -8,6 +8,9 @@
   credentialed process, and published versions stay immutable)
 - Refined by: [0071](0071-release-accepts-the-merged-pull-requests-ci.md) (what counts as "CI passed on the
   commit being released")
+- Amended by: [0108](0108-github-native-releases-and-npm-staged-publishing.md) (the sequence: the
+  release branch and tag before any package; the publish job's credentials; where a draft's notes
+  come from)
 - Supersedes, in part: `docs/development/releases.md`'s earlier process (a `chore(release): prepare X`
   pull request, a separate `Publish packages` workflow, and a tag made by hand afterwards), which is
   replaced by the workflow below. No other ADR changes.

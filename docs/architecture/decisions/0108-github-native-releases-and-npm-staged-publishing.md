@@ -29,6 +29,8 @@
   - where a draft's notes come from.
 - Details [0105](0105-github-is-the-development-home.md) §3: the GitHub-native publishing it
   requires. Publishing stays disabled until the maintainer enables it.
+- Decides what 0105 §4 left open: the first release made on GitHub is 0.2.11 (D13), and the planner
+  reads `.github/earlier-releases.txt` (§13).
 - Supersedes 0105 §5: the disposable Gitea kept for tests.
 - Keeps [0071](0071-release-accepts-the-merged-pull-requests-ci.md) (with the identity rule of §3
   below), [0082](0082-versions-come-from-releases-not-main.md),
