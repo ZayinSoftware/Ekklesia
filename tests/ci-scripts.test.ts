@@ -154,7 +154,7 @@ describe("CI scripts on a shared Docker daemon", () => {
         "deploy-smoke-split",
         "image-build",
         "infrastructure-smoke",
-        "installer",
+        "installer-part",
         "migration-smoke",
         "package-publication",
       ].sort(),
@@ -180,6 +180,7 @@ describe("CI scripts on a shared Docker daemon", () => {
     expect(workflow.jobs["deploy-smoke-split"]?.env?.EKKLESIA_CI_JOB_KEY).toContain(
       "matrix.scenario",
     );
+    expect(workflow.jobs["installer-part"]?.env?.EKKLESIA_CI_JOB_KEY).toContain("matrix.key");
   });
 
   it("never sweep another run's live stack early, not even from the sweep's own self-test", async () => {
