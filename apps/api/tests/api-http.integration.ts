@@ -293,6 +293,7 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0022_permission_declaration_accept",
       "core:0023_relationship_grants",
       "core:0024_account_identifier_alignment",
+      "core:0025_installation_identity_branding",
     ]);
     expect(aggregate.migrations[0]?.checksum).toBe(
       "f8f2086ef06f7a6943e8ffc4350bb010b37aed04c0a72030d2b153c986b1325f",

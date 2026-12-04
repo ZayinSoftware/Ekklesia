@@ -184,12 +184,15 @@ transport refusing to continue when the upgrade is not offered.
 
 | message | when | contents |
 | --- | --- | --- |
-| Verify your Ekklesia email address | a new account signs in unverified, or asks for a resend | one link, an expiry sentence, and ignore-if-unexpected wording |
-| Reset your Ekklesia password | someone asks to recover an account | one link, an expiry sentence, and a note that the current password still works |
+| Verify your email address (for *the church*) | a new account signs in unverified, or asks for a resend | one link, an expiry sentence, and ignore-if-unexpected wording |
+| Reset your password (for *the church*) | someone asks to recover an account | one link, an expiry sentence, and a note that the current password still works |
 
-Both are plain text and HTML, both are generic Ekklesia templates with no branding and no marketing
-content, and both are built in `core/src/identity/notifications.ts` — which knows a recipient, a
-subject, and two bodies, and nothing about SMTP.
+Both are plain text and HTML, with no logo and no marketing content, and both are built in
+`core/src/identity/notifications.ts` — which knows a recipient, a subject, and two bodies, and
+nothing about SMTP. Neither names the product (ADR 0046): with no church name set they use the
+neutral wording above, and once the owner sets one (ADR 0102 §9) they name the church, escaped in
+the HTML body and encoded by the transport in the subject. A name that can't be read leaves the
+wording neutral; it never stops a message.
 
 Links are rebuilt from validated configuration rather than taken from the request that triggered
 them, so no caller can steer where a recipient lands. They point at

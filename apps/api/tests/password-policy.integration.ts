@@ -440,6 +440,33 @@ describe("the password seam on PostgreSQL (ADR 0101 §2, §2a)", () => {
     expect(await auditRows(install.url, "auth.password.refused")).toEqual([]);
   });
 
+  it("uses the church's name as it is set now: a password made from it is refused (ADR 0102 §9)", async () => {
+    const install = await installation("church");
+    const email = "pat.smith@example.test";
+    await install.create(email, "Pat Smith");
+    const token = await resetToken(install, email);
+    const candidate = "GraceFellowship2015!";
+    const setName = (name: string | null) =>
+      query(install.url, "UPDATE ekklesia_core_installation_identity SET name = $1", [name]);
+
+    await setName("Grace Fellowship");
+    const refused = await post(install, "/api/auth/reset-password", {
+      newPassword: candidate,
+      token,
+    });
+    expect(refused.status).toBe(400);
+    expect(await failureCode(refused)).toBe("PASSWORD_PREDICTABLE");
+
+    // Read for each password, so clearing the name applies at once; the token was never spent.
+    await setName(null);
+    const accepted = await post(install, "/api/auth/reset-password", {
+      newPassword: candidate,
+      token,
+    });
+    expect(accepted.status).toBe(200);
+    await signIn(install, email, candidate);
+  });
+
   it("evaluates an authenticated change with the session's Account", async () => {
     const install = await installation("change");
     const email = "jordan.lee@example.test";

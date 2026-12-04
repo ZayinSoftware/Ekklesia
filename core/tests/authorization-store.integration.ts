@@ -195,6 +195,7 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0022_permission_declaration_accept",
       "core:0023_relationship_grants",
       "core:0024_account_identifier_alignment",
+      "core:0025_installation_identity_branding",
     ]);
     await applyModuleMigrations({
       aggregate,
@@ -268,6 +269,9 @@ describe.sequential("live Core authorization store", () => {
       "ekklesia_core_grant",
       // The installation identifier the audit chain starts from (ADR 0077, ADR 0080 §6).
       "ekklesia_core_installation",
+      // The church's name and branding, one row each (ADR 0102 §9, migration 0025).
+      "ekklesia_core_installation_branding",
+      "ekklesia_core_installation_identity",
       "ekklesia_core_migrations",
       "ekklesia_core_module_configuration",
       // The module inventory the audit's module records compare with (ADR 0086, task 13).

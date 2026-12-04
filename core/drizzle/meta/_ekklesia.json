@@ -151,6 +151,12 @@
       "destructive": {
         "mode": "none"
       }
+    },
+    {
+      "tag": "0025_installation_identity_branding",
+      "destructive": {
+        "mode": "none"
+      }
     }
   ]
 }
