@@ -36,8 +36,10 @@ import {
  *   version. Every package is judged on its own, because a batch approval may be partial.
  * - `verify` (verify job): read-only. Every package must be published with the sealed bytes and the
  *   expected metadata, and readable anonymously. Writes the publication record.
- * - `promote` (finalize job): checks the bytes again, then moves `latest` forward only, never to a
- *   pre-release, and (first publication only) deprecates npm's staging placeholders.
+ * - `promote` (finalize job): checks the bytes again, then moves the release's one final tag forward
+ *   only: `latest` for a full release, `next` for a pre-release, which never holds `latest`
+ *   (ADR 0108 §7, option A). The first publication also deprecates npm's staging placeholders,
+ *   which keep `latest` until the first full release.
  * - `status`: read-only; whether any package of the train is public, for abandoning a release.
  *
  * Authentication is `--auth token`, the first publication's one-day stage-only token read from
@@ -51,11 +53,15 @@ const execFileAsync = promisify(execFile);
 
 export const STAGE_TOKEN_VARIABLE = "NPM_STAGE_TOKEN";
 export const DEFAULT_STAGING_TAG = "ekklesia-staging";
-export const FINAL_TAG = "latest";
-/** The version npm's registry creates when a package's first version is staged (ADR 0108 §7). */
+/** npm's tag for the newest full release (ADR 0108 §7). */
+export const RELEASE_TAG = "latest";
+/** npm's tag for the newest pre-release. A pre-release never holds `latest` (ADR 0108 §7, option A). */
+export const PRERELEASE_TAG = "next";
+/** The version npm's registry creates when a package's first version is staged (ADR 0108 §7). It
+ * holds `latest` until the first full release. */
 export const PLACEHOLDER_VERSION = "0.0.0-stage";
 export const PLACEHOLDER_DEPRECATION =
-  "placeholder created by npm staged publishing, not a release";
+  "placeholder created by npm staged publishing, not a release; install an exact version, or @next for the newest pre-release";
 export const STAGING_EVIDENCE_FORMAT = 1;
 export const PUBLICATION_RECORD_FORMAT = 2;
 export const PROMOTION_RECORD_FORMAT = 1;
@@ -857,7 +863,7 @@ async function checkStillSealed(local: LocalPackage): Promise<void> {
 }
 
 function validTag(tag: string): void {
-  if (!/^[a-z][a-z0-9-]*$/u.test(tag) || tag === FINAL_TAG) {
+  if (!/^[a-z][a-z0-9-]*$/u.test(tag) || tag === RELEASE_TAG || tag === PRERELEASE_TAG) {
     throw new PublicationError("INVALID_OPTIONS", `${tag} is not a usable staging dist-tag.`);
   }
 }
@@ -1169,14 +1175,19 @@ export async function verifyPackageTrain(
 // promote
 // ---------------------------------------------------------------------------------------------
 
-export type TagOutcome = "moved" | "already-current" | "kept-newer" | "kept-prerelease";
+export type FinalTag = typeof RELEASE_TAG | typeof PRERELEASE_TAG;
+export type TagOutcome = "moved" | "already-current" | "kept-newer";
 export type PlaceholderOutcome = "deprecated" | "already-deprecated" | "none" | "kept";
 
 export interface PromotedPackage {
   readonly name: string;
   readonly version: string;
-  readonly latest: TagOutcome;
-  /** What `latest` names once the run ends. */
+  /** The one tag this release moves: `latest` for a full release, `next` for a pre-release. */
+  readonly tag: FinalTag;
+  readonly outcome: TagOutcome;
+  /** What that tag names once the run ends. */
+  readonly tagVersion: string | undefined;
+  /** What `latest` names once the run ends: for a pre-release, never this version. */
   readonly latestVersion: string | undefined;
   readonly placeholder: PlaceholderOutcome;
 }
@@ -1192,36 +1203,36 @@ export interface PromotionRecord {
 
 export interface PromoteOptions extends TrainOptions {
   readonly auth: NpmAuth;
-  /** From the signed release manifest only (ADR 0108 §19): a pre-release never moves `latest`. */
+  /** From the signed release manifest only (ADR 0108 §19): it decides which tag moves. */
   readonly prerelease: boolean;
   /** The first publication only: deprecation has no trusted-publishing path. */
   readonly deprecatePlaceholders?: boolean;
   readonly npmCli?: string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly now?: () => Date;
-  /** How long to wait for npm's registry, whose reads can lag its writes, to show `latest` where it
-   * was put. */
+  /** How long to wait for npm's registry, whose reads can lag its writes, to show the tags where
+   * they were put. */
   readonly settle?: {
     readonly attempts: number;
     readonly intervalMs: number;
     readonly sleep?: (ms: number) => Promise<void>;
   };
   readonly hooks?: {
-    /** Called before each `latest` is moved. */
+    /** Called before each final tag is moved. */
     beforeTag?(name: string, index: number): void | Promise<void>;
   };
 }
 
 const RELEASE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 
-/** Where `latest` goes for one package: forward only, to a release version, never to a pre-release. */
-export function latestDecision(
-  current: string | undefined,
-  version: string,
-  prerelease: boolean,
-): TagOutcome | "move" {
-  // A pre-release never holds `latest`: if something else put it there, convergence reports it.
-  if (prerelease) return "kept-prerelease";
+/** The tag a release moves. Its classification comes only from the signed release manifest. */
+export function finalTag(prerelease: boolean): FinalTag {
+  return prerelease ? PRERELEASE_TAG : RELEASE_TAG;
+}
+
+/** Where a final tag goes for one package: forward only. A placeholder or a missing tag counts as
+ * lowest; a tag already on a newer release stays (ADR 0108 §7). */
+export function tagDecision(current: string | undefined, version: string): TagOutcome | "move" {
   if (current === version) return "already-current";
   if (
     current !== undefined &&
@@ -1231,6 +1242,23 @@ export function latestDecision(
     return "kept-newer";
   }
   return "move";
+}
+
+/** Whether a package's tags are where this release leaves them: its final tag on it or on a newer
+ * version, and the other tag never on it. */
+export function tagsSettled(
+  tags: Readonly<Record<string, string>>,
+  version: string,
+  prerelease: boolean,
+): boolean {
+  const moved = tags[finalTag(prerelease)];
+  const other = tags[finalTag(!prerelease)];
+  return (
+    moved !== undefined &&
+    RELEASE_VERSION.test(moved) &&
+    compareSemver(moved, version) >= 0 &&
+    other !== version
+  );
 }
 
 export async function promotePackageTrain(options: PromoteOptions): Promise<PromotionRecord> {
@@ -1245,13 +1273,14 @@ export async function promotePackageTrain(options: PromoteOptions): Promise<Prom
   if (!RELEASE_VERSION.test(options.version)) {
     throw new PublicationError("INVALID_OPTIONS", `${options.version} is not a release version.`);
   }
+  const tag = finalTag(options.prerelease);
   const { order, reader, registry, train } = await openTrain(options);
   // Nothing moves unless every package is still published with the sealed bytes.
   for (const local of order) {
     if ((await publishedCopy(reader, registry, local)) === undefined) {
       throw new PublicationError(
         "VERIFICATION_FAILED",
-        `${local.entry.name}@${local.entry.version} is not published; latest does not move.`,
+        `${local.entry.name}@${local.entry.version} is not published; ${tag} does not move.`,
       );
     }
   }
@@ -1261,35 +1290,37 @@ export async function promotePackageTrain(options: PromoteOptions): Promise<Prom
     registry,
     ...(options.npmCli === undefined ? {} : { npmCli: options.npmCli }),
   });
-  const outcomes = new Map<string, { latest: TagOutcome; placeholder: PlaceholderOutcome }>();
+  const outcomes = new Map<string, { outcome: TagOutcome; placeholder: PlaceholderOutcome }>();
   try {
     for (const [index, local] of order.entries()) {
       const { name, version } = local.entry;
-      const current = distTagsOf(await reader.packument(name))[FINAL_TAG];
-      const decision = latestDecision(current, version, options.prerelease);
-      let latest: TagOutcome;
+      const decision = tagDecision(distTagsOf(await reader.packument(name))[tag], version);
+      let outcome: TagOutcome;
       if (decision === "move") {
         await options.hooks?.beforeTag?.(name, index);
         try {
-          await npm.addTag(name, version, FINAL_TAG);
+          await npm.addTag(name, version, tag);
         } catch (error) {
           if (!(error instanceof NpmCommandError)) throw error;
           throw new PublicationError(
             "PUBLISH_FAILED",
-            `Moving ${FINAL_TAG} to ${name}@${version} failed${error.failure.summary ? `: ${error.failure.summary}` : "."}`,
+            `Moving ${tag} to ${name}@${version} failed${error.failure.summary ? `: ${error.failure.summary}` : "."}`,
           );
         }
-        latest = "moved";
+        outcome = "moved";
       } else {
-        latest = decision;
+        outcome = decision;
       }
-      log(`${name}: ${FINAL_TAG} ${latest}`);
-      outcomes.set(name, { latest, placeholder: "none" });
+      log(`${name}: ${tag} ${outcome}`);
+      outcomes.set(name, { outcome, placeholder: "none" });
     }
     for (const local of order) {
       const { name } = local.entry;
       const placeholder = versionOf(await reader.packument(name), PLACEHOLDER_VERSION);
-      const outcome = outcomes.get(name) as { latest: TagOutcome; placeholder: PlaceholderOutcome };
+      const outcome = outcomes.get(name) as {
+        outcome: TagOutcome;
+        placeholder: PlaceholderOutcome;
+      };
       if (placeholder === undefined) continue;
       if (typeof placeholder.deprecated === "string" && placeholder.deprecated !== "") {
         outcome.placeholder = "already-deprecated";
@@ -1313,47 +1344,51 @@ export async function promotePackageTrain(options: PromoteOptions): Promise<Prom
     await npm.dispose();
   }
 
-  // A release leaves `latest` on itself or a newer release; a pre-release leaves it anywhere but on
-  // itself. npm's registry may serve an older document for a while after a write, so a package that
-  // has not converged is read again, a few times, before the run fails.
+  // The final tag names this version or a newer release, and the other tag never names it: a
+  // pre-release never holds `latest`, and a full release never holds `next`. npm's registry may
+  // serve an older document for a while after a write, so a package that has not converged is read
+  // again, a few times, before the run fails.
   const settle = options.settle ?? { attempts: 12, intervalMs: 10_000 };
   const sleep =
     settle.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const latestOf = new Map<string, string | undefined>();
+  const tagsOf = new Map<string, Record<string, string>>();
   const converged = (name: string, version: string): boolean => {
-    const outcome = outcomes.get(name) as { latest: TagOutcome };
-    const latestVersion = latestOf.get(name);
-    return outcome.latest === "kept-prerelease"
-      ? latestVersion !== version
-      : latestVersion !== undefined &&
-          RELEASE_VERSION.test(latestVersion) &&
-          compareSemver(latestVersion, version) >= 0;
+    const tags = tagsOf.get(name);
+    return tags !== undefined && tagsSettled(tags, version, options.prerelease);
   };
   for (let attempt = 1; ; attempt += 1) {
     for (const local of order) {
       const { name, version } = local.entry;
-      if (latestOf.has(name) && converged(name, version)) continue;
-      latestOf.set(name, distTagsOf(await reader.packument(name))[FINAL_TAG]);
+      if (converged(name, version)) continue;
+      tagsOf.set(name, distTagsOf(await reader.packument(name)));
     }
     if (order.every((local) => converged(local.entry.name, local.entry.version))) break;
     if (attempt >= Math.max(1, settle.attempts)) {
       throw new PublicationError(
         "TAGS_NOT_CONVERGED",
-        `${FINAL_TAG} did not converge.`,
+        `${tag} did not converge.`,
         order
           .filter((local) => !converged(local.entry.name, local.entry.version))
-          .map(
-            (local) =>
-              `${local.entry.name}: ${FINAL_TAG} is ${latestOf.get(local.entry.name) ?? "unset"}`,
-          ),
+          .map((local) => {
+            const tags = tagsOf.get(local.entry.name) ?? {};
+            return `${local.entry.name}: ${RELEASE_TAG} is ${tags[RELEASE_TAG] ?? "unset"}, ${PRERELEASE_TAG} is ${tags[PRERELEASE_TAG] ?? "unset"}`;
+          }),
       );
     }
     await sleep(settle.intervalMs);
   }
   const packages: PromotedPackage[] = order.map((local) => {
     const { name, version } = local.entry;
-    const outcome = outcomes.get(name) as { latest: TagOutcome; placeholder: PlaceholderOutcome };
-    return { latestVersion: latestOf.get(name), name, version, ...outcome };
+    const outcome = outcomes.get(name) as { outcome: TagOutcome; placeholder: PlaceholderOutcome };
+    const tags = tagsOf.get(name) ?? {};
+    return {
+      latestVersion: tags[RELEASE_TAG],
+      name,
+      tag,
+      tagVersion: tags[tag],
+      version,
+      ...outcome,
+    };
   });
   return {
     completedAt: (options.now ?? (() => new Date()))().toISOString(),
@@ -1596,7 +1631,9 @@ async function main(argv: readonly string[]): Promise<number> {
           ...(values.npmCli === undefined ? {} : { npmCli: values.npmCli }),
         });
         await save(record);
-        print(`Promoted package train ${record.packageTrain.version}: ${FINAL_TAG} converged.`);
+        print(
+          `Promoted package train ${record.packageTrain.version}: ${finalTag(record.prerelease)} converged.`,
+        );
         return 0;
       }
       case "status": {
