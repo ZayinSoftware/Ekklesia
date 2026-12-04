@@ -1,10 +1,11 @@
 # Releases and the public package train
 
-> **Publishing is not enabled on GitHub yet.** Release Ekklesia's first step refuses every run, dry
-> runs included. This page describes the release process as it worked on the previous Gitea host and
-> its npm registry. It stays until GitHub-native publishing replaces it: npm trusted publishing to
-> `https://registry.npmjs.org/` under the `@ekklesia` organization, immutable GitHub releases, and the
-> actor checks in every job. Release tags and versions continue on the 0.3 line.
+> **Publishing is not enabled on GitHub yet.** The first step of every job that starts a Release
+> Ekklesia run refuses it, dry runs included. This page describes the GitHub-native release process
+> ([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)) as
+> far as it is built: the release tool speaks GitHub's release API and npm's staged publishing. The
+> release App, the `release` environment, the release attestations and their verifier land in later
+> changes, and the maintainer enables publishing only after that. The first release is 0.2.11.
 
 An Ekklesia platform release is one version. The platform image, the private workspace packages,
 and the public `@ekklesia/*` module-development packages all carry it. This page covers the order a
@@ -22,8 +23,8 @@ artifacts are produced, what proves them, and how exactly those artifacts are pu
 
 ## Releasing a version
 
-A release is **one workflow run**. There is no version pull request, no editing of nine package
-versions, no separate publishing step, and no tag to make by hand
+A release is **one workflow run**, plus your approval on npm. There is no version pull request, no
+editing of nine package versions, and no tag to make by hand
 ([ADR 0070](../architecture/decisions/0070-one-workflow-releases.md)).
 
 1. Open **Actions → Release Ekklesia → Run workflow**, on `main`.
@@ -32,37 +33,80 @@ versions, no separate publishing step, and no tag to make by hand
    ticked before 1.0.
 4. To rehearse first, tick **Dry run**. It checks everything and builds and proves the packages, and
    changes nothing: no branch, tag, release, package, or commit.
-5. Leave the last box (**Release even if these modules cannot run on it**) empty
-   ([First-party modules](#first-party-modules)).
-6. Run it. When it is green, the release is done and verified: read its last step for the release URL.
+5. Leave **Release even if these modules cannot run on it** empty
+   ([First-party modules](#first-party-modules)), and **Abandon** unticked.
+6. Run it. Once the release is recorded and its packages are staged, the run waits for you: approve
+   the nine staged packages on npmjs.com, signed in with two-factor authentication. The run then
+   verifies them, moves `latest`, and publishes the release. If it stopped waiting first, run it again
+   with the same version: it continues from where it stopped.
+7. When it is green, the release is done and verified: read its last step for the release URL.
    Nothing follows: `main` is not changed, and no pull request is opened.
 
-You must be listed in [`.github/release-maintainers.txt`](../../.github/release-maintainers.txt), and the
-tip of `main` must have passed every check `main` requires; the workflow refuses otherwise, with the
-reason, before it changes anything. "Passed" means that commit's own push run, **or**, for a merge whose
-files are byte-identical to the pull request that was merged, that pull request's run, so you can
+Both you and anyone who re-runs a job must be listed in
+[`.github/release-maintainers.txt`](../../.github/release-maintainers.txt), and the tip of `main` must
+have passed every check `main`'s rules require; the workflow refuses otherwise, with the reason, before
+it changes anything. A check counts only when GitHub Actions reported it for a push run of
+`.github/workflows/ci.yml` on `main` (ADR 0108 §3): a check of the same name from another app or
+workflow is never counted. "Passed" means that commit's own push run, **or**, for a merge whose files
+are byte-identical to the pull request that was merged, that pull request's own run, so you can
 release right after merging without waiting for the second run
 ([ADR 0071](../architecture/decisions/0071-release-accepts-the-merged-pull-requests-ci.md)). A failed
-push run is never overridden, and a pull request that was behind `main` needs the push run. A run that is refused or fails before **Record** leaves nothing
-behind, so fix the cause and run it again with the same version.
+push run is never overridden, and a pull request that was behind `main` needs the push run. A run that
+is refused or fails before **Record** leaves nothing behind, so fix the cause and run it again with
+the same version.
+
+Releases happen one at a time: while an earlier release is recorded but neither published nor
+abandoned, a new version is refused ([Abandoning a version](#abandoning-a-version)).
 
 ### What it does
 
 | Job | Step | What happens |
 | --- | --- | --- |
-| `prepare` (read-only token, no secret) | Check the release is allowed | Maintainer, `main`, the version (in `main`'s development line, and the next release of that line after every tag and every published version), existing tags, releases, branches and packages, and CI on `main`'s tip |
+| `prepare` (read-only, no secret) | Check the release is allowed | Both actors, `main`, the version (in `main`'s development line, and the next release of that line after every tag, every release made before the move to GitHub, and every published version), existing tags, releases, branches and packages, one release at a time, and CI on `main`'s tip, by identity |
 | | Make the release commit | `main`'s tip plus the version edit and **nothing else**, locally |
 | | Check out, install, verify | `pnpm install --frozen-lockfile` and `pnpm verify` on that commit |
-| | Check every first-party module admits the version | Each module in `.github/first-party-modules.txt` (Signage): its latest published release's `compatibility.platform` must admit the version, or the release is refused ([below](#first-party-modules)) |
+| | Check every first-party module admits the version | Each module in `.github/first-party-modules.txt` (Signage): its latest release's `compatibility.platform` must admit the version, or the release is refused ([below](#first-party-modules)) |
 | | Build, reproduce, and consume the train | The package gate ([below](#proving-the-artifacts)), from that commit |
-| | Seal | The proven train is that commit's |
-| `publish` (the only credentials) | Record | Pushes `release/v<version>` and prepares a **draft** Gitea release holding every artifact. All reversible |
-| | Publish the packages | The nine packages, verified byte for byte, `latest` last |
-| | Tag, publish the release, verify | Tags the verified commit, publishes the release, and checks the registry, tag, release, and every asset |
+| | Seal | Writes the release manifest ([below](#the-release-manifest-of-a-release)); its SHA-256 is a job output |
+| `publish` | Check who started this attempt | Both actors again, before any credential is used |
+| | Record | Checks the artifact against `prepare`'s outputs, `main` and every earlier release, then creates the complete **draft** release, `release/v<version>`, and the tag `v<version>`, before anything reaches npm |
+| | Stage, keep the evidence | Stages the nine packages on npm; nothing is public. What was staged is kept in the draft |
+| | Wait for approval | Waits while you approve them on npm. Each approved version is public from that moment |
+| | Verify and promote | Verifies every package byte for byte, anonymously, and moves `latest` forward only |
+| | Publish the release | Checks every package and asset again, attaches the records, publishes the release, and reads it back, anonymously, until it is public, immutable and complete |
 
 The version is set in the root and every platform package, and in the standalone fixture's
 `@ekklesia/*` ranges and exact `module-pack` pin: fifteen files, the release commit's only change.
 Nothing is written to `main`, and nothing follows the release.
+
+### What becomes public, and when
+
+A release is not atomic, and the workflow does not pretend it is:
+
+- **The tag makes the source public first.** **Record** creates `release/v<version>` and the tag before
+  anything reaches npm, so the release commit's source is public from then on, even if the release is
+  later abandoned. It is `main`'s source plus the version edit, which is already public.
+- **Each package is public from its approval.** npm publishes each staged version when you approve
+  it, before the workflow verifies the train or publishes the release. Nine packages are never
+  published in one step: an install in between can see some of the new versions and not others. The
+  `latest` dist-tag moves only after all nine verify, so a plain `npm install` of `@ekklesia/*` keeps
+  resolving the previous release until then.
+- **The release becomes public last,** immutable, once everything verified. Before then it is a draft
+  that only writers can see.
+
+### The release manifest of a release
+
+`ekklesia-release-manifest.json` is what `prepare` sealed and the release carries. It names the
+repository, version, tag, release branch, the release commit and its base, the run that sealed it,
+whether it is a **pre-release**, the SHA-256 of every train file, every package's `sha512`, the
+container images the deploy files pin by digest, and `main`'s rules and the CI evidence it was checked
+against. Every later job checks its artifact against the manifest's SHA-256 from `prepare`'s outputs.
+
+The pre-release classification is the manifest's: the published release and npm's `latest` follow it,
+never the run's inputs or a later edit of the release on GitHub. A new run of a recorded release seals
+its own manifest; while the release is a draft it replaces the earlier run's only when both describe
+exactly the same release (version, commits, classification, files, packages and images), and is
+refused otherwise.
 
 ### Where versions come from
 
@@ -70,15 +114,17 @@ Nothing is written to `main`, and nothing follows the release.
 
 | Concept | Where it lives | Who sets it |
 | --- | --- | --- |
-| **Released versions** | Release tags `v<version>`, their `release/v<version>` branches, published Gitea releases, and the registry's package versions | Only the release workflow |
+| **Released versions** | Release tags `v<version>` and their `release/v<version>` branches, published GitHub releases, the registry's package versions, and [`.github/earlier-releases.txt`](../../.github/earlier-releases.txt): the releases made before the move to GitHub, whose tags are not here | Only the release workflow; the earlier-releases file by a reviewed change |
 | **What a release is** | The release commit: `main`'s tip plus the version edit, under the tag. Its packages, manifests, and image state the exact version | The workflow, from the version it was given |
 | **What `main` states** | `<line>.0-development` in every versioned file (today `0.2.0-development`): the line it is developed in, never a release | A reviewed pull request, only when a new minor line starts (`pnpm release:set-line 0.3`) |
 | **A development build** | That development version plus its Git revision, shown as `0.2.0-development+<revision>` by `pnpm doctor` | The build: the checkout's commit, or the image's `REVISION` build argument |
 | **What a development build is checked as** | `DEVELOPMENT_COMPATIBILITY_TARGET` (today `0.2.10`): the release whose capabilities it provides | A reviewed change adding those capabilities; `pnpm release:set-line` with the line |
 
-The workflow finds the latest release from the tags and the registry, never from `main`'s files, and
-never with `git describe` (release tags are on release commits, which are not in `main`'s history).
-Nothing reads Gitea at run time: a running platform knows its version from its own files.
+The workflow finds the latest release from the tags, the earlier-releases file and the registry, never
+from `main`'s files, and never with `git describe` (release tags are on release commits, which are not
+in `main`'s history). A version that was ever tagged, released before the move, or published is never
+used again, even if its release was abandoned. Nothing reads GitHub at run time: a running platform
+knows its version from its own files.
 
 **Module compatibility in a development build.** A development version is not a release, so a
 module's `compatibility.platform` and `compatibility.moduleSdk` are checked against the development
@@ -98,16 +144,29 @@ A platform release must not strand an installed first-party module (#153). An in
 `compatibility.platform` excludes the running platform is refused at discovery, and the platform
 then refuses to start: disabling the module does not help, because compatibility is checked before
 enablement (ADR 0028). Before 1.0 a new minor is a breaking release, so a range written for the
-current line, such as Signage 0.2.0's `^0.2.6`, excludes the next minor (`0.3.0`).
+current line, such as Signage 0.3.0's `>=0.2.10 <0.3.0`, excludes the next minor (`0.3.0`).
 
 So the workflow checks every module listed in
-[`.github/first-party-modules.txt`](../../.github/first-party-modules.txt) before anything is recorded:
-it reads the module's latest published release's `ekklesia.module.json` from its repository,
-anonymously, and refuses a version that release's platform range excludes. A module whose release or
-manifest cannot be read is refused the same way, never assumed compatible.
+[`.github/first-party-modules.txt`](../../.github/first-party-modules.txt) before anything is recorded,
+reading the module's releases anonymously (ADR 0108 §12):
 
-- **The normal fix** is to publish a release of the module whose range admits the version first
-  (for Signage and 0.3.0, Stage 2 implementation plan task 59), then release the platform.
+- Its **latest release** is the highest `MAJOR.MINOR.PATCH`, never the most recently published one,
+  and never a draft.
+- A **GitHub release** of the module counts only once its release authorization is verified, and its
+  range is then read from the verified manifest. Until the verifier is part of the release tooling, no
+  GitHub release of a module can be verified, so one at or above the reviewed record stops the gate:
+  it is neither trusted nor skipped.
+- A module whose latest release was made **before the move to GitHub** is described by a reviewed
+  record in [`.github/first-party-module-releases.json`](../../.github/first-party-module-releases.json):
+  the module's version, its compatibility ranges, its manifest's SHA-256, and where and when the
+  manifest was checked. It is used only while it is higher than every GitHub release of the module. A
+  verified release of the same version with another manifest, or two records of one version, is
+  refused.
+- A module whose releases cannot be listed, or that has neither a release nor a record, is refused
+  the same way, never assumed compatible.
+
+- **The normal fix** is to publish a release of the module whose range admits the version first,
+  then release the platform.
 - **The explicit override** is the **allow_incompatible_modules** input: the modules (`Owner/Repo`,
   comma-separated) a maintainer accepts will not start on this release. Each is printed as a warning,
   and a name not in the file is refused, so a typo never passes silently. Say so in the release notes.
@@ -120,13 +179,14 @@ the next minor release (`modules.compatibility`).
 The title and notes come from the first of these that is present:
 
 1. the **title** and **notes** inputs (Markdown; write `\n` for a new line);
-2. a **draft release prepared in Gitea for the tag** (Releases → New release, tag `v0.2.8`, *Save draft*):
-   write the title and notes in the editor and run the workflow; it fills in the artifacts and
-   publishes that same release;
+2. a **draft release prepared on GitHub for the tag** (Releases → Draft a new release, tag `v0.2.11`,
+   *Save draft*): write the title and notes in the editor and run the workflow; it fills in the
+   artifacts and publishes that same release, keeping what you wrote;
 3. **generated starter notes**: the titles of the pull requests merged since the last *published*
    release, in Git's own words, marked as generated. Nothing is summarized or invented.
 
-Edit a release in Gitea afterwards as often as you like: no pull request is needed.
+Until a release is published you may refine its draft's notes on GitHub, and a run keeps them. Once it
+is published the release is immutable: its notes can still be edited, its files and tag cannot.
 
 A change that needs words in a release's notes, such as compatibility notes for module authors, keeps
 them in [prepared-release-notes.md](prepared-release-notes.md) until a release carries it: paste the
@@ -135,54 +195,77 @@ entry into the notes, and remove it in a later pull request.
 ### Verifying a release
 
 - The workflow run is green, and its last step names the release URL.
-- The release page shows the tag `v<version>`, your notes, and twelve assets: the nine tarballs,
-  `SHA256SUMS`, `ekklesia-package-train.json`, and `publication-record.json`.
-  `sha256sum -c SHA256SUMS` in a directory holding the tarballs passes.
+- The release page, opened while signed out, shows the tag `v<version>`, your notes, the
+  pre-release mark exactly when the release manifest says so, GitHub's "Immutable" label, and
+  sixteen assets: the nine tarballs, `SHA256SUMS`, `ekklesia-package-train.json`,
+  `ekklesia-release-manifest.json`, `staging-evidence.json`, `publication-record.json`, and
+  `promotion-record.json`. `sha256sum -c SHA256SUMS` in a directory holding the tarballs passes.
 - `git show v<version>:package.json` says the version, and `git rev-parse v<version>` equals
   `git rev-parse origin/release/v<version>`.
 - `main` is exactly where it was, still stating its development version, and no pull request was
   opened.
-- `npm view @ekklesia/module-sdk@<version> dist.integrity --registry <registry>`
-  matches the manifest, and every package's `latest` is the version.
+- `npm view @ekklesia/module-sdk@<version> dist.integrity` matches the release manifest, and every
+  package's `latest` is the version (a pre-release leaves `latest` where it was).
 
 ### When a release fails
 
-Nothing is ever deleted, moved, or overwritten, so **run the workflow again with the same version**: it
-reads what exists and finishes the release. The run's log says where it stopped.
+Nothing is ever moved or overwritten, so **run the workflow again with the same version**: it reads
+what exists and finishes the release. The run's log says where it stopped.
 
 | It stopped | What exists | What to do |
 | --- | --- | --- |
 | Refused (the message says why), or any `prepare` step | nothing | Fix the cause and run again. No version is spent |
-| **Record**: a permission message | possibly `release/v<version>` | Give the credential the missing right ([Credentials](#credentials)), run again |
-| **Record**: "has other bytes than the artifact" | a draft release with a stray file | Delete the named asset from the draft in Gitea, run again |
-| **Publish the packages** (network, registry, interruption) | some packages | Run again: it publishes only what is missing and accepts what is identical |
-| **Publish the packages**: "burned version" | a package with other bytes | Stop. That version is spent: release the next one. Never delete the package |
-| **Tag, publish the release** | all packages, a draft | Run again |
-| **Tag, publish the release**: "Tag v… is protected" | all packages, a draft, no tag | Allow the credential to create `v*` tags ([Credentials](#credentials)), run again |
+| "is still unresolved" | another version's draft and branch | Finish that release, or abandon it, first |
+| **Record**: a ruleset or permission message | nothing new | Correct the credential or the rule ([Credentials](#credentials)), run again |
+| **Record**: "has other bytes than the artifact" | a draft release with a stray file | Delete the named asset from the draft on GitHub, run again |
+| **Record**: "describes another release" | the draft of an earlier run | Run again with that run's inputs (such as **Pre-release**), or abandon the version |
+| **Stage the packages** (network, registry, interruption) | the draft, the tag, some staged packages | Run again: it restores the evidence from the draft and stages only what is missing |
+| **Stage the packages**: "burned version" | a package with other bytes | Stop. That version is spent: abandon it and release the next one. Never delete the package |
+| **Wait for approval**: still waiting (exit 75) | staged packages | Approve them on npm, run again |
+| **Verify and promote**, **Publish the release** | all packages, a draft | Run again |
 | The version is "already released" | everything | Done: nothing to do |
 
-Do not delete `release/v<version>`, the draft, the tag, or any package to retry. Never run the
-publication tool by hand against the real registry.
+Do not delete `release/v<version>`, the tag, or any package to retry, and do not delete the draft by
+hand: abandon the version instead. Never run the publication tool by hand against the real registry.
+
+### Abandoning a version
+
+A recorded release that cannot or should not be finished is abandoned with the same workflow: run it
+with the version and **Abandon** ticked. It is refused once any package of the version is public, and
+then nothing else runs. Otherwise it deletes the draft release, keeps `release/v<version>` and the tag
+(nothing moves or deletes them), and lists the packages still staged on npm: reject each of them on
+npmjs.com so none can become public. The version is spent; release the next one.
 
 ### Credentials
 
 | Where | What | Needs |
 | --- | --- | --- |
-| `.github/release-maintainers.txt` | who may run a release | a reviewed change to `main` |
-| Release environment secret `NPM_STAGE_TOKEN` | staging the first publication's packages | npm's one-day, stage-only token for `@ekklesia` ([below](#credentials-1)). Only the publishing step receives it; later releases use trusted publishing and no token |
-| The Actions job token | reading in `prepare`; pushing `release/v*` and the tag and managing the release in `publish` | **Settings → Actions**: the repository's token must be allowed to write contents, or use the next row |
-| Repository secret `EKKLESIA_RELEASE_TOKEN` (optional) | the same, when the job token cannot | a token with `write:repository`, from an account with write access to the repository. Never give it push access to `main` |
+| `.github/release-maintainers.txt` | who may run or re-run a release | a reviewed change to `main` |
+| Release environment secret `NPM_STAGE_TOKEN` | staging the first publication's packages | npm's one-day, stage-only token for `@ekklesia` ([below](#credentials-1)). Only the staging and promoting steps receive it; later releases use trusted publishing and no token |
+| The Actions job token | reading in `prepare` (contents, checks, actions and pull requests, read only) | nothing to configure |
+| Repository secret `EKKLESIA_RELEASE_TOKEN` (until the release App replaces it) | creating the draft release, `release/v*` and the tag in `publish` | a credential the rulesets let create `v*` tags and `release/v*` branches. Never give it push access to `main` |
 
-No credential may push to `main`, and branch protection is untouched. The first real run proves the
-rights to push `release/v*` and manage the release at the reversible stage (**Record**), before any
-package is published, and fails there naming the missing permission.
+No credential may push to `main`, and branch protection is untouched. **Record** checks the
+repository's rulesets before it writes anything: a rule that would stop the credential creating the
+branch or the tag is reported then, before any package is staged. Creating them is still the proof,
+and it too happens before anything reaches npm.
 
-The right to create the tag is the exception. If your tag rules protect `v*`, the credential that
-tags must be allowed to create those tags, and nothing checks that before **Tag, publish the
-release**, which runs after the packages are published. A credential without it leaves a published
-train with no tag and no published release until the rule is corrected and the workflow is run again
-([When a release fails](#when-a-release-fails)). Check the tag rule before the first release, and
-after any change to it.
+### Configuration the release relies on
+
+The maintainer makes these settings when publishing is enabled, not before (ADR 0108 §20):
+
+- **Rulesets on `main`:** no deletion, no force push, a pull request with one approval, and the
+  required CI checks, each bound to GitHub Actions (integration 15368).
+- **Rulesets for `v*` tags and `release/v*` branches:** creation only by the release App (its only
+  bypass), and no update or deletion by anyone. A rule that restricts every other tag to
+  administrators must exclude `v*`, or list the same App.
+- **Immutable releases** on for the repository.
+- **The release App** (one for Core, one for Signage), installed on its one repository with contents
+  write, its private key a secret of the `release` environment.
+- **The `release` environment**, admitting only `main`.
+- **npm:** the `@ekklesia` organization, the one-day stage-only token for the first publication, then
+  a trusted publisher for each package naming this repository, `release.yml` and the `release`
+  environment, with tokens disallowed.
 
 ### Minor and major releases
 
@@ -201,12 +284,12 @@ release.
 ```text
 version set (the workflow) ─▶ verify ─▶ pack the public package train ─▶ standalone consumer proof
                                                                                   │
-          tag and release (the workflow) ◀─ publish the exact train (the workflow) ◀─┘
+  publish the release ◀─ verify, promote ◀─ approval on npm ◀─ stage ◀─ record ◀──────┘
 ```
 
-Steps 2 to 4 also run in CI on every pull request and on `main`, and CI publishes each proven train to
+Steps 2 to 4 also run in CI on every pull request and on `main`, and CI stages each proven train on
 a disposable registry (`package-publication`), never the real one. The release workflow repeats them
-on the release commit before it publishes anything.
+on the release commit before it records anything.
 
 ## The public package train
 
@@ -397,19 +480,21 @@ at all.
 
 1. **The gate.** Its `prepare` job runs the same credential-free gate as CI (build, reproduce,
    consume) on the release commit and hands the proven release on as a workflow artifact, with its
-   manifest's SHA-256.
-2. **The publish step.** The `publish` job builds and installs nothing. It downloads the artifact,
-   records the release commit and a draft release (all reversible), then runs
-   `scripts/publish-package-train.ts` phase by phase: `stage`, `await`, `verify`, `promote`. Only this
-   step may hold the first publication's stage-only token, `NPM_STAGE_TOKEN`; every later release
-   uses npm trusted publishing and holds no token at all.
-3. **The publication record** is attached to the release, and it and the promotion record are kept
-   as artifacts of the run.
+   train manifest's and release manifest's SHA-256.
+2. **The publish job** builds and installs nothing. It downloads the artifact, records the release on
+   GitHub (the draft, the branch and the tag), then runs `scripts/publish-package-train.ts` phase by
+   phase: `stage`, `await`, `verify`, `promote`. Only the staging and promoting steps may hold the
+   first publication's stage-only token, `NPM_STAGE_TOKEN`; every later release uses npm trusted
+   publishing and holds no token at all. The staging evidence is restored from the draft release
+   before `stage` and kept there after `stage` and `await`, whatever their outcome, so a new run
+   resumes instead of staging anything twice. `promote` takes the classification the release
+   manifest sealed.
+3. **The records.** The staging evidence, the publication record and the promotion record are
+   attached to the release when it is published, and kept as artifacts of the run.
 
-ADR 0108 splits this one job into the five jobs of §3, keeps the staging evidence in the draft
-release, and takes the pre-release classification from the signed release manifest. Until the
-release automation is rebuilt that way, the interim step runs every phase in the one job, and
-publishing stays disabled ([Releasing a version](#releasing-a-version)).
+ADR 0108 splits the publish job into the jobs of §1, so that signing the release authorization holds
+its own permission, and mints the release App's token per job. Until the release automation is
+finished that way, publishing stays disabled ([Releasing a version](#releasing-a-version)).
 
 ### What the publication tool does
 

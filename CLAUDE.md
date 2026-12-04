@@ -144,8 +144,8 @@ ever disagree:
   the real registry. The real publication is the `Release Ekklesia` workflow only; never run
   `scripts/publish-package-train.ts` or `scripts/release.ts` against the real registry or repository
   without the user's explicit intent.
-- `pnpm test:release-automation` — runs every phase of the release automation against a disposable
-  Gitea whose `main` is protected like the real one (Docker). Run it for any change to
+- `pnpm test:release-automation` — runs every phase of the release automation against a fake GitHub
+  with the real rulesets and the npm staging registry (Docker). Run it for any change to
   `scripts/release*.ts`, `.github/workflows/release.yml`, or the version files they edit.
 - `pnpm doctor` — read-only local readiness report. Never treat it as a substitute for `pnpm
   verify` or the integration suite.
