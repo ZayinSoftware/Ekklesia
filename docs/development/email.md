@@ -145,6 +145,13 @@ win; the two are never merged (`resolveMailSource`, `core/src/mail/source.ts`).
   so a timed-out send never continues in the background.
 - **The sender name** is the owner's, or, when they set none, the installation's name when it is a
   valid display name; otherwise the address alone. A name never fails a send.
+- **The owner's controls** are Settings → Email's routes
+  ([api.md](api.md#settings--email-adr-0107)): read, save, remove, discard an unresolved change, and
+  send a test message. The password is write-only: no answer says more than whether one is set.
+- **The test message** (`core/src/mail/test-message.ts`) is fixed text, sent through whichever source
+  is in use to the owner's own verified sign-in address, at most 3 an hour. Its attempt is recorded
+  durably before the relay is reached (`settings.mail.test`), and its result after
+  (`settings.mail.test.result`: `delivered`, `rejected`, `not-sent` or `unknown`, with a fixed code).
 
 ## The sender is host-owned
 
@@ -209,6 +216,13 @@ proves message delivery, the host-owned sender on the wire, authentication and i
 rejected mailbox, a refused connection, a silent server hitting its deadline, and a `starttls`
 transport refusing to continue when the upgrade is not offered.
 
+`apps/api/tests/installation-mail.integration.ts` runs Settings → Email against two in-process relays
+that demand STARTTLS with a certificate from a test CA, listening on an address Dashboard mail's own
+rules allow: save relay A and the test message reaches it; save relay B, keeping the password, and a
+password-reset email reaches it; remove the settings and the next send is `MAIL_NOT_CONFIGURED`. One
+canary password is searched for in every response, everything the process printed, every audit
+record, every delivered message, and Doctor's text and JSON, and found only in `mail.json`.
+
 **No test sends real email and no live credential exists in this repository or in CI.**
 
 ## What the platform actually sends
@@ -217,6 +231,7 @@ transport refusing to continue when the upgrade is not offered.
 | --- | --- | --- |
 | Verify your Ekklesia email address | a new account signs in unverified, or asks for a resend | one link, an expiry sentence, and ignore-if-unexpected wording |
 | Reset your Ekklesia password | someone asks to recover an account | one link, an expiry sentence, and a note that the current password still works |
+| Test message | the owner presses **Send test message** in Settings → Email | fixed text saying email works; nothing from the request or the settings |
 
 Both are plain text and HTML, both are generic Ekklesia templates with no branding and no marketing
 content, and both are built in `core/src/identity/notifications.ts` — which knows a recipient, a

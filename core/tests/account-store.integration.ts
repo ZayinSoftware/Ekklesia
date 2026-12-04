@@ -247,6 +247,22 @@ describe.sequential("live Core account store", () => {
     expect(await store.readAccount(nobody)).toBeUndefined();
   });
 
+  it("reads a person's sign-in address for the test message only while it is verified", async () => {
+    // ADR 0107 §5: Settings → Email's test goes to the owner's own verified address, read here.
+    expect(await store.readVerifiedEmail(ada)).toBe("ada@example.test");
+    await safeQuery(admin, "update ekklesia_core_user set email_verified = false where id = $1", [
+      ada,
+    ]);
+    try {
+      expect(await store.readVerifiedEmail(ada)).toBeUndefined();
+    } finally {
+      await safeQuery(admin, "update ekklesia_core_user set email_verified = true where id = $1", [
+        ada,
+      ]);
+    }
+    expect(await store.readVerifiedEmail(nobody)).toBeUndefined();
+  });
+
   it.each([
     ["appearance", "light"],
     ["appearance", "dark"],

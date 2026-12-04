@@ -92,6 +92,7 @@ No real values are shown here — configure per environment and never commit the
 | `POST /api/v1/accounts/display-names` | Ekklesia | Up to 100 Accounts' display names, through Core's resolver, for `core.accounts.display-names.read` (ADR 0097 §4). See [Administrative Account reads](#administrative-account-reads-adr-0097). |
 | `GET /api/v1/permissions`, `GET /api/v1/scope-choices` | Ekklesia | The permission catalog, and the scopes a manager may choose for one management permission (ADR 0097 §7–§8). Metadata and choices, never authority. See [Authorization](authorization.md#the-permission-catalog-and-scope-choices-adr-0097). |
 | `GET /api/v1/dashboard/settings` | Ekklesia | The Settings sections the viewer may open, and the access flags (ADR 0061, ADR 0097 §9). Presentation hints only. See [Settings sections](#settings-sections). |
+| `GET\|PUT\|DELETE /api/v1/installation/mail`, `POST /api/v1/installation/mail/{test,discard}` | Ekklesia | Settings → Email (ADR 0107, ADR 0102 §10): the installation's outbound email, read, saved, removed and tested without a restart. The platform owner only. The password is write-only; the test message is fixed text to the owner's own verified address, at most 3 an hour. See [Settings → Email](#settings--email-adr-0107). |
 | `GET\|POST\|PATCH\|PUT\|DELETE /api/v1/roles*`, `/api/v1/role-assignments*` | Ekklesia | Role and assignment administration, gated by `core.authorization.roles.manage` (roles) or `core.authorization.roles.assign` (assignments, held unscoped or at a scope, ADR 0095; either reads roles), and each change by ADR 0076 §6 (ADR 0091). A scoped assigner's listing answers `503 {"code":"SCOPE_COVERAGE_UNAVAILABLE"}` when their coverage cannot all be known from their own scopes. Nothing new is given while a permission it involves is suspended (`409 ROLE_PERMISSION_NOT_ACTIVE`, ADR 0091 §5). See [Authorization](authorization.md#role-and-assignment-http-api). |
 | `/api/v1/modules/<module-id>/*` | Installed modules | Every route an installed module registered during its `register` hook, gated by that route's own declared permission. See [Module HTTP routes](#module-http-routes). |
 | `GET /api/v1/module-realtime/<module-id>/<channel>` | Installed modules | Snapshot-first Server-Sent Events for one registered module-local channel, gated by that channel's declared permission. See [Module realtime](#module-realtime). |
@@ -1066,17 +1067,56 @@ own `/display/setup` and `/display/<module-id>` routes are.
 
 ## Outbound email
 
-There is **no HTTP API for it**, deliberately
+There is **no HTTP API for sending**, deliberately
 ([ADR 0037](../architecture/decisions/0037-host-provided-outbound-email.md)). Email is a runtime
 capability trusted server-side features call, not a resource the platform exposes: an authenticated
-send endpoint is an open relay with extra steps, so no route exists and no route file imports the
-mail module. A test asserts both.
+send endpoint is an open relay with extra steps. The one route file that reaches the mail module is
+Settings → Email's (below), and its only send is Core's fixed test message to the owner's own
+address. `core/tests/mail-boundaries.test.ts` asserts both.
 
 Host configuration is `EKKLESIA_SMTP_HOST`, `EKKLESIA_SMTP_PORT`, `EKKLESIA_SMTP_SECURITY`,
 `EKKLESIA_SMTP_USERNAME`/`EKKLESIA_SMTP_PASSWORD` (optional as a pair), `EKKLESIA_SMTP_FROM_ADDRESS`,
 and `EKKLESIA_SMTP_FROM_NAME`. Absent `EKKLESIA_SMTP_HOST` means this installation sends no email,
 which is a complete deployment. None of these values ever reaches a module, a browser bundle, a
 diagnostic, or an API response. See [Outbound email](email.md).
+
+### Settings → Email (ADR 0107)
+
+`apps/api/src/installation-mail-routes.ts` is the owner's control over Dashboard mail
+([email.md](email.md#dashboard-mail-settings--email)). Every route is the **platform owner's alone**,
+through the one owner gate (`apps/api/src/platform-owner-gate.ts`: `403 AUTHORIZATION_DENIED` for
+anyone else, a sanitized `503` when the principal or ownership can't be determined), behind the
+cross-site refusal. A mutation also needs a trusted `Origin` and fits the platform body limit. Every
+answer is `no-store`.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/installation/mail` | `{source, editable, status, revision, settings, fault?, pending?}`. `source` is `host` (the server's `EKKLESIA_SMTP_*`, which win: shown read-only), `dashboard`, or `none` (no mail directory). `settings` never has the password, only `passwordSet`. |
+| `PUT /api/v1/installation/mail` | Saves the settings against the `revision` the owner read (`null` for none): `host`, `port`, `security`, `username`, `password`, `fromAddress`, `fromName`, `heloName`. An omitted `password` keeps the saved one, `null` clears it, and a string sets it. Answers the new view. |
+| `DELETE /api/v1/installation/mail` | Removes the settings, against `{revision}`. Answers the new view. |
+| `POST /api/v1/installation/mail/discard` | Discards an **unresolved** change (`{changeId}`): recorded `discarded`, which never authorizes anything. Anything else pending is `409 MAIL_CHANGE_NOT_UNRESOLVED`. |
+| `POST /api/v1/installation/mail/test` | Sends Core's fixed test message to the owner's own verified sign-in address, through whichever source is in use. The body must be empty. Answers `200 {attempt, result, code?}`, `result` being `delivered`, `rejected`, `not-sent` or `unknown`. |
+
+A save or removal goes through Core's one store and its recorded transition; nothing restarts. Its
+refusals are fixed codes: `400` for a setting Core refuses (its `MailConfigError` code) or
+`MAIL_PASSWORD_MISSING`; `409` for `MAIL_REVISION_STALE`, `MAIL_CHANGE_PENDING`,
+`MAIL_DIRECTORY_NOT_READY`, `MAIL_NOTHING_TO_CLEAR`, `MAIL_CHANGE_ABANDONED`,
+`MAIL_MANAGED_ON_SERVER` (host source) and `MAIL_DASHBOARD_UNAVAILABLE` (no directory); `503` when
+the change could not be recorded or written. No answer, error or record carries the password or a
+value Core refused.
+
+**The test message** is checked in this order, and nothing is attempted, counted or recorded until the
+last step:
+1. No usable mail (`none`, or Dashboard mail whose gate refuses): `409 MAIL_NOT_CONFIGURED`.
+2. The owner's sign-in address isn't verified: `409 MAIL_TEST_RECIPIENT_UNVERIFIED`.
+3. The installation's limit, 3 an hour in this process: `429 MAIL_TEST_RATE_LIMITED` with
+   `Retry-After`, before anything connects.
+4. The attempt is recorded (`settings.mail.test`), durably, before the relay is reached; if it can't
+   be, `503 MAIL_AUDIT_UNAVAILABLE` and nothing is sent. Its result follows
+   (`settings.mail.test.result`).
+
+`apps/api/tests/installation-mail-routes.test.ts` covers each answer with fakes;
+`apps/api/tests/installation-mail.integration.ts` runs the real store against two STARTTLS relays.
 
 ## Module HTTP routes
 

@@ -22,6 +22,17 @@ save in **Settings → Email** live. Compose mounts `EKKLESIA_MAIL_HOST_DIR` (de
 Migration `0025_security_audit_mail_applied` adds one partial index to the security audit. No
 permission or module contract changes.
 
+## Settings → Email's API (ADR 0107, slice S5b)
+
+**For operators:** nothing to do. The API adds the platform owner's routes for Dashboard mail
+(`/api/v1/installation/mail`, with `test` and `discard`): save, change and remove the relay without a
+restart, and send a fixed test message to the owner's own verified address, at most 3 an hour. The
+Dashboard page that uses them follows separately. Host-configured mail (`EKKLESIA_SMTP_*`) still takes
+precedence and is shown read-only.
+
+The security audit gains `settings.mail.test` and `settings.mail.test.result`. No migration, and no
+permission or module contract changes.
+
 ## Restore gaps: an acknowledgement covers only an expected truncation (ADR 0102 §15, slice S8a)
 
 **For operators:** after a restore, `pnpm doctor`'s `audit.checkpoints` narrows what an acknowledged
