@@ -32,7 +32,8 @@ concurrency:
 # `installer-part` jobs. Every job reports its own result. Eleven are required checks: the split
 # smoke's two halves individually, so neither needs an aggregate to block a merge, and `installer`,
 # which stands for the installer suite's parts, so the ruleset names one check however many parts
-# the suite runs in.
+# the suite runs in. The exception, for now, is `storage-encryption`: it is new, and joins the
+# required checks once it has passed.
 
 jobs:
   verify:
@@ -498,3 +499,28 @@ jobs:
       - name: Remove this job's CI stacks
         if: always()
         run: bash scripts/ci-sweep.sh --job
+
+  # The storage-encryption check (ADR 0102 §16, slice S10a), proved on a real kernel: real dm-crypt,
+  # a null cipher, btrfs over several devices, bind mounts, mounts nested and mounted over, a loop file
+  # inside an encrypted filesystem, memory, and swap, all built on loop devices, plus this runner's own
+  # disk compared with what lsblk and systemd-detect-virt say about it. The fixture suite in `verify`
+  # (tests/storage-encryption.test.ts) covers the rules; this covers what only a kernel can show. It
+  # needs root and changes the runner's mounts and swap, which a fresh hosted runner allows. It starts
+  # no Docker stack, so it has no stack to sweep. Short, so it is listed last.
+  storage-encryption:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install the tools that build the test storage
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs
+
+      - name: Judge real encrypted, plain, layered and memory storage, and swap
+        run: sudo bash scripts/test-storage-encryption-host.sh

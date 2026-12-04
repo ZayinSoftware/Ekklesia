@@ -61,6 +61,20 @@ describe("host configuration loading", () => {
     expect(loadHostConfiguration({ EKKLESIA_MODULES_DIR: "" }).modulesDirectory).toBe("");
   });
 
+  it("carries the installation report's file verbatim, and nothing when it is unset", () => {
+    expect(loadHostConfiguration({}).installationReportFile).toBeUndefined();
+    expect(
+      loadHostConfiguration({
+        EKKLESIA_INSTALLATION_REPORT_FILE: "/run/ekklesia/installation-report.json",
+      }).installationReportFile,
+    ).toBe("/run/ekklesia/installation-report.json");
+    // Validated by the report's reader, which refuses a relative path rather than resolving it.
+    expect(
+      loadHostConfiguration({ EKKLESIA_INSTALLATION_REPORT_FILE: "report.json" })
+        .installationReportFile,
+    ).toBe("report.json");
+  });
+
   it("carries every object-storage field the storage passes established", () => {
     const host = loadHostConfiguration(productionEnvironment);
 
