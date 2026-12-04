@@ -3,6 +3,7 @@
 # disposable instances that exist only for this run. CI runs it; it is safe on a workstation.
 #
 #   bash scripts/test-installer.sh
+#   EKKLESIA_INSTALLER_PART=builder bash scripts/test-installer.sh   # one part only
 #
 # It tests the COMMITTED state of this checkout: a shallow clone of HEAD is what the installer runs
 # from and builds, exactly as an operator's clean checkout would be. Uncommitted changes are not tested.
@@ -40,6 +41,26 @@ cd "$repository_root"
 source "$repository_root/scripts/lib/ci-project.sh"
 # shellcheck source=scripts/lib/listing.sh
 source "$repository_root/scripts/lib/listing.sh"
+
+# The suite has three parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
+# and its own Docker daemon. Each part makes every instance it uses itself:
+#   lifecycle  the refusals; instance A killed at every step and re-run; B beside A; credentials and
+#              limits; discard (B and C); and the damaged installation E, with A's owner last;
+#   builder    the image builder (F and G);
+#   releases   the release server, release composition (R), first modules and first use (M), and
+#              networking (X, Y and M through their proxies).
+# EKKLESIA_INSTALLER_PART names one; unset, or `all`, runs every part in one run, in the order below.
+part="${EKKLESIA_INSTALLER_PART:-all}"
+case "$part" in
+all | lifecycle | builder | releases) ;;
+*)
+  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder or releases." >&2
+  exit 2
+  ;;
+esac
+# runs_part <part>: whether this run proves that part. Its blocks below are deliberately not indented,
+# so the sections inside them keep their lines.
+runs_part() { [[ "$part" == all || "$part" == "$1" ]]; }
 
 # Unique per invocation, and findable by run and job if this script is killed before its trap runs
 # (scripts/lib/ci-project.sh, scripts/ci-sweep.sh). Each instance's Compose project is this name with
@@ -128,7 +149,7 @@ cleanup() {
   if ((harness_built)); then
     docker image rm --force "$harness_image" >/dev/null 2>&1 || true
   fi
-  echo "test-installer: finished in $(($(date +%s) - started)) s, status ${status}."
+  echo "test-installer: part ${part} finished in $(($(date +%s) - started)) s, status ${status}."
   exit "$status"
 }
 trap cleanup EXIT INT TERM
@@ -267,6 +288,8 @@ answers_for "$f" "BUILDER=${interrupt_builder}"$'\n' | sed "/^BUILDER=${builder}
 answers_for "$g" "BUILDER=${interrupt_builder}"$'\n'"BUILD_MEMORY=3G"$'\n' | sed "/^BUILDER=${builder}\$/d" |
   put "${stage}/answers/g-interrupt.env"
 
+if runs_part lifecycle; then
+
 # --- Refusals before anything is made ------------------------------------------------------------
 
 step "Refusals before anything is made"
@@ -403,10 +426,12 @@ expect_output "an unexpected module" "The installer never repairs, replaces or a
 hrun rmdir "${state_root}/${a}/modules/stray"
 pass "no modules is a selection recorded explicitly: a module in storage the record does not name is refused"
 
+fi # lifecycle
+if runs_part builder; then
+
 # --- The builder ---------------------------------------------------------------------------------
 
 step "The image builder: limited, marked, locked, never adopted"
-host builder "$builder" 4294967296 200000 "$etc_root"
 docker run --detach "${label[@]}" --name "buildx_buildkit_${foreign_builder}0" --network none \
   --entrypoint sleep "$postgres_image" 600 >/dev/null
 installer f-foreign-builder 1 install --answers "${stage}/answers/f-foreign.env"
@@ -446,8 +471,13 @@ host builder-interrupted-build "${stage}/answers/f-interrupt.env" "${stage}/answ
   "$interrupt_builder" "$f" "${stage}/runs/builder-interrupted.log" "${stage}/runs/builder-interrupted-other.log"
 host builder-lock-spans-build "${stage}/answers/f.env" "$etc_root" "$builder" "${state_root}/${f}" \
   "${stage}/runs/builder-lock-spans-build.log"
+# The shared builder, made by the first install that used it (F's, in this part alone), with its limits.
+host builder "$builder" 4294967296 200000 "$etc_root"
 installer f-discard 0 discard --answers "${stage}/answers/f.env" --confirm "$f"
 installer g-discard 0 discard --answers "${stage}/answers/g-interrupt.env" --confirm "$g"
+
+fi # builder
+if runs_part lifecycle; then
 
 # --- Instance B beside A -------------------------------------------------------------------------
 
@@ -636,6 +666,9 @@ pass "an install interrupted while creating its directories, after its secrets, 
 pass "discard refuses, and removes nothing, when whether an owner exists cannot be established: no configuration, or a migrated database missing an Account table"
 pass "a discard killed while it held the account fence removed nothing"
 
+
+fi # lifecycle
+if runs_part releases; then
 
 # --- Release composition (S2a) -------------------------------------------------------------------
 
@@ -1069,15 +1102,16 @@ stand_in_client() {
 }
 
 # A host name another installation under the root uses, in another role, is refused before anything is
-# made: from its `network` file, and from its env file as an installation made before S3a has.
-answers_for "$x" "PROXY=existing"$'\n' | sed "s/^STORAGE_HOSTNAME=.*/STORAGE_HOSTNAME=${a}.installer.test/" |
+# made: from its `network` file, and from its env file as an installation made before S3a has. The
+# other installation is R, the installation this part makes first.
+answers_for "$x" "PROXY=existing"$'\n' | sed "s/^STORAGE_HOSTNAME=.*/STORAGE_HOSTNAME=${r}.installer.test/" |
   put "${stage}/answers/x-taken.env"
 installer x-hostname-taken 1 install --answers "${stage}/answers/x-taken.env"
-expect_output "a used host name" "${a}.installer.test is already a host name of ${a}"
-hrun mv "${etc_root}/${a}/network" "${stage}/network-a"
+expect_output "a used host name" "${r}.installer.test is already a host name of ${r}"
+hrun mv "${etc_root}/${r}/network" "${stage}/network-r"
 installer x-hostname-taken-before-s3a 1 install --answers "${stage}/answers/x-taken.env"
-expect_output "a used host name, before S3a" "${a}.installer.test is already a host name of ${a}"
-hrun mv "${stage}/network-a" "${etc_root}/${a}/network"
+expect_output "a used host name, before S3a" "${r}.installer.test is already a host name of ${r}"
+hrun mv "${stage}/network-r" "${etc_root}/${r}/network"
 answers_for "$x" "PROXY=existing"$'\n' | sed "s/^HOSTNAME=.*/HOSTNAME=dashboard.${m}.installer.test/" |
   put "${stage}/answers/x-taken-dashboard.env"
 installer x-dashboard-taken 1 install --answers "${stage}/answers/x-taken-dashboard.env"
@@ -1190,6 +1224,9 @@ docker rm --force "${project}-proxy-${y##*-}" >/dev/null
 docker rm --force "${project}-proxy-${x##*-}" >/dev/null
 pass "discarding an existing-proxy installation disconnects its proxy, removes its ingress network, and with its configuration releases its host names"
 
+fi # releases
+if runs_part lifecycle; then
+
 # --- Damaged installations ------------------------------------------------------------------------
 
 step "Instance E: refusals on a running and on a damaged installation"
@@ -1254,13 +1291,16 @@ installer a-status 0 status --answers "${stage}/answers/a.env"
 expect_output "status" "Steps to do:   none"
 pass "discard refuses once an owner exists, and leaves the instance running"
 
+fi # lifecycle
+if runs_part releases; then
 caller_environment=(-e "OWNER_PASSWORD=${owner_password}")
 host owner-password-absent "$etc_root" "$state_root" "${stage}/runs" "${stage}/answers" -- "${instances[@]}"
 caller_environment=()
 pass "the owner's password, given once on standard input, is written nowhere the installer writes or starts"
+fi # releases
 
 [[ "$(hrun stat -c '%a %U:%G %n' "$etc_root" "$state_root")" == "$roots_before" ]] ||
   fail "the installer changed a root directory it did not create."
 pass "the roots, which existed before, are exactly as they were after every install and discard"
 
-echo "test-installer: ${runs} installer runs."
+echo "test-installer: part ${part}: ${runs} installer runs."
