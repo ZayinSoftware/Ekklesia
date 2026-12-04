@@ -4,7 +4,9 @@
   design on 2026-12-04:
   - architecture approved in principle;
   - D1 to D4 and D7 to D9 approved with corrections;
-  - D5 and D6 not approved.
+  - D5 and D6 not approved;
+  - D13 approved the same day: the first npm release targets Core 0.2.11. Its timing is a separate
+    decision, and publication is not authorized.
 
   The decisions marked *(proposed)* below await the maintainer. Publishing stays disabled (ADR 0105
   §3) until the maintainer authorizes enabling it and approves the first release.
@@ -271,7 +273,9 @@ subjects, which now read GitHub's merge and squash subjects.
   branch must name the checkout's commit, and the manifest must name it too. New: the release must
   be published and immutable. A stale read is refused, not retried forever.
 - Trust ends at GitHub and its TLS, documented in `docs/development/security.md` and
-  `deploy/README.md`. Verifying GitHub's release attestation is tracked in #7.
+  `deploy/README.md`. Anyone with Write on this repository can publish a release on an existing tag
+  (§17), so D15 decides whether the first release already requires an attestation made by the
+  release workflow (#7).
 
 ### 12. First-party module compatibility without an override (maintainer: D5 not approved; proposed: D12)
 
@@ -329,19 +333,53 @@ The required jobs `release-automation`, `package-publication` and `installer` ke
 weekly, read-only drift check against real GitHub is never a required check. Its name is agreed with
 the maintainer.
 
-### 16. What this ADR does not decide
+### 16. The first release's version, and what this ADR does not decide
 
-- **The first GitHub release's version** *(proposed, D13)*: Core 0.2.11, an ordinary patch release
-  from `main`, made after the pipeline's dry runs and the maintainer's approval of its contents.
-  - 0.2.11 is inside every published first-party range (Signage 0.3.0: platform `>=0.2.10 <0.3.0`,
-    moduleSdk `>=0.2.6 <0.3.0`).
-  - No technical constraint requires 0.3.0.
-  - 0.3.0 keeps its Stage 2 gates (Stage 2, both parts of Stage 2.5, Signage compatibility).
-  - No development line moves, and no module range moves to 0.3.x.
+**The first GitHub and npm release targets Core 0.2.11** (maintainer, D13): an ordinary patch
+release from `main`.
+- 0.2.11 is inside every published first-party range (Signage 0.3.0: platform `>=0.2.10 <0.3.0`,
+  moduleSdk `>=0.2.6 <0.3.0`).
+- No technical constraint requires 0.3.0, which keeps its Stage 2 gates (Stage 2, both parts of
+  Stage 2.5, Signage compatibility).
+- No development line moves, and no module range moves to 0.3.x.
+
+Not decided here:
+
+- When 0.2.11 is released, and what it carries. That is the maintainer's separate decision, made
+  after the pipeline's dry runs; publication is not authorized by this ADR.
 - Enabling publishing: the guard step is removed only by a pull request the maintainer authorizes,
   after the settings in §2, §4 and §5 are in place and a dry run on `main` is green.
 - Signage's next platform floor (D14), decided in the pull request that moves Signage to the npm
   packages.
+
+### 17. What GitHub's Write role still allows (maintainer: residual authority; proposed: D15)
+
+Write on this repository, which the shared automation account and every other collaborator may hold,
+includes release management that no ruleset removes. Tag protection alone does not prevent every
+release-related mutation. Each remaining authority, and the defense:
+
+| Write can | Effect | Defense |
+| --- | --- | --- |
+| Dispatch `Release Ekklesia`, or re-run its jobs | Would run the privileged jobs | Every job refuses unless both the actor and the triggering actor are listed maintainers, before any secret, OIDC token or App token is used. The automation account is never listed. |
+| Push branches and run their workflows | None on a release | The `release` environment admits only `main`. Changes to the pipeline on `main` need the maintainer's review (§2). |
+| Create a tag, or a release that would create one | None | Only the release App may create `v*` tags (§4, D10). |
+| Create, edit or delete draft releases and their assets | Could alter or delete the in-flight draft, or the stage IDs recorded on it | Drafts are never trusted. `finalize` checks every asset against the digests in `prepare`'s job outputs and stops on any difference. Stage IDs only steer resumption: npm approval and provenance decide what is released. A deleted draft is recreated by the next run. |
+| Publish a draft, or create and publish a release, for a `v*` tag that already exists, including a spent version's tag | A published, immutable release the workflow did not make | `finalize` refuses a release it did not make, so that version is spent. Installers can only tell such a release apart by an attestation the release workflow made (D15). |
+| Delete a published release | Installers can no longer find it. The tag, its reserved name and the npm packages stay | Not preventable with Write. Found by the installer's refusal and the weekly drift check; fixed forward with the next version. |
+| Edit a published release's title, notes or pre-release flag | Misleading notes. Promoting a pre-release lets it install without `PRERELEASE=yes` | Not preventable with Write; promotion is a maintainer action the installer honours. What an installer verifies comes from the immutable assets. |
+| Delete workflow artifacts, read logs | A deleted artifact stops a resume | Availability only: `prepare` seals byte-identical output again. Logs and summaries hold no secret. |
+| Change environments, their secrets, rulesets or Actions settings | None | These need admin. |
+
+*(proposed, D15)* Whether the first release already requires a workflow-made attestation:
+
+- **(a) Recommended.** After `verify` passes, `finalize` signs a build-provenance attestation for
+  the release manifest and every asset with the workflow's identity (`release.yml@refs/heads/main`,
+  Sigstore), attaches it, then publishes. The installer verifies it with a pinned verifier and trust
+  root before it trusts anything else (#7). A release published through Write alone then fails, and
+  so does one built by a run that never finished, because it is signed only after verification.
+- **(b)** The first release keeps D8 as decided: SHA-256 digests only, with the trust boundary
+  documented as "anyone with Write on this repository can publish a release installers accept",
+  until #7 lands.
 
 ## Consequences
 
@@ -383,5 +421,6 @@ the maintainer.
   configuration choose a release server.
 - **A real sandbox repository for tests.** Rejected: test tags on immutable releases are reserved
   forever, and CI would need a write token.
-- **Verifying release attestations now.** Deferred to #7: it needs a pinned Sigstore verifier and
-  trust root in the installer.
+- **GitHub's own release attestation as the installer's trust.** Not enough on its own: GitHub
+  signs whatever a writer published. An attestation made by the release workflow's identity is what
+  separates a real release (D15).
