@@ -56,6 +56,7 @@ S3a is built in parts:
 | `PRIVATE` | `yes`, `no` | `yes`: never public unless chosen |
 | `PUBLIC_HOSTNAMES` | exactly the installation's host names | none; required for a public path (§6) |
 | `PROXY_GROUP` | the group whose members may open the routing socket of `PROXY=other` (§12) | none; required for `other` |
+| `PROXY_PORTS` | the ports the operator's proxy listens on besides 80 and 443, for private mode's check (§12) | none |
 | `CERTIFICATES`, `DNS_PROVIDER` | S3b | — |
 
 - **Recorded.** The answers are kept in the instance's `network` file. An install run never changes
@@ -247,10 +248,17 @@ fewer. A public path is a proxy with `PRIVATE=no`, and starting an existing tunn
     marker.
   - It is made under a temporary name and renamed, so an interrupted run leaves nothing to adopt.
 - **Checked on every run, on the host.**
-  - The directory's and the socket's owner, numeric group and mode, so a container whose root is not
-    the host's root (user-namespace remapping) is refused.
-  - Anything else in the directory, a link, or another owner is refused, never repaired. A loosened
-    mode is set back.
+  - The directory's, every entry's and the socket's owner, numeric group and mode. A container whose
+    root is not the host's root (user-namespace remapping) would make the socket with another owner,
+    and is refused.
+  - Every directory above it is root's and writable by root alone, or has the sticky bit.
+  - **Foreign** (anything else in the directory, a link, an entry not root's, an unsafe directory
+    above): never trusted or changed. The routing service is fenced (stopped) and the run stops.
+  - **Drifted** (root's, with another group or mode): fenced first, then set back, and the routing
+    service starts again over a socket it makes anew.
+- **A Docker daemon on this host,** shown rather than assumed. Before anything is made, a file the run
+  writes, with `PROXY_GROUP`'s id as its group, must read back the same, owner and group included,
+  through a bind mount. A remote daemon, or one remapping ids, is refused.
 - **The group.** `PROXY_GROUP` is recorded by its number. Root's group is refused, and a run that
   names another is refused.
 - **Trusted-proxy authority.** Membership in `PROXY_GROUP` is trusted-proxy authority. The routing
@@ -259,10 +267,12 @@ fewer. A public path is a proxy with `PRIVATE=no`, and starting an existing tunn
   network are not trusted.
 - **Nothing is published,** so the Docker version and the host's firewall play no part.
 - **Private mode.** The operator's proxy runs on this host, so its listeners are the host's. With
-  `PRIVATE=yes`, every TCP listener on ports 80 and 443 must be on a private address. One bound to
-  every address passes only when every address of the host is private.
-  - **The limit, stated:** other ports are not inspected. A proxy on another port is the operator's to
-    keep private.
+  `PRIVATE=yes`, every TCP and UDP listener on ports 80 and 443 (UDP 443 is HTTP/3), and on the ports
+  the operator names in `PROXY_PORTS`, must be on a private address. One bound to every address
+  passes only when every address of the host is private.
+  - **The limit, stated, in every run's report:** this verifies the local listeners on those ports
+    alone. The proxy's other ports, and exposure beyond this host (a firewall, NAT, port forwarding),
+    are the operator's. The run never claims more.
 - **Readiness.**
   - **Local:** checked through the socket itself.
   - **External:** from the host by the installation's host names, as §5 says.

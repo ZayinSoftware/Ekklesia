@@ -703,16 +703,34 @@ installer h-after-fault-ingress 0 install --answers "${stage}/answers/h.env"
 expect_output "H, after an interrupted ingress step" "Local readiness: verified through the routing endpoint."
 pass "killed in its ingress step, the next run finishes it"
 
-# The endpoint is never adopted or repaired around something unexpected: a stray file is refused,
-# a loosened mode is set back.
+# The endpoint is never adopted or repaired around something foreign: the routing service is fenced
+# (stopped, so no one reaches H through it) and the run stops, changing nothing in it. Something of
+# root's that drifted is fenced first, then set back, and the routing service starts again.
+routing_running() { [[ "$(docker inspect --format '{{.State.Running}}' "ekklesia-${h}-routing-1" 2>/dev/null)" == true ]]; }
 hrun touch "$(endpoint_of "$h")/stray"
 installer h-stray 1 install --answers "${stage}/answers/h.env"
-expect_output "a stray file in the endpoint" "holds something other than this installation's marker, its CA and its socket"
+expect_output "a stray file in the endpoint" "the routing endpoint holds what is not this installation's, and nothing in it was changed"
+expect_output "a stray file in the endpoint" "stray is not the installation's"
+! routing_running || fail "the routing service still ran after a stray file was found in its endpoint."
 hrun rm "$(endpoint_of "$h")/stray"
+hrun chown 1000 "$(endpoint_of "$h")/ca.crt"
+installer h-foreign-ca 1 install --answers "${stage}/answers/h.env"
+expect_output "another owner's CA copy" "ca.crt is not a file of root's"
+[[ "$(hrun stat -c '%u' "$(endpoint_of "$h")/ca.crt")" == 1000 ]] || fail "the installer changed an entry of another owner's."
+! routing_running || fail "the routing service ran with another owner's entry in its endpoint."
+hrun chown 0 "$(endpoint_of "$h")/ca.crt"
+installer h-after-foreign 0 install --answers "${stage}/answers/h.env"
+routing_running || fail "the routing service did not start again once its endpoint was as it must be."
+[[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer once its endpoint was safe again."
+routing_started="$(docker inspect --format '{{.State.StartedAt}}' "ekklesia-${h}-routing-1")"
 hrun chmod 2777 "$(endpoint_of "$h")"
 installer h-loosened 0 install --answers "${stage}/answers/h.env"
+expect_output "a loosened endpoint" "the routing service is stopped until its endpoint is as it must be."
 [[ "$(hrun stat -c '%a' "$(endpoint_of "$h")")" == 2750 ]] || fail "a loosened endpoint directory was not set back to 2750."
-pass "something unexpected in the endpoint is refused; a loosened mode is set back"
+[[ "$(docker inspect --format '{{.State.StartedAt}}' "ekklesia-${h}-routing-1")" != "$routing_started" ]] && routing_running ||
+  fail "the routing service was not fenced and started again around the loosened endpoint."
+[[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer after its endpoint was set back."
+pass "something foreign in the endpoint, or another owner's entry, fences the routing service and is never changed; a loosened mode is fenced, then set back"
 
 # The group is the installation's own: an install run never changes it, and omitted, the recorded one is used.
 other_answers "$h" "$k_group" | put "${stage}/answers/h-regroup.env"
