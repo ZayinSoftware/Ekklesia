@@ -15,7 +15,6 @@ import {
   earlierReleasesFromFile,
   finalizeRelease,
   git,
-  latestProblem,
   maintainersFromFile,
   makeLatest,
   makeReleaseCommit,
@@ -38,6 +37,7 @@ import {
   STAGING_EVIDENCE,
   sealRelease,
   sha256,
+  tagsProblem,
   unresolvedReleases,
 } from "../scripts/release.ts";
 import {
@@ -1131,10 +1131,16 @@ function evidence(state: ReleaseState, staged: readonly string[]): Buffer {
   );
 }
 
-/** What npm holds once the maintainer approved the train and `promote` ran. */
-async function publishTrain(prepared: Prepared, latest: (name: string) => string | undefined) {
+/** What npm holds once the maintainer approved the train and `promote` ran: by default, a release
+ * on `latest`, or a pre-release on `next` with npm's placeholder keeping `latest` (ADR 0108 §7). */
+async function publishTrain(
+  prepared: Prepared,
+  tags: Record<string, string> = prepared.state.prerelease
+    ? { latest: "0.0.0-stage", next: prepared.state.version }
+    : { latest: prepared.state.version },
+) {
   for (const entry of prepared.manifest.packages) {
-    bench.registry.publish(entry.name, entry.version, entry.integrity, latest(entry.name));
+    bench.registry.publish(entry.name, entry.version, entry.integrity, tags);
   }
   const records = await mkdtemp(path.join(root, "records-"));
   const publication = path.join(records, PUBLICATION_RECORD);
@@ -1478,7 +1484,7 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
 
   it("publishes a pre-release that anyone can read, immutable, with every asset and record", async () => {
     const prepared = await ready();
-    const records = await publishTrain(prepared, () => "0.0.0-stage");
+    const records = await publishTrain(prepared);
     const report = await finalize(prepared, records);
     expect(report).toMatchObject({ prerelease: true, status: "released", tag: "v0.2.11" });
     const published = await pages<ReleaseObject>(env({ token: undefined }), "/releases", {
@@ -1506,7 +1512,7 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
 
   it("makes a release GitHub's latest, and is safe to run again", async () => {
     const prepared = await ready({ prerelease: false });
-    const records = await publishTrain(prepared, () => "0.2.11");
+    const records = await publishTrain(prepared);
     await finalize(prepared, records);
     expect(repositoryState().latestReleaseId).not.toBeNull();
     // A rerun's records have other bytes: the first ones stay, and nothing changes.
@@ -1517,9 +1523,9 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     await expect(finalize(prepared, records)).resolves.toMatchObject({ status: "released" });
   });
 
-  it("publishes nothing while a package is missing, or latest is not where the release leaves it", async () => {
+  it("publishes nothing while a package is missing, or a tag is not where the release leaves it", async () => {
     const prepared = await ready({ prerelease: false });
-    const records = await publishTrain(prepared, () => "0.0.0-stage");
+    const records = await publishTrain(prepared, { latest: "0.0.0-stage" });
     expect(await refusal(finalize(prepared, records))).toMatch(
       /latest tag is 0\.0\.0-stage, not a release at or above 0\.2\.11/u,
     );
@@ -1530,9 +1536,21 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     expect(repositoryState().releases.every((release) => release.draft)).toBe(true);
   });
 
+  it("publishes no pre-release while it holds latest or next does not name it (ADR 0108 §7)", async () => {
+    const prepared = await ready();
+    const records = await publishTrain(prepared, { latest: "0.2.11", next: "0.2.11" });
+    expect(await refusal(finalize(prepared, records))).toMatch(
+      /latest tag names the pre-release 0\.2\.11; only next may/u,
+    );
+    bench.registry.reset();
+    await publishTrain(prepared, { latest: "0.0.0-stage" });
+    expect(await refusal(finalize(prepared, records))).toMatch(/next tag is unset/u);
+    expect(repositoryState().releases.every((release) => release.draft)).toBe(true);
+  });
+
   it("refuses a promotion record that classifies the release differently from its manifest", async () => {
     const prepared = await ready();
-    const records = await publishTrain(prepared, () => undefined);
+    const records = await publishTrain(prepared);
     await writeFile(
       records.promotion,
       JSON.stringify({
@@ -1549,13 +1567,13 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
   it("refuses without the staging evidence on the draft", async () => {
     const prepared = await prepare();
     await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
-    const records = await publishTrain(prepared, () => undefined);
+    const records = await publishTrain(prepared);
     expect(await refusal(finalize(prepared, records))).toMatch(/holds no staging-evidence\.json/u);
   });
 
   it("refuses a release that was never recorded", async () => {
     const prepared = await prepare();
-    const records = await publishTrain(prepared, () => undefined);
+    const records = await publishTrain(prepared);
     expect(await refusal(finalize(prepared, records))).toMatch(
       /does not exist: the release was never recorded/u,
     );
@@ -1564,19 +1582,36 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
   it("fails when GitHub does not report the release immutable, after publishing it", async () => {
     bench.github.setImmutableReleases(REPOSITORY, false);
     const prepared = await ready();
-    const records = await publishTrain(prepared, () => undefined);
+    const records = await publishTrain(prepared);
     expect(await refusal(finalize(prepared, records))).toMatch(/is not immutable/u);
   });
 
-  it("moves GitHub's latest release and npm's latest forward only, never to a pre-release", () => {
+  it("moves GitHub's latest release forward only, never to a pre-release", () => {
     expect(makeLatest("0.2.11", true, undefined)).toBe("false");
     expect(makeLatest("0.2.11", false, undefined)).toBe("true");
     expect(makeLatest("0.2.11", false, "v0.2.10")).toBe("true");
     expect(makeLatest("0.2.11", false, "v0.3.0")).toBe("false");
-    expect(latestProblem("p", "0.2.11", "0.2.11", true)).toMatch(/names the pre-release/u);
-    expect(latestProblem("p", "0.0.0-stage", "0.2.11", true)).toBeUndefined();
-    expect(latestProblem("p", "0.3.0", "0.2.11", false)).toBeUndefined();
-    expect(latestProblem("p", "0.2.10", "0.2.11", false)).toMatch(/below 0\.2\.11/u);
+  });
+
+  it("finds npm's tags where option A leaves them: a pre-release on next, never on latest (ADR 0108 §7)", () => {
+    const placeholder = { latest: "0.0.0-stage" };
+    expect(tagsProblem("p", { ...placeholder, next: "0.2.11" }, "0.2.11", true)).toBeUndefined();
+    expect(tagsProblem("p", { latest: "0.2.10", next: "0.3.0" }, "0.2.11", true)).toBeUndefined();
+    expect(tagsProblem("p", placeholder, "0.2.11", true)).toMatch(/next tag is unset/u);
+    expect(tagsProblem("p", { ...placeholder, next: "0.2.10" }, "0.2.11", true)).toMatch(
+      /next tag is 0\.2\.10, not a release at or above 0\.2\.11/u,
+    );
+    expect(tagsProblem("p", { latest: "0.2.11", next: "0.2.11" }, "0.2.11", true)).toMatch(
+      /latest tag names the pre-release 0\.2\.11; only next may/u,
+    );
+    expect(tagsProblem("p", { latest: "0.2.11", next: "0.2.10" }, "0.2.11", false)).toBeUndefined();
+    expect(tagsProblem("p", { latest: "0.3.0" }, "0.2.11", false)).toBeUndefined();
+    expect(tagsProblem("p", { latest: "0.2.10" }, "0.2.11", false)).toMatch(
+      /latest tag is 0\.2\.10, not a release at or above 0\.2\.11/u,
+    );
+    expect(tagsProblem("p", { latest: "0.2.11", next: "0.2.11" }, "0.2.11", false)).toMatch(
+      /next tag names the release 0\.2\.11; only latest may/u,
+    );
   });
 });
 

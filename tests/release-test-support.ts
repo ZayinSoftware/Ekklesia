@@ -170,11 +170,16 @@ export class StandInRegistry {
     );
   }
 
-  /** Publishes `version` of `name` with `integrity`, moving `latest` when told to. */
-  publish(name: string, version: string, integrity: string, latest?: string): void {
+  /** Publishes `version` of `name` with `integrity`, setting the dist-tags it is given. */
+  publish(
+    name: string,
+    version: string,
+    integrity: string,
+    tags: Readonly<Record<string, string>> = {},
+  ): void {
     const entry = this.packages.get(name) ?? { distTags: {}, versions: {} };
     entry.versions[version] = integrity;
-    if (latest !== undefined) entry.distTags.latest = latest;
+    Object.assign(entry.distTags, tags);
     this.packages.set(name, entry);
   }
 

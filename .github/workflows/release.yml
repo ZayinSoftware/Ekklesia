@@ -42,7 +42,8 @@ name: Release Ekklesia
 #   Title, Notes     optional; empty uses a draft release prepared for the tag, or generated
 #                    notes. Notes are Markdown; type \n for a new line. Edit them afterwards.
 #   Pre-release      ticked by default before 1.0. Sealed into the release manifest: the published
-#                    release and npm's `latest` follow the manifest, never later edits.
+#                    release and npm's tags follow the manifest, never later edits. A pre-release
+#                    moves `next`, never `latest` (ADR 0108 §7, option A).
 #   Dry run          checks and builds everything, changes nothing.
 #   Allow modules    normally empty. Names first-party modules (Owner/Repo, comma-separated) that may be
 #                    left unable to run on this release; empty refuses such a release (#153).
@@ -326,8 +327,8 @@ jobs:
           RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
         run: node scripts/release.ts evidence push --file staging-evidence.json
 
-      # Every package byte for byte, read anonymously; then `latest` moves forward only, never to a
-      # pre-release.
+      # Every package byte for byte, read anonymously; then one tag moves forward only: `latest` for
+      # a release, `next` for a pre-release, which never holds `latest` (ADR 0108 §7, option A).
       - name: Verify and promote the packages
         env:
           NPM_STAGE_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}

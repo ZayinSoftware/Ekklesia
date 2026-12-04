@@ -37,7 +37,8 @@ editing of nine package versions, and no tag to make by hand
    ([First-party modules](#first-party-modules)), and **Abandon** unticked.
 6. Run it. Once the release is recorded and its packages are staged, the run waits for you: approve
    the nine staged packages on npmjs.com, signed in with two-factor authentication. The run then
-   verifies them, moves `latest`, and publishes the release. If it stopped waiting first, run it again
+   verifies them, moves `latest` (`next` for a pre-release), and publishes the release. If it stopped
+   waiting first, run it again
    with the same version: it continues from where it stopped.
 7. When it is green, the release is done and verified: read its last step for the release URL.
    Nothing follows: `main` is not changed, and no pull request is opened.
@@ -72,7 +73,7 @@ abandoned, a new version is refused ([Abandoning a version](#abandoning-a-versio
 | | Record | Checks the artifact against `prepare`'s outputs, `main` and every earlier release, then creates the complete **draft** release, `release/v<version>`, and the tag `v<version>`, before anything reaches npm |
 | | Stage, keep the evidence | Stages the nine packages on npm; nothing is public. What was staged is kept in the draft |
 | | Wait for approval | Waits while you approve them on npm. Each approved version is public from that moment |
-| | Verify and promote | Verifies every package byte for byte, anonymously, and moves `latest` forward only |
+| | Verify and promote | Verifies every package byte for byte, anonymously, and moves one dist-tag forward only: `latest` for a release, `next` for a pre-release |
 | | Publish the release | Checks every package and asset again, attaches the records, publishes the release, and reads it back, anonymously, until it is public, immutable and complete |
 
 The version is set in the root and every platform package, and in the standalone fixture's
@@ -89,8 +90,9 @@ A release is not atomic, and the workflow does not pretend it is:
 - **Each package is public from its approval.** npm publishes each staged version when you approve
   it, before the workflow verifies the train or publishes the release. Nine packages are never
   published in one step: an install in between can see some of the new versions and not others. The
-  `latest` dist-tag moves only after all nine verify, so a plain `npm install` of `@ekklesia/*` keeps
-  resolving the previous release until then.
+  `latest` dist-tag (`next` for a pre-release) moves only after all nine verify, so an install of
+  `@ekklesia/*` by that tag keeps resolving the previous version until then. A range, such as
+  `^0.2.11`, selects each newly approved version at once, wherever the tags are.
 - **The release becomes public last,** immutable, once everything verified. Before then it is a draft
   that only writers can see.
 
@@ -102,8 +104,11 @@ whether it is a **pre-release**, the SHA-256 of every train file, every package'
 container images the deploy files pin by digest, and `main`'s rules and the CI evidence it was checked
 against. Every later job checks its artifact against the manifest's SHA-256 from `prepare`'s outputs.
 
-The pre-release classification is the manifest's: the published release and npm's `latest` follow it,
-never the run's inputs or a later edit of the release on GitHub. A new run of a recorded release seals
+The pre-release classification is the manifest's: the published release and npm's tags follow it,
+never the run's inputs or a later edit of the release on GitHub. A pre-release moves `next` and never
+holds `latest`, which npm's deprecated placeholder keeps until the first full release
+([ADR 0108 §7](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md),
+option A). A new run of a recorded release seals
 its own manifest; while the release is a draft it replaces the earlier run's only when both describe
 exactly the same release (version, commits, classification, files, packages and images), and is
 refused otherwise.
@@ -205,7 +210,8 @@ entry into the notes, and remove it in a later pull request.
 - `main` is exactly where it was, still stating its development version, and no pull request was
   opened.
 - `npm view @ekklesia/module-sdk@<version> dist.integrity` matches the release manifest, and every
-  package's `latest` is the version (a pre-release leaves `latest` where it was).
+  package's `latest` is the version. For a pre-release, `next` is the version, and `latest` is where
+  it was: before the first full release, npm's deprecated `0.0.0-stage` placeholder.
 
 ### When a release fails
 

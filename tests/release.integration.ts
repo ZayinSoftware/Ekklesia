@@ -825,12 +825,14 @@ describe("release 0.2.11: the first publication, with the stage-only token", () 
         "promotion-record.json",
       ]),
     );
-    // A pre-release never becomes GitHub's latest, and npm's latest never names it.
+    // A pre-release never becomes GitHub's latest. On npm it moves `next`, and the deprecated
+    // placeholder keeps `latest` until the first full release (ADR 0108 §7, option A).
     expect(github.repositoryState(REPOSITORY).latestReleaseId).toBeNull();
     for (const entry of manifest.packages) {
       const document = await packument(entry.name);
       expect(document?.versions["0.2.11"]?.dist.integrity).toBe(entry.integrity);
-      expect(document?.["dist-tags"].latest).not.toBe("0.2.11");
+      expect(document?.["dist-tags"]).toMatchObject({ latest: "0.0.0-stage", next: "0.2.11" });
+      expect(document?.versions["0.0.0-stage"]).toMatchObject({ deprecated: expect.any(String) });
     }
   });
 
@@ -900,7 +902,13 @@ describe("release 0.2.12: a run that dies is finished by a new run, with trusted
       prerelease: false,
     });
     expect(github.repositoryState(REPOSITORY).latestReleaseId).toBe(published?.id);
-    for (const name of NAMES) expect((await packument(name))?.["dist-tags"].latest).toBe("0.2.12");
+    // The first full release takes `latest` from the placeholder; `next` stays on the pre-release.
+    for (const name of NAMES) {
+      expect((await packument(name))?.["dist-tags"]).toMatchObject({
+        latest: "0.2.12",
+        next: "0.2.11",
+      });
+    }
     // Trusted publishing staged it: the stage-only token was never used for 0.2.12.
     expect(
       shim

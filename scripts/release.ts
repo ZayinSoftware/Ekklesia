@@ -20,6 +20,7 @@ import {
   type PackageTrainManifest,
   PUBLIC_PACKAGES,
 } from "./package-release.ts";
+import { finalTag, tagsSettled } from "./publish-package-train.ts";
 import {
   api,
   apiTreeOf,
@@ -1698,29 +1699,24 @@ export async function pushEvidence(
 // finalize: irreversible, and only after everything is verified
 // ---------------------------------------------------------------------------------------------
 
-const RELEASE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
-
-/** Whether `latest` on npm is where this release leaves it: forward only, never a pre-release (§7). */
-export function latestProblem(
+/**
+ * Whether npm's tags are where `promote` leaves them (§7, option A): a release's `latest`, or a
+ * pre-release's `next`, names the version or a newer release, and the other tag does not name it. A
+ * pre-release never holds `latest`.
+ */
+export function tagsProblem(
   name: string,
-  latest: string | undefined,
+  tags: Readonly<Record<string, string>>,
   version: string,
   prerelease: boolean,
 ): string | undefined {
-  if (prerelease) {
-    return latest === version
-      ? `${name}'s latest tag names the pre-release ${version}; a pre-release never holds it.`
-      : undefined;
+  if (tagsSettled(tags, version, prerelease)) return undefined;
+  const moved = finalTag(prerelease);
+  const other = finalTag(!prerelease);
+  if (tags[other] === version) {
+    return `${name}'s ${other} tag names the ${prerelease ? "pre-release" : "release"} ${version}; only ${moved} may.`;
   }
-  if (latest === undefined || !RELEASE_VERSION.test(latest)) {
-    return `${name}'s latest tag is ${latest ?? "unset"}, not a release at or above ${version}.`;
-  }
-  return compareVersions(
-    parseVersion(latest) as ParsedVersion,
-    parseVersion(version) as ParsedVersion,
-  ) < 0
-    ? `${name}'s latest tag is ${latest}, below ${version}.`
-    : undefined;
+  return `${name}'s ${moved} tag is ${tags[moved] ?? "unset"}, not a release at or above ${version}.`;
 }
 
 /** What is wrong with the published packages against the train that was proven, or nothing. */
@@ -1739,13 +1735,13 @@ export async function publishedProblems(
     if (registry.integrity[entry.name]?.[state.version] !== entry.integrity) {
       problems.push(`${entry.name}@${state.version} on the registry is not the proven artifact.`);
     }
-    const latest = latestProblem(
+    const tags = tagsProblem(
       entry.name,
-      registry.distTags[entry.name]?.latest,
+      registry.distTags[entry.name] ?? {},
       state.version,
       state.prerelease,
     );
-    if (latest !== undefined) problems.push(latest);
+    if (tags !== undefined) problems.push(tags);
   }
   return problems;
 }
@@ -1835,8 +1831,8 @@ export async function finalizeRelease(
     await readFile(path.join(trainDirectory, PACKAGE_TRAIN_MANIFEST), "utf8"),
   ) as PackageTrainManifest;
 
-  // 1. Every package is on the registry, byte for byte the proven artifact, and `latest` is where
-  //    this release leaves it. The promotion record must agree on the classification.
+  // 1. Every package is on the registry, byte for byte the proven artifact, and `latest` and `next`
+  //    are where this release leaves them. The promotion record must agree on the classification.
   const packageProblems = await publishedProblems(environment, state, manifest);
   if (packageProblems.length > 0) throw new ReleaseRefusal(packageProblems);
   const promotion = await readFile(options.promotionRecord).catch(() => undefined);
