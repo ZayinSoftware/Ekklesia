@@ -731,6 +731,17 @@ expect_output "a loosened endpoint" "the routing service is stopped until its en
   fail "the routing service was not fenced and started again around the loosened endpoint."
 [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer after its endpoint was set back."
 pass "something foreign in the endpoint, or another owner's entry, fences the routing service and is never changed; a loosened mode is fenced, then set back"
+# A directory above the endpoint that others can write fences the routing service before the run
+# stops, and is never changed.
+hrun chmod 0777 "${short_state_root}/.routing"
+installer h-unsafe-parent 1 install --answers "${stage}/answers/h.env"
+expect_output "an unsafe directory above the endpoint" "is not root's alone; the routing endpoint is never placed where another user could change it"
+! routing_running || fail "the routing service still ran under a directory others can write."
+[[ "$(hrun stat -c '%a' "${short_state_root}/.routing")" == 777 ]] || fail "the installer changed the unsafe directory above the endpoint."
+hrun chmod 0755 "${short_state_root}/.routing"
+installer h-safe-parent 0 install --answers "${stage}/answers/h.env"
+routing_running || fail "the routing service did not start again once the directory above it was safe."
+pass "a directory above the endpoint that others can write fences the routing service and is left as it is"
 
 # The group is the installation's own: an install run never changes it, and omitted, the recorded one is used.
 other_answers "$h" "$k_group" | put "${stage}/answers/h-regroup.env"
