@@ -87,10 +87,12 @@ class StubRegistry {
         const attachment = document._attachments?.[`${name}-${version}.tgz`];
         if (attachment !== undefined)
           this.tarballs.set(file, Buffer.from(attachment.data, "base64"));
-        versions[version] = {
-          ...manifest,
-          dist: { ...manifest.dist, tarball: `${this.origin}${file}` },
-        };
+        // Like Verdaccio, it serves a version's tarball from its own address, and only when the
+        // version's metadata names one: npm cannot install a version whose metadata has none.
+        versions[version] =
+          manifest.dist.tarball === undefined
+            ? manifest
+            : { ...manifest, dist: { ...manifest.dist, tarball: `${this.origin}${file}` } };
       }
       Object.assign(packument["dist-tags"] as object, document["dist-tags"]);
       this.packuments.set(name, packument);
@@ -161,6 +163,8 @@ function publishDocument(
         dist: {
           integrity: options.integrity ?? integrityOf(tarball),
           shasum: createHash("sha1").update(tarball).digest("hex"),
+          // libnpmpublish names the tarball at the registry it publishes to.
+          tarball: `http://registry.invalid/${name}/-/${name}-${version}.tgz`,
         },
       },
     },
@@ -287,11 +291,17 @@ describe("staging", () => {
 
     // npm creates the package with a placeholder version, so it exists before anything is approved.
     const packument = (await call("GET", `/${escapedName(name)}`)).json as {
-      versions: Record<string, unknown>;
+      versions: Record<string, { dist: { integrity: string; tarball?: string } }>;
       "dist-tags": Record<string, string>;
     };
     expect(Object.keys(packument.versions)).toEqual([PLACEHOLDER_VERSION]);
     expect(packument["dist-tags"]).toEqual({ latest: PLACEHOLDER_VERSION });
+    // The placeholder installs, as npm's does: its metadata names a tarball the registry serves.
+    const placeholder = packument.versions[PLACEHOLDER_VERSION]?.dist;
+    expect(placeholder?.tarball).toBeDefined();
+    const served = await fetch(placeholder?.tarball as string);
+    expect(served.status).toBe(200);
+    expect(integrityOf(Buffer.from(await served.arrayBuffer()))).toBe(placeholder?.integrity);
 
     const list = (
       await call("GET", `/-/stage?package=${encodeURIComponent(name)}`, { token: maintainer.token })

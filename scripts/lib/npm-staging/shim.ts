@@ -672,6 +672,7 @@ export class NpmStagingShim {
 
   async #publishPlaceholder(name: string): Promise<void> {
     const tarball = placeholderTarball(name);
+    const file = `${name}-${PLACEHOLDER_VERSION}.tgz`;
     const integrity = sha512Integrity(tarball);
     const document = {
       _id: name,
@@ -682,11 +683,17 @@ export class NpmStagingShim {
           _id: `${name}@${PLACEHOLDER_VERSION}`,
           name,
           version: PLACEHOLDER_VERSION,
-          dist: { integrity, shasum: createHash("sha1").update(tarball).digest("hex") },
+          // As npm publishes a version: a client installs only a version whose metadata names its
+          // tarball, and the registry serves it from its own address.
+          dist: {
+            integrity,
+            shasum: createHash("sha1").update(tarball).digest("hex"),
+            tarball: new URL(`${name}/-/${file}`, `${this.#options.upstream}/`).href,
+          },
         },
       },
       _attachments: {
-        [`${name}-${PLACEHOLDER_VERSION}.tgz`]: {
+        [file]: {
           content_type: "application/octet-stream",
           data: tarball.toString("base64"),
           length: tarball.length,

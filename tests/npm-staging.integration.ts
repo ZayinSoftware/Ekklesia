@@ -188,6 +188,15 @@ describe("the first publication, with the one-day stage-only token", () => {
 
     // Staging creates the package with npm's placeholder and publishes nothing else.
     expect(await view(name, "versions")).toEqual([PLACEHOLDER_VERSION]);
+    // The placeholder installs, as npm's does: npm fetches the tarball its metadata names.
+    const placeholder = JSON.parse(
+      succeeded(
+        await npm(["pack", `${name}@${PLACEHOLDER_VERSION}`, "--json"], {
+          cwd: await mkdtemp(path.join(work, "placeholder-")),
+        }),
+      ).stdout,
+    ) as Array<{ version: string }>;
+    expect(placeholder[0]?.version).toBe(PLACEHOLDER_VERSION);
 
     const listed = JSON.parse(
       succeeded(await npm(["stage", "list", "--json"], { token: maintainer.token })).stdout,
