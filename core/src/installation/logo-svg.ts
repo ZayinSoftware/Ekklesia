@@ -29,10 +29,22 @@ import {
  * allowlist, and only colour and same-document `url()` functions.
  *
  * **Bounds.** At most {@link SVG_MAX_DEPTH} levels and {@link SVG_MAX_NODES} nodes, at most
- * {@link SVG_MAX_USES} `<use>` elements, none of which may point at anything containing a `<use>`
- * (so references cannot multiply), and at most {@link SVG_MAX_FILTER_PRIMITIVES} filter primitives,
- * from a set without the costly or referencing ones (`feImage`, `feTurbulence`, convolution,
- * lighting, displacement).
+ * {@link SVG_MAX_USES} `<use>` elements, none of which may point at anything containing a `<use>`,
+ * and at most {@link SVG_MAX_FILTER_PRIMITIVES} filter primitives, from a set without the costly or
+ * referencing ones (`feImage`, `feTurbulence`, convolution, lighting, displacement).
+ *
+ * **References.** Every id is unique, so a reference names exactly one element. What a logo draws
+ * is then measured through every kind of reference, not only `<use>`: a `<use>` draws a copy of its
+ * target, a fill or stroke draws its pattern's content, a marker is drawn at each vertex of every
+ * shape that inherits it, and a clip path, mask or filter is drawn for each element that uses it,
+ * and any of them may reference more. Counting each copy, a logo draws at most
+ * {@link SVG_MAX_RENDERED_ELEMENTS} elements, through chains of at most
+ * {@link SVG_MAX_REFERENCE_DEPTH} references, and no reference leads back to itself. The measure
+ * is an upper bound: a style sheet rule is matched by its last compound's type, classes and id only,
+ * an inherited reference counts on every descendant it could reach even where a nearer declaration
+ * replaces it, and a reference to a missing element counts as one. SVG 2's context paint
+ * (`context-fill`, `context-stroke`), which paints a marker or a `<use>` copy with whatever
+ * references it, is refused.
  *
  * The same check runs when a logo is uploaded and again before it is delivered, so a row written
  * outside the API is never served unchecked. Delivery also keeps `Content-Security-Policy:
@@ -48,6 +60,15 @@ export const SVG_MAX_NODES = 10_000;
 export const SVG_MAX_USES = 64;
 /** The most filter primitives an accepted SVG may have. */
 export const SVG_MAX_FILTER_PRIMITIVES = 32;
+/** The most elements an accepted SVG may draw, counting each copy a reference makes. */
+export const SVG_MAX_RENDERED_ELEMENTS = 50_000;
+/**
+ * The longest chain of references an accepted SVG may have. A shape filled with a pattern whose
+ * content is masked by a mask whose content is filled with a gradient is a chain of three.
+ */
+export const SVG_MAX_REFERENCE_DEPTH = 16;
+/** The most style sheet rules that may carry a reference. */
+export const SVG_MAX_STYLE_REFERENCE_RULES = 256;
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const XLINK_NAMESPACE = "http://www.w3.org/1999/xlink";
@@ -74,6 +95,42 @@ const TEXT_ONLY_ELEMENTS = new Set(["desc", "metadata", "style", "title"]);
 
 /** Elements whose text is shown or used. Elsewhere, only white space is accepted. */
 const TEXT_ELEMENTS = new Set([...TEXT_ONLY_ELEMENTS, "text", "textPath", "tspan"]);
+
+/** Elements drawn only where something references them, never where they stand. */
+const REFERENCED_ONLY_ELEMENTS = new Set([
+  "clipPath",
+  "defs",
+  "filter",
+  "linearGradient",
+  "marker",
+  "mask",
+  "pattern",
+  "radialGradient",
+  "symbol",
+]);
+
+/** Elements a fill or stroke paints. */
+const PAINTED_ELEMENTS = new Set([
+  "circle",
+  "ellipse",
+  "line",
+  "path",
+  "polygon",
+  "polyline",
+  "rect",
+  "text",
+  "textPath",
+  "tspan",
+]);
+
+/** Elements a marker is drawn on, at their vertices. */
+const MARKED_ELEMENTS = new Set(["line", "path", "polygon", "polyline"]);
+
+/** Inherited properties that reference a paint server, such as a pattern. */
+const PAINT_PROPERTIES = new Set(["fill", "stroke"]);
+
+/** Inherited properties that reference a marker. */
+const MARKER_PROPERTIES = new Set(["marker", "marker-end", "marker-mid", "marker-start"]);
 
 const ALLOWED_ELEMENTS = new Set([
   "circle",
@@ -288,6 +345,17 @@ const URL_ARGUMENT =
   /^url\(\s*(?:(#[\p{L}\p{N}_.:-]+)|"(#[\p{L}\p{N}_.:-]+)"|'(#[\p{L}\p{N}_.:-]+)')\s*\)/iu;
 /** A CSS selector: type, class, id, universal, combinators and simple pseudo-classes. */
 const SELECTOR = /^[\p{L}\p{N}_\-.#*,>+~:\s]+$/u;
+/** Each part of a compound selector: a type or `*`, then `.class`, `#id` and `:pseudo` parts. */
+const COMPOUND_PART = /(::?|[.#])?([^.#:]+)/gu;
+/** Every `url(#id)` in a value; {@link checkFunctions} has already refused any other `url()`. */
+const URL_REFERENCE =
+  /url\(\s*(?:#([\p{L}\p{N}_.:-]+)|"#([\p{L}\p{N}_.:-]+)"|'#([\p{L}\p{N}_.:-]+)')\s*\)/giu;
+/** SVG 2's context paint, which paints with whatever references the marker or `<use>`. */
+const CONTEXT_PAINT = /context-(?:fill|stroke)/iu;
+/** A number in path data or a list of points. */
+const NUMBER = /[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/giu;
+/** A path data command. */
+const PATH_COMMAND = /[achlmqstvz]/giu;
 /** The XML declaration's encoding, when it names one. */
 const DECLARED_ENCODING = /^<\?xml\s[^?]*?\bencoding\s*=\s*["']([^"']*)["']/u;
 
@@ -327,9 +395,10 @@ function checkCssValue(value: string): void {
 }
 
 /**
- * Replaces each CSS string with an empty one and drops each comment, so what remains can be read
- * without a string or a comment hiding a rule. A string's content can only matter inside `url()`,
- * which {@link URL_ARGUMENT} reads before this runs.
+ * Empties each CSS string and drops each comment, so what remains can be read without a string or a
+ * comment hiding a rule. A string's content can only matter inside `url()`, which
+ * {@link URL_ARGUMENT} reads before this runs; a string that is exactly a `#fragment` is kept, so
+ * the reference in `url("#id")` can be measured, and it can hold no `;`, brace, quote or comment.
  */
 function stripCssStringsAndComments(css: string): string {
   let output = "";
@@ -341,7 +410,10 @@ function stripCssStringsAndComments(css: string): string {
       if (end < 0 || /[\n\r\f]/u.test(css.slice(index + 1, end))) {
         refuse("INSTALLATION_LOGO_INVALID", "svg-css-string");
       }
-      output += `${character}${character}`;
+      const content = css.slice(index + 1, end);
+      output += FRAGMENT.test(content)
+        ? `${character}${content}${character}`
+        : `${character}${character}`;
       index = end + 1;
     } else if (character === "/" && css[index + 1] === "*") {
       const end = css.indexOf("*/", index + 2);
@@ -358,8 +430,15 @@ function stripCssStringsAndComments(css: string): string {
   return output;
 }
 
+/** One CSS declaration, its property lower-cased. */
+type Declaration = { readonly property: string; readonly value: string };
+
+/** One style sheet rule: its selector list and its declarations. */
+type StyleRule = { readonly declarations: readonly Declaration[]; readonly selector: string };
+
 /** Checks `name: value; …`, as in a `style` attribute or one rule's block. */
-function checkDeclarations(block: string): void {
+function checkDeclarations(block: string): Declaration[] {
+  const declarations: Declaration[] = [];
   for (const declaration of block.split(";")) {
     if (declaration.trim() === "") {
       continue;
@@ -369,7 +448,9 @@ function checkDeclarations(block: string): void {
     if (colon < 0 || !ALLOWED_PROPERTIES.has(property)) {
       refuse("INSTALLATION_LOGO_UNSAFE", "svg-css-property");
     }
+    declarations.push({ property, value: declaration.slice(colon + 1) });
   }
+  return declarations;
 }
 
 /** Checks CSS before anything strips it: no at-rule, no escape, no markup, safe functions. */
@@ -382,12 +463,13 @@ function checkCssText(css: string): string {
   return stripCssStringsAndComments(css);
 }
 
-function checkStyleAttribute(value: string): void {
-  checkDeclarations(checkCssText(value));
+function checkStyleAttribute(value: string): Declaration[] {
+  return checkDeclarations(checkCssText(value));
 }
 
 /** Checks a `<style>` element's text: plain rules, `selector { declarations }`, nothing nested. */
-function checkStyleSheet(css: string): void {
+function checkStyleSheet(css: string): StyleRule[] {
+  const rules: StyleRule[] = [];
   const code = checkCssText(css);
   let rest = code;
   while (rest.trim() !== "") {
@@ -401,9 +483,10 @@ function checkStyleSheet(css: string): void {
     if (selector === "" || !SELECTOR.test(selector) || block.includes("{")) {
       refuse("INSTALLATION_LOGO_UNSAFE", "svg-css-selector");
     }
-    checkDeclarations(block);
+    rules.push({ declarations: checkDeclarations(block), selector });
     rest = rest.slice(close + 1);
   }
+  return rules;
 }
 
 /** Element nodes only, for the narrow DOM surface this needs. */
@@ -430,7 +513,45 @@ const PROCESSING_INSTRUCTION_NODE = 7;
 const COMMENT_NODE = 8;
 const DOCUMENT_TYPE_NODE = 10;
 
-function checkAttributes(element: SvgNode, onReference: (id: string) => void): void {
+/** A same-document reference, by the property (or `href`) that makes it. */
+type Reference = { readonly id: string; readonly property: string };
+
+/** One element's or one rule's references, by how they reach what is drawn. */
+type References = {
+  /** Marker references, which descendants inherit. */
+  readonly markers: Reference[];
+  /** References that apply to the element alone: `href`, `clip-path`, `mask`, `filter`. */
+  readonly own: Reference[];
+  /** Fill and stroke references, which descendants inherit. */
+  readonly paint: Reference[];
+};
+
+function noReferences(): References {
+  return { markers: [], own: [], paint: [] };
+}
+
+function referenceCount(references: References): number {
+  return references.markers.length + references.own.length + references.paint.length;
+}
+
+/** Records each `url(#id)` in one property's value, refusing context paint. */
+function collectReferences(property: string, value: string, into: References): void {
+  if (PAINT_PROPERTIES.has(property) && CONTEXT_PAINT.test(value)) {
+    refuse("INSTALLATION_LOGO_UNSAFE", "svg-context-paint");
+  }
+  for (const match of value.matchAll(URL_REFERENCE)) {
+    const reference = { id: match[1] ?? match[2] ?? match[3] ?? "", property };
+    if (PAINT_PROPERTIES.has(property)) {
+      into.paint.push(reference);
+    } else if (MARKER_PROPERTIES.has(property)) {
+      into.markers.push(reference);
+    } else {
+      into.own.push(reference);
+    }
+  }
+}
+
+function checkAttributes(element: SvgNode, references: References): void {
   for (const attribute of Array.from(element.attributes ?? [])) {
     const { localName, namespaceURI, value } = attribute;
     const name = localName ?? attribute.name;
@@ -453,7 +574,7 @@ function checkAttributes(element: SvgNode, onReference: (id: string) => void): v
       if (!FRAGMENT.test(value)) {
         refuse("INSTALLATION_LOGO_UNSAFE", "svg-external-reference");
       }
-      onReference(value.slice(1));
+      references.own.push({ id: value.slice(1), property: "href" });
       continue;
     }
     if (namespaceURI !== null) {
@@ -464,32 +585,332 @@ function checkAttributes(element: SvgNode, onReference: (id: string) => void): v
       refuse("INSTALLATION_LOGO_UNSAFE", "svg-attribute");
     }
     if (name === "style") {
-      checkStyleAttribute(value);
+      for (const declaration of checkStyleAttribute(value)) {
+        collectReferences(declaration.property, declaration.value, references);
+      }
     } else {
       checkCssValue(value);
+      collectReferences(name, value, references);
     }
   }
 }
 
-function idOf(element: SvgNode): string | undefined {
+function attributeValue(element: SvgNode, name: string): string | undefined {
   for (const attribute of Array.from(element.attributes ?? [])) {
-    if (attribute.namespaceURI === null && attribute.name === "id") {
+    if (attribute.namespaceURI === null && attribute.name === name) {
       return attribute.value;
     }
   }
   return undefined;
 }
 
-function containsUse(element: SvgNode): boolean {
-  const stack: SvgNode[] = [element];
-  while (stack.length > 0) {
-    const node = stack.pop() as SvgNode;
-    if (node.nodeType === ELEMENT_NODE && node.localName === "use") {
+function countMatches(value: string | undefined, pattern: RegExp): number {
+  return value === undefined ? 0 : (value.match(pattern)?.length ?? 0);
+}
+
+/**
+ * At most how many vertices a marker is drawn at on this element: every path segment ends at a
+ * vertex and takes at least one number or is a close command, so numbers and commands bound them.
+ * Zero for an element that takes no markers.
+ */
+function markerVertices(name: string, element: SvgNode): number {
+  switch (name) {
+    case "line":
+      return 2;
+    case "path": {
+      const data = attributeValue(element, "d");
+      return countMatches(data, NUMBER) + countMatches(data, PATH_COMMAND) + 1;
+    }
+    case "polygon":
+    case "polyline":
+      return countMatches(attributeValue(element, "points"), NUMBER) + 1;
+    default:
+      return 0;
+  }
+}
+
+/** Reference groups in effect on an element: its own, then each ancestor's, nearest first. */
+type Inherited = { readonly group: readonly Reference[]; readonly next: Inherited } | undefined;
+
+function inherit(from: Inherited, groups: readonly (readonly Reference[])[]): Inherited {
+  let inherited = from;
+  for (const group of groups) {
+    inherited = { group, next: inherited };
+  }
+  return inherited;
+}
+
+function* referencesIn(inherited: Inherited): Generator<Reference> {
+  for (let link = inherited; link !== undefined; link = link.next) {
+    yield* link.group;
+  }
+}
+
+/** What the reference measure needs to know about one element. */
+type LogoElement = {
+  readonly children: LogoElement[];
+  /** Lower-cased, for matching style sheet selectors. */
+  readonly classes: readonly string[];
+  /** Lower-cased, for matching style sheet selectors. */
+  readonly selectorId: string | undefined;
+  readonly name: string;
+  readonly parent: LogoElement | undefined;
+  /** At most how many vertices a marker is drawn at; zero if it takes none. */
+  readonly vertices: number;
+  /** Groups of references, one for the element's own attributes and one for each rule it matches. */
+  readonly markers: (readonly Reference[])[];
+  readonly own: (readonly Reference[])[];
+  readonly paint: (readonly Reference[])[];
+  inheritedMarkers: Inherited;
+  inheritedPaint: Inherited;
+};
+
+function containsUse(element: LogoElement): boolean {
+  const stack: LogoElement[] = [element];
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    if (next.name === "use") {
       return true;
     }
-    stack.push(...Array.from(node.childNodes));
+    for (const child of next.children) {
+      stack.push(child);
+    }
   }
   return false;
+}
+
+/**
+ * The part of one selector that decides which element it styles, read loosely: the last compound's
+ * type, id and classes. Combinators and pseudo-classes only narrow a match, so leaving them out can
+ * only match more elements, never fewer.
+ */
+type Subject = {
+  readonly classes: readonly string[];
+  readonly id: string | undefined;
+  readonly type: string | undefined;
+};
+
+function subjectsOf(selectorList: string): Subject[] {
+  const subjects = new Map<string, Subject>();
+  for (const selector of selectorList.split(",")) {
+    const compound =
+      selector
+        .trim()
+        .split(/[\s>+~]+/u)
+        .pop() ?? "";
+    let type: string | undefined;
+    let id: string | undefined;
+    const classes: string[] = [];
+    for (const [, prefix, part = ""] of compound.toLowerCase().matchAll(COMPOUND_PART)) {
+      if (prefix === ".") {
+        classes.push(part);
+      } else if (prefix === "#") {
+        id = part;
+      } else if (prefix === undefined && !part.includes("*")) {
+        type = part;
+      }
+    }
+    classes.sort();
+    subjects.set(`${type ?? "*"}#${id ?? ""}.${classes.join(".")}`, { classes, id, type });
+  }
+  return [...subjects.values()];
+}
+
+function matches(subject: Subject, element: LogoElement): boolean {
+  return (
+    (subject.type === undefined || subject.type === element.name.toLowerCase()) &&
+    (subject.id === undefined || subject.id === element.selectorId) &&
+    subject.classes.every((name) => element.classes.includes(name))
+  );
+}
+
+/**
+ * Adds each style sheet rule's references to every element it could match. A style sheet applies
+ * to the whole document, wherever its `<style>` stands, so this runs after the walk.
+ */
+function applyStyleRules(rules: readonly StyleRule[], elements: readonly LogoElement[]): void {
+  const referencing: { readonly references: References; readonly subjects: Subject[] }[] = [];
+  for (const rule of rules) {
+    const references = noReferences();
+    for (const declaration of rule.declarations) {
+      collectReferences(declaration.property, declaration.value, references);
+    }
+    if (referenceCount(references) > 0) {
+      referencing.push({ references, subjects: subjectsOf(rule.selector) });
+    }
+  }
+  if (referencing.length > SVG_MAX_STYLE_REFERENCE_RULES) {
+    refuse("INSTALLATION_LOGO_TOO_COMPLEX", "svg-style-reference-count");
+  }
+  if (referencing.length === 0) {
+    return;
+  }
+  const index = new Map<string, LogoElement[]>();
+  const add = (key: string, element: LogoElement): void => {
+    const list = index.get(key);
+    if (list === undefined) {
+      index.set(key, [element]);
+    } else {
+      list.push(element);
+    }
+  };
+  for (const element of elements) {
+    add(`type ${element.name.toLowerCase()}`, element);
+    if (element.selectorId !== undefined) {
+      add(`id ${element.selectorId}`, element);
+    }
+    for (const name of element.classes) {
+      add(`class ${name}`, element);
+    }
+  }
+  // The fewest elements the subject could match: those with its id, or its rarest class or type.
+  const candidates = (subject: Subject): readonly LogoElement[] => {
+    if (subject.id !== undefined) {
+      return index.get(`id ${subject.id}`) ?? [];
+    }
+    let fewest = subject.type === undefined ? undefined : (index.get(`type ${subject.type}`) ?? []);
+    for (const name of subject.classes) {
+      const list = index.get(`class ${name}`) ?? [];
+      if (fewest === undefined || list.length < fewest.length) {
+        fewest = list;
+      }
+    }
+    return fewest ?? elements;
+  };
+  let applied = 0;
+  for (const { references, subjects } of referencing) {
+    const matched = new Set<LogoElement>();
+    for (const subject of subjects) {
+      for (const element of candidates(subject)) {
+        if (matches(subject, element)) {
+          matched.add(element);
+        }
+      }
+    }
+    for (const element of matched) {
+      // Each application costs at least one drawn element wherever it takes effect.
+      applied += 1;
+      if (applied > SVG_MAX_RENDERED_ELEMENTS) {
+        refuse("INSTALLATION_LOGO_TOO_COMPLEX", "svg-reference-expansion");
+      }
+      if (references.markers.length > 0) {
+        element.markers.push(references.markers);
+      }
+      if (references.own.length > 0) {
+        element.own.push(references.own);
+      }
+      if (references.paint.length > 0) {
+        element.paint.push(references.paint);
+      }
+    }
+  }
+}
+
+/**
+ * Measures what the root draws, following every reference, and refuses a logo that draws more
+ * than {@link SVG_MAX_RENDERED_ELEMENTS} elements, has a chain of more than
+ * {@link SVG_MAX_REFERENCE_DEPTH} references, or has a reference that leads back to itself. Each
+ * element is measured once and the result reused wherever it is referenced again, so the work is
+ * bounded by what an accepted logo may draw.
+ */
+function measureReferences(
+  root: LogoElement,
+  ids: ReadonlyMap<string, LogoElement>,
+  mostVertices: number,
+): void {
+  const measured = new Map<LogoElement, { readonly depth: number; readonly drawn: number }>();
+  const measuring = new Set<LogoElement>();
+  let work = 0;
+
+  const measure = (element: LogoElement, hops: number): { depth: number; drawn: number } => {
+    const known = measured.get(element);
+    if (known !== undefined) {
+      return known;
+    }
+    if (measuring.has(element)) {
+      refuse("INSTALLATION_LOGO_INVALID", "svg-reference-cycle");
+    }
+    measuring.add(element);
+    let drawn = 1;
+    let depth = 0;
+    const count = (amount: number): void => {
+      drawn += amount;
+      // Every element measured is drawn at least once, so work beyond the bound means the logo is.
+      work += 1;
+      if (drawn > SVG_MAX_RENDERED_ELEMENTS || work > SVG_MAX_RENDERED_ELEMENTS) {
+        refuse("INSTALLATION_LOGO_TOO_COMPLEX", "svg-reference-expansion");
+      }
+    };
+    const follow = (id: string, times: number): void => {
+      if (times < 1) {
+        return;
+      }
+      const target = ids.get(id);
+      if (target === undefined) {
+        count(times);
+        return;
+      }
+      if (hops >= SVG_MAX_REFERENCE_DEPTH) {
+        refuse("INSTALLATION_LOGO_TOO_COMPLEX", "svg-reference-depth");
+      }
+      const result = measure(target, hops + 1);
+      depth = Math.max(depth, result.depth + 1);
+      if (depth > SVG_MAX_REFERENCE_DEPTH) {
+        refuse("INSTALLATION_LOGO_TOO_COMPLEX", "svg-reference-depth");
+      }
+      count(times * result.drawn);
+    };
+
+    for (const group of element.own) {
+      for (const reference of group) {
+        follow(reference.id, 1);
+      }
+    }
+    if (PAINTED_ELEMENTS.has(element.name)) {
+      for (const reference of referencesIn(element.inheritedPaint)) {
+        follow(reference.id, 1);
+      }
+    }
+    if (MARKED_ELEMENTS.has(element.name)) {
+      for (const reference of referencesIn(element.inheritedMarkers)) {
+        const once = reference.property === "marker-start" || reference.property === "marker-end";
+        follow(reference.id, once ? 1 : element.vertices);
+      }
+    }
+    if (element.name === "use") {
+      // The copy inherits this element's fill, stroke and markers, on every element it draws.
+      for (const group of element.own) {
+        for (const reference of group) {
+          const target = reference.property === "href" ? ids.get(reference.id) : undefined;
+          if (target === undefined) {
+            continue;
+          }
+          const copied = measure(target, hops + 1).drawn;
+          for (const paint of referencesIn(element.inheritedPaint)) {
+            follow(paint.id, copied);
+          }
+          for (const marker of referencesIn(element.inheritedMarkers)) {
+            follow(marker.id, copied * mostVertices);
+          }
+        }
+      }
+    }
+    for (const child of element.children) {
+      if (REFERENCED_ONLY_ELEMENTS.has(child.name)) {
+        count(1);
+        continue;
+      }
+      const result = measure(child, hops);
+      depth = Math.max(depth, result.depth);
+      count(result.drawn);
+    }
+
+    measuring.delete(element);
+    const result = { depth, drawn };
+    measured.set(element, result);
+    return result;
+  };
+
+  measure(root, 0);
 }
 
 /** Walks the parsed document once, iteratively, applying every rule above. */
@@ -527,16 +948,21 @@ function checkDocument(document: SvgNode): void {
     refuse("INSTALLATION_LOGO_UNSUPPORTED_TYPE", "svg-root");
   }
 
-  const ids = new Map<string, SvgNode>();
-  const references: string[] = [];
+  const ids = new Map<string, LogoElement>();
+  const elements: LogoElement[] = [];
+  const styleRules: StyleRule[] = [];
   const uses: string[] = [];
+  let mostVertices = 1;
   let nodes = 0;
   let filterPrimitives = 0;
-  const stack: { readonly node: SvgNode; readonly depth: number; readonly parent: string }[] = [
-    { depth: 1, node: root, parent: "" },
-  ];
+  const stack: {
+    readonly node: SvgNode;
+    readonly depth: number;
+    readonly parent: LogoElement | undefined;
+  }[] = [{ depth: 1, node: root, parent: undefined }];
   while (stack.length > 0) {
     const { node, depth, parent } = stack.pop() as (typeof stack)[number];
+    const parentName = parent?.name ?? "";
     nodes += 1;
     if (nodes > SVG_MAX_NODES) {
       refuse("INSTALLATION_LOGO_TOO_COMPLEX", "svg-node-count");
@@ -553,7 +979,7 @@ function checkDocument(document: SvgNode): void {
         if (!ALLOWED_ELEMENTS.has(name)) {
           refuse("INSTALLATION_LOGO_UNSAFE", "svg-element");
         }
-        if (TEXT_ONLY_ELEMENTS.has(parent)) {
+        if (TEXT_ONLY_ELEMENTS.has(parentName)) {
           refuse("INSTALLATION_LOGO_UNSAFE", "svg-element");
         }
         if (FILTER_PRIMITIVES.has(name)) {
@@ -562,38 +988,65 @@ function checkDocument(document: SvgNode): void {
             refuse("INSTALLATION_LOGO_TOO_COMPLEX", "svg-filter-count");
           }
         }
-        checkAttributes(node, (id) => {
-          references.push(id);
-          if (name === "use") {
-            uses.push(id);
+        const references = noReferences();
+        checkAttributes(node, references);
+        if (name === "use") {
+          for (const reference of references.own) {
+            if (reference.property === "href") {
+              uses.push(reference.id);
+            }
           }
-        });
-        if (name === "use" && uses.length > SVG_MAX_USES) {
-          refuse("INSTALLATION_LOGO_TOO_COMPLEX", "svg-use-count");
+          if (uses.length > SVG_MAX_USES) {
+            refuse("INSTALLATION_LOGO_TOO_COMPLEX", "svg-use-count");
+          }
         }
-        const id = idOf(node);
-        if (id !== undefined) {
-          ids.set(id, node);
+        const id = attributeValue(node, "id");
+        const element: LogoElement = {
+          children: [],
+          classes: (attributeValue(node, "class") ?? "")
+            .toLowerCase()
+            .split(/\s+/u)
+            .filter((part) => part !== ""),
+          inheritedMarkers: undefined,
+          inheritedPaint: undefined,
+          markers: references.markers.length > 0 ? [references.markers] : [],
+          name,
+          own: references.own.length > 0 ? [references.own] : [],
+          paint: references.paint.length > 0 ? [references.paint] : [],
+          parent,
+          selectorId: id?.toLowerCase(),
+          vertices: markerVertices(name, node),
+        };
+        // A duplicate id makes a reference ambiguous: what is checked might not be what is drawn.
+        if (id !== undefined && id !== "") {
+          if (ids.has(id)) {
+            refuse("INSTALLATION_LOGO_INVALID", "svg-duplicate-id");
+          }
+          ids.set(id, element);
         }
+        parent?.children.push(element);
+        elements.push(element);
+        mostVertices = Math.max(mostVertices, element.vertices);
         if (name === "style") {
           // What a browser reads as the style sheet: the text and CDATA children, not comments.
-          checkStyleSheet(
-            Array.from(node.childNodes)
-              .filter(
-                (child) => child.nodeType === TEXT_NODE || child.nodeType === CDATA_SECTION_NODE,
-              )
-              .map((child) => child.nodeValue ?? "")
-              .join(""),
-          );
+          const css = Array.from(node.childNodes)
+            .filter(
+              (child) => child.nodeType === TEXT_NODE || child.nodeType === CDATA_SECTION_NODE,
+            )
+            .map((child) => child.nodeValue ?? "")
+            .join("");
+          for (const rule of checkStyleSheet(css)) {
+            styleRules.push(rule);
+          }
         }
         for (const child of Array.from(node.childNodes)) {
-          stack.push({ depth: depth + 1, node: child, parent: name });
+          stack.push({ depth: depth + 1, node: child, parent: element });
         }
         break;
       }
       case TEXT_NODE:
       case CDATA_SECTION_NODE:
-        if (!TEXT_ELEMENTS.has(parent) && (node.nodeValue ?? "").trim() !== "") {
+        if (!TEXT_ELEMENTS.has(parentName) && (node.nodeValue ?? "").trim() !== "") {
           refuse("INSTALLATION_LOGO_INVALID", "svg-stray-text");
         }
         break;
@@ -612,6 +1065,18 @@ function checkDocument(document: SvgNode): void {
     if (target !== undefined && containsUse(target)) {
       refuse("INSTALLATION_LOGO_TOO_COMPLEX", "svg-nested-use");
     }
+  }
+
+  // Then every other kind of reference, which can multiply what is drawn just as well.
+  applyStyleRules(styleRules, elements);
+  // The walk reaches each parent before its children.
+  for (const element of elements) {
+    element.inheritedMarkers = inherit(element.parent?.inheritedMarkers, element.markers);
+    element.inheritedPaint = inherit(element.parent?.inheritedPaint, element.paint);
+  }
+  const [rootElement] = elements;
+  if (rootElement !== undefined) {
+    measureReferences(rootElement, ids, mostVertices);
   }
 }
 

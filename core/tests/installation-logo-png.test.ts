@@ -5,6 +5,7 @@ import { INSTALLATION_LOGO_MAX_BYTES } from "../src/installation/logo-checks.js"
 import {
   checkPngLogo,
   PNG_ANCILLARY_MAX_INFLATED_BYTES,
+  PNG_ANCILLARY_MAX_TOTAL_INFLATED_BYTES,
   PNG_LOGO_MAX_DIMENSION,
 } from "../src/installation/logo-png.js";
 
@@ -320,6 +321,62 @@ describe("decoded size and resource limits", () => {
         reason: "png-ancillary-inflate",
       });
     }
+  });
+
+  it("refuses compressed ancillary chunks that each fit but together inflate past the file's budget", () => {
+    // Three chunks, each just inside its own bound, are more than the whole file may inflate.
+    const share = deflateSync(Buffer.alloc(PNG_ANCILLARY_MAX_INFLATED_BYTES), { level: 9 });
+    const ancillary = Array.from({ length: 3 }, () =>
+      chunk("zTXt", Buffer.concat([Buffer.from("Comment\0\0", "latin1"), share])),
+    );
+    expect(3 * PNG_ANCILLARY_MAX_INFLATED_BYTES).toBeGreaterThan(
+      PNG_ANCILLARY_MAX_TOTAL_INFLATED_BYTES,
+    );
+
+    const bytes = png(
+      ihdr(),
+      ...ancillary,
+      chunk("IDAT", deflateSync(rgbaRows(2, 2))),
+      chunk("IEND"),
+    );
+    expect(bytes.length).toBeLessThanOrEqual(INSTALLATION_LOGO_MAX_BYTES);
+    expect(checkPngLogo(bytes)).toMatchObject({
+      code: "INSTALLATION_LOGO_TOO_COMPLEX",
+      reason: "png-ancillary-inflate-total",
+    });
+  });
+
+  it("refuses many small compressed chunks once their total passes the budget", () => {
+    // 64 KiB each: no single chunk is anywhere near its own bound.
+    const small = deflateSync(Buffer.alloc(64 * 1024), { level: 9 });
+    const count = PNG_ANCILLARY_MAX_TOTAL_INFLATED_BYTES / (64 * 1024) + 1;
+    const ancillary = Array.from({ length: count }, (_, index) =>
+      chunk("zTXt", Buffer.concat([Buffer.from(`Note${index}\0\0`, "latin1"), small])),
+    );
+
+    const bytes = png(
+      ihdr(),
+      ...ancillary,
+      chunk("IDAT", deflateSync(rgbaRows(2, 2))),
+      chunk("IEND"),
+    );
+    expect(bytes.length).toBeLessThanOrEqual(INSTALLATION_LOGO_MAX_BYTES);
+    expect(reason(bytes)).toBe("png-ancillary-inflate-total");
+  });
+
+  it("accepts compressed ancillary chunks whose total stays within the budget", () => {
+    const share = deflateSync(Buffer.alloc(PNG_ANCILLARY_MAX_TOTAL_INFLATED_BYTES / 4), {
+      level: 9,
+    });
+    const ancillary = Array.from({ length: 4 }, (_, index) =>
+      chunk("zTXt", Buffer.concat([Buffer.from(`Note${index}\0\0`, "latin1"), share])),
+    );
+
+    expect(
+      checkPngLogo(
+        png(ihdr(), ...ancillary, chunk("IDAT", deflateSync(rgbaRows(2, 2))), chunk("IEND")),
+      ),
+    ).toEqual({ ok: true });
   });
 
   it("refuses a malformed compressed ancillary chunk", () => {

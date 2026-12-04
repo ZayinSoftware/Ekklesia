@@ -19,7 +19,9 @@ import {
  * - the image data inflated, bounded by exactly the size its header implies, and refused unless it
  *   is exactly that size with a valid filter on every row;
  * - each compressed ancillary chunk (`iCCP`, `zTXt`, a compressed `iTXt`) inflated within
- *   {@link PNG_ANCILLARY_MAX_INFLATED_BYTES}.
+ *   {@link PNG_ANCILLARY_MAX_INFLATED_BYTES}, and all of them together within
+ *   {@link PNG_ANCILLARY_MAX_TOTAL_INFLATED_BYTES}, so many small chunks can't add up to a large
+ *   amount of decompression either.
  */
 
 /** The largest width and height accepted, in pixels. A logo never needs more. */
@@ -30,6 +32,9 @@ const PNG_MAX_CHUNKS = 4096;
 
 /** The most a compressed ancillary chunk may inflate to. */
 export const PNG_ANCILLARY_MAX_INFLATED_BYTES = 1024 * 1024;
+
+/** The most all of a file's compressed ancillary chunks may inflate to together. */
+export const PNG_ANCILLARY_MAX_TOTAL_INFLATED_BYTES = 2 * 1024 * 1024;
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -151,6 +156,7 @@ export function checkPngLogo(bytes: Uint8Array): InstallationLogoCheck {
   let idatState: "none" | "open" | "closed" = "none";
   let ended = false;
   let chunks = 0;
+  let ancillaryInflated = 0;
   const idat: Uint8Array[] = [];
 
   while (offset < bytes.length) {
@@ -255,11 +261,19 @@ export function checkPngLogo(bytes: Uint8Array): InstallationLogoCheck {
         if (compressed === null) {
           return refuseLogo("INSTALLATION_LOGO_INVALID", "png-ancillary-chunk");
         }
-        if (
-          compressed !== undefined &&
-          inflateWithin(compressed, PNG_ANCILLARY_MAX_INFLATED_BYTES) === undefined
-        ) {
-          return refuseLogo("INSTALLATION_LOGO_TOO_COMPLEX", "png-ancillary-inflate");
+        if (compressed !== undefined) {
+          const remaining = PNG_ANCILLARY_MAX_TOTAL_INFLATED_BYTES - ancillaryInflated;
+          const bound = Math.min(PNG_ANCILLARY_MAX_INFLATED_BYTES, remaining);
+          const inflated = bound < 1 ? undefined : inflateWithin(compressed, bound);
+          if (inflated === undefined) {
+            return refuseLogo(
+              "INSTALLATION_LOGO_TOO_COMPLEX",
+              remaining >= PNG_ANCILLARY_MAX_INFLATED_BYTES
+                ? "png-ancillary-inflate"
+                : "png-ancillary-inflate-total",
+            );
+          }
+          ancillaryInflated += inflated.length;
         }
       }
     }

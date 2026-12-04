@@ -6,6 +6,8 @@ import {
   SVG_MAX_DEPTH,
   SVG_MAX_FILTER_PRIMITIVES,
   SVG_MAX_NODES,
+  SVG_MAX_REFERENCE_DEPTH,
+  SVG_MAX_STYLE_REFERENCE_RULES,
   SVG_MAX_USES,
 } from "../src/installation/logo-svg.js";
 
@@ -324,6 +326,188 @@ describe("bounds", () => {
     expect(bytes.length).toBeLessThan(INSTALLATION_LOGO_MAX_BYTES);
     const started = performance.now();
     expect(verdict(bytes)).toBe("accepted");
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe("ids", () => {
+  it("refuses a duplicate id, so a reference names exactly one element", () => {
+    expect(verdict(svg('<rect id="a"/><circle id="a"/>'))).toBe(
+      "INSTALLATION_LOGO_INVALID svg-duplicate-id",
+    );
+    // The browser would paint with the first `g`; the check must not measure the other one.
+    expect(
+      verdict(
+        svg('<linearGradient id="g"/><pattern id="g"><rect/></pattern><rect fill="url(#g)"/>'),
+      ),
+    ).toBe("INSTALLATION_LOGO_INVALID svg-duplicate-id");
+  });
+
+  it("accepts ids that differ only in case, which are different ids", () => {
+    expect(verdict(svg('<rect id="a"/><rect id="A"/>'))).toBe("accepted");
+  });
+});
+
+/**
+ * Exponential expansion through references other than `<use>`. Each level holds ten shapes that
+ * each reference the level below, so level n draws about 10ⁿ elements from a file of a few
+ * hundred bytes. Five levels pass the bound; three are an ordinary logo.
+ */
+function expandingChain(element: string, property: string, levels: number): Buffer {
+  let body = `<${element} id="l0"><rect/></${element}>`;
+  for (let level = 1; level <= levels; level += 1) {
+    const shape = `<path d="M0 0" ${property}="url(#l${level - 1})"/>`;
+    body += `<${element} id="l${level}">${shape.repeat(10)}</${element}>`;
+  }
+  return svg(`${body}<path d="M0 0" ${property}="url(#l${levels})"/>`);
+}
+
+describe("references that multiply what is drawn", () => {
+  it.each([
+    ["patterns", "pattern", "fill"],
+    ["patterns used as a stroke", "pattern", "stroke"],
+    ["masks", "mask", "mask"],
+    ["clip paths", "clipPath", "clip-path"],
+    ["markers", "marker", "marker-start"],
+  ])("refuses a chain of %s that multiplies, and accepts a short one", (_label, element, property) => {
+    expect(verdict(expandingChain(element, property, 5))).toBe(
+      "INSTALLATION_LOGO_TOO_COMPLEX svg-reference-expansion",
+    );
+    expect(verdict(expandingChain(element, property, 3))).toBe("accepted");
+  });
+
+  it("counts a reference made through a style sheet, a style attribute or an ancestor", () => {
+    const levels = (shape: (level: number) => string) => {
+      let body = '<pattern id="l0"><rect/></pattern>';
+      for (let level = 1; level <= 5; level += 1) {
+        body += `<pattern id="l${level}">${shape(level)}</pattern>`;
+      }
+      return `${body}<rect fill="url(#l5)"/>`;
+    };
+    const rules = [1, 2, 3, 4, 5].map((level) => `.c${level} { fill: url("#l${level - 1}") }`);
+    const throughStyleSheet = levels((level) => `<rect class="c${level}"/>`.repeat(10));
+    const throughStyleAttribute = levels((level) =>
+      `<rect style="fill: url(#l${level - 1})"/>`.repeat(10),
+    );
+    const throughAncestor = levels(
+      (level) => `<g fill="url(#l${level - 1})">${"<rect/>".repeat(10)}</g>`,
+    );
+    for (const body of [
+      `<style>${rules.join(" ")}</style>${throughStyleSheet}`,
+      throughStyleAttribute,
+      throughAncestor,
+    ]) {
+      expect(verdict(svg(body))).toBe("INSTALLATION_LOGO_TOO_COMPLEX svg-reference-expansion");
+    }
+  });
+
+  it("matches a style sheet rule loosely, so a combinator or pseudo-class can't hide a reference", () => {
+    let body = '<pattern id="l0"><rect/></pattern>';
+    for (let level = 1; level <= 5; level += 1) {
+      body += `<style>svg > g rect.c${level}:first-child { fill: url(#l${level - 1}) }</style>`;
+      body += `<pattern id="l${level}">${`<rect class="x C${level}"/>`.repeat(10)}</pattern>`;
+    }
+    expect(verdict(svg(`${body}<rect fill="url(#l5)"/>`))).toBe(
+      "INSTALLATION_LOGO_TOO_COMPLEX svg-reference-expansion",
+    );
+  });
+
+  it("draws a marker at every vertex of the shape that uses it", () => {
+    const marker = `<marker id="m">${"<rect/>".repeat(100)}</marker>`;
+    const vertices = `M0 0 ${"L1 1 ".repeat(600)}`;
+    expect(verdict(svg(`${marker}<path d="${vertices}" marker-mid="url(#m)"/>`))).toBe(
+      "INSTALLATION_LOGO_TOO_COMPLEX svg-reference-expansion",
+    );
+    // A marker inherited from a group is drawn on each shape in it.
+    expect(verdict(svg(`${marker}<g marker="url(#m)"><path d="${vertices}"/></g>`))).toBe(
+      "INSTALLATION_LOGO_TOO_COMPLEX svg-reference-expansion",
+    );
+    // At the start and end only, it is drawn twice.
+    expect(
+      verdict(svg(`${marker}<path d="${vertices}" marker-start="url(#m)" marker-end="url(#m)"/>`)),
+    ).toBe("accepted");
+  });
+
+  it("counts a fill a <use> copy inherits on every element of the copy", () => {
+    const pattern = `<pattern id="p">${"<rect/>".repeat(100)}</pattern>`;
+    const shape = `<defs><g id="shape">${"<rect/>".repeat(600)}</g></defs>`;
+    expect(verdict(svg(`${pattern}${shape}<g fill="url(#p)"><use href="#shape"/></g>`))).toBe(
+      "INSTALLATION_LOGO_TOO_COMPLEX svg-reference-expansion",
+    );
+    expect(verdict(svg(`${pattern}${shape}<g fill="red"><use href="#shape"/></g>`))).toBe(
+      "accepted",
+    );
+  });
+
+  it("refuses a reference that leads back to itself", () => {
+    const cycle =
+      '<pattern id="a"><rect fill="url(#b)"/></pattern><pattern id="b"><rect fill="url(#a)"/></pattern>';
+    expect(verdict(svg(`${cycle}<rect fill="url(#a)"/>`))).toBe(
+      "INSTALLATION_LOGO_INVALID svg-reference-cycle",
+    );
+    expect(verdict(svg('<linearGradient id="g" href="#g"/><rect fill="url(#g)"/>'))).toBe(
+      "INSTALLATION_LOGO_INVALID svg-reference-cycle",
+    );
+    // A pattern's content inherits from where the pattern stands, not from what uses it.
+    expect(verdict(svg('<g fill="url(#p)"><pattern id="p"><rect/></pattern><rect/></g>'))).toBe(
+      "INSTALLATION_LOGO_INVALID svg-reference-cycle",
+    );
+  });
+
+  it("accepts the longest chain of references allowed and refuses one more", () => {
+    const chain = (length: number) => {
+      const gradients = Array.from({ length }, (_, index) => {
+        const next = index + 1 < length ? ` href="#g${index + 1}"` : "";
+        return `<linearGradient id="g${index}"${next}/>`;
+      });
+      return svg(`${gradients.join("")}<rect fill="url(#g0)"/>`);
+    };
+    expect(verdict(chain(SVG_MAX_REFERENCE_DEPTH))).toBe("accepted");
+    expect(verdict(chain(SVG_MAX_REFERENCE_DEPTH + 1))).toBe(
+      "INSTALLATION_LOGO_TOO_COMPLEX svg-reference-depth",
+    );
+  });
+
+  it("refuses more style sheet rules with a reference than allowed", () => {
+    const rules = (count: number) =>
+      Array.from({ length: count }, (_, index) => `.c${index} { fill: url(#g) }`).join(" ");
+    expect(
+      verdict(
+        svg(`<linearGradient id="g"/><style>${rules(SVG_MAX_STYLE_REFERENCE_RULES)}</style>`),
+      ),
+    ).toBe("accepted");
+    expect(
+      verdict(
+        svg(`<linearGradient id="g"/><style>${rules(SVG_MAX_STYLE_REFERENCE_RULES + 1)}</style>`),
+      ),
+    ).toBe("INSTALLATION_LOGO_TOO_COMPLEX svg-style-reference-count");
+  });
+
+  it("refuses context paint, which paints a marker or a copy with whatever references it", () => {
+    for (const body of [
+      '<marker id="m"><rect fill="context-stroke"/></marker>',
+      '<marker id="m"><rect style="stroke: Context-Fill"/></marker>',
+      "<style>.a { fill: context-fill }</style>",
+    ]) {
+      expect(verdict(svg(body))).toBe("INSTALLATION_LOGO_UNSAFE svg-context-paint");
+    }
+  });
+
+  it("accepts a gradient shared by many shapes, as editors write", () => {
+    const gradient = `<linearGradient id="g">${'<stop offset="0"/>'.repeat(5)}</linearGradient>`;
+    const shapes = '<path class="st0" d="M0 0h1v1z"/>'.repeat(2_000);
+    expect(verdict(svg(`<style>.st0{fill:url(#g);}</style>${gradient}${shapes}`))).toBe("accepted");
+  });
+
+  it("finishes quickly on a style sheet that would apply references everywhere", () => {
+    const rules = Array.from(
+      { length: SVG_MAX_STYLE_REFERENCE_RULES },
+      (_, index) => `*:x${index} { fill: url(#g) }`,
+    ).join("");
+    const bytes = svg(`<linearGradient id="g"/><style>${rules}</style>${"<g/>".repeat(9_000)}`);
+    expect(bytes.length).toBeLessThan(INSTALLATION_LOGO_MAX_BYTES);
+    const started = performance.now();
+    expect(verdict(bytes)).toBe("INSTALLATION_LOGO_TOO_COMPLEX svg-reference-expansion");
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
