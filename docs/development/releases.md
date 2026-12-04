@@ -5,7 +5,9 @@
 > ([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)) as
 > far as it is built: the release tool speaks GitHub's release API and npm's staged publishing. The
 > release App, the `release` environment, the release attestations and their verifier land in later
-> changes, and the maintainer enables publishing only after that. The first release is 0.2.11.
+> changes, and the maintainer enables publishing only after that. Versions continue from the releases
+> made on Gitea, recorded in `.github/earlier-releases.txt`, which the release tool reads; the first
+> release is 0.2.11, and the 0.3.0 gates are unchanged.
 
 An Ekklesia platform release is one version. The platform image, the private workspace packages,
 and the public `@ekklesia/*` module-development packages all carry it. This page covers the order a
