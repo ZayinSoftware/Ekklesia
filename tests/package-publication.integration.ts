@@ -6,7 +6,7 @@
 // Verdaccio keeps every version for the whole suite, as npm's registry does, so each scenario
 // publishes a train of its own version, in an order that keeps `latest` meaningful.
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -22,6 +22,7 @@ import {
   type NpmAuth,
   PLACEHOLDER_DEPRECATION,
   PLACEHOLDER_VERSION,
+  PRERELEASE_TAG,
   packageTrainStatus,
   packumentUrl,
   promotePackageTrain,
@@ -172,6 +173,44 @@ function writes(): number {
 
 const waitBriefly = { intervalMs: 50, timeoutMs: 300 };
 
+/**
+ * What a module author gets from `npm install` (npm 11.21.3, the pinned CLI) or `pnpm add` for one
+ * spec of `@ekklesia/module-sdk`, in a fresh project whose `.npmrc` points the scope at the
+ * registry: the commands the module guide documents (docs/module-development/README.md, "Choosing
+ * a version").
+ */
+async function installs(tool: "npm" | "pnpm", spec: string): Promise<string> {
+  const project = await temporary(`ekklesia-consumer-${tool}-`);
+  await writeFile(
+    path.join(project, "package.json"),
+    JSON.stringify({ name: "consumer", private: true, version: "1.0.0" }),
+  );
+  await writeFile(path.join(project, ".npmrc"), `@ekklesia:registry=${registry}\n`);
+  const environment = { HOME: project, PATH: process.env.PATH ?? "" };
+  const target = `@ekklesia/module-sdk${spec}`;
+  if (tool === "npm") {
+    await execFileAsync(
+      process.execPath,
+      [npmCli, "install", target, "--cache", path.join(project, ".npm"), "--ignore-scripts"].concat(
+        ["--no-audit", "--no-fund"],
+      ),
+      { cwd: project, env: environment },
+    );
+  } else {
+    await execFileAsync(
+      "pnpm",
+      ["add", target, "--store-dir", path.join(project, ".store"), "--ignore-scripts"].concat([
+        "--config.minimum-release-age=0",
+      ]),
+      { cwd: project, env: environment },
+    );
+  }
+  const installed = JSON.parse(
+    await readFile(path.join(project, "node_modules/@ekklesia/module-sdk/package.json"), "utf8"),
+  ) as { version: string };
+  return installed.version;
+}
+
 describe("the first publication, with the stage-only token", () => {
   const version = "1.0.0";
   let directory: string;
@@ -262,7 +301,9 @@ describe("the first publication, with the stage-only token", () => {
     }
   });
 
-  it("moves latest, deprecates the staging placeholders, and a rerun writes nothing", async () => {
+  // The first publication is a pre-release, as 0.2.11 is by default: the classification is the
+  // maintainer's input from the signed release manifest, never derived from the version.
+  it("moves next for a pre-release, leaves latest on the deprecated placeholder, and a rerun writes nothing", async () => {
     const promote = () =>
       promotePackageTrain({
         ...options(directory, version),
@@ -270,25 +311,63 @@ describe("the first publication, with the stage-only token", () => {
         deprecatePlaceholders: true,
         environment: tokenEnvironment(),
         npmCli,
-        prerelease: false,
+        prerelease: true,
       });
     const record = await promote();
-    expect(record.packages.map((entry) => [entry.latest, entry.placeholder])).toEqual(
-      record.packages.map(() => ["moved", "deprecated"]),
+    expect(record.packages.map((entry) => [entry.tag, entry.outcome, entry.latestVersion])).toEqual(
+      record.packages.map(() => [PRERELEASE_TAG, "moved", PLACEHOLDER_VERSION]),
     );
+    expect(record.packages.every((entry) => entry.placeholder === "deprecated")).toBe(true);
     for (const name of NAMES) {
       const document = await packument(name);
-      expect(document["dist-tags"].latest).toBe(version);
+      expect(document["dist-tags"].latest).toBe(PLACEHOLDER_VERSION);
+      expect(document["dist-tags"].next).toBe(version);
       expect(document["dist-tags"][DEFAULT_STAGING_TAG]).toBe(version);
       expect(document.versions[PLACEHOLDER_VERSION]?.deprecated).toBe(PLACEHOLDER_DEPRECATION);
       expect(document.versions[version]?.deprecated).toBeUndefined();
     }
     const before = writes();
     const rerun = await promote();
-    expect(rerun.packages.map((entry) => [entry.latest, entry.placeholder])).toEqual(
+    expect(rerun.packages.map((entry) => [entry.outcome, entry.placeholder])).toEqual(
       rerun.packages.map(() => ["already-current", "already-deprecated"]),
     );
     expect(writes()).toBe(before);
+  });
+
+  it("installs the pre-release by exact version, by @next and by a range, with npm and pnpm, while latest names the placeholder", async () => {
+    const [
+      npmExact,
+      npmNext,
+      npmRange,
+      npmBare,
+      npmLatest,
+      pnpmExact,
+      pnpmNext,
+      pnpmRange,
+      pnpmBare,
+    ] = await Promise.all([
+      installs("npm", `@${version}`),
+      installs("npm", "@next"),
+      installs("npm", "@^1.0.0"),
+      installs("npm", ""),
+      installs("npm", "@latest"),
+      installs("pnpm", `@${version}`),
+      installs("pnpm", "@next"),
+      installs("pnpm", "@>=1.0.0 <2.0.0"),
+      installs("pnpm", ""),
+    ]);
+    // An ordinary numeric version is selectable by an exact version, by `next` and by any range
+    // that includes it, wherever `latest` is.
+    expect([npmExact, npmNext, npmRange, pnpmExact, pnpmNext, pnpmRange]).toEqual(
+      Array(6).fill(version),
+    );
+    // With no version: npm passes over a deprecated `latest` to the newest version that is not
+    // deprecated; pnpm takes `latest` itself. Asking for `latest` gets the placeholder.
+    expect([npmBare, pnpmBare, npmLatest]).toEqual([
+      version,
+      PLACEHOLDER_VERSION,
+      PLACEHOLDER_VERSION,
+    ]);
   });
 
   it("stops at a spent version: the same version with other bytes is never staged", async () => {
@@ -342,23 +421,37 @@ describe("later releases, with trusted publishing", () => {
     return promotePackageTrain({ ...options(directory, version), ...oidc(), npmCli, prerelease });
   }
 
-  it("stages, approves and moves latest with no token at all", async () => {
+  it("stages, approves, and moves latest off the placeholder at the first full release, with no token at all", async () => {
     const record = await release("1.1.0", false);
     expect(
-      record.packages.map((entry) => [entry.latest, entry.latestVersion, entry.placeholder]),
-    ).toEqual(record.packages.map(() => ["moved", "1.1.0", "already-deprecated"]));
+      record.packages.map((entry) => [
+        entry.tag,
+        entry.outcome,
+        entry.latestVersion,
+        entry.placeholder,
+      ]),
+    ).toEqual(record.packages.map(() => ["latest", "moved", "1.1.0", "already-deprecated"]));
+    // `next` stays on the newest pre-release; a full release never takes it.
+    for (const name of NAMES) expect((await packument(name))["dist-tags"].next).toBe("1.0.0");
   });
 
-  it("never moves latest to a pre-release, or back behind a newer release", async () => {
+  it("never moves latest to a pre-release, and neither tag back behind a newer version", async () => {
     const prerelease = await release("1.2.0", true);
-    expect(prerelease.packages.map((entry) => [entry.latest, entry.latestVersion])).toEqual(
-      prerelease.packages.map(() => ["kept-prerelease", "1.1.0"]),
-    );
+    expect(
+      prerelease.packages.map((entry) => [entry.tag, entry.outcome, entry.latestVersion]),
+    ).toEqual(prerelease.packages.map(() => ["next", "moved", "1.1.0"]));
     const older = await release("1.0.5", false);
-    expect(older.packages.map((entry) => [entry.latest, entry.latestVersion])).toEqual(
+    expect(older.packages.map((entry) => [entry.outcome, entry.latestVersion])).toEqual(
       older.packages.map(() => ["kept-newer", "1.1.0"]),
     );
-    for (const name of NAMES) expect((await packument(name))["dist-tags"].latest).toBe("1.1.0");
+    const olderPrerelease = await release("1.1.5", true);
+    expect(olderPrerelease.packages.map((entry) => [entry.outcome, entry.tagVersion])).toEqual(
+      olderPrerelease.packages.map(() => ["kept-newer", "1.2.0"]),
+    );
+    for (const name of NAMES) {
+      const tags = (await packument(name))["dist-tags"];
+      expect([tags.latest, tags.next]).toEqual(["1.1.0", "1.2.0"]);
+    }
   });
 
   it("stops at a submission it did not record, and stages again only what the maintainer rejected and named", async () => {

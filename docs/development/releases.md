@@ -456,12 +456,15 @@ registry is anonymous: what a release relies on is what anyone can read.
    `package.json` (npm writes `bin` paths without a leading `./`). Its tarball URL must be on the
    registry, and the tarball anyone downloads must be the release artifact, byte for byte.
 4. **`promote --auth token|oidc --classification release|prerelease --out <promotion record>`.**
-   Checks every package once more, then moves `latest` forward only: never to a pre-release, and
-   never back behind a newer release. With `--deprecate-placeholders` (the first publication, with
-   the stage-only token: deprecation has no trusted-publishing path) it deprecates the `0.0.0-stage`
-   placeholder npm creates when a package's first version is staged, with the message "placeholder
-   created by npm staged publishing, not a release". The train is promoted when every package's
-   `latest` agrees.
+   Checks every package once more, then moves one dist-tag forward only, never back behind a newer
+   version: `latest` for a full release, `next` for a pre-release ([ADR 0108 §7](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md),
+   option A). A pre-release never holds `latest`. With `--deprecate-placeholders` (the first
+   publication, with the stage-only token: deprecation has no trusted-publishing path) it
+   deprecates the `0.0.0-stage` placeholder npm creates when a package's first version is staged,
+   with the message "placeholder created by npm staged publishing, not a release; install an exact
+   version, or @next for the newest pre-release". The placeholder keeps `latest` until the first
+   full release. The train is promoted when, for every package, the tag it moved names the version
+   or a newer release and the other tag does not name the version.
 5. **`status`.** Read-only: whether any package of the train is public. A release can be abandoned
    only while none is.
 
@@ -496,10 +499,10 @@ Evidence that one train is published as sealed, not a second package catalog, an
 }
 ```
 
-The promotion record (`promotionRecord: 1`) states the classification and, for each package, what
-happened to `latest` (`moved`, `already-current`, `kept-newer`, or `kept-prerelease`), what `latest`
-names afterwards, and what happened to the placeholder (`deprecated`, `already-deprecated`, `kept`,
-or `none`).
+The promotion record (`promotionRecord: 1`) states the classification and, for each package, the
+tag it moved (`latest` or `next`), what happened to it (`moved`, `already-current`, or
+`kept-newer`), what that tag and `latest` name afterwards, and what happened to the placeholder
+(`deprecated`, `already-deprecated`, `kept`, or `none`).
 
 ### Credentials
 
@@ -521,8 +524,10 @@ or `none`).
 npm refuses a second upload of a published version, and never accepts a version number again once
 it has been unpublished. Immutability is Ekklesia's policy as well as the registry's:
 
-- **A published version is never unpublished or deprecated,** by anyone, for any reason short of a
-  security incident. Only npm's `0.0.0-stage` placeholders are deprecated, once.
+- **A published version is never unpublished,** by anyone, for any reason. The publication tool
+  deprecates only npm's `0.0.0-stage` placeholders, once. The only other deprecation is the
+  maintainer's own, by hand: a security incident, or a release that can never be completed
+  ([ADR 0108 §20](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)).
 - **A version number is never reused with other bytes.** A version found on the registry with other
   bytes is spent: investigate how it got there, and publish the train under a new version.
 - **The publisher never deletes.** The tool has no delete, unpublish, or overwrite, and its tests
@@ -549,11 +554,16 @@ npm staging shim in front of a disposable, offline Verdaccio. In CI it stages th
   from its evidence, staging nothing twice, and nothing is public before approval;
 - a partial approval waits for the rest, and nothing is promoted while any package waits;
 - the round trip is byte-identical, read anonymously;
-- `latest` moves, the placeholders are deprecated, and a rerun writes nothing;
+- the first publication, a pre-release, moves `next` and deprecates the placeholders, which keep
+  `latest`, and a rerun writes nothing;
+- the pre-release installs by exact version, by `@next`, and by a range, with npm and with pnpm,
+  while `latest` names the placeholder: a bare pnpm install gets the placeholder, and a bare npm
+  install passes over it to the pre-release;
 - a version already published with other bytes stops the train before anything is staged;
 - a revoked token stages nothing;
 - trusted publishing stages and moves `latest` with no token at all;
-- `latest` never moves to a pre-release or back behind a newer release;
+- `latest` never moves to a pre-release, `next` never to a full release, and neither moves back
+  behind a newer version;
 - a submission the run did not record stops it, and only a rejected, named package is staged again;
 - the release workflow's own invocation of every phase, from a relative path, exits 75 while
   approval waits.

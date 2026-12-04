@@ -18,8 +18,8 @@ import {
   DEFAULT_STAGING_TAG,
   EXIT_WAITING,
   evidenceProblems,
+  finalTag,
   isUnderRegistry,
-  latestDecision,
   loadReleaseTrain,
   type NpmAuth,
   normalizeBin,
@@ -28,17 +28,21 @@ import {
   npmEnvironment,
   PLACEHOLDER_DEPRECATION,
   PLACEHOLDER_VERSION,
+  PRERELEASE_TAG,
   PublicationError,
   packageTrainStatus,
   packumentUrl,
   parsePublishArguments,
   promotePackageTrain,
   publicationOrder,
+  RELEASE_TAG,
   registryCopyProblems,
   registryReader,
   STAGE_TOKEN_VARIABLE,
   type StagingEvidence,
   stagePackageTrain,
+  tagDecision,
+  tagsSettled,
   tarballPackageJson,
   trainProblems,
   verifyPackageTrain,
@@ -1099,15 +1103,30 @@ describe("verifying", () => {
   });
 });
 
-describe("moving latest", () => {
-  it("moves forward only, to a release, never to a pre-release", () => {
-    expect(latestDecision(undefined, "0.2.11", false)).toBe("move");
-    expect(latestDecision(PLACEHOLDER_VERSION, "0.2.11", false)).toBe("move");
-    expect(latestDecision("0.2.10", "0.2.11", false)).toBe("move");
-    expect(latestDecision("0.2.11", "0.2.11", false)).toBe("already-current");
-    expect(latestDecision("0.3.0", "0.2.11", false)).toBe("kept-newer");
-    expect(latestDecision("0.2.10", "0.2.11", true)).toBe("kept-prerelease");
-    expect(latestDecision("0.2.11", "0.2.11", true)).toBe("kept-prerelease");
+describe("moving the final tag (ADR 0108 §7, option A)", () => {
+  it("moves latest for a full release and next for a pre-release, forward only", () => {
+    expect([finalTag(false), finalTag(true)]).toEqual([RELEASE_TAG, PRERELEASE_TAG]);
+    expect([RELEASE_TAG, PRERELEASE_TAG]).toEqual(["latest", "next"]);
+    expect(tagDecision(undefined, "0.2.11")).toBe("move");
+    expect(tagDecision(PLACEHOLDER_VERSION, "0.2.11")).toBe("move");
+    expect(tagDecision("0.2.10", "0.2.11")).toBe("move");
+    expect(tagDecision("0.2.11", "0.2.11")).toBe("already-current");
+    expect(tagDecision("0.3.0", "0.2.11")).toBe("kept-newer");
+  });
+
+  it("is settled only when the final tag is on this version or a newer one, and the other tag is not on it", () => {
+    // A pre-release: `latest` stays on the placeholder (or a full release), never on the pre-release.
+    expect(tagsSettled({ latest: PLACEHOLDER_VERSION, next: "0.2.11" }, "0.2.11", true)).toBe(true);
+    expect(tagsSettled({ latest: "0.2.10", next: "0.2.12" }, "0.2.11", true)).toBe(true);
+    expect(tagsSettled({ latest: "0.2.11", next: "0.2.11" }, "0.2.11", true)).toBe(false);
+    expect(tagsSettled({ latest: PLACEHOLDER_VERSION }, "0.2.11", true)).toBe(false);
+    expect(tagsSettled({ latest: PLACEHOLDER_VERSION, next: "0.2.10" }, "0.2.11", true)).toBe(
+      false,
+    );
+    // A full release: `latest` moves off the placeholder, and `next` never names it.
+    expect(tagsSettled({ latest: "0.3.0", next: "0.2.11" }, "0.3.0", false)).toBe(true);
+    expect(tagsSettled({ latest: "0.3.0", next: "0.3.0" }, "0.3.0", false)).toBe(false);
+    expect(tagsSettled({ latest: PLACEHOLDER_VERSION }, "0.3.0", false)).toBe(false);
   });
 
   async function promotable(prepare?: (registry: StandInRegistry) => void) {
@@ -1131,7 +1150,7 @@ describe("moving latest", () => {
     return { npm, options, registry };
   }
 
-  it("moves latest, deprecates the staging placeholders once, and a rerun changes nothing", async () => {
+  it("a full release moves latest, deprecates the staging placeholders once, and a rerun changes nothing", async () => {
     const { npm, options } = await promotable();
     const record = await promotePackageTrain({
       ...options,
@@ -1141,8 +1160,14 @@ describe("moving latest", () => {
     expect(record.promotionRecord).toBe(1);
     expect(record.prerelease).toBe(false);
     expect(
-      record.packages.map((entry) => [entry.latest, entry.latestVersion, entry.placeholder]),
-    ).toEqual(ORDER.map(() => ["moved", VERSION, "deprecated"]));
+      record.packages.map((entry) => [
+        entry.tag,
+        entry.outcome,
+        entry.tagVersion,
+        entry.latestVersion,
+        entry.placeholder,
+      ]),
+    ).toEqual(ORDER.map(() => ["latest", "moved", VERSION, VERSION, "deprecated"]));
     const calls = npm.calls().map((call) => call.argv);
     expect(calls.filter((argv) => argv[0] === "dist-tag")).toEqual(
       ORDER.map((name) => ["dist-tag", "add", `${name}@${VERSION}`, "latest"]),
@@ -1156,22 +1181,87 @@ describe("moving latest", () => {
       deprecatePlaceholders: true,
       prerelease: false,
     });
-    expect(rerun.packages.map((entry) => [entry.latest, entry.placeholder])).toEqual(
+    expect(rerun.packages.map((entry) => [entry.outcome, entry.placeholder])).toEqual(
       ORDER.map(() => ["already-current", "already-deprecated"]),
     );
     expect(npm.calls()).toHaveLength(calls.length);
   });
 
-  it("leaves latest alone for a pre-release or behind a newer release, and keeps an undeprecated placeholder it may not touch", async () => {
-    const prerelease = await promotable();
+  it("a pre-release moves next only, and leaves latest on the deprecated placeholder", async () => {
+    const { npm, options } = await promotable();
+    const record = await promotePackageTrain({
+      ...options,
+      deprecatePlaceholders: true,
+      prerelease: true,
+    });
+    expect(record.prerelease).toBe(true);
+    expect(
+      record.packages.map((entry) => [
+        entry.tag,
+        entry.outcome,
+        entry.tagVersion,
+        entry.latestVersion,
+        entry.placeholder,
+      ]),
+    ).toEqual(ORDER.map(() => ["next", "moved", VERSION, PLACEHOLDER_VERSION, "deprecated"]));
+    const calls = npm.calls().map((call) => call.argv);
+    expect(calls.filter((argv) => argv[0] === "dist-tag")).toEqual(
+      ORDER.map((name) => ["dist-tag", "add", `${name}@${VERSION}`, "next"]),
+    );
+    expect(PLACEHOLDER_DEPRECATION).toContain("@next");
+
+    const rerun = await promotePackageTrain({
+      ...options,
+      deprecatePlaceholders: true,
+      prerelease: true,
+    });
+    expect(rerun.packages.map((entry) => [entry.outcome, entry.placeholder])).toEqual(
+      ORDER.map(() => ["already-current", "already-deprecated"]),
+    );
+    expect(npm.calls()).toHaveLength(calls.length);
+  });
+
+  it("refuses to finish while latest names the pre-release, whatever put it there", async () => {
+    const { options } = await promotable((stand) => {
+      for (const name of ORDER) {
+        const entry = stand.packages.get(name);
+        if (entry !== undefined) entry.tags.latest = VERSION;
+      }
+    });
+    const error = await promotePackageTrain({
+      ...options,
+      auth: { kind: "oidc" },
+      prerelease: true,
+      settle: { attempts: 1, intervalMs: 1, sleep: async () => {} },
+    }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "TAGS_NOT_CONVERGED" });
+    expect((error as PublicationError).problems).toHaveLength(9);
+  });
+
+  it("leaves a tag behind a newer version alone, and keeps an undeprecated placeholder it may not touch", async () => {
+    const prerelease = await promotable((registry) => {
+      for (const name of ORDER) {
+        registry.publish(
+          name,
+          "0.1.3",
+          tarball({ "package.json": JSON.stringify({ name, version: "0.1.3" }) }),
+          "next",
+        );
+      }
+    });
     const record = await promotePackageTrain({
       ...prerelease.options,
       auth: { kind: "oidc" },
       prerelease: true,
     });
     expect(
-      record.packages.map((entry) => [entry.latest, entry.latestVersion, entry.placeholder]),
-    ).toEqual(ORDER.map(() => ["kept-prerelease", PLACEHOLDER_VERSION, "kept"]));
+      record.packages.map((entry) => [
+        entry.outcome,
+        entry.tagVersion,
+        entry.latestVersion,
+        entry.placeholder,
+      ]),
+    ).toEqual(ORDER.map(() => ["kept-newer", "0.1.3", PLACEHOLDER_VERSION, "kept"]));
     expect(prerelease.npm.calls()).toEqual([]);
 
     const newer = await promotable((registry) => {
@@ -1187,7 +1277,7 @@ describe("moving latest", () => {
     const kept = await promotePackageTrain({ ...newer.options, prerelease: false });
     expect(
       kept.packages.every(
-        (entry) => entry.latest === "kept-newer" && entry.latestVersion === "0.1.5",
+        (entry) => entry.outcome === "kept-newer" && entry.latestVersion === "0.1.5",
       ),
     ).toBe(true);
     expect(newer.npm.calls()).toEqual([]);
