@@ -13,6 +13,7 @@ export default defineConfig({
     "./src/account/schema.ts",
     "./src/audit/schema.ts",
     "./src/events/log-schema.ts",
+    "./src/installation/schema.ts",
   ],
   out: "./drizzle",
   migrations: {
