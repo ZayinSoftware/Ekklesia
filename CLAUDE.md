@@ -94,6 +94,14 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   Publishing is disabled until GitHub-native publishing is ready (ADR 0105 §3).
 - One branch per PR, off an up-to-date `origin/main`. Never commit or push directly to `main`, never
   merge your own PR, and never change branch-protection settings.
+- Independent tasks may run concurrently; dependencies decide the order, not a limit on open PRs
+  (ADR 0106). Work each task in **its own Git worktree and branch**, never one another thread is
+  using. Before changing shared files, contracts, migrations, deployment infrastructure, or CI
+  workflows, coordinate with any other thread that changes them, and bring your PR up to date with
+  current `main`, its required checks passing, before it merges. How many tasks run at once follows
+  CI, resource, and review capacity. This governs scheduling only: it authorizes no work (Stage
+  2.6's module implementation still waits for Stage 2.5a to be complete and released), and every
+  security, review, verification, and release requirement here still applies.
 - Never create or push a release tag, and never start the `Release Ekklesia` workflow. A release is
   made only by that workflow, started by hand by a maintainer listed in
   `.github/release-maintainers.txt` (ADR 0070): there is no version-bump pull request and no manual

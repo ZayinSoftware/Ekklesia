@@ -1,0 +1,105 @@
+# 0106: Independent work runs concurrently: dependencies decide the order, not a limit on open pull requests
+
+- Status: **Proposed** (2026-12-04). It records the maintainer's decision of 2026-12-04, which
+  corrects how the two development tracks of 2026-12-01 were read. It is accepted at the
+  maintainer's approval of its pull request.
+- Date: 2026-12-04
+- Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md), *Implementation slices*,
+  *Order*: its last sentence, "At most two of these are open at once, for the CI runner," is
+  withdrawn. Every "Needs first" entry, and the rest of the *Order*, is unchanged.
+- Clarifies the parallel development tracks decided on 2026-12-01 (the workspace ROADMAP's §23, the
+  [Stage 2 implementation plan](../../development/stage-2-implementation-plan.md)'s *Parallel
+  development tracks*).
+- Leaves unchanged: every security, architectural review, verification and release requirement,
+  including [0070](0070-one-workflow-releases.md),
+  [0082](0082-versions-come-from-releases-not-main.md) and
+  [0105](0105-github-is-the-development-home.md) §3.
+- Related: [0053](0053-standalone-module-development-packages.md) (modules build against the
+  published packages), [0105](0105-github-is-the-development-home.md) §2 (CI on hosted runners).
+
+## Context
+
+ADR 0102 ordered Stage 2.5a's slices by what each needs first, and then capped them: "At most two of
+these are open at once, for the CI runner." The cap existed for the self-hosted CI runner, whose
+jobs shared one Docker daemon. Since ADR 0105, CI runs on GitHub-hosted runners, and every job has
+its own machine (0105 §2).
+
+On 2026-12-01 the maintainer decided two development tracks for after Stage 2.5a: **Track A**, Core,
+resuming at Stage 2 M4, and **Track B**, operational modules and their supporting infrastructure,
+beginning with Signage. That was read as limiting the whole project to two implementation pull
+requests at a time. It was not the intent. The two tracks mean that Core and modules are developed
+concurrently after Stage 2.5a; they say nothing about how many pull requests are open.
+
+Two limits were therefore in force that nobody decided as limits: a cap whose reason no longer
+exists, and a reading of the tracks that serializes independent work.
+
+## Decision
+
+1. **Independent implementation tasks may run concurrently.** Two tasks are independent when neither
+   needs the other's result to be built and verified: a merged change, a contract, a migration, a
+   release, or a decision.
+2. **Dependencies decide the order, not a limit on open pull requests.** A task starts when
+   everything it needs first is merged, released or decided, and when it is authorized. The "Needs
+   first" column of ADR 0102's slices and the Stage 2 plan's dependency map stay authoritative.
+   ADR 0102's cap of two is withdrawn, and no other fixed number replaces it.
+3. **Each implementation thread works in an isolated Git worktree and branch.** It has its own
+   worktree, its own branch off an up-to-date `origin/main`, and its own pull request. Two threads
+   never share a working tree, a branch or a pull request.
+4. **Changes to shared things are coordinated.** Before implementation, the threads that run at the
+   same time identify where their work overlaps, in:
+   - shared files, such as the ADR index and ADR numbers, `README.md`'s status, the implementation
+     plan, `package.json` files and the lockfile;
+   - contracts: the public `@ekklesia/*` packages, the API, the module ABIs and manifests;
+   - migrations, and their order;
+   - deployment infrastructure: `deploy/`, the installer, images, Compose files and Doctor's checks;
+   - CI workflows and the release tooling.
+
+   Each shared change has one owning thread. Another thread that needs it builds on it after it
+   merges, and never copies it. Before a pull request merges, it is **revalidated against current
+   `main`**: brought up to date, with its required checks passing on the result, whenever `main` has
+   changed anything it depends on, and always when another thread has changed shared
+   infrastructure.
+5. **Concurrency reflects real capacity.** How many tasks run at once is decided from:
+   - the CI capacity actually available: concurrent hosted jobs, minutes, and long jobs such as
+     `installer`;
+   - other resources: disposable hosts, and the real machines, hardware and attended time that a
+     step needs;
+   - review capacity: the maintainer's and independent reviewers'.
+
+   When one of these is saturated, fewer tasks start. No check, limit, timeout or review is reduced
+   to make room.
+6. **Modules remain independent products.** Modules are developed, versioned and released in their
+   own repositories against published Core contracts (ADR 0053), never against an unreleased Core
+   branch. A change that needs a Core contract change is still two pull requests: Core first, then
+   the module once that Core change is released, with the compatibility boundary stated.
+7. **Every existing requirement stays in effect.** Each task keeps its own tests, pull request,
+   review and CI verification, and unrelated work is never bundled into one pull request.
+   Architectural changes still need an ADR, and accepted ADRs still change only through new ones.
+   Merging, tagging, releasing, publishing, deploying and changing live infrastructure still need
+   the maintainer's explicit authorization. Migrations are still applied only by an operator.
+8. **This decides scheduling, not scope.** It authorizes no work. Stage 2.6's module
+   implementation, in Track B, still begins only after Stage 2.5a is complete and released, as Track
+   A's M4 does. Until then, Stage 2.5a's own independent work runs concurrently as its dependencies
+   allow.
+
+## Alternatives considered
+
+- **Keep a fixed cap** of two, or another number. Rejected: its reason, one shared runner, is gone.
+  A fixed number either idles independent work or, with long jobs, still overloads CI. Rule 5 asks
+  for the judgement a number stood in for.
+- **Concurrency without coordination,** relying on merge conflicts to show overlap. Rejected:
+  changes to contracts, migrations, CI or the installer can merge without a textual conflict and
+  still break each other.
+- **One branch for several related tasks,** to reduce rebasing. Rejected: it bundles unrelated
+  changes into one review and one CI result.
+
+## Consequences
+
+- ADR 0102's slices run as their "Needs first" entries allow. For example, S3, S4 and S5 can run
+  together once S1 is in, and S10 at any time after S1, as 0102 already says.
+- `main` moves more often. A pull request may need bringing up to date more than once, and its
+  required checks run again each time.
+- Revalidation (rule 4) is a working rule. Whether GitHub enforces it, by requiring branches to be
+  up to date before merging, is a repository setting for the maintainer and is not decided here.
+- More pull requests can be open for review at once. Review capacity is one of rule 5's limits, so
+  it decides how many start.

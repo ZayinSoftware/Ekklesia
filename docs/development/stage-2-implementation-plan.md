@@ -118,6 +118,26 @@
   release verification. Protected-data activation is unchanged: synthetic-data development may come
   first, protected operational use may not. Planning only: no module implementation before Stage
   2.5a is complete.
+- **Development concurrency corrected, 2026-12-04**
+  ([ADR 0106](../architecture/decisions/0106-dependencies-decide-order-not-a-pull-request-limit.md),
+  the maintainer's decision). The two tracks mean that Core and modules are developed concurrently
+  after Stage 2.5a. They never limited the project to two implementation pull requests at a time,
+  and ADR 0102's cap of two open slices is withdrawn:
+  - independent implementation tasks may run concurrently, in this plan, in Stage 2.5a, and across
+    the tracks;
+  - dependencies decide the order, through the "Needs first" entries and the dependency map (§2),
+    not a limit on open pull requests;
+  - each implementation thread works in its own Git worktree and branch, with its own pull request;
+  - changes to shared files, contracts, migrations, deployment infrastructure and CI workflows are
+    coordinated between the threads that make them, and each pull request is revalidated against
+    current `main` before it merges;
+  - how many tasks run at once follows actual CI capacity, other resources, and review capacity;
+  - modules remain independently developed, versioned and released against published Core
+    contracts;
+  - every existing security, architectural review, verification and release requirement stays.
+
+  It authorizes no work. Stage 2.6's module implementation still waits until Stage 2.5a is complete
+  and released.
 - Tracking: gate issue #150
 - Architecture: ADRs [0074](../architecture/decisions/0074-account-and-person-boundary.md)–[0081](../architecture/decisions/0081-encryption-keys-deletion-and-retention.md), all accepted and merged
 - Baseline: `main` at `355b200`. Releases are on the 0.2.x line, and the last tag is `v0.2.8`.
@@ -278,6 +298,10 @@ M0–M3 (complete)
                             each against the latest published compatible Core release
 ```
 
+- **Two tracks are two streams of work, not two pull requests** (ADR 0106, 2026-12-04). Within
+  Stage 2.5a, within each track, and across the tracks, independent tasks run concurrently, ordered
+  only by their dependencies and limited by CI, resource and review capacity. Neither track starts
+  before Stage 2.5a is complete and released.
 - **Stage 2.6's work** (operational deployment, Production, the Site Node and Fleet Agent) runs in
   Track B. **Settings → Devices** is a shared Core capability, delivered by its own accepted ADR and a
   Core release when Track B needs it. Its place among M4–M9 is coordinated between the tracks.
@@ -320,8 +344,12 @@ gap-opening paths.
 
 ## 4. Tasks
 
-Every task is one pull request off `origin/main`, unless it says otherwise. Each one:
+Every task is one pull request off `origin/main`, unless it says otherwise. Independent tasks may
+run at the same time; dependencies decide the order (ADR 0106). Each one:
 
+- is developed in its own Git worktree and branch, coordinates any change to shared files,
+  contracts, migrations, deployment infrastructure or CI workflows with the other tasks in flight,
+  and is revalidated against current `main` before it merges;
 - runs `pnpm verify`, and `pnpm test:migrations:integration` when it touches the database or the API;
 - adds the tests it lists, as new tests, and keeps every existing test passing;
 - updates the documentation it changes, and adds an ADR cross-reference note when it implements one;
