@@ -250,7 +250,7 @@ describe("host protocol — descriptor validation", () => {
     );
 
     expect(error).toMatchObject({ code: "HOST_REQUEST_FAILED" });
-    expect((error as Error).message).toBe("Ekklesia could not be reached.");
+    expect((error as Error).message).toBe("The server could not be reached.");
     expect((error as Error).message).not.toContain("PGSQL");
   });
 });

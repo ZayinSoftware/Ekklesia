@@ -941,7 +941,7 @@ export function HostApp(props: HostAppProps): ReactElement {
   const retryBootstrap = (): void => setBootstrapAttempt((current) => current + 1);
 
   if (state.status === "loading") {
-    return <HostMessage testId="host-loading">Loading Ekklesia…</HostMessage>;
+    return <HostMessage testId="host-loading">Loading…</HostMessage>;
   }
   if (state.status === "anonymous") {
     const returnToSignIn = (): void => setAuthView({ kind: "sign-in" });
@@ -988,7 +988,7 @@ export function HostApp(props: HostAppProps): ReactElement {
   if (state.status === "failed") {
     return (
       <HostMessage actions={<Button onClick={retryBootstrap}>Retry</Button>} testId="host-error">
-        Ekklesia could not be reached.
+        The server could not be reached.
       </HostMessage>
     );
   }
@@ -1001,12 +1001,12 @@ export function HostApp(props: HostAppProps): ReactElement {
         actions={
           <div style={shellStyles.actions}>
             <Button onClick={() => void signOut()}>Retry sign out</Button>
-            <Button onClick={retryBootstrap}>Return to Ekklesia</Button>
+            <Button onClick={retryBootstrap}>Return to the Dashboard</Button>
           </div>
         }
         testId="host-sign-out-error"
       >
-        Ekklesia could not sign you out. Try again.
+        You could not be signed out. Try again.
       </HostMessage>
     );
   }

@@ -1243,13 +1243,19 @@ ensure_routing_endpoint() {
   directory="$(routing_endpoint_directory)"
   parent="${directory%/*}"
   temporary="${parent}/.${instance}.installing"
+  # An unsafe directory above the endpoint fences the routing service before the run stops: whoever can
+  # change one could replace the endpoint the operator's proxy opens.
   if [[ ! -e "$parent" && ! -L "$parent" ]]; then
-    routing_path_safe "${parent%/*}" ||
-      die "a directory above ${parent} is not root's alone; the routing endpoint is never placed where another user could change it."
+    routing_path_safe "${parent%/*}" || {
+      fence_routing_service
+      die "a directory above ${parent} is not root's alone; the routing endpoint is never placed where another user could change it. Nothing was changed."
+    }
     install -d -m 755 -o root -g root -- "$parent"
   fi
-  routing_path_safe "$parent" ||
-    die "${parent}, or a directory above it, is not root's alone; the routing endpoint is never placed where another user could change it."
+  routing_path_safe "$parent" || {
+    fence_routing_service
+    die "${parent}, or a directory above it, is not root's alone; the routing endpoint is never placed where another user could change it. Nothing in it was changed; the routing service is stopped."
+  }
   if [[ -e "$directory" || -L "$directory" ]]; then
     foreign="$(routing_endpoint_foreign "$directory")"
     if [[ -n "$foreign" ]] || ! owned_directory "$directory"; then

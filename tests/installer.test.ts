@@ -1002,6 +1002,34 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
     expect((await check('STICKY="${WORK##*/}"')).output).toBe("allowed\n");
   });
 
+  it("fences the routing service before refusing an unsafe directory above the endpoint", async () => {
+    const run = (setup: string) =>
+      withInstaller(
+        [
+          statStub,
+          'state_root="$WORK/state"; instance=main; mkdir -p "$state_root/.routing/main"',
+          "fence_routing_service() { echo fenced; }",
+          setup,
+          'ensure_routing_endpoint; echo "not refused"',
+        ].join("\n"),
+      );
+    // `.routing` writable by others: fenced first, then refused, with nothing changed.
+    const loose = await run("LOOSE=.routing");
+    expect(loose.code).toBe(1);
+    expect(loose.output).toMatch(
+      /^fenced\n.*\.routing, or a directory above it, is not root's alone/u,
+    );
+    expect(loose.output).toContain("the routing service is stopped");
+    // The state root itself another user's: the same.
+    const foreign = await run("FOREIGN=state");
+    expect(foreign.code).toBe(1);
+    expect(foreign.output).toMatch(/^fenced\n/u);
+    // A missing `.routing` under an unsafe directory: fenced too, and nothing made.
+    const missing = await run('rm -r "$state_root/.routing"; LOOSE=state');
+    expect(missing.code).toBe(1);
+    expect(missing.output).toMatch(/^fenced\n.*a directory above .*\.routing is not root's alone/u);
+  });
+
   it("needs a Docker daemon on this host, with this host's ids, shown through a bind mount", async () => {
     const run = (seen: string) =>
       withInstaller(
