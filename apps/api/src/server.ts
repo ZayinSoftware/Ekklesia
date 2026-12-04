@@ -926,6 +926,15 @@ export async function startApi(
       dashboard: createDashboardStore(databaseHandle.dashboard),
       // The same pool again: a person's own account summary and preferences (ADR 0062).
       account: createAccountStore(databaseHandle.account),
+      // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
+      // read-only, Dashboard mail's store, and the provider for the owner's test message.
+      installationMail: {
+        host: config.mail,
+        pool: databaseHandle.mailTransitions,
+        provider: mailProvider,
+        source: mail.source,
+        store: mailStore,
+      },
       dashboardHostAssets,
       // The app is only composed after `startDiscoveredModuleRuntime` resolved, so module startup
       // has completed whenever it can answer; it stops counting as complete once shutdown begins.

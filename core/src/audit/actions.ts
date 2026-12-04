@@ -1232,6 +1232,52 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       kind: { kind: "enum", values: ["configure", "update", "clear", "confirm"] },
     },
   }),
+  // The owner's test message (ADR 0107 §5, D6). The attempt is recorded before anything connects and
+  // the result once the one attempt is over, linked by a random attempt id that is also each record's
+  // idempotency key. Neither names the recipient, the relay, or anything else from the settings. An
+  // attempt with no result was interrupted: its outcome is unknown, and nothing retries it.
+  "settings.mail.test": action({
+    action: "settings.mail.test",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      attemptId: { kind: "identifier" },
+      source: { kind: "enum", values: ["host", "dashboard"] },
+      // Dashboard mail's revision, or `none` for host-configured mail.
+      revision: { kind: "identifier" },
+    },
+  }),
+  // Succeeded: delivered. Failed, with the result as its reason: rejected, not-sent (no connection was
+  // made) or unknown (connected, then failed or timed out, so the relay may have accepted it).
+  "settings.mail.test.result": action({
+    action: "settings.mail.test.result",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      attemptId: { kind: "identifier" },
+      result: { kind: "enum", values: ["delivered", "rejected", "not-sent", "unknown"] },
+      code: {
+        kind: "enum",
+        values: [
+          "none",
+          "MAIL_MESSAGE_INVALID",
+          "MAIL_NOT_CONFIGURED",
+          "MAIL_PROVIDER_UNAVAILABLE",
+          "MAIL_RECIPIENT_INVALID",
+          "MAIL_REJECTED",
+          "MAIL_SEND_FAILED",
+        ],
+      },
+    },
+  }),
 } satisfies Record<string, SecurityAuditActionDefinition>);
 
 /**

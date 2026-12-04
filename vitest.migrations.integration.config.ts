@@ -66,6 +66,7 @@ export default defineConfig({
       "apps/api/tests/initial-owner.integration.ts",
       "apps/api/tests/device-pairing.integration.ts",
       "apps/api/tests/email-verification.integration.ts",
+      "apps/api/tests/installation-mail.integration.ts",
       "apps/api/tests/auth-audit.integration.ts",
       "apps/api/tests/password-policy.integration.ts",
       "apps/api/tests/identity-upgrade-compatibility.integration.ts",
