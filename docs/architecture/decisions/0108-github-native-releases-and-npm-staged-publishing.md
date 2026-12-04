@@ -1,7 +1,7 @@
 # 0108: GitHub-native releases and npm staged trusted publishing
 
-- Status: **Proposed** (2026-12-04). It records the maintainer's review of the release pipeline
-  design on 2026-12-04:
+- Status: **Accepted** (2026-12-04). The maintainer approved the revised architecture on 2026-12-04,
+  after these steps the same day:
   - architecture approved in principle;
   - D1 to D4 and D7 to D9 approved with corrections;
   - D5 and D6 not approved;
@@ -9,10 +9,13 @@
     decision, and publication is not authorized;
   - D15 approved the same day: from the first release, installers require an attestation made by the
     release workflow (§17). The maintainer then set what an installer must verify, for Core and for
-    first-party modules (§18).
+    first-party modules (§18);
+  - the revised architecture approved, with D9 to D12 and D16, a preference on D14, and ten final
+    requirements (§19).
 
-  The decisions marked *(proposed)* below await the maintainer. Publishing stays disabled (ADR 0105
-  §3) until the maintainer authorizes enabling it and approves the first release.
+  Publishing stays disabled (ADR 0105 §3) until the maintainer authorizes enabling it and approves
+  the first release. Nothing here authorizes a publication, a release, a tag, a settings change or a
+  deployment.
 - Date: 2026-12-04
 - Amends [0070](0070-one-workflow-releases.md):
   - the sequence: the release branch and tag are created before any package, not after;
@@ -69,17 +72,19 @@ The maintainer's constraints:
 
 ## Decision
 
-### 1. One workflow, four jobs, one approval (maintainer: D1, D4; design)
+### 1. One workflow, five jobs, one approval (maintainer: D1, D4; design)
 
 `Release Ekklesia` stays one `workflow_dispatch` run, with ADR 0070's plan, commit, gate, seal,
-record and finalize phases. It runs as four jobs:
+record and finalize phases. It runs as five jobs. The signing of the release authorization has its
+own job, so only that job holds the attestation permission (§19, requirement 7):
 
 | Job | Permissions | Does |
 | --- | --- | --- |
 | `prepare` | `contents: read`, `checks: read`; no secret, no `id-token` | Plans, makes the release commit, runs the gate, seals the train and the assets. Writes the nine packages' names, versions, staging and final dist-tags, sha512 and SHA-256 to the job summary, and passes the digests to `publish` as job outputs. |
 | `publish` | `release` environment; `contents: read`, `id-token: write`; mints the release App's token (§4) | Revalidates (§2). Creates the release branch, the tag and the complete draft (§4). Stages the nine packages (§5), records each stage ID, and waits for approval up to a limit. |
 | `verify` | `contents: read`; no secret, no `id-token` | Reads the nine published versions anonymously, checks their bytes against the seal, and verifies their provenance (§6). Writes the evidence file. |
-| `finalize` | `release` environment; `id-token: write`; the App's token | When `verify` passed for all nine: moves `latest` (§7), attaches the evidence, checks every asset, and publishes the release (§10). |
+| `authorize` | `release` environment; `contents: read`, `id-token: write`, `attestations: write`; no App token, no npm | When `verify` passed for all nine: signs the release authorization (§19) over the sealed manifest and the verification evidence, after checking both against `prepare`'s and `verify`'s outputs. |
+| `finalize` | `release` environment; `id-token: write`; the App's token | Attaches the evidence and the authorization bundle, checks every asset, moves `latest` forward only (§7, §19), and publishes the release (§10). |
 
 A run that is not approved in time stops and loses nothing; running it again resumes (§9). The
 maintainer's npm approval is the single human gate for Core: the `release` environment has no
@@ -98,7 +103,7 @@ required reviewer (D4).
   - both actors are still listed;
   - the artifact's files match the digests in `prepare`'s job outputs.
 
-  `finalize` repeats the actor and artifact checks.
+  `authorize` and `finalize` repeat the actor and artifact checks.
 - No job has `contents: write`. The only write credential is the release App's one-hour token,
   minted from a secret of the `release` environment (§4).
 - Changes to the pipeline go only through a reviewed pull request to `main`: `release.yml`,
@@ -122,18 +127,20 @@ A check of the same name from another app or workflow is refused, never counted.
 (the merged pull request's checks count when the merge is byte-identical to what they tested) stays,
 under the same identity rule. The pull request is found through `commits/{sha}/pulls`.
 
-### 4. Release branches and tags are created first, only by the release App, and never move (maintainer: D3; proposed: D10)
+### 4. Release branches and tags are created first, only by the release App, and never move (maintainer: D3, D10)
 
 - `record` creates `release/v<version>`, the tag `v<version>` (both at the release commit) and the
   complete draft **before any npm step**. A missing permission is then found while it can spend only
   a tag, never an npm version. This amends ADR 0070's sequence, where the tag came last. A tag
   without a published release counts as an existing version, as `v0.2.7` already does.
 - Rulesets forbid updating or deleting `v*` tags and `release/v*` branches, with no bypass.
-- *(proposed, D10)* Creating them is limited to a GitHub App owned by the organization:
+- Creating them is limited to a release GitHub App owned by the organization (D10, approved):
+  - Core and Signage each have their own App, installed on that one repository, so their private
+    keys and their release authority are separate.
   - It is used only by the release workflow, and it is the only bypass actor on a creation rule for
     `v*` and `release/v*`.
   - Its private key is a secret of the `release` environment. Its token is minted per job, for one
-    hour, with `contents: write` on this repository only.
+    hour, with `contents: write` on its repository only.
   - The rule restricting every tag to administrators must exclude `v*`, or list the same App.
     Otherwise its restriction still applies, because rulesets add up.
   - The App is not the automation identity used by Claude or Codex for pull requests, which holds no
@@ -192,8 +199,9 @@ version is spent, and the fix ships in the next patch.
 ### 7. Dist-tags and placeholders (maintainer)
 
 - Staged versions carry `ekklesia-staging`. `latest` moves only in `finalize`, after the whole train
-  has verified. It is moved by the token in the first publication and by OIDC afterwards (npm
-  11.21.0 or later, "Allow npm dist-tag").
+  has verified and been authorized, and only forward: to a version greater than the one `latest`
+  names, never to a pre-release (§19). It is moved by the token in the first publication and by OIDC
+  afterwards (npm 11.21.0 or later, "Allow npm dist-tag").
 - npm's `0.0.0-stage` placeholders never count as a release, because version checks accept only
   `MAJOR.MINOR.PATCH`. `latest` is moved off them. The first publication deprecates them as
   "placeholder created by npm staged publishing, not a release", using the token, since deprecate
@@ -202,12 +210,13 @@ version is spent, and the fix ships in the next patch.
 
 ### 8. The privileged jobs run only pinned, verified tools (maintainer)
 
-`publish` and `finalize`:
+`publish`, `authorize` and `finalize`:
 
 - install no dependency and run no package lifecycle script;
 - restore no cache;
-- use only GitHub's checkout, artifact, setup-node, create-github-app-token and (in `finalize`)
-  attest-build-provenance actions, each pinned by commit.
+- use a workflow artifact only after checking its files against `prepare`'s job outputs;
+- use only GitHub's checkout, artifact, setup-node and create-github-app-token actions, and (in
+  `authorize` only) the attest action, each pinned by commit.
 
 npm 11.21.3 is fetched as its single, self-contained tarball and checked against its published
 sha512 before it runs. Every npm call runs with `--ignore-scripts` and an empty, temporary npmrc,
@@ -218,8 +227,10 @@ A CI test reads `release.yml` and fails if any of these hold:
 
 - a privileged job installs dependencies or restores a cache;
 - an action is not pinned by commit;
-- a job other than `publish` and `finalize` has `id-token: write`, the `release` environment, or the
-  App's token;
+- a job other than `publish`, `authorize` and `finalize` has `id-token: write` or the `release`
+  environment;
+- a job other than `publish` and `finalize` has the App's token;
+- a job other than `authorize` has `attestations: write`;
 - any job has `contents: write`.
 
 ### 9. Resuming, and attended inspection and recovery (maintainer)
@@ -278,23 +289,27 @@ subjects, which now read GitHub's merge and squash subjects.
 - From the first release (D15), the installer requires the release workflow's attestation for the
   release manifest and every asset it uses, before any release code runs. §18 states what it
   verifies (#7). The SHA-256 digests stay as a second check.
-- *(proposed, D16)* Besides GitHub's origins, the installer may reach only
-  `tuf-repo-cdn.sigstore.dev`, for the pinned verifier's trust root (§18).
+- Besides GitHub's origins, the installer may reach only `tuf-repo-cdn.sigstore.dev`, for the pinned
+  verifier's trust root (§18, D16).
+- Whether a release is a pre-release comes only from its signed release manifest (§19). GitHub's
+  editable pre-release flag decides nothing.
 
-### 12. First-party module compatibility without an override (maintainer: D5 not approved; proposed: D12)
+### 12. First-party module compatibility without an override (maintainer: D5 not approved; D12)
 
 The module-ranges gate (#153) reads each module in `.github/first-party-modules.txt` through the
 API. It takes the highest `MAJOR.MINOR.PATCH` among its published `v*` releases, not the most
-recently published one, and reads `ekklesia.module.json` at that tag. Unreadable or excluded means
-refused.
+recently published one. It verifies that release's authorization (§18, with the module's own
+repository and workflow) and reads the compatibility ranges from the verified manifest (§19,
+requirement 2). Unreadable, unverified or excluded means refused.
 
-*(proposed, D12)* A module whose latest release exists only in the Gitea archive is described by a
-reviewed record, `.github/first-party-module-releases.json`. The record holds the module, version,
+A module whose latest release exists only in the Gitea archive is described by a reviewed record
+(D12, approved), `.github/first-party-module-releases.json`. The record holds the module, version,
 `compatibility` ranges, manifest SHA-256, where it was verified and the date. The gate uses the
-record only when it is higher than every GitHub release of that module, and reports it as an
-archived release, never as one qualified again. The module's repository must still be readable: if
-its releases can't be listed, the gate refuses. `allow_incompatible_modules` stays as the documented
-override and is not needed for this.
+record only when it is higher than every verified GitHub release of that module, and reports it as
+an archived release, never as one qualified again. An unverified release never supersedes it, and a
+record that conflicts with another record, or with a verified release of the same version, is
+refused. The module's repository must still be readable: if its releases can't be listed, the gate
+refuses. `allow_incompatible_modules` stays as the documented override and is not needed for this.
 
 ### 13. Earlier releases bound the next version (maintainer: D9)
 
@@ -302,15 +317,19 @@ The planner reads `.github/earlier-releases.txt` beside tags and registry versio
 states. Today it does not (#6). Signage gains the same file for its Gitea releases, written after
 its archived release inventory has been checked.
 
-### 14. Signage (maintainer: D4 follow-up; proposed: D11)
+### 14. Signage (maintainer: D4 follow-up, D11)
 
 Signage's release tooling makes the same GitHub calls and identity checks, creates its branch and
-tag through the release App, publishes nothing to npm, and publishes its immutable release last. Its
-six files still travel together (ADR 0055). Its releases carry the attestation §18 requires, and its
-repository enables immutable releases.
+tag through its own release App (D10), publishes nothing to npm, and publishes its immutable release
+last. Its six files still travel together (ADR 0055). Its releases carry the release authorization
+§18 and §19 require, signed by its own `authorize` job, and its repository enables immutable
+releases. Its manifest carries the pre-release classification. Its runs are serialized like Core's.
 
-*(proposed, D11)* Its `release` environment admits only `main` and requires the maintainer's
-approval, since no npm approval stands between a run and its immutable release. The shared
+Signage's next platform floor (D14) is decided in the pull request that moves Signage to the npm
+packages. The maintainer prefers raising it to `>=0.2.11`.
+
+Its `release` environment admits only `main` and requires the maintainer's approval (D11, approved),
+since no npm approval stands between a run and its immutable release. The shared
 `EKKLESIA_RELEASE_TOKEN` is removed. Signage's own ADR 0016 records its side.
 
 ### 15. Test infrastructure (maintainer: D7)
@@ -352,10 +371,11 @@ Not decided here:
 
 - When 0.2.11 is released, and what it carries. That is the maintainer's separate decision, made
   after the pipeline's dry runs; publication is not authorized by this ADR.
-- Enabling publishing: the guard step is removed only by a pull request the maintainer authorizes,
-  after the settings in §2, §4 and §5 are in place and a dry run on `main` is green.
+- Enabling publishing: the guard step is removed only by a pull request the maintainer authorizes.
+  It waits until the settings in §2, §4 and §5 are in place, #7 is implemented and tested, both
+  historical inventories are verified (§19), and a dry run on `main` is green.
 - Signage's next platform floor (D14), decided in the pull request that moves Signage to the npm
-  packages.
+  packages. The maintainer prefers `>=0.2.11`.
 
 ### 17. What GitHub's Write role still allows (maintainer: residual authority, D15)
 
@@ -371,25 +391,25 @@ release-related mutation. Each remaining authority, and the defense:
 | Create, edit or delete draft releases and their assets | Could alter or delete the in-flight draft, or the stage IDs recorded on it | Drafts are never trusted. `finalize` checks every asset against the digests in `prepare`'s job outputs and stops on any difference. Stage IDs only steer resumption: npm approval and provenance decide what is released. A deleted draft is recreated by the next run. |
 | Publish a draft, or create and publish a release, for a `v*` tag that already exists, including a spent version's tag | A published, immutable release the workflow did not make | `finalize` refuses a release it did not make, so that version is spent. Installers can only tell such a release apart by an attestation the release workflow made (D15). |
 | Delete a published release | Installers can no longer find it. The tag, its reserved name and the npm packages stay | Not preventable with Write. Found by the installer's refusal and the weekly drift check; fixed forward with the next version. |
-| Edit a published release's title, notes or pre-release flag | Misleading notes. Promoting a pre-release lets it install without `PRERELEASE=yes` | Not preventable with Write; promotion is a maintainer action the installer honours. What an installer verifies comes from the immutable assets. |
+| Edit a published release's title, notes or pre-release flag | Misleading notes | Not preventable with Write, and harmless to installs: the installer takes the pre-release classification from the signed manifest, never from GitHub's flag (§19). What an installer verifies comes from the immutable assets. |
 | Delete workflow artifacts, read logs | A deleted artifact stops a resume | Availability only: `prepare` seals byte-identical output again. Logs and summaries hold no secret. |
 | Change environments, their secrets, rulesets or Actions settings | None | These need admin. |
 
 **From the first release, installers require an attestation made by the release workflow**
-(maintainer, D15). After `verify` passes, `finalize` signs a build-provenance attestation for the
-release manifest and every asset with the workflow's identity (`release.yml@refs/heads/main`,
-Sigstore), attaches it to the draft, then publishes. The installer verifies it with a pinned
-verifier before any release code runs, as §18 states (#7). A release published through Write alone
-then fails, and so does one built by a run that never finished, because it is signed only after
-verification. `finalize` therefore also needs `attestations: write`, and
-`actions/attest-build-provenance`, pinned by commit, joins the actions the privileged jobs may use.
+(maintainer, D15). After `verify` passes, `authorize` signs the release authorization (§19) with the
+workflow's identity (`release.yml@refs/heads/main`, Sigstore), and `finalize` attaches it to the
+draft, then publishes. The installer verifies it with a pinned verifier before any release code
+runs, as §18 states (#7). A release published through Write alone then fails, and so does one built
+by a run that never finished, because it is signed only after verification. Only `authorize` holds
+`attestations: write`, and `actions/attest`, pinned by commit, joins the actions the privileged jobs
+may use.
 
-### 18. What an installer verifies before it runs a release (maintainer: D15 requirements; proposed: D16)
+### 18. What an installer verifies before it runs a release (maintainer: D15 requirements, D16)
 
 The maintainer set these requirements on 2026-12-04 and brought #7 into the first release. They
 apply to Core from 0.2.11, and equally to each first-party module from its first GitHub release.
 
-**What is attested.** After `verify` has passed, `finalize` attests the release manifest and every
+**What is attested.** After `verify` has passed, `authorize` attests the release manifest and every
 release asset with GitHub's build-provenance attestation: SLSA provenance v1, signed through
 Sigstore's public-good instance with the job's OIDC identity and recorded in its transparency log.
 The Sigstore bundle is attached to the draft as an asset before publication, so an installer needs
@@ -457,16 +477,32 @@ verifies:
 
   The installer then verifies everything again.
 
-*(proposed, D16)* **The pinned verifier** is the GitHub CLI's `gh attestation verify`:
+**The pinned verifier** is the GitHub CLI's `gh attestation verify` (D16, approved):
 
 - It is used with `--bundle`, so it needs no GitHub sign-in.
 - One exact version is used. Its release archive is pinned by SHA-256 for each platform, in the
   installer and in the guide. A new version is a reviewed change to `main`.
-- Its trust root is Sigstore's public-good root, reached through TUF from the root embedded in that
-  version. `tuf-repo-cdn.sigstore.dev` becomes the one origin the installer may reach besides
-  GitHub's (§11).
-- The installer makes the checks `gh` has no flag for from the certificate and the manifest that
-  `gh` reports: the numeric IDs, the parent and history checks, and the composition.
+- It is pinned independently of the release it checks: the installed release's pin checks an
+  upgrade, and the guide's pin checks a first install. A release never supplies its own verifier.
+- Its trust root is Sigstore's public-good root, bootstrapped and renewed through TUF:
+  - The bootstrap is the TUF root embedded in the pinned version, so it is authenticated by that
+    version's SHA-256.
+  - Renewal fetches newer metadata from `tuf-repo-cdn.sigstore.dev`, the one origin the installer
+    may reach besides GitHub's (§11). Each new root must be signed by a threshold of the previous
+    root's keys, and expired metadata is refused.
+  - The installer keeps the verified TUF state with the installation, so a later run renews from the
+    last trusted root, never from scratch.
+  - A failed or unverifiable renewal fails closed. No option supplies another root.
+- Identity is taken from the verified certificate, never from provenance fields the signer wrote:
+  - the certificate's issuer, signer workflow, source repository with its numeric IDs, source ref
+    and commit, trigger and runner environment;
+  - `gh`'s flags check most of them, and the installer checks the numeric IDs from the certificate
+    `gh` reports, not from the predicate.
+
+  The predicate's own fields are read only after the signature and the certificate identity have
+  passed, and only as statements by that identity.
+- The installer requires the release authorization's predicate type (§19). An ordinary
+  build-provenance attestation, even one from the same workflow, is not accepted.
 
 **First-party modules.** The same requirements apply to every first-party module release, from each
 module's first GitHub release (Signage's next):
@@ -506,6 +542,78 @@ The harness adds the test trust root to its own copy of the installer. A test pr
 shipped installer passes no custom trust root. After the first release, the weekly drift check
 verifies the real attestation against the real root.
 
+### 19. Final requirements (maintainer, 2026-12-04)
+
+The maintainer approved the revised architecture with these requirements. Each is part of the design
+above or below. A slice that implements an area must meet the ones that touch it.
+
+1. **The pre-release classification is signed.** `prepare` writes `prerelease: true|false` into the
+   release manifest, which the release authorization covers. The installer takes the classification
+   only from the verified manifest, so `PRERELEASE=yes` cannot be bypassed by editing GitHub's flag.
+   There is no promotion mechanism. A future one needs its own separately authenticated
+   authorization, never an edit of release metadata.
+2. **New first-party module releases are verified before their compatibility is trusted** (§12).
+   - The module-ranges gate verifies a module release's authorization (§18, with that module's
+     repository and workflow) before it reads the release's compatibility. It reads the ranges from
+     the verified manifest, never from unverified release metadata.
+   - A GitHub release supersedes the reviewed historical record only when it is verified and its
+     version is higher. An unverified `v*` release stops the gate with a report: it is neither
+     trusted nor silently skipped.
+   - Two records for the same module and version that differ are refused, whether both are in the
+     reviewed file or one is the record and the other a verified release.
+3. **The verifier and its trust root are independent of the release** (§18). The verifier is pinned
+   outside the release it checks. Sigstore's root is bootstrapped from the pinned verifier and
+   renewed only through authenticated TUF updates. Identity is checked against the verified
+   certificate, not against provenance fields the signer controls.
+4. **Final release authorization is its own signed statement.** `authorize` signs an attestation of
+   a dedicated predicate type, the release authorization, only after `verify` has passed. Its
+   subject is the release manifest. It binds:
+   - the exact composition, by the manifest's digest;
+   - the publication evidence: each package's version, sha512, and npm provenance bundle digest;
+   - each release asset's digest;
+   - the pre-release classification;
+   - `verify`'s results, all of which must be passes.
+
+   The installer and the module-ranges gate accept only this predicate type. Build provenance alone,
+   including npm's, never substitutes for it.
+5. **What is public before `finalize`** is stated in the Consequences:
+   - the tagged source, from the moment the tag is created;
+   - each npm version, from its approval.
+
+   Publication across the nine packages is not atomic.
+6. **Release operations are serialized, apart from development concurrency (ADR 0106).**
+   - The workflow has its own concurrency group with `cancel-in-progress: false`, so a running
+     release is never cancelled automatically.
+   - `prepare` refuses to start a version while an earlier release is unresolved. A release is
+     unresolved when its draft still exists. It is resolved by finishing it, by resuming, or by the
+     maintainer abandoning it with the workflow's `abandon` input. That is allowed only while none
+     of its packages is public on npm. It deletes the draft and leaves the tag, so the version is
+     spent.
+   - `latest`, on npm and on GitHub, only moves forward (§7). A release of an older line, or a
+     pre-release, leaves it where it is.
+7. **Attestation is part of the slices that need it.**
+   - R5 (installer) implements and tests #7's verification, for Core and for first-party modules.
+   - R6 (release workflow) adds the `authorize` job. Only that job holds `attestations: write`, with
+     `id-token: write` and `contents: read`. It holds no App token and makes no npm call.
+   - SG1 (Signage) signs Signage's own release authorization.
+   - R3 verifies module releases in the module-ranges gate (requirement 2).
+   - R8, which enables publishing, waits until #7 is implemented and tested.
+8. **No privileged job runs unverified code** (§8). The privileged jobs (`publish`, `authorize` and
+   `finalize`) run only:
+   - reviewed code from the base commit;
+   - actions pinned by commit;
+   - npm checked against its published sha512.
+
+   They run no package lifecycle script. They use a workflow artifact only after checking its files
+   against the digests in `prepare`'s job outputs.
+9. **The historical inventories come first.** Core's and Signage's archived release inventories (D9)
+   are verified and recorded in their `.github/earlier-releases.txt` before any run can spend a
+   version. R8 waits for both.
+10. **The maintainer applies the settings when they are needed.** One configuration checklist covers
+    the release Apps, the environments, the rulesets, immutable releases and the npm bootstrap. It
+    is kept in `docs/development/releases.md` by R3 and R6, and each slice names the settings its
+    proof needs. Nothing is configured ahead of the step that needs it.
+
 ## Consequences
 
 - The first real publication proves the bootstrap path and staged provenance, but not OIDC trusted
@@ -513,11 +621,16 @@ verifies the real attestation against the real root.
   it.
 - A tag can exist before its packages are public. A version can therefore be spent by a run that
   never publishes, as `v0.2.7` was. That is the price of finding permission problems before npm.
+- Creating the tag and the release branch early makes the tagged source public at once, before any
+  package or release exists. Nothing in a release commit may be secret.
+- npm approval makes each approved version publicly installable by its exact version before
+  `finalize` runs. The pipeline cannot publish nine packages atomically: a train can be partly
+  public, and is then finished by resuming, never by unpublishing.
 - Approval is attended work: the maintainer compares the digests and approves with 2FA, possibly
   after the run has stopped waiting. A second run finishes the release.
-- The release App's private key is a long-lived secret. It is held only by the `release`
-  environment, it is rotated by the maintainer, and its App holds `contents: write` on the release
-  repositories only.
+- Each release App's private key is a long-lived secret. It is held only by its repository's
+  `release` environment and rotated by the maintainer. Each App holds `contents: write` on its own
+  repository only.
 - A first install needs one more operator step: verifying the release manifest with the pinned
   verifier before running the installer (§18). Installers also need to reach Sigstore's TUF origin.
 - Signage's and the template's CI stay red until the first publication, because every job installs
