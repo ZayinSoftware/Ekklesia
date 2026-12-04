@@ -13,6 +13,9 @@ import {
   deriveDoctorResult,
   diagnoseEkklesia,
   doctorExitCode,
+  type InstallationReportReading,
+  type StorageEncryptionLocation,
+  storageEncryptionSummary,
 } from "../src/diagnostics/index.js";
 import type { EventLogDiagnosis } from "../src/events/log.js";
 import { PASSWORD_LIST_PIN } from "../src/password-list/index.js";
@@ -389,6 +392,7 @@ describe("Ekklesia Doctor diagnostics", () => {
       "object-storage.bindings",
       "outbound-email.configuration",
       "security.encryption",
+      "storage.encryption",
       "audit.store",
       "audit.capture",
       "audit.sealing",
@@ -2097,6 +2101,78 @@ describe("Ekklesia Doctor: permission classification and encryption (Stage 2 pla
       id: "security.encryption",
       status: "pass",
       summary: "Encryption not activated",
+    });
+  });
+
+  describe("storage.encryption, from the installer's last recorded inspection (ADR 0102 §16)", () => {
+    function recorded(docker: Omit<StorageEncryptionLocation, "id">): InstallationReportReading {
+      const locations: StorageEncryptionLocation[] = [
+        { id: "docker", ...docker },
+        { id: "configuration", result: "detected", detail: "dm-crypt" },
+        { id: "data", result: "detected", detail: "dm-crypt" },
+        { id: "audit-key", result: "detected", detail: "dm-crypt" },
+        { id: "swap", result: "detected", detail: "swap-off" },
+        { id: "backup-share", result: "cannot-be-confirmed", detail: "not-configured" },
+      ];
+      return {
+        kind: "read",
+        report: {
+          storageEncryption: {
+            detectedAt: "2026-12-04T03:00:00Z",
+            locations,
+            summary: storageEncryptionSummary(locations),
+          },
+          version: 1,
+        },
+      };
+    }
+
+    it("reads the report the configuration names, and passes when every location is confirmed", async () => {
+      const readInstallationReport = vi.fn(async () =>
+        recorded({ result: "detected", detail: "dm-crypt" }),
+      );
+      const report = await diagnoseEkklesia(
+        { ...options(), installationReportFile: "/run/ekklesia/installation-report.json" },
+        dependencies({ readInstallationReport }),
+      );
+      expect(readInstallationReport).toHaveBeenCalledWith("/run/ekklesia/installation-report.json");
+      expect(check(report, "storage.encryption").status).toBe("pass");
+    });
+
+    it("makes an unconfirmed or unencrypted location a warning, never a failure", async () => {
+      for (const docker of [
+        { result: "cannot-be-confirmed", detail: "virtual-machine" },
+        { result: "not-encrypted", detail: "no-encryption-layer" },
+      ] as const) {
+        const report = await diagnoseEkklesia(
+          { ...options(), installationReportFile: "/run/ekklesia/installation-report.json" },
+          dependencies({ readInstallationReport: vi.fn(async () => recorded(docker)) }),
+        );
+        expect(check(report, "storage.encryption").status).toBe("warning");
+        expect(report.result).not.toBe("not-ready");
+        expect(doctorExitCode(report)).toBe(0);
+      }
+    });
+
+    it("is skipped without a report, and reads none", async () => {
+      const report = await diagnoseEkklesia(options(), dependencies());
+      expect(check(report, "storage.encryption")).toMatchObject({
+        status: "skipped",
+        summary: "Storage encryption not recorded",
+      });
+    });
+
+    it("reports a reader that fails unexpectedly as a warning, naming nothing it said", async () => {
+      const report = await diagnoseEkklesia(
+        { ...options(), installationReportFile: "/run/ekklesia/installation-report.json" },
+        dependencies({
+          readInstallationReport: vi.fn(async () => {
+            throw new Error("EACCES: permission denied, open '/private/mount-5d2f/report.json'");
+          }),
+        }),
+      );
+      expect(check(report, "storage.encryption").status).toBe("warning");
+      expect(JSON.stringify(report)).not.toContain("mount-5d2f");
     });
   });
 
