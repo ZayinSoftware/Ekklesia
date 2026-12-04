@@ -799,7 +799,10 @@ password with one function, `evaluateNewPassword` (`core/src/identity/password-p
   - a change: the session's Account row, re-read;
   - a creation: the request body.
 - **Any lookup failure fails closed** with the `503`. The installation's context is the configured
-  origins, and no church name is stored yet (decision F).
+  origins and the church's name (ADR 0102 §9, migration 0025), read for each password, since the
+  owner can change it at any time. No name set is "not configured"; a read that fails fails the
+  check closed, with the same `503`. The initial-owner command reads it once, before asking for a
+  password, and stops (`INSTALLATION_READ_FAILED`) if it can't.
 
 **What it refuses (§3, §5).**
 - **Length:** fewer than 15 or more than 128 code points of the NFKC form Better Auth hashes.
@@ -947,6 +950,15 @@ exactly the same authority as no password at all, and `/api/v1/principal` still 
 
 Ekklesia implements no token table, no token hashing, and no expiry clock. A structural test asserts
 that none appears.
+
+**What the messages call the church (ADR 0102 §9, ADR 0046).** Neither message names the product.
+With no church name set, they say "Verify your email address" and "Reset your password", and their
+bodies say "sign in" and "this account". Once the owner sets a name, the subjects and bodies name
+the church: "Reset your password for Grace Fellowship". The name is read for each message
+(`readChurchName`, which the API composes from `readInstallationName`). A read that fails uses the
+neutral wording: a reset never waits on, or is lost to, the name. A name is free of control
+characters (`parseInstallationName`), is escaped in the HTML body, and is left out of a subject it
+would make longer than the mail validator allows.
 
 ### Token semantics, stated precisely
 

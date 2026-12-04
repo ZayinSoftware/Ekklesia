@@ -1190,6 +1190,26 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       migration: { kind: "identifier" },
     },
   }),
+  // Installation settings (ADR 0102 §9, §10). The installation's own settings, changed by its
+  // platform owner. Each is the service record of the store's own transaction, so the change and its
+  // record commit together, and an unchanged save records nothing. Never a value: not the church's
+  // name, not a logo's bytes, digest, or type (ADR 0080 §4). The mail settings' actions (S5) follow,
+  // under the same rule of never a value but recorded by their own transition protocol (below).
+  "settings.identity.update": action({
+    action: "settings.identity.update",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    // Which of the church's name, its logo, or the sidebar's choice changed, and whether it was set
+    // or cleared. One record per changed field. The sidebar's choice is always set, never cleared.
+    metadata: {
+      field: { kind: "enum", values: ["name", "logo", "sidebar"] },
+      change: { kind: "enum", values: ["set", "cleared"] },
+    },
+  }),
   // Dashboard mail's transition protocol (ADR 0107, D3; ADR 0102 §10). The intent is committed
   // before a change can be used, and the result after it was applied or abandoned. Each names its
   // change by a random id, which is also its idempotency key, so a change has at most one of each.

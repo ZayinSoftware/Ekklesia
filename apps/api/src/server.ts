@@ -44,6 +44,7 @@ import {
   PasswordBreachCheckSettingError,
   passwordListStatus,
 } from "@ekklesia/core/identity";
+import { readInstallationName } from "@ekklesia/core/installation";
 import {
   createDashboardMailStore,
   type DashboardMailStore,
@@ -596,6 +597,8 @@ export async function startApi(
         authBaseUrl: config.identity.baseUrl,
         dashboardOrigin: config.identity.dashboardOrigin,
         mail: mailProvider,
+        // The church's name for each message, or neutral wording (ADR 0102 §9, ADR 0046).
+        readChurchName: () => readInstallationName(databaseHandle.identity),
         ...(options.reportNotificationFailure ? { report: options.reportNotificationFailure } : {}),
       }),
       ...(options.rateLimitOverride ? { rateLimitOverride: options.rateLimitOverride } : {}),

@@ -1,5 +1,5 @@
 {
-  "id": "53716e94-7883-4f5a-ad33-6c132e34f4b2",
+  "id": "12dc497f-adf1-4b56-bafa-8d5aef26d464",
   "prevId": "a8e53059-48aa-460f-abef-07600ad528de",
   "version": "7",
   "dialect": "postgresql",
@@ -2319,22 +2319,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "ekklesia_core_security_audit_mail_applied_idx": {
-          "name": "ekklesia_core_security_audit_mail_applied_idx",
-          "columns": [
-            {
-              "expression": "position",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"ekklesia_core_security_audit\".\"source\" = 'core' and \"ekklesia_core_security_audit\".\"action\" = 'settings.mail.update.result' and \"ekklesia_core_security_audit\".\"outcome\" = 'succeeded'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {},
@@ -3368,6 +3352,142 @@
         "ekklesia_core_event_stream_last_version_check": {
           "name": "ekklesia_core_event_stream_last_version_check",
           "value": "\"ekklesia_core_event_stream\".\"last_version\" >= 1"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_installation_branding": {
+      "name": "ekklesia_core_installation_branding",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "'singleton'"
+        },
+        "logo_media_type": {
+          "name": "logo_media_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "logo_bytes": {
+          "name": "logo_bytes",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "logo_digest": {
+          "name": "logo_digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "logo_revision": {
+          "name": "logo_revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "sidebar": {
+          "name": "sidebar",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'name'"
+        },
+        "sidebar_revision": {
+          "name": "sidebar_revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_installation_branding_singleton_check": {
+          "name": "ekklesia_core_installation_branding_singleton_check",
+          "value": "\"ekklesia_core_installation_branding\".\"id\" = 'singleton'"
+        },
+        "ekklesia_core_installation_branding_logo_check": {
+          "name": "ekklesia_core_installation_branding_logo_check",
+          "value": "(\"ekklesia_core_installation_branding\".\"logo_media_type\" is null and \"ekklesia_core_installation_branding\".\"logo_bytes\" is null and \"ekklesia_core_installation_branding\".\"logo_digest\" is null) or (\"ekklesia_core_installation_branding\".\"logo_media_type\" is not null and \"ekklesia_core_installation_branding\".\"logo_bytes\" is not null and \"ekklesia_core_installation_branding\".\"logo_digest\" is not null and \"ekklesia_core_installation_branding\".\"logo_media_type\" in ('image/png', 'image/svg+xml') and octet_length(\"ekklesia_core_installation_branding\".\"logo_bytes\") between 1 and 262144 and \"ekklesia_core_installation_branding\".\"logo_digest\" = encode(sha256(\"ekklesia_core_installation_branding\".\"logo_bytes\"), 'hex'))"
+        },
+        "ekklesia_core_installation_branding_sidebar_check": {
+          "name": "ekklesia_core_installation_branding_sidebar_check",
+          "value": "\"ekklesia_core_installation_branding\".\"sidebar\" in ('name', 'logo', 'both', 'hidden')"
+        },
+        "ekklesia_core_installation_branding_revision_check": {
+          "name": "ekklesia_core_installation_branding_revision_check",
+          "value": "\"ekklesia_core_installation_branding\".\"logo_revision\" >= 0 and \"ekklesia_core_installation_branding\".\"sidebar_revision\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_installation_identity": {
+      "name": "ekklesia_core_installation_identity",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "'singleton'"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "name_revision": {
+          "name": "name_revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_installation_identity_singleton_check": {
+          "name": "ekklesia_core_installation_identity_singleton_check",
+          "value": "\"ekklesia_core_installation_identity\".\"id\" = 'singleton'"
+        },
+        "ekklesia_core_installation_identity_name_check": {
+          "name": "ekklesia_core_installation_identity_name_check",
+          "value": "\"ekklesia_core_installation_identity\".\"name\" is null or (char_length(\"ekklesia_core_installation_identity\".\"name\") between 1 and 120 and \"ekklesia_core_installation_identity\".\"name\" = btrim(\"ekklesia_core_installation_identity\".\"name\"))"
+        },
+        "ekklesia_core_installation_identity_revision_check": {
+          "name": "ekklesia_core_installation_identity_revision_check",
+          "value": "\"ekklesia_core_installation_identity\".\"name_revision\" >= 0"
         }
       },
       "isRLSEnabled": false

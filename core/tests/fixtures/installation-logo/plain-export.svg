@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created in the style of a plain-SVG export -->
+
+<svg
+   width="64mm"
+   height="64mm"
+   viewBox="0 0 64 64"
+   version="1.1"
+   id="svg5"
+   xmlns:xlink="http://www.w3.org/1999/xlink"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <title id="title1">Example logo</title>
+  <defs
+     id="defs2">
+    <radialGradient
+       xlink:href="#linearGradient1"
+       id="radialGradient2"
+       cx="32"
+       cy="32"
+       fx="32"
+       fy="32"
+       r="30"
+       gradientUnits="userSpaceOnUse" />
+    <linearGradient
+       id="linearGradient1">
+      <stop
+         style="stop-color:#4a7c59;stop-opacity:1;"
+         offset="0"
+         id="stop1" />
+      <stop
+         style="stop-color:#1b3022;stop-opacity:1;"
+         offset="1"
+         id="stop2" />
+    </linearGradient>
+    <symbol id="leaf" viewBox="0 0 10 10">
+      <path d="M5 0C8 3 8 7 5 10C2 7 2 3 5 0Z" />
+    </symbol>
+  </defs>
+  <g
+     id="layer1">
+    <circle
+       style="fill:url(#radialGradient2);fill-opacity:1;stroke:none"
+       id="path1"
+       cx="32"
+       cy="32"
+       r="30" />
+    <use xlink:href="#leaf" x="22" y="14" width="20" height="20" fill="#e8f1e4" />
+    <use href="#leaf" x="22" y="30" width="20" height="20" fill="#e8f1e4" transform="rotate(180 32 40)" />
+    <text xml:space="preserve" style="font-size:6px;font-family:sans-serif;text-anchor:middle;fill:#ffffff" x="32" y="58"><tspan x="32" y="58">Église</tspan></text>
+  </g>
+</svg>
