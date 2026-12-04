@@ -29,9 +29,11 @@ of host, not of engineering practice. The Gitea instance becomes a private archi
    - the release tooling reads GitHub's release API in place of Gitea's, and the installer
      (`deploy/ekklesia-install`) and module catalog read releases from GitHub;
    - every existing release gate stays.
-4. **Versions continue on the 0.3 line.** The first release made on GitHub is 0.3.0. Releases made
-   on Gitea are recorded in `.github/earlier-releases.txt`, read beside the tags, so no version is
-   made twice although their tags are not in this repository.
+4. **Versions continue from the releases made on Gitea.** Moving the host does not change the
+   release line or any milestone: the 0.3.0 gates of the Stage 2 plan stay as they are. Releases made
+   on Gitea are recorded in `.github/earlier-releases.txt`, read beside the tags, so no version is made
+   twice although their tags are not in this repository. Which version is the first release made on
+   GitHub is decided separately, with GitHub-native publishing.
 5. **Kept as technology.** The disposable Gitea that `release-automation`, `package-publication` and
    the installer tests start, and the Gitea release provider in code, stay until GitHub-native
    publishing replaces them.
