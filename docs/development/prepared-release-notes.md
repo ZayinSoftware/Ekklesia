@@ -5,6 +5,18 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Settings → Email's API (ADR 0107, slice S5b)
+
+**For operators:** nothing to do. The API adds the platform owner's routes for Dashboard mail
+(`/api/v1/installation/mail`, with `test` and `discard`): save, change and remove the relay without a
+restart, and send a fixed test message to the owner's own verified address, at most 3 an hour. A
+test reports whether the mail server **accepted** the message, not whether it reached the inbox. The
+Dashboard page that uses them follows separately. Host-configured mail (`EKKLESIA_SMTP_*`) still takes
+precedence and is shown read-only.
+
+The security audit gains `settings.mail.test` and `settings.mail.test.result`. No migration, and no
+permission or module contract changes.
+
 ## Dashboard mail's directory (ADR 0107, slice S5a)
 
 **For operators:** this release adds Dashboard mail's directory, where the settings the owner will
@@ -19,20 +31,32 @@ save in **Settings → Email** live. Compose mounts `EKKLESIA_MAIL_HOST_DIR` (de
   naming the fault; Doctor's `outbound-email.configuration` fails the same way.
 - Every outbound email exchange now has a 45-second overall deadline that closes its connection.
 
-Migration `0025_security_audit_mail_applied` adds one partial index to the security audit. No
+Migration `core:0026_security_audit_mail_applied` adds one partial index to the security audit,
+applied by `pnpm migrations:apply` as every migration is; it follows S4a's `0025` below. No
 permission or module contract changes.
 
-## Settings → Email's API (ADR 0107, slice S5b)
+## The church's name and logo, stored by the platform (ADR 0102 §9, slice S4a)
 
-**For operators:** nothing to do. The API adds the platform owner's routes for Dashboard mail
-(`/api/v1/installation/mail`, with `test` and `discard`): save, change and remove the relay without a
-restart, and send a fixed test message to the owner's own verified address, at most 3 an hour. A
-test reports whether the mail server **accepted** the message, not whether it reached the inbox. The
-Dashboard page that uses them follows separately. Host-configured mail (`EKKLESIA_SMTP_*`) still takes
-precedence and is shown read-only.
-
-The security audit gains `settings.mail.test` and `settings.mail.test.result`. No migration, and no
-permission or module contract changes.
+**For operators. Migration `core:0025_installation_identity_branding` is applied by `pnpm
+migrations:apply`** (the reference deployment's `migrations` service), as every migration is. It adds
+two tables, each with one row: the church's name, which starts empty, and its branding, which starts
+with no logo and the name in the sidebar. Nothing existing changes, and nothing is migrated.
+- **Nothing sets them yet.** Settings → Branding, where the owner sets them, comes with a later
+  release. Until then they stay empty, and everything below behaves as if no name were set.
+- **Emails no longer name the product.** Verifying an address and resetting a password say "Verify
+  your email address" and "Reset your password". Once a name is set, they name the church.
+- **The password policy uses the name** (ADR 0101 §10): once a name is set, a password made from it
+  is refused, as one made from the sign-in address is. The name is read for each password.
+- **Until it is applied,** setting, changing, or resetting a password fails with "The password
+  couldn't be checked", because the policy can't read the name and never skips it, and the
+  initial-owner command stops with `INSTALLATION_READ_FAILED`. Emails use the neutral wording.
+  Doctor's migration section shows 0025 pending; apply it as usual.
+- **New audit action:** `settings.identity.update` (administration), one record per changed field,
+  naming the field (`name`, `logo`, or `sidebar`) and whether it was set or cleared, never a value.
+- **Rolling back the Core release after applying it:** the earlier release runs, seals, and
+  verifies as before, and ignores the new tables. Its Doctor fails `database.privileges` and
+  `database.owner-rights`, naming the two tables it doesn't know, and its `migrations:apply` refuses.
+  Roll forward to clear both: nothing is applied again.
 
 ## Restore gaps: an acknowledgement covers only an expected truncation (ADR 0102 §15, slice S8a)
 

@@ -98,8 +98,13 @@ export interface PasswordEnforcementRequestContext {
 }
 
 export interface PasswordEnforcementOptions {
-  /** The installation's context (ADR 0101 §10), resolved by the caller: present or not configured. */
-  readonly installation: PasswordInstallationContext;
+  /**
+   * The installation's context (ADR 0101 §10): present or not configured. Either the value, when the
+   * caller knows it for the instance's lifetime, or a reader the seam calls for each password, when
+   * it can change at run time, as the church's name can (ADR 0102 §9). A reader that throws fails
+   * the check closed (`PASSWORD_CHECK_FAILED`): nothing is hashed unchecked.
+   */
+  readonly installation: PasswordInstallationContext | (() => Promise<PasswordInstallationContext>);
   /**
    * The hook to the process's boundary recorder (ADR 0101 §7). The API supplies it. The host
    * commands have none: they print their refusals. Never throws into the request: a failing hook is
@@ -273,9 +278,13 @@ export function passwordPolicyEmailAndPasswordOptions(options: PasswordEnforceme
         const resolved = await resolveAccount(context, path);
         let evaluation: PasswordEvaluation;
         try {
+          const installation =
+            typeof options.installation === "function"
+              ? await options.installation()
+              : options.installation;
           evaluation = await evaluateNewPassword(
             password,
-            { account: resolved.account, installation: options.installation },
+            { account: resolved.account, installation },
             {
               useHandoff: true,
               ...(options.breachChecker === undefined
@@ -287,8 +296,9 @@ export function passwordPolicyEmailAndPasswordOptions(options: PasswordEnforceme
             },
           );
         } catch {
-          // A missing or damaged common-password list (ADR 0101 §4), or anything else unexpected:
-          // nothing is hashed unchecked, and the response says only that the check failed.
+          // A missing or damaged common-password list (ADR 0101 §4), an installation context that
+          // could not be read (§10), or anything else unexpected: nothing is hashed unchecked, and
+          // the response says only that the check failed.
           throw passwordCheckFailed();
         }
         if (evaluation.accepted && evaluation.breachCheckDegraded !== undefined) {

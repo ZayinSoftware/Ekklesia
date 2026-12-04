@@ -333,10 +333,11 @@ const DEFINITIONS = Object.values(CORE_SECURITY_AUDIT_ACTIONS) as SecurityAuditA
 
 describe("every other identifier field keeps the shared rule, byte for byte (ADR 0099 decision 4)", () => {
   it("builds a minimal record of every catalog action, so the table below covers them all", () => {
-    // 68 since ADR 0101 §7 added `auth.password.refused` and `auth.password.check.degraded`; 70
-    // since ADR 0107 added `settings.mail.update` and `settings.mail.update.result`; 72 since its
-    // test message added `settings.mail.test` and `settings.mail.test.result`.
-    expect(DEFINITIONS.length).toBe(72);
+    // 68 since ADR 0101 §7 added `auth.password.refused` and `auth.password.check.degraded`; 69
+    // since ADR 0102 §9 added `settings.identity.update`; 71 since ADR 0107 added
+    // `settings.mail.update` and `settings.mail.update.result`; 73 since its test message added
+    // `settings.mail.test` and `settings.mail.test.result`.
+    expect(DEFINITIONS.length).toBe(73);
     for (const definition of DEFINITIONS) {
       expect(attempt(minimal(definition)), definition.action).not.toBe("refused");
     }

@@ -153,7 +153,13 @@
       }
     },
     {
-      "tag": "0025_security_audit_mail_applied",
+      "tag": "0025_installation_identity_branding",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0026_security_audit_mail_applied",
       "destructive": {
         "mode": "none"
       }

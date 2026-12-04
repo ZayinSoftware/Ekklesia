@@ -552,33 +552,31 @@ describe.each(
         [auditBefore[0]?.position],
       );
     const prefixBefore = await auditPrefix();
-    const result = await migrate(url, undefined, true);
+    // Through 0024 alone: what this test measures is that migration's own effect.
+    const result = await migrate(url, "0024_account_identifier_alignment", true);
     expect(result.applied.map((m) => m.identity)).toEqual([
       "core:0024_account_identifier_alignment",
-      "core:0025_security_audit_mail_applied",
     ]);
     const after = await tableState(url);
     const changed = Object.keys(after).filter(
       (table) => JSON.stringify(after[table]) !== JSON.stringify(before[table]),
     );
-    // The digest table (one insert, two updates); the migration history (0024's row, and 0025's, the
-    // audit index Dashboard mail's gate reads); and the audit, by the run's own `migrations.apply`
-    // records. Nothing else.
+    // The digest table (one insert, two updates); the migration history (0024's row); and the audit,
+    // by the run's own `migrations.apply` record. Nothing else.
     expect(changed.sort()).toEqual([
       "ekklesia_core_migrations",
       "ekklesia_core_security_audit",
       "ekklesia_core_security_audit_function",
     ]);
     expect(after.ekklesia_core_migrations?.rows).toBe(
-      (before.ekklesia_core_migrations?.rows ?? 0) + 2,
+      (before.ekklesia_core_migrations?.rows ?? 0) + 1,
     );
     const added = await query<{ action: string }>(
       ownerUrlFor(url),
       "SELECT action FROM ekklesia_core_security_audit WHERE position > $1 ORDER BY position",
       [auditBefore[0]?.position],
     );
-    // One `migrations.apply` record per migration applied: 0024's and 0025's.
-    expect(added.map((row) => row.action)).toEqual(["migrations.apply", "migrations.apply"]);
+    expect(added.map((row) => row.action)).toEqual(["migrations.apply"]);
     // Every record written before the run is exactly as it was; the chain's links are a table above.
     expect(await auditPrefix()).toEqual(prefixBefore);
     expect(prefixBefore[0]?.rows).toBeGreaterThan(0);
