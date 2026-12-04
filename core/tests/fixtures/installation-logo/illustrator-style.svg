@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generator: a vector editor, in the style its SVG export writes -->
+<svg version="1.1" id="Layer_1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px"
+	 viewBox="0 0 200 80" style="enable-background:new 0 0 200 80;" xml:space="preserve" data-name="Layer 1">
+<style type="text/css">
+	.st0{fill:#1F3A5F;}
+	.st1{fill:url(#SVGID_1_);}
+	.st2{font-family:'Example Sans', sans-serif; font-size:18px;}
+</style>
+<linearGradient id="SVGID_1_" gradientUnits="userSpaceOnUse" x1="10" y1="10" x2="70" y2="70">
+	<stop  offset="0" style="stop-color:#F2C14E"/>
+	<stop  offset="1" style="stop-color:#F78154"/>
+</linearGradient>
+<circle class="st1" cx="40" cy="40" r="30"/>
+<path class="st0" d="M36,20h8v16h16v8H44v16h-8V44H20v-8h16V20z"/>
+<text transform="matrix(1 0 0 1 80 46)" class="st0 st2">Example</text>
+</svg>

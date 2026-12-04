@@ -111,6 +111,7 @@ task 12's `audit.restore.detected`, `audit.gap.acknowledge`, `audit.signing-key.
 | `device.revoke` | the device store, with the device and its permissions, in **one** transaction | the Account | `permissionsRevoked` counts what it ended. Revoking again changes nothing and records nothing. |
 | `module.enable`, `module.disable` | the lifecycle store | the Account (Settings) or `operator` (`set-module-enabled`) | Only when the stored decision changes. |
 | `module.configuration.change` | the configuration store | the Account | **One record per changed key**, `key` and `change` (`set` or `cleared`), never a value (the envelope's metadata holds scalars only). An unchanged save records nothing. |
+| `settings.identity.update` | the installation store (ADR 0102 §9) | the Account (the platform owner, in Settings) | **One record per changed field**, `field` (`name`, `logo`, or `sidebar`) and `change` (`set` or `cleared`), never the name, a logo's bytes, digest, or type. Target `installation`, with no id. An unchanged save records nothing; a change from a stale view is refused and records nothing. |
 | `migrations.apply` | the migration runner, after the run's last migration, in the run's transaction, for an **operator's run** (`pnpm migrations:apply`, the reference deployment's `migrations` service); other callers of the runner (tests, tooling) record nothing | `operator` | **One record per applied migration**, `moduleId` and `migration` (its identity), with the run's correlation id. A run that rolls back records nothing; a record that cannot be written rolls the run back (`MIGRATION_AUDIT_FAILED`). Appended as the migration role (the owner under split roles, who owns the append function). A run that creates the audit store records itself once the store exists. |
 
 Every device and module record outlives the Account that acted: deleting an Account clears the device
@@ -831,8 +832,8 @@ every audited change, sign-ins included, because restore detection cannot run.
   migration 0023, which that code now needs (ADR 0096 §9). They skip themselves in the current tree.
   `pnpm test:historical-compatibility` runs each as it was, pinned to its source revision (the last
   `main` before 0023, `0d8fd13`) and its own earlier-release build
-  ([testing](testing.md#historical-compatibility)). The 0017, 0019, 0023, and 0024 tests still run
-  in the current tree.
+  ([testing](testing.md#historical-compatibility)). The 0017, 0019, 0023, 0024, and 0025 tests still
+  run in the current tree.
 - **Migration `core:0015_security_audit_checkpoints`** (task 12) is additive: the checkpoint table, the
   worker's claim row, the checkpoint, claim, and re-baseline functions, refusal triggers on the
   sealer's and the claim's rows, the records' split refusal triggers, and the append function's
@@ -903,6 +904,22 @@ every audited change, sign-ins included, because restore detection cannot run.
     declaration, and a grant at a type no installed module owns counts again under it. It never
     writes the new action itself. Assess scoped authorization and the module inventory before
     rolling back (`deploy/README.md`, *Rolling back*).
+- **Migration `core:0025_installation_identity_branding`** (ADR 0102 §9, slice S4a) is additive: two
+  tables for the church's name and branding, each seeded with one row, and their privileges (the
+  runtime role reads and updates them, and can't insert, delete, or truncate). No function, no
+  trigger, no capture, and no digest: a change is described by its service record,
+  `settings.identity.update`, in the same transaction. A history the release before sealed keeps
+  every link exactly.
+  - **Shown with the earlier release's own code** (pre-PR `main`, `c144ed6`) by
+    `core/tests/earlier-release-0025.integration.ts`:
+    - **It runs,** creates Accounts, and reads nothing 0025 added.
+    - **Its protection check passes, and its sealer seals and its verifier verifies** this release's
+      `settings.identity.update` records.
+    - **Its Doctor** fails `database.privileges` and `database.owner-rights`, naming the two tables,
+      which its manifest doesn't know.
+    - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
+    - **Rolling forward** applies nothing new. Every check passes, every record is sealed, and the
+      church's name, logo, and sidebar choice are as they were set.
 - **Migration `core:0024_account_identifier_alignment`** (#273, step 273e, ADR 0100 §8) refuses a
   database whose encoding isn't UTF8 before anything else, changing nothing. It adds the creation rule
   for new Account identifiers, `ekklesia_core_user_identifier_creation_rule`, a `BEFORE INSERT`

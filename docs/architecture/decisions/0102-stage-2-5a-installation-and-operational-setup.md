@@ -473,6 +473,15 @@ installer refuses a hostname another installation it knows of already uses.
 compact or icon logo, separate light and dark logos, an app icon or favicon, theme colours (DESIGN
 §3.7), website identity, and email templates.
 
+> **Update (2026-12-04) — a fourth sidebar choice, *hidden*: the maintainer's decision on PR #85,
+> slice S4a.** Settings → Branding offers four choices for the sidebar: the name only (the default,
+> as before), the logo only, the name and the logo, and *hidden*. *Hidden* removes the whole
+> branding card and the space it takes, and puts no product branding in its place (ADR 0046). It is
+> a sidebar preference only: the name and the logo stay stored and are still used wherever else they
+> appear, such as sign-in, emails and the password policy. DESIGN §2.1 and its locked decision 6
+> already let a church hide both. Migration 0025 stores the choice as `hidden`, beside `name`,
+> `logo` and `both`.
+
 ### 10. Mail configured in the Dashboard: the boundary
 
 **What stands in the way, precisely:**

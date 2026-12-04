@@ -8,6 +8,7 @@
       "!**/node_modules",
       "!tests/fixtures",
       "!core/tests/fixtures/upgrade-*",
+      "!core/tests/fixtures/installation-logo",
       "!release-prepared",
       "!pnpm-lock.yaml"
     ]

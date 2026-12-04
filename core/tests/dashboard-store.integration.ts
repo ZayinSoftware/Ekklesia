@@ -153,6 +153,7 @@ async function applyCoreMigrations(url: string, upTo?: number): Promise<void> {
       "core:0022_permission_declaration_accept",
       "core:0023_relationship_grants",
       "core:0024_account_identifier_alignment",
+      "core:0025_installation_identity_branding",
     ]);
     await applyModuleMigrations({
       aggregate:
