@@ -8,8 +8,9 @@ import { repositoryRoot } from "./release-test-support.ts";
  * CI runs `verify` first, alone in its workflow, and every other job after it (issue #180): while
  * `verify`'s unit suites ran beside the image builds and browser smokes, the runner's CPUs saturated
  * and correct tests timed out. Behind `verify` the jobs are independent of each other, so this holds
- * every other dependency to the genuine ones, every job that consumes something to the job that
- * produces it, and the whole graph free of cycles.
+ * every other dependency to the genuine ones (a job that consumes another's artifact, and the
+ * required check that judges the installer suite's parts), every job that consumes something to the
+ * job that produces it, and the whole graph free of cycles.
  */
 
 interface Step {
@@ -70,7 +71,7 @@ describe("CI runs verify first, then the rest in parallel", () => {
     }
   });
 
-  it("keeps every other dependency genuine: an artifact consumer", async () => {
+  it("keeps every other dependency genuine: an artifact consumer, and the installer's judge", async () => {
     const dependencies = Object.fromEntries(
       Object.entries(await jobs())
         .map(([id, job]) => [id, needsOf(job).filter((parent) => parent !== "verify")] as const)
@@ -78,6 +79,7 @@ describe("CI runs verify first, then the rest in parallel", () => {
     );
     expect(dependencies).toEqual({
       "package-publication": ["package-release"],
+      installer: ["installer-part"],
     });
   });
 
