@@ -561,15 +561,16 @@ describe.each(
     const changed = Object.keys(after).filter(
       (table) => JSON.stringify(after[table]) !== JSON.stringify(before[table]),
     );
-    // The digest table (one insert, two updates); the migration history (0024's row); and the audit,
-    // by the run's own `migrations.apply` record. Nothing else.
+    // The digest table (one insert, two updates); the migration history (0024's row, and 0025's, the
+    // audit index Dashboard mail's gate reads); and the audit, by the run's own `migrations.apply`
+    // record. Nothing else.
     expect(changed.sort()).toEqual([
       "ekklesia_core_migrations",
       "ekklesia_core_security_audit",
       "ekklesia_core_security_audit_function",
     ]);
     expect(after.ekklesia_core_migrations?.rows).toBe(
-      (before.ekklesia_core_migrations?.rows ?? 0) + 1,
+      (before.ekklesia_core_migrations?.rows ?? 0) + 2,
     );
     const added = await query<{ action: string }>(
       ownerUrlFor(url),
