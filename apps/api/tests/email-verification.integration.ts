@@ -362,6 +362,54 @@ function lastMessage(mail: MailHarness): DeliveredMessage {
   return message;
 }
 
+/**
+ * The delivered Subject header, unfolded and decoded from RFC 2047 encoded words, as a mail client
+ * shows it. A header carrying raw non-ASCII or a line break would fail this rather than decode.
+ */
+function subjectOf(message: DeliveredMessage): string {
+  const headers = message.data.split(/\r?\n\r?\n/u)[0] ?? "";
+  const line =
+    headers
+      .replaceAll(/\r?\n[ \t]/gu, " ")
+      .split(/\r?\n/u)
+      .find((candidate) => /^subject:/iu.test(candidate)) ?? "";
+  const raw = line.replace(/^subject:\s*/iu, "");
+  expect(raw).toMatch(/^[\x20-\x7e]*$/u);
+  return raw
+    .replaceAll(/\?=\s+=\?/gu, "?==?")
+    .replaceAll(/=\?utf-8\?([bq])\?([^?]*)\?=/giu, (_match, encoding: string, text: string) =>
+      encoding.toLowerCase() === "b"
+        ? Buffer.from(text, "base64").toString("utf8")
+        : Buffer.from(
+            text
+              .replaceAll("_", " ")
+              .replaceAll(/=([0-9a-f]{2})/giu, (_hex, hex: string) =>
+                String.fromCharCode(Number.parseInt(hex, 16)),
+              ),
+            "latin1",
+          ).toString("utf8"),
+    );
+}
+
+/** The HTML part, decoded from quoted-printable. */
+function htmlOf(message: DeliveredMessage): string {
+  const part = message.data.split(/content-type: text\/html/iu)[1] ?? "";
+  const body =
+    part
+      .split(/\r?\n\r?\n/u)
+      .slice(1)
+      .join("\n")
+      .split(/\r?\n--/u)[0] ?? "";
+  return Buffer.from(
+    body
+      .replaceAll(/=\r?\n/gu, "")
+      .replaceAll(/=([0-9A-F]{2})/gu, (_hex, hex: string) =>
+        String.fromCharCode(Number.parseInt(hex, 16)),
+      ),
+    "latin1",
+  ).toString("utf8");
+}
+
 async function emailVerifiedFlag(url: string, email: string): Promise<boolean | undefined> {
   const client = new Client({ connectionString: url });
   await client.connect();
@@ -448,7 +496,7 @@ describe("email verification, end to end", () => {
     const mail = install.mail as MailHarness;
     expect(mail.delivered).toHaveLength(1);
     expect(lastMessage(mail).to).toEqual([email]);
-    expect(lastMessage(mail).data).toContain("Verify your Ekklesia email address");
+    expect(subjectOf(lastMessage(mail))).toBe("Verify your email address");
 
     // 3. Follow the link exactly as it was delivered. Nothing rewrites it.
     const link = extractLink(lastMessage(mail), "/verify-email");
@@ -541,6 +589,32 @@ describe("email verification, end to end", () => {
 });
 
 describe("password recovery, end to end", () => {
+  it("names the church once a name is set: the subject encoded as a header, the HTML escaped (ADR 0102 §9)", async () => {
+    const install = await installation("reset-named");
+    const email = "named@example.org";
+    await verifiedAccountFor(install, email);
+    const mail = install.mail as MailHarness;
+    const name = `Église "Grace" & <St. Luke's>`;
+    const client = new Client({ connectionString: install.url });
+    await client.connect();
+    try {
+      await safeQuery(client, "UPDATE ekklesia_core_installation_identity SET name = $1", [name]);
+    } finally {
+      await client.end().catch(() => undefined);
+    }
+
+    const requested = await post(install.origin, "/api/auth/request-password-reset", { email });
+    expect(requested.status).toBe(200);
+    expect(mail.delivered).toHaveLength(1);
+    const message = lastMessage(mail);
+    expect(subjectOf(message)).toBe(`Reset your password for ${name}`);
+    const html = htmlOf(message);
+    expect(html).toContain(
+      "your account at \u00C9glise &quot;Grace&quot; &amp; &lt;St. Luke&#39;s&gt;",
+    );
+    expect(html).not.toContain("<St.");
+  });
+
   it("replaces the password through a real emailed link and invalidates the old one", async () => {
     const install = await installation("reset");
     const email = "reset@example.org";
@@ -551,7 +625,7 @@ describe("password recovery, end to end", () => {
     expect(requested.status).toBe(200);
     expect(mail.delivered).toHaveLength(1);
     expect(lastMessage(mail).to).toEqual([email]);
-    expect(lastMessage(mail).data).toContain("Reset your Ekklesia password");
+    expect(subjectOf(lastMessage(mail))).toBe("Reset your password");
 
     // Follow the emailed link. Better Auth validates the token and hands the browser on to the
     // Dashboard landing with it attached — which is where the host's reset form picks it up.
