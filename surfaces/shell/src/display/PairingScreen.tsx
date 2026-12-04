@@ -168,7 +168,7 @@ export function PairingScreen(props: PairingScreenProps): ReactElement {
           </p>
           <p style={pairingStyles.hint}>
             {props.hint ??
-              "Enter this code in the Ekklesia dashboard to connect this screen. Waiting for approval…"}
+              "Enter this code in Settings → Displays to connect this screen. Waiting for approval…"}
           </p>
         </>
       ) : undefined}

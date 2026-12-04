@@ -111,8 +111,8 @@ export function LoginForm(props: LoginFormProps): ReactElement {
   };
 
   return (
-    <AuthCard heading="Sign in to Ekklesia" headingId="ekklesia-login-heading" testId="host-login">
-      <p style={authStyles.introduction}>Use your existing Ekklesia account.</p>
+    <AuthCard heading="Sign in" headingId="ekklesia-login-heading" testId="host-login">
+      <p style={authStyles.introduction}>Use your existing account.</p>
       <form aria-busy={pending} onKeyDown={submitOnEnter} onSubmit={submit} style={authStyles.form}>
         <label style={authStyles.field}>
           <span style={authStyles.label}>Email</span>

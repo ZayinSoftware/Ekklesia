@@ -53,17 +53,17 @@ export function controlHeight(presentation: NavigationPresentation): string {
 /**
  * The identity slot at the top of the navigation (ADR 0058).
  *
- * A neutral placeholder — a plain mark and the product's name — until the installation's own
- * branding replaces it (DESIGN.md §2.1, §3.4). It is one component with no inputs on purpose: the
- * branding work owns the decision of what goes here and where it comes from, and replaces this
- * component's body rather than undoing a configuration model invented early. It is not a heading;
- * each page's own title is. Collapsed, only the mark shows.
+ * A neutral placeholder — a plain mark, and no name — until the installation's own branding fills
+ * it (ADR 0102 §9, DESIGN.md §2.1, §3.4). The product's name never appears here: an installation
+ * that has not set its own name shows none (ADR 0046). It is one component with no configuration on
+ * purpose: the branding Settings work owns what goes here and where it comes from, and replaces
+ * this component's body rather than undoing a configuration model invented early. It is not a
+ * heading; each page's own title is.
  */
-export function ShellBrand(props: { readonly collapsed: boolean }): ReactElement {
+export function ShellBrand(): ReactElement {
   return (
     <div className="ek-shell-brand" data-testid="shell-brand">
       <span aria-hidden="true" className="ek-shell-brand__mark" />
-      <span className={props.collapsed ? "ek-shell-visually-hidden" : undefined}>Ekklesia</span>
     </div>
   );
 }
