@@ -92,7 +92,7 @@ function releaseEnv(token: string, extra: Record<string, string> = {}): Record<s
     GITHUB_RUN_ID: "1",
     GITHUB_SERVER_URL: origin,
     GITHUB_SHA: currentMain,
-    RELEASE_ACTOR: "Zayin_Admin",
+    RELEASE_ACTOR: "jpeet1218",
     RELEASE_TOKEN: token,
     ...extra,
   };

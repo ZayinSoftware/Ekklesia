@@ -90,7 +90,6 @@ jobs:
         with:
           persist-credentials: false
 
-
       - name: Smoke-test the reference deployment (split, ${{ matrix.scenario }})
         run: bash scripts/smoke-deploy.sh
 
@@ -121,6 +120,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # The installer refuses to build with less than 8 GiB free in Docker's storage, and this suite
+      # builds three instances. A hosted runner's disk is mostly preinstalled toolchains this job never
+      # uses; removing them frees the space without changing anything the suite proves.
+      - name: Free disk space on the hosted runner
+        run: |
+          df -h / | tail -n 1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
+          docker image prune --all --force >/dev/null
+          df -h / | tail -n 1
 
       - name: Install, interrupt, re-run, and discard disposable instances with the installer
         run: bash scripts/test-installer.sh
@@ -147,7 +156,6 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -187,7 +195,6 @@ jobs:
           # step — including one a pull request added to this file — could read or reuse it. Nothing
           # in this workflow pushes, so the credential is never needed after checkout.
           persist-credentials: false
-
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -294,7 +301,6 @@ jobs:
         with:
           persist-credentials: false
 
-
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
@@ -359,7 +365,6 @@ jobs:
           # in this workflow pushes, so the credential is never needed after checkout.
           persist-credentials: false
 
-
       # The reference deployment end to end (ADR 0044): the generic platform image, base + proxy with
       # Caddy's internal CA (test-only), an explicit migration apply against this job's own fresh
       # PostgreSQL, then the API, Dashboard, storage delivery, client-address chain, and verify-full
@@ -401,7 +406,6 @@ jobs:
           # in this workflow pushes, so the credential is never needed after checkout.
           persist-credentials: false
 
-
       - name: Prove the sweep removes exactly what it should, against real Docker resources
         run: bash scripts/test-ci-sweep.sh
 
@@ -437,7 +441,6 @@ jobs:
           # step — including one a pull request added to this file — could read or reuse it. Nothing
           # in this workflow pushes, so the credential is never needed after checkout.
           persist-credentials: false
-
 
       # The one generic platform image (ADR 0044, ADR 0048), proved rather than assumed: it contains no
       # module, no module template, and no module manifest; its module storage mount point is empty;
