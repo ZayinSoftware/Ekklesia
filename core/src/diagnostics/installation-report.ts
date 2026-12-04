@@ -1,0 +1,425 @@
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import path from "node:path";
+
+/**
+ * The installation report (ADR 0102 §3, §16; slice S10b): the small, versioned, credential-free copy
+ * of what the installer knows that Doctor may read. The installer writes it on the host, atomically,
+ * beside its root-only installation record, and mounts it read-only into the container Doctor runs
+ * in. `EKKLESIA_INSTALLATION_REPORT_FILE` names it. A manual deployment has none, and every check that
+ * reads it is then skipped.
+ *
+ * **One format.** Each part of the installation the installer reports on is one optional section of
+ * this report, validated here: `storageEncryption` (S10) now, and backups (S6) and recovery (S7)
+ * later. A new section is added to this file, never as a second report.
+ *
+ * **Strict.** The report is read whole or not at all: a wrong format or version, anything larger
+ * than {@link INSTALLATION_REPORT_MAX_BYTES}, an unknown key, a missing or repeated location, a
+ * result that contradicts its own detail, or a summary that is not the one its locations give, and
+ * the report is unreadable. A check that reads an unreadable report never passes.
+ *
+ * **Nothing sensitive.** It names locations by their role, results and details from fixed lists,
+ * and an operator's confirmation in the operator's own words. It holds no path, device name, storage
+ * identifier, address or credential, so nothing Doctor prints from it can carry one.
+ *
+ * **It is a record, not a measurement.** Its dates are when the installer inspected the host and when
+ * an operator confirmed something. Doctor reports it as the last recorded inspection and never as an
+ * examination of the host it runs on, which it cannot see from inside a container.
+ */
+
+export const INSTALLATION_REPORT_FORMAT = "ekklesia-installation-report";
+export const INSTALLATION_REPORT_VERSION = 1;
+/** Far more than any report needs; anything larger is refused unread. */
+export const INSTALLATION_REPORT_MAX_BYTES = 64 * 1024;
+
+/** The locations ADR 0102 §16 names, by role, in the order Doctor lists them. */
+export const STORAGE_ENCRYPTION_LOCATIONS = Object.freeze([
+  "docker",
+  "configuration",
+  "data",
+  "audit-key",
+  "swap",
+  "backup-share",
+] as const);
+export type StorageEncryptionLocationId = (typeof STORAGE_ENCRYPTION_LOCATIONS)[number];
+
+/** The locations on this host, whose weakest result is the summary (and 0102 C1's gate). The backup
+ * share is not one: it is never confirmed from this host, and holds only restic's ciphertext. */
+export const LOCAL_STORAGE_ENCRYPTION_LOCATIONS: readonly StorageEncryptionLocationId[] =
+  Object.freeze(STORAGE_ENCRYPTION_LOCATIONS.filter((id) => id !== "backup-share"));
+
+/**
+ * ADR 0102 §16's results. *Detected* and *independently verified* are the two ways a location is
+ * confirmed: the host sees an encryption layer, or the operator verified encryption the host can't
+ * see and recorded how and by whom.
+ */
+export type StorageEncryptionResult =
+  | "detected"
+  | "independently-verified"
+  | "not-encrypted"
+  | "cannot-be-confirmed";
+
+/** The weakest local result, with *detected* and *independently verified* both counting as
+ * confirmed. */
+export type StorageEncryptionSummary = "confirmed" | "not-encrypted" | "cannot-be-confirmed";
+
+/** How the host saw a location's encryption (`deploy/scripts/storage-encryption.sh`). */
+const DETECTED_DETAILS = ["dm-crypt", "zfs-native", "memory-only", "swap-off", "several"] as const;
+/** Why the host saw none, on a local disk outside any virtual machine. */
+const NOT_ENCRYPTED_DETAILS = ["no-encryption-layer"] as const;
+/** Why the host judged a location but could not confirm it: encryption may lie where it can't see. */
+const UNCONFIRMED_DETAILS = [
+  "virtual-machine",
+  "virtual-disk",
+  "network-filesystem",
+  "network-block-device",
+  "unsupported",
+] as const;
+/** Why the host could not judge a location at all. Nothing can be confirmed over these. */
+const FAILED_DETAILS = ["unreadable", "missing", "inside-container", "detection-failed"] as const;
+/** The backup share's own: it is never inspected from this host. */
+const NOT_LOCAL_DETAILS = ["not-local", "not-configured"] as const;
+
+export type StorageEncryptionDetail =
+  | (typeof DETECTED_DETAILS)[number]
+  | (typeof NOT_ENCRYPTED_DETAILS)[number]
+  | (typeof UNCONFIRMED_DETAILS)[number]
+  | (typeof FAILED_DETAILS)[number]
+  | (typeof NOT_LOCAL_DETAILS)[number];
+
+/** An operator's record that they verified encryption outside this host: an attestation, which
+ * Ekklesia has not checked (ADR 0103 §3). */
+export interface StorageEncryptionConfirmation {
+  /** Who verified it, in the operator's words. */
+  readonly by: string;
+  /** How it was verified, in the operator's words. */
+  readonly how: string;
+  /** When it was recorded, RFC 3339 in UTC. Never later than the inspection it was checked against. */
+  readonly confirmedAt: string;
+}
+
+export interface StorageEncryptionLocation {
+  readonly id: StorageEncryptionLocationId;
+  readonly result: StorageEncryptionResult;
+  /** What the inspection found, whatever the result: an independently verified location keeps the
+   * reason the host could not confirm it. */
+  readonly detail: StorageEncryptionDetail;
+  /** Present exactly when the result is `independently-verified`. */
+  readonly confirmation?: StorageEncryptionConfirmation | undefined;
+}
+
+export interface StorageEncryptionSection {
+  /** When the installer last inspected the host, RFC 3339 in UTC. Separate from any confirmation's
+   * own date. */
+  readonly detectedAt: string;
+  /** Every location, each exactly once, in {@link STORAGE_ENCRYPTION_LOCATIONS}' order. */
+  readonly locations: readonly StorageEncryptionLocation[];
+  /** Recomputed from the locations, never taken from the file. */
+  readonly summary: StorageEncryptionSummary;
+}
+
+export interface InstallationReport {
+  readonly version: typeof INSTALLATION_REPORT_VERSION;
+  readonly storageEncryption?: StorageEncryptionSection | undefined;
+}
+
+/** Why a report could not be used. Each has one fixed sentence in Doctor; none carries the file's
+ * path or contents. */
+export type InstallationReportProblem =
+  | "not-absolute"
+  | "missing"
+  | "not-a-file"
+  | "too-large"
+  | "unreadable"
+  | "not-json"
+  | "wrong-format"
+  | "unsupported-version"
+  | "invalid";
+
+/** Which rule an `invalid` report broke. */
+export type InstallationReportRule =
+  | "structure"
+  | "timestamp"
+  | "location-unknown"
+  | "location-repeated"
+  | "location-missing"
+  | "result"
+  | "confirmation"
+  | "summary";
+
+export type InstallationReportReading =
+  | { readonly kind: "not-configured" }
+  | {
+      readonly kind: "unreadable";
+      readonly problem: InstallationReportProblem;
+      readonly rule?: InstallationReportRule | undefined;
+    }
+  | { readonly kind: "read"; readonly report: InstallationReport };
+
+class InvalidReport extends Error {
+  constructor(
+    readonly problem: InstallationReportProblem,
+    readonly rule?: InstallationReportRule,
+  ) {
+    super(problem);
+  }
+}
+
+function invalid(rule: InstallationReportRule): never {
+  throw new InvalidReport("invalid", rule);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** An object with exactly these required keys and no others but these optional ones. */
+function exactObject(
+  value: unknown,
+  required: readonly string[],
+  optional: readonly string[] = [],
+): Record<string, unknown> {
+  if (!isRecord(value)) invalid("structure");
+  const keys = Object.keys(value);
+  if (keys.some((key) => !required.includes(key) && !optional.includes(key))) invalid("structure");
+  if (required.some((key) => !Object.hasOwn(value, key))) invalid("structure");
+  return value;
+}
+
+function oneOf<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  rule: InstallationReportRule,
+): T {
+  if (typeof value !== "string" || !(allowed as readonly string[]).includes(value)) invalid(rule);
+  return value as T;
+}
+
+const TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$/u;
+
+/** RFC 3339, in UTC, to the second, and a real instant: what `date -u +%Y-%m-%dT%H:%M:%SZ` writes. */
+function timestamp(value: unknown): string {
+  if (typeof value !== "string") invalid("timestamp");
+  const match = TIMESTAMP_PATTERN.exec(value);
+  if (match === null) invalid("timestamp");
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime()) || instant.toISOString() !== `${value.slice(0, -1)}.000Z`) {
+    invalid("timestamp");
+  }
+  return value;
+}
+
+/** Control and invisible formatting characters, which could rewrite or hide what a terminal shows. */
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
+/** An operator's own words: one trimmed line of printable text, within a length. */
+function operatorText(value: unknown, maximum: number): string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > maximum ||
+    value.trim() !== value ||
+    UNPRINTABLE.test(value)
+  ) {
+    invalid("confirmation");
+  }
+  return value;
+}
+
+export const CONFIRMATION_BY_MAX_LENGTH = 120;
+export const CONFIRMATION_HOW_MAX_LENGTH = 500;
+
+const ALL_DETAILS: readonly StorageEncryptionDetail[] = [
+  ...DETECTED_DETAILS,
+  ...NOT_ENCRYPTED_DETAILS,
+  ...UNCONFIRMED_DETAILS,
+  ...FAILED_DETAILS,
+  ...NOT_LOCAL_DETAILS,
+];
+
+/** The details each result may carry. An independent verification stands only over storage the
+ * host judged and could not confirm (or a disk it saw no layer on, such as a self-encrypting drive),
+ * never over an inspection that failed: a failed inspection never keeps an earlier confirmation. */
+const DETAILS_BY_RESULT: Readonly<
+  Record<StorageEncryptionResult, readonly StorageEncryptionDetail[]>
+> = Object.freeze({
+  detected: DETECTED_DETAILS,
+  "independently-verified": [...NOT_ENCRYPTED_DETAILS, ...UNCONFIRMED_DETAILS],
+  "not-encrypted": NOT_ENCRYPTED_DETAILS,
+  "cannot-be-confirmed": [...UNCONFIRMED_DETAILS, ...FAILED_DETAILS],
+});
+
+function location(value: unknown, detectedAt: string): StorageEncryptionLocation {
+  const entry = exactObject(value, ["id", "result", "detail"], ["confirmation"]);
+  if (typeof entry.id !== "string") invalid("structure");
+  const id = oneOf(entry.id, STORAGE_ENCRYPTION_LOCATIONS, "location-unknown");
+  const result = oneOf(
+    entry.result,
+    ["detected", "independently-verified", "not-encrypted", "cannot-be-confirmed"] as const,
+    "result",
+  );
+  const detail = oneOf(entry.detail, ALL_DETAILS, "result");
+
+  if (id === "backup-share") {
+    // Never inspected from this host (ADR 0102 §16): it is reported, and never counted.
+    if (
+      result !== "cannot-be-confirmed" ||
+      !(NOT_LOCAL_DETAILS as readonly string[]).includes(detail)
+    ) {
+      invalid("result");
+    }
+  } else if (
+    !DETAILS_BY_RESULT[result].includes(detail) ||
+    (detail === "swap-off" && id !== "swap")
+  ) {
+    invalid("result");
+  }
+
+  const hasConfirmation = Object.hasOwn(entry, "confirmation");
+  if (hasConfirmation !== (result === "independently-verified")) invalid("confirmation");
+  if (!hasConfirmation) return Object.freeze({ detail, id, result });
+
+  const record = exactObject(entry.confirmation, ["by", "how", "confirmedAt"]);
+  let confirmedAt: string;
+  try {
+    confirmedAt = timestamp(record.confirmedAt);
+  } catch {
+    invalid("confirmation");
+  }
+  // Bound to an inspection: a confirmation the latest inspection has not checked against the storage
+  // as it now is does not stand.
+  if (confirmedAt > detectedAt) invalid("confirmation");
+  return Object.freeze({
+    confirmation: Object.freeze({
+      by: operatorText(record.by, CONFIRMATION_BY_MAX_LENGTH),
+      confirmedAt,
+      how: operatorText(record.how, CONFIRMATION_HOW_MAX_LENGTH),
+    }),
+    detail,
+    id,
+    result,
+  });
+}
+
+/** The weakest local result, with both kinds of confirmation counting as confirmed. */
+export function storageEncryptionSummary(
+  locations: readonly Pick<StorageEncryptionLocation, "id" | "result">[],
+): StorageEncryptionSummary {
+  const local = locations.filter((entry) => LOCAL_STORAGE_ENCRYPTION_LOCATIONS.includes(entry.id));
+  if (local.some((entry) => entry.result === "not-encrypted")) return "not-encrypted";
+  if (local.some((entry) => entry.result === "cannot-be-confirmed")) return "cannot-be-confirmed";
+  return "confirmed";
+}
+
+function storageEncryptionSection(value: unknown): StorageEncryptionSection {
+  const section = exactObject(value, ["detectedAt", "summary", "locations"]);
+  const detectedAt = timestamp(section.detectedAt);
+  if (!Array.isArray(section.locations)) invalid("structure");
+  const locations = section.locations.map((entry) => location(entry, detectedAt));
+  const seen = new Set<StorageEncryptionLocationId>();
+  for (const entry of locations) {
+    if (seen.has(entry.id)) invalid("location-repeated");
+    seen.add(entry.id);
+  }
+  if (seen.size !== STORAGE_ENCRYPTION_LOCATIONS.length) invalid("location-missing");
+  const summary = storageEncryptionSummary(locations);
+  // Recomputed, and the file's own must agree: a summary that contradicts its locations means the
+  // report was not written by the rules it claims, so none of it is trusted.
+  if (section.summary !== summary) invalid("summary");
+  return Object.freeze({
+    detectedAt,
+    locations: Object.freeze(
+      [...locations].sort(
+        (a, b) =>
+          STORAGE_ENCRYPTION_LOCATIONS.indexOf(a.id) - STORAGE_ENCRYPTION_LOCATIONS.indexOf(b.id),
+      ),
+    ),
+    summary,
+  });
+}
+
+/**
+ * Validates a parsed report. Throws nothing: an unusable report is a reading, with a fixed reason.
+ */
+export function parseInstallationReport(value: unknown): InstallationReportReading {
+  try {
+    if (!isRecord(value) || value.format !== INSTALLATION_REPORT_FORMAT) {
+      throw new InvalidReport("wrong-format");
+    }
+    if (value.version !== INSTALLATION_REPORT_VERSION) {
+      throw new InvalidReport("unsupported-version");
+    }
+    const report = exactObject(value, ["format", "version"], ["storageEncryption"]);
+    return Object.freeze({
+      kind: "read",
+      report: Object.freeze({
+        version: INSTALLATION_REPORT_VERSION,
+        ...(report.storageEncryption === undefined
+          ? {}
+          : { storageEncryption: storageEncryptionSection(report.storageEncryption) }),
+      }),
+    });
+  } catch (error) {
+    if (error instanceof InvalidReport) {
+      return Object.freeze({
+        kind: "unreadable",
+        problem: error.problem,
+        ...(error.rule === undefined ? {} : { rule: error.rule }),
+      });
+    }
+    throw error;
+  }
+}
+
+function unreadable(problem: InstallationReportProblem): InstallationReportReading {
+  return Object.freeze({ kind: "unreadable", problem });
+}
+
+/**
+ * Reads and validates the report at `file` (`EKKLESIA_INSTALLATION_REPORT_FILE`). Unset or blank is
+ * `not-configured`. The file must be an absolute path to a regular file of at most
+ * {@link INSTALLATION_REPORT_MAX_BYTES}, in UTF-8 JSON. It is opened without blocking, so a named
+ * pipe or a device can never hang Doctor, and never read past its limit.
+ */
+export async function readInstallationReportFile(
+  file: string | undefined,
+): Promise<InstallationReportReading> {
+  if (file === undefined || file.trim() === "") return Object.freeze({ kind: "not-configured" });
+  if (!path.isAbsolute(file)) return unreadable("not-absolute");
+
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return unreadable(code === "ENOENT" || code === "ENOTDIR" ? "missing" : "unreadable");
+  }
+  let bytes: Buffer;
+  try {
+    const status = await handle.stat();
+    if (!status.isFile()) return unreadable("not-a-file");
+    if (status.size > INSTALLATION_REPORT_MAX_BYTES) return unreadable("too-large");
+    // Read one byte past the limit, so a file that grew after `stat` is still refused.
+    const buffer = Buffer.alloc(INSTALLATION_REPORT_MAX_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length > INSTALLATION_REPORT_MAX_BYTES) return unreadable("too-large");
+    bytes = buffer.subarray(0, length);
+  } catch {
+    return unreadable("unreadable");
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch {
+    return unreadable("not-json");
+  }
+  return parseInstallationReport(value);
+}
