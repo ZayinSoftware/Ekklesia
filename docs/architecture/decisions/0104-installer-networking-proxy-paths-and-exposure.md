@@ -1,9 +1,11 @@
 # 0104: The installer's networking: proxy paths, an installation's own ingress network, host names of its own, and explicit public exposure
 
-- Status: **Proposed** (2026-12-03), in the pull request for ADR 0102 slice S3a, part 1.
-  - It records the maintainer's decisions on S3 of 2026-12-03 (§1–§3, §6–§10). It also records the
-    design S3a's first part implements, for review (§4, §5, §11).
-- Date: 2026-12-03
+- Status: **Proposed** (2026-12-03), in the pull request for ADR 0102 slice S3a, part 1, and amended
+  in the pull request for part 2a.
+  - It records the maintainer's decisions on S3 of 2026-12-03 (§1–§3, §6–§10), and of 2026-12-04 on
+    `PROXY=other`, the routing service and the tunnel's origin (§12).
+  - It also records the design S3a implements, for review (§4, §5, §11, §12).
+- Date: 2026-12-03; amended 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §7: how its paths are offered,
   checked and reported, and the slicing of S3.
 - Supersedes, in [0044](0044-self-hosted-reference-deployment.md), two statements about Cloudflare
@@ -40,9 +42,10 @@ there.
 - **S3c:** a dedicated Cloudflare Tunnel provisioned through Cloudflare's API (C2). Its detailed design
   is reviewed before it is built.
 
-S3a is built in two parts:
+S3a is built in parts:
 - **Part 1:** the foundation, `PROXY=none` and `PROXY=existing` (§11).
-- **Part 2:** `PROXY=other` and C1. Each waits on a decision named in §11.
+- **Part 2a:** the installation's own routing service, and `PROXY=other` (§12).
+- **Part 2b:** C1, an existing tunnel, whose connector reaches that same routing service (§12).
 
 ### 2. Answers (maintainer: the names)
 
@@ -52,6 +55,7 @@ S3a is built in two parts:
 | `ORIGINS` | `same`, `split` (ADR 0045), with `DASHBOARD_HOSTNAME` for `split` | `same` |
 | `PRIVATE` | `yes`, `no` | `yes`: never public unless chosen |
 | `PUBLIC_HOSTNAMES` | exactly the installation's host names | none; required for a public path (§6) |
+| `PROXY_GROUP` | the group whose members may open the routing socket of `PROXY=other` (§12) | none; required for `other` |
 | `CERTIFICATES`, `DNS_PROVIDER` | S3b | — |
 
 - **Recorded.** The answers are kept in the instance's `network` file. An install run never changes
@@ -191,12 +195,89 @@ fewer. A public path is a proxy with `PRIVATE=no`, and starting an existing tunn
 **What part 1 implements:** §2 (`none`, `existing`, `same`, `split`, `PRIVATE`, `PUBLIC_HOSTNAMES`),
 §4, §5, §6, §9 and §11.
 
-**Part 2 waits on two decisions:**
-- **What `PROXY=other` is.** In particular, whether anything is published on the host for a
-  terminator elsewhere. Today nothing is published.
-- **C1's origin hop.** It is likely a routing proxy without ACME, made from the same Caddyfile
-  examples, which overlaps S3b. A hop is needed because storage CORS, the forwarding-header rules and
-  the split topology's per-host-name paths are the proxy's (#357's network boundary applies too).
+**What part 2a implements:** §2's `other` and `PROXY_GROUP`, and §12.
+
+### 12. The installation's own routing service, and `PROXY=other` (maintainer: D1, D2, D2.1; design, for review)
+
+**The maintainer's decisions (2026-12-04):**
+- **D1, `PROXY=other`.** A reverse proxy the operator manages outside the installation reaches it
+  only through a dedicated, restricted routing endpoint, never through published API or object-storage
+  ports.
+  - **A proxy on this host:** a Unix socket (option A), restricted to an explicitly chosen group. No
+    loopback TCP fallback.
+  - **A proxy on another machine:** it needs an explicitly bound listener, with the authorized proxy's
+    access enforced. That is an exception to §9's rule that nothing is published, so it is designed
+    and reviewed separately before anything is built.
+  - Nothing binds every interface by default. Verified TLS and the forwarding-header trust boundary
+    are kept.
+- **D2, the routing service.** An Ekklesia-managed Caddy routing service, without ACME, serves C1 and
+  C2 as well. S3a builds it as the reusable routing foundation. S3b extends it with certificate
+  issuance and renewal rather than adding a routing layer of its own. C1 and C2 do not wait for all
+  of S3b.
+- **D2.1, the tunnel's origin.** cloudflared reaches the routing service over verified HTTPS, with
+  the installation CA mounted read-only into the connector. Host-name verification stays on, and
+  `noTLSVerify` is never set. DNS-01 stays independent and optional.
+
+**The routing service** (design, for review):
+- **The image.** The Caddy that `compose.proxy.yaml` pins, by digest: one pin for every Caddy.
+- **Its configuration.** `Caddyfile.example` or `Caddyfile.split.example`, which stay the one
+  definition of the routes. They are used without the managed proxy's global options, and with the
+  installation's host names.
+  - Its own global options: no administration endpoint, no automatic HTTPS, no persisted
+    configuration.
+  - A health listener on the container's own loopback.
+- **Its certificate.** Issued by the installation CA for exactly the installation's host names
+  (`issue-routing-certificate.sh`), and verified on every run: it must be for its key, and chain to
+  the CA. It is renewed when fewer than 30 days remain. The installation CA's key is therefore needed
+  on the host. Without it, the run says so and stops.
+- **Its container.**
+  - Read-only, with every capability dropped except the one its binary carries, and no new
+    privileges.
+  - On the installation's internal ingress network (§4), at the one address the API trusts to name
+    clients, where an operator's proxy sits with `existing`.
+  - A label carries the digest of its configuration and certificate, so a new one recreates the
+    container.
+
+**`PROXY=other`, a proxy on this host:**
+- **The socket.** `<STATE_ROOT>/.routing/<instance>/routing.sock`, owned by root and `PROXY_GROUP`,
+  mode 220: never writable by anyone outside the group.
+  - Its directory is of the same owner and group, mode 2750. The set-group-ID bit gives the socket
+    the group when the routing service makes it.
+  - The directory holds only the socket, a copy of the installation CA, and the installation's
+    marker.
+  - It is made under a temporary name and renamed, so an interrupted run leaves nothing to adopt.
+- **Checked on every run, on the host.**
+  - The directory's and the socket's owner, numeric group and mode, so a container whose root is not
+    the host's root (user-namespace remapping) is refused.
+  - Anything else in the directory, a link, or another owner is refused, never repaired. A loosened
+    mode is set back.
+- **The group.** `PROXY_GROUP` is recorded by its number. Root's group is refused, and a run that
+  names another is refused.
+- **Trusted-proxy authority.** Membership in `PROXY_GROUP` is trusted-proxy authority. The routing
+  service trusts `X-Forwarded-For` from the socket alone (`trusted_proxies_unix`, strict), takes its
+  rightmost entry, and passes it to the API by `ekklesia_forwarding`'s rules. Peers on the ingress
+  network are not trusted.
+- **Nothing is published,** so the Docker version and the host's firewall play no part.
+- **Private mode.** The operator's proxy runs on this host, so its listeners are the host's. With
+  `PRIVATE=yes`, every TCP listener on ports 80 and 443 must be on a private address. One bound to
+  every address passes only when every address of the host is private.
+  - **The limit, stated:** other ports are not inspected. A proxy on another port is the operator's to
+    keep private.
+- **Readiness.**
+  - **Local:** checked through the socket itself.
+  - **External:** from the host by the installation's host names, as §5 says.
+- **Discard** removes the routing service, the ingress network and the socket's directory.
+
+**C1 (part 2b)** puts cloudflared on a network it shares with the routing service alone. The
+connector verifies the routing service's certificate with the installation CA (D2.1).
+
+**Tested** by the installer suite, with two installations on two groups:
+- a member of an installation's group reaches it;
+- another user, and the other installation's group, are refused;
+- Caddy and nginx on the host reach it as group members;
+- killed or restarted, the routing service serves a stale socket again;
+- a re-run changes nothing, an interrupted run finishes, and discard leaves the other installation as
+  it was.
 
 ## Consequences
 
@@ -208,7 +289,11 @@ fewer. A public path is a proxy with `PRIVATE=no`, and starting an existing tunn
 - The `ingress` step joins the install steps (16 in all). It re-checks publication on every run.
 - The deployment README's "Behind an existing reverse proxy" changes from joining the operator's
   network to connecting the operator's proxy to the installation's (#357).
-- An installation made before S3a is unchanged by S3a's installer until it chooses a proxy.
+- An installation made before S3a is unchanged by S3a's installer until it chooses a proxy. Neither
+  is one made by part 1 with an existing proxy: a second golden-output test holds that.
+- `PROXY=other` adds one answer, `PROXY_GROUP`, and no install step: the routing service's
+  certificate is issued in the `tls` step, its files written in the `compose` step, and its endpoint
+  checked in the `ingress` step.
 
 ## Alternatives considered
 
@@ -220,3 +305,8 @@ fewer. A public path is a proxy with `PRIVATE=no`, and starting an existing tunn
   publication are verified.
 - **Reading readiness from the proxy's process or health endpoint.** Rejected: only the application's
   own answers over verified HTTPS count.
+- **A TCP port on 127.0.0.1 for a proxy on this host.** Rejected by the maintainer:
+  - before Docker 28, hosts on the same network segment can reach a port published to 127.0.0.1;
+  - every local process could connect and name the client.
+- **A world-writable socket in a group-only directory.** Rejected by the maintainer: the socket
+  itself is never writable by anyone outside the group.

@@ -202,7 +202,9 @@ It runs as root on the Docker host, and needs:
 - Docker, with Compose 2.24 or later and the buildx plugin;
 - OpenSSL;
 - git;
-- tar, timeout and flock.
+- tar, timeout and flock;
+- with a proxy (`PROXY=existing` or `PROXY=other`), iproute2: `ip`, and `ss` for `PROXY=other` with
+  `PRIVATE=yes`.
 
 Run it from a clean git checkout. A checkout with uncommitted changes is refused.
 
@@ -256,12 +258,13 @@ secret.
 | --- | --- | --- |
 | `INSTANCE` | The instance's name: its Compose project is `ekklesia-<name>`, its directories `<ETC_ROOT>/<name>` and `<STATE_ROOT>/<name>` | asked |
 | `HOSTNAME`, `STORAGE_HOSTNAME` | The installation's host name, which is the API's and, unless `ORIGINS=split`, the Dashboard's; and object storage's own. Each must be this installation's alone under the root. An install run never changes them | asked |
-| `PROXY` | How browsers reach it: `none`, nothing published; or `existing`, a reverse proxy you already run ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). `other`, `tunnel` and `caddy` come with later parts of the installer. Recorded | `none` |
+| `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; or `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). `tunnel` and `caddy` come with later parts of the installer. Recorded | `none` |
 | `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
 | `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
 | `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. Recorded | `yes` |
 | `PUBLIC_HOSTNAMES` | For a public path only: exactly the installation's host names, separated by spaces. Checked on every run | none |
 | `PROXY_CA_FILE` | With `PROXY=existing`: a PEM file of the CA your proxy's certificate chains to, only if that is a private CA, for the readiness check. Verification stays on | the system's CAs |
+| `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
 | `ETC_ROOT`, `STATE_ROOT` | Where the instances' directories go | `/etc/ekklesia`, `/var/lib/ekklesia` |
 | `CONFIRM_MIGRATIONS` | `yes` applies the migration plan it has just shown; `no` stops there. Without it, it asks. | asked |
 | `COMPOSITION` | `release` or `development`. An existing installation keeps its own; it never changes kind. | asked for a new installation |
@@ -295,7 +298,7 @@ secret.
 | `migrations` | Plans, shows the plan, asks, applies | First boot 7 |
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
-| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/` | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 
@@ -563,6 +566,11 @@ them; one that omits them uses the recorded ones.
     ([Behind an existing reverse proxy](#behind-an-existing-reverse-proxy));
   - its subnet is a /24 of `10.249.220.0`–`10.249.249.0`, chosen clear of every network and route
     on the host, and recorded.
+- **`PROXY=other`: a reverse proxy on this host** (nginx, Caddy, HAProxy, Apache), outside Docker.
+  Your proxy never reaches the API or object storage directly. The installation runs a routing
+  service of its own, and your proxy reaches that over a Unix socket, which only members of
+  `PROXY_GROUP` can open. Nothing is published
+  ([Behind a proxy on this host](#behind-a-proxy-on-this-host)).
 - **`ORIGINS=split`** serves the Dashboard on `DASHBOARD_HOSTNAME` and the API on `HOSTNAME`
   ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). The installer sets the
   identity settings ADR 0045 asks for.
@@ -580,14 +588,16 @@ installations started at once cannot both take one, and discarding an installati
   that nothing of the installation publishes a port or uses the host's network. With
   `PROXY=existing` it also checks the proxy connected at its address: it must listen only on private
   addresses. A port bound to every address passes only when every address of the host is private.
-  Otherwise the run stops and says which address is public.
+  With `PROXY=other` it checks this host's listeners on ports 80 and 443 the same way; other ports
+  are not inspected. Otherwise the run stops and says which address is public.
 - **`PRIVATE=no`** makes a proxy path public, which needs `PUBLIC_HOSTNAMES` naming exactly the
   installation's host names. It is checked on every run, and refused when nothing is public.
 - A database port, or an infrastructure or administrative endpoint, is never published, in any mode.
 
 **Readiness, reported at the end of every install run:**
-- **Local readiness:** through your proxy at its ingress address, over HTTPS with the certificate
-  verified (`PROXY_CA_FILE` for a private CA). The Dashboard must name the API's origin, and the API
+- **Local readiness:** through your proxy at its ingress address (`PROXY=existing`), or through the
+  routing socket itself (`PROXY=other`), over HTTPS with the certificate verified (`PROXY_CA_FILE`
+  for a private CA). The Dashboard must name the API's origin, and the API
   must report itself ready, with its database. A proxy not yet connected is reported with the command
   that connects it.
 - **Externally verified:** from the host, by the installation's host names, with public trust. When
@@ -1467,6 +1477,109 @@ The proxy reaches storage over **HTTP/1.1 only**. Over HTTP/2, SeaweedFS answers
 request with a `304` that declares a `Content-Length` it never sends. The proxy then resets the
 browser's stream, and every reload of a cached image fails with `ERR_HTTP2_PROTOCOL_ERROR`.
 Browsers still reach the proxy itself over HTTP/2 and HTTP/3.
+
+### Behind a proxy on this host
+
+With `PROXY=other` (ADR 0104 §12), a reverse proxy you run on the host itself serves the
+installation's host names to browsers. It reaches the installation only through the installation's
+own **routing service**, never the API or object storage directly. Use `PROXY=existing` instead for
+a proxy that runs in Docker.
+
+**What the installation runs.**
+- **The routing service:** the Caddy that `compose.proxy.yaml` pins, without ACME. It serves the
+  routes of `Caddyfile.example` (or `Caddyfile.split.example`), so the storage CORS rules, the
+  forwarding-header rules and the split topology's paths are the same as with every other proxy.
+- **Its certificate:** issued by the installation CA for exactly the installation's host names
+  (`deploy/scripts/issue-routing-certificate.sh`). Installation runs renew it when fewer than 30
+  days remain, so keep the installation CA's `ca.key` in `<ETC_ROOT>/<instance>/tls/`. Without it,
+  the run says so and stops.
+- **Its socket:** `<STATE_ROOT>/.routing/<instance>/routing.sock`. The directory holds only the
+  socket, `ca.crt` (the installation CA, for your proxy) and the installer's marker. The installer
+  checks on every run:
+  - the directory is root's and the group's, mode 2750 (set-group-ID);
+  - the socket is root's and the group's, mode 220, so it is never writable by anyone outside the
+    group;
+  - anything else in the directory, a link, or another owner is refused;
+  - a loosened mode is set back.
+- **Nothing published:** no port, so the Docker version and the host's firewall play no part. The
+  routing service sits on the installation's internal ingress network, at the one address the API
+  trusts.
+
+**`PROXY_GROUP` is trusted-proxy authority.**
+- Every process that runs as a member of the group can open the socket, and is believed when it
+  names the client in `X-Forwarded-For`. The API's sign-in limits and records use that address.
+- **Put only your proxy's user in the group.** Make a group for the purpose, for example
+  `sudo groupadd ekklesia-proxy`, then add the proxy's user to it, for example
+  `sudo usermod -aG ekklesia-proxy www-data`, and restart the proxy.
+- Root's group is refused. The group is recorded by its number: renumbering it, or naming another,
+  is refused by the next run.
+
+**What your proxy must do**, whatever it is:
+- terminate TLS for the installation's host names with a publicly trusted certificate;
+- forward each request to the socket over HTTPS, keeping its `Host`;
+- send the request's host name as the TLS server name, and verify the routing service's certificate
+  against `<STATE_ROOT>/.routing/<instance>/ca.crt`, never with verification off;
+- send the client's address as the last entry of `X-Forwarded-For`. The routing service takes the
+  rightmost entry, and rewrites the header before it reaches the API.
+
+**Caddy** (proven by the installer suite). Run it as a member of the group:
+
+```caddyfile
+ekklesia.example.org, storage.ekklesia.example.org {
+	reverse_proxy unix//var/lib/ekklesia/.routing/main/routing.sock {
+		header_up Host {http.request.host}
+		transport http {
+			tls
+			tls_trust_pool file /var/lib/ekklesia/.routing/main/ca.crt
+			tls_server_name {http.request.host}
+		}
+	}
+}
+```
+
+With split origins, add the Dashboard's host name to the site addresses.
+
+**nginx** (the installer suite checks the Dashboard and the API's readiness through it). Its worker
+processes' user must be in the group:
+
+```nginx
+upstream ekklesia_main {
+  server unix:/var/lib/ekklesia/.routing/main/routing.sock;
+}
+server {
+  listen 443 ssl;
+  server_name ekklesia.example.org storage.ekklesia.example.org;
+  # ssl_certificate and ssl_certificate_key: your publicly trusted certificate.
+  # The API enforces its own body limits, up to 32 MiB for a streamed module route.
+  client_max_body_size 32m;
+  location / {
+    proxy_pass https://ekklesia_main;
+    proxy_http_version 1.1;
+    # Module realtime is Server-Sent Events: pass each event on as it comes.
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_ssl_server_name on;
+    proxy_ssl_name $host;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /var/lib/ekklesia/.routing/main/ca.crt;
+  }
+}
+```
+
+**Other proxies.** HAProxy (`server ... /var/lib/ekklesia/.routing/main/routing.sock ssl verify required
+ca-file ... sni req.hdr(host)`) and Apache (`ProxyPass "unix:/…/routing.sock|https://ekklesia.example.org/"`
+with `SSLProxyVerify require`) can do the same. They are not tested here, so check the list above
+against your configuration.
+
+**Readiness.** Every install run checks the application through the socket itself: the Dashboard
+names the API's origin, and the API reports itself ready. It then checks from the host by the
+installation's host names, which goes through your proxy if this host resolves them to it. Anything
+it cannot reach from here is reported as *not verified externally*.
+
+**Discard** removes the routing service, the ingress network and the socket's directory with the
+rest of the instance.
 
 ### Behind an existing reverse proxy
 
