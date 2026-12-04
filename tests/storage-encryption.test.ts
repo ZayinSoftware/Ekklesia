@@ -641,10 +641,11 @@ describe("layers, judged all the way down", () => {
   });
 
   it("needs every RAID member encrypted", async () => {
-    for (const members of [
+    const layouts: readonly (readonly ("crypt" | "plain")[])[] = [
       ["crypt", "crypt"],
       ["crypt", "plain"],
-    ] as const) {
+    ];
+    for (const members of layouts) {
       const host = await Host.create();
       const beneath: string[] = [];
       for (const [index, kind] of members.entries()) {
