@@ -112,6 +112,14 @@
 > §13, §14, §15, §16, the S0, S6, S7 and S11 slices, acceptance criteria 1, 6 and 10, and decisions
 > B2, B3, B4 and B8 that it amends.
 
+> **Update — development concurrency, decided in
+> [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) (accepted 2026-12-04).**
+> *Implementation slices*' cap, "At most two of these are open at once, for the CI runner," is
+> withdrawn. Independent slices run concurrently, in the order their "Needs first" entries set, each
+> pull request in its own worktree and branch, as CI, resource and review capacity allow, and each
+> is revalidated against current `main` before it merges. Every "Needs first" entry, every review, verification and release requirement, and each
+> slice's need for the maintainer's go-ahead are unchanged.
+
 ## Context
 
 **What exists.** ADR 0044's reference deployment runs on one host with Docker Compose, and its
@@ -1117,7 +1125,8 @@ maintainer's go-ahead.
 - S6, S7, S8, S9 and S12 follow in that order. S10 can come at any time after S1.
 - S11 comes last.
 
-At most two of these are open at once, for the CI runner.
+At most two of these are open at once, for the CI runner. *(Withdrawn by
+[0106](0106-dependencies-decide-order-not-a-pull-request-limit.md).)*
 
 ## Acceptance criteria for Stage 2.5a
 
