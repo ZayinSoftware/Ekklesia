@@ -3,7 +3,11 @@
 - Status: **Proposed** (2026-12-04). S3c's detailed design (ADR 0104 §1).
   - **Approved in principle by the maintainer on 2026-12-04,** with decisions E1–E5 and the
     corrections this revision incorporates. It is marked Accepted when the maintainer confirms them.
-  - **Implementation waits** on ADR 0104's open routing-hop and TLS decisions (§12). No code, and no
+  - **Revised after the maintainer's review of 2026-12-04:** the primary tunnel, once selected, is
+    kept for its generation (§4, §7), and closing is a local exposure state that the connector's guard
+    and the routing hop enforce, not only a journal entry (§8).
+  - **The routing hop and its TLS are decided** (the maintainer, 2026-12-04: D2 and D2.1, §12).
+    Implementation waits for this ADR's acceptance and for S3a's routing foundation. No code, and no
     Cloudflare change.
 - Date: 2026-12-04
 - Builds on [0104](0104-installer-networking-proxy-paths-and-exposure.md):
@@ -171,6 +175,12 @@ never passes through a shell variable, standard output or a log. Rotation is §9
   names. If one is found, the nonce stays as long as it allows, and never under 96 bits.
 - **The expected properties:** that name, `config_src: cloudflare`, the account, not deleted, and
   created after the attempt's intent was recorded.
+- **The primary tunnel.** Each generation has one primary: the tunnel that is configured, given a
+  connector and published. It is selected once, and the selection is recorded in the journal, and
+  synced, before the tunnel is configured or its connector's token is fetched. From then on every
+  operation on the generation's tunnel is bound to the primary's recorded id, and the selection never
+  changes within the generation. Every other tunnel bound to one of the generation's attempts is a
+  spare (§7).
 
 **Each DNS record.**
 - A proxied CNAME from one host name to `<tunnel id>.cfargotunnel.com`.
@@ -197,7 +207,8 @@ rules alone are compared).
 
 **It holds:**
 - the installation id, the account and zone ids, and the host binding (§7);
-- the current **generation**;
+- the current **generation**, and its primary tunnel once selected (§4), and its spares;
+- whether the exposure fence (§8) was written, and when;
 - each operation, with its state: intended, sent, confirmed, ambiguous, removed, unresolved;
 - each attempt's name, nonce and intent time, and the id it produced.
 
@@ -221,8 +232,12 @@ administrative token is given; what a run without it does is below.
    1. record the attempt;
    2. create the tunnel;
    3. record its id;
-   4. read it back.
-3. **The closed configuration:** write only the catch-all rule, then read it back.
+   4. read it back;
+   5. record it as the generation's primary (§4).
+
+   A run that finds a primary already recorded makes no new attempt. It reads the primary back, and
+   goes on with it.
+3. **The closed configuration,** on the primary: write only the catch-all rule, then read it back.
 4. **The connector's token,** written as §3 says.
 5. **The connector,** started with C1's authorization.
 6. **Connector readiness:** the local connector reports itself ready. The connections endpoint shows
@@ -243,10 +258,10 @@ initial owner has been created and verified).
    - the exposure checks below.
 3. **Open the application ingress.** Replace the configuration with one rule per host name, then the
    catch-all, and read it back.
-   - Each rule points at the routing hop, with `originServerName` set to the host name and
-     `noTLSVerify` false.
-   - With an HTTPS origin, `caPool` is the mounted CA that verifies the hop. That is the installation's
-     own CA (ADR 0104 §7), unless the hop's TLS decision settles another.
+   - Each rule points at the routing hop over verified HTTPS (D2.1), with `originServerName` set to
+     the host name and `noTLSVerify` false.
+   - `caPool` is the installation's own internal CA (ADR 0104 §7), mounted read-only into the
+     connector.
 4. **Create the records, one host name at a time:** record the attempt, create, record the id, read
    back.
 5. **Verify**, as §11 says.
@@ -271,8 +286,8 @@ the connector's local readiness, and the token file. It also reports what it cou
 | Provisioned, owner pending | Keeps the routes closed. The owner step runs as today | 3 |
 | Provisioned, owner created, not yet published, or partly published | Stops before publication, and says which host names remain | 4 |
 | Published | Reports local and connector readiness, and public DNS and TLS (§11). Says the remote state was not re-read | 0 |
-| Removal begun (`closing`) | Starts no connector and publishes nothing. Names `tunnel-remove` | 4 |
-| Removed | Starts no connector. Reports that the tunnel was removed | 0 |
+| Removal begun (`closing`), or the fence present without it | Starts no connector and publishes nothing. Confirms the fence holds (§8): the guard gives the connector no token, and the hop answers every host name with its closed response. Writes the fence again if it is missing. Names `tunnel-remove` | 4 |
+| Removed | Starts no connector. The fence stays. Reports that the tunnel was removed | 0 |
 | Host binding mismatch (§7) | Starts no connector, and makes no remote change | 1 |
 
 With the token, a run in the published state also reads every recorded resource back, and the
@@ -313,10 +328,19 @@ recorded with no id. A request can still take effect after any number of lookups
 
 | What a lookup finds | What happens |
 | --- | --- |
-| **One** resource with the attempt's exact marker and the expected properties | Bound to that attempt, and recorded by id. For a tunnel, the earliest bound attempt is used, and the others are this generation's spare tunnels: never configured, never used, reported, removed by `tunnel-remove` |
+| **One** resource with the attempt's exact marker and the expected properties | Bound to that attempt, and recorded by id. For a tunnel: if the generation has no primary yet, it becomes the primary, recorded before anything else is done with it (§4). If the generation already has one, it is a spare, whatever attempt it came from, an earlier one included |
 | **None** | The attempt stays unresolved. A new attempt, with a new nonce, is made only within the bound |
 | **More than one** resource with one attempt's exact marker | Ambiguous. Nothing is selected, adopted or deleted. The run stops and names what it found |
 | A resource whose marker matches only in part | Foreign. Never touched |
+
+**The primary never changes within a generation.**
+- **A late creation,** from any attempt, never replaces it. It is a spare.
+- **Several found at once.** If one run confirms several tunnels while the generation has no primary,
+  the earliest attempt's becomes the primary, and the others are spares.
+- **A spare** is never configured, given a connector or a token, or published. It is reported on every
+  run, and removed by `tunnel-remove`.
+- **A primary that drifts or disappears** stops the run as drift (§6). It is never replaced by a spare.
+  Only `tunnel-provision` selects another, in a new generation.
 
 **Restores and clones** (coordinated with S6, S8 and S12).
 - **The host binding.** The journal records the installation id and the host it runs on:
@@ -335,10 +359,11 @@ recorded with no id. A request can still take effect after any number of lookups
   boot without any installer run, so a check made only by the installer would not stop a cloned
   disk's connector.
   - The connector never reads its token from where it is stored. A small guard service, from the
-    installation's image, compares the host binding and only then copies the token into a memory-only
-    volume shared with the connector alone.
+    installation's image, compares the host binding, checks that the exposure fence (§8) is absent,
+    and only then copies the token into a memory-only volume shared with the connector alone.
   - That volume is empty after every boot. On a host whose binding does not match, the guard copies
-    nothing, so the connector has no token and cannot connect.
+    nothing, so the connector has no token and cannot connect. While the fence is present, it also
+    empties the volume.
   - The same guard serves C1's connector. Its parts are coordinated with S3a part 2.
 - **The limit.** A clone that keeps both identifiers cannot be told apart locally. Its connector then
   shows up as an unexpected replica (§9) on the next run with the token, and publication is refused.
@@ -354,19 +379,52 @@ recorded with no id. A request can still take effect after any number of lookups
 - the administrative token, given again.
 
 **In order:**
-1. **Close locally,** failing closed. The journal enters `closing`. From then on no run starts the
-   connector or publishes, until removal ends or an explicit reprovisioning starts a new generation.
+1. **Close locally,** as an enforced state, before any remote step: the exposure fence, below.
 2. **Close the application ingress:** the catch-all only, read back.
 3. **Delete the installation's confirmed DNS records.** Each is checked by id against the expected
    properties first. Deleting a record does not prove traffic has stopped: resolvers cache it, and
    other routing may exist. The report says so.
-4. **Stop and remove the connector,** and delete its token file.
+4. **Remove the connector's container,** which step 1 stopped, and delete its stored token file.
 5. **Check the connectors.** The connections endpoint must show none, within a bounded wait after the
    connector stops. If any remain, including a replica the installation did not start, removal stops
    before deleting the tunnel and reports them. Ekklesia never disconnects a connector (§9).
-6. **Delete the confirmed tunnels,** the one in use and any spares.
+6. **Delete the confirmed tunnels,** the primary and any spares.
 7. **Look up the unresolved attempts again.** A resource found and confirmed is removed. One still
    unresolved stays in the journal.
+
+**The exposure fence.** Closing is a local state that every part of the routing path enforces, not
+only a journal entry that installer runs read. Docker restarts the connector and the routing hop at
+boot, and after a crash, with no installer run, so a state only the installer reads would not hold.
+Step 1 does, in order:
+1. **Write the fence:** `<etc>/tunnel/fence`, root-only, written atomically and synced. It holds no
+   credential. From then on:
+   - **the guard** (§7), whenever it runs, empties the connector's memory-only volume and copies no
+     token into it;
+   - **the routing hop** answers every request on its tunnel routes, the ones the connector reaches,
+     with a fixed closed response. Those routes check for the fence, mounted read-only, on every
+     request, so neither a reload nor a restart can reopen them. (To be confirmed when implementing:
+     Caddy's `file` matcher on that mount. Whatever mechanism is used, the hop must check the fence
+     when it serves a request, not only when it loads its configuration.)
+   - Until it is stopped, below, a connector already running may still hold its token. The hop's closed
+     routes are what close the path then, which is why the hop checks the fence too.
+2. **Enter `closing`** in the journal.
+3. **Read the routing path back:** a request for each host name through the hop gets the closed
+   response.
+4. **Stop the connector,** and empty its memory-only token volume.
+
+**Interrupted, restarted, fail closed.**
+- **Any interruption after the fence is written** leaves the path closed. The guard and the hop
+  enforce it on their own, whether or not an installer run comes next.
+- **A fence without `closing`,** from a run stopped between the two writes, is read as `closing`.
+- **A journal in `closing` without the fence,** whose fence was removed by hand, has the fence written
+  again by the next run. Nothing reopens it.
+- **Every later run,** with or without the token, confirms the fence holds before anything else (§6),
+  and completes step 1's parts that are missing before any remote step.
+- **A restore** (§7, coordinated with S6 and S8) never removes a fence the host has, and brings back
+  one the backup has.
+
+**The fence is lifted only by `tunnel-provision`** (below). Completing removal does not lift it: a
+removed installation stays fenced.
 
 **Ambiguous outcomes.** A deletion whose outcome is ambiguous is read back by id. Gone, or deleted: it
 is recorded as removed. Still present: it is retried within the bound.
@@ -387,7 +445,9 @@ three groups. Unresolved attempts are kept in the journal even after every known
 - the token.
 
 It starts a new journal generation. The earlier generation's records, and its unresolved attempts,
-stay. An ordinary install run never reprovisions: after removal it makes no remote call, starts no
+stay. It lifts the fence only once the new generation's primary exists with its closed configuration,
+and the new connector token has replaced the old one; the routes stay closed at Cloudflare until
+`publish`. An ordinary install run never reprovisions: after removal it makes no remote call, starts no
 connector, and reports that the tunnel was removed.
 
 **Discard** (E2, decided) never changes anything at Cloudflare.
@@ -464,11 +524,23 @@ certificate comes from a TEST-ONLY CA. It can inject:
   - a covering wildcard, reported.
 - **Interruption:** a kill at every point of `tunnel`, `publish` and `tunnel-remove`, each followed by a
   converging run.
+- **The fence:**
+  - a kill at every point of `tunnel-remove`'s local close, then a restart of the connector alone, of
+    Docker, and of the host, with no installer run: the connector gets no token, or reaches only
+    closed routes, and the hop answers every host name closed;
+  - the hop answers closed without a reload once the fence is written;
+  - a fence without `closing` read as `closing`, and a deleted fence written again by the next run;
+  - the fence lifted only by `tunnel-provision`, and kept once removal completes.
 - **Late and ambiguous outcomes:**
   - a creation that lands late after an empty lookup;
   - one that lands during removal, and one after it;
   - duplicate matches for one attempt, refused;
   - spare tunnels from separate attempts;
+  - a late creation from an earlier attempt after the primary was recorded: a spare, the primary
+    unchanged;
+  - a kill between the primary's selection and its configuration: the next run goes on with the same
+    primary, and makes no new attempt;
+  - a primary deleted or changed outside the installation: drift, refused, no spare promoted;
   - ambiguous configuration writes and deletions.
 - **Drift:** an externally modified tunnel, configuration or record, refused.
 - **Connectors:** an unexpected replica, reported, with publication refused and nothing disconnected.
@@ -508,11 +580,16 @@ A run reports four things, each on its own line. None is inferred from another.
 
 ### 12. Order and dependencies
 
-- **Implementation needs ADR 0104's open decisions first:** C1's routing hop, and its TLS. This ADR
-  resolves neither, and does not decide `PROXY=other`.
+- **The routing hop and its TLS are decided** (the maintainer, 2026-12-04):
+  - **D2:** C1 and C2 route through an Ekklesia-managed Caddy routing service, without ACME. S3a
+    establishes it as the reusable routing foundation. S3b extends it with certificate issuance and
+    renewal, and is never a competing routing layer. C1 and C2 do not depend on completing S3b.
+  - **D2.1:** cloudflared reaches the hop over verified HTTPS, with the installation's internal CA
+    mounted read-only into the connector. Hostname verification stays, `noTLSVerify` is never set,
+    and DNS-01 stays independent and optional.
+  - This ADR does not decide `PROXY=other` (D1 belongs to ADR 0104).
 - **It needs C1's local parts** from S3a part 2: the routing hop, the connector service and its token
-  file, and the stand-in connector the tests use. It needs S3b only if C1 is decided to wait for S3b's
-  proxy. It never needs DNS-01.
+  file, the guard, and the stand-in connector the tests use. It needs neither S3b nor DNS-01.
 - **Step order.** `STEPS` becomes:
 
   `… services ingress tunnel doctor owner publish`
@@ -521,7 +598,8 @@ A run reports four things, each on its own line. None is inferred from another.
   it, for the exposure boundary.
 - **Coordinated with other slices:**
   - S6, S8 and S12: §7's backup, restore and host binding, and §9's rotation;
-  - S3a part 2: the guard (§7) for C1's connector, and the installer's step order.
+  - S3a part 2: the guard (§7) for C1's connector, the routing hop's fence check (§8), and the
+    installer's step order.
 
 ## Consequences
 
@@ -536,6 +614,9 @@ A run reports four things, each on its own line. None is inferred from another.
 - **Publication can take a second run** with the token, when the owner was pending.
 - **A new exit status, 4,** means the run is waiting for the administrative token.
 - **A guard service** stands between the stored connector token and the connector, for C1 and C2 alike.
+- **Closing is enforced locally.** The guard and the routing hop check the exposure fence on every start
+  and request, so neither an interrupted removal nor a restart reopens the path.
+- **A generation's primary tunnel is fixed** once selected. Late creations become spares.
 
 ## Alternatives considered
 
@@ -548,6 +629,10 @@ A run reports four things, each on its own line. None is inferred from another.
 - **Retrying a creation after one empty lookup.** Rejected: a request can land late. Attempts are
   bounded, recorded, and never presumed not to exist.
 - **Disconnecting unexpected replicas.** Rejected: one may be the operator's live deployment.
+- **Closing as a journal state only.** Rejected by the maintainer: Docker restarts the connector and
+  the routing hop with no installer run, so only a state they enforce themselves holds.
+- **Choosing the earliest bound attempt's tunnel on every run.** Rejected by the maintainer: a late
+  creation from an earlier attempt would replace a tunnel already configured and published.
 - **An environment variable or answer that redirects the API, or adds a trusted CA, for the tests.**
   Rejected by the maintainer: it would let an ordinary production setting send the administrative
   token elsewhere.
