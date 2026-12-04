@@ -139,11 +139,12 @@ jobs:
         if: always()
         run: bash scripts/ci-sweep.sh --job
 
-  # The release automation (ADR 0070) against a disposable Gitea whose main is protected like the real
-  # one: every phase of scripts/release.ts, every refusal, failure, interruption, partial publication,
-  # and retry. It builds its own release trains from the committed tree, so it needs no artifact.
-  # Never the real server and never a real credential: the accounts, repository, registry, and tokens
-  # are created and discarded inside the job.
+  # The release automation (ADR 0070, ADR 0108) against a fake GitHub with the real rulesets and the
+  # npm staging shim in front of a disposable Verdaccio: every phase of scripts/release.ts and the
+  # publication tool, every refusal, interruption, lost run, abandon, and retry. It builds its own
+  # release trains from the committed tree, so it needs no artifact. Never the real GitHub or npm and
+  # never a real credential: the accounts, repository, App, registry, and tokens are created and
+  # discarded inside the job.
   release-automation:
     needs: verify
     runs-on: ubuntu-24.04
@@ -170,7 +171,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Prove the release automation against a disposable Gitea
+      - name: Prove the release automation against a fake GitHub and npm
         run: bash scripts/test-release-automation.sh
 
       # Whatever happened above, this job's own stacks do not outlive it.

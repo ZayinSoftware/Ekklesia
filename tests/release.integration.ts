@@ -1,138 +1,461 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { FakeGitHub, type Origins } from "../scripts/lib/fake-github/server.ts";
+import { NpmStagingShim } from "../scripts/lib/npm-staging/shim.ts";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
 import {
-  loadReleaseTrain,
-  normalizeRegistry,
-  publicationOrder,
-  registryReader,
+  EXIT_WAITING,
+  packumentUrl,
+  STAGE_TOKEN_VARIABLE,
+  type StagingEvidence,
+  stagePackageTrain,
 } from "../scripts/publish-package-train.ts";
-import type { ReleaseState } from "../scripts/release.ts";
-import { applyVersionBump } from "../scripts/release-version.ts";
+import type { ReleaseManifest, ReleaseState } from "../scripts/release.ts";
+import { sha256 } from "../scripts/release.ts";
+import type { ReleaseObject } from "../scripts/release-github.ts";
+import { writeReleaseDirectory } from "./package-train-fixture.ts";
+import { ci, MAINTAINER, protect, REPOSITORY, runGit } from "./release-test-support.ts";
 
 /**
- * The release automation (scripts/release.ts, .github/workflows/release.yml) against a disposable
- * Gitea 1.27.2 (scripts/test-release-automation.sh): a repository whose `main` is protected, a
- * registry, a maintainer with write access, a publisher, and an outsider. The phases run exactly as
- * the workflow runs them, in order, as real processes; only the Actions runner is absent.
+ * The release automation (scripts/release.ts, .github/workflows/release.yml, ADR 0070, ADR 0108),
+ * run as the workflow runs it: every phase a real process, in a checkout of the committed tree, against
+ * an in-process fake GitHub whose repository has the real rulesets and the release App, and the npm
+ * staging shim in front of a disposable Verdaccio, with the real npm CLI. Only the Actions runner is
+ * absent. Started by scripts/test-release-automation.sh; never against the real GitHub or npm.
  *
- * Releases here are 0.2.8, 0.2.9, 0.2.10 and a burned 0.2.11, after the seeded tags v0.2.6 and v0.2.7.
+ * The seeded repository is this tree at main's development version with the real earlier-releases
+ * file, so its releases are 0.2.11 (the first publication, with the stage-only token), 0.2.12 (a
+ * resumed run, with trusted publishing), an abandoned 0.2.13, a version someone published by hand,
+ * and the first release of a new minor line, 0.3.0.
  */
 
 const execFileAsync = promisify(execFile);
-/** The npm configuration variable this suite's direct publication reads its token from. */
-const PUBLISH_TOKEN_VARIABLE = "EKKLESIA_TEST_NPM_TOKEN";
-const setting = (name: string): string => process.env[name] ?? "";
-const origin = setting("EKKLESIA_TEST_ORIGIN");
-const admin = setting("EKKLESIA_TEST_ADMIN");
-const seededMain = setting("EKKLESIA_TEST_MAIN");
-/** Main's tip as the next release will find it: the seeded one, until a reviewed change moves it. */
-let currentMain = seededMain;
-const releaseToken = setting("EKKLESIA_TEST_RELEASE_TOKEN");
-const readonlyToken = setting("EKKLESIA_TEST_READONLY_TOKEN");
-const publishToken = setting("EKKLESIA_TEST_PUBLISH_TOKEN");
-const outsiderToken = setting("EKKLESIA_TEST_OUTSIDER_TOKEN");
-const pnpmStore = setting("EKKLESIA_TEST_PNPM_STORE");
-const work = setting("EKKLESIA_TEST_WORK");
-if (!origin || !admin || !seededMain || !releaseToken || !publishToken || !work) {
-  throw new Error("Run this suite with scripts/test-release-automation.sh.");
-}
-const registryUrl = `${origin}/api/packages/Zayin/npm/`;
-const repoApi = `${origin}/api/v1/repos/Zayin/Ekklesia`;
-const adminAuth = `Basic ${Buffer.from(admin).toString("base64")}`;
-const adminRemote = `http://${admin}@${origin.replace("http://", "")}/Zayin/Ekklesia.git`;
 
-let checkout: string;
-/** The publish job's checkout: a FRESH clone that has never seen the release commit, holding only the
- * artifact the prepare job handed on (undefined while a run is still being prepared). */
-let jobDir: string | undefined;
-const scratch: string[] = [];
+function required(name: string): string {
+  const value = process.env[name];
+  if (value === undefined || value === "") {
+    throw new Error(`${name} is required: run this suite with scripts/test-release-automation.sh.`);
+  }
+  return value;
+}
+const work = required("EKKLESIA_TEST_WORK");
+const seedTree = required("EKKLESIA_TEST_SEED");
+const pnpmStore = required("EKKLESIA_TEST_PNPM_STORE");
+const upstream = required("EKKLESIA_TEST_VERDACCIO_ORIGIN");
+const upstreamToken = required("EKKLESIA_TEST_VERDACCIO_TOKEN");
+const npmCli = required("EKKLESIA_TEST_NPM_CLI");
+
+const NAMES = PUBLIC_PACKAGES.map((entry) => entry.name);
+const OUTPUT = "release-prepared";
+
+let github: FakeGitHub;
+let origins: Origins;
+let admin: string;
+let app: { id: number; slug: string };
+let shim: NpmStagingShim;
+let registry: string;
+let npmMaintainer: { token: string; otp: string };
+let bootstrap: string;
+/** Where "the reviewers" work: every change to main is pushed from here by the organization owner. */
+let reviewers: string;
+/** main's tip as the next run checks it out. */
+let currentMain: string;
 
 // ---------------------------------------------------------------------------------------------
-// Helpers
+// Processes, as the workflow runs them
 // ---------------------------------------------------------------------------------------------
 
 interface Outcome {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly outputs: Record<string, string>;
 }
+
+/** Only what a runner gives every step: nothing of the environment this suite itself runs in. */
+const baseEnvironment = () => ({
+  HOME: process.env.HOME ?? work,
+  PATH: process.env.PATH ?? "",
+  TMPDIR: tmpdir(),
+});
 
 async function run(
   command: string,
   args: readonly string[],
   options: { cwd: string; env?: Record<string, string> },
 ): Promise<Outcome> {
+  const outputFile = path.join(await mkdtemp(path.join(work, "output-")), "GITHUB_OUTPUT");
+  await writeFile(outputFile, "");
+  let code = 0;
+  let stdout = "";
+  let stderr = "";
   try {
-    const { stdout, stderr } = await execFileAsync(command, [...args], {
+    ({ stdout, stderr } = await execFileAsync(command, [...args], {
       cwd: options.cwd,
-      env: { ...(process.env as Record<string, string>), ...options.env },
+      env: { ...baseEnvironment(), GITHUB_OUTPUT: outputFile, ...options.env },
       maxBuffer: 256 * 1024 * 1024,
-    });
-    return { code: 0, stderr, stdout };
+    }));
   } catch (error) {
     const failure = error as { code?: number; stdout?: string; stderr?: string };
-    return {
-      code: typeof failure.code === "number" ? failure.code : 1,
-      stderr: failure.stderr ?? "",
-      stdout: failure.stdout ?? "",
-    };
+    code = typeof failure.code === "number" ? failure.code : 1;
+    stdout = failure.stdout ?? "";
+    stderr = failure.stderr ?? "";
   }
+  const outputs = Object.fromEntries(
+    (await readFile(outputFile, "utf8"))
+      .split("\n")
+      .filter((line) => line.includes("="))
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+  );
+  return { code, outputs, stderr, stdout };
 }
 
-const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
+const git = (cwd: string, args: readonly string[]) => runGit(cwd, args);
+const host = () => origins.web.replace(/^http:\/\//u, "");
+const adminRemote = () => `http://x-access-token:${admin}@${host()}/${REPOSITORY}.git`;
+const publicRemote = () => `${origins.web}/${REPOSITORY}.git`;
 
-function releaseEnv(token: string, extra: Record<string, string> = {}): Record<string, string> {
+/** A workflow run: its inputs, its id, and each job's own checkout and credentials. */
+interface WorkflowRun {
+  readonly version: string;
+  readonly runId: string;
+  readonly inputs: Record<string, string>;
+  /** The prepare job's checkout. */
+  readonly prepare: string;
+  /** The publish and finalize jobs' checkout, once the prepare job handed its artifact on. */
+  publish?: string;
+  /** The prepare job's outputs. */
+  outputs: Record<string, string>;
+}
+
+let runs = 0;
+
+async function freshCheckout(prefix: string): Promise<string> {
+  const directory = await mkdtemp(path.join(work, prefix));
+  // As actions/checkout does: the workflow's branch, no credential kept.
+  await git(work, [
+    "clone",
+    "--quiet",
+    "--no-tags",
+    "--single-branch",
+    "--branch",
+    "main",
+    publicRemote(),
+    directory,
+  ]);
+  return directory;
+}
+
+async function newRun(version: string, inputs: Record<string, string> = {}): Promise<WorkflowRun> {
+  runs += 1;
   return {
-    EKKLESIA_PACKAGES_REGISTRY: registryUrl,
+    inputs,
+    outputs: {},
+    prepare: await freshCheckout("prepare-"),
+    runId: String(1000 + runs),
+    version,
+  };
+}
+
+function releaseEnvironment(
+  workflow: WorkflowRun,
+  token: string | undefined,
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  return {
+    EKKLESIA_PACKAGES_REGISTRY: registry,
+    GITHUB_API_URL: origins.api,
     GITHUB_REF: "refs/heads/main",
-    GITHUB_REPOSITORY: "Zayin/Ekklesia",
-    GITHUB_RUN_ID: "1",
-    GITHUB_SERVER_URL: origin,
+    GITHUB_REPOSITORY: REPOSITORY,
+    GITHUB_RUN_ID: workflow.runId,
+    GITHUB_SERVER_URL: origins.web,
     GITHUB_SHA: currentMain,
-    RELEASE_ACTOR: "jpeet1218",
-    RELEASE_TOKEN: token,
+    RELEASE_ACTOR: MAINTAINER,
+    RELEASE_APP_ID: String(app.id),
+    RELEASE_SETTLE_ATTEMPTS: "3",
+    RELEASE_SETTLE_INTERVAL_MS: "100",
+    RELEASE_TRIGGERING_ACTOR: MAINTAINER,
+    RELEASE_UPLOADS_URL: origins.uploads,
+    RELEASE_VERSION: workflow.version,
+    ...(token === undefined ? {} : { RELEASE_TOKEN: token }),
+    ...workflow.inputs,
     ...extra,
   };
 }
 
-/** One phase of scripts/release.ts, exactly as the workflow runs it. */
-function phase(
+/** The prepare job's token: `contents: read` (and read access to checks), never a write. */
+const jobToken = () =>
+  github.issueJobCredentials({ contents: "read", repository: REPOSITORY }).token;
+/** The release App's installation token, minted for one job. */
+const appToken = () =>
+  github.issueAppToken(app.slug, { contents: "write", repositories: [REPOSITORY] });
+
+function release(
+  workflow: WorkflowRun,
   command: string,
-  token: string,
-  version: string,
-  extra: Record<string, string> = {},
-  flags: readonly string[] = [],
+  options: {
+    token?: string;
+    flags?: readonly string[];
+    env?: Record<string, string>;
+    cwd?: string;
+  } = {},
 ): Promise<Outcome> {
-  // Preparing happens in one checkout; recording and finalizing in the publish job's own.
-  const inPublishJob = (command === "record" || command === "finalize") && jobDir !== undefined;
-  return run("node", ["scripts/release.ts", command, ...flags], {
-    cwd: inPublishJob ? (jobDir as string) : checkout,
-    env: releaseEnv(token, { RELEASE_VERSION: version, ...extra }),
+  const cwd = options.cwd ?? workflow.publish ?? workflow.prepare;
+  return run("node", ["scripts/release.ts", command, ...(options.flags ?? [])], {
+    cwd,
+    env: releaseEnvironment(workflow, options.token, {
+      ...(workflow.outputs.release_manifest_sha256 === undefined
+        ? {}
+        : { RELEASE_MANIFEST_SHA256: workflow.outputs.release_manifest_sha256 }),
+      ...options.env,
+    }),
   });
 }
 
-async function api<T>(method: string, route: string, body?: unknown): Promise<T | undefined> {
-  const response = await fetch(`${repoApi}${route}`, {
+/** The gate, reduced to building the train from the release commit in a clean worktree. */
+async function gate(workflow: WorkflowRun, commit: string): Promise<void> {
+  const tree = await mkdtemp(path.join(work, "gate-"));
+  await git(workflow.prepare, ["worktree", "add", "--quiet", "--detach", tree, commit]);
+  const install = await run(
+    "pnpm",
+    ["install", "--offline", "--frozen-lockfile", "--store-dir", pnpmStore, "--reporter=silent"],
+    { cwd: tree },
+  );
+  expect(install.code, install.stderr).toBe(0);
+  const build = await run(
+    "node",
+    ["scripts/package-release.ts", "--out", path.join(workflow.prepare, OUTPUT, "package-train")],
+    { cwd: tree },
+  );
+  expect(build.code, build.stderr).toBe(0);
+  await git(workflow.prepare, ["worktree", "remove", "--force", tree]);
+}
+
+/** The prepare job: plan, commit, gate, seal, then the artifact hand-over to a fresh checkout. */
+async function prepareJob(workflow: WorkflowRun): Promise<Outcome> {
+  const token = jobToken();
+  const plan = await release(workflow, "plan", { token });
+  if (plan.code !== 0) return plan;
+  const commit = await release(workflow, "commit", { token });
+  if (commit.code !== 0) return commit;
+  if (workflow.outputs.dryRunOnly === "true") return commit;
+  await gate(workflow, commit.outputs.commit as string);
+  const seal = await release(workflow, "seal", {
+    flags: ["--train", `${OUTPUT}/package-train`],
+    token,
+  });
+  if (seal.code !== 0) return seal;
+  workflow.outputs = { ...plan.outputs, ...seal.outputs };
+  // The publish job checks the repository out afresh and downloads the artifact.
+  workflow.publish = await freshCheckout("publish-");
+  await cp(path.join(workflow.prepare, OUTPUT), path.join(workflow.publish, OUTPUT), {
+    recursive: true,
+  });
+  return seal;
+}
+
+async function trainDirectory(workflow: WorkflowRun): Promise<string> {
+  const state = await stateOf(workflow);
+  return path.join(OUTPUT, state.trainDirectory);
+}
+
+async function stateOf(workflow: WorkflowRun): Promise<ReleaseState> {
+  return JSON.parse(
+    await readFile(
+      path.join(workflow.publish ?? workflow.prepare, OUTPUT, "release-state.json"),
+      "utf8",
+    ),
+  ) as ReleaseState;
+}
+
+/** The publish tool, as the publish job's step runs it. */
+async function publishTool(
+  workflow: WorkflowRun,
+  phase: string,
+  args: readonly string[],
+  auth: "token" | "oidc",
+): Promise<Outcome> {
+  const job =
+    auth === "oidc"
+      ? github.issueJobCredentials({
+          claims: { environment: "release" },
+          contents: "read",
+          repository: REPOSITORY,
+        })
+      : undefined;
+  return run(
+    "node",
+    [
+      "scripts/publish-package-train.ts",
+      phase,
+      "--release",
+      await trainDirectory(workflow),
+      "--registry",
+      registry,
+      "--version",
+      workflow.outputs.version as string,
+      "--revision",
+      workflow.outputs.commit as string,
+      "--manifest-sha256",
+      workflow.outputs.manifest_sha256 as string,
+      "--allow-http",
+      ...args,
+    ],
+    {
+      cwd: workflow.publish as string,
+      env:
+        job === undefined
+          ? { [STAGE_TOKEN_VARIABLE]: bootstrap }
+          : {
+              ACTIONS_ID_TOKEN_REQUEST_TOKEN: job.idTokenRequestToken,
+              ACTIONS_ID_TOKEN_REQUEST_URL: job.idTokenRequestUrl,
+              GITHUB_ACTIONS: "true",
+            },
+    },
+  );
+}
+
+const EVIDENCE = "staging-evidence.json";
+
+/** The publish job's "stage and wait" step: the evidence is restored from the draft first and kept
+ * there after every phase, whatever the phase's outcome. */
+async function stageAndWait(
+  workflow: WorkflowRun,
+  auth: "token" | "oidc",
+  token: string,
+  waitSeconds = 2,
+): Promise<{ stage: Outcome; wait?: Outcome }> {
+  const dir = workflow.publish as string;
+  const pulled = await release(workflow, "evidence", { flags: ["pull", "--out", EVIDENCE], token });
+  expect(pulled.code, pulled.stderr).toBe(0);
+  const earlier = pulled.outputs.present === "true" ? ["--evidence", EVIDENCE] : [];
+  const stage = await publishTool(
+    workflow,
+    "stage",
+    ["--auth", auth, "--no-provenance", "--npm-cli", npmCli, ...earlier, "--out", EVIDENCE],
+    auth,
+  );
+  const keep = async () => {
+    if (
+      await readFile(path.join(dir, EVIDENCE)).then(
+        () => true,
+        () => false,
+      )
+    ) {
+      const pushed = await release(workflow, "evidence", {
+        flags: ["push", "--file", EVIDENCE],
+        token,
+      });
+      expect(pushed.code, pushed.stderr).toBe(0);
+    }
+  };
+  await keep();
+  if (stage.code !== 0) return { stage };
+  const wait = await publishTool(
+    workflow,
+    "await",
+    [
+      "--evidence",
+      EVIDENCE,
+      "--out",
+      EVIDENCE,
+      "--timeout-seconds",
+      String(waitSeconds),
+      "--interval-seconds",
+      "1",
+    ],
+    auth,
+  );
+  await keep();
+  return { stage, wait };
+}
+
+/** The publish job's last steps: verify every package, then move `latest` (forward only). */
+async function verifyAndPromote(workflow: WorkflowRun, auth: "token" | "oidc") {
+  const verified = await publishTool(
+    workflow,
+    "verify",
+    ["--out", "publication-record.json"],
+    auth,
+  );
+  expect(verified.code, verified.stderr).toBe(0);
+  const promoted = await publishTool(
+    workflow,
+    "promote",
+    [
+      "--auth",
+      auth,
+      "--classification",
+      workflow.outputs.prerelease === "true" ? "prerelease" : "release",
+      "--npm-cli",
+      npmCli,
+      ...(auth === "token" ? ["--deprecate-placeholders"] : []),
+      "--out",
+      "promotion-record.json",
+    ],
+    auth,
+  );
+  expect(promoted.code, promoted.stderr).toBe(0);
+}
+
+const finalize = (workflow: WorkflowRun, token = appToken()) =>
+  release(workflow, "finalize", {
+    flags: [
+      "--publication-record",
+      "publication-record.json",
+      "--promotion-record",
+      "promotion-record.json",
+    ],
+    token,
+  });
+
+/** The maintainer, signed in to npm with two-factor authentication, approves or rejects. */
+async function decide(stageId: string, decision: "approve" | "reject"): Promise<void> {
+  const response = await fetch(
+    `${registry}-/stage/${stageId}${decision === "approve" ? "/approve" : ""}`,
+    {
+      headers: { authorization: `Bearer ${npmMaintainer.token}`, "npm-otp": npmMaintainer.otp },
+      method: decision === "approve" ? "POST" : "DELETE",
+    },
+  );
+  await response.arrayBuffer();
+  expect(response.status).toBe(200);
+}
+async function approvePending(version: string): Promise<void> {
+  for (const stage of shim.stages()) {
+    if (stage.version === version && stage.status === "pending") await decide(stage.id, "approve");
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the server and the registry hold
+// ---------------------------------------------------------------------------------------------
+
+async function adminApi<T>(method: string, route: string, body?: unknown): Promise<T> {
+  const response = await fetch(`${origins.api}/repos/${REPOSITORY}${route}`, {
     body: body === undefined ? null : JSON.stringify(body),
-    headers: { Authorization: adminAuth, "Content-Type": "application/json" },
+    headers: { Authorization: `Bearer ${admin}`, "Content-Type": "application/json" },
     method,
   });
-  if (response.status === 404) return undefined;
-  if (!response.ok) throw new Error(`${method} ${route} -> ${response.status}`);
   const text = await response.text();
-  return text === "" ? undefined : (JSON.parse(text) as T);
+  if (!response.ok) throw new Error(`${method} ${route} -> ${response.status}`);
+  return (text === "" ? undefined : JSON.parse(text)) as T;
 }
 
-async function remoteRefs(): Promise<Record<string, string>> {
-  const result = await run("git", ["ls-remote", adminRemote], { cwd: checkout });
+async function anonymousReleases(): Promise<ReleaseObject[]> {
+  const response = await fetch(`${origins.api}/repos/${REPOSITORY}/releases?per_page=100`);
+  expect(response.status).toBe(200);
+  return (await response.json()) as ReleaseObject[];
+}
+
+async function serverRefs(): Promise<Record<string, string>> {
+  const output = await git(work, ["ls-remote", publicRemote()]);
   return Object.fromEntries(
-    result.stdout
+    output
       .split("\n")
       .filter(Boolean)
       .map((line) => {
@@ -142,898 +465,608 @@ async function remoteRefs(): Promise<Record<string, string>> {
   );
 }
 
-interface Rel {
-  id: number;
-  tag_name: string;
-  name: string;
-  body: string;
-  draft: boolean;
-  prerelease: boolean;
-  assets: { id: number; name: string; size: number; browser_download_url: string }[];
-}
-
-async function releasesFor(tag: string): Promise<Rel[]> {
-  const all = [
-    ...((await api<Rel[]>("GET", "/releases?limit=50")) ?? []),
-    ...((await api<Rel[]>("GET", "/releases?draft=true&limit=50")) ?? []),
-  ];
-  // Gitea lists a draft under both queries.
-  const unique = new Map(all.map((release) => [release.id, release]));
-  return [...unique.values()].filter((release) => release.tag_name === tag);
-}
-
-async function download(url: string): Promise<Buffer> {
-  const response = await fetch(url, { headers: { Authorization: adminAuth } });
-  if (!response.ok) throw new Error(`download ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
-}
-
 async function packument(name: string) {
-  const response = await fetch(`${registryUrl}${name.replace("/", "%2F")}`);
+  const response = await fetch(packumentUrl(registry, name));
   if (response.status === 404) return undefined;
+  expect(response.status).toBe(200);
   return (await response.json()) as {
-    versions: Record<string, { dist: { integrity: string } }>;
     "dist-tags": Record<string, string>;
+    versions: Record<string, { dist: { integrity: string } }>;
   };
 }
 
+/** Everything a failed or refused step must leave as it was. */
 async function snapshot() {
-  const packages = Object.fromEntries(
-    await Promise.all(
-      PUBLIC_PACKAGES.map(
-        async (entry) =>
-          [entry.name, Object.keys((await packument(entry.name))?.versions ?? {}).sort()] as const,
-      ),
-    ),
-  );
-  const refs = await remoteRefs();
+  const packages: Record<string, string[]> = {};
+  for (const name of NAMES)
+    packages[name] = Object.keys((await packument(name))?.versions ?? {}).sort();
   return {
-    drafts: JSON.stringify(
-      ((await api<Rel[]>("GET", "/releases?draft=true&limit=50")) ?? [])
-        .map((r) => r.tag_name)
-        .sort(),
-    ),
-    main: refs["refs/heads/main"],
-    packages: JSON.stringify(packages),
-    published: JSON.stringify(
-      ((await api<Rel[]>("GET", "/releases?limit=50")) ?? []).map((r) => r.tag_name).sort(),
-    ),
-    refs: JSON.stringify(Object.entries(refs).sort()),
-  };
-}
-
-const prepareDirectory = () => path.join(checkout, "release-prepared");
-/** Where the release's artifact lives for the job running now. */
-const prepared = () => path.join(jobDir ?? checkout, "release-prepared");
-
-/** The workflow's hand-over: the publish job checks the repository out afresh and downloads the
- * artifact the prepare job uploaded. It does not have the release commit, and on a fresh release the
- * release branch does not exist on the server either. */
-async function handoff(): Promise<void> {
-  const directory = await mkdtemp(path.join(work, "publish-job-"));
-  scratch.push(directory);
-  const clone = await run(
-    "git",
-    [
-      "clone",
-      "--quiet",
-      `http://x-access-token:${releaseToken}@${origin.replace("http://", "")}/Zayin/Ekklesia.git`,
-      directory,
-    ],
-    { cwd: work },
-  );
-  expect(clone.code, clone.stderr).toBe(0);
-  await run("cp", ["-r", prepareDirectory(), path.join(directory, "release-prepared")], {
-    cwd: work,
-  });
-  jobDir = directory;
-}
-
-async function readState(): Promise<ReleaseState> {
-  return JSON.parse(
-    await readFile(path.join(prepared(), "release-state.json"), "utf8"),
-  ) as ReleaseState;
-}
-
-/** The gate: what `pnpm test:package-release` proves in the workflow, reduced to building the train
- * from the release commit in a clean worktree (the full gate is its own CI job). */
-async function gate(): Promise<void> {
-  const { commit } = JSON.parse(
-    await readFile(path.join(prepareDirectory(), "commit.json"), "utf8"),
-  ) as {
-    commit: string;
-  };
-  const tree = await mkdtemp(path.join(work, "gate-"));
-  scratch.push(tree);
-  await run("git", ["worktree", "add", "--quiet", "--detach", tree, commit], { cwd: checkout });
-  const install = await run(
-    "pnpm",
-    ["install", "--offline", "--frozen-lockfile", "--store-dir", pnpmStore, "--reporter=silent"],
-    { cwd: tree },
-  );
-  expect(install.code, install.stderr).toBe(0);
-  const build = await run(
-    "node",
-    ["scripts/package-release.ts", "--out", path.join(prepareDirectory(), "package-train")],
-    { cwd: tree },
-  );
-  expect(build.code, build.stderr).toBe(0);
-  await run("git", ["worktree", "remove", "--force", tree], { cwd: checkout });
-}
-
-async function newRun(): Promise<void> {
-  await rm(prepareDirectory(), { force: true, recursive: true });
-  jobDir = undefined;
-}
-
-async function prepare(version: string, extra: Record<string, string> = {}): Promise<Outcome> {
-  const plan = await phase("plan", releaseToken, version, extra);
-  if (plan.code !== 0) return plan;
-  const commit = await phase("commit", releaseToken, version, extra);
-  if (commit.code !== 0) return commit;
-  await gate();
-  const seal = await phase("seal", releaseToken, version, extra, [
-    "--train",
-    "release-prepared/package-train",
-  ]);
-  if (seal.code === 0) await handoff();
-  return seal;
-}
-
-/**
- * Publishes the prepared train to the disposable Gitea registry and moves `latest`, as the release
- * workflow's publish job did before staged publishing (ADR 0108). The publication tool no longer
- * publishes directly, and this suite tests release.ts, not that tool, so it publishes with npm
- * itself until the suite moves to the fake GitHub and the npm staging registry (slice R3).
- */
-async function publishTrain(
-  token: string,
-  hooks?: { beforePublish?(name: string, index: number): void | Promise<void> },
-) {
-  const state = await readState();
-  const registry = normalizeRegistry(registryUrl, true);
-  const train = await loadReleaseTrain(path.join(prepared(), state.trainDirectory), {
-    revision: state.commit,
-    version: state.version,
-  });
-  const reader = registryReader(registry, token);
-  const home = await mkdtemp(path.join(tmpdir(), "ekklesia-release-publish-"));
-  const url = new URL(registry);
-  await writeFile(
-    path.join(home, "npmrc"),
-    `registry=${registry}\n@ekklesia:registry=${registry}\n//${url.host}${url.pathname}:_authToken=\${${PUBLISH_TOKEN_VARIABLE}}\n`,
-  );
-  const npm = (args: readonly string[]) =>
-    execFileAsync("npm", [...args], {
-      cwd: home,
-      env: {
-        HOME: home,
-        PATH: process.env.PATH ?? "",
-        [PUBLISH_TOKEN_VARIABLE]: token,
-        npm_config_globalconfig: path.join(home, "none"),
-        npm_config_userconfig: path.join(home, "npmrc"),
-      },
-    });
-  const packages: { name: string; outcome: "published" | "already-present" }[] = [];
-  try {
-    for (const [index, local] of publicationOrder(train.packages).entries()) {
-      const { name, version } = local.entry;
-      const packument = await reader.packument(name);
-      const versions = (packument?.versions ?? {}) as Record<string, unknown>;
-      if (versions[version] !== undefined) {
-        packages.push({ name, outcome: "already-present" });
-        continue;
-      }
-      await hooks?.beforePublish?.(name, index);
-      await npm([
-        "publish",
-        local.path,
-        "--tag",
-        "ekklesia-staging",
-        "--access",
-        "public",
-        "--ignore-scripts",
-      ]);
-      packages.push({ name, outcome: "published" });
-    }
-    for (const local of train.packages) {
-      await npm(["dist-tag", "add", `${local.entry.name}@${local.entry.version}`, "latest"]);
-    }
-  } finally {
-    await rm(home, { force: true, recursive: true });
-  }
-  return {
-    packageTrain: {
-      manifestSha256: train.manifestSha256,
-      revision: train.manifest.source.revision,
-      version: train.manifest.version,
-    },
     packages,
-    publicationRecord: 1,
-    registry,
+    refs: await serverRefs(),
+    releases: (await adminApi<ReleaseObject[]>("GET", "/releases?per_page=100"))
+      .map(
+        (entry) =>
+          `${entry.tag_name}:${entry.draft ? "draft" : "published"}:${entry.assets.length}`,
+      )
+      .sort(),
+    stages: shim.stages().map((stage) => `${stage.packageName}@${stage.version}:${stage.status}`),
   };
 }
 
-const finalize = (token: string, version: string) =>
-  phase("finalize", token, version, {}, [
-    "--record",
-    path.join(prepared(), "publication-record.json"),
-  ]);
-
-async function writeRecord(version: string): Promise<void> {
-  // The workflow keeps the publication tool's record; for the test it is any file the tool writes.
-  await writeFile(
-    path.join(prepared(), "publication-record.json"),
-    `${JSON.stringify({ publicationRecord: 1, version })}\n`,
-  );
+/** A reviewed pull request lands on main: the organization owner plays the reviewers. */
+async function landOnMain(
+  message: string,
+  change: (directory: string) => Promise<void>,
+  green = true,
+) {
+  await git(reviewers, ["pull", "--quiet", "--ff-only", "origin", "main"]);
+  await change(reviewers);
+  await git(reviewers, ["add", "--all"]);
+  await git(reviewers, ["commit", "--quiet", "-m", message]);
+  await git(reviewers, ["push", "--quiet", "origin", "main"]);
+  const sha = await git(reviewers, ["rev-parse", "HEAD"]);
+  if (green) ci({ github }, sha);
+  currentMain = sha;
+  return sha;
 }
+
+// ---------------------------------------------------------------------------------------------
+// The repository, the App, and the registry
+// ---------------------------------------------------------------------------------------------
 
 beforeAll(async () => {
-  checkout = path.join(work, "checkout");
-  await mkdir(work, { recursive: true });
-  const clone = await run(
-    "git",
-    [
-      "clone",
-      "--quiet",
-      `http://x-access-token:${releaseToken}@${origin.replace("http://", "")}/Zayin/Ekklesia.git`,
-      checkout,
-    ],
-    { cwd: work },
+  github = new FakeGitHub({ root: path.join(work, "github") });
+  origins = await github.start();
+  admin = github.addUser("org-owner", { orgAdmin: true }).token;
+  github.addUser(MAINTAINER);
+  github.addUser("a-writer");
+  github.createRepository({ immutableReleases: true, name: "Ekklesia", owner: "Zayin" });
+  github.setCollaborator(REPOSITORY, MAINTAINER, "admin");
+  github.setCollaborator(REPOSITORY, "a-writer", "write");
+  app = github.addApp("ekklesia-release");
+
+  // This tree at main's development version, with the real earlier-releases file, in a history shaped
+  // like GitHub's: a merge commit, a squash merge, and a merge commit again.
+  reviewers = path.join(work, "reviewers");
+  await cp(seedTree, reviewers, { recursive: true });
+  await writeFile(
+    path.join(reviewers, ".github/release-maintainers.txt"),
+    `# The maintainers of this test repository.\n${MAINTAINER}\n`,
   );
-  expect(clone.code, clone.stderr).toBe(0);
-  await run("git", ["config", "user.name", "Release"], { cwd: checkout });
-  await run("git", ["config", "user.email", "release@example.invalid"], { cwd: checkout });
-});
+  await git(reviewers, ["init", "--quiet", "--initial-branch=main"]);
+  await git(reviewers, ["add", "--all"]);
+  await git(reviewers, ["commit", "--quiet", "-m", "Initial import"]);
+  for (const [number, title, squash] of [
+    [1, "Prepare the release tooling", false],
+    [2, "Smarter module navigation", true],
+    [3, "Release automation", false],
+  ] as const) {
+    await git(reviewers, ["checkout", "--quiet", "-b", `feature-${number}`, "main"]);
+    await writeFile(path.join(reviewers, `seed-note-${number}.txt`), `${title}\n`);
+    await git(reviewers, ["add", "--all"]);
+    await git(reviewers, ["commit", "--quiet", "-m", `Work for #${number}`]);
+    await git(reviewers, ["checkout", "--quiet", "main"]);
+    if (squash) {
+      await git(reviewers, ["merge", "--quiet", "--squash", `feature-${number}`]);
+      await git(reviewers, ["commit", "--quiet", "-m", `${title} (#${number})`]);
+    } else {
+      await git(reviewers, [
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "-m",
+        `Merge pull request #${number} from Zayin/feature-${number}\n\n${title}`,
+        `feature-${number}`,
+      ]);
+    }
+  }
+  await git(reviewers, ["remote", "add", "origin", adminRemote()]);
+  await git(reviewers, ["push", "--quiet", "origin", "main"]);
+  currentMain = await git(reviewers, ["rev-parse", "HEAD"]);
+  protect({ app, github });
+  ci({ github }, currentMain);
+
+  const configuration = (await (
+    await fetch(`${origins.actions}/.well-known/openid-configuration`)
+  ).json()) as { issuer: string; jwks_uri: string };
+  shim = new NpmStagingShim({
+    oidc: { issuer: configuration.issuer, jwksUrl: configuration.jwks_uri },
+    upstream,
+    upstreamToken,
+  });
+  registry = `${await shim.start()}/`;
+  npmMaintainer = shim.addMaintainer("maintainer");
+  bootstrap = shim.issueStageOnlyToken("bootstrap", "@ekklesia");
+}, 300_000);
 
 afterAll(async () => {
-  await Promise.all(scratch.splice(0).map((dir) => rm(dir, { force: true, recursive: true })));
+  await shim?.stop();
+  await github?.stop();
+  await rm(path.join(work, "github"), { force: true, recursive: true }).catch(() => undefined);
 });
 
 // ---------------------------------------------------------------------------------------------
-// The repository the release runs against
+// Before anything is written
 // ---------------------------------------------------------------------------------------------
 
 describe("the protected main the release must work around", () => {
-  it("refuses a direct push to main from the credential a release holds", async () => {
-    await writeFile(path.join(checkout, "direct.txt"), "direct\n");
-    await run("git", ["add", "direct.txt"], { cwd: checkout });
-    await run("git", ["commit", "--quiet", "-m", "direct push"], { cwd: checkout });
-    const push = await run("git", ["push", "origin", "HEAD:refs/heads/main"], { cwd: checkout });
-    expect(push.code).not.toBe(0);
-    expect((await remoteRefs())["refs/heads/main"]).toBe(seededMain);
-    await run("git", ["reset", "--quiet", "--hard", seededMain], { cwd: checkout });
+  it("refuses a push to main from the release App and from a job token: only reviewed merges land", async () => {
+    const directory = await freshCheckout("direct-");
+    await writeFile(path.join(directory, "direct.txt"), "direct\n");
+    await git(directory, ["add", "direct.txt"]);
+    await git(directory, [
+      "-c",
+      "user.name=x",
+      "-c",
+      "user.email=x@example.invalid",
+      "commit",
+      "--quiet",
+      "-m",
+      "direct",
+    ]);
+    for (const token of [appToken(), jobToken()]) {
+      const pushed = await run(
+        "git",
+        ["push", `http://x-access-token:${token}@${host()}/${REPOSITORY}.git`, "HEAD:main"],
+        { cwd: directory },
+      );
+      expect(pushed.code).not.toBe(0);
+    }
+    expect((await serverRefs())["refs/heads/main"]).toBe(currentMain);
   });
 });
 
-describe("what is refused before anything is read or written", () => {
+describe("what is refused before anything is written", () => {
   it.each([
+    ["someone who is not a maintainer", { RELEASE_ACTOR: "a-writer" }, /"a-writer" is not listed/u],
     [
-      "someone not listed as a maintainer",
-      "0.2.8",
-      { RELEASE_ACTOR: "mallory" },
-      /not listed in \.github\/release-maintainers\.txt/u,
+      "a writer re-running a maintainer's run",
+      { RELEASE_TRIGGERING_ACTOR: "a-writer" },
+      /triggered by "a-writer", who is not listed/u,
+    ],
+    ["a run from another branch", { GITHUB_REF: "refs/heads/feature-1" }, /runs only on main/u],
+    ["a version with a v", { RELEASE_VERSION: "v0.2.11" }, /not a release version/u],
+    [
+      "a version made before the move to GitHub",
+      { RELEASE_VERSION: "0.2.10" },
+      /0\.2\.10 already exists as a release made before the move to GitHub/u,
     ],
     [
-      "a branch that is not main",
-      "0.2.8",
-      { GITHUB_REF: "refs/heads/feature/x" },
-      /runs only on main/u,
+      "a skipped version",
+      { RELEASE_VERSION: "0.2.12" },
+      /next release of the 0\.2 line is 0\.2\.11/u,
     ],
-    ["a pull request ref", "0.2.8", { GITHUB_REF: "refs/pull/1/merge" }, /runs only on main/u],
-    ["an invalid version", "v0.2.8", {}, /not a release version/u],
-    ["a suffix", "0.2.8-rc.1", {}, /not a release version/u],
-    [
-      "the tag that exists but was never published (v0.2.7)",
-      "0.2.7",
-      {},
-      /Tag v0\.2\.7 already exists/u,
-    ],
-    ["a published version", "0.2.6", {}, /Tag v0\.2\.6 already exists/u],
-    ["a downgrade", "0.2.3", {}, /not above the latest known version 0\.2\.7/u],
-    ["a skipped version", "0.2.9", {}, /next release of the 0\.2 line is 0\.2\.8/u],
-    ["a version outside main's development line", "0.3.0", {}, /not in the 0\.2 line/u],
-  ])("refuses %s", async (_label, version, extra, message) => {
+    ["another line's version", { RELEASE_VERSION: "0.3.0" }, /not in the 0\.2 line/u],
+  ])("refuses %s, and changes nothing", async (_label, env, message) => {
     const before = await snapshot();
-    const outcome = await phase("plan", releaseToken, version, extra);
-    expect(outcome.code).not.toBe(0);
+    const workflow = await newRun("0.2.11");
+    const outcome = await release(workflow, "plan", { env, token: jobToken() });
+    expect(outcome.code).toBe(1);
     expect(outcome.stderr).toMatch(message);
-    expect(outcome.stderr).not.toContain(releaseToken);
     expect(await snapshot()).toEqual(before);
   });
 
   it("refuses a main commit whose CI has not passed, and accepts it once it has", async () => {
-    const post = (state: string) =>
-      fetch(`${repoApi}/statuses/${seededMain}`, {
-        body: JSON.stringify({ context: "CI / verify (push)", state }),
-        headers: { Authorization: adminAuth, "Content-Type": "application/json" },
-        method: "POST",
-      });
-    expect((await post("failure")).ok).toBe(true);
-    const refused = await phase("plan", releaseToken, "0.2.8");
-    expect(refused.code).not.toBe(0);
-    expect(refused.stderr).toMatch(/"CI \/ verify \(push\)" is failure/u);
-    expect((await post("success")).ok).toBe(true);
-    expect((await phase("plan", releaseToken, "0.2.8")).code).toBe(0);
-    await newRun();
+    const sha = await landOnMain(
+      "Docs (#4)",
+      (directory) => writeFile(path.join(directory, "docs-4.txt"), "4\n"),
+      false,
+    );
+    const workflow = await newRun("0.2.11");
+    ci({ github }, sha, { conclusions: { installer: "failure" } });
+    const refused = await release(workflow, "plan", { token: jobToken() });
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toMatch(/CI has not passed on .*"installer" is failure/su);
+    ci({ github }, sha);
+    const allowed = await release(workflow, "plan", { token: jobToken() });
+    expect(allowed.code, allowed.stderr).toBe(0);
+    expect(allowed.stdout).toMatch(/CI passed: main's push run on/u);
   });
 
-  it("refuses when main has moved since the run checked it out", async () => {
-    const outcome = await phase("plan", releaseToken, "0.2.8", { GITHUB_SHA: "0".repeat(40) });
-    expect(outcome.code).not.toBe(0);
+  it("refuses when main moved after the run checked it out", async () => {
+    const workflow = await newRun("0.2.11");
+    const outcome = await release(workflow, "plan", {
+      env: { GITHUB_SHA: "0".repeat(40) },
+      token: jobToken(),
+    });
+    expect(outcome.code).toBe(1);
     expect(outcome.stderr).toMatch(/main is at .* but this run checked out/u);
   });
 });
 
 describe("a dry run", () => {
-  it("changes nothing on the server, and needs only read access", async () => {
+  it("plans and makes the release commit with a read-only token, and changes nothing", async () => {
     const before = await snapshot();
-    // A token that can only read: a dry run is the rehearsal anyone may run.
-    const plan = await phase("plan", readonlyToken || releaseToken, "0.2.8", {
-      RELEASE_DRY_RUN: "true",
-    });
-    expect(plan.code, plan.stderr).toBe(0);
-    expect(plan.stdout).toMatch(/Release v0\.2\.8: fresh \(dry run\)/u);
-    const commit = await phase("commit", readonlyToken || releaseToken, "0.2.8", {
-      RELEASE_DRY_RUN: "true",
-    });
-    expect(commit.code, commit.stderr).toBe(0);
+    const workflow = await newRun("0.2.11", { RELEASE_DRY_RUN: "true" });
+    workflow.outputs.dryRunOnly = "true";
+    const outcome = await prepareJob(workflow);
+    expect(outcome.code, outcome.stderr).toBe(0);
     expect(await snapshot()).toEqual(before);
-    await newRun();
   });
 });
 
 // ---------------------------------------------------------------------------------------------
-// A whole release, through every failure the workflow can meet
+// 0.2.11: the first publication
 // ---------------------------------------------------------------------------------------------
 
-describe("release 0.2.8: failures first, then success", () => {
-  let state: ReleaseState;
-  let before: Awaited<ReturnType<typeof snapshot>>;
+describe("release 0.2.11: the first publication, with the stage-only token", () => {
+  let workflow: WorkflowRun;
+  let manifest: ReleaseManifest;
 
-  it("prepares: plan, release commit, proven package train, seal", async () => {
-    before = await snapshot();
-    const outcome = await prepare("0.2.8", {
-      RELEASE_NOTES: "First line\\nSecond line",
-      RELEASE_TITLE: "Ekklesia v0.2.8 — Smarter Module Navigation",
-    });
+  it("prepares: plan, the release commit, the built train, and the sealed release manifest", async () => {
+    workflow = await newRun("0.2.11");
+    const outcome = await prepareJob(workflow);
     expect(outcome.code, outcome.stderr).toBe(0);
-    state = await readState();
-    expect(state.version).toBe("0.2.8");
-    expect(state.mode).toBe("fresh");
-    // The publish job starts from a fresh checkout that has never seen the release commit, and a
-    // fresh release has no branch on the server: the situation the first real release failed in.
-    const known = await run("git", ["cat-file", "-e", `${state.commit}^{commit}`], {
-      cwd: jobDir as string,
+    expect(workflow.outputs).toMatchObject({
+      mode: "release",
+      prerelease: "true",
+      version: "0.2.11",
     });
-    expect(known.code).not.toBe(0);
-    expect((await remoteRefs())["refs/heads/release/v0.2.8"]).toBeUndefined();
-    expect(state.parent).toBe(seededMain);
-    expect(state.notes).toMatchObject({ body: "First line\nSecond line", source: "inputs" });
-    // Preparing touches no remote state at all.
-    expect(await snapshot()).toEqual(before);
+    const bytes = await readFile(
+      path.join(workflow.publish as string, OUTPUT, "ekklesia-release-manifest.json"),
+    );
+    expect(sha256(bytes)).toBe(workflow.outputs.release_manifest_sha256);
+    manifest = JSON.parse(bytes.toString("utf8")) as ReleaseManifest;
+    expect(manifest).toMatchObject({
+      base: currentMain,
+      commit: workflow.outputs.commit,
+      prerelease: true,
+      repository: REPOSITORY,
+      tag: "v0.2.11",
+    });
+    expect(manifest.packages.map((entry) => entry.name).sort()).toEqual([...NAMES].sort());
+    expect(manifest.images.length).toBeGreaterThan(0);
+    expect(manifest.main.ci?.kind).toBe("push");
   });
 
   it("refuses to record with a credential that cannot write, leaving nothing behind", async () => {
-    for (const token of [outsiderToken, readonlyToken].filter(Boolean)) {
-      const outcome = await phase("record", token, "0.2.8");
-      expect(outcome.code, token).not.toBe(0);
-      expect(outcome.stderr + outcome.stdout).not.toContain(token);
-      expect(await snapshot()).toEqual(before);
-    }
-  });
-
-  it("will not finalize a release that was never recorded or published, and tags nothing", async () => {
-    await writeRecord("0.2.8");
-    const outcome = await finalize(releaseToken, "0.2.8");
-    expect(outcome.code).not.toBe(0);
-    expect(outcome.stderr).toMatch(/is not on the registry/u);
+    const before = await snapshot();
+    const outcome = await release(workflow, "record", { token: jobToken() });
+    expect(outcome.code).toBe(1);
     expect(await snapshot()).toEqual(before);
   });
 
-  it("records: pushes release/v0.2.8 and prepares a DRAFT release with every artifact; main is untouched", async () => {
-    const outcome = await phase("record", releaseToken, "0.2.8");
+  it("refuses to finalize a release that was never recorded", async () => {
+    const before = await snapshot();
+    await writeFile(path.join(workflow.publish as string, "publication-record.json"), "{}");
+    await writeFile(path.join(workflow.publish as string, "promotion-record.json"), "{}");
+    const outcome = await finalize(workflow);
+    expect(outcome.code).toBe(1);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("records the complete draft, then the branch and the tag, all before anything reaches npm", async () => {
+    const outcome = await release(workflow, "record", { token: appToken() });
     expect(outcome.code, outcome.stderr).toBe(0);
-    const refs = await remoteRefs();
-    expect(refs["refs/heads/release/v0.2.8"]).toBe(state.commit);
-    expect(refs["refs/tags/v0.2.8"]).toBeUndefined();
-    expect(refs["refs/heads/main"]).toBe(seededMain);
-    const [draft, ...others] = await releasesFor("v0.2.8");
-    expect(others).toHaveLength(0);
-    expect(draft?.draft).toBe(true);
-    expect(draft?.assets.map((asset) => asset.name).sort()).toEqual(
-      state.artifacts.map((artifact) => artifact.name).sort(),
+    const refs = await serverRefs();
+    expect(refs["refs/heads/release/v0.2.11"]).toBe(workflow.outputs.commit);
+    expect(refs["refs/tags/v0.2.11"]).toBe(workflow.outputs.commit);
+    expect(refs["refs/heads/main"]).toBe(currentMain);
+    const drafts = (await adminApi<ReleaseObject[]>("GET", "/releases")).filter(
+      (entry) => entry.tag_name === "v0.2.11",
     );
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]?.draft).toBe(true);
+    expect(drafts[0]?.assets.map((asset) => asset.name)).toContain(
+      "ekklesia-release-manifest.json",
+    );
+    expect(await anonymousReleases()).toEqual([]);
+    expect(shim.stages()).toEqual([]);
+  });
+
+  it("records again, and twice at once, without a second draft, branch, tag or asset", async () => {
+    const before = await snapshot();
+    const outcomes = await Promise.all([
+      release(workflow, "record", { token: appToken() }),
+      release(workflow, "record", { token: appToken() }),
+    ]);
+    for (const outcome of outcomes) expect(outcome.code, outcome.stderr).toBe(0);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("is interrupted while staging: what was staged is kept in the draft, and nothing is public", async () => {
+    // npm refuses the token for one package part way through the train.
+    shim.setDisallowTokens("@ekklesia/ui", true);
+    const { stage } = await stageAndWait(workflow, "token", appToken());
+    expect(stage.code).not.toBe(0);
+    shim.setDisallowTokens("@ekklesia/ui", false);
+    const staged = shim.stages().filter((entry) => entry.version === "0.2.11");
+    expect(staged.length).toBeGreaterThan(0);
+    expect(staged.length).toBeLessThan(NAMES.length);
+    const evidence = JSON.parse(
+      (await readFile(path.join(workflow.publish as string, EVIDENCE))).toString("utf8"),
+    ) as StagingEvidence;
+    expect(evidence.packages.filter((entry) => entry.state === "staged")).toHaveLength(
+      staged.length,
+    );
+    for (const name of NAMES) expect((await packument(name))?.versions["0.2.11"]).toBeUndefined();
+  });
+
+  it("is run again from a new job: it restores the evidence, stages only the rest, and waits for approval", async () => {
+    // The job's own files are gone; only the artifact and the draft remain.
+    const fresh = await freshCheckout("publish-");
+    await cp(path.join(workflow.publish as string, OUTPUT), path.join(fresh, OUTPUT), {
+      recursive: true,
+    });
+    workflow.publish = fresh;
+    const before = shim.stages().length;
+    const { stage, wait } = await stageAndWait(workflow, "token", appToken());
+    expect(stage.code, stage.stderr).toBe(0);
+    expect(wait?.code).toBe(EXIT_WAITING);
+    const stages = shim.stages().filter((entry) => entry.version === "0.2.11");
+    expect(stages).toHaveLength(NAMES.length);
+    expect(new Set(stages.map((entry) => entry.packageName)).size).toBe(NAMES.length);
+    expect(shim.stages().length - before).toBe(NAMES.length - before);
+    expect(await anonymousReleases()).toEqual([]);
+  });
+
+  it("finishes once the maintainer approves on npm: verified, promoted, published and immutable", async () => {
+    await approvePending("0.2.11");
+    const { stage, wait } = await stageAndWait(workflow, "token", appToken());
+    expect(stage.code, stage.stderr).toBe(0);
+    expect(wait?.code, wait?.stderr).toBe(0);
+    await verifyAndPromote(workflow, "token");
+    const outcome = await finalize(workflow);
+    expect(outcome.code, outcome.stderr).toBe(0);
+    expect(outcome.stdout).toContain("Released v0.2.11");
+
+    const [published] = await anonymousReleases();
+    expect(published).toMatchObject({
+      draft: false,
+      immutable: true,
+      prerelease: true,
+      tag_name: "v0.2.11",
+    });
+    expect(published?.assets.map((asset) => asset.name)).toEqual(
+      expect.arrayContaining([
+        "ekklesia-release-manifest.json",
+        EVIDENCE,
+        "publication-record.json",
+        "promotion-record.json",
+      ]),
+    );
+    // A pre-release never becomes GitHub's latest, and npm's latest never names it.
+    expect(github.repositoryState(REPOSITORY).latestReleaseId).toBeNull();
+    for (const entry of manifest.packages) {
+      const document = await packument(entry.name);
+      expect(document?.versions["0.2.11"]?.dist.integrity).toBe(entry.integrity);
+      expect(document?.["dist-tags"].latest).not.toBe("0.2.11");
+    }
+  });
+
+  it("is safe to finalize again: it verifies and changes nothing", async () => {
+    const before = await snapshot();
+    const outcome = await finalize(workflow);
+    expect(outcome.code, outcome.stderr).toBe(0);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("refuses to release 0.2.11 again", async () => {
+    const again = await newRun("0.2.11");
+    const outcome = await release(again, "plan", { token: jobToken() });
+    expect(outcome.code).toBe(1);
+    expect(outcome.stderr).toMatch(/already released/u);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 0.2.12: a run that dies is finished by the next one
+// ---------------------------------------------------------------------------------------------
+
+describe("release 0.2.12: a run that dies is finished by a new run, with trusted publishing", () => {
+  let first: WorkflowRun;
+
+  it("prepares and records, then the run is lost before anything is staged", async () => {
+    for (const name of NAMES) {
+      shim.setTrustedPublisher(name, {
+        environment: "release",
+        repository: REPOSITORY,
+        workflow: "release.yml",
+      });
+    }
+    first = await newRun("0.2.12", { RELEASE_PRERELEASE: "false" });
+    expect((await prepareJob(first)).code).toBe(0);
+    const recorded = await release(first, "record", { token: appToken() });
+    expect(recorded.code, recorded.stderr).toBe(0);
+    // A maintainer refines the notes in the draft meanwhile, and a change lands on main.
+    const draft = (await adminApi<ReleaseObject[]>("GET", "/releases")).find(
+      (entry) => entry.tag_name === "v0.2.12",
+    ) as ReleaseObject;
+    await adminApi("PATCH", `/releases/${draft.id}`, { body: "Written by a person." });
+    await landOnMain("Later work (#5)", (directory) =>
+      writeFile(path.join(directory, "later.txt"), "5\n"),
+    );
+  });
+
+  it("a new run resumes from the recorded commit, not main's new tip, and releases it", async () => {
+    const second = await newRun("0.2.12", { RELEASE_PRERELEASE: "false" });
+    const prepared = await prepareJob(second);
+    expect(prepared.code, prepared.stderr).toBe(0);
+    expect(second.outputs.commit).toBe(first.outputs.commit);
+    const recorded = await release(second, "record", { token: appToken() });
+    expect(recorded.code, recorded.stderr).toBe(0);
+    const waiting = await stageAndWait(second, "oidc", appToken());
+    expect(waiting.wait?.code).toBe(EXIT_WAITING);
+    await approvePending("0.2.12");
+    const done = await stageAndWait(second, "oidc", appToken());
+    expect(done.wait?.code, done.wait?.stderr).toBe(0);
+    await verifyAndPromote(second, "oidc");
+    const outcome = await finalize(second);
+    expect(outcome.code, outcome.stderr).toBe(0);
+    const published = (await anonymousReleases()).find((entry) => entry.tag_name === "v0.2.12");
+    expect(published).toMatchObject({
+      body: "Written by a person.",
+      immutable: true,
+      prerelease: false,
+    });
+    expect(github.repositoryState(REPOSITORY).latestReleaseId).toBe(published?.id);
+    for (const name of NAMES) expect((await packument(name))?.["dist-tags"].latest).toBe("0.2.12");
+    // Trusted publishing staged it: the stage-only token was never used for 0.2.12.
     expect(
-      Object.values((await snapshot()).packages).every(
-        (versions) => !JSON.stringify(versions).includes("0.2.8"),
-      ),
+      shim
+        .stages()
+        .filter((entry) => entry.version === "0.2.12")
+        .every((entry) => entry.actorType === "oidc"),
     ).toBe(true);
   });
+});
 
-  it("records again, and twice at once, without a second branch, draft, or asset", async () => {
-    const [one, two] = await Promise.all([
-      phase("record", releaseToken, "0.2.8"),
-      phase("record", releaseToken, "0.2.8"),
-    ]);
-    for (const outcome of [one, two]) {
-      // Either both succeed, or the loser fails safely: never a duplicate.
-      if (outcome.code !== 0) expect(outcome.stderr).not.toMatch(/overwrit|replaced the/u);
-    }
-    expect((await phase("record", releaseToken, "0.2.8")).code).toBe(0);
-    const releases = await releasesFor("v0.2.8");
-    expect(releases).toHaveLength(1);
-    expect(releases[0]?.assets).toHaveLength(state.artifacts.length);
+// ---------------------------------------------------------------------------------------------
+// 0.2.13: abandoned while nothing is public
+// ---------------------------------------------------------------------------------------------
+
+describe("release 0.2.13: abandoned before the maintainer approved it", () => {
+  let workflow: WorkflowRun;
+
+  it("is staged and waiting, and an earlier unresolved release blocks the next one", async () => {
+    workflow = await newRun("0.2.13");
+    expect((await prepareJob(workflow)).code).toBe(0);
+    expect((await release(workflow, "record", { token: appToken() })).code).toBe(0);
+    expect((await stageAndWait(workflow, "oidc", appToken())).wait?.code).toBe(EXIT_WAITING);
   });
 
-  it("stops at publishing with a credential that cannot publish: nothing is published, nothing tagged", async () => {
-    await expect(publishTrain(outsiderToken)).rejects.toThrow();
-    expect((await snapshot()).packages).toEqual(before.packages);
-    expect((await remoteRefs())["refs/tags/v0.2.8"]).toBeUndefined();
-  });
-
-  it("is interrupted part way through publishing: finalize refuses, still no tag", async () => {
-    await expect(
-      publishTrain(publishToken, {
-        beforePublish: (_name, index) => {
-          if (index === 4) throw new Error("injected interruption");
-        },
-      }),
-    ).rejects.toThrow("injected interruption");
-    const published = Object.values(
-      JSON.parse((await snapshot()).packages) as Record<string, string[]>,
-    ).filter((versions) => versions.includes("0.2.8"));
-    expect(published).toHaveLength(4);
-    await writeRecord("0.2.8");
-    const outcome = await finalize(releaseToken, "0.2.8");
-    expect(outcome.code).not.toBe(0);
-    expect((await remoteRefs())["refs/tags/v0.2.8"]).toBeUndefined();
-    expect((await releasesFor("v0.2.8"))[0]?.draft).toBe(true);
-  });
-
-  it("resumes: publishes only what is missing, accepts what is there, never replaces a package", async () => {
-    const record = await publishTrain(publishToken);
-    expect(record.packages.filter((entry) => entry.outcome === "already-present")).toHaveLength(4);
-    expect(record.packages.filter((entry) => entry.outcome === "published")).toHaveLength(5);
-    await writeFile(
-      path.join(prepared(), "publication-record.json"),
-      `${JSON.stringify(record, null, 2)}\n`,
-    );
-  });
-
-  it("finalizes: tags the verified commit, publishes the release, and verifies every output", async () => {
-    const outcome = await finalize(releaseToken, "0.2.8");
+  it("is abandoned only by a maintainer: the draft goes, the tag stays, and the staged submissions are named", async () => {
+    const refused = await release(workflow, "abandon", {
+      env: { RELEASE_TRIGGERING_ACTOR: "a-writer" },
+      token: appToken(),
+    });
+    expect(refused.code).toBe(1);
+    const outcome = await release(workflow, "abandon", { token: appToken() });
     expect(outcome.code, outcome.stderr).toBe(0);
-    expect(outcome.stdout).toMatch(/Released v0\.2\.8 at /u);
-    expect(outcome.stdout).toContain(`${origin}/Zayin/Ekklesia/releases/tag/v0.2.8`);
-    expect(outcome.stdout).not.toContain(releaseToken);
-
-    // One commit: the tag, the release branch, the packages' recorded revision.
-    const refs = await remoteRefs();
-    expect(refs["refs/tags/v0.2.8"]).toBe(state.commit);
-    expect(refs["refs/heads/release/v0.2.8"]).toBe(state.commit);
-    const manifest = JSON.parse(
-      await readFile(
-        path.join(prepared(), state.trainDirectory, "ekklesia-package-train.json"),
-        "utf8",
+    expect(outcome.stdout).toContain("Abandoned v0.2.13");
+    const pending = shim
+      .stages()
+      .filter((entry) => entry.version === "0.2.13" && entry.status === "pending");
+    for (const stage of pending) expect(outcome.stdout).toContain(stage.id);
+    for (const stage of pending) await decide(stage.id, "reject");
+    const refs = await serverRefs();
+    expect(refs["refs/tags/v0.2.13"]).toBe(workflow.outputs.commit);
+    expect(
+      (await adminApi<ReleaseObject[]>("GET", "/releases")).some(
+        (entry) => entry.tag_name === "v0.2.13",
       ),
-    ) as {
-      source: { revision: string };
-      version: string;
-      packages: { name: string; integrity: string }[];
-    };
-    expect(manifest.source.revision).toBe(state.commit);
-    expect(manifest.version).toBe("0.2.8");
-
-    // The tag's own files say 0.2.8 everywhere the release says it, and main is untouched.
-    await run(
-      "git",
-      [
-        "fetch",
-        "--quiet",
-        "origin",
-        "+refs/tags/*:refs/tags/*",
-        "+refs/heads/*:refs/remotes/origin/*",
-      ],
-      { cwd: checkout },
-    );
-    const rootManifest = await run("git", ["show", "v0.2.8:package.json"], { cwd: checkout });
-    expect(rootManifest.stdout).toContain('"version": "0.2.8"');
-    expect(refs["refs/heads/main"]).toBe(seededMain);
-    const changed = await run("git", ["diff", "--name-only", seededMain, state.commit], {
-      cwd: checkout,
-    });
-    expect(changed.stdout.trim().split("\n")).toHaveLength(15);
-
-    // The published release: not a draft, the notes the maintainer gave, every artifact byte for byte.
-    const [release, ...others] = await releasesFor("v0.2.8");
-    expect(others).toHaveLength(0);
-    expect(release).toMatchObject({
-      body: "First line\nSecond line",
-      draft: false,
-      name: "Ekklesia v0.2.8 — Smarter Module Navigation",
-      prerelease: true,
-    });
-    const files = [
-      ...state.artifacts.map((artifact) => ({ name: artifact.name, sha256: artifact.sha256 })),
-    ];
-    const recordBytes = await readFile(path.join(prepared(), "publication-record.json"));
-    files.push({ name: "publication-record.json", sha256: sha256(recordBytes) });
-    expect(release?.assets.map((asset) => asset.name).sort()).toEqual(
-      files.map((file) => file.name).sort(),
-    );
-    for (const file of files) {
-      const asset = release?.assets.find((entry) => entry.name === file.name);
-      expect(sha256(await download(asset?.browser_download_url ?? "")), file.name).toBe(
-        file.sha256,
-      );
-    }
-
-    // Every package: the release version, byte for byte the proven artifact, with latest moved.
-    for (const entry of manifest.packages) {
-      const metadata = await packument(entry.name);
-      expect(metadata?.["dist-tags"].latest, entry.name).toBe("0.2.8");
-      expect(metadata?.versions["0.2.8"]?.dist.integrity, entry.name).toBe(entry.integrity);
-    }
+    ).toBe(false);
   });
 
-  it("is safe to finalize again: it verifies and reports, changing nothing", async () => {
-    const after = await snapshot();
-    const outcome = await finalize(releaseToken, "0.2.8");
-    expect(outcome.code, outcome.stderr).toBe(0);
-    expect(await snapshot()).toEqual(after);
-  });
-
-  it("refuses to release 0.2.8 a second time", async () => {
-    await newRun();
-    const outcome = await phase("plan", releaseToken, "0.2.8");
-    expect(outcome.code).not.toBe(0);
-    expect(outcome.stderr).toMatch(
-      /already released: tag v0\.2\.8 and its published release exist/u,
-    );
-  });
-});
-
-describe("release 0.2.9: an interrupted run is finished by running again", () => {
-  let firstManifest: string;
-  let recordedCommit: string;
-  let firstRecord: string;
-  let protectionId: number;
-
-  it("prepares and records, then the run dies (the job is lost)", async () => {
-    await newRun();
-    const outcome = await prepare("0.2.9");
-    expect(outcome.code, outcome.stderr).toBe(0);
-    const state = await readState();
-    firstManifest = state.manifestSha256;
-    recordedCommit = state.commit;
-    expect(state.notes.source).toBe("generated");
-    // Nothing merged since 0.2.8 was cut from main's tip: starter notes say so, and invent nothing.
-    expect(state.notes.body).toContain("No merged changes were found since the previous release");
-    expect((await phase("record", releaseToken, "0.2.9")).code).toBe(0);
-    await newRun();
-  });
-
-  it("a new run resumes from the recorded commit instead of making another", async () => {
-    const plan = await phase("plan", releaseToken, "0.2.9");
+  it("spends the version: recording it again is refused, and 0.2.14 is next", async () => {
+    const outcome = await release(workflow, "record", { token: appToken() });
+    expect(outcome.code).toBe(1);
+    expect(outcome.stderr).toMatch(/was abandoned/u);
+    const next = await newRun("0.2.14", { RELEASE_DRY_RUN: "true" });
+    const plan = await release(next, "plan", { token: jobToken() });
     expect(plan.code, plan.stderr).toBe(0);
-    expect(plan.stdout).toMatch(/Release v0\.2\.9: resume/u);
-    const commit = await phase("commit", releaseToken, "0.2.9");
-    expect(commit.code, commit.stderr).toBe(0);
-    expect(commit.stdout).toMatch(
-      new RegExp(`Release commit ${recordedCommit} \\(recorded\\)`, "u"),
-    );
-    await gate();
-    const seal = await phase("seal", releaseToken, "0.2.9", {}, [
-      "--train",
-      "release-prepared/package-train",
-    ]);
-    expect(seal.code, seal.stderr).toBe(0);
-    await handoff();
-    const state = await readState();
-    // Built again from the same commit: byte-identical, so nothing published could ever differ.
-    expect(state.commit).toBe(recordedCommit);
-    expect(state.manifestSha256).toBe(firstManifest);
-  });
-
-  it("is refused at the tag by a protected-tag rule, after the record was attached, saying why", async () => {
-    expect((await phase("record", releaseToken, "0.2.9")).code).toBe(0);
-    const record = await publishTrain(publishToken);
-    expect(record.packages.every((entry) => entry.outcome === "published")).toBe(true);
-    firstRecord = `${JSON.stringify(record, null, 2)}\n`;
-    await writeFile(path.join(prepared(), "publication-record.json"), firstRecord);
-
-    // A real Gitea rule: only the administrator may create v0.2.9. The release's credential may not.
-    const rule = await api<{ id: number }>("POST", "/tag_protections", {
-      name_pattern: "v0.2.9",
-      whitelist_usernames: ["ekklesia-admin"],
-    });
-    expect(rule?.id).toBeDefined();
-    protectionId = rule?.id as number;
-
-    const outcome = await finalize(releaseToken, "0.2.9");
-    expect(outcome.code).not.toBe(0);
-    // The server's whole reason reaches the log, not just "remote:".
-    expect(outcome.stderr).toMatch(/git push failed: .{20,}/u);
-    expect(outcome.stderr).not.toMatch(/git push failed: remote:\s*$/mu);
-    expect(outcome.stderr).not.toContain(releaseToken);
-    expect((await remoteRefs())["refs/tags/v0.2.9"]).toBeUndefined();
-    // Everything before the tag was done, including attaching the publication record.
-    const [draft] = await releasesFor("v0.2.9");
-    expect(draft?.draft).toBe(true);
-    expect(draft?.assets.some((asset) => asset.name === "publication-record.json")).toBe(true);
-  });
-
-  it("finishes once the rule allows it, though the rerun's publication record has other bytes", async () => {
-    await api("DELETE", `/tag_protections/${protectionId}`);
-    // A rerun of the whole publish job: nothing new is published, so its record differs.
-    const rerun = await publishTrain(publishToken);
-    expect(rerun.packages.every((entry) => entry.outcome === "already-present")).toBe(true);
-    const rerunRecord = `${JSON.stringify(rerun, null, 2)}\n`;
-    expect(sha256(rerunRecord)).not.toBe(sha256(firstRecord));
-    await writeFile(path.join(prepared(), "publication-record.json"), rerunRecord);
-    expect((await phase("record", releaseToken, "0.2.9")).code).toBe(0);
-
-    const outcome = await finalize(releaseToken, "0.2.9");
-    expect(outcome.code, outcome.stderr).toBe(0);
-    const refs = await remoteRefs();
-    expect(refs["refs/tags/v0.2.9"]).toBe(recordedCommit);
-    expect(refs["refs/heads/release/v0.2.9"]).toBe(recordedCommit);
-    const releases = await releasesFor("v0.2.9");
-    expect(releases).toHaveLength(1);
-    expect(releases[0]?.draft).toBe(false);
-    // The first record is the one that stays: it is the evidence of the original publication.
-    const asset = releases[0]?.assets.find((entry) => entry.name === "publication-record.json");
-    expect((await download(asset?.browser_download_url ?? "")).toString()).toBe(firstRecord);
-    // The earlier releases are exactly as they were.
-    expect(refs["refs/tags/v0.2.7"]).toBeDefined();
-    expect(refs["refs/heads/main"]).toBe(seededMain);
   });
 });
 
-describe("release 0.2.10: a draft prepared by hand, and an artifact that must not be replaced", () => {
-  it("uses the title and notes of a draft written in Gitea, and refuses a different file with an artifact's name", async () => {
-    await newRun();
-    const draft = await api<Rel>("POST", "/releases", {
-      body: "# Written by hand\n\nNo pull request was needed for these notes.",
-      draft: true,
-      name: "Ekklesia v0.2.10 — By Hand",
-      prerelease: true,
-      tag_name: "v0.2.10",
-      target_commitish: "main",
-    });
-    expect(draft?.draft).toBe(true);
-    const form = new FormData();
-    form.append("attachment", new Blob(["not the checksums\n"]), "SHA256SUMS");
-    const upload = await fetch(`${repoApi}/releases/${draft?.id}/assets?name=SHA256SUMS`, {
-      body: form,
-      headers: { Authorization: adminAuth },
-      method: "POST",
-    });
-    expect(upload.ok).toBe(true);
-
-    const outcome = await prepare("0.2.10");
-    expect(outcome.code, outcome.stderr).toBe(0);
-    const state = await readState();
-    expect(state.notes).toMatchObject({ source: "draft", title: "Ekklesia v0.2.10 — By Hand" });
-    expect(state.notes.body).toContain("No pull request was needed");
-
-    const refused = await phase("record", releaseToken, "0.2.10");
-    expect(refused.code).not.toBe(0);
-    expect(refused.stderr).toMatch(
-      /SHA256SUMS on the release has other bytes than the artifact .*It is not replaced/u,
-    );
-    // Nothing was published, and the file on the draft is exactly what the human put there.
-    expect((await snapshot()).packages).not.toContain("0.2.10");
-    expect((await remoteRefs())["refs/tags/v0.2.10"]).toBeUndefined();
-    const [stored] = await releasesFor("v0.2.10");
-    const asset = stored?.assets.find((entry) => entry.name === "SHA256SUMS");
-    expect((await download(asset?.browser_download_url ?? "")).toString()).toBe(
-      "not the checksums\n",
-    );
-  });
-
-  it("is finished once the stray file is removed, with the human-written notes and every artifact", async () => {
-    const [stored] = await releasesFor("v0.2.10");
-    const asset = stored?.assets.find((entry) => entry.name === "SHA256SUMS");
-    await api("DELETE", `/releases/${stored?.id}/assets/${asset?.id}`);
-    expect((await phase("record", releaseToken, "0.2.10")).code).toBe(0);
-    const record = await publishTrain(publishToken);
-    await writeFile(
-      path.join(prepared(), "publication-record.json"),
-      `${JSON.stringify(record, null, 2)}\n`,
-    );
-    const outcome = await finalize(releaseToken, "0.2.10");
-    expect(outcome.code, outcome.stderr).toBe(0);
-    const [release] = await releasesFor("v0.2.10");
-    expect(release).toMatchObject({ draft: false, name: "Ekklesia v0.2.10 — By Hand" });
-    expect(release?.body).toContain("No pull request was needed");
-    expect(release?.assets).toHaveLength((await readState()).artifacts.length + 1);
-    expect((await remoteRefs())["refs/heads/main"]).toBe(seededMain);
-  });
-});
+// ---------------------------------------------------------------------------------------------
+// A version published outside the workflow
+// ---------------------------------------------------------------------------------------------
 
 describe("a version someone published outside this workflow", () => {
   it("is never overwritten or tagged: the release for it is refused", async () => {
-    await newRun();
-    // A package published by hand at the next version, with no release branch recording it.
-    const home = await mkdtemp(path.join(tmpdir(), "ekklesia-burned-"));
-    scratch.push(home);
-    const source = path.join(home, "package");
-    await mkdir(source);
-    await writeFile(
-      path.join(source, "package.json"),
-      `${JSON.stringify({ name: "@ekklesia/contracts", version: "0.2.11" })}\n`,
-    );
-    await writeFile(path.join(source, "index.js"), "// other bytes\n");
-    await execFileAsync("npm", ["pack", "--pack-destination", home], { cwd: source });
-    const tarball = (await readdir(home)).find((file) => file.endsWith(".tgz")) as string;
-    const url = new URL(registryUrl);
-    await writeFile(
-      path.join(home, "npmrc"),
-      `registry=${registryUrl}\n//${url.host}${url.pathname}:_authToken=\${${PUBLISH_TOKEN_VARIABLE}}\n`,
-    );
-    await execFileAsync(
-      "npm",
-      [
-        "publish",
-        path.join(home, tarball),
-        "--tag",
-        "manual",
-        "--access",
-        "public",
-        "--ignore-scripts",
-      ],
-      {
-        cwd: home,
-        env: {
-          HOME: home,
-          PATH: process.env.PATH ?? "",
-          [PUBLISH_TOKEN_VARIABLE]: publishToken,
-          npm_config_globalconfig: path.join(home, "none"),
-          npm_config_userconfig: path.join(home, "npmrc"),
-        },
-      },
-    );
-
+    // Someone stages a whole train of 0.2.14 by hand and the maintainer approves one package of it.
+    const directory = await writeReleaseDirectory(await mkdtemp(path.join(work, "by-hand-")), {
+      revision: "86ae907f59458508e3277666cdd214f5bd7c1078",
+      version: "0.2.14",
+    });
+    const evidence = await stagePackageTrain({
+      allowHttp: true,
+      auth: { kind: "token", token: bootstrap },
+      environment: { PATH: process.env.PATH ?? "" },
+      npmCli,
+      provenance: false,
+      registry,
+      releaseDirectory: directory,
+      revision: "86ae907f59458508e3277666cdd214f5bd7c1078",
+      version: "0.2.14",
+    });
+    const contracts = evidence.packages.find((entry) => entry.name === "@ekklesia/contracts");
+    await decide(contracts?.stageId as string, "approve");
+    for (const entry of evidence.packages) {
+      if (entry.name !== "@ekklesia/contracts") await decide(entry.stageId as string, "reject");
+    }
     const before = await snapshot();
-    const outcome = await phase("plan", releaseToken, "0.2.11");
-    expect(outcome.code).not.toBe(0);
+    const workflow = await newRun("0.2.14");
+    const outcome = await release(workflow, "plan", { token: jobToken() });
+    expect(outcome.code).toBe(1);
     expect(outcome.stderr).toMatch(
-      /@ekklesia\/contracts already has version 0\.2\.11 on the registry/u,
+      /@ekklesia\/contracts already has version 0\.2\.14 on the registry/u,
     );
-    expect(outcome.stderr).toMatch(/never overwritten/u);
     expect(await snapshot()).toEqual(before);
   });
 });
 
+// ---------------------------------------------------------------------------------------------
+// 0.3.0: a new minor line
+// ---------------------------------------------------------------------------------------------
+
 describe("release 0.3.0: a minor line a reviewed pull request started on main (ADR 0082)", () => {
-  let state: ReleaseState;
-
-  it("is refused while main still carries the old version: that line needs its reviewed change", async () => {
-    await newRun();
-    const outcome = await phase("plan", releaseToken, "0.3.0");
-    expect(outcome.code).not.toBe(0);
-    expect(outcome.stderr).toMatch(/not in the 0\.2 line that main is developed in/u);
+  it("is refused while main still develops the 0.2 line", async () => {
+    const workflow = await newRun("0.3.0");
+    const outcome = await release(workflow, "plan", { token: jobToken() });
+    expect(outcome.code).toBe(1);
+    expect(outcome.stderr).toMatch(/not in the 0\.2 line/u);
   });
 
-  it("lands that change on main (the disposable server lets the test play the reviewers)", async () => {
-    const protection = await api<{ status_check_contexts: string[] }>(
-      "GET",
-      "/branch_protections/main",
-    );
-    expect(protection?.status_check_contexts).toHaveLength(11);
-    await api("DELETE", "/branch_protections/main");
-    const scratchClone = await mkdtemp(path.join(work, "reviewed-"));
-    scratch.push(scratchClone);
-    await run("git", ["clone", "--quiet", adminRemote, scratchClone], { cwd: work });
-    // The line moves; no release version is ever written to main.
-    await applyVersionBump(scratchClone, "0.3.0-development");
-    await run("git", ["add", "--all"], { cwd: scratchClone });
-    await run(
-      "git",
-      [
-        "-c",
-        "user.name=Reviewer",
-        "-c",
-        "user.email=reviewer@example.invalid",
-        "commit",
-        "--quiet",
-        "-m",
-        "Merge pull request 'Start the 0.3 line' (#4) from prepare into main",
-      ],
-      { cwd: scratchClone },
-    );
-    const pushed = await run("git", ["push", "--quiet", "origin", "HEAD:refs/heads/main"], {
-      cwd: scratchClone,
+  it("is released by the version edit once main develops 0.3, and main keeps stating 0.3.0-development", async () => {
+    await landOnMain("Start the 0.3 line (#6)", async (directory) => {
+      const moved = await run("node", ["scripts/release-version.ts", "0.3"], { cwd: directory });
+      expect(moved.code, moved.stderr).toBe(0);
     });
-    expect(pushed.code, pushed.stderr).toBe(0);
-    currentMain = (await run("git", ["rev-parse", "HEAD"], { cwd: scratchClone })).stdout.trim();
-    await api("POST", "/branch_protections", {
-      apply_to_admins: true,
-      branch_name: "main",
-      enable_push: false,
-      enable_status_check: true,
-      required_approvals: 1,
-      rule_name: "main",
-      status_check_contexts: protection?.status_check_contexts,
-    });
-    for (const context of (protection?.status_check_contexts ?? []).map((entry) =>
-      entry.replace("(pull_request)", "(push)"),
-    )) {
-      await api("POST", `/statuses/${currentMain}`, { context, state: "success" });
-    }
-    await run("git", ["fetch", "--quiet", "origin", "main"], { cwd: checkout });
-    await run("git", ["reset", "--quiet", "--hard", currentMain], { cwd: checkout });
-  });
-
-  it("releases 0.3.0 by the version edit on that commit, and main still states 0.3.0-development", async () => {
-    const outcome = await prepare("0.3.0");
+    const workflow = await newRun("0.3.0", { RELEASE_PRERELEASE: "false" });
+    expect((await prepareJob(workflow)).code).toBe(0);
+    expect((await release(workflow, "record", { token: appToken() })).code).toBe(0);
+    expect((await stageAndWait(workflow, "oidc", appToken())).wait?.code).toBe(EXIT_WAITING);
+    await approvePending("0.3.0");
+    expect((await stageAndWait(workflow, "oidc", appToken())).wait?.code).toBe(0);
+    await verifyAndPromote(workflow, "oidc");
+    const outcome = await finalize(workflow);
     expect(outcome.code, outcome.stderr).toBe(0);
-    state = await readState();
-    expect(state.source).toBe("edit");
-    expect(state.commit).not.toBe(currentMain);
-    const parent = await run("git", ["rev-parse", `${state.commit}^`], { cwd: checkout });
-    expect(parent.stdout.trim()).toBe(currentMain);
-    expect((await phase("record", releaseToken, "0.3.0")).code).toBe(0);
-    const record = await publishTrain(publishToken);
-    await writeFile(
-      path.join(prepared(), "publication-record.json"),
-      `${JSON.stringify(record, null, 2)}\n`,
+    const main = JSON.parse(
+      await git(work, [
+        "--git-dir",
+        github.repositoryState(REPOSITORY).gitDir,
+        "show",
+        "main:package.json",
+      ]),
     );
-    const done = await finalize(releaseToken, "0.3.0");
-    expect(done.code, done.stderr).toBe(0);
-    const refs = await remoteRefs();
-    expect(refs["refs/tags/v0.3.0"]).toBe(state.commit);
-    expect(refs["refs/heads/release/v0.3.0"]).toBe(state.commit);
-    // Nothing follows the release: main is exactly where it was, still stating its line.
-    expect(refs["refs/heads/main"]).toBe(currentMain);
-    const mainManifest = await run("git", ["show", `${currentMain}:package.json`], {
-      cwd: checkout,
-    });
-    expect(mainManifest.stdout).toContain('"version": "0.3.0-development"');
-    expect(await releasesFor("v0.3.0")).toHaveLength(1);
-    expect((await packument("@ekklesia/module-sdk"))?.["dist-tags"].latest).toBe("0.3.0");
-    const tagged = await run("git", ["show", `${state.commit}:packages/module-sdk/package.json`], {
-      cwd: checkout,
-    });
-    expect(tagged.stdout).toContain('"version": "0.3.0"');
-  });
-
-  it("then releases the next patch, 0.3.1, from the same unchanged main", async () => {
-    await newRun();
-    const plan = await phase("plan", releaseToken, "0.3.1");
-    expect(plan.code, plan.stderr).toBe(0);
-    expect((await phase("plan", releaseToken, "0.3.2")).stderr).toMatch(
-      /next release of the 0\.3 line is 0\.3\.1/u,
-    );
+    expect(main.version).toBe("0.3.0-development");
+    for (const name of NAMES) expect((await packument(name))?.["dist-tags"].latest).toBe("0.3.0");
   });
 });
 
+// ---------------------------------------------------------------------------------------------
+// Afterwards
+// ---------------------------------------------------------------------------------------------
+
 describe("after every release above", () => {
-  it("no release moved main, no tag ever moved, and v0.2.7 is exactly as it was", async () => {
-    const refs = await remoteRefs();
-    // Main moved once, by the reviewed change the test played; no release wrote to it.
-    expect(refs["refs/heads/main"]).toBe(currentMain);
-    const history = await run("git", ["log", "--format=%an", `${seededMain}..${currentMain}`], {
-      cwd: checkout,
-    });
-    expect(history.stdout.trim().split("\n")).toEqual(["Reviewer"]);
-    for (const tag of ["v0.2.8", "v0.2.9", "v0.2.10", "v0.3.0"]) {
-      expect(refs[`refs/tags/${tag}`], tag).toBe(refs[`refs/heads/release/${tag}`]);
+  it("no release moved main, every tag was made once by the release App, and every release is immutable", async () => {
+    const pushes = github.events().filter((event) => event.kind === "push");
+    for (const push of pushes) {
+      if (push.kind !== "push" || push.refused.length > 0) continue;
+      if (push.ref === "refs/heads/main") expect(push.actor).toBe("org-owner");
+      if (push.ref.startsWith("refs/tags/") || push.ref.startsWith("refs/heads/release/")) {
+        expect(push.actor).toBe(`${app.slug}[bot]`);
+        expect(push.oldSha).toMatch(/^0+$/u);
+      }
     }
-    for (const tag of ["v0.2.8", "v0.2.9", "v0.2.10", "v0.3.0"]) {
-      expect(refs[`refs/tags/${tag}`], tag).not.toBe(seededMain);
-      expect(refs[`refs/tags/${tag}`], tag).not.toBe(currentMain);
+    const releases = await anonymousReleases();
+    expect(releases.map((entry) => entry.tag_name).sort()).toEqual([
+      "v0.2.11",
+      "v0.2.12",
+      "v0.3.0",
+    ]);
+    for (const entry of releases) {
+      expect(entry.immutable).toBe(true);
+      const asset = entry.assets.find(
+        (candidate) => candidate.name === "ekklesia-release-manifest.json",
+      );
+      const response = await fetch(asset?.browser_download_url as string);
+      const sealed = JSON.parse(
+        Buffer.from(await response.arrayBuffer()).toString("utf8"),
+      ) as ReleaseManifest;
+      expect(sealed.tag).toBe(entry.tag_name);
+      expect(sealed.commit).toBe((await serverRefs())[`refs/tags/${entry.tag_name}`]);
     }
-    // Releases leave nothing to follow up: no pull request was ever opened, and main's files still
-    // state its development line.
-    expect((await api<unknown[]>("GET", "/pulls?state=all&limit=50")) ?? []).toEqual([]);
-    const mainManifest = await run("git", ["show", `${currentMain}:package.json`], {
-      cwd: checkout,
-    });
-    expect(mainManifest.stdout).toContain('"version": "0.3.0-development"');
-    const seededTags = await run("git", ["rev-parse", "v0.2.7^{commit}"], { cwd: checkout });
-    expect(refs["refs/tags/v0.2.7"]).toBe(seededTags.stdout.trim());
   });
 });
