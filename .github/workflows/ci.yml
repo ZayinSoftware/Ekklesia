@@ -321,9 +321,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The publication tool, given exactly the artifact the package-release job proved, against a
-  # disposable Gitea 1.27.2 (scripts/test-package-publication.sh). Never the real registry, and no
-  # credential: the disposable registry's accounts are created and discarded inside the job.
+  # The publication tool, given exactly the artifact the package-release job proved, with the real
+  # npm through the npm staging shim in front of a disposable Verdaccio
+  # (scripts/test-package-publication.sh). Never the real registry, and no credential: the
+  # disposable registry's accounts and tokens are created and discarded inside the job.
   package-publication:
     needs: package-release
     runs-on: ubuntu-24.04
