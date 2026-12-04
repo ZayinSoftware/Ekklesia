@@ -2007,7 +2007,7 @@ the network for `pnpm install`, and takes about half an hour.
 **Historical, not current.** This is evidence that each earlier decision still holds as it was made.
 It is not part of `pnpm test:migrations:integration` or CI, and a pass says nothing about the current
 release. The current release's earlier-release evidence is the suites that still run in the current
-tree: `earlier-release-0017`, `-0019`, `-0023`, `-0024`, and `-account-reads`.
+tree: `earlier-release-0017`, `-0019`, `-0023`, `-0024`, `-0025`, and `-account-reads`.
 
 `earlier-release-0024` (#273, step 273e) needs the build of `586380d`, the `main` before migration
 0024, and skips itself without it:
@@ -2018,6 +2018,29 @@ git worktree add --detach /tmp/ekklesia-586380d 586380d
 EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-586380d/core/dist \
   bash scripts/test-migrations-integration.sh core/tests/earlier-release-0024.integration.ts
 ```
+
+`earlier-release-0025` (ADR 0102 §9, slice S4a) needs the build of `c144ed6`, the `main` before
+migration 0025, and skips itself without it:
+
+```sh
+git worktree add --detach /tmp/ekklesia-c144ed6 c144ed6
+(cd /tmp/ekklesia-c144ed6 && pnpm install --frozen-lockfile && pnpm --filter "@ekklesia/core..." build)
+EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
+  bash scripts/test-migrations-integration.sh core/tests/earlier-release-0025.integration.ts
+```
+
+### The church's name and branding (migration 0025)
+
+- **`core/tests/installation-store.integration.ts`**: the seeded rows, which the runtime role can
+  change but not add to or remove; the database's own checks on the logo's type, size, and digest
+  and on the name's length; each field's revision, a stale change refused, an unchanged save
+  recording nothing, and one of two concurrent changes committed; one audit record per changed field,
+  never a value; and a row written outside the store (an unsafe SVG, a name with a direction
+  override) neither shown nor delivered.
+- **The checks themselves** are unit tests: `installation-name.test.ts`,
+  `installation-logo-png.test.ts`, and `installation-logo-svg.test.ts`. The PNG and SVG suites also
+  accept every file in `core/tests/fixtures/installation-logo/`: PNGs written by ImageMagick and
+  Pillow, and SVGs in the style of common editors' exports.
 
 ### Account identifiers in the database (migration 0024)
 

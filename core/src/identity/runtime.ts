@@ -12,6 +12,7 @@ import { getCookies } from "better-auth/cookies";
 import { eq, sql } from "drizzle-orm";
 import type { PasswordBreachChecker } from "../password-breach/index.js";
 import { TRUSTED_CLIENT_ADDRESS_HEADER } from "./client-address.js";
+import { readInstallationName } from "../installation/store.js";
 import type { IdentityConfig } from "./config.js";
 import type { IdentityDrizzleDatabase } from "./database.js";
 import type { IdentityNotifications } from "./notifications.js";
@@ -332,6 +333,12 @@ export function createIdentityRuntime(
   const rateLimitOverride = options.rateLimitOverride;
   // Per runtime, never module scope: carries one request's correlation id to the password seam.
   const requestContext = new AsyncLocalStorage<IdentityRequestContext>();
+  // The installation's domains for the password policy (ADR 0101 §10): its configured origins.
+  const installationDomains = passwordInstallationDomains([
+    options.config.baseUrl,
+    options.config.dashboardOrigin,
+    ...options.config.trustedOrigins,
+  ]);
 
   // One options object feeds both `betterAuth()` and `getCookies()` below, so the session-cookie
   // name this runtime detects is derived from the exact same configuration Better Auth itself
@@ -408,15 +415,13 @@ export function createIdentityRuntime(
       // outer guards (15 and 512 code units). Every Core instance takes these from the one builder,
       // so the reset endpoint and the host commands enforce the identical policy.
       ...passwordPolicyEmailAndPasswordOptions({
-        installation: {
-          // No church name is stored yet (ADR 0101 §10, decision F).
-          churchName: { state: "not-configured" },
-          domains: passwordInstallationDomains([
-            options.config.baseUrl,
-            options.config.dashboardOrigin,
-            ...options.config.trustedOrigins,
-          ]),
-        },
+        // The church's name is read for each password, since the owner can change it at any time
+        // (ADR 0102 §9); a failed read fails the check closed (ADR 0101 §10). The domains are this
+        // instance's configured origins, fixed for its lifetime.
+        installation: async () => ({
+          churchName: await readInstallationName(options.db),
+          domains: installationDomains,
+        }),
         requestContext: () => requestContext.getStore(),
         ...(options.reportPasswordRefusal ? { reportRefusal: options.reportPasswordRefusal } : {}),
         ...(options.passwordListLocation

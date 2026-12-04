@@ -858,6 +858,14 @@ administrator reviews it.
 - **From then on** the database refuses a new Account identifier outside the creation rule, for every
   role and every import, and no existing identifier is checked or changed.
 
+**Upgrading to the release with migration `core:0025_installation_identity_branding` (ADR 0102 §9,
+slice S4a).** It adds two tables for the church's name and branding, each with one row, both empty.
+- **Until it is applied,** setting, changing, or resetting a password fails ("The password couldn't
+  be checked"), because the password policy can't read the church's name and never skips it. Apply
+  it in step 4 as usual; Doctor shows it pending until then.
+- **From then on** the verification and reset emails use neutral wording, and name the church once a
+  name is set.
+
 **Upgrading to the release with the administrative Account reads (ADR 0097, Stage 2 task 19a).** It
 adds no migration and no permission.
 - **`accounts` and `access` are now reserved module ids,** for the Settings sections that follow. A
@@ -1185,6 +1193,17 @@ image runs, and **audit compatibility is not authorization compatibility**:
   no privilege.
 - **To recover,** roll forward: nothing is applied again, and every check passes. Or restore the
   backup taken in step 2.
+
+**Rolling back past the church's name and branding (`core:0025_installation_identity_branding`,
+ADR 0102 §9).**
+- **What the previous image does.** It runs, creates Accounts, seals, and verifies, including the
+  `settings.identity.update` records this release wrote. It reads nothing 0025 added, so its emails
+  and password policy ignore a name that was set.
+- **Its Doctor fails `database.privileges` and `database.owner-rights`,** naming the two tables, which
+  its manifest doesn't know. Never run with Doctor failing.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing.
+- **To recover,** roll forward: nothing is applied again, every check passes, and the name, logo, and
+  sidebar choice are as they were. Or restore the backup taken in step 2.
 
 **Rolling back past the administrative Account reads (ADR 0097 §16, task 19a).** It adds no
 migration, so the previous image runs and is ready.

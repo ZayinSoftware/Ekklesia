@@ -176,6 +176,13 @@
       "when": 1795843664717,
       "tag": "0024_account_identifier_alignment",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796354243900,
+      "tag": "0025_installation_identity_branding",
+      "breakpoints": true
     }
   ]
 }
