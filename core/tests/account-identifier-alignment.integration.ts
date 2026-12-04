@@ -555,6 +555,7 @@ describe.each(
     const result = await migrate(url, undefined, true);
     expect(result.applied.map((m) => m.identity)).toEqual([
       "core:0024_account_identifier_alignment",
+      "core:0025_security_audit_mail_applied",
     ]);
     const after = await tableState(url);
     const changed = Object.keys(after).filter(

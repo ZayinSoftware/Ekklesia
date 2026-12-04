@@ -176,6 +176,13 @@
       "when": 1795843664717,
       "tag": "0024_account_identifier_alignment",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796354871701,
+      "tag": "0025_security_audit_mail_applied",
+      "breakpoints": true
     }
   ]
 }

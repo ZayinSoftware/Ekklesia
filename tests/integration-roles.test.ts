@@ -86,6 +86,7 @@ const suites: Readonly<Record<string, Classification>> = {
   "core/tests/account-store.integration.ts": runtime,
   "core/tests/module-lifecycle-store.integration.ts": runtime,
   "core/tests/module-configuration-store.integration.ts": runtime,
+  "core/tests/mail-transitions.integration.ts": runtime,
   "core/tests/module-storage.integration.ts": {
     kind: "no-database",
     reason: "Object storage only.",

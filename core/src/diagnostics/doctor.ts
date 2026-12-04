@@ -58,12 +58,19 @@ import {
 } from "../identity/config.js";
 import { identityAdapterSchema } from "../identity/schema.js";
 import {
+  createDashboardMailAddressRules,
+  createDashboardMailStore,
   createMailProviderConfig,
   createSmtpMailProvider,
+  type DashboardMailState,
   describeMailProvider,
   MailConfigError,
+  MailDirectoryError,
   type MailProviderConfig,
   type MailProviderConfigInput,
+  mailFailureRefusal,
+  mailInternalHosts,
+  resolveMailDirectorySetting,
 } from "../mail/index.js";
 import {
   createPostgresMigrationDatabase,
@@ -134,6 +141,7 @@ import {
   unavailableAccountIdentifierChecks,
 } from "./account-identifier-checks.js";
 import { type BuildIdentity, describeBuildIdentity } from "./build-identity.js";
+import { dashboardMailStateCheck, mailRefusalWords } from "./mail-checks.js";
 import {
   type DatabaseRoleCheckId,
   databaseRoleChecks,
@@ -251,6 +259,8 @@ export interface DoctorOptions {
    * a bad value crashed the command instead of appearing in its report.
    */
   readonly mailConfiguration?: MailProviderConfigInput | undefined;
+  /** `EKKLESIA_MAIL_DIR`, raw (ADR 0107): where Dashboard mail's settings live. Validated here. */
+  readonly mailDirectory?: string | undefined;
   readonly runtimeRange: string;
   readonly runtimeVersion: string;
   /** What this platform is: a release, or a development build of a line (ADR 0082). Omitted by
@@ -366,7 +376,24 @@ export interface DoctorDependencies {
   readonly probeStorage: (config: StorageProviderConfig) => Promise<void>;
   /** Opens an SMTP connection, authenticates when credentials are configured, and closes —
    * **sending nothing**. Behind the dependency boundary like every other I/O Doctor performs. */
-  readonly probeMail: (config: MailProviderConfig) => Promise<void>;
+  readonly probeMail: (
+    config: MailProviderConfig,
+    options?: {
+      /** Dashboard-configured mail only: probe it held to the same outbound address rules a send
+       * is, through the same transport (ADR 0107, D7). */
+      readonly internalHosts?: readonly string[];
+    },
+  ) => Promise<void>;
+  /**
+   * Reads Dashboard mail's state read-only, and the settings to probe when its gate allows them.
+   * Never reconciles, removes, or writes anything. Optional: absent means the runtime's reader.
+   */
+  readonly readDashboardMail?: (input: {
+    readonly directory: string;
+    readonly database:
+      | { readonly connectionString: string; readonly options: PostgresPoolOptions }
+      | undefined;
+  }) => Promise<{ readonly state: DashboardMailState; readonly config?: MailProviderConfig }>;
 }
 
 const doctorPostgresTimeoutMs = 10_000;
@@ -525,12 +552,58 @@ async function probeStorageForRuntime(config: StorageProviderConfig): Promise<vo
  * exchange, then disconnects. It **never sends a message**: a diagnostic that emailed somebody every
  * time an operator ran it would be its own incident.
  */
-async function probeMailForRuntime(config: MailProviderConfig): Promise<void> {
-  const provider = createSmtpMailProvider(config);
+async function probeMailForRuntime(
+  config: MailProviderConfig,
+  options: { readonly internalHosts?: readonly string[] } = {},
+): Promise<void> {
+  const provider = createSmtpMailProvider(
+    config,
+    {},
+    options.internalHosts === undefined
+      ? {}
+      : { addressRules: createDashboardMailAddressRules({ internalHosts: options.internalHosts }) },
+  );
   try {
     await provider.verify();
   } finally {
     await provider.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Dashboard mail's state through the same store the API uses, read-only: `describe()` and the send
+ * gate's `authorize()`, never `start()` or reconciliation. Its own short-lived pool, always closed.
+ * Without a database the store reports it could not check the records.
+ */
+async function readDashboardMailForRuntime(input: {
+  readonly directory: string;
+  readonly database:
+    | { readonly connectionString: string; readonly options: PostgresPoolOptions }
+    | undefined;
+}): Promise<{ readonly state: DashboardMailState; readonly config?: MailProviderConfig }> {
+  const created =
+    input.database === undefined
+      ? undefined
+      : createValidatedPostgresPool(input.database.connectionString, input.database.options);
+  const pool = created?.pool ?? {
+    connect: async () => {
+      throw new Error("No database is configured.");
+    },
+  };
+  try {
+    const store = createDashboardMailStore({
+      directory: input.directory,
+      pool,
+      transitionWaitMs: 0,
+    });
+    const state = await store.describe();
+    if (state.status !== "ready") {
+      return { state };
+    }
+    const authorization = await store.authorize();
+    return authorization.usable ? { config: authorization.config, state } : { state };
+  } finally {
+    await created?.close().catch(() => undefined);
   }
 }
 
@@ -2027,7 +2100,73 @@ export async function diagnoseEkklesia(
       error instanceof MailConfigError ? error.code : "MAIL_CONFIGURATION_INVALID";
   }
 
-  if (mailConfigurationError !== undefined) {
+  // Dashboard mail (ADR 0107): read through the API's own store, read-only. Its directory is checked
+  // whichever source is in use, because the API refuses to start on unsafe files either way.
+  let mailDirectory: string | undefined;
+  let mailDirectoryError: string | undefined;
+  try {
+    mailDirectory = resolveMailDirectorySetting(options.mailDirectory);
+  } catch (error) {
+    mailDirectoryError =
+      error instanceof MailDirectoryError ? error.code : "MAIL_DIRECTORY_PATH_INVALID";
+  }
+  let dashboardMail:
+    | { readonly state: DashboardMailState; readonly config?: MailProviderConfig }
+    | undefined;
+  if (mailDirectory !== undefined) {
+    let database:
+      | { readonly connectionString: string; readonly options: PostgresPoolOptions }
+      | undefined;
+    if (databaseConfigured && postgresConnectionCheck.status === "pass") {
+      try {
+        database = {
+          connectionString: databaseUrl as string,
+          options: {
+            connectionTimeoutMs: doctorPostgresTimeoutMs,
+            operationTimeoutMs: doctorPostgresTimeoutMs,
+            transport: createDatabaseTransportPolicy(options.databaseTransport, {
+              environment: options.databaseEnvironment ?? "production",
+            }),
+          },
+        };
+      } catch {
+        database = undefined;
+      }
+    }
+    try {
+      dashboardMail = await (dependencies.readDashboardMail ?? readDashboardMailForRuntime)({
+        database,
+        directory: mailDirectory,
+      });
+    } catch {
+      dashboardMail = {
+        state: { fault: "MAIL_DIRECTORY_UNREADABLE", revision: null, status: "fault" },
+      };
+    }
+  }
+  const dashboardState =
+    dashboardMail === undefined
+      ? undefined
+      : dashboardMailStateCheck(dashboardMail.state, Date.now());
+
+  if (mailDirectoryError !== undefined) {
+    mailCheck = freezeCheck(
+      "outbound-email.configuration",
+      "failure",
+      "Dashboard mail directory setting invalid",
+      [
+        `EKKLESIA_MAIL_DIR was rejected: ${mailDirectoryError}.`,
+        "The API will not start with it. Nothing was read.",
+      ],
+    );
+  } else if (dashboardState?.status === "failure") {
+    mailCheck = freezeCheck(
+      "outbound-email.configuration",
+      "failure",
+      dashboardState.summary,
+      dashboardState.details,
+    );
+  } else if (mailConfigurationError !== undefined) {
     mailCheck = freezeCheck(
       "outbound-email.configuration",
       "failure",
@@ -2037,20 +2176,19 @@ export async function diagnoseEkklesia(
         "Nothing was connected to and no credential is shown. Correct the EKKLESIA_SMTP_* values and run Doctor again.",
       ],
     );
-  } else if (!mailConfig) {
-    mailCheck = freezeCheck(
-      "outbound-email.configuration",
-      "skipped",
-      "Outbound email not configured",
-      [
-        "No EKKLESIA_SMTP_HOST is set. The platform runs and the bootstrap owner can sign in, but email verification and account recovery cannot deliver.",
-      ],
-    );
-  } else {
+  } else if (mailConfig) {
+    // Host configuration always wins (ADR 0107, D4).
+    const source =
+      mailDirectory === undefined
+        ? []
+        : [
+            "Source: the server's EKKLESIA_SMTP_* settings, which take precedence over Settings → Email.",
+          ];
     try {
       await dependencies.probeMail(mailConfig);
       mailCheck = freezeCheck("outbound-email.configuration", "pass", "Outbound email reachable", [
         describeMailProvider(mailConfig),
+        ...source,
         // Said plainly: this connected and, where credentials are set, authenticated. It did not
         // send anything, so it proves the relay accepts this deployment — not that a message would
         // reach an inbox, which depends on SPF, DKIM, DMARC, and the relay's own authorization
@@ -2067,7 +2205,61 @@ export async function diagnoseEkklesia(
         "Outbound email unreachable",
         [
           describeMailProvider(mailConfig),
+          ...source,
           "The configured SMTP service did not accept a connection. Some relays also refuse a connection that sends no message, so verify with a real send before treating this as an outage.",
+        ],
+      );
+    }
+  } else if (dashboardMail === undefined) {
+    mailCheck = freezeCheck(
+      "outbound-email.configuration",
+      "skipped",
+      "Outbound email not configured",
+      [
+        "No EKKLESIA_SMTP_HOST is set. The platform runs and the bootstrap owner can sign in, but email verification and account recovery cannot deliver.",
+      ],
+    );
+  } else if (dashboardState !== undefined) {
+    mailCheck = freezeCheck(
+      "outbound-email.configuration",
+      dashboardState.status,
+      dashboardState.summary,
+      dashboardState.details,
+    );
+  } else if (dashboardMail.config === undefined) {
+    mailCheck = freezeCheck(
+      "outbound-email.configuration",
+      "warning",
+      "Dashboard mail settings changed",
+      ["The Dashboard mail settings changed while Doctor read them. Run Doctor again."],
+    );
+  } else {
+    const dashboardConfig = dashboardMail.config;
+    // The same transport and the same outbound address rules a Dashboard send uses (D7).
+    const internalHosts = mailInternalHosts({
+      databaseUrl: typeof options.databaseUrl === "string" ? options.databaseUrl : undefined,
+      // The raw setting, so a storage endpoint Doctor rejected above is still kept out of reach.
+      storageEndpoint: storageConfig?.endpoint ?? options.storageConfiguration?.endpoint,
+    });
+    try {
+      await dependencies.probeMail(dashboardConfig, { internalHosts });
+      mailCheck = freezeCheck("outbound-email.configuration", "pass", "Outbound email reachable", [
+        describeMailProvider(dashboardConfig),
+        "Source: Settings → Email.",
+        "Connected without sending a message. Deliverability still depends on the relay's authorization policy and this domain's SPF/DKIM/DMARC records.",
+      ]);
+    } catch (error) {
+      const refusal = mailFailureRefusal(error);
+      mailCheck = freezeCheck(
+        "outbound-email.configuration",
+        "warning",
+        refusal === undefined ? "Outbound email unreachable" : "Outbound email relay refused",
+        [
+          describeMailProvider(dashboardConfig),
+          "Source: Settings → Email.",
+          refusal === undefined
+            ? "The configured SMTP service did not accept a connection. Some relays also refuse a connection that sends no message, so verify with a real send before treating this as an outage."
+            : `The relay's address is ${mailRefusalWords(refusal)}, which Dashboard mail never connects to. Nothing was connected to. Choose another relay in Settings → Email, or configure mail on the server instead.`,
         ],
       );
     }

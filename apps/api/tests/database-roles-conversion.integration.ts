@@ -149,6 +149,7 @@ describe("converting a 0.2.8 installation to the owner and runtime roles (ADR 00
       "core:0022_permission_declaration_accept",
       "core:0023_relationship_grants",
       "core:0024_account_identifier_alignment",
+      "core:0025_security_audit_mail_applied",
     ]);
     expect(result.retained).toEqual([{ appliedCount: 1, moduleId: "signage" }]);
     await assertRestrictedRuntime(database.runtimeUrl);

@@ -5,6 +5,23 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Dashboard mail's directory (ADR 0107, slice S5a)
+
+**For operators:** this release adds Dashboard mail's directory, where the settings the owner will
+save in **Settings → Email** live. Compose mounts `EKKLESIA_MAIL_HOST_DIR` (default
+`/var/lib/ekklesia/mail`) into `api` (writable) and `migrate` (read-only).
+- **Nothing is required to upgrade.** If the directory is missing, Compose creates it empty and
+  root-owned; the API starts with Dashboard mail off and Doctor reports *Dashboard mail not set up*.
+  Prepare it, while it is empty, with
+  `sudo install -d -o 1000 -g 1000 -m 700 /var/lib/ekklesia/mail` (the installer does this on its next
+  run). Host-configured mail (`EKKLESIA_SMTP_*`) is unchanged and still takes precedence.
+- The API refuses to start if that directory holds files with the wrong owner, mode, type or links,
+  naming the fault; Doctor's `outbound-email.configuration` fails the same way.
+- Every outbound email exchange now has a 45-second overall deadline that closes its connection.
+
+Migration `0025_security_audit_mail_applied` adds one partial index to the security audit. No
+permission or module contract changes.
+
 ## Restore gaps: an acknowledgement covers only an expected truncation (ADR 0102 §15, slice S8a)
 
 **For operators:** after a restore, `pnpm doctor`'s `audit.checkpoints` narrows what an acknowledged
