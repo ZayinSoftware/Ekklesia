@@ -175,11 +175,9 @@ reading the module's releases anonymously (ADR 0108 §12):
 - A module whose releases cannot be listed, or that has neither a release nor a record, is refused
   the same way, never assumed compatible.
 
-- **The normal fix** is to publish a release of the module whose range admits the version first,
-  then release the platform.
-- **The explicit override** is the **allow_incompatible_modules** input: the modules (`Owner/Repo`,
-  comma-separated) a maintainer accepts will not start on this release. Each is printed as a warning,
-  and a name not in the file is refused, so a typo never passes silently. Say so in the release notes.
+**Nothing overrides a refusal** (ADR 0108 §12): there is no input, variable or flag that lets a
+release pass a module that excludes it, or one whose release cannot be read or verified. The fix is
+to publish a release of the module whose range admits the version first, then release the platform.
 
 `pnpm doctor` names the same thing on an installation: each installed module whose range excludes
 the next minor release (`modules.compatibility`).
@@ -236,8 +234,8 @@ what exists and finishes the release. The run's log says where it stopped.
 | **Verify and promote**, **Publish the release** | all packages, a draft | Run again |
 | The version is "already released" | everything | Done: nothing to do |
 
-Do not delete `release/v<version>`, the tag, or any package to retry. Deleting the draft by hand
-decides nothing: the version stays unresolved until it is finished or recorded. Never run the
+Do not delete `release/v<version>`, the tag, any package or a published release to retry. Deleting
+the draft by hand decides nothing: the version stays unresolved until it is finished or recorded. Never run the
 publication tool by hand against the real registry.
 
 ### A release that cannot be completed
@@ -278,6 +276,28 @@ stay.
 A recorded version is spent: the workflow refuses it, and it no longer stops other versions. A
 version whose release is published is never recorded or withdrawn: a published release that turns out
 wrong is fixed in the next version.
+
+### An authorized release that is gone
+
+A version whose release authorization was signed is never withdrawn. Two things can still leave it
+impossible to publish
+([ADR 0108 §20](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
+
+- someone deleted its published release. GitHub never lets the tag name of a deleted immutable
+  release be used again, so nothing can publish it again;
+- it was authorized but never published, and its authorized files are lost and cannot be rebuilt
+  byte for byte.
+
+The version is then recorded `unavailable`: one line,
+`<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>`, in
+`.github/unfinished-releases.txt`, with a copy of its authorization bundle as
+`.github/release-authorizations/v<version>.sigstore.json`, in one reviewed pull request. Nothing is
+deprecated, unpublished, signed again or tagged again, and the next version ships as usual. Its
+authorization stays as it was, and no installer can install the version.
+
+That record is checked with the release authorization verifier, which the release tooling does not
+have yet. Until it does, the workflow refuses an `unavailable` record, so releases stay stopped
+rather than let anything through. Publishing stays disabled until then too.
 
 ### Credentials
 

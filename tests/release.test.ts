@@ -783,6 +783,30 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
     ]);
   });
 
+  it("refuses an unavailable record until the tooling can verify the authorization it keeps", () => {
+    const { problems, records } = unfinishedReleasesFromFile(
+      `0.2.11 unavailable 2026-12-05 sha256:${"a".repeat(64)} its release was deleted\n0.2.12 abandoned 2026-12-06 defect\n`,
+    );
+    expect(records.map((record) => record.version)).toEqual(["0.2.12"]);
+    expect(problems).toEqual([
+      expect.stringMatching(
+        /records 0\.2\.11 as unavailable\. .*release authorization verifier, which this release tooling does not have yet \(ADR 0108 §20\), so it is refused\./u,
+      ),
+    ]);
+  });
+
+  it("refuses every plan while main records a version unavailable, so a deleted release never lets one through", async () => {
+    const main = await recordOnMain(
+      `0.2.8 unavailable 2026-12-05 sha256:${"a".repeat(64)} its release was deleted\n`,
+    );
+    expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toMatch(
+      /records 0\.2\.8 as unavailable/u,
+    );
+    expect(await refusal(abandonRelease(appEnv(), "0.2.8", ACTORS))).toMatch(
+      /records 0\.2\.8 as unavailable/u,
+    );
+  });
+
   it("refuses to plan a version while another is unresolved, whatever the credential and the drafts", async () => {
     await appPush(repository.main, "refs/heads/release/v0.2.8");
     for (const environment of [env(), appEnv()]) {

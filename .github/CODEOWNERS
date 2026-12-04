@@ -15,6 +15,7 @@
 /.github/release-maintainers.txt @jpeet1218
 /.github/earlier-releases.txt @jpeet1218
 /.github/unfinished-releases.txt @jpeet1218
+/.github/release-authorizations/ @jpeet1218
 /.github/first-party-modules.txt @jpeet1218
 /.github/first-party-module-releases.json @jpeet1218
 /scripts/release.ts @jpeet1218

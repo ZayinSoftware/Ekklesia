@@ -51,7 +51,7 @@ describe("who can start a release, and from where", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
   });
 
-  it("takes the version (required) and optional title, notes, pre-release, dry-run, module-override and abandon inputs", async () => {
+  it("takes the version (required) and optional title, notes, pre-release, dry-run and abandon inputs", async () => {
     const inputs = (await workflow()).on.workflow_dispatch?.inputs ?? {};
     expect(Object.keys(inputs)).toEqual([
       "version",
@@ -59,14 +59,10 @@ describe("who can start a release, and from where", () => {
       "notes",
       "prerelease",
       "dry_run",
-      "allow_incompatible_modules",
       "abandon",
     ]);
     // Abandoning is never the default: a version is given up only when someone ticks it.
     expect(inputs.abandon?.default).toBe(false);
-    // Empty refuses any release a first-party module excludes (#153): an override is always explicit.
-    expect(inputs.allow_incompatible_modules?.required).toBe(false);
-    expect(inputs.allow_incompatible_modules?.default).toBeUndefined();
     expect(inputs.version?.required).toBe(true);
     expect(inputs.prerelease?.default).toBe(true);
     // A release is a release unless someone ticks Dry run.
@@ -266,10 +262,26 @@ describe("the order that keeps a release consistent", () => {
       (entry) => entry.name === "Check every first-party module admits the version",
     ) as Step;
     expect(step.run).toContain("node scripts/release.ts module-ranges");
-    expect(step.env).toEqual({
-      RELEASE_ALLOW_INCOMPATIBLE_MODULES: "${{ inputs.allow_incompatible_modules }}",
-      RELEASE_VERSION: "${{ inputs.version }}",
-    });
+    expect(step.env).toEqual({ RELEASE_VERSION: "${{ inputs.version }}" });
+  });
+
+  it("offers no way to override the module-ranges gate (ADR 0108 §12)", async () => {
+    const text = await readFile(path.join(repositoryRoot, ".github/workflows/release.yml"), "utf8");
+    // Every line that is not a comment: no input, variable or argument names an override.
+    const code = text
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("#"))
+      .join("\n");
+    expect(code).not.toMatch(/incompatible|override|allow_/iu);
+    const release = await workflow();
+    for (const job of Object.values(release.jobs) as Job[]) {
+      expect(JSON.stringify(job.env ?? {})).not.toMatch(/INCOMPATIBLE/u);
+      for (const step of job.steps) {
+        expect(JSON.stringify(step.env ?? {})).not.toMatch(/INCOMPATIBLE/u);
+      }
+    }
+    const tool = await readFile(path.join(repositoryRoot, "scripts/release.ts"), "utf8");
+    expect(tool).not.toMatch(/INCOMPATIBLE/u);
   });
 
   it("installs with a frozen lockfile and runs the same gate CI runs, from the release commit", async () => {

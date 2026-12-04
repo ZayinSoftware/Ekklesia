@@ -29,6 +29,7 @@ import {
   type CiEvidence,
   type CiVerdict,
   ciVerdict,
+  GITHUB_DOWNLOAD_ORIGINS,
   type GitHubEnvironment,
   listReleases,
   type MainProtection,
@@ -152,12 +153,17 @@ export async function git(
     GIT_TERMINAL_PROMPT: "0",
     ...options.env,
   };
+  // Git never follows a redirect: a push, and the credential with it, goes only to the URL named.
+  const config: [string, string][] = [["http.followRedirects", "false"]];
   if (options.authenticated === true && environment.token !== undefined) {
     // actions/checkout's own scheme: HTTP basic with the token as the password, for this host only.
     const header = `Authorization: Basic ${Buffer.from(`x-access-token:${environment.token}`).toString("base64")}`;
-    env.GIT_CONFIG_COUNT = "1";
-    env.GIT_CONFIG_KEY_0 = `http.${environment.serverUrl}/.extraheader`;
-    env.GIT_CONFIG_VALUE_0 = header;
+    config.push([`http.${environment.serverUrl}/.extraheader`, header]);
+  }
+  env.GIT_CONFIG_COUNT = String(config.length);
+  for (const [index, [key, value]] of config.entries()) {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
   }
   try {
     const { stdout } = await execFileAsync("git", [...args], {
@@ -372,6 +378,15 @@ export function unfinishedReleasesFromFile(text: string): {
   const records: UnfinishedRelease[] = [];
   const problems: string[] = [];
   for (const line of listFromFile(text)) {
+    // An authorized version whose release is gone (§20) keeps its authorization, which only the
+    // pinned verifier can check. This tooling has none yet (R6), so the record fails closed.
+    const unavailable = line.match(/^(\S+)\s+unavailable(?:\s|$)/u);
+    if (unavailable !== null) {
+      problems.push(
+        `${UNFINISHED_RELEASES_FILE} records ${unavailable[1]} as unavailable. That record keeps an authorized version's authorization, and it is checked with the release authorization verifier, which this release tooling does not have yet (ADR 0108 §20), so it is refused.`,
+      );
+      continue;
+    }
     const match = line.match(/^(\S+)\s+(abandoned|withdrawn)\s+(\d{4}-\d{2}-\d{2})\s+(\S.*)$/u);
     if (match === null || parseVersion(match[1] as string) === undefined) {
       problems.push(
@@ -2294,7 +2309,7 @@ function flagEnabled(value: string | undefined, fallback: boolean): boolean {
 
 const variable = (name: string) => process.env[name]?.trim() || undefined;
 
-function environmentFromProcess(): ReleaseEnvironment {
+export function environmentFromProcess(): ReleaseEnvironment {
   const repository = variable("GITHUB_REPOSITORY");
   const serverUrl = variable("GITHUB_SERVER_URL")?.replace(/\/$/u, "");
   const apiUrl =
@@ -2317,6 +2332,8 @@ function environmentFromProcess(): ReleaseEnvironment {
   }
   return {
     apiUrl,
+    // Fixed: no variable adds a download origin.
+    downloadOrigins: GITHUB_DOWNLOAD_ORIGINS,
     fetch,
     registry: registry.endsWith("/") ? registry : `${registry}/`,
     repository,
@@ -2539,28 +2556,14 @@ async function main(argv: readonly string[]): Promise<void> {
           ? { problems: [], records: [] }
           : moduleReleaseRecordsFromFile(recordText);
       if (records.problems.length > 0) throw new ReleaseRefusal(records.problems);
-      const allowed = (process.env.RELEASE_ALLOW_INCOMPATIBLE_MODULES ?? "")
-        .split(/[\s,]+/u)
-        .map((entry) => entry.trim())
-        .filter((entry) => entry !== "");
       const version = (process.env.RELEASE_VERSION ?? "").trim();
-      const verdict = await firstPartyModuleRangeVerdict(
-        environment,
-        version,
-        modules,
-        allowed,
-        contracts,
-        { records: records.records },
-      );
+      const verdict = await firstPartyModuleRangeVerdict(environment, version, modules, contracts, {
+        records: records.records,
+      });
       for (const line of verdict.basis) process.stdout.write(`${line}\n`);
-      for (const line of verdict.overridden) process.stdout.write(`warning: ${line}\n`);
       if (verdict.problems.length > 0) throw new ReleaseRefusal(verdict.problems);
       const listed = modules.length === 0 ? "none listed" : modules.join(", ");
-      process.stdout.write(
-        verdict.overridden.length === 0
-          ? `Every first-party module admits ${version} (${listed}).\n`
-          : `No first-party module blocks ${version}: ${verdict.overridden.length} excluded and allowed by a maintainer (${listed}).\n`,
-      );
+      process.stdout.write(`Every first-party module admits ${version} (${listed}).\n`);
       break;
     }
     case "actors": {

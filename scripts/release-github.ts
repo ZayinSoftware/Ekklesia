@@ -4,9 +4,11 @@
  * the ruleset pre-flight of §4. Only Node's built-in modules: the privileged release jobs install
  * nothing (§8).
  *
- * A credential is sent only to the configured API and upload hosts. A redirect elsewhere (GitHub
- * stores release assets on another host) is followed without it, as GitHub's own storage requires.
- * Errors name the method, the path and the status: never the token, a header, or a response body.
+ * A credential is sent only to the configured API and upload hosts, and never across a redirect to
+ * another origin. Only a read follows a redirect, and only to its own origin or to one of the
+ * download origins the environment approves (GitHub's release storage, over HTTPS): a write, its
+ * method and its body are never sent anywhere twice. Errors name the method, the path and the
+ * status: never the token, a header, or a response body.
  */
 
 export interface GitHubEnvironment {
@@ -20,8 +22,23 @@ export interface GitHubEnvironment {
   readonly serverUrl: string;
   /** The job's token or the release App's token. Absent for anonymous use. */
   readonly token: string | undefined;
+  /**
+   * The origins a download may be redirected to besides its own, such as GitHub's release storage
+   * (`GITHUB_DOWNLOAD_ORIGINS`). A redirect anywhere else is refused.
+   */
+  readonly downloadOrigins: readonly string[];
   readonly fetch: typeof fetch;
 }
+
+/**
+ * Where GitHub serves a release asset after redirecting its download: the only origins, apart from
+ * the one a read started on, that the release tooling follows a redirect to. Fixed here and HTTPS
+ * only: no input or variable adds one.
+ */
+export const GITHUB_DOWNLOAD_ORIGINS: readonly string[] = Object.freeze([
+  "https://release-assets.githubusercontent.com",
+  "https://objects.githubusercontent.com",
+]);
 
 /** The GitHub Actions app: the only app whose check runs count as CI (§3). */
 export const GITHUB_ACTIONS_APP_ID = 15368;
@@ -63,6 +80,29 @@ const originOf = (url: string) => new URL(url).origin;
 function credentialAllowed(environment: GitHubEnvironment, url: string): boolean {
   const origin = originOf(url);
   return origin === originOf(environment.apiUrl) || origin === originOf(environment.uploadsUrl);
+}
+
+/** Methods that read. Only these follow a redirect. */
+const READS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
+
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** Why a read may not follow a redirect from `from` to `to`, or undefined when it may. */
+function redirectProblem(environment: GitHubEnvironment, from: URL, to: URL): string | undefined {
+  // The offline tests' fake GitHub serves each of its hosts over plain HTTP on loopback, and its
+  // downloads move between them. A real run starts on GitHub's HTTPS hosts, never on loopback, so
+  // this never applies to one.
+  const offline =
+    from.protocol === "http:" &&
+    to.protocol === "http:" &&
+    LOOPBACK_HOSTS.has(from.hostname) &&
+    LOOPBACK_HOSTS.has(to.hostname);
+  if (offline) return undefined;
+  if (to.origin !== from.origin && !environment.downloadOrigins.includes(to.origin)) {
+    return "was redirected to a host that is not an approved download origin.";
+  }
+  if (to.protocol !== "https:") return "was redirected to a destination that is not HTTPS.";
+  return undefined;
 }
 
 async function validationCode(response: Response): Promise<string | undefined> {
@@ -115,11 +155,26 @@ export async function request(
     const location = response.headers.get("location");
     if (response.status >= 300 && response.status < 400 && location !== null) {
       await response.body?.cancel().catch(() => undefined);
+      // A write is never repeated elsewhere: its method and its body go to the URL it named, once.
+      if (!READS.has(method.toUpperCase())) {
+        throw new ServerError(
+          `${where} was redirected, and a write never follows a redirect.`,
+          response.status,
+        );
+      }
       if (hop >= MAX_REDIRECTS) throw new ServerError(`${where} redirected too often.`, 0);
-      const next = new URL(location, current).toString();
-      // GitHub stores downloads on another host, which refuses a credential: it never follows.
-      if (originOf(next) !== originOf(current)) withCredential = false;
-      current = next;
+      let next: URL;
+      try {
+        next = new URL(location, current);
+      } catch {
+        throw new ServerError(`${where} was redirected to an address that is not a URL.`, 0);
+      }
+      const problem = redirectProblem(environment, new URL(current), next);
+      if (problem !== undefined) throw new ServerError(`${where} ${problem}`, response.status);
+      // GitHub's storage refuses a credential, and no other origin is sent one: once a read leaves
+      // its origin, it carries none for the rest of the way.
+      if (next.origin !== originOf(current)) withCredential = false;
+      current = next.toString();
       continue;
     }
     if (options.accept404 === true && response.status === 404) return response;
@@ -197,11 +252,26 @@ export async function pages<T>(
   return items;
 }
 
-/** The bytes of a URL, read without a credential: a published release's download. */
+/**
+ * The bytes of a published release's download, read without a credential. The URL must be on this
+ * GitHub's web or API host; its redirect may lead only to an approved download origin.
+ */
 export async function anonymousBytes(
   environment: GitHubEnvironment,
   url: string,
 ): Promise<Uint8Array> {
+  let origin: string;
+  try {
+    origin = originOf(url);
+  } catch {
+    throw new ServerError("A download address is not a URL.", 0);
+  }
+  if (origin !== originOf(environment.serverUrl) && origin !== originOf(environment.apiUrl)) {
+    throw new ServerError(
+      `GET ${new URL(url).pathname} is not a download from this GitHub, so it is not read.`,
+      0,
+    );
+  }
   const response = await request(environment, "GET", url, {
     accept: "application/octet-stream",
     anonymous: true,

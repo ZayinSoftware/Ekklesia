@@ -421,6 +421,7 @@ export function environmentFor(
 ): ReleaseEnvironment {
   return {
     apiUrl: bench.origins.api,
+    downloadOrigins: [bench.origins.objects],
     fetch,
     registry: bench.registry.url,
     repository: REPOSITORY,

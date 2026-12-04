@@ -1703,6 +1703,11 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   minor line without its reviewed change. It also holds the version edit against this repository's
   real files: exactly the sixteen files the manual pull request changed, internal ranges consistent,
   the lockfile untouched, and every drift refused before anything is written.
+- `tests/release-github.test.ts` (part of `pnpm verify`) holds the release tooling's GitHub transport,
+  against stubbed and loopback servers: a write (and Git) never follows a redirect, so its method,
+  body and credential reach only the URL it named; a read follows one only to its own origin or an
+  approved HTTPS download origin (GitHub's release storage, fixed in the code); and the credential
+  never crosses to another origin.
 - `tests/release.test.ts`, `tests/release-module-ranges.test.ts` and `tests/release-workflow.test.ts`
   (part of `pnpm verify`) run the release phases against the in-process fake GitHub
   (`scripts/lib/fake-github/`), with the real repository's rulesets and a release App, and a stand-in
@@ -1713,8 +1718,10 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   refused), the release commit being exactly the version edit, the sealed release
   manifest, recording the draft, branch and tag before npm (concurrently, and with a ruleset that
   would stop it), the staging evidence kept in the draft, finalizing to an immutable release, the
-  module-ranges gate's verified releases and reviewed records, no credential sent off GitHub's API
-  hosts, and the workflow's own guarantees (manual start only, read-only `prepare`, the npm token in
+  module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
+  command the workflow runs, whatever its variables), an `unavailable` record refused until the
+  tooling can verify authorizations, no credential sent off GitHub's API hosts, and the workflow's
+  own guarantees (manual start only, read-only `prepare`, the npm token in
   the staging and promoting steps only, the classification from the sealed manifest, inputs never in
   shell text, the order that records before staging and publishes the release last).
 - `pnpm test:release-automation` (the CI `release-automation` job) runs every phase as real processes,

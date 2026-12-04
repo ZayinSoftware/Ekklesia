@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { FakeGitHub, type Origins } from "../scripts/lib/fake-github/server.ts";
 import type { GitHubEnvironment, ReleaseObject } from "../scripts/release-github.ts";
@@ -20,8 +22,7 @@ import { repositoryRoot, runGit } from "./release-test-support.ts";
 
 /**
  * The module-ranges gate (#153, ADR 0108 §12 and §19 requirement 2): a platform release is refused
- * when a first-party module's latest release excludes it, unless a maintainer explicitly allows that
- * module. A GitHub release of a module counts only once its release authorization is verified; a
+ * when a first-party module's latest release excludes it, and nothing overrides that. A GitHub release of a module counts only once its release authorization is verified; a
  * module whose latest release is in the archive is described by a reviewed record. Against an
  * in-process fake GitHub; never the real one.
  */
@@ -97,23 +98,15 @@ async function release(tag: string, options: { draft?: boolean; prerelease?: boo
 const verdict = (
   version: string,
   options: {
-    allowed?: string[];
     records?: ModuleReleaseRecord[];
     verify?: ModuleReleaseVerifier;
     environment?: GitHubEnvironment;
   } = {},
 ) =>
-  firstPartyModuleRangeVerdict(
-    options.environment ?? environment,
-    version,
-    [SIGNAGE],
-    options.allowed ?? [],
-    contracts,
-    {
-      records: options.records ?? [record()],
-      ...(options.verify === undefined ? {} : { verify: options.verify }),
-    },
-  );
+  firstPartyModuleRangeVerdict(options.environment ?? environment, version, [SIGNAGE], contracts, {
+    records: options.records ?? [record()],
+    ...(options.verify === undefined ? {} : { verify: options.verify }),
+  });
 
 beforeAll(async () => {
   contracts = (await import(
@@ -150,6 +143,7 @@ beforeEach(async () => {
     serverUrl: origins.web,
     token: "ghs_this-repository-only-never-sent-elsewhere",
     uploadsUrl: origins.uploads,
+    downloadOrigins: [origins.objects],
   };
 });
 afterEach(async () => {
@@ -215,32 +209,22 @@ describe("a release against Signage's archived 0.3.0 (>=0.2.10 <0.3.0)", () => {
   it("allows 0.2.11, saying it decided from the reviewed record", async () => {
     const result = await verdict("0.2.11");
     expect(result.problems).toEqual([]);
-    expect(result.overridden).toEqual([]);
     expect(result.basis).toEqual([
       `signage 0.3.0: ${SIGNAGE} 0.3.0, an archived release (reviewed record, ${FIRST_PARTY_MODULE_RELEASES_FILE}), platform >=0.2.10 <0.3.0`,
     ]);
   });
 
-  it("refuses 0.3.0, naming the module, its release, its range, and both ways forward", async () => {
+  it("refuses 0.3.0, naming the module, its release, its range, and the way forward", async () => {
     const result = await verdict("0.3.0");
-    expect(result.overridden).toEqual([]);
     expect(result.problems).toEqual([
-      `signage 0.3.0 (${SIGNAGE} 0.3.0, an archived release (reviewed record, ${FIRST_PARTY_MODULE_RELEASES_FILE})) declares platform >=0.2.10 <0.3.0, which excludes 0.3.0: an installation running it would not start on this release. Release a version of it that supports 0.3.0 first, or name ${SIGNAGE} in allow_incompatible_modules to release anyway.`,
+      `signage 0.3.0 (${SIGNAGE} 0.3.0, an archived release (reviewed record, ${FIRST_PARTY_MODULE_RELEASES_FILE})) declares platform >=0.2.10 <0.3.0, which excludes 0.3.0: an installation running it would not start on this release. Release a version of it that supports 0.3.0 first.`,
     ]);
+    expect(Object.keys(result).sort()).toEqual(["basis", "problems"]);
   });
 
-  it("releases 0.3.0 only when a maintainer names the module, and says so", async () => {
-    const result = await verdict("0.3.0", { allowed: [SIGNAGE] });
-    expect(result.problems).toEqual([]);
-    expect(result.overridden).toEqual([
-      expect.stringContaining(`Released anyway: a maintainer allowed ${SIGNAGE}.`),
-    ]);
-  });
-
-  it("refuses an override for a module that is not listed, so a typo never passes silently", async () => {
-    const result = await verdict("0.3.0", { allowed: ["Zayin/Signgae"] });
-    expect(result.problems).toHaveLength(2);
-    expect(result.problems[0]).toContain("names Zayin/Signgae, which is not listed");
+  it("takes no override: the gate has no parameter for one, and a refusal is final", () => {
+    // modules, contracts and options are all it reads, beside the environment and the version.
+    expect(firstPartyModuleRangeVerdict.length).toBe(4);
   });
 
   it("ignores GitHub releases below the record, verified or not", async () => {
@@ -248,6 +232,78 @@ describe("a release against Signage's archived 0.3.0 (>=0.2.10 <0.3.0)", () => {
     const result = await verdict("0.2.11");
     expect(result.problems).toEqual([]);
     expect(result.basis[0]).toContain("reviewed record");
+  });
+});
+
+describe("nothing overrides the gate, in the command the release workflow runs", () => {
+  async function gate(version: string, variables: Record<string, string> = {}) {
+    // A checkout that lists only the fake's Signage, with its reviewed record, and the built
+    // contracts the workflow builds before this step.
+    const workdir = await mkdtemp(path.join(scratch, "checkout-"));
+    await mkdir(path.join(workdir, ".github"));
+    await mkdir(path.join(workdir, "packages"));
+    await writeFile(path.join(workdir, ".github/first-party-modules.txt"), `${SIGNAGE}\n`);
+    await writeFile(
+      path.join(workdir, ".github/first-party-module-releases.json"),
+      `${JSON.stringify({ firstPartyModuleReleases: 1, releases: [record()] }, null, 2)}\n`,
+    );
+    await symlink(
+      path.join(repositoryRoot, "packages/contracts"),
+      path.join(workdir, "packages/contracts"),
+    );
+    return promisify(execFile)(
+      process.execPath,
+      [path.join(repositoryRoot, "scripts/release.ts"), "module-ranges"],
+      {
+        cwd: workdir,
+        env: {
+          EKKLESIA_PACKAGES_REGISTRY: "http://127.0.0.1:9/",
+          GITHUB_API_URL: origins.api,
+          GITHUB_REPOSITORY: "Zayin/Ekklesia",
+          GITHUB_SERVER_URL: origins.web,
+          PATH: process.env.PATH ?? "",
+          RELEASE_UPLOADS_URL: origins.uploads,
+          RELEASE_VERSION: version,
+          ...variables,
+        },
+      },
+    ).then(
+      ({ stdout }) => ({ code: 0, output: stdout }),
+      (error: { code?: number; stdout?: string; stderr?: string }) => ({
+        code: error.code ?? 1,
+        output: `${error.stdout ?? ""}${error.stderr ?? ""}`,
+      }),
+    );
+  }
+
+  it("passes a version the module admits", async () => {
+    const result = await gate("0.2.11");
+    expect(result).toEqual({
+      code: 0,
+      output: expect.stringContaining("Every first-party module admits 0.2.11"),
+    });
+  });
+
+  it("refuses a version the module excludes, whatever the run's variables name", async () => {
+    for (const variables of [
+      {},
+      { RELEASE_ALLOW_INCOMPATIBLE_MODULES: SIGNAGE },
+      { ALLOW_INCOMPATIBLE_MODULES: SIGNAGE, INPUT_ALLOW_INCOMPATIBLE_MODULES: SIGNAGE },
+    ]) {
+      const result = await gate("0.3.0", variables);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain("Release a version of it that supports 0.3.0 first.");
+      expect(result.output).not.toMatch(/anyway|allowed by a maintainer|warning/u);
+    }
+  });
+
+  it("refuses an unverified GitHub release of the module, whatever the run's variables name", async () => {
+    await release("v0.3.1");
+    const result = await gate("0.2.11", { RELEASE_ALLOW_INCOMPATIBLE_MODULES: SIGNAGE });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `${SIGNAGE} v0.3.1 is a GitHub release whose release authorization is not verified`,
+    );
   });
 });
 
@@ -280,7 +336,6 @@ describe("a GitHub release of a module counts only once it is verified", () => {
     const result = await verdict("0.3.0", { verify: verifierOf({ "v0.3.1": manifest }) });
     expect(result).toEqual({
       basis: [`signage 0.3.1: ${SIGNAGE} v0.3.1, verified, platform >=0.2.10 <0.4.0`],
-      overridden: [],
       problems: [],
     });
   });
@@ -343,6 +398,18 @@ describe("it fails closed", () => {
     expect(result.problems).toEqual([
       expect.stringContaining(`${SIGNAGE}'s releases could not be listed.`),
     ]);
+  });
+
+  it("refuses a newly found module whose only releases are on GitHub and unverified", async () => {
+    await release("v0.1.0");
+    await release("v0.1.1-beta.1", { prerelease: true });
+    const result = await verdict("0.2.11", { records: [] });
+    expect(result.problems).toEqual([
+      expect.stringContaining(
+        `${SIGNAGE} v0.1.0 is a GitHub release whose release authorization is not verified`,
+      ),
+    ]);
+    expect(result.basis).toEqual([]);
   });
 
   it("refuses a module with neither a record nor a release", async () => {

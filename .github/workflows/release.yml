@@ -88,10 +88,6 @@ on:
         required: false
         default: false
         type: boolean
-      allow_incompatible_modules:
-        description: Release even if these modules cannot run on it (normally leave empty)
-        required: false
-        type: string
       abandon:
         description: Remove this version's draft instead (only once main's unfinished-releases record lists it)
         required: false
@@ -183,13 +179,12 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # No release strands a first-party module (#153, ADR 0108 §12): each listed module's latest
-      # release must admit this version, unless the maintainer named it. A module's GitHub release
+      # release must admit this version, and nothing overrides a refusal. A module's GitHub release
       # counts only once its release authorization is verified; one still in the archive is read from
       # the reviewed record. Still before anything is recorded, so a refusal leaves nothing behind.
       - name: Check every first-party module admits the version
         env:
           RELEASE_VERSION: ${{ inputs.version }}
-          RELEASE_ALLOW_INCOMPATIBLE_MODULES: ${{ inputs.allow_incompatible_modules }}
         run: |
           pnpm exec turbo run build --filter=@ekklesia/contracts --output-logs=errors-only
           node scripts/release.ts module-ranges

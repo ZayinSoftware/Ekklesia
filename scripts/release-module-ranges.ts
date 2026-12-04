@@ -4,8 +4,9 @@ import { compareVersions, type ParsedVersion, parseVersion } from "./release-ver
 /**
  * The module-ranges gate (#153, ADR 0108 §12 and §19 requirement 2): no platform release strands a
  * first-party module. For each module in `.github/first-party-modules.txt` it finds the module's
- * latest release and refuses a platform version that release's `compatibility.platform` excludes,
- * unless a maintainer names the module in the workflow's `allow_incompatible_modules` input.
+ * latest release and refuses a platform version that release's `compatibility.platform` excludes.
+ * Nothing overrides a refusal (ADR 0108 §12): the fix is a release of the module that admits the
+ * version, made first.
  *
  * The latest release is the highest MAJOR.MINOR.PATCH, never the most recently published one. A
  * GitHub release counts only once its release authorization is verified, and its compatibility is
@@ -67,8 +68,6 @@ export const noVerifier: ModuleReleaseVerifier = async () => ({
 
 export interface ModuleRangeVerdict {
   readonly problems: string[];
-  /** Modules a maintainer explicitly allowed to be excluded, said aloud in the run's log. */
-  readonly overridden: string[];
   /** How each module's latest release was established, for the run's log. */
   readonly basis: string[];
 }
@@ -168,7 +167,6 @@ export async function firstPartyModuleRangeVerdict(
   environment: GitHubEnvironment,
   version: string,
   modules: readonly string[],
-  allowed: readonly string[],
   contracts: ModuleRangeContracts,
   options: {
     readonly records?: readonly ModuleReleaseRecord[];
@@ -176,23 +174,11 @@ export async function firstPartyModuleRangeVerdict(
   } = {},
 ): Promise<ModuleRangeVerdict> {
   const problems: string[] = [];
-  const overridden: string[] = [];
   const basis: string[] = [];
   const verify = options.verify ?? noVerifier;
-  for (const unknown of allowed.filter((name) => !modules.includes(name))) {
-    problems.push(
-      `allow_incompatible_modules names ${unknown}, which is not listed in ${FIRST_PARTY_MODULES_FILE}.`,
-    );
-  }
   for (const repository of modules) {
     const refuse = (reason: string) => {
-      if (allowed.includes(repository)) {
-        overridden.push(`${reason} Released anyway: a maintainer allowed ${repository}.`);
-      } else {
-        problems.push(
-          `${reason} Release a version of it that supports ${version} first, or name ${repository} in allow_incompatible_modules to release anyway.`,
-        );
-      }
+      problems.push(`${reason} Release a version of it that supports ${version} first.`);
     };
     // The module's repository must be readable, record or not: it is read anonymously, because the
     // module repositories are public and no credential of this repository belongs there.
@@ -278,5 +264,5 @@ export async function firstPartyModuleRangeVerdict(
       );
     }
   }
-  return { basis, overridden, problems };
+  return { basis, problems };
 }
