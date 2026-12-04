@@ -114,6 +114,13 @@ export const ekklesiaCoreSecurityAudit = pgTable(
     uniqueIndex("ekklesia_core_security_audit_idempotency_key")
       .on(table.source, sql`coalesce(${table.moduleId}, '')`, table.idempotencyKey)
       .where(sql`${table.idempotencyKey} is not null`),
+    // Dashboard mail's send gate (ADR 0107, D3): the newest applied mail change, in one lookup on
+    // every send. Only Core's applied `settings.mail.update.result` records are in it.
+    index("ekklesia_core_security_audit_mail_applied_idx")
+      .on(table.position)
+      .where(
+        sql`${table.source} = 'core' and ${table.action} = 'settings.mail.update.result' and ${table.outcome} = 'succeeded'`,
+      ),
     check("ekklesia_core_security_audit_envelope_check", sql`${table.envelopeVersion} = 1`),
     check(
       "ekklesia_core_security_audit_source_check",

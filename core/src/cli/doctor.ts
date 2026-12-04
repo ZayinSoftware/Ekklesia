@@ -103,6 +103,7 @@ export function createDoctorOptions(
     databaseUrl: host.databaseUrl,
     identityConfiguration: { ...host.identity, environment: host.environment },
     mailConfiguration: host.mail,
+    mailDirectory: host.mailDirectory,
     moduleDiscovery: {
       moduleSdkVersion: metadata.moduleSdkVersion,
       ...doctorModulesDirectory(host.modulesDirectory, metadata.repositoryRoot),

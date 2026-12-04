@@ -679,7 +679,19 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
     // golden.txt is what the installer on main before S3a (5dc516a) printed from the same inputs. A
     // difference means an installation made before S3a would have its settings, its steps' inputs, or
     // its Compose project changed by the next run, with no networking answer given.
-    expect(stdout).toBe(await readFile(path.join(fixture, "golden.txt"), "utf8"));
+    const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
+    // One intended transition since, applied here rather than by editing golden.txt, so the evidence
+    // stays exactly what that installer printed: Dashboard mail's host directory joins compose.env
+    // (ADR 0107, D8). An installation made before it re-runs the compose step once, to mount that
+    // directory; every other setting, input and Compose argument is unchanged.
+    const auditDirectory = "EKKLESIA_AUDIT_HOST_DIR=<work>/state/main/audit\n";
+    expect(golden.split(auditDirectory)).toHaveLength(3);
+    expect(stdout).toBe(
+      golden.replaceAll(
+        auditDirectory,
+        `${auditDirectory}EKKLESIA_MAIL_HOST_DIR=<work>/state/main/mail\n`,
+      ),
+    );
   });
 });
 

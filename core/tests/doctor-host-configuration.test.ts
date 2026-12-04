@@ -548,3 +548,145 @@ describe("Doctor reads the modules directory from the same host configuration (A
     expect(JSON.stringify(report)).not.toContain("private-mount-91aa");
   });
 });
+
+describe("Doctor and Dashboard mail (ADR 0107)", () => {
+  const mailDirectoryEnvironment = { EKKLESIA_MAIL_DIR: "/var/lib/ekklesia/mail" } as const;
+  const dashboardConfig = Object.freeze({
+    fromAddress: "office@example.org",
+    host: "relay.example.org",
+    password: "dashboard-relay-secret",
+    port: 587,
+    security: "starttls" as const,
+    username: "office@example.org",
+  });
+  type DashboardRead = NonNullable<DoctorDependencies["readDashboardMail"]>;
+  const reading = (result: Awaited<ReturnType<DashboardRead>>) =>
+    vi.fn<DashboardRead>(async () => result);
+
+  it("names an uninitialized directory without implying Dashboard mail is ready (D8)", async () => {
+    const services = dependencies({
+      readDashboardMail: reading({ state: { revision: null, status: "not-set-up" } }),
+    });
+    const mailCheck = check(
+      (await diagnose(environment(mailDirectoryEnvironment), services)).report,
+      "outbound-email.configuration",
+    );
+    expect(mailCheck).toMatchObject({ status: "warning", summary: "Dashboard mail not set up" });
+    expect(services.probeMail).not.toHaveBeenCalled();
+  });
+
+  it("fails on unsafe files whichever source is in use, because the API won't start", async () => {
+    for (const extra of [{}, mailEnvironment]) {
+      const services = dependencies({
+        readDashboardMail: reading({
+          state: { fault: "MAIL_FILE_MODE", revision: null, status: "fault" },
+        }),
+      });
+      const mailCheck = check(
+        (await diagnose(environment({ ...mailDirectoryEnvironment, ...extra }), services)).report,
+        "outbound-email.configuration",
+      );
+      expect(mailCheck.status).toBe("failure");
+      expect(mailCheck.details.join(" ")).toContain("MAIL_FILE_MODE");
+      expect(JSON.stringify(mailCheck)).not.toContain("/var/lib/ekklesia/mail");
+    }
+  });
+
+  it("refuses a malformed directory setting before reading anything", async () => {
+    const services = dependencies({
+      readDashboardMail: reading({ state: { revision: null, status: "not-configured" } }),
+    });
+    const mailCheck = check(
+      (await diagnose(environment({ EKKLESIA_MAIL_DIR: "relative/mail" }), services)).report,
+      "outbound-email.configuration",
+    );
+    expect(mailCheck.status).toBe("failure");
+    expect(services.readDashboardMail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["not-configured", "skipped", "Outbound email not configured"],
+    ["pending", "warning", "Dashboard mail change pending"],
+    ["invalid", "warning", "Dashboard mail settings unreadable"],
+    ["unconfirmed", "warning", "Dashboard mail settings unconfirmed"],
+    ["database-unavailable", "warning", "Dashboard mail settings unchecked"],
+  ] as const)("reports %s as %s, probing nothing", async (status, expected, summary) => {
+    const services = dependencies({
+      readDashboardMail: reading({
+        state: {
+          revision: null,
+          status,
+          ...(status === "pending" ? { pending: { changeId: null, state: "unresolved" } } : {}),
+        },
+      }),
+    });
+    const mailCheck = check(
+      (await diagnose(environment(mailDirectoryEnvironment), services)).report,
+      "outbound-email.configuration",
+    );
+    expect(mailCheck).toMatchObject({ status: expected, summary });
+    expect(services.probeMail).not.toHaveBeenCalled();
+  });
+
+  it("probes usable Dashboard settings through the same address rules, never printing the password", async () => {
+    const services = dependencies({
+      readDashboardMail: reading({
+        config: dashboardConfig,
+        state: { revision: "r", status: "ready" },
+      }),
+    });
+    const mailCheck = check(
+      (
+        await diagnose(
+          environment({ ...mailDirectoryEnvironment, S3_ENDPOINT: "https://object-storage:9000" }),
+          services,
+        )
+      ).report,
+      "outbound-email.configuration",
+    );
+    expect(mailCheck.status).toBe("pass");
+    expect(mailCheck.details).toContain("Source: Settings → Email.");
+    expect(services.probeMail).toHaveBeenCalledWith(dashboardConfig, {
+      internalHosts: ["db.example.org", "object-storage"],
+    });
+    expect(JSON.stringify(mailCheck)).not.toContain("dashboard-relay-secret");
+  });
+
+  it("names a refused relay address without connecting", async () => {
+    const { MailTransportError } = await import("../src/mail/index.js");
+    const services = dependencies({
+      probeMail: vi.fn(async () => {
+        throw new MailTransportError("MAIL_PROVIDER_UNAVAILABLE", {
+          connected: false,
+          refusal: "internal-network",
+        });
+      }),
+      readDashboardMail: reading({
+        config: dashboardConfig,
+        state: { revision: "r", status: "ready" },
+      }),
+    });
+    const mailCheck = check(
+      (await diagnose(environment(mailDirectoryEnvironment), services)).report,
+      "outbound-email.configuration",
+    );
+    expect(mailCheck).toMatchObject({ status: "warning", summary: "Outbound email relay refused" });
+    expect(mailCheck.details.join(" ")).toContain("internal networks");
+  });
+
+  it("keeps the server's settings in charge and says so (D4)", async () => {
+    const services = dependencies({
+      readDashboardMail: reading({ state: { revision: null, status: "not-set-up" } }),
+    });
+    const mailCheck = check(
+      (await diagnose(environment({ ...mailDirectoryEnvironment, ...mailEnvironment }), services))
+        .report,
+      "outbound-email.configuration",
+    );
+    expect(mailCheck.status).toBe("pass");
+    expect(mailCheck.details.join(" ")).toContain("take precedence over Settings → Email");
+    expect(services.probeMail).toHaveBeenCalledWith(
+      expect.objectContaining({ host: "smtp.example.org" }),
+    );
+  });
+});

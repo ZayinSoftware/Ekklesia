@@ -227,6 +227,7 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0022_permission_declaration_accept",
       "core:0023_relationship_grants",
       "core:0024_account_identifier_alignment",
+      "core:0025_security_audit_mail_applied",
     ]);
     await applyModuleMigrations({
       aggregate,
@@ -280,6 +281,7 @@ async function applyMigrationsWithModule(url: string): Promise<void> {
     "core:0022_permission_declaration_accept",
     "core:0023_relationship_grants",
     "core:0024_account_identifier_alignment",
+    "core:0025_security_audit_mail_applied",
     "db-facade:0000_initial",
   ]);
   expect(aggregate.migrations[0]?.checksum).toBe(
