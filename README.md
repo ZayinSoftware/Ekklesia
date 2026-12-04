@@ -1005,7 +1005,9 @@ the backdrop closing it, and focus returned to the menu button
 ([ADR 0064](docs/architecture/decisions/0064-stage-1-shell-review-corrections.md)). The sidebar is
 navigation only. Lucide is Ekklesia's icon vocabulary; until modules can
 declare their own icon (manifest v9), every module shows one generic icon. Church branding in the
-sidebar's identity slot is still to come.
+sidebar's identity slot is still to come. Until then no screen names the product (ADR 0046): the
+sign-in, recovery and verification screens use neutral wording, the page's title before the shell
+starts is "Dashboard", and `surfaces/shell/tests/product-name.test.tsx` keeps it that way.
 
 `@ekklesia/ui` now carries the interactions every later screen shares
 ([ADR 0059](docs/architecture/decisions/0059-shared-interaction-primitives.md)): a product-owned
