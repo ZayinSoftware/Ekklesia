@@ -24,10 +24,15 @@
 #   DETAIL    for `detected`, how: dm-crypt, zfs-native, memory-only, swap-off, or several;
 #             otherwise why: no-encryption-layer, virtual-machine, virtual-disk, network-filesystem,
 #             network-block-device, unsupported, unreadable, missing, or inside-container.
-#   IDENTITY  sha256:<hex> over the location's storage as this host sees it: its paths, the
-#             filesystems' UUIDs, and every layer down to the disks, by stable identifiers, never by
-#             kernel device names. It changes when the storage materially changes, not on a reboot.
-#             `unstable` when some filesystem under the location has no stable identifier.
+#   IDENTITY  sha256:<hex> over the location's storage as this host sees it: its paths, and every
+#             layer down to the disks, each by an identifier the storage itself carries (a
+#             filesystem's UUID, a device-mapper device's or RAID array's UUID, a partition's PARTUUID,
+#             a ZFS pool's GUID, a disk's WWID or serial), never by a kernel device name. It changes
+#             when the storage materially changes, not on a reboot. `unstable` when any layer under
+#             the location has no such identifier, or its layers could not all be listed: a name, a
+#             number or a placeholder is never hashed in an identifier's place. Whether a location is
+#             encrypted and whether its identity is stable are judged apart: dm-crypt on a device with
+#             no UUID is still `detected`, with an `unstable` identity.
 #
 # The rules (deploy/README.md, "Storage encryption"):
 #   - detected: every path down to every disk passes through dm-crypt with a real cipher (read from
@@ -39,7 +44,9 @@
 #     host with no sign of a hypervisor.
 #   - cannot-be-confirmed: everything else. A disk inside a virtual machine (the hypervisor may
 #     encrypt beneath it), a network filesystem or block device, anything unreadable, and any layer or
-#     filesystem this script does not understand. Partial evidence is never `detected`.
+#     filesystem this script does not understand. Partial evidence is never `detected`: a btrfs
+#     filesystem with a device the kernel does not list, or a ZFS pool whose devices `zpool` cannot
+#     list in full, is never judged by the devices that were found.
 #
 # Exit status 0 means the report above is complete, whatever it says; 64 is a usage error. Any other
 # status means no line of it should be relied on.
@@ -298,7 +305,7 @@ mounts_beneath() {
 
 # --- Stable identifiers --------------------------------------------------------------------------
 
-declare -A uuid_of=() partuuid_of=() id_of=() md_uuid_of=()
+declare -A uuid_of=() partuuid_of=() md_uuid_of=()
 
 load_identifiers() {
   local link kname name
@@ -312,7 +319,7 @@ load_identifiers() {
     kname="$(basename -- "$(realpath -e -- "$link" 2>/dev/null || true)")"
     [[ -n "$kname" && -z "${partuuid_of[$kname]:-}" ]] && partuuid_of["$kname"]="$(basename -- "$link")"
   done
-  # Sorted, so a device with several names always gets the same one.
+  # Sorted, so an array with several names always gets the same one.
   while IFS= read -r link; do
     [[ -L "$link" ]] || continue
     name="$(basename -- "$link")"
@@ -320,14 +327,14 @@ load_identifiers() {
     [[ -n "$kname" ]] || continue
     case "$name" in
     md-uuid-*) [[ -n "${md_uuid_of[$kname]:-}" ]] || md_uuid_of["$kname"]="${name#md-uuid-}" ;;
-    *-part[0-9]*) ;;
-    *) [[ -n "${id_of[$kname]:-}" ]] || id_of["$kname"]="$name" ;;
     esac
   done < <(printf '%s\n' "$(host_file /dev/disk/by-id)"/* | sort)
   return 0
 }
 
-# disk_identity <kname>: a disk's stable identifier, from the kernel's own record of it first.
+# disk_identity <kname>: the identifier a disk reports for itself, its WWID or serial number, as the
+# kernel records it; fails when it reports none. A disk's model, its /dev/disk/by-id name (which can
+# be only a model and a position) and its kernel name are never taken in its place.
 disk_identity() {
   local kname="$1" value
   for value in "/sys/block/$kname/wwid" "/sys/block/$kname/device/wwid" "/sys/block/$kname/device/serial" "/sys/block/$kname/serial"; do
@@ -338,45 +345,71 @@ disk_identity() {
       return 0
     fi
   done
-  if [[ -n "${id_of[$kname]:-}" ]]; then
-    printf 'disk:%s' "${id_of[$kname]}"
-  else
-    printf 'disk:unidentified'
-  fi
+  return 1
 }
 
 # --- Judging -------------------------------------------------------------------------------------
-# Every judge prints one line: RANK<TAB>DETAIL<TAB>IDENTITY<TAB>CHAIN. IDENTITY is a list of stable
-# identifiers separated by `;`, or contains `unstable`; CHAIN describes the layers for a person.
+# Every judge prints one line: RANK<TAB>DETAIL<TAB>STABLE<TAB>IDENTITY<TAB>CHAIN, no field empty.
+#   RANK and DETAIL  the result, and how or why.
+#   STABLE           1 when every layer in IDENTITY is named by an identifier the storage carries, 0
+#                    when any is not, or some layer could not be listed. Judged apart from RANK: an
+#                    encryption layer is detected whether or not it can be identified.
+#   IDENTITY         the layers' identifiers, nested as label[beneath] and separated by `;`; `-`
+#                    where a layer has none. Hashed for the report only when STABLE is 1.
+#   CHAIN            the layers, described for a person.
 
-verdict() { printf '%s\t%s\t%s\t%s\n' "$(rank_of "$1")" "$2" "$3" "$4"; }
+judgement() { # judgement <result> <detail> <stable 1|0> <identity> <chain>
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(rank_of "$1")" "$2" "$3" "$4" "$5"
+}
+verdict() { judgement "$1" "$2" 1 "$3" "$4"; }   # verdict <result> <detail> <identity> <chain>
+unidentified() { judgement "$1" "$2" 0 - "$3"; } # unidentified <result> <detail> <chain>
 
-# combine: reads judge lines on standard input; prints the weakest, with every identity, and the
-# method when all are detected the same way.
+# wrap <label> <stable 1|0> <before> <after>: reads one judge line and prints it as seen from the
+# layer above: its identity as label[identity], stable only when both it and that layer are, and its
+# chain between before and after.
+wrap() {
+  local rank detail stable identity chain
+  IFS=$'\t' read -r rank detail stable identity chain
+  if [[ "$stable" == 1 && "$2" == 1 ]]; then stable=1; else stable=0; fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$rank" "$detail" "$stable" "$1[$identity]" "$3$chain$4"
+}
+
+# detected_by <detail> <chain>: reads one judge line, the layers beneath an encryption layer, and
+# prints the encryption layer: detected, whatever is beneath it, with their identity and stability.
+detected_by() {
+  local stable identity
+  IFS=$'\t' read -r _ _ stable identity _
+  judgement detected "$1" "$stable" "$identity" "$2"
+}
+
+# combine: reads judge lines on standard input; prints the weakest, with every identity, stable only
+# when every one is, and the method when all are detected the same way.
 combine() {
-  local rank detail identity chain weakest=3 weakest_detail="" methods="" identities chains=""
+  local rank detail stable identity chain weakest=3 weakest_detail="" methods="" identities chains=""
+  local all_stable=1
   local -a all_identities=()
-  while IFS=$'\t' read -r rank detail identity chain; do
+  while IFS=$'\t' read -r rank detail stable identity chain; do
     [[ -n "$rank" ]] || continue
     if ((rank < weakest)); then
       weakest=$rank
       weakest_detail="$detail"
     fi
     if ((rank == 2)) && [[ " $methods " != *" $detail "* ]]; then methods="${methods:+$methods }$detail"; fi
+    [[ "$stable" == 1 ]] || all_stable=0
     all_identities+=("$identity")
     chains="${chains:+$chains + }$chain"
   done
-  # Sorted, so the identity never depends on the order the kernel lists mounts or devices in.
-  identities="$(printf '%s\n' "${all_identities[@]}" | sort -u | paste -sd ';' -)"
   if ((weakest == 3)); then
-    verdict cannot-be-confirmed unsupported unstable "nothing to judge"
+    unidentified cannot-be-confirmed unsupported "nothing to judge"
     return 0
   fi
+  # Sorted, so the identity never depends on the order the kernel lists mounts or devices in.
+  identities="$(printf '%s\n' "${all_identities[@]}" | sort -u | paste -sd ';' -)"
   if ((weakest == 2)); then
     [[ "$methods" != *" "* ]] || methods=several
     weakest_detail="$methods"
   fi
-  printf '%s\t%s\t%s\t%s\n' "$weakest" "$weakest_detail" "$identities" "$chains"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$weakest" "$weakest_detail" "$all_stable" "$identities" "$chains"
 }
 
 dm_table_kind() { # dm_table_kind <dm name>: crypt, passthrough, null-cipher, mixed or unknown
@@ -412,76 +445,74 @@ dm_table_kind() { # dm_table_kind <dm name>: crypt, passthrough, null-cipher, mi
   echo "$first"
 }
 
-# judge_slaves <kname> <depth> <label>: every device beneath a stacked device.
+# judge_slaves <kname> <depth> <label> <stable 1|0> <what>: every device beneath a stacked device,
+# seen from it: label and stable are the stacked device's own identifier and whether it has one.
 judge_slaves() {
-  local kname="$1" depth="$2" label="$3" slave lines="" any=0 line
+  local kname="$1" depth="$2" label="$3" own="$4" what="$5" slave lines="" any=0
   for slave in "$(host_file "/sys/block/$kname/slaves")"/*; do
     [[ -e "$slave" ]] || continue
     any=1
-    line="$(judge_block "$(basename -- "$slave")" $((depth + 1)))"
-    lines+="$line"$'\n'
+    lines+="$(judge_block "$(basename -- "$slave")" $((depth + 1)))"$'\n'
   done
   if ((!any)); then
-    verdict cannot-be-confirmed unsupported unstable "$label with nothing beneath it"
+    unidentified cannot-be-confirmed unsupported "$what with nothing beneath it"
     return 0
   fi
-  printf '%s' "$lines" | combine | {
-    IFS=$'\t' read -r rank detail identity chain
-    printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "$label[$identity]" "$label on ($chain)"
-  }
+  printf '%s' "$lines" | combine | wrap "$label" "$own" "$what on (" ")"
 }
 
 # judge_block <kname> <depth>: a block device, down to every disk beneath it.
 judge_block() {
-  local kname="$1" depth="$2" parent name uuid kind backing transport sysfs label identity
+  local kname="$1" depth="$2" parent name uuid kind backing transport sysfs label own identity
   if ((depth > MAX_DEPTH)) || [[ ! -e "$(host_file "/sys/class/block/$kname")" ]]; then
-    verdict cannot-be-confirmed unsupported unstable "an unreadable or too deeply stacked device"
+    unidentified cannot-be-confirmed unsupported "an unreadable or too deeply stacked device"
     return 0
   fi
-  # A partition is judged by its disk, and identified by its own UUID.
+  # A partition is judged by its disk, and identified by its PARTUUID; its number is no identifier.
   if [[ -e "$(host_file "/sys/class/block/$kname/partition")" ]]; then
     parent="$(basename -- "$(dirname -- "$(realpath -e -- "$(host_file "/sys/class/block/$kname")")")")"
-    identity="part:${partuuid_of[$kname]:-$(read_first_line "$(host_file "/sys/class/block/$kname/partition")")}"
-    judge_block "$parent" $((depth + 1)) | {
-      IFS=$'\t' read -r rank detail inner chain
-      printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "$identity[$inner]" "partition of $chain"
-    }
+    if [[ -n "${partuuid_of[$kname]:-}" ]]; then own=1; else own=0; fi
+    judge_block "$parent" $((depth + 1)) | wrap "part:${partuuid_of[$kname]:--}" "$own" "partition of " ""
     return 0
   fi
   case "$kname" in
   dm-*)
+    # Identified by its UUID, which LVM, LUKS and multipath set; a device-mapper name is only a name.
     name="$(read_first_line "$(host_file "/sys/block/$kname/dm/name")")"
     uuid="$(read_first_line "$(host_file "/sys/block/$kname/dm/uuid")")"
-    label="dm:${uuid:-name:$name}"
+    if [[ -n "$uuid" ]]; then own=1; else own=0; fi
+    label="dm:${uuid:--}"
     if [[ -z "$name" ]] || ! kind="$(dm_table_kind "$name")"; then
-      verdict cannot-be-confirmed unreadable unstable "device-mapper device whose table could not be read"
+      unidentified cannot-be-confirmed unreadable "device-mapper device whose table could not be read"
       return 0
     fi
     case "$kind" in
-    crypt) verdict detected dm-crypt "$label" "dm-crypt" ;;
+    crypt)
+      # Encrypted here, whatever is beneath; the identity still goes down to the disks, so a plain
+      # mapping, whose UUID holds only its name, is identified by the storage it maps.
+      judge_slaves "$kname" "$depth" "$label" "$own" "dm-crypt" | detected_by dm-crypt "dm-crypt"
+      ;;
     passthrough | null-cipher)
       [[ "$kind" == passthrough ]] || label="$label:null-cipher"
-      judge_slaves "$kname" "$depth" "$label"
+      judge_slaves "$kname" "$depth" "$label" "$own" "device-mapper device"
       ;;
-    *) verdict cannot-be-confirmed unsupported unstable "device-mapper device of a kind this check does not judge" ;;
+    *) unidentified cannot-be-confirmed unsupported "device-mapper device of a kind this check does not judge" ;;
     esac
     return 0
     ;;
   md*)
-    judge_slaves "$kname" "$depth" "md:${md_uuid_of[$kname]:-unidentified}"
+    if [[ -n "${md_uuid_of[$kname]:-}" ]]; then own=1; else own=0; fi
+    judge_slaves "$kname" "$depth" "md:${md_uuid_of[$kname]:--}" "$own" "RAID array"
     return 0
     ;;
   loop*)
     backing="$(read_first_line "$(host_file "/sys/block/$kname/loop/backing_file")")"
     if [[ -z "$backing" || "$backing" == *" (deleted)" ]]; then
-      verdict cannot-be-confirmed unsupported unstable "loop device without a backing file"
+      unidentified cannot-be-confirmed unsupported "loop device without a backing file"
       return 0
     fi
-    judge_path "$backing" $((depth + 1)) no | {
-      IFS=$'\t' read -r rank detail inner chain
-      printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" \
-        "loop:$(inline "$backing"):$(read_first_line "$(host_file "/sys/block/$kname/loop/offset")")[$inner]" "loop file on ($chain)"
-    }
+    judge_path "$backing" $((depth + 1)) no |
+      wrap "loop:$(inline "$backing"):$(read_first_line "$(host_file "/sys/block/$kname/loop/offset")")" 1 "loop file on (" ")"
     return 0
     ;;
   zram*)
@@ -489,12 +520,9 @@ judge_block() {
     if [[ -z "$backing" || "$backing" == none ]]; then
       verdict detected memory-only "zram" "compressed memory"
     elif parent="$(kname_of_device_path "$backing")"; then
-      judge_block "$parent" $((depth + 1)) | {
-        IFS=$'\t' read -r rank detail inner chain
-        printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "zram[$inner]" "compressed memory written back to ($chain)"
-      }
+      judge_block "$parent" $((depth + 1)) | wrap zram 1 "compressed memory written back to (" ")"
     else
-      verdict cannot-be-confirmed unreadable unstable "compressed memory with an unreadable backing device"
+      unidentified cannot-be-confirmed unreadable "compressed memory with an unreadable backing device"
     fi
     return 0
     ;;
@@ -503,19 +531,23 @@ judge_block() {
     return 0
     ;;
   nbd* | rbd* | drbd* | sr*)
-    verdict cannot-be-confirmed network-block-device unstable "network or removable block device"
+    unidentified cannot-be-confirmed network-block-device "network or removable block device"
     return 0
     ;;
   esac
-  # Any other stacked device (bcache, for example) is judged by every device beneath it.
+  # Any other stacked device (bcache, for example) is judged by every device beneath it. This check
+  # reads no identifier of its own for it, so its identity is unstable.
   if compgen -G "$(host_file "/sys/block/$kname/slaves")/*" >/dev/null; then
-    judge_slaves "$kname" "$depth" "stacked:${kname%%[0-9]*}"
+    judge_slaves "$kname" "$depth" "stacked:${kname%%[0-9]*}" 0 "stacked device"
     return 0
   fi
   # A disk.
-  identity="$(disk_identity "$kname")"
+  if identity="$(disk_identity "$kname")"; then own=1; else
+    identity="disk:-"
+    own=0
+  fi
   if [[ "$virtualization" == vm ]]; then
-    verdict cannot-be-confirmed virtual-machine "$identity" "disk inside a virtual machine"
+    judgement cannot-be-confirmed virtual-machine "$own" "$identity" "disk inside a virtual machine"
     return 0
   fi
   sysfs="$(realpath -e -- "$(host_file "/sys/block/$kname")" 2>/dev/null || true)"
@@ -539,55 +571,117 @@ judge_block() {
     esac
   fi
   case "$transport" in
-  local) verdict not-encrypted no-encryption-layer "$identity" "local disk with no encryption layer" ;;
-  virtual) verdict cannot-be-confirmed virtual-disk "$identity" "virtual disk" ;;
-  network) verdict cannot-be-confirmed network-block-device "$identity" "network-attached disk" ;;
-  *) verdict cannot-be-confirmed unsupported "$identity" "disk on a bus this check does not judge" ;;
+  local) judgement not-encrypted no-encryption-layer "$own" "$identity" "local disk with no encryption layer" ;;
+  virtual) judgement cannot-be-confirmed virtual-disk "$own" "$identity" "virtual disk" ;;
+  network) judgement cannot-be-confirmed network-block-device "$own" "$identity" "network-attached disk" ;;
+  *) judgement cannot-be-confirmed unsupported "$own" "$identity" "disk on a bus this check does not judge" ;;
   esac
 }
 
-# judge_zfs <dataset> <depth>
+# zpool_devices <pool> <depth>: a judge line for every device the pool stores on, from `zpool list
+# -v`; fails, printing nothing, unless the listing succeeds, begins with the pool, and names at least
+# one device. A line that is neither a group (mirror-0, raidz1-0, logs, cache...) nor a device path,
+# such as a missing device shown by its GUID, is judged unreadable: never skipped.
+zpool_devices() {
+  local pool="$1" depth="$2" listing line name kname lines="" first=1 any=0
+  listing="$(zpool list -v -H -P -- "$pool" 2>/dev/null)" || return 1
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -n "$line" ]] || continue
+    name="${line%%$'\t'*}"
+    if ((first)); then
+      [[ "$name" == "$pool" ]] || return 1
+      first=0
+      continue
+    fi
+    case "$name" in
+    logs | cache | spares | special | dedup) continue ;;
+    esac
+    [[ ! "$name" =~ ^(mirror|raidz[1-3]?|draid[0-9]*(:[0-9a-z]+)*|replacing|spare)-[0-9]+$ ]] || continue
+    any=1
+    case "$name" in
+    /dev/*)
+      if kname="$(kname_of_device_path "$name")"; then
+        lines+="$(judge_block "$kname" $((depth + 1)))"$'\n'
+      else
+        lines+="$(unidentified cannot-be-confirmed unreadable "a pool device that could not be read")"$'\n'
+      fi
+      ;;
+    /*) lines+="$(judge_path "$name" $((depth + 1)) no | wrap "file:$(inline "$name")" 1 "pool file on (" ")")"$'\n' ;;
+    *) lines+="$(unidentified cannot-be-confirmed unreadable "a pool device that could not be identified")"$'\n' ;;
+    esac
+  done <<<"$listing"
+  ((!first && any)) || return 1
+  printf '%s' "$lines"
+}
+
+# judge_zfs <dataset> <depth>: by native encryption with its key loaded, else by every pool device.
+# Either way the identity is the pool's GUID and every device beneath it.
 judge_zfs() {
-  local dataset="$1" depth="$2" pool properties encryption keystatus guid vdev lines="" kname any=0
+  local dataset="$1" depth="$2" pool properties encryption keystatus guid devices
   pool="${dataset%%/*}"
   if ! command -v zfs >/dev/null 2>&1 || ! command -v zpool >/dev/null 2>&1; then
-    verdict cannot-be-confirmed unreadable unstable "ZFS, without the zfs and zpool commands to read it"
+    unidentified cannot-be-confirmed unreadable "ZFS, without the zfs and zpool commands to read it"
     return 0
   fi
   properties="$(zfs get -H -o value encryption,keystatus -- "$dataset" 2>/dev/null)" || properties=""
   guid="$(zpool get -H -o value guid -- "$pool" 2>/dev/null)" || guid=""
   { IFS= read -r encryption && IFS= read -r keystatus; } <<<"$properties" || true
   if [[ -z "$guid" || -z "$encryption" ]]; then
-    verdict cannot-be-confirmed unreadable unstable "ZFS dataset whose properties could not be read"
+    unidentified cannot-be-confirmed unreadable "ZFS dataset whose properties could not be read"
+    return 0
+  fi
+  if ! devices="$(zpool_devices "$pool" "$depth")"; then
+    if [[ "$encryption" != off && "$encryption" != - && "$keystatus" == available ]]; then
+      judgement detected zfs-native 0 - "ZFS native encryption, on a pool whose devices could not all be listed"
+    else
+      unidentified cannot-be-confirmed unreadable "ZFS pool whose devices could not all be listed"
+    fi
     return 0
   fi
   if [[ "$encryption" != off && "$encryption" != - && "$keystatus" == available ]]; then
-    verdict detected zfs-native "zfs:$guid:$dataset" "ZFS native encryption"
+    printf '%s\n' "$devices" | combine | wrap "zfs:$guid:$(inline "$dataset")" 1 "" "" |
+      detected_by zfs-native "ZFS native encryption"
     return 0
   fi
-  while IFS=$'\t' read -r vdev _; do
-    vdev="${vdev#"${vdev%%[![:space:]]*}"}"
-    [[ "$vdev" == /dev/* ]] || continue
-    any=1
-    if kname="$(kname_of_device_path "$vdev")"; then
-      lines+="$(judge_block "$kname" $((depth + 1)))"$'\n'
-    else
-      lines+="$(verdict cannot-be-confirmed unreadable unstable "unreadable pool device")"$'\n'
+  printf '%s\n' "$devices" | combine | wrap "zfs:$guid:$(inline "$dataset")" 1 "ZFS on (" ")"
+}
+
+# judge_btrfs <kname> <depth>: the btrfs filesystem a device belongs to, by every device it has. The
+# kernel lists each of a mounted btrfs filesystem's devices under /sys/fs/btrfs/<uuid>/devinfo, a
+# missing one included, and each it can reach under devices/. The filesystem is judged only when none
+# is missing and the two lists agree: never by the devices that happen to be present.
+judge_btrfs() {
+  local kname="$1" depth="$2" directory fs info member expected=0 present=0 lines=""
+  for directory in "$(host_file /sys/fs/btrfs)"/*/devices; do
+    [[ -e "$directory/$kname" ]] || continue
+    fs="$(dirname -- "$directory")"
+    for info in "$fs"/devinfo/*; do
+      [[ -d "$info" ]] || continue
+      expected=$((expected + 1))
+      if [[ "$(read_first_line "$info/missing")" != 0 ]]; then
+        unidentified cannot-be-confirmed unreadable "btrfs with a device missing"
+        return 0
+      fi
+    done
+    for member in "$directory"/*; do
+      [[ -e "$member" ]] || continue
+      present=$((present + 1))
+      lines+="$(judge_block "$(basename -- "$member")" $((depth + 1)))"$'\n'
+    done
+    if ((expected == 0 || present != expected)); then
+      unidentified cannot-be-confirmed unreadable "btrfs whose devices could not all be listed"
+      return 0
     fi
-  done < <(zpool list -v -H -P -- "$pool" 2>/dev/null || true)
-  if ((!any)); then
-    verdict cannot-be-confirmed unreadable unstable "ZFS pool whose devices could not be read"
+    printf '%s' "$lines" | combine | wrap "fs:btrfs:$(basename -- "$fs")" 1 "btrfs on (" ")"
     return 0
-  fi
-  printf '%s' "$lines" | combine | {
-    IFS=$'\t' read -r rank detail identity chain
-    printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "zfs:$guid:$dataset[$identity]" "ZFS on ($chain)"
-  }
+  done
+  unidentified cannot-be-confirmed unreadable "btrfs whose devices could not be listed"
 }
 
 # judge_mount <index> <depth>: the filesystem itself, by its type.
 judge_mount() {
-  local i="$1" depth="$2" type="${m_type[$1]}" source="${m_source[$1]}" kname uuid directory lines=""
+  local i="$1" depth="$2" type="${m_type[$1]}" source="${m_source[$1]}" kname uuid own directory lines=""
   local major="${m_devno[$1]%%:*}" option
   case "$type" in
   tmpfs | ramfs | devtmpfs)
@@ -596,7 +690,7 @@ judge_mount() {
     ;;
   nfs | nfs4 | cifs | smb3 | smbfs | 9p | virtiofs | ceph | glusterfs | afs | lustre | gpfs | ncpfs | \
     davfs | fuse.sshfs | fuse.glusterfs | fuse.s3fs | fuse.rclone | fuse.davfs)
-    verdict cannot-be-confirmed network-filesystem unstable "network filesystem ($type)"
+    unidentified cannot-be-confirmed network-filesystem "network filesystem ($type)"
     return 0
     ;;
   zfs)
@@ -605,24 +699,10 @@ judge_mount() {
     ;;
   btrfs)
     if ! kname="$(kname_of_device_path "$source")"; then
-      verdict cannot-be-confirmed unreadable unstable "btrfs whose device could not be read"
+      unidentified cannot-be-confirmed unreadable "btrfs whose device could not be read"
       return 0
     fi
-    for directory in "$(host_file /sys/fs/btrfs)"/*/devices; do
-      [[ -e "$directory/$kname" ]] || continue
-      uuid="$(basename -- "$(dirname -- "$directory")")"
-      local member
-      for member in "$directory"/*; do
-        [[ -e "$member" ]] || continue
-        lines+="$(judge_block "$(basename -- "$member")" $((depth + 1)))"$'\n'
-      done
-      printf '%s' "$lines" | combine | {
-        IFS=$'\t' read -r rank detail identity chain
-        printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "fs:btrfs:$uuid[$identity]" "btrfs on ($chain)"
-      }
-      return 0
-    done
-    verdict cannot-be-confirmed unreadable unstable "btrfs whose devices could not be listed"
+    judge_btrfs "$kname" "$depth"
     return 0
     ;;
   overlay)
@@ -640,29 +720,24 @@ judge_mount() {
       esac
     done
     if ((${#directories[@]} == 0)); then
-      verdict cannot-be-confirmed unreadable unstable "overlay whose directories could not be read"
+      unidentified cannot-be-confirmed unreadable "overlay whose directories could not be read"
       return 0
     fi
     for directory in "${directories[@]}"; do
       lines+="$(judge_path "$directory" $((depth + 1)) no)"$'\n'
     done
-    printf '%s' "$lines" | combine | {
-      IFS=$'\t' read -r rank detail identity chain
-      printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "overlay[$identity]" "overlay on ($chain)"
-    }
+    printf '%s' "$lines" | combine | wrap overlay 1 "overlay on (" ")"
     return 0
     ;;
   esac
   if [[ "$major" != 0 && -e "$(host_file "/sys/dev/block/${m_devno[$i]}")" ]]; then
     kname="$(basename -- "$(realpath -e -- "$(host_file "/sys/dev/block/${m_devno[$i]}")")")"
     uuid="${uuid_of[$kname]:-}"
-    judge_block "$kname" $((depth + 1)) | {
-      IFS=$'\t' read -r rank detail identity chain
-      printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "fs:$type:${uuid:-unstable}[$identity]" "$type on $chain"
-    }
+    if [[ -n "$uuid" ]]; then own=1; else own=0; fi
+    judge_block "$kname" $((depth + 1)) | wrap "fs:$type:${uuid:--}" "$own" "$type on " ""
     return 0
   fi
-  verdict cannot-be-confirmed unsupported unstable "filesystem of a kind this check does not judge ($type)"
+  unidentified cannot-be-confirmed unsupported "filesystem of a kind this check does not judge ($type)"
 }
 
 # Filesystems that hold nothing of an installation's, ignored when mounted beneath a location.
@@ -681,29 +756,24 @@ pseudo_filesystem() {
 judge_path() {
   local path="$1" depth="$2" beneath="$3" resolved index lines="" child
   if ((depth > MAX_DEPTH)); then
-    verdict cannot-be-confirmed unsupported unstable "storage stacked too deeply"
+    unidentified cannot-be-confirmed unsupported "storage stacked too deeply"
     return 0
   fi
   if ! resolved="$(canonical "$path")"; then
-    verdict cannot-be-confirmed missing unstable "a path that does not exist"
+    unidentified cannot-be-confirmed missing "a path that does not exist"
     return 0
   fi
   if ! index="$(mount_of "$resolved")"; then
-    verdict cannot-be-confirmed unreadable unstable "a path on no mount this host lists"
+    unidentified cannot-be-confirmed unreadable "a path on no mount this host lists"
     return 0
   fi
-  lines+="$(judge_mount "$index" "$depth" | {
-    IFS=$'\t' read -r rank detail identity chain
-    printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "at:$(inline "${m_point[$index]}")[$identity]" "$chain"
-  })"$'\n'
+  lines+="$(judge_mount "$index" "$depth" | wrap "at:$(inline "${m_point[$index]}")" 1 "" "")"$'\n'
   if [[ "$beneath" == yes ]]; then
     while IFS= read -r child; do
       [[ -n "$child" ]] || continue
       pseudo_filesystem "${m_type[$child]}" && continue
-      lines+="$(judge_mount "$child" "$depth" | {
-        IFS=$'\t' read -r rank detail identity chain
-        printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "at:$(inline "${m_point[$child]}")[$identity]" "$chain, mounted at $(inline "${m_point[$child]}")"
-      })"$'\n'
+      lines+="$(judge_mount "$child" "$depth" |
+        wrap "at:$(inline "${m_point[$child]}")" 1 "" ", mounted at $(inline "${m_point[$child]}")")"$'\n'
     done < <(mounts_beneath "$resolved")
   fi
   printf '%s' "$lines" | combine
@@ -712,7 +782,7 @@ judge_path() {
 judge_swap() {
   local line fields filename type lines="" kname any=0
   if [[ ! -r "$(host_file /proc/swaps)" ]]; then
-    verdict cannot-be-confirmed unreadable unstable "swap could not be listed"
+    unidentified cannot-be-confirmed unreadable "swap could not be listed"
     return 0
   fi
   while IFS= read -r line; do
@@ -723,21 +793,15 @@ judge_swap() {
     filename="$(unescape "${fields[0]}")"
     type="${fields[1]}"
     if [[ "$filename" == *" (deleted)" ]]; then
-      lines+="$(verdict cannot-be-confirmed unsupported unstable "swap file that was deleted")"$'\n'
+      lines+="$(unidentified cannot-be-confirmed unsupported "swap file that was deleted")"$'\n'
     elif [[ "$type" == partition ]]; then
       if kname="$(kname_of_device_path "$filename")"; then
-        lines+="$(judge_block "$kname" 1 | {
-          IFS=$'\t' read -r rank detail identity chain
-          printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "swap-device[$identity]" "swap on $chain"
-        })"$'\n'
+        lines+="$(judge_block "$kname" 1 | wrap swap-device 1 "swap on " "")"$'\n'
       else
-        lines+="$(verdict cannot-be-confirmed unreadable unstable "swap device that could not be read")"$'\n'
+        lines+="$(unidentified cannot-be-confirmed unreadable "swap device that could not be read")"$'\n'
       fi
     else
-      lines+="$(judge_path "$filename" 1 no | {
-        IFS=$'\t' read -r rank detail identity chain
-        printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "swap-file:$(inline "$filename")[$identity]" "swap file on $chain"
-      })"$'\n'
+      lines+="$(judge_path "$filename" 1 no | wrap "swap-file:$(inline "$filename")" 1 "swap file on " "")"$'\n'
     fi
   done <"$(host_file /proc/swaps)"
   if ((!any)); then
@@ -749,19 +813,21 @@ judge_swap() {
 
 # --- Report --------------------------------------------------------------------------------------
 
-identity_digest() { # identity_digest <identity text>
-  if [[ "$1" == *unstable* ]]; then
-    printf 'unstable'
+# identity_digest <stable 1|0> <identity>: the digest of a stable identity, and `unstable` for any
+# other, whatever its text says.
+identity_digest() {
+  if [[ "$1" == 1 ]]; then
+    printf 'sha256:%s' "$(printf '%s' "$2" | sha256sum | awk '{ print $1 }')"
   else
-    printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | awk '{ print $1 }')"
+    printf 'unstable'
   fi
 }
 
 report_location() { # report_location <id> <judge line>
-  local id="$1" rank detail identity chain
-  IFS=$'\t' read -r rank detail identity chain <<<"$2"
+  local id="$1" rank detail stable identity chain
+  IFS=$'\t' read -r rank detail stable identity chain <<<"$2"
   printf 'evidence\t%s\t%s\n' "$id" "$(clean "$chain")"
-  printf 'location\t%s\t%s\t%s\t%s\n' "$id" "$(result_of_rank "$rank")" "$detail" "$(identity_digest "$identity")"
+  printf 'location\t%s\t%s\t%s\t%s\n' "$id" "$(result_of_rank "$rank")" "$detail" "$(identity_digest "$stable" "$identity")"
   ((rank >= weakest)) || weakest=$rank
 }
 
@@ -784,11 +850,11 @@ done
 
 for id in "${ordered_ids[@]}" swap; do
   if [[ "$container" == yes ]]; then
-    report_location "$id" "$(verdict cannot-be-confirmed inside-container unstable "run inside a container, which cannot see the host's storage")"
+    report_location "$id" "$(unidentified cannot-be-confirmed inside-container "run inside a container, which cannot see the host's storage")"
     continue
   fi
   if [[ "$mounts_readable" == no && "$id" != swap ]]; then
-    report_location "$id" "$(verdict cannot-be-confirmed unreadable unstable "the host's mounts could not be read")"
+    report_location "$id" "$(unidentified cannot-be-confirmed unreadable "the host's mounts could not be read")"
     continue
   fi
   if [[ "$id" == swap ]]; then
@@ -798,10 +864,8 @@ for id in "${ordered_ids[@]}" swap; do
   lines=""
   for index in "${!location_ids[@]}"; do
     [[ "${location_ids[$index]}" == "$id" ]] || continue
-    lines+="$(judge_path "${location_paths[$index]}" 0 yes | {
-      IFS=$'\t' read -r rank detail identity chain
-      printf '%s\t%s\t%s\t%s\n' "$rank" "$detail" "path:$(inline "${location_paths[$index]}")[$identity]" "$(inline "${location_paths[$index]}"): $chain"
-    })"$'\n'
+    lines+="$(judge_path "${location_paths[$index]}" 0 yes |
+      wrap "path:$(inline "${location_paths[$index]}")" 1 "$(inline "${location_paths[$index]}"): " "")"$'\n'
   done
   report_location "$id" "$(printf '%s' "$lines" | combine)"
 done

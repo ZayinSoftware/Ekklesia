@@ -10,7 +10,10 @@
 # and systemd-detect-virt read it. Then storage is built from loop devices with real dm-crypt, btrfs,
 # bind mounts, mounts nested and mounted over, a symlink, a loop file inside an encrypted filesystem,
 # memory, and swap, and each is judged. A plain layer built here sits on this machine's own disk, so
-# it must be judged exactly as that disk is.
+# it must be judged exactly as that disk is. A location's identity is proved on storage built on
+# memory, so it never depends on the identifiers this machine's disks happen to report; and a
+# device-mapper device with no UUID, and btrfs with a device missing, prove that an identity is never
+# made up and a filesystem never judged by the devices that happen to be present.
 #
 # Needs: cryptsetup, dmsetup, losetup, blockdev, mkfs.ext4, mkfs.btrfs, mkswap, lsblk, findmnt.
 
@@ -88,6 +91,8 @@ mount_at() { # mount_at <source> <directory> [mount options...]
 
 report=""
 run_check() { # run_check [--location ID PATH]...
+  # udev names a new filesystem's UUID under /dev/disk/by-uuid a moment after it is made.
+  if command -v udevadm >/dev/null 2>&1; then udevadm settle || true; fi
   report="$(bash "$check" "$@")" || {
     echo "the check failed (exit $?)" >&2
     exit 1
@@ -95,6 +100,15 @@ run_check() { # run_check [--location ID PATH]...
 }
 field() { # field <id> <1-based field after `location ID`>: result 1, detail 2, identity 3
   awk -F '\t' -v id="$1" -v n="$2" '$1 == "location" && $2 == id { print $(n + 2) }' <<<"$report"
+}
+expect_identity() { # expect_identity <id> stable|unstable <description>
+  local identity
+  identity="$(field "$1" 3)"
+  if [[ ("$2" == stable && "$identity" == sha256:*) || ("$2" == unstable && "$identity" == unstable) ]]; then
+    pass "$3 (${identity:0:15})"
+  else
+    fail "$3: expected a $2 identity, got ${identity}"
+  fi
 }
 expect_result() { # expect_result <id> <result> [detail] <description>
   local id="$1" result="$2" detail="" description
@@ -215,6 +229,27 @@ mount_at /dev/mapper/se-b1 "$work/btrfs-encrypted" -o device=/dev/mapper/se-b2
 mkfs.btrfs -q -f -d raid1 -m raid1 /dev/mapper/se-b3 "$b4" >/dev/null
 mount_at /dev/mapper/se-b3 "$work/btrfs-mixed" -o "device=$b4"
 
+# btrfs over two encrypted devices, one of them gone, mounted degraded: the device left is
+# encrypted, but the filesystem is never judged by the devices that happen to be present.
+for name in b5 b6; do
+  new_loop "$name" 160
+  open_crypt "$loop" "se-$name"
+done
+mkfs.btrfs -q -f -d raid1 -m raid1 /dev/mapper/se-b5 /dev/mapper/se-b6 >/dev/null
+dmsetup remove --retry se-b6
+mount_at /dev/mapper/se-b5 "$work/btrfs-degraded" -o degraded
+
+# dm-crypt made with dmsetup alone, so its device has no UUID. The table, key included, is read from a
+# file, never the command line.
+new_loop nouuid 64
+printf '0 %s crypt aes-xts-plain64 %s 0 %s 0\n' "$(blockdev --getsz "$loop")" \
+  "$(od -An -tx1 -N64 /dev/urandom | tr -d ' \n')" "$loop" >"$work/nouuid.table"
+dmsetup create se-nouuid <"$work/nouuid.table"
+rm -f -- "$work/nouuid.table"
+mappings+=(se-nouuid)
+mkfs.ext4 -q /dev/mapper/se-nouuid
+mount_at /dev/mapper/se-nouuid "$work/nouuid"
+
 # Memory.
 mount_at tmpfs "$work/memory" -t tmpfs -o size=8m
 
@@ -231,6 +266,8 @@ run_check \
   --location loop-in-enc "$work/loop-in-enc" \
   --location btrfs-encrypted "$work/btrfs-encrypted" \
   --location btrfs-mixed "$work/btrfs-mixed" \
+  --location btrfs-degraded "$work/btrfs-degraded" \
+  --location nouuid "$work/nouuid" \
   --location memory "$work/memory" \
   --location missing "$work/no-such-directory"
 
@@ -242,6 +279,12 @@ expect_result over detected dm-crypt "a mount over a plain one is judged by the 
 expect_result btrfs-encrypted detected dm-crypt "btrfs over two encrypted devices is detected"
 expect_result memory detected memory-only "tmpfs is memory"
 expect_result missing cannot-be-confirmed missing "a missing path is never confirmed"
+expect_result btrfs-degraded cannot-be-confirmed unreadable "btrfs with a device missing is never judged by the device left"
+expect_result nouuid detected dm-crypt "dm-crypt on a device with no UUID is still detected"
+expect_identity nouuid unstable "dm-crypt on a device with no UUID has no stable identity"
+expect_identity null unstable "a device-mapper device with no UUID has no stable identity"
+expect_identity btrfs-degraded unstable "btrfs with a device missing has no stable identity"
+expect_identity memory stable "tmpfs has a stable identity"
 # Built on this machine's own disk, so judged as that disk is.
 expect_result enc-child "$base_result" "a plain filesystem inside an encrypted one is judged by itself, not its parent"
 expect_result enc "$base_result" "a location with a plain filesystem mounted beneath it takes its weakest"
@@ -258,33 +301,40 @@ fi
 grep -q $'^summary\t' <<<"$report" && pass "a summary is reported" || fail "no summary"
 
 echo "==> Identity: kept across a remount under new device numbers, changed by a new filesystem"
-run_check --location enc-id "$work/enc/dir"
-first="$(field enc-id 3)"
-[[ "$first" == sha256:* ]] && pass "an encrypted ext4 has a stable identity" || fail "no identity: ${first}"
-# Close everything on the encrypted filesystem, and open it again on another loop device. The loop
-# file inside it holds it open until its loop device is detached.
-umount "$work/loop-in-enc"
-losetup -d "$inside"
-umount "$work/enc/child" "$work/bind-enc" "$work/over" "$work/enc"
-dmsetup remove --retry se-enc
-old_loop="$(losetup --list --noheadings --output NAME --associated "$work/enc.img")"
-losetup -d "$old_loop"
+# Built on memory, so the identity is this storage's alone, whatever this machine's disks report.
+mount_at tmpfs "$work/ram" -t tmpfs -o size=96m
+truncate -s 64M "$work/ram/id.img"
+attach "$work/ram/id.img"
+id_loop="$loop"
+open_crypt "$id_loop" se-id
+mkfs.ext4 -q /dev/mapper/se-id
+mount_at /dev/mapper/se-id "$work/id"
+mkdir -p "$work/id/dir"
+run_check --location id "$work/id/dir"
+expect_result id detected dm-crypt "encrypted ext4 on a loop file in memory is detected"
+expect_identity id stable "encrypted ext4, identified down to the memory beneath it, has a stable identity"
+first="$(field id 3)"
+# Close it, and open it again on another loop device.
+umount "$work/id"
+dmsetup remove --retry se-id
+losetup -d "$id_loop"
 # The next free loop device would be the one just freed; hold it, so the file lands somewhere new.
-[[ "$(losetup --find)" != "$old_loop" ]] || new_loop spare 1
-attach "$work/enc.img"
-[[ "$loop" != "$old_loop" ]] && pass "the encrypted filesystem moved from ${old_loop} to ${loop}" ||
-  fail "the encrypted filesystem is still on ${old_loop}"
-open_crypt "$loop" se-enc
-mount /dev/mapper/se-enc "$work/enc"
-run_check --location enc-id "$work/enc/dir"
-[[ "$(field enc-id 3)" == "$first" ]] && pass "the identity survives a remount" ||
-  fail "the identity changed across a remount: $(field enc-id 3), was ${first}"
-umount "$work/enc"
-mkfs.ext4 -q -F /dev/mapper/se-enc
-mount /dev/mapper/se-enc "$work/enc"
-mkdir -p "$work/enc/dir"
-run_check --location enc-id "$work/enc/dir"
-[[ "$(field enc-id 3)" != "$first" ]] && pass "a new filesystem changes the identity" ||
+[[ "$(losetup --find)" != "$id_loop" ]] || new_loop spare 1
+attach "$work/ram/id.img"
+[[ "$loop" != "$id_loop" ]] && pass "the encrypted filesystem moved from ${id_loop} to ${loop}" ||
+  fail "the encrypted filesystem is still on ${id_loop}"
+open_crypt "$loop" se-id
+mount /dev/mapper/se-id "$work/id"
+run_check --location id "$work/id/dir"
+[[ "$(field id 3)" == "$first" ]] && pass "the identity survives a remount" ||
+  fail "the identity changed across a remount: $(field id 3), was ${first}"
+umount "$work/id"
+mkfs.ext4 -q -F /dev/mapper/se-id
+mount /dev/mapper/se-id "$work/id"
+mkdir -p "$work/id/dir"
+run_check --location id "$work/id/dir"
+expect_identity id stable "the new filesystem has a stable identity"
+[[ "$(field id 3)" != "$first" ]] && pass "a new filesystem changes the identity" ||
   fail "the identity did not change with a new filesystem"
 
 echo "==> Swap"

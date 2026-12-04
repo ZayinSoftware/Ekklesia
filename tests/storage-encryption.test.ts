@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,7 +91,7 @@ class Host {
   private hypervisor = false;
   private readonly dmTables = new Map<string, string>();
   private readonly zfsProperties = new Map<string, string>();
-  private readonly pools = new Map<string, { guid: string; list: string }>();
+  private readonly pools = new Map<string, { fails: boolean; guid: string; list: string }>();
   private readonly commands = new Set<string>();
 
   constructor(readonly root: string) {}
@@ -136,7 +136,15 @@ class Host {
     await this.put(`dev/${kname}`, "");
   }
 
-  async disk(kname: string, bus: Bus, options: { wwid?: string } = {}): Promise<string> {
+  /**
+   * A disk. It reports a WWID or a serial number only when given one; `byId` is a /dev/disk/by-id
+   * name, which the check never takes for an identifier.
+   */
+  async disk(
+    kname: string,
+    bus: Bus,
+    options: { byId?: string; serial?: string; wwid?: string } = {},
+  ): Promise<string> {
     const devno = this.devno(8);
     let directory: string;
     if (bus === "nvme-pcie" || bus === "nvme-tcp") {
@@ -150,6 +158,9 @@ class Host {
     await this.blockDevice(kname, directory, devno);
     await this.link(`sys/block/${kname}`, directory);
     if (options.wwid !== undefined) await this.put(`${directory}/wwid`, `${options.wwid}\n`);
+    if (options.serial !== undefined) await this.put(`${directory}/serial`, `${options.serial}\n`);
+    if (options.byId !== undefined)
+      await this.link(`dev/disk/by-id/${options.byId}`, `dev/${kname}`);
     return devno;
   }
 
@@ -238,11 +249,27 @@ class Host {
     await this.link(`dev/disk/by-id/md-uuid-${uuid}`, `dev/${kname}`);
   }
 
-  async btrfs(uuid: string, members: readonly string[]): Promise<void> {
+  /**
+   * A mounted btrfs filesystem: the devices the kernel can reach, under devices/, and every device the
+   * filesystem has, under devinfo/ (one per member unless given; `missing` is one the kernel can't
+   * reach, `none` a kernel too old to list them).
+   */
+  async btrfs(
+    uuid: string,
+    members: readonly string[],
+    devinfo: "none" | readonly ("missing" | "present")[] = members.map(() => "present"),
+  ): Promise<void> {
     await mkdir(this.file(`sys/fs/btrfs/${uuid}/devices`), { recursive: true });
     await mkdir(this.file("sys/fs/btrfs/features"), { recursive: true });
     for (const member of members) {
       await this.link(`sys/fs/btrfs/${uuid}/devices/${member}`, `sys/class/block/${member}`);
+    }
+    if (devinfo === "none") return;
+    for (const [index, state] of devinfo.entries()) {
+      await this.put(
+        `sys/fs/btrfs/${uuid}/devinfo/${index + 1}/missing`,
+        state === "missing" ? "1\n" : "0\n",
+      );
     }
   }
 
@@ -253,14 +280,26 @@ class Host {
     return this;
   }
 
-  zpool(pool: string, guid: string, devices: readonly string[]): this {
+  /**
+   * A pool, as `zpool list -v -H -P` lists it: its own line, then a mirror of the given devices. A
+   * device may be a group name (`logs`, `cache`) or what zpool shows for one it can't open. `fails`
+   * makes the listing end with an error after it has printed.
+   */
+  zpool(
+    pool: string,
+    guid: string,
+    devices: readonly string[],
+    options: { fails?: boolean; withoutPoolLine?: boolean } = {},
+  ): this {
     const list = [
-      `${pool}\t100G\t1G\t99G\t-\t-\t0%\t1%\t1.00x\tONLINE\t-`,
+      ...(options.withoutPoolLine
+        ? []
+        : [`${pool}\t100G\t1G\t99G\t-\t-\t0%\t1%\t1.00x\tONLINE\t-`]),
       "\tmirror-0\t100G\t1G\t99G\t-\t-\t0%\t1%\t-\tONLINE",
     ]
       .concat(devices.map((device) => `\t${device}\t-\t-\t-\t-\t-\t-\t-\t-\tONLINE`))
       .join("\n");
-    this.pools.set(pool, { guid, list: `${list}\n` });
+    this.pools.set(pool, { fails: options.fails === true, guid, list: `${list}\n` });
     this.commands.add("zfs");
     this.commands.add("zpool");
     return this;
@@ -324,9 +363,10 @@ class Host {
     for (const [dataset, properties] of this.zfsProperties) {
       await this.put(`.fixture/zfs/${dataset.replaceAll("/", "%")}`, properties);
     }
-    for (const [pool, { guid, list }] of this.pools) {
+    for (const [pool, { fails, guid, list }] of this.pools) {
       await this.put(`.fixture/zpool/${pool}/guid`, `${guid}\n`);
       await this.put(`.fixture/zpool/${pool}/list`, list);
+      if (fails) await this.put(`.fixture/zpool/${pool}/list-fails`, "");
     }
     const bin = await mkdtemp(path.join(tmpdir(), "storage-encryption-bin-"));
     scratch.push(bin);
@@ -349,7 +389,7 @@ class Host {
       zpool: [
         "for last; do :; done",
         'd="$EKKLESIA_STORAGE_ENCRYPTION_ROOT/.fixture/zpool/$last"',
-        'case "$1" in get) cat "$d/guid" ;; list) cat "$d/list" ;; *) exit 1 ;; esac',
+        'case "$1" in get) cat "$d/guid" ;; list) cat "$d/list" && [[ ! -e "$d/list-fails" ]] ;; *) exit 1 ;; esac',
       ],
     } as const;
     for (const command of this.commands) {
@@ -422,6 +462,11 @@ function location(report: Report, id: string): Location {
   const found = report.locations.get(id);
   if (found === undefined) throw new Error(`no location ${id}`);
   return found;
+}
+
+/** A block device's device number, as a mount of it lists it. */
+async function devnoOf(host: Host, kname: string): Promise<string> {
+  return (await readFile(path.join(host.root, `sys/class/block/${kname}/dev`), "utf8")).trim();
 }
 
 /** A physical host whose root is ext4 on LUKS on a SATA partition, with the given UUIDs. */
@@ -734,6 +779,112 @@ describe("layers, judged all the way down", () => {
       result: "cannot-be-confirmed",
       detail: "unreadable",
     });
+  });
+
+  it("never judges btrfs by the devices it happens to find", async () => {
+    // Every device the kernel can reach is encrypted, so judged by those alone each would be detected.
+    const cases: readonly {
+      readonly name: string;
+      readonly devinfo: "none" | readonly ("missing" | "present")[];
+      readonly result: string;
+    }[] = [
+      { name: "every device listed", devinfo: ["present", "present"], result: "detected" },
+      {
+        name: "a device the kernel reports missing",
+        devinfo: ["present", "present", "missing"],
+        result: "cannot-be-confirmed",
+      },
+      {
+        name: "more devices than the kernel can reach",
+        devinfo: ["present", "present", "present"],
+        result: "cannot-be-confirmed",
+      },
+      { name: "a kernel too old to list them", devinfo: "none", result: "cannot-be-confirmed" },
+    ];
+    for (const { name, devinfo, result } of cases) {
+      const host = await Host.create();
+      await host.disk("sda", "ata", { wwid: "naa.a" });
+      await host.disk("sdb", "ata", { wwid: "naa.b" });
+      await host.crypt("dm-0", "luks-a", await host.partition("sda", 1, "a1"));
+      await host.crypt("dm-1", "luks-b", await host.partition("sdb", 1, "b1"));
+      await host.btrfs("bbbb-btrfs", ["dm-0", "dm-1"], devinfo);
+      await host.mount("/", "btrfs", { source: "/dev/mapper/luks-a" });
+      const found = location(await host.run(["data", "/"]), "data");
+      if (result === "detected") {
+        expect(found, name).toMatchObject({ result, detail: "dm-crypt" });
+        expect(found.identity, name).toMatch(/^sha256:/u);
+      } else {
+        expect(found, name).toMatchObject({ result, detail: "unreadable", identity: "unstable" });
+      }
+    }
+  });
+
+  it("never judges a ZFS pool by a device listing that failed or could not be read in full", async () => {
+    async function pool(
+      devices: readonly string[],
+      options: { encryption?: string; fails?: boolean; withoutPoolLine?: boolean } = {},
+    ): Promise<Location> {
+      const host = await Host.create();
+      const encryption = options.encryption ?? "off";
+      host
+        .zfs("tank/ekklesia", encryption, encryption === "off" ? "-" : "available")
+        .zpool("tank", "1234", devices, options);
+      await host.disk("sda", "ata", { wwid: "naa.a" });
+      await host.disk("sdb", "ata", { wwid: "naa.b" });
+      await host.crypt("dm-0", "luks-a", await host.partition("sda", 1, "a1"));
+      await host.crypt("dm-1", "luks-b", await host.partition("sdb", 1, "b1"));
+      await host.mount("/", "zfs", { source: "tank/ekklesia" });
+      return location(await host.run(["data", "/"]), "data");
+    }
+    const encrypted = ["/dev/mapper/luks-a", "/dev/mapper/luks-b"];
+    const whole = await pool(encrypted);
+    expect(whole).toMatchObject({ result: "detected", detail: "dm-crypt" });
+    expect(whole.identity).toMatch(/^sha256:/u);
+    const unreadable = {
+      result: "cannot-be-confirmed",
+      detail: "unreadable",
+      identity: "unstable",
+    };
+    // zpool printed the encrypted devices it could, then failed.
+    expect(await pool(encrypted, { fails: true }), "failed").toMatchObject(unreadable);
+    // A device zpool cannot open, which it shows by its GUID.
+    expect(await pool([...encrypted, "8392017465522093"]), "by GUID").toMatchObject(unreadable);
+    // A listing that is not of the pool asked about.
+    expect(await pool(encrypted, { withoutPoolLine: true }), "no pool line").toMatchObject(
+      unreadable,
+    );
+    // Native encryption is still detected; only the identity is unstable without the devices.
+    const native = await pool(encrypted, { encryption: "aes-256-gcm" });
+    expect(native).toMatchObject({ result: "detected", detail: "zfs-native" });
+    expect(native.identity).toMatch(/^sha256:/u);
+    expect(await pool(encrypted, { encryption: "aes-256-gcm", fails: true })).toMatchObject({
+      result: "detected",
+      detail: "zfs-native",
+      identity: "unstable",
+    });
+  });
+
+  it("judges every device a ZFS pool stores on: log and cache devices, and files", async () => {
+    async function pool(devices: readonly string[]): Promise<Location> {
+      const host = await Host.create();
+      await encryptedRoot(host);
+      await plainDisk(host, "/srv/plain");
+      await host.touch("/var/pool/a.img");
+      await host.touch("/var/pool/b.img");
+      await host.touch("/srv/plain/c.img");
+      host.zfs("tank/ekklesia", "off", "-").zpool("tank", "1234", devices);
+      await host.mount("/tank", "zfs", { source: "tank/ekklesia" });
+      return location(await host.run(["data", "/tank"]), "data");
+    }
+    expect(await pool(["/var/pool/a.img", "/var/pool/b.img"])).toMatchObject({
+      result: "detected",
+      detail: "dm-crypt",
+    });
+    expect((await pool(["/var/pool/a.img", "/srv/plain/c.img"])).result).toBe("not-encrypted");
+    for (const group of ["logs", "cache", "special"]) {
+      const found = await pool(["/var/pool/a.img", "/var/pool/b.img", group, "/dev/sdb1"]);
+      expect(found.result, group).toBe("not-encrypted");
+    }
   });
 
   it("judges a loop device by the file behind it", async () => {
@@ -1074,9 +1225,148 @@ describe("a location's identity", () => {
 
   it("is unstable when a filesystem has no UUID to bind to", async () => {
     const host = await Host.create();
-    await host.disk("sda", "ata");
+    await host.disk("sda", "ata", { wwid: "naa.a" });
     const devno = await host.crypt("dm-0", "luks", await host.partition("sda", 1, "a1"));
     await host.mount("/", "ext4", { devno, source: "/dev/mapper/luks" });
-    expect(location(await host.run(["data", "/"]), "data").identity).toBe("unstable");
+    expect(location(await host.run(["data", "/"]), "data")).toMatchObject({
+      result: "detected",
+      identity: "unstable",
+    });
+  });
+
+  /** ext4 on a partition of a SATA disk with the identifiers given, on a host with no hypervisor. */
+  async function plainRoot(
+    disk: { byId?: string; serial?: string; wwid?: string },
+    partuuid: string | null = "a1",
+  ): Promise<Location> {
+    const host = await Host.create();
+    await host.disk("sda", "ata", disk);
+    const partition = await host.partition("sda", 1, partuuid ?? undefined);
+    await host.fsUuid(partition, "fs-a");
+    await host.mount("/", "ext4", {
+      devno: await devnoOf(host, partition),
+      source: `/dev/${partition}`,
+    });
+    return location(await host.run(["data", "/"]), "data");
+  }
+
+  it("binds a disk by its WWID or serial, and is unstable without one, though the disk is judged", async () => {
+    const byWwid = await plainRoot({ wwid: "naa.5000c500a1b2c3d4" });
+    const bySerial = await plainRoot({ serial: "S3Z9NB0K123456" });
+    const otherSerial = await plainRoot({ serial: "S3Z9NB0K654321" });
+    for (const found of [byWwid, bySerial, otherSerial]) {
+      expect(found).toMatchObject({ result: "not-encrypted", detail: "no-encryption-layer" });
+      expect(found.identity).toMatch(/^sha256:/u);
+    }
+    expect(new Set([byWwid.identity, bySerial.identity, otherSerial.identity]).size).toBe(3);
+    // Neither a missing identifier nor a by-id name, which can be only a model, is hashed instead.
+    for (const disk of [{}, { byId: "ata-ACME_SSD_1TB" }]) {
+      expect(await plainRoot(disk), JSON.stringify(disk)).toMatchObject({
+        result: "not-encrypted",
+        detail: "no-encryption-layer",
+        identity: "unstable",
+      });
+    }
+  });
+
+  it("is unstable when a partition has no PARTUUID: its number is no identifier", async () => {
+    expect(await plainRoot({ wwid: "naa.a" }, null)).toMatchObject({
+      result: "not-encrypted",
+      identity: "unstable",
+    });
+  });
+
+  it("is unstable when a RAID array has no UUID, and still judges every member", async () => {
+    for (const uuid of ["a1b2:c3d4", undefined]) {
+      const host = await Host.create();
+      const members: string[] = [];
+      for (const [index, disk] of ["sda", "sdb"].entries()) {
+        await host.disk(disk, "ata", { wwid: `naa.${disk}` });
+        await host.crypt(
+          `dm-${index}`,
+          `luks-${index}`,
+          await host.partition(disk, 1, `${disk}-1`),
+        );
+        members.push(`dm-${index}`);
+      }
+      const devno = await host.virtual("md0", members);
+      if (uuid !== undefined) await host.mdUuid("md0", uuid);
+      await host.fsUuid("md0", "fs-md");
+      await host.mount("/", "ext4", { devno, source: "/dev/md0" });
+      const found = location(await host.run(["data", "/"]), "data");
+      expect(found, String(uuid)).toMatchObject({ result: "detected", detail: "dm-crypt" });
+      expect(found.identity, String(uuid)).toMatch(
+        uuid === undefined ? /^unstable$/u : /^sha256:/u,
+      );
+    }
+  });
+
+  it("still detects dm-crypt on a device-mapper device with no UUID, with an unstable identity", async () => {
+    for (const layout of ["crypt", "lvm-on-crypt", "crypt-on-lvm"] as const) {
+      const host = await Host.create();
+      await host.disk("sda", "ata", { wwid: "naa.a" });
+      const partition = await host.partition("sda", 1, "a1");
+      let devno: string;
+      if (layout === "crypt") devno = await host.crypt("dm-0", "bare", partition, "");
+      else if (layout === "lvm-on-crypt") {
+        await host.crypt("dm-0", "luks", partition);
+        devno = await host.linear("dm-1", "bare", "dm-0", "");
+      } else {
+        await host.linear("dm-0", "bare", partition, "");
+        devno = await host.crypt("dm-1", "luks", "dm-0");
+      }
+      await host.fsUuid(layout === "crypt" ? "dm-0" : "dm-1", "fs-a");
+      await host.mount("/", "ext4", { devno, source: "/dev/mapper/x" });
+      expect(location(await host.run(["data", "/"]), "data"), layout).toMatchObject({
+        result: "detected",
+        detail: "dm-crypt",
+        identity: "unstable",
+      });
+    }
+  });
+
+  it("identifies dm-crypt by the storage beneath it too, not only by its own UUID", async () => {
+    // A plain mapping's UUID holds only its name, so the disk beneath must decide its identity.
+    async function plainMapping(disk: { serial?: string; wwid?: string }): Promise<Location> {
+      const host = await Host.create();
+      await host.disk("sda", "ata", disk);
+      const devno = await host.crypt(
+        "dm-0",
+        "cryptdata",
+        await host.partition("sda", 1, "a1"),
+        "CRYPT-PLAIN-cryptdata",
+      );
+      await host.fsUuid("dm-0", "fs-a");
+      await host.mount("/", "ext4", { devno, source: "/dev/mapper/cryptdata" });
+      return location(await host.run(["data", "/"]), "data");
+    }
+    const first = await plainMapping({ wwid: "naa.first" });
+    const moved = await plainMapping({ wwid: "naa.second" });
+    expect(first.identity).toMatch(/^sha256:/u);
+    expect(moved.identity).toMatch(/^sha256:/u);
+    expect(moved.identity).not.toBe(first.identity);
+    expect(await plainMapping({})).toMatchObject({ result: "detected", identity: "unstable" });
+  });
+
+  it("is unstable over a stacked device it reads no identifier for", async () => {
+    const host = await Host.create();
+    await host.disk("sda", "ata", { wwid: "naa.a" });
+    await host.crypt("dm-0", "luks", await host.partition("sda", 1, "a1"));
+    const devno = await host.virtual("bcache0", ["dm-0"]);
+    await host.fsUuid("bcache0", "fs-a");
+    await host.mount("/", "ext4", { devno, source: "/dev/bcache0" });
+    expect(location(await host.run(["data", "/"]), "data")).toMatchObject({
+      result: "detected",
+      identity: "unstable",
+    });
+  });
+
+  it("never takes a path's own name for a sign of an unstable identity", async () => {
+    const host = await Host.create();
+    await encryptedRoot(host);
+    await host.path("/srv/unstable");
+    const found = location(await host.run(["data", "/srv/unstable"]), "data");
+    expect(found).toMatchObject({ result: "detected" });
+    expect(found.identity).toMatch(/^sha256:/u);
   });
 });
