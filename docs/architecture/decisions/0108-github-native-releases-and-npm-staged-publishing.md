@@ -6,7 +6,9 @@
   - D1 to D4 and D7 to D9 approved with corrections;
   - D5 and D6 not approved;
   - D13 approved the same day: the first npm release targets Core 0.2.11. Its timing is a separate
-    decision, and publication is not authorized.
+    decision, and publication is not authorized;
+  - D15 approved the same day: from the first release, installers require an attestation made by the
+    release workflow (§17).
 
   The decisions marked *(proposed)* below await the maintainer. Publishing stays disabled (ADR 0105
   §3) until the maintainer authorizes enabling it and approves the first release.
@@ -203,8 +205,8 @@ version is spent, and the fix ships in the next patch.
 
 - install no dependency and run no package lifecycle script;
 - restore no cache;
-- use only GitHub's checkout, artifact, setup-node and create-github-app-token actions, each pinned
-  by commit.
+- use only GitHub's checkout, artifact, setup-node, create-github-app-token and (in `finalize`)
+  attest-build-provenance actions, each pinned by commit.
 
 npm 11.21.3 is fetched as its single, self-contained tarball and checked against its published
 sha512 before it runs. Every npm call runs with `--ignore-scripts` and an empty, temporary npmrc,
@@ -272,10 +274,10 @@ subjects, which now read GitHub's merge and squash subjects.
 - Unchanged: exact versions only, pre-releases only with `PRERELEASE=yes`, the tag and release
   branch must name the checkout's commit, and the manifest must name it too. New: the release must
   be published and immutable. A stale read is refused, not retried forever.
-- Trust ends at GitHub and its TLS, documented in `docs/development/security.md` and
-  `deploy/README.md`. Anyone with Write on this repository can publish a release on an existing tag
-  (§17), so D15 decides whether the first release already requires an attestation made by the
-  release workflow (#7).
+- From the first release (D15, §17), the installer requires the release workflow's attestation for
+  the release manifest and every asset it downloads, verified with a pinned verifier and trust root
+  before anything else is trusted. A release that carries none, or one made by another identity, is
+  refused (#7). The SHA-256 digests stay as a second check.
 
 ### 12. First-party module compatibility without an override (maintainer: D5 not approved; proposed: D12)
 
@@ -352,7 +354,7 @@ Not decided here:
 - Signage's next platform floor (D14), decided in the pull request that moves Signage to the npm
   packages.
 
-### 17. What GitHub's Write role still allows (maintainer: residual authority; proposed: D15)
+### 17. What GitHub's Write role still allows (maintainer: residual authority, D15)
 
 Write on this repository, which the shared automation account and every other collaborator may hold,
 includes release management that no ruleset removes. Tag protection alone does not prevent every
@@ -370,16 +372,14 @@ release-related mutation. Each remaining authority, and the defense:
 | Delete workflow artifacts, read logs | A deleted artifact stops a resume | Availability only: `prepare` seals byte-identical output again. Logs and summaries hold no secret. |
 | Change environments, their secrets, rulesets or Actions settings | None | These need admin. |
 
-*(proposed, D15)* Whether the first release already requires a workflow-made attestation:
-
-- **(a) Recommended.** After `verify` passes, `finalize` signs a build-provenance attestation for
-  the release manifest and every asset with the workflow's identity (`release.yml@refs/heads/main`,
-  Sigstore), attaches it, then publishes. The installer verifies it with a pinned verifier and trust
-  root before it trusts anything else (#7). A release published through Write alone then fails, and
-  so does one built by a run that never finished, because it is signed only after verification.
-- **(b)** The first release keeps D8 as decided: SHA-256 digests only, with the trust boundary
-  documented as "anyone with Write on this repository can publish a release installers accept",
-  until #7 lands.
+**From the first release, installers require an attestation made by the release workflow**
+(maintainer, D15). After `verify` passes, `finalize` signs a build-provenance attestation for the
+release manifest and every asset with the workflow's identity (`release.yml@refs/heads/main`,
+Sigstore), attaches it to the draft, then publishes. The installer verifies it with a pinned
+verifier and trust root before it trusts anything else (#7). A release published through Write alone
+then fails, and so does one built by a run that never finished, because it is signed only after
+verification. `finalize` therefore also needs `attestations: write`, and
+`actions/attest-build-provenance`, pinned by commit, joins the actions the privileged jobs may use.
 
 ## Consequences
 
@@ -421,6 +421,6 @@ release-related mutation. Each remaining authority, and the defense:
   configuration choose a release server.
 - **A real sandbox repository for tests.** Rejected: test tags on immutable releases are reserved
   forever, and CI would need a write token.
-- **GitHub's own release attestation as the installer's trust.** Not enough on its own: GitHub
-  signs whatever a writer published. An attestation made by the release workflow's identity is what
+- **GitHub's own release attestation as the installer's trust.** Not enough on its own: GitHub signs
+  whatever a writer published. An attestation made by the release workflow's identity is what
   separates a real release (D15).
