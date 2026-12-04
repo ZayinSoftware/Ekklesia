@@ -15,7 +15,10 @@
 /.github/release-maintainers.txt @jpeet1218
 /.github/earlier-releases.txt @jpeet1218
 /.github/first-party-modules.txt @jpeet1218
+/.github/first-party-module-releases.json @jpeet1218
 /scripts/release.ts @jpeet1218
+/scripts/release-github.ts @jpeet1218
+/scripts/release-module-ranges.ts @jpeet1218
 /scripts/release-version.ts @jpeet1218
 /scripts/publish-package-train.ts @jpeet1218
 /scripts/package-release.ts @jpeet1218
