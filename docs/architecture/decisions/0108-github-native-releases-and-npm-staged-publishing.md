@@ -16,8 +16,8 @@
     corrections before final acceptance, made in this revision: the placeholder against pre-release
     classification and `latest` (§7), the release authorization as the only statement an installer
     accepts (§18), unresolved releases decided by durable state rather than a draft, and attended
-    recovery of a release that cannot be completed (§19, requirement 6; §20). The choice among the
-    registry's options in §7 is the maintainer's; option A is written in as the recommendation.
+    recovery of a release that cannot be completed (§19, requirement 6; §20). Of the registry's
+    options in §7, the maintainer chose option A.
 
   Publishing stays disabled (ADR 0105 §3) until the maintainer authorizes enabling it and approves
   the first release. Nothing here authorizes a publication, a release, a tag, a settings change or a
@@ -210,7 +210,7 @@ If anything is missing or different, no dist-tag moves, nothing is authorized, a
 a draft. Resuming cannot cure a public version with wrong provenance, so the maintainer withdraws
 the version (§20). The version is spent, and the fix ships in the next patch.
 
-### 7. Dist-tags and placeholders (maintainer; corrected after review)
+### 7. Dist-tags and placeholders (maintainer: option A, chosen after review)
 
 **The problem.** Every release before 1.0 is a pre-release unless the maintainer says otherwise at
 dispatch (ADR 0070), so 0.2.11 is a pre-release by default. A pre-release never holds `latest`
@@ -245,7 +245,7 @@ classification is only the maintainer's `prerelease` input, sealed into the rele
 signed (§19, requirement 1). Nothing classifies 0.2.11 as a full release unless the maintainer does
 so explicitly (option C).
 
-**Option A is recommended and written in below.** The maintainer chooses in review.
+**The maintainer chose option A** (2026-12-04):
 
 - Staged versions carry `ekklesia-staging`, which is fixed at staging.
 - `finalize` moves one final tag, only after the whole train has verified and been authorized:
