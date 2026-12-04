@@ -10,7 +10,7 @@
   commit being released")
 - Amended by: [0108](0108-github-native-releases-and-npm-staged-publishing.md) (the sequence: the
   release branch and tag before any package; the publish job's credentials; where a draft's notes
-  come from)
+  come from; the `allow_incompatible_modules` override in the update below is removed, §12)
 - Supersedes, in part: `docs/development/releases.md`'s earlier process (a `chore(release): prepare X`
   pull request, a separate `Publish packages` workflow, and a tag made by hand afterwards), which is
   replaced by the workflow below. No other ADR changes.

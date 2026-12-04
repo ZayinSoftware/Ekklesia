@@ -20,7 +20,8 @@
     options in §7, the maintainer chose option A;
   - the maintainer's final review asked how an authorized version whose release was deleted, and
     whose original assets cannot be recovered, is recorded without losing its authorization or
-    blocking later releases: one authorization per version, and the `unavailable` record (§20).
+    blocking later releases: one authorization per version, and the `unavailable` record (§20). Its
+    review of the implementation also removed the module-ranges override (§12).
 
   Publishing stays disabled (ADR 0105 §3) until the maintainer authorizes enabling it and approves
   the first release. Nothing here authorizes a publication, a release, a tag, a settings change or a
@@ -29,7 +30,9 @@
 - Amends [0070](0070-one-workflow-releases.md):
   - the sequence: the release branch and tag are created before any package, not after;
   - the publish job's credentials;
-  - where a draft's notes come from.
+  - where a draft's notes come from;
+  - its update on first-party module ranges: the `allow_incompatible_modules` override is removed
+    (§12).
 - Details [0105](0105-github-is-the-development-home.md) §3: the GitHub-native publishing it
   requires. Publishing stays disabled until the maintainer enables it.
 - Decides what 0105 §4 left open: the first release made on GitHub is 0.2.11 (D13), and the planner
@@ -382,7 +385,13 @@ record only when it is higher than every verified GitHub release of that module,
 an archived release, never as one qualified again. An unverified release never supersedes it, and a
 record that conflicts with another record, or with a verified release of the same version, is
 refused. The module's repository must still be readable: if its releases can't be listed, the gate
-refuses. `allow_incompatible_modules` stays as the documented override and is not needed for this.
+refuses.
+
+**There is no override** (maintainer review, 2026-12-04). The `allow_incompatible_modules` input that
+ADR 0070's update added is removed, with its environment variable, its command-line handling and
+its documentation. No input, variable or flag lets a release pass a module that excludes it, or one
+whose release cannot be read or verified. The fix is always a release of the module whose range
+admits the version, made first.
 
 ### 13. Earlier releases bound the next version (maintainer: D9)
 
