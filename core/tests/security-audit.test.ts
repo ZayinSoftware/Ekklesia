@@ -434,6 +434,8 @@ describe("Core's action schemas", () => {
       "role.create": ["scopeType:identifier"],
       "role.unarchive": [],
       "role.update": ["change:enum", "scopeType:identifier"],
+      // ADR 0102 §9: which field of the church's identity changed, never its value.
+      "settings.identity.update": ["field:enum", "change:enum"],
     });
   });
 
