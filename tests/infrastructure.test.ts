@@ -96,9 +96,10 @@ describe("development infrastructure", () => {
     // After verify, never beside it: verify runs alone first (issue #180, tests/ci-independence.test.ts).
     expect(migration?.needs).toBe("verify");
     expect(migration?.["timeout-minutes"]).toBe(25);
-    // The installer's whole acceptance suite takes 23 to 38 minutes on the shared runner (#345): its
-    // limit is raised to 60, never its coverage reduced.
-    expect(workflow.jobs?.installer?.["timeout-minutes"]).toBe(60);
+    // The installer's whole acceptance suite took 23 to 38 minutes as one job (#345), so it runs as
+    // three parts at once (tests/ci-installer-parts.test.ts), each well within its limit; no coverage
+    // is reduced for time.
+    expect(workflow.jobs?.["installer-part"]?.["timeout-minutes"]).toBe(30);
     expect(migrationActions).toEqual(verifyActions);
     expect(migrationCommands).toContain("pnpm install --frozen-lockfile");
     expect(migrationCommands).toContain("pnpm test:migrations:integration");
