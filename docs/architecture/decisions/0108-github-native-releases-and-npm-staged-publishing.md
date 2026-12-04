@@ -58,9 +58,11 @@ What the new hosts offer, and what they require (read 2026-12-04):
     npm's documentation does not say which dist-tag it gets. Projects that created packages this way
     in October and November 2026 record that it held `latest`, so installing without a version got
     an empty package until `latest` was moved (§7).
-  - A dist-tag can be added to, or moved to, any published version. `npm install <pkg>` without a
-    version installs `latest`. Removing `latest` is not documented, and this design never relies on
-    it.
+  - A dist-tag can be added to, or moved to, any published version. Removing `latest` is not
+    documented, and this design never relies on it.
+  - npm's documentation says `npm install <pkg>` without a version installs `latest`. Checked
+    against a local registry on 2026-12-04, npm 11.21.3 passes over a deprecated `latest` to the
+    newest version that is not deprecated, and pnpm 11 installs `latest` itself.
   - `npm deprecate` has no OIDC path. OIDC dist-tag changes need npm 11.21.0 or later. Node 24.18.0
     bundles npm 11.16.0.
   - npm 11.21.3's own source shows that `stage publish` accepts a tarball, prints the stage ID with
@@ -224,7 +226,8 @@ placeholder for every 0.x release, without the ADR saying so.
 
 - A dist-tag can be added to, or moved to, any published version, by the first publication's token
   or, from npm 11.21.0, by OIDC ("Allow npm dist-tag").
-- `npm install <pkg>` with no version installs `latest`.
+- Without a version, pnpm installs `latest`. npm does too, unless `latest` is deprecated, when it
+  takes the newest version that is not deprecated (Context).
 - A version or a range never matches `0.0.0-stage`. It is a semver pre-release below every real
   version, and version checks accept only `MAJOR.MINOR.PATCH`. Ranges such as Signage's
   `>=0.2.6 <0.3.0` and exact pins are therefore unaffected by where `latest` is.
@@ -236,7 +239,7 @@ That leaves three options for a package with no full release yet:
 
 | Option | `npm install @ekklesia/<pkg>` with no version | What it costs |
 | --- | --- | --- |
-| **A.** `latest` stays on the deprecated placeholder until the first full release. Each pre-release moves its own tag, `next`, forward. | The empty placeholder, with a deprecation message pointing to `@next` and to exact versions | A bare install is useless until the first full release. Every rule stays as approved. |
+| **A.** `latest` stays on the deprecated placeholder until the first full release. Each pre-release moves its own tag, `next`, forward. | pnpm: the empty placeholder, with a deprecation message pointing to `@next` and to exact versions. npm: the newest pre-release, because it passes over a deprecated `latest` | A bare pnpm install is useless until the first full release. Every rule stays as approved. |
 | **B.** While no full release exists, `latest` may move forward onto a pre-release. | The newest pre-release, with nothing on npm saying it is one | An exception to "a pre-release never holds `latest`", in place until the first full release. |
 | **C.** The maintainer classifies 0.2.11 as a full release when dispatching it. | 0.2.11 | Installers then accept 0.2.11 without `PRERELEASE=yes`. It is a product decision about 0.2.11, not a fix for the registry. |
 
@@ -261,6 +264,10 @@ so explicitly (option C).
   every placeholder, using the token since deprecation has no OIDC path, as: "placeholder created by
   npm staged publishing, not a release; install an exact version, or @next for the newest
   pre-release". The first full release moves `latest` off it.
+- The module guide documents how to install: an exact version, `@next`, or a range. Ekklesia's
+  pre-releases have ordinary numeric versions such as `0.2.11`, so a range such as `^0.2.11`
+  selects them like any other version, wherever `latest` is. `pnpm test:package-publication`
+  installs a pre-release each of these ways, with npm and with pnpm.
 - npm's placeholders never count as a release, because version checks accept only
   `MAJOR.MINOR.PATCH`.
 - A placeholder, a partial train or an unverified package never becomes the intended public release.
@@ -816,8 +823,9 @@ version. Anyone who installs one of its packages from npm by exact version sees 
 - Each release App's private key is a long-lived secret. It is held only by its repository's
   `release` environment and rotated by the maintainer. Each App holds `contents: write` on its own
   repository only.
-- While no full release exists, installing a package without a version gets npm's deprecated
-  placeholder (§7, option A). Exact versions and ranges are unaffected.
+- While no full release exists, a bare `pnpm add` of a package gets npm's deprecated placeholder,
+  and a bare `npm install` gets the newest pre-release (§7, option A). An exact version, `@next`
+  and a range get the pre-release.
 - A version the maintainer withdraws stays public on npm, deprecated, and is never released on
   GitHub (§20). Nothing is unpublished.
 - A first install needs one more operator step: verifying the release manifest with the pinned
