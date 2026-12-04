@@ -1752,8 +1752,8 @@ These need Docker and build images locally; nothing is pushed or published.
   `EKKLESIA_SMOKE_PLATFORM_VERSION` chooses another version.
 
   See [deploy/README.md](../../deploy/README.md#testing-this-deployment).
-- `pnpm test:installer` (`scripts/test-installer.sh`, CI `installer`, a required check:
-  `CI / installer (pull_request)` in `main`'s branch protection) tests the installer,
+- `pnpm test:installer` (`scripts/test-installer.sh`, CI `installer-part` and `installer`, a
+  required check: `CI / installer (pull_request)` in `main`'s branch protection) tests the installer,
   `deploy/ekklesia-install` (ADR 0102 slice S1), on disposable instances. It tests the **committed**
   state of the checkout, a shallow clone of `HEAD`, which the installer builds and runs from. It runs
   the installer in a harness container (`scripts/installer-harness.Dockerfile`) that sees the Docker
@@ -1849,6 +1849,15 @@ These need Docker and build images locally; nothing is pushed or published.
 
     It leaves nothing behind but the lock file after interruptions at four points, and refuses once
     an owner exists.
+
+  CI runs the suite in three parts at once, one `installer-part` job each, on its own runner:
+  `lifecycle` (the refusals, instance A killed at every step, B beside it, credentials and limits,
+  discard, and the damaged installation), `builder` (the image builder), and `releases` (release
+  composition, first modules, first use, and networking). Each part makes every instance it uses.
+  The required check is `installer`, which passes only when all three parts have, so branch
+  protection names one check. `EKKLESIA_INSTALLER_PART=builder pnpm test:installer` runs one part;
+  without it, every part runs in one go, as CI ran it before the split. Each part prints its
+  duration and its number of installer runs, and the parts' runs add up to one full run's.
 
   It prints the services' memory peaks under their limits.
 
