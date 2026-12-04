@@ -72,8 +72,7 @@ new_loop() { # new_loop <name> <MiB>: sets $loop to a loop device over a new fil
 }
 
 open_crypt() { # open_crypt <device> <name>: plain dm-crypt with the fixed key
-  cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 \
-    --key-file "$work/key" --keyfile-size 64 "$1" "$2"
+  cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 --key-file "$work/key" "$1" "$2"
   mappings+=("$2")
 }
 
@@ -132,7 +131,7 @@ grep -q $'^host\tvirtualization=[a-z]*\tcontainer=no$' <<<"$report" &&
   pass "not judged to be inside a container" || fail "judged to be inside a container on the runner itself"
 
 base_result="$(field base 1)"
-majmin="$(findmnt -n -o MAJ:MIN -T "$work")"
+majmin="$(findmnt -n -o MAJ:MIN -T "$work" | tr -d '[:space:]')" # findmnt pads the column
 if [[ "${majmin%%:*}" != 0 && -e "/dev/block/$majmin" ]]; then
   if lsblk -s -n -o TYPE "/dev/block/$majmin" | grep -qx crypt; then
     [[ "$base_result" == detected ]] && pass "this disk has dm-crypt beneath it, and is detected" ||
