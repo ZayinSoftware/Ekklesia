@@ -683,6 +683,25 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
   });
 });
 
+describe("an installation made with an existing proxy by S3a part 1, re-run by this installer (ADR 0102 S3)", () => {
+  it("keeps its recorded networking, ingress overlay, proxy routes and step inputs, same and split origins", async () => {
+    const fixture = path.join(repositoryRoot, "tests", "fixtures", "installer-existing-proxy");
+    const { stdout } = await execFileAsync(
+      "bash",
+      [path.join(fixture, "probe.sh"), installerPath],
+      {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    );
+    // golden.txt is what the installer on main at 569ba12 (S3a part 1) printed from the same inputs and
+    // the `network` file it recorded. A difference means an installation made with PROXY=existing would
+    // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
+    // by the next run.
+    expect(stdout).toBe(await readFile(path.join(fixture, "golden.txt"), "utf8"));
+  });
+});
+
 describe("the installer's networking checks, with Docker and the host stubbed (ADR 0104)", () => {
   /** Runs a script with the installer's functions loaded (its final `main "$@"` dropped). */
   async function withInstaller(script: string): Promise<{ code: number; output: string }> {
