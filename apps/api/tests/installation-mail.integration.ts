@@ -464,11 +464,23 @@ describe.sequential("Settings → Email against two relays, without a restart", 
     expect(relayA.received).toHaveLength(1);
     expect(relayA.received[0]?.to).toEqual([ownerEmail]);
     expect(relayA.received[0]?.data).toContain("Subject: Test message");
+    // No sender name in the settings and no church name yet: the address alone.
+    expect(relayA.received[0]?.data).toMatch(/^From: <?office@example\.test>?\r?$/mu);
     expect(relayA.authenticated).toEqual([RELAY_USER]);
     expect(relayB.received).toEqual([]);
   });
 
   it("saves relay B, keeping the password, and a password-reset email reaches B", async () => {
+    // The church's name, as Settings → Branding stores it: the sender name when the owner set none.
+    const admin = new Client({ connectionString: adminUrlFor(url) });
+    await admin.connect();
+    try {
+      await admin.query("UPDATE ekklesia_core_installation_identity SET name = $1", [
+        "Grace Fellowship",
+      ]);
+    } finally {
+      await admin.end().catch(() => undefined);
+    }
     const saved = await request("PUT", "/api/v1/installation/mail", {
       ...settingsFor(relayB),
       revision: revisionA,
@@ -480,6 +492,9 @@ describe.sequential("Settings → Email against two relays, without a restart", 
     expect(await requestReset()).toBe(200);
     expect(relayB.received).toHaveLength(1);
     expect(relayB.received[0]?.to).toEqual([ownerEmail]);
+    expect(relayB.received[0]?.data).toMatch(
+      /^From: "?Grace Fellowship"? <office@example\.test>\r?$/mu,
+    );
     // The kept password, never sent again by the browser, still authenticated.
     expect(relayB.authenticated).toEqual([RELAY_USER]);
     expect(relayA.received).toHaveLength(1);

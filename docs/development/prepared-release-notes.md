@@ -12,7 +12,8 @@ here is a version number: which release carries a change is decided when it is r
 restart, and send a fixed test message to the owner's own verified address, at most 3 an hour. A
 test reports whether the mail server **accepted** the message, not whether it reached the inbox. The
 Dashboard page that uses them follows separately. Host-configured mail (`EKKLESIA_SMTP_*`) still takes
-precedence and is shown read-only.
+precedence and is shown read-only. When the owner sets no sender name, Dashboard mail sends as the
+church's name once one is set, and with the address alone otherwise.
 
 The security audit gains `settings.mail.test` and `settings.mail.test.result`. No migration, and no
 permission or module contract changes.
