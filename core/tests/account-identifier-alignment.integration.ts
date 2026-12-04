@@ -563,7 +563,7 @@ describe.each(
     );
     // The digest table (one insert, two updates); the migration history (0024's row, and 0025's, the
     // audit index Dashboard mail's gate reads); and the audit, by the run's own `migrations.apply`
-    // record. Nothing else.
+    // records. Nothing else.
     expect(changed.sort()).toEqual([
       "ekklesia_core_migrations",
       "ekklesia_core_security_audit",
@@ -577,7 +577,8 @@ describe.each(
       "SELECT action FROM ekklesia_core_security_audit WHERE position > $1 ORDER BY position",
       [auditBefore[0]?.position],
     );
-    expect(added.map((row) => row.action)).toEqual(["migrations.apply"]);
+    // One `migrations.apply` record per migration applied: 0024's and 0025's.
+    expect(added.map((row) => row.action)).toEqual(["migrations.apply", "migrations.apply"]);
     // Every record written before the run is exactly as it was; the chain's links are a table above.
     expect(await auditPrefix()).toEqual(prefixBefore);
     expect(prefixBefore[0]?.rows).toBeGreaterThan(0);
