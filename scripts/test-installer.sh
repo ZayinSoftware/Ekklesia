@@ -28,6 +28,11 @@
 #     no other database, no container running Ekklesia's code holds its credential, every service runs
 #     under its limit (one overridden), and no generated secret appears in any output, the record, the
 #     answers, the logs or the settings. Memory peaks under the limits are printed;
+#   - storage encryption is inspected on every run and reported, never required (ADR 0102 §16): the
+#     record, status, Doctor and the report agree, and the report reaches migrate alone, read-only,
+#     with no path or storage identity in it; an operator's verification needs its command and a
+#     location this host could judge, is never applied over an inspection that failed, and is revoked
+#     only by its command; an installation from before the report gains it with no container recreated;
 #   - discard refuses a mistyped name and a run without one, refuses when a credential is missing,
 #     works after an install interrupted at three points, leaves nothing behind and the other instance
 #     untouched, and refuses once an owner exists.
@@ -409,10 +414,12 @@ expect_output "instance A" "Required checks passed: database.roles, database.pri
 expect_output "instance A" "a DEVELOPMENT build of ${revision}, not a release"
 a_doctor="$(grep -E '^ +Result:' <<<"$output")"
 pass "instance A converged: Doctor ${a_doctor##*Result: } with every required check passing"
+a_inspected="$(hrun head -n 1 "${state_root}/${a}/storage-encryption.inspection")"
 
 step "Instance A: a re-run changes nothing"
 before="$(instance_state "$a")"
 installer a-rerun 3 install --answers "${stage}/answers/a.env"
+a_rerun_output="$output"
 after="$(instance_state "$a")"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || fail "the re-run changed something."
 [[ "$(grep -c 'done, and verified again' <<<"$output")" == 14 ]] || fail "the re-run did not verify every step again."
@@ -425,6 +432,97 @@ expect_output "an unexpected module" "module storage holds stray, which this ins
 expect_output "an unexpected module" "The installer never repairs, replaces or adopts module storage; nothing was changed."
 hrun rmdir "${state_root}/${a}/modules/stray"
 pass "no modules is a selection recorded explicitly: a module in storage the record does not name is refused"
+
+# --- Storage encryption: reported, never required (ADR 0102 §16, S10c) ---------------------------
+
+step "Storage encryption on instance A: inspected on every run, reported, never required"
+# The installer runs in the harness's container here, which cannot see the host's storage: every
+# location it inspects is cannot be confirmed (inside-container), and every install above still
+# succeeded. That a verification applies over the identity it was recorded against, and is void once
+# that changes, is proved by the report builder's own tests (tests/storage-encryption-report.test.ts);
+# that the identity survives a remount and changes with a new filesystem, on a real kernel (CI
+# `storage-encryption`).
+a_reinspected="$(hrun head -n 1 "${state_root}/${a}/storage-encryption.inspection")"
+[[ "$a_inspected" == "inspected "* && "$a_reinspected" == "inspected "* && "$a_inspected" != "$a_reinspected" ]] ||
+  fail "the re-run did not inspect the storage again, with its own time."
+a_inspected_at="${a_reinspected#inspected }"
+hrun jq -e --arg at "$a_inspected_at" '.storageEncryption.detectedAt == $at
+  and ([.storageEncryption.locations[].id] == ["docker", "configuration", "data", "audit-key", "swap", "backup-share"])
+  and ([.storageEncryption.locations[] | select(.id != "backup-share") | [.result, .detail]]
+    | all(. == ["cannot-be-confirmed", "inside-container"]))
+  and .storageEncryption.summary == "cannot-be-confirmed" and .storageEncryption.verifications == []' \
+  "${state_root}/${a}/installation.json" >/dev/null || fail "the record does not hold the re-run's inspection of every location."
+host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
+output="$a_rerun_output"
+expect_output "the re-run" "==> storage encryption: inspecting the storage under each location (reported, never required)"
+expect_output "the re-run" "Storage encryption: cannot be confirmed, as inspected at ${a_inspected_at}. Doctor shows each location."
+# Doctor's storage.encryption check: its summary, and its details below it (indented further).
+a_doctor_output="$(sed -n '/^==> \[[0-9]*\/[0-9]*\] doctor:/,/^==> \[[0-9]*\/[0-9]*\] owner:/p' <<<"$output" |
+  awk '/Storage encryption: [0-9]+ of/ { on = 1; print; next } on && /^        / { print; next } { on = 0 }')"
+for line in "Storage encryption: 5 of 5 local locations not confirmed (last recorded inspection)" \
+  "As the installer last recorded it, at ${a_inspected_at}." \
+  "Docker's data root and the database and object-storage volumes: unverified, cannot be confirmed (inspected from inside a container)." \
+  "Backup share: not counted (no backup share is configured)."; do
+  grep -qF -- "$line" <<<"$a_doctor_output" || fail "Doctor does not say: ${line}"
+done
+if grep -q -e "$stage" -e sha256: -e /dev/ <<<"$a_doctor_output"; then
+  fail "a path or a storage identity reached Doctor's output."
+fi
+installer a-status 0 status --answers "${stage}/answers/a.env"
+expect_output "status" "Storage encryption: cannot be confirmed, as last inspected on ${a_inspected_at} (reported, never required)"
+for location in docker configuration data audit-key swap; do
+  grep -qE "^  ${location} +cannot be confirmed \(inside-container\)$" <<<"$output" || fail "status does not show ${location}."
+done
+grep -qE "^  backup-share +cannot be confirmed \(not-configured\)$" <<<"$output" || fail "status does not show the backup share."
+pass "every run inspects again and records when; the record, status and Doctor show every location and that time, Doctor no path or identity"
+
+step "Storage encryption on instance A: an operator's verification, attended and never kept over a failed inspection"
+confirm=(confirm storage-encryption --answers "${stage}/answers/a.env")
+installer a-confirm-in-container 1 "${confirm[@]}" --location data --by "A. Operator" --how "Encryption at rest is on in the hypervisor's console"
+expect_output "a verification inside a container" "the storage under data could not be inspected from here (inside-container), so a verification cannot be bound to it; nothing was recorded."
+hrun test ! -e "${etc_root}/${a}/storage-encryption.verifications" || fail "a refused verification was recorded."
+installer a-confirm-backup-share 1 "${confirm[@]}" --location backup-share --by "A. Operator" --how "Checked"
+expect_output "the backup share" "--location is one of: docker configuration data audit-key swap. The backup share is never inspected from this host."
+installer a-confirm-padded 1 "${confirm[@]}" --location data --by " A. Operator" --how "Checked"
+expect_output "padded words" "--by is one line of printable ASCII, at most 120 characters, with no space at either end."
+installer a-confirm-no-how 64 "${confirm[@]}" --location data --by "A. Operator"
+installer a-confirm-revoke-words 64 "${confirm[@]}" --location data --revoke --by "A. Operator"
+installer a-confirm-other 64 confirm passwords --answers "${stage}/answers/a.env" --location data --by "A. Operator" --how "Checked"
+# As one recorded on a host that could inspect the storage under data: here it is never applied.
+printf 'data\tsha256:%s\t2026-01-01T00:00:00Z\tA. Operator\tSelf-encrypting drive, checked with its tool\n' \
+  "$(printf '%064d' 0)" | put "${etc_root}/${a}/storage-encryption.verifications"
+installer a-confirm-recorded 1 "${confirm[@]}" --location data --by "B. Operator" --how "Checked again"
+expect_output "a recorded verification" "an independent verification of data is already recorded. Replace it with --replace, or remove it with --revoke; nothing was changed."
+installer a-confirm-replace 1 "${confirm[@]}" --location data --by "B. Operator" --how "Checked again" --replace
+expect_output "replacing it inside a container" "the storage under data could not be inspected from here (inside-container)"
+hrun grep -qF "A. Operator" "${etc_root}/${a}/storage-encryption.verifications" || fail "a refused replacement removed the recorded verification."
+hrun jq -e '(.storageEncryption.verifications == [{location: "data", state: "inspection-failed",
+    confirmedAt: "2026-01-01T00:00:00Z", by: "A. Operator", how: "Self-encrypting drive, checked with its tool"}])
+  and ([.storageEncryption.locations[] | select(.id == "data")] == [{id: "data", result: "cannot-be-confirmed", detail: "inside-container"}])' \
+  "${state_root}/${a}/installation.json" >/dev/null || fail "a verification was applied over an inspection that could not judge its location."
+host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
+installer a-status-recorded 0 status --answers "${stage}/answers/a.env"
+expect_output "status" "Verification of data by A. Operator, recorded 2026-01-01T00:00:00Z: not applied: the last inspection could not judge the location, or was made before it"
+installer a-revoke 0 "${confirm[@]}" --location data --revoke
+expect_output "revoking" "The independent verification of data is revoked."
+hrun test ! -e "${etc_root}/${a}/storage-encryption.verifications" || fail "the revoked verification is still recorded."
+hrun jq -e '.storageEncryption.verifications == []' "${state_root}/${a}/installation.json" >/dev/null ||
+  fail "the record still lists the revoked verification."
+installer a-revoke-again 1 "${confirm[@]}" --location data --revoke
+expect_output "revoking again" "no independent verification of data is recorded; nothing was changed."
+pass "a verification needs the command, a location inspected here, and words within their limits; one is never replaced unasked, never applied over a failed inspection, and is revoked only by the command"
+
+step "An installation from before the report: the next run adds it, and recreates no container"
+# What an installation made before S10c holds: resources.yaml without the report's mount, the steps
+# whose inputs include that file recorded with its old inputs, and no inspection or report.
+a_containers="$(instance_state "$a" | grep '^/')"
+host before-the-report "${etc_root}/${a}" "${state_root}/${a}"
+installer a-before-the-report 3 install --answers "${stage}/answers/a.env"
+expect_output "an installation from before the report" "==> [7/16] compose: Compose files"
+expect_output "an installation from before the report" "Storage encryption: 5 of 5 local locations not confirmed (last recorded inspection)"
+[[ "$(instance_state "$a" | grep '^/')" == "$a_containers" ]] || fail "adding the report recreated or restarted a container."
+host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
+pass "the next run writes the mount and the report, and every container keeps running as it was"
 
 fi # lifecycle
 if runs_part builder; then

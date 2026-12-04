@@ -65,6 +65,8 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
         "isolate-cluster.sh",
         "provision-database.sh",
         "remove-superuser-password.sh",
+        "storage-encryption-report.sh",
+        "storage-encryption.sh",
       ].sort(),
     );
   });
@@ -212,7 +214,9 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     expect(code).toContain('command docker "$@" {lock_fd}>&-');
     for (const line of code.split("\n")) {
       if (/(?:^|\s)(?:sh|bash) "\$scripts_directory\//u.test(line)) {
-        expect(line).toMatch(/without_lock (?:sh|bash) "\$scripts_directory\/|\{lock_fd\}>&-/u);
+        expect(line).toMatch(
+          /without_lock (?:timeout "\$[A-Z_]+" )?(?:sh|bash) "\$scripts_directory\/|\{lock_fd\}>&-/u,
+        );
       }
     }
   });
@@ -679,7 +683,33 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
     // golden.txt is what the installer on main before S3a (5dc516a) printed from the same inputs. A
     // difference means an installation made before S3a would have its settings, its steps' inputs, or
     // its Compose project changed by the next run, with no networking answer given.
-    expect(stdout).toBe(await readFile(path.join(fixture, "golden.txt"), "utf8"));
+    //
+    // One difference is intended, and is the only one allowed: since S10c, `migrate` mounts the
+    // installation report read-only (ADR 0102 §16, D4), in resources.yaml and so in the compose step's
+    // inputs. The next run rewrites resources.yaml; `migrate` never runs as a service, so no container
+    // is recreated (scripts/test-installer.sh, "an installation from before the report").
+    const migrateLimits = "          memory: 768M\n  migrations:\n";
+    const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
+    expect(golden.split(migrateLimits)).toHaveLength(3);
+    expect(stdout).toBe(
+      golden.replaceAll(
+        migrateLimits,
+        [
+          "          memory: 768M",
+          "    environment:",
+          "      EKKLESIA_INSTALLATION_REPORT_FILE: /run/ekklesia/report/installation-report.json",
+          "    volumes:",
+          "      - type: bind",
+          "        source: <work>/state/main/report",
+          "        target: /run/ekklesia/report",
+          "        read_only: true",
+          "        bind:",
+          "          create_host_path: false",
+          "  migrations:",
+          "",
+        ].join("\n"),
+      ),
+    );
   });
 });
 

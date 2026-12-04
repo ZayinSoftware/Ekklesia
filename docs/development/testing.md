@@ -1765,7 +1765,18 @@ These need Docker and build images locally; nothing is pushed or published.
     acted, and once by its own process id while Compose starts the services. It is re-run each time,
     and converges on Doctor passing the five checks ADR 0102 §6 requires. The lock is free straight
     after the kill;
-  - a re-run changes no file, mode, owner, digest or container;
+  - a re-run changes no file, mode, owner, digest or container. The storage-encryption inspection,
+    which every run makes again, and the report and record built from it, change only in its time;
+  - **storage encryption (S10c), reported and never required:** inside the harness's container every
+    location is inspected as cannot be confirmed, and every install still succeeds. The record,
+    `status` and Doctor show each location and the inspection's time. The report is root's, holds no
+    path or storage identity, and reaches `migrate` alone, read-only. `confirm storage-encryption`
+    refuses words out of bounds, the backup share, a location this host could not judge, and a second
+    verification without `--replace`. A verification recorded elsewhere is never applied over that
+    inspection, and is removed only by `--revoke`. An installation from before the report gains it on
+    the next run, with no container recreated. That a verification applies only over the storage it
+    was recorded against is proved by `tests/storage-encryption-report.test.ts`, and Doctor's reader
+    accepts what the report builder writes (`core/tests/installation-report.test.ts`);
   - an uninterrupted second instance beside it ends in the same state;
   - the superuser has no network password; the backup role can `pg_dump` and reach no other
     database; no container running Ekklesia's code holds the backup credential; every service runs

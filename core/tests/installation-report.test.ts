@@ -2,8 +2,11 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  CONFIRMATION_BY_MAX_LENGTH,
+  CONFIRMATION_HOW_MAX_LENGTH,
   INSTALLATION_REPORT_MAX_BYTES,
   type InstallationReportReading,
   parseInstallationReport,
@@ -395,5 +398,113 @@ describe("reading the installation report's file", () => {
         name,
       ).toBe("not-json");
     }
+  });
+});
+
+describe("the report the installer builds (deploy/scripts/storage-encryption-report.sh)", () => {
+  const renderer = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../deploy/scripts/storage-encryption-report.sh",
+  );
+  const inspected = "2026-12-04T10:00:00Z";
+  const disk = `sha256:${"a".repeat(64)}`;
+  let directory: string | undefined;
+  afterEach(async () => {
+    if (directory !== undefined) await rm(directory, { force: true, recursive: true });
+    directory = undefined;
+  });
+
+  /** Builds the report from an inspection of `locations` (each `result`, `detail`; all on one disk)
+   * and the recorded verifications, and reads it back as Doctor does. */
+  async function built(
+    locations: Readonly<Record<string, readonly [string, string]>> | undefined,
+    verifications = "",
+  ): Promise<{ reading: InstallationReportReading; summary: string }> {
+    directory ??= await mkdtemp(path.join(tmpdir(), "installation-report-built-"));
+    const lines = [`inspected ${inspected}`];
+    if (locations !== undefined) {
+      lines.push("format\tekklesia-storage-encryption\t1", "host\tvirtualization=vm\tcontainer=no");
+      for (const [id, [result, detail]] of Object.entries(locations)) {
+        lines.push(`evidence\t${id}\tfound`, `location\t${id}\t${result}\t${detail}\t${disk}`);
+      }
+      lines.push("summary\tcannot-be-confirmed");
+    }
+    await writeFile(path.join(directory, "inspection"), `${lines.join("\n")}\n`);
+    await writeFile(path.join(directory, "verifications"), verifications);
+    const output = execFileSync(
+      "bash",
+      [renderer, path.join(directory, "inspection"), path.join(directory, "verifications")],
+      { encoding: "utf8" },
+    ).split("\n");
+    const json = output.find((line) => line.startsWith("report\t"))?.slice("report\t".length);
+    const summary = output.find((line) => line.startsWith("summary\t"))?.slice("summary\t".length);
+    return {
+      reading: parseInstallationReport(JSON.parse(json ?? "")),
+      summary: summary ?? "",
+    };
+  }
+
+  function read(reading: InstallationReportReading) {
+    expect(reading).toMatchObject({ kind: "read" });
+    return (reading as Extract<InstallationReportReading, { kind: "read" }>).report;
+  }
+
+  const local = (result: string, detail: string) => ({
+    docker: [result, detail] as const,
+    configuration: [result, detail] as const,
+    data: [result, detail] as const,
+    "audit-key": [result, detail] as const,
+    swap: ["detected", "swap-off"] as const,
+  });
+
+  it("is read, with the summary the installer showed, for every result an inspection gives", async () => {
+    for (const [result, detail, summary] of [
+      ["detected", "dm-crypt", "confirmed"],
+      ["detected", "zfs-native", "confirmed"],
+      ["not-encrypted", "no-encryption-layer", "not-encrypted"],
+      ["cannot-be-confirmed", "virtual-disk", "cannot-be-confirmed"],
+      ["cannot-be-confirmed", "inside-container", "cannot-be-confirmed"],
+    ] as const) {
+      const { reading, summary: shown } = await built(local(result, detail));
+      expect(read(reading).storageEncryption?.summary, detail).toBe(summary);
+      expect(shown, detail).toBe(summary);
+    }
+  });
+
+  it("is read when the inspection failed, with every location unjudged", async () => {
+    const report = read((await built(undefined)).reading);
+    expect(report.storageEncryption?.detectedAt).toBe(inspected);
+    expect(report.storageEncryption?.locations.map((entry) => entry.detail)).toEqual([
+      "detection-failed",
+      "detection-failed",
+      "detection-failed",
+      "detection-failed",
+      "detection-failed",
+      "not-configured",
+    ]);
+  });
+
+  it("is read with an operator's verification applied, at its limits and with quotes", async () => {
+    const by = "x".repeat(CONFIRMATION_BY_MAX_LENGTH);
+    const how = String.raw`The "Encryption" page shows C:\ as encrypted`.padEnd(
+      CONFIRMATION_HOW_MAX_LENGTH,
+      ".",
+    );
+    const { reading, summary } = await built(
+      {
+        ...local("detected", "dm-crypt"),
+        data: ["cannot-be-confirmed", "virtual-machine"],
+      },
+      `data\t${disk}\t2026-12-04T09:00:00Z\t${by}\t${how}\n`,
+    );
+    const report = read(reading);
+    expect(report.storageEncryption?.locations).toContainEqual({
+      id: "data",
+      result: "independently-verified",
+      detail: "virtual-machine",
+      confirmation: { by, how, confirmedAt: "2026-12-04T09:00:00Z" },
+    });
+    expect(report.storageEncryption?.summary).toBe("confirmed");
+    expect(summary).toBe("confirmed");
   });
 });
