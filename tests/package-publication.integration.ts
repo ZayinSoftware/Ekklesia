@@ -1,359 +1,508 @@
+// The publication tool (ADR 0053, ADR 0108 §5 to §9) with the real npm CLI, pinned by its published
+// sha512, against the npm staging shim in front of a disposable, offline Verdaccio. Run only by
+// scripts/test-package-publication.sh, which starts Verdaccio, registers its one publishing account,
+// fetches npm and builds or receives a release; never against a real registry.
+//
+// Verdaccio keeps every version for the whole suite, as npm's registry does, so each scenario
+// publishes a train of its own version, in an order that keeps `latest` meaningful.
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { FakeGitHub } from "../scripts/lib/fake-github/server.ts";
+import { NpmStagingShim } from "../scripts/lib/npm-staging/shim.ts";
+import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
 import {
-  type LocalTrain,
+  awaitPackageTrain,
+  DEFAULT_STAGING_TAG,
+  EXIT_WAITING,
   loadReleaseTrain,
-  normalizeRegistry,
-  type PublicationRecord,
-  PUBLISH_TOKEN_VARIABLE,
+  type NpmAuth,
+  PLACEHOLDER_DEPRECATION,
+  PLACEHOLDER_VERSION,
+  packageTrainStatus,
   packumentUrl,
-  publicationOrder,
-  publishPackageTrain,
-} from "../scripts/publish-package-train.js";
-
-/**
- * The publication tool against a disposable Gitea 1.27.2 (scripts/test-package-publication.sh),
- * configured as the real registry is meant to be: public package owners anyone may read from, and a
- * publisher team that alone may publish. Each scenario uses its own owner, so they never interfere.
- */
+  promotePackageTrain,
+  STAGE_TOKEN_VARIABLE,
+  type StagingEvidence,
+  stagePackageTrain,
+  verifyPackageTrain,
+} from "../scripts/publish-package-train.ts";
+import { writeReleaseDirectory } from "./package-train-fixture.ts";
 
 const execFileAsync = promisify(execFile);
-/** Set by scripts/test-package-publication.sh for the disposable registry it started. */
-const setting = (name: string): string => process.env[name] ?? "";
-const origin = setting("EKKLESIA_TEST_REGISTRY_ORIGIN");
-const releaseDirectory = setting("EKKLESIA_TEST_RELEASE");
-const publishToken = setting("EKKLESIA_TEST_PUBLISH_TOKEN");
-const outsiderToken = setting("EKKLESIA_TEST_OUTSIDER_TOKEN");
-const [mainOwner, burnedOwner, tagOwner, layoutOwner] = setting("EKKLESIA_TEST_OWNERS").split(" ");
-if (!origin || !releaseDirectory || !publishToken || !outsiderToken || !layoutOwner) {
-  throw new Error("Run this suite with scripts/test-package-publication.sh.");
-}
-const registryOf = (owner: string | undefined) =>
-  normalizeRegistry(`${origin}/api/packages/${owner}/npm/`, true);
 
-let train: LocalTrain;
-let order: string[];
+function required(name: string): string {
+  const value = process.env[name];
+  if (value === undefined || value === "") {
+    throw new Error(
+      `${name} is required: run this suite with scripts/test-package-publication.sh.`,
+    );
+  }
+  return value;
+}
+
+const upstream = required("EKKLESIA_TEST_VERDACCIO_ORIGIN");
+const upstreamToken = required("EKKLESIA_TEST_VERDACCIO_TOKEN");
+const npmCli = required("EKKLESIA_TEST_NPM_CLI");
+const realRelease = required("EKKLESIA_TEST_RELEASE");
+
+const REVISION = "86ae907f59458508e3277666cdd214f5bd7c1078";
+const REPOSITORY = "example-org/example";
+const NAMES = PUBLIC_PACKAGES.map((entry) => entry.name);
+
+let github: FakeGitHub;
+let shim: NpmStagingShim;
+let registry: string;
+let maintainer: { token: string; otp: string };
+let bootstrap: string;
 const scratch: string[] = [];
 
 beforeAll(async () => {
-  const manifest = JSON.parse(
-    await readFile(path.join(releaseDirectory, "ekklesia-package-train.json"), "utf8"),
-  ) as { version: string; source: { revision: string } };
-  train = await loadReleaseTrain(releaseDirectory, {
-    revision: manifest.source.revision,
-    version: manifest.version,
+  github = new FakeGitHub();
+  const origins = await github.start();
+  github.createRepository({ owner: "example-org", name: "example", visibility: "private" });
+  const configuration = (await (
+    await fetch(`${origins.actions}/.well-known/openid-configuration`)
+  ).json()) as { issuer: string; jwks_uri: string };
+  shim = new NpmStagingShim({
+    upstream,
+    upstreamToken,
+    oidc: { issuer: configuration.issuer, jwksUrl: configuration.jwks_uri },
   });
-  order = publicationOrder(train.packages).map((entry) => entry.entry.name);
+  registry = `${await shim.start()}/`;
+  maintainer = shim.addMaintainer("maintainer");
+  bootstrap = shim.issueStageOnlyToken("bootstrap", "@ekklesia");
 });
 
 afterAll(async () => {
+  await shim?.stop();
+  await github?.stop();
   await Promise.all(scratch.splice(0).map((dir) => rm(dir, { force: true, recursive: true })));
 });
 
-function publish(
-  owner: string | undefined,
-  hooks?: Parameters<typeof publishPackageTrain>[0]["hooks"],
-) {
-  return publishPackageTrain({
-    allowHttp: true,
-    registry: registryOf(owner),
-    releaseDirectory,
-    requirePublicRead: true,
-    revision: train.manifest.source.revision,
-    token: publishToken,
-    version: train.manifest.version,
-    ...(hooks === undefined ? {} : { hooks }),
+async function temporary(prefix: string): Promise<string> {
+  const directory = await mkdtemp(path.join(tmpdir(), prefix));
+  scratch.push(directory);
+  return directory;
+}
+
+/** A whole, valid train of the nine package names at `version`. */
+async function syntheticTrain(version: string, variant?: string): Promise<string> {
+  return writeReleaseDirectory(await temporary(`ekklesia-train-${version}-`), {
+    revision: REVISION,
+    version,
+    ...(variant === undefined ? {} : { variant }),
   });
 }
 
-/** What anyone, signed in or not, gets for a package: its packument, or undefined on 404. */
-async function anonymousPackument(owner: string | undefined, name: string) {
-  const response = await fetch(packumentUrl(registryOf(owner), name));
-  if (response.status === 404) return undefined;
-  expect(response.status).toBe(200);
-  return (await response.json()) as {
-    versions: Record<string, { dist: { tarball: string; integrity: string } }>;
-    "dist-tags": Record<string, string>;
+/** A GitHub Actions job of the release workflow, as npm's trusted publishing sees one. */
+function releaseJob(): Record<string, string> {
+  const job = github.issueJobCredentials({
+    repository: REPOSITORY,
+    contents: "read",
+    claims: { environment: "release" },
+  });
+  return {
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: job.idTokenRequestToken,
+    ACTIONS_ID_TOKEN_REQUEST_URL: job.idTokenRequestUrl,
+    GITHUB_ACTIONS: "true",
+    PATH: process.env.PATH ?? "",
   };
 }
 
-async function anonymousBytes(url: string): Promise<Buffer> {
-  const response = await fetch(url);
-  expect(response.status).toBe(200);
-  return Buffer.from(await response.arrayBuffer());
+function options(directory: string, version: string) {
+  return { allowHttp: true, registry, releaseDirectory: directory, revision: REVISION, version };
 }
 
-function local(name: string) {
-  const found = train.packages.find((entry) => entry.entry.name === name);
-  if (!found) throw new Error(name);
-  return found;
+const withToken = (): NpmAuth => ({ kind: "token", token: bootstrap });
+const tokenEnvironment = () => ({ PATH: process.env.PATH ?? "" });
+
+/** Stages with npm itself; provenance needs a real Sigstore, which a disposable registry lacks. */
+function stage(
+  directory: string,
+  version: string,
+  extra: Partial<Parameters<typeof stagePackageTrain>[0]> = {},
+) {
+  return stagePackageTrain({
+    ...options(directory, version),
+    auth: withToken(),
+    environment: tokenEnvironment(),
+    npmCli,
+    provenance: false,
+    ...extra,
+  });
 }
 
-/** `npm publish <file>` outside the tool, as an operator or an attacker might run it. */
-async function npmPublish(owner: string | undefined, file: string, token: string): Promise<string> {
-  const home = await mkdtemp(path.join(tmpdir(), "ekklesia-npm-"));
-  scratch.push(home);
-  const registry = registryOf(owner);
-  const url = new URL(registry);
-  await writeFile(
-    path.join(home, "npmrc"),
-    `registry=${registry}\n//${url.host}${url.pathname}:_authToken=\${${PUBLISH_TOKEN_VARIABLE}}\n`,
+/** The maintainer, signed in to npm with two-factor authentication, approves or rejects. */
+async function decide(stageId: string, decision: "approve" | "reject"): Promise<number> {
+  const response = await fetch(
+    `${registry}-/stage/${stageId}${decision === "approve" ? "/approve" : ""}`,
+    {
+      headers: { authorization: `Bearer ${maintainer.token}`, "npm-otp": maintainer.otp },
+      method: decision === "approve" ? "POST" : "DELETE",
+    },
   );
-  try {
-    await execFileAsync(
-      "npm",
-      ["publish", file, "--tag", "manual", "--access", "public", "--ignore-scripts"],
-      {
-        cwd: home,
-        env: {
-          [PUBLISH_TOKEN_VARIABLE]: token,
-          HOME: home,
-          PATH: process.env.PATH ?? "",
-          npm_config_globalconfig: path.join(home, "none"),
-          npm_config_userconfig: path.join(home, "npmrc"),
-        },
-      },
-    );
-    return "published";
-  } catch (error) {
-    return String((error as { stderr?: unknown }).stderr ?? "failed");
+  await response.arrayBuffer();
+  return response.status;
+}
+
+async function approveAll(evidence: StagingEvidence, except: readonly string[] = []) {
+  for (const entry of evidence.packages) {
+    if (entry.state !== "staged" || except.includes(entry.name)) continue;
+    expect(await decide(entry.stageId as string, "approve"), entry.name).toBe(200);
   }
 }
 
-describe("the registry's access model", () => {
-  it("lets anyone search and read package metadata, with no account at all", async () => {
-    const search = await fetch(`${registryOf(mainOwner)}-/v1/search?text=ekklesia`);
-    expect(search.status).toBe(200);
-    // An absent package is 404 to an anonymous reader, not 401: reading is open.
-    expect(await anonymousPackument(mainOwner, "@ekklesia/contracts")).toBeUndefined();
-  });
+async function packument(name: string) {
+  const response = await fetch(packumentUrl(registry, name));
+  expect(response.status).toBe(200);
+  return (await response.json()) as {
+    "dist-tags": Record<string, string>;
+    versions: Record<string, { deprecated?: string; dist: { tarball: string } }>;
+  };
+}
 
-  it("refuses publishing without credentials, and from a user outside the publisher team", async () => {
-    const contracts = local("@ekklesia/contracts").path;
-    expect(await npmPublish(mainOwner, contracts, "")).toMatch(/ENEEDAUTH|E401|401/u);
-    expect(await npmPublish(mainOwner, contracts, outsiderToken)).toMatch(/E401|E403|40[13]/u);
-    expect(await anonymousPackument(mainOwner, "@ekklesia/contracts")).toBeUndefined();
-  });
-});
+/** Every write anyone made to the registry so far. */
+function writes(): number {
+  return shim.events().filter((event) => event.method !== "GET").length;
+}
 
-describe("publishing a train, interrupted and resumed", () => {
-  let record: PublicationRecord;
+const waitBriefly = { intervalMs: 50, timeoutMs: 300 };
 
-  it("run 1: stops before the sixth package, with five published and no final tag", async () => {
+describe("the first publication, with the stage-only token", () => {
+  const version = "1.0.0";
+  let directory: string;
+  let evidence: StagingEvidence;
+
+  it("stages the whole train, resumes after an interruption without staging anything twice, and makes nothing public", async () => {
+    directory = await syntheticTrain(version);
+    const kept: StagingEvidence[] = [];
     await expect(
-      publish(mainOwner, {
-        beforePublish: (_name, index) => {
-          if (index === 5) throw new Error("injected failure before the sixth package");
-        },
-      }),
-    ).rejects.toThrow("injected failure");
-    for (const [index, name] of order.entries()) {
-      const packument = await anonymousPackument(mainOwner, name);
-      if (index < 5) {
-        const version = packument?.versions[train.manifest.version];
-        expect(version, name).toBeDefined();
-        expect(packument?.["dist-tags"].latest, name).toBeUndefined();
-        expect(packument?.["dist-tags"]["ekklesia-staging"], name).toBe(train.manifest.version);
-        expect((await anonymousBytes(version?.dist.tarball ?? "")).equals(local(name).data)).toBe(
-          true,
-        );
-      } else {
-        expect(packument, name).toBeUndefined();
-      }
-    }
-  });
-
-  it("run 2: verifies the five as they are, publishes the other four, and only then moves latest", async () => {
-    record = await publish(mainOwner);
-    expect(record.packages.map((entry) => entry.name)).toEqual(order);
-    expect(record.packages.map((entry) => entry.outcome)).toEqual([
-      ...Array(5).fill("already-present"),
-      ...Array(4).fill("published"),
-    ]);
-    expect(record.packages.every((entry) => entry.finalTag === "moved")).toBe(true);
-    expect(record.packageTrain).toEqual({
-      manifestSha256: train.manifestSha256,
-      revision: train.manifest.source.revision,
-      version: train.manifest.version,
-    });
-    expect(JSON.stringify(record)).not.toContain(publishToken);
-  });
-
-  it("serves every package anonymously, byte for byte the release artifact", async () => {
-    for (const name of order) {
-      const packument = await anonymousPackument(mainOwner, name);
-      const version = packument?.versions[train.manifest.version];
-      expect(packument?.["dist-tags"].latest, name).toBe(train.manifest.version);
-      expect(version?.dist.integrity, name).toBe(local(name).entry.integrity);
-      expect(
-        (await anonymousBytes(version?.dist.tarball ?? "")).equals(local(name).data),
-        name,
-      ).toBe(true);
-      const entry = record.packages.find((candidate) => candidate.name === name);
-      expect(entry?.registry.sha256).toBe(local(name).entry.sha256);
-      expect(entry?.registry.publicRead).toBe(true);
-    }
-  });
-
-  it("run 3: a rerun of a published train changes nothing", async () => {
-    const again = await publish(mainOwner);
-    expect(again.packages.every((entry) => entry.outcome === "already-present")).toBe(true);
-    expect(again.packages.every((entry) => entry.finalTag === "already-current")).toBe(true);
-  });
-
-  it("the registry itself refuses a second upload of a published version", async () => {
-    const name = "@ekklesia/module-sdk";
-    const packument = await anonymousPackument(mainOwner, name);
-    const tarballUrl = packument?.versions[train.manifest.version]?.dist.tarball ?? "";
-    // A raw upload, past npm's own client-side check, with the publisher's own token.
-    const { data, entry, packageJson } = local(name);
-    const response = await fetch(packumentUrl(registryOf(mainOwner), name), {
-      body: JSON.stringify({
-        _attachments: {
-          [path.basename(new URL(tarballUrl).pathname)]: {
-            content_type: "application/octet-stream",
-            data: data.toString("base64"),
-            length: data.length,
+      stage(directory, version, {
+        hooks: {
+          beforeStage: (_name, index) => {
+            if (index === 4) throw new Error("runner lost");
           },
+          evidence: (value) => void kept.push(value),
         },
-        _id: name,
-        "dist-tags": { manual: entry.version },
-        name,
-        versions: { [entry.version]: { ...packageJson, dist: { integrity: entry.integrity } } },
       }),
-      headers: { authorization: `Bearer ${publishToken}`, "content-type": "application/json" },
-      method: "PUT",
+    ).rejects.toThrow("runner lost");
+    const interrupted = kept.at(-1) as StagingEvidence;
+    expect(interrupted.packages).toHaveLength(4);
+
+    evidence = await stage(directory, version, { evidence: interrupted });
+    expect(evidence.packages).toHaveLength(9);
+    expect(evidence.packages.every((entry) => entry.state === "staged")).toBe(true);
+    expect(evidence.packages.slice(0, 4)).toEqual(interrupted.packages);
+    const pending = shim.stages().filter((entry) => entry.version === version);
+    expect(pending.map((entry) => entry.status)).toEqual(Array(9).fill("pending"));
+    expect(new Set(pending.map((entry) => entry.packageName)).size).toBe(9);
+    expect(pending.every((entry) => entry.tag === DEFAULT_STAGING_TAG)).toBe(true);
+    expect(pending.every((entry) => entry.actorType === "token")).toBe(true);
+
+    // Staging made each package exist only as npm's placeholder.
+    expect((await packageTrainStatus(options(directory, version))).anyPublic).toBe(false);
+    for (const name of NAMES) {
+      expect(Object.keys((await packument(name)).versions)).toEqual([PLACEHOLDER_VERSION]);
+    }
+    await expect(verifyPackageTrain(options(directory, version))).rejects.toMatchObject({
+      code: "VERIFICATION_FAILED",
     });
-    expect(response.status).toBe(409);
-    expect((await anonymousBytes(tarballUrl)).equals(data)).toBe(true);
   });
-});
 
-describe("a version already published with other bytes", () => {
-  it("stops the train for good at that package, deleting and overwriting nothing", async () => {
-    const poisonedName = "@ekklesia/module-sdk";
-    const index = order.indexOf(poisonedName);
-    expect(index).toBeGreaterThan(0);
-    expect(index).toBeLessThan(order.length - 1);
-
-    // Same name and version, other bytes: the release tarball with one extra file.
-    const work = await mkdtemp(path.join(tmpdir(), "ekklesia-burned-"));
-    scratch.push(work);
-    await execFileAsync("tar", ["-xzf", local(poisonedName).path, "-C", work]);
-    await writeFile(path.join(work, "package", "UNEXPECTED"), "not the release\n");
-    const poisoned = path.join(work, "poisoned.tgz");
-    await execFileAsync("tar", ["-czf", poisoned, "-C", work, "package"]);
-    expect(await npmPublish(burnedOwner, poisoned, publishToken)).toBe("published");
-    const poisonedBytes = await readFile(poisoned);
-
-    await expect(publish(burnedOwner)).rejects.toMatchObject({ code: "BURNED_VERSION" });
-
-    for (const [position, name] of order.entries()) {
-      const packument = await anonymousPackument(burnedOwner, name);
-      if (position < index) {
-        expect(packument?.versions[train.manifest.version], name).toBeDefined();
-      } else if (position === index) {
-        const url = packument?.versions[train.manifest.version]?.dist.tarball ?? "";
-        expect((await anonymousBytes(url)).equals(poisonedBytes)).toBe(true);
-      } else {
-        expect(packument, `${name} must not be published after the stop`).toBeUndefined();
-      }
-      expect(packument?.["dist-tags"].latest, name).toBeUndefined();
-    }
-
-    // A retry stops in exactly the same place, and still changes nothing.
-    await expect(publish(burnedOwner)).rejects.toMatchObject({ code: "BURNED_VERSION" });
-    expect(await anonymousPackument(burnedOwner, order[index + 1] ?? "")).toBeUndefined();
-  });
-});
-
-describe("moving the final tag, interrupted and resumed", () => {
-  it("leaves the train unfinished when moving latest fails part way", async () => {
+  it("waits through a partial approval, and completes once every package is approved", async () => {
+    const [failing] = evidence.packages;
+    shim.failApproval(failing?.stageId as string);
+    expect(await decide(failing?.stageId as string, "approve")).toBe(500);
+    await approveAll(evidence, [failing?.name as string, "@ekklesia/ui"]);
+    const partial = await awaitPackageTrain({
+      ...options(directory, version),
+      evidence,
+      ...waitBriefly,
+    });
+    expect(partial.complete).toBe(false);
+    expect(partial.waiting).toEqual([failing?.name, "@ekklesia/ui"]);
+    expect((await packageTrainStatus(options(directory, version))).anyPublic).toBe(true);
+    // Nothing is promoted while any package still waits.
+    const before = writes();
     await expect(
-      publish(tagOwner, {
-        beforeTag: (_name, index) => {
-          if (index === 4) throw new Error("injected failure before the fifth tag");
-        },
+      promotePackageTrain({
+        ...options(directory, version),
+        auth: withToken(),
+        environment: tokenEnvironment(),
+        npmCli,
+        prerelease: false,
       }),
-    ).rejects.toThrow("injected failure");
-    for (const [index, name] of order.entries()) {
-      const packument = await anonymousPackument(tagOwner, name);
-      expect(packument?.versions[train.manifest.version], name).toBeDefined();
-      expect(packument?.["dist-tags"].latest, name).toBe(
-        index < 4 ? train.manifest.version : undefined,
-      );
+    ).rejects.toMatchObject({ code: "VERIFICATION_FAILED" });
+    expect(writes()).toBe(before);
+
+    expect(await decide(failing?.stageId as string, "approve")).toBe(200);
+    await approveAll(partial.evidence, [failing?.name as string]);
+    const done = await awaitPackageTrain({
+      ...options(directory, version),
+      evidence: partial.evidence,
+      ...waitBriefly,
+    });
+    expect(done.complete).toBe(true);
+    evidence = done.evidence;
+  });
+
+  it("verifies every package byte for byte, read anonymously from the registry", async () => {
+    const record = await verifyPackageTrain(options(directory, version));
+    expect(record.packages).toHaveLength(9);
+    const train = await loadReleaseTrain(directory, { revision: REVISION, version });
+    for (const entry of record.packages) {
+      const local = train.packages.find((candidate) => candidate.entry.name === entry.name);
+      expect(entry.registry.sha256).toBe(local?.entry.sha256);
+      const tarball = await fetch(entry.registry.tarball);
+      expect(Buffer.from(await tarball.arrayBuffer()).equals(local?.data as Buffer)).toBe(true);
     }
   });
 
-  it("a retry republishes nothing and moves only the tags still missing", async () => {
-    const record = await publish(tagOwner);
-    expect(record.packages.every((entry) => entry.outcome === "already-present")).toBe(true);
-    expect(record.packages.map((entry) => entry.finalTag)).toEqual([
-      ...Array(4).fill("already-current"),
-      ...Array(5).fill("moved"),
-    ]);
-    for (const name of order) {
-      expect((await anonymousPackument(tagOwner, name))?.["dist-tags"].latest).toBe(
-        train.manifest.version,
-      );
+  it("moves latest, deprecates the staging placeholders, and a rerun writes nothing", async () => {
+    const promote = () =>
+      promotePackageTrain({
+        ...options(directory, version),
+        auth: withToken(),
+        deprecatePlaceholders: true,
+        environment: tokenEnvironment(),
+        npmCli,
+        prerelease: false,
+      });
+    const record = await promote();
+    expect(record.packages.map((entry) => [entry.latest, entry.placeholder])).toEqual(
+      record.packages.map(() => ["moved", "deprecated"]),
+    );
+    for (const name of NAMES) {
+      const document = await packument(name);
+      expect(document["dist-tags"].latest).toBe(version);
+      expect(document["dist-tags"][DEFAULT_STAGING_TAG]).toBe(version);
+      expect(document.versions[PLACEHOLDER_VERSION]?.deprecated).toBe(PLACEHOLDER_DEPRECATION);
+      expect(document.versions[version]?.deprecated).toBeUndefined();
     }
+    const before = writes();
+    const rerun = await promote();
+    expect(rerun.packages.map((entry) => [entry.latest, entry.placeholder])).toEqual(
+      rerun.packages.map(() => ["already-current", "already-deprecated"]),
+    );
+    expect(writes()).toBe(before);
+  });
+
+  it("stops at a spent version: the same version with other bytes is never staged", async () => {
+    const other = await syntheticTrain(version, "rebuilt");
+    const before = writes();
+    await expect(stage(other, version)).rejects.toMatchObject({ code: "BURNED_VERSION" });
+    await expect(verifyPackageTrain(options(other, version))).rejects.toMatchObject({
+      code: "BURNED_VERSION",
+    });
+    expect(writes()).toBe(before);
+  });
+
+  it("can do nothing once the bootstrap token is revoked", async () => {
+    shim.revokeToken(bootstrap);
+    const next = await syntheticTrain("1.0.1");
+    await expect(stage(next, "1.0.1")).rejects.toMatchObject({ code: "PUBLISH_FAILED" });
+    expect(shim.stages().filter((entry) => entry.version === "1.0.1")).toEqual([]);
   });
 });
 
-describe("the publish workflow's own invocation", () => {
-  it("publishes from the Actions artifact layout, given a relative release path from another directory", async () => {
+describe("later releases, with trusted publishing", () => {
+  beforeAll(() => {
+    for (const name of NAMES) {
+      shim.setTrustedPublisher(name, {
+        environment: "release",
+        repository: REPOSITORY,
+        workflow: "release.yml",
+      });
+    }
+  });
+
+  const oidc = () => ({ auth: { kind: "oidc" } as NpmAuth, environment: releaseJob() });
+
+  async function release(version: string, prerelease: boolean) {
+    const directory = await syntheticTrain(version);
+    const evidence = await stage(directory, version, oidc());
+    expect(
+      shim
+        .stages()
+        .filter((entry) => entry.version === version)
+        .map((entry) => entry.actorType),
+    ).toEqual(Array(9).fill("oidc"));
+    await approveAll(evidence);
+    const waited = await awaitPackageTrain({
+      ...options(directory, version),
+      evidence,
+      ...waitBriefly,
+    });
+    expect(waited.complete).toBe(true);
+    await verifyPackageTrain(options(directory, version));
+    return promotePackageTrain({ ...options(directory, version), ...oidc(), npmCli, prerelease });
+  }
+
+  it("stages, approves and moves latest with no token at all", async () => {
+    const record = await release("1.1.0", false);
+    expect(
+      record.packages.map((entry) => [entry.latest, entry.latestVersion, entry.placeholder]),
+    ).toEqual(record.packages.map(() => ["moved", "1.1.0", "already-deprecated"]));
+  });
+
+  it("never moves latest to a pre-release, or back behind a newer release", async () => {
+    const prerelease = await release("1.2.0", true);
+    expect(prerelease.packages.map((entry) => [entry.latest, entry.latestVersion])).toEqual(
+      prerelease.packages.map(() => ["kept-prerelease", "1.1.0"]),
+    );
+    const older = await release("1.0.5", false);
+    expect(older.packages.map((entry) => [entry.latest, entry.latestVersion])).toEqual(
+      older.packages.map(() => ["kept-newer", "1.1.0"]),
+    );
+    for (const name of NAMES) expect((await packument(name))["dist-tags"].latest).toBe("1.1.0");
+  });
+
+  it("stops at a submission it did not record, and stages again only what the maintainer rejected and named", async () => {
+    const version = "1.3.0";
+    const directory = await syntheticTrain(version);
+    const first = await stage(directory, version, oidc());
+    // The evidence is lost: npm refuses the pending version, and the tool says what to do.
+    const conflict = await stage(directory, version, oidc()).catch((caught: unknown) => caught);
+    expect(conflict).toMatchObject({ code: "STAGE_CONFLICT" });
+    expect((conflict as Error).message).toContain("restage");
+
+    const ui = first.packages.find((entry) => entry.name === "@ekklesia/ui");
+    expect(await decide(ui?.stageId as string, "reject")).toBe(200);
+    const again = await stage(directory, version, {
+      ...oidc(),
+      evidence: first,
+      restage: ["@ekklesia/ui"],
+    });
+    const restaged = again.packages.find((entry) => entry.name === "@ekklesia/ui");
+    expect(restaged?.stageId).not.toBe(ui?.stageId);
+    expect(again.packages.filter((entry) => entry.name !== "@ekklesia/ui")).toEqual(
+      first.packages.filter((entry) => entry.name !== "@ekklesia/ui"),
+    );
+    await approveAll(again);
+    const waited = await awaitPackageTrain({
+      ...options(directory, version),
+      evidence: again,
+      ...waitBriefly,
+    });
+    expect(waited.complete).toBe(true);
+  });
+});
+
+describe("the release workflow's own invocation", () => {
+  it("runs each phase on the real train from the Actions artifact layout, by a relative path, and exits 75 while approval waits", async () => {
+    const manifest = JSON.parse(
+      await readFile(path.join(realRelease, "ekklesia-package-train.json"), "utf8"),
+    ) as { version: string; source: { revision: string } };
+    const train = await loadReleaseTrain(realRelease, {
+      revision: manifest.source.revision,
+      version: manifest.version,
+    });
     // Exactly as .github/workflows/release.yml runs it: the artifact unpacked under
-    // `package-train/` in the job's workspace, and `--release "$(find package-train …)"`.
-    const workspace = await mkdtemp(path.join(tmpdir(), "ekklesia-publish-workspace-"));
-    scratch.push(workspace);
-    const releaseName = path.basename(releaseDirectory);
-    await mkdir(path.join(workspace, "package-train"), { recursive: true });
-    await cp(releaseDirectory, path.join(workspace, "package-train", releaseName), {
+    // `release-prepared/package-train/` in the job's workspace.
+    const workspace = await temporary("ekklesia-publish-workspace-");
+    const name = path.basename(realRelease);
+    await mkdir(path.join(workspace, "release-prepared", "package-train"), { recursive: true });
+    await cp(realRelease, path.join(workspace, "release-prepared", "package-train", name), {
       recursive: true,
     });
-    const record = path.join(workspace, "publication-record.json");
-    const { stdout } = await execFileAsync(
-      process.execPath,
-      [
-        path.resolve("scripts/publish-package-train.ts"),
-        "--release",
-        `package-train/${releaseName}`,
-        "--registry",
-        registryOf(layoutOwner),
-        "--version",
-        train.manifest.version,
-        "--revision",
-        train.manifest.source.revision,
-        "--manifest-sha256",
-        train.manifestSha256,
-        "--record",
-        record,
-        "--require-public-read",
-        "--allow-http",
-      ],
-      {
-        cwd: workspace,
-        env: { [PUBLISH_TOKEN_VARIABLE]: publishToken, PATH: process.env.PATH ?? "" },
-      },
-    );
-    expect(stdout).toContain(
-      `publishing ${path.join(workspace, "package-train", releaseName, local("@ekklesia/contracts").entry.file)}`,
-    );
-    expect(stdout).not.toContain(publishToken);
-    const published = JSON.parse(await readFile(record, "utf8")) as PublicationRecord;
-    expect(published.packages.map((entry) => entry.outcome)).toEqual(Array(9).fill("published"));
-    for (const name of order) {
-      const version = (await anonymousPackument(layoutOwner, name))?.versions[
-        train.manifest.version
-      ];
-      expect(
-        (await anonymousBytes(version?.dist.tarball ?? "")).equals(local(name).data),
-        name,
-      ).toBe(true);
-    }
+    const common = [
+      "--release",
+      `release-prepared/package-train/${name}`,
+      "--registry",
+      registry,
+      "--version",
+      manifest.version,
+      "--revision",
+      manifest.source.revision,
+      "--manifest-sha256",
+      train.manifestSha256,
+      "--allow-http",
+    ];
+    const job = releaseJob();
+    const tool = async (phase: string, args: readonly string[]) => {
+      try {
+        const { stdout, stderr } = await execFileAsync(
+          process.execPath,
+          [path.resolve("scripts/publish-package-train.ts"), phase, ...common, ...args],
+          { cwd: workspace, env: { ...job, [STAGE_TOKEN_VARIABLE]: "unused-token-value" } },
+        );
+        return { code: 0, stderr, stdout };
+      } catch (error) {
+        const failed = error as { code?: number; stdout?: string; stderr?: string };
+        return { code: failed.code ?? 1, stderr: failed.stderr ?? "", stdout: failed.stdout ?? "" };
+      }
+    };
+    const json = async (file: string) =>
+      JSON.parse(await readFile(path.join(workspace, file), "utf8")) as Record<string, unknown>;
+
+    const staged = await tool("stage", [
+      "--auth",
+      "oidc",
+      "--no-provenance",
+      "--npm-cli",
+      npmCli,
+      "--out",
+      "staging-evidence.json",
+    ]);
+    expect(staged.code, staged.stderr).toBe(0);
+    expect(staged.stdout).toContain("staging ekklesia-contracts-");
+    expect(`${staged.stdout}${staged.stderr}`).not.toContain("unused-token-value");
+    const evidence = (await json("staging-evidence.json")) as unknown as StagingEvidence;
+    expect(evidence.packages.map((entry) => entry.state)).toEqual(Array(9).fill("staged"));
+
+    const waitArgs = ["--evidence", "staging-evidence.json", "--out", "staging-evidence.json"];
+    const waiting = await tool("await", [
+      ...waitArgs,
+      "--timeout-seconds",
+      "1",
+      "--interval-seconds",
+      "1",
+    ]);
+    expect(waiting.code).toBe(EXIT_WAITING);
+    expect(waiting.stdout).toContain("Still waiting for approval");
+
+    await approveAll(evidence);
+    const approved = await tool("await", [
+      ...waitArgs,
+      "--timeout-seconds",
+      "5",
+      "--interval-seconds",
+      "1",
+    ]);
+    expect(approved.code, approved.stderr).toBe(0);
+    const published = (await json("staging-evidence.json")) as unknown as StagingEvidence;
+    expect(published.packages.map((entry) => entry.state)).toEqual(Array(9).fill("published"));
+
+    const verified = await tool("verify", ["--out", "publication-record.json"]);
+    expect(verified.code, verified.stderr).toBe(0);
+    const record = await json("publication-record.json");
+    expect(record.publicationRecord).toBe(2);
+    expect(record.packageTrain).toEqual({
+      manifestSha256: train.manifestSha256,
+      revision: manifest.source.revision,
+      version: manifest.version,
+    });
+
+    const status = await tool("status", ["--out", "status.json"]);
+    expect(status.code).toBe(0);
+    expect((await json("status.json")).anyPublic).toBe(true);
+
+    // The train built from main states the development version: it is never promoted.
+    const promoted = await tool("promote", [
+      "--auth",
+      "oidc",
+      "--classification",
+      "release",
+      "--npm-cli",
+      npmCli,
+      "--out",
+      "promotion-record.json",
+    ]);
+    expect(promoted.code).toBe(64);
+    expect(promoted.stderr).toContain("is not a release version");
   });
 });

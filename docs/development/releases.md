@@ -169,7 +169,7 @@ publication tool by hand against the real registry.
 | Where | What | Needs |
 | --- | --- | --- |
 | `.github/release-maintainers.txt` | who may run a release | a reviewed change to `main` |
-| Repository secret `EKKLESIA_PACKAGES_PUBLISH_TOKEN` | publishing the packages | the dedicated publisher's `write:package` token ([below](#credentials-1)). Only the publishing step receives it |
+| Release environment secret `NPM_STAGE_TOKEN` | staging the first publication's packages | npm's one-day, stage-only token for `@ekklesia` ([below](#credentials-1)). Only the publishing step receives it; later releases use trusted publishing and no token |
 | The Actions job token | reading in `prepare`; pushing `release/v*` and the tag and managing the release in `publish` | **Settings → Actions**: the repository's token must be allowed to write contents, or use the next row |
 | Repository secret `EKKLESIA_RELEASE_TOKEN` (optional) | the same, when the job token cannot | a token with `write:repository`, from an account with write access to the repository. Never give it push access to `main` |
 
@@ -377,120 +377,154 @@ Two builds of the same commit produce byte-identical tarballs, and CI proves it 
 
 ## Publishing the train
 
-On Gitea, the registry was the Gitea npm registry under the `Zayin` owner (`<registry>` on this
-page). On GitHub it becomes `https://registry.npmjs.org/`.
+The registry is npm's, `https://registry.npmjs.org/` (`<registry>` on this page), and every
+version reaches it through npm's staged publishing
+([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)
+§5 to §9). Until 0.2.10 it was the Gitea npm registry under the `Zayin` owner.
 
 | Who | May |
 | --- | --- |
 | Anyone, signed in or not | search, read metadata, download, and install `@ekklesia/*` |
-| The publisher account, through the Release Ekklesia workflow | publish new versions and move dist-tags |
-| Anyone else | nothing more: publishing needs the publisher team's package write permission |
+| The Release Ekklesia workflow | stage new versions, move dist-tags forward; never publish directly |
+| The maintainer, signed in to npm with two-factor authentication | approve or reject what the workflow staged |
+| Anyone else | nothing |
 
 ### The workflow
 
 `.github/workflows/release.yml` ([Releasing a version](#releasing-a-version)) is the only workflow that
-publishes. Nothing else can start it: no pull request or push does, and CI holds no registry
-credential at all.
+stages. Nothing else can start it: no pull request or push does, and CI holds no registry credential
+at all.
 
 1. **The gate.** Its `prepare` job runs the same credential-free gate as CI (build, reproduce,
    consume) on the release commit and hands the proven release on as a workflow artifact, with its
    manifest's SHA-256.
-2. **The publish step.** The `publish` job builds and installs nothing. It downloads the artifact and
-   runs `scripts/publish-package-train.ts` with the secret `EKKLESIA_PACKAGES_PUBLISH_TOKEN`, which only
-   this step receives, after it has recorded the release commit and a draft release (all reversible).
-3. **The publication record** is attached to the release and kept as an artifact of the run.
+2. **The publish step.** The `publish` job builds and installs nothing. It downloads the artifact,
+   records the release commit and a draft release (all reversible), then runs
+   `scripts/publish-package-train.ts` phase by phase: `stage`, `await`, `verify`, `promote`. Only this
+   step may hold the first publication's stage-only token, `NPM_STAGE_TOKEN`; every later release
+   uses npm trusted publishing and holds no token at all.
+3. **The publication record** is attached to the release, and it and the promotion record are kept
+   as artifacts of the run.
+
+ADR 0108 splits this one job into the five jobs of §3, keeps the staging evidence in the draft
+release, and takes the pre-release classification from the signed release manifest. Until the
+release automation is rebuilt that way, the interim step runs every phase in the one job, and
+publishing stays disabled ([Releasing a version](#releasing-a-version)).
 
 ### What the publication tool does
 
-`scripts/publish-package-train.ts` publishes exactly the `.tgz` files in the release directory. It
-never builds, packs, or edits a package, and it never deletes, unpublishes, or overwrites anything.
+`scripts/publish-package-train.ts` stages exactly the `.tgz` files in the release directory. It never
+builds, packs, or edits a package, never publishes one directly, and never deletes, unpublishes, or
+overwrites anything. Each phase is its own command:
 
-1. **Validates the whole train before sending anything.** The manifest must be the one the gate
-   proved (`--manifest-sha256`), for the requested version and this commit (`--revision`), from a
-   clean tree (`"modified": false`), with exactly the nine expected packages. Every artifact's file
-   name, size, SHA-256, integrity, `SHA256SUMS` line, and the `package.json` inside it must match.
-2. **Publishes in dependency order.** Each package comes after the train packages it depends on,
-   then alphabetically. For each package:
-   - **absent:** `npm publish <file.tgz>` under the staging dist-tag `ekklesia-staging`, given the
-     artifact's absolute path (npm runs in a temporary directory of its own), after the file is
-     checked once more against the manifest. npm sends the file's own bytes and runs no script for a
-     file; the registry checks them against their integrity and stores them as they are;
-   - **present with the same bytes:** accepted as already published, and verified;
-   - **present with other bytes:** a hard stop. Nothing is deleted or overwritten, nothing after it
-     is published, and the version is burned ([Immutability](#immutability)).
-3. **Reads every package back.** The registry's metadata must name the package and version, report
-   the artifact's integrity, and list the same `dependencies`, `peerDependencies`,
-   `optionalDependencies`, and `bin` as the tarball's `package.json` (npm writes `bin` paths without
-   a leading `./`). Its tarball URL must be on the configured registry, and the tarball it serves must
-   be the release artifact, byte for byte. With `--require-public-read`, an anonymous download must
-   give the same bytes too. A package is published only once all of that holds.
-4. **Moves `latest` last.** Only when all nine are verified does `latest` move to the train, never
-   backwards past a newer version. The train is published when every package's `latest` agrees.
-5. **Writes the publication record** (`--record`).
+```sh
+node scripts/publish-package-train.ts <stage|await|verify|promote|status> \
+  --release <release directory> --registry <registry> --version <version> \
+  [--revision <commit>] [--manifest-sha256 <hex>] [phase options]
+```
 
-A rerun is always safe. It publishes only what is missing, accepts what is already there and
-identical, and moves only the tags that are not yet right. A train interrupted after five packages,
-or after four tags, finishes on the next run. No retry ever deletes anything.
+Every phase first **validates the whole train**. The manifest must be the one the gate proved
+(`--manifest-sha256`), for the requested version and this commit (`--revision`), from a clean tree
+(`"modified": false`), with exactly the nine expected packages. Every artifact's file name, size,
+SHA-256, integrity, `SHA256SUMS` line, and the `package.json` inside it must match. Every read of the
+registry is anonymous: what a release relies on is what anyone can read.
+
+1. **`stage --auth token|oidc --out <evidence>`.** In dependency order (each package after the train
+   packages it depends on, then alphabetically), for each package:
+   - **published with the sealed bytes:** recorded as published;
+   - **staged by an earlier run of this release** (its stage ID is in `--evidence`): still waiting,
+     and not staged again;
+   - **neither:** `npm stage publish <file.tgz>` under the staging dist-tag `ekklesia-staging`, with
+     provenance, given the artifact's absolute path after the file is checked once more against the
+     manifest. npm sends the file's own bytes and runs no script; the registry checks them against
+     their integrity and holds them, unpublished, for the maintainer;
+   - **published with other bytes:** a hard stop, exit 3. Nothing is deleted or overwritten, nothing
+     after it is staged, and the version is spent ([Immutability](#immutability)).
+
+   The evidence, each package's stage ID and state, is written after every package, so an
+   interrupted run loses none. If npm refuses a submission this release did not record (it already
+   holds a pending one), or a version became public from one, the tool stops with exit 4 and says
+   what to inspect. A package is staged again only when the maintainer has rejected its submission
+   and the run names it in `--restage`.
+2. **`await --evidence <evidence> --out <evidence>`.** Waits, up to `--timeout-seconds`, while the
+   maintainer approves each staged version on npmjs.com. Each package is judged on its own, because
+   one approval of a batch can fail. A version that appears is checked against the sealed bytes at
+   once. Still waiting at the limit, it updates the evidence and exits 75; running again resumes.
+3. **`verify --out <publication record>`.** Read-only. Every package must be published, and the
+   registry's metadata must name the package and version, report the artifact's integrity, and list
+   the same `dependencies`, `peerDependencies`, `optionalDependencies`, and `bin` as the tarball's
+   `package.json` (npm writes `bin` paths without a leading `./`). Its tarball URL must be on the
+   registry, and the tarball anyone downloads must be the release artifact, byte for byte.
+4. **`promote --auth token|oidc --classification release|prerelease --out <promotion record>`.**
+   Checks every package once more, then moves `latest` forward only: never to a pre-release, and
+   never back behind a newer release. With `--deprecate-placeholders` (the first publication, with
+   the stage-only token: deprecation has no trusted-publishing path) it deprecates the `0.0.0-stage`
+   placeholder npm creates when a package's first version is staged, with the message "placeholder
+   created by npm staged publishing, not a release". The train is promoted when every package's
+   `latest` agrees.
+5. **`status`.** Read-only: whether any package of the train is public. A release can be abandoned
+   only while none is.
+
+A rerun of any phase is always safe. Nothing is staged twice, nothing is deleted, and only the tags
+that are not yet right move. npm runs with an empty temporary configuration, `--ignore-scripts`, and
+only the GitHub Actions variables provenance and trusted publishing need, so no other credential in
+the job can reach it.
+
+Staged publishing does not make nine packages public at once. Each version becomes public the moment
+the maintainer approves it, before the train is verified or promoted, and a release interrupted after
+some approvals has those versions public with nothing else of the release.
 
 ### The publication record
 
-Evidence that one train was published, not a second package catalog, and never a secret:
+Evidence that one train is published as sealed, not a second package catalog, and never a secret:
 
 ```json
 {
-  "publicationRecord": 1,
-  "packageTrain": { "version": "0.2.0", "revision": "<commit>", "manifestSha256": "<hex>" },
+  "publicationRecord": 2,
+  "packageTrain": { "version": "0.2.11", "revision": "<commit>", "manifestSha256": "<hex>" },
   "registry": "<registry>",
-  "finalTag": "latest",
-  "completedAt": "<ISO time>",
+  "verifiedAt": "<ISO time>",
   "packages": [
     {
       "name": "@ekklesia/contracts",
-      "version": "0.2.0",
-      "file": "ekklesia-contracts-0.2.0.tgz",
-      "outcome": "published",
+      "version": "0.2.11",
+      "file": "ekklesia-contracts-0.2.11.tgz",
       "artifact": { "sha256": "<hex>", "integrity": "sha512-…", "size": 87379 },
-      "registry": { "tarball": "<url>", "sha256": "<hex>", "integrity": "sha512-…", "publicRead": true },
-      "finalTag": "moved",
-      "distTags": { "ekklesia-staging": "0.2.0", "latest": "0.2.0" }
+      "registry": { "tarball": "<url>", "sha256": "<hex>", "integrity": "sha512-…", "publicRead": true }
     }
   ]
 }
 ```
 
-`outcome` is `published` or `already-present`. `finalTag` is `moved`, `already-current`, or
-`kept-newer` (a newer version already holds `latest`).
+The promotion record (`promotionRecord: 1`) states the classification and, for each package, what
+happened to `latest` (`moved`, `already-current`, `kept-newer`, or `kept-prerelease`), what `latest`
+names afterwards, and what happened to the placeholder (`deprecated`, `already-deprecated`, `kept`,
+or `none`).
 
 ### Credentials
 
 (The release's other credentials, and who may start a release, are in
 [Releasing a version](#credentials).)
 
-- **The publishing credential:** `EKKLESIA_PACKAGES_PUBLISH_TOKEN`, a repository Actions secret, used
-  only by the publish step. Nobody needs a token to read or install.
-- **The publisher** is a dedicated account, member only of a `Zayin` team whose one
-  permission is Packages: Write. Its token has only the `write:package` scope. Gitea's
-  `write:package` also allows deleting packages; the tool never does, and nothing else uses the
-  token.
+- **The first publication:** `NPM_STAGE_TOKEN`, a secret of the release environment holding a
+  granular npm token that may only stage, for the `@ekklesia` scope, that expires after a day. Only
+  the publish step receives it. It cannot make anything public: the maintainer's approval does.
+- **Every later release:** npm trusted publishing. Each package trusts this repository's
+  `release.yml` in the `release` environment, and npm exchanges the job's own ID token for a
+  short-lived token for that one package. No npm token is stored at all.
 - **No token in git or in an `.npmrc`.** The tool writes a temporary npm configuration that refers to
-  the variable (`_authToken=${EKKLESIA_PACKAGES_PUBLISH_TOKEN}`), ignores every user, global, and
-  project npm configuration, sends the token only to the registry itself, and removes the
-  configuration afterwards.
-- **What remains trusted:** Gitea gives repository secrets to workflows run for pull requests from
-  branches of this same repository, so anyone who can push a branch here could read the secret
-  through a changed workflow. Keep write access to this repository to the maintainers.
+  the variable (`_authToken=${NPM_STAGE_TOKEN}`), ignores every user, global, and project npm
+  configuration, and removes it afterwards. Reads carry no credential.
 
 ### Immutability
 
-Gitea refuses to upload a version that exists (409). But it lets anyone with package write
-permission delete a version, deletion leaves nothing behind, and an owner's package cleanup rules
-can delete versions on a schedule. So immutability is Ekklesia's policy, not the registry's
-guarantee:
+npm refuses a second upload of a published version, and never accepts a version number again once
+it has been unpublished. Immutability is Ekklesia's policy as well as the registry's:
 
-- **A published version is never deleted,** by anyone, for any reason short of a security incident.
+- **A published version is never unpublished or deprecated,** by anyone, for any reason short of a
+  security incident. Only npm's `0.0.0-stage` placeholders are deprecated, once.
 - **A version number is never reused with other bytes.** A version found on the registry with other
-  bytes is burned: investigate how it got there, and publish the train under a new version.
-- **No package cleanup rule** may be configured for the `Zayin` owner.
+  bytes is spent: investigate how it got there, and publish the train under a new version.
 - **The publisher never deletes.** The tool has no delete, unpublish, or overwrite, and its tests
   check that.
 
@@ -500,45 +534,34 @@ it, rather than install silently.
 ### Moving to another registry
 
 Only configuration changes: the registry URL (the workflow's `EKKLESIA_PACKAGES_REGISTRY`), the
-publisher credential, and modules' `@ekklesia:registry`. Modules then regenerate their lockfiles,
-because Gitea's tarball URLs are its own. Package sources, the train, its manifests, and every
-artifact already built stay as they are; the same bytes keep the same integrity.
+credential, and modules' `@ekklesia:registry`. Modules then regenerate their lockfiles, because a
+registry's tarball URLs are its own. Package sources, the train, its manifests, and every artifact
+already built stay as they are; the same bytes keep the same integrity.
 
 ### Proving the publication machinery
 
 `pnpm test:package-publication` (`scripts/test-package-publication.sh`, the CI `package-publication`
-job) publishes a real release train to a disposable Gitea 1.27.2 configured like the real one:
-public owners, a publisher team, and an outsider. In CI it publishes the very artifact the
+job) runs the tool with the real npm 11.21.3, checked against its published integrity, through the
+npm staging shim in front of a disposable, offline Verdaccio. In CI it stages the very artifact the
 `package-release` job handed on, after checking its manifest hash. It proves:
 
-- anonymous search, metadata, and download work;
-- publishing without credentials, or by a user outside the publisher team, fails;
-- the round trip is byte-identical, also anonymously;
-- the registry refuses a second upload of a published version;
-- a train interrupted before its sixth package resumes, verifying the five and publishing the rest,
-  with `latest` untouched until all nine are verified;
-- a version already published with other bytes stops the train, deleting and overwriting nothing,
-  and publishing nothing after it, on every retry;
-- a train interrupted while moving `latest` converges on a rerun, moving only the missing tags.
+- the first publication with the stage-only token: a run interrupted after four packages resumes
+  from its evidence, staging nothing twice, and nothing is public before approval;
+- a partial approval waits for the rest, and nothing is promoted while any package waits;
+- the round trip is byte-identical, read anonymously;
+- `latest` moves, the placeholders are deprecated, and a rerun writes nothing;
+- a version already published with other bytes stops the train before anything is staged;
+- a revoked token stages nothing;
+- trusted publishing stages and moves `latest` with no token at all;
+- `latest` never moves to a pre-release or back behind a newer release;
+- a submission the run did not record stops it, and only a rejected, named package is staged again;
+- the release workflow's own invocation of every phase, from a relative path, exits 75 while
+  approval waits.
 
 ### The first publication
 
-The first train published is **0.2.0**, the next platform release, not 0.1.2. The `v0.1.2` tag
-predates the curated SDK and this release tooling, so packages built now and called 0.1.2 would
-claim to be source that 0.1.2 never contained.
-
-Before it, an administrator of the Gitea instance:
-
-1. creates the dedicated publisher account;
-2. creates a `Zayin` team, for example `package-publishers`, with only the Packages
-   unit at Write, and adds the account to it;
-3. creates a token for the account with only `write:package`, and stores it as the repository
-   Actions secret `EKKLESIA_PACKAGES_PUBLISH_TOKEN`;
-4. checks that the owner has no package cleanup rule.
-
-Then releases proceed as in [Releasing a version](#releasing-a-version). (Until 0.2.7 a release was a
-version pull request, a manually started `Publish packages` workflow, and a tag made by hand; the
-`v0.2.7` tag was made before its version was set, which is why packages for it were refused and
-none exist. That process is superseded by
-[ADR 0070](../architecture/decisions/0070-one-workflow-releases.md).)
-
+The first train published to npm is **0.2.11** (ADR 0108). The Gitea history stays as it was:
+`v0.2.8` to `v0.2.10` were published there, and the `v0.2.7` tag was made before its version was set,
+which is why packages for it were refused and none exist. (Until 0.2.7 a release was a version pull
+request, a manually started `Publish packages` workflow, and a tag made by hand. That process is
+superseded by [ADR 0070](../architecture/decisions/0070-one-workflow-releases.md).)

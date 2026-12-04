@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  normalizeRegistry,
-  PUBLISH_TOKEN_VARIABLE,
-  publishPackageTrain,
-} from "../scripts/publish-package-train.ts";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
+import {
+  loadReleaseTrain,
+  normalizeRegistry,
+  publicationOrder,
+  registryReader,
+} from "../scripts/publish-package-train.ts";
 import type { ReleaseState } from "../scripts/release.ts";
 import { applyVersionBump } from "../scripts/release-version.ts";
 
@@ -24,6 +25,8 @@ import { applyVersionBump } from "../scripts/release-version.ts";
  */
 
 const execFileAsync = promisify(execFile);
+/** The npm configuration variable this suite's direct publication reads its token from. */
+const PUBLISH_TOKEN_VARIABLE = "EKKLESIA_TEST_NPM_TOKEN";
 const setting = (name: string): string => process.env[name] ?? "";
 const origin = setting("EKKLESIA_TEST_ORIGIN");
 const admin = setting("EKKLESIA_TEST_ADMIN");
@@ -277,21 +280,78 @@ async function prepare(version: string, extra: Record<string, string> = {}): Pro
   return seal;
 }
 
+/**
+ * Publishes the prepared train to the disposable Gitea registry and moves `latest`, as the release
+ * workflow's publish job did before staged publishing (ADR 0108). The publication tool no longer
+ * publishes directly, and this suite tests release.ts, not that tool, so it publishes with npm
+ * itself until the suite moves to the fake GitHub and the npm staging registry (slice R3).
+ */
 async function publishTrain(
   token: string,
-  hooks?: Parameters<typeof publishPackageTrain>[0]["hooks"],
+  hooks?: { beforePublish?(name: string, index: number): void | Promise<void> },
 ) {
   const state = await readState();
-  return publishPackageTrain({
-    allowHttp: true,
-    registry: normalizeRegistry(registryUrl, true),
-    releaseDirectory: path.join(prepared(), state.trainDirectory),
-    requirePublicRead: true,
+  const registry = normalizeRegistry(registryUrl, true);
+  const train = await loadReleaseTrain(path.join(prepared(), state.trainDirectory), {
     revision: state.commit,
-    token,
     version: state.version,
-    ...(hooks === undefined ? {} : { hooks }),
   });
+  const reader = registryReader(registry, token);
+  const home = await mkdtemp(path.join(tmpdir(), "ekklesia-release-publish-"));
+  const url = new URL(registry);
+  await writeFile(
+    path.join(home, "npmrc"),
+    `registry=${registry}\n@ekklesia:registry=${registry}\n//${url.host}${url.pathname}:_authToken=\${${PUBLISH_TOKEN_VARIABLE}}\n`,
+  );
+  const npm = (args: readonly string[]) =>
+    execFileAsync("npm", [...args], {
+      cwd: home,
+      env: {
+        HOME: home,
+        PATH: process.env.PATH ?? "",
+        [PUBLISH_TOKEN_VARIABLE]: token,
+        npm_config_globalconfig: path.join(home, "none"),
+        npm_config_userconfig: path.join(home, "npmrc"),
+      },
+    });
+  const packages: { name: string; outcome: "published" | "already-present" }[] = [];
+  try {
+    for (const [index, local] of publicationOrder(train.packages).entries()) {
+      const { name, version } = local.entry;
+      const packument = await reader.packument(name);
+      const versions = (packument?.versions ?? {}) as Record<string, unknown>;
+      if (versions[version] !== undefined) {
+        packages.push({ name, outcome: "already-present" });
+        continue;
+      }
+      await hooks?.beforePublish?.(name, index);
+      await npm([
+        "publish",
+        local.path,
+        "--tag",
+        "ekklesia-staging",
+        "--access",
+        "public",
+        "--ignore-scripts",
+      ]);
+      packages.push({ name, outcome: "published" });
+    }
+    for (const local of train.packages) {
+      await npm(["dist-tag", "add", `${local.entry.name}@${local.entry.version}`, "latest"]);
+    }
+  } finally {
+    await rm(home, { force: true, recursive: true });
+  }
+  return {
+    packageTrain: {
+      manifestSha256: train.manifestSha256,
+      revision: train.manifest.source.revision,
+      version: train.manifest.version,
+    },
+    packages,
+    publicationRecord: 1,
+    registry,
+  };
 }
 
 const finalize = (token: string, version: string) =>

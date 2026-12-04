@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
 
-/** The package train publication suite, run only by `scripts/test-package-publication.sh` against
- * the disposable Gitea it starts. */
+/** The package train publication suite: the real npm CLI against the npm staging shim and a
+ * disposable Verdaccio, run only by `scripts/test-package-publication.sh`, which starts them. */
 export default defineConfig({
   test: {
     fileParallelism: false,
