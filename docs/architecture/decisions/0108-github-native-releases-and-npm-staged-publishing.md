@@ -11,7 +11,13 @@
     release workflow (§17). The maintainer then set what an installer must verify, for Core and for
     first-party modules (§18);
   - the revised architecture approved, with D9 to D12 and D16, a preference on D14, and ten final
-    requirements (§19).
+    requirements (§19);
+  - the maintainer's independent review the same day kept the architecture and asked for five
+    corrections before final acceptance, made in this revision: the placeholder against pre-release
+    classification and `latest` (§7), the release authorization as the only statement an installer
+    accepts (§18), unresolved releases decided by durable state rather than a draft, and attended
+    recovery of a release that cannot be completed (§19, requirement 6; §20). The choice among the
+    registry's options in §7 is the maintainer's; option A is written in as the recommendation.
 
   Publishing stays disabled (ADR 0105 §3) until the maintainer authorizes enabling it and approves
   the first release. Nothing here authorizes a publication, a release, a tag, a settings change or a
@@ -49,6 +55,12 @@ What the new hosts offer, and what they require (read 2026-12-04):
   - The tag given at staging is fixed. Short-lived OIDC tokens cannot list, approve or reject
     stages.
   - Staging a package that does not exist yet publishes a public `0.0.0-stage` placeholder.
+    npm's documentation does not say which dist-tag it gets. Projects that created packages this way
+    in October and November 2026 record that it held `latest`, so installing without a version got
+    an empty package until `latest` was moved (§7).
+  - A dist-tag can be added to, or moved to, any published version. `npm install <pkg>` without a
+    version installs `latest`. Removing `latest` is not documented, and this design never relies on
+    it.
   - `npm deprecate` has no OIDC path. OIDC dist-tag changes need npm 11.21.0 or later. Node 24.18.0
     bundles npm 11.16.0.
   - npm 11.21.3's own source shows that `stage publish` accepts a tarball, prints the stage ID with
@@ -84,7 +96,7 @@ own job, so only that job holds the attestation permission (§19, requirement 7)
 | `publish` | `release` environment; `contents: read`, `id-token: write`; mints the release App's token (§4) | Revalidates (§2). Creates the release branch, the tag and the complete draft (§4). Stages the nine packages (§5), records each stage ID, and waits for approval up to a limit. |
 | `verify` | `contents: read`; no secret, no `id-token` | Reads the nine published versions anonymously, checks their bytes against the seal, and verifies their provenance (§6). Writes the evidence file. |
 | `authorize` | `release` environment; `contents: read`, `id-token: write`, `attestations: write`; no App token, no npm | When `verify` passed for all nine: signs the release authorization (§19) over the sealed manifest and the verification evidence, after checking both against `prepare`'s and `verify`'s outputs. |
-| `finalize` | `release` environment; `id-token: write`; the App's token | Attaches the evidence and the authorization bundle, checks every asset, moves `latest` forward only (§7, §19), and publishes the release (§10). |
+| `finalize` | `release` environment; `id-token: write`; the App's token | Attaches the evidence and the authorization bundle, checks every asset, moves the release's final dist-tag forward only (§7), and publishes the release (§10). |
 
 A run that is not approved in time stops and loses nothing; running it again resumes (§9). The
 maintainer's npm approval is the single human gate for Core: the `release` environment has no
@@ -107,9 +119,10 @@ required reviewer (D4).
 - No job has `contents: write`. The only write credential is the release App's one-hour token,
   minted from a secret of the `release` environment (§4).
 - Changes to the pipeline go only through a reviewed pull request to `main`: `release.yml`,
-  `scripts/release*.ts`, the publication and verification tools, the maintainer list, and the
-  earlier-releases files. A `CODEOWNERS` entry naming the maintainer for these paths, with
-  code-owner review required on `main`, is recommended (a setting the maintainer makes).
+  `scripts/release*.ts`, the publication and verification tools, the maintainer list, the
+  earlier-releases files and the record of unfinished releases (§20). A `CODEOWNERS` entry naming
+  the maintainer for these paths, with code-owner review required on `main`, is recommended (a
+  setting the maintainer makes).
 - CI keeps `contents: read`, never receives `id-token`, never runs in `release`, and never uses
   `pull_request_target`.
 
@@ -193,19 +206,63 @@ libraries in the pinned npm. It then requires:
 - the attested digest, and npm's `dist.integrity`, to equal the sealed tarball's sha512;
 - `npm audit signatures` to pass for the nine.
 
-If anything is missing or different, `latest` does not move and the release stays a draft. The
-version is spent, and the fix ships in the next patch.
+If anything is missing or different, no dist-tag moves, nothing is authorized, and the release stays
+a draft. Resuming cannot cure a public version with wrong provenance, so the maintainer withdraws
+the version (§20). The version is spent, and the fix ships in the next patch.
 
-### 7. Dist-tags and placeholders (maintainer)
+### 7. Dist-tags and placeholders (maintainer; corrected after review)
 
-- Staged versions carry `ekklesia-staging`. `latest` moves only in `finalize`, after the whole train
-  has verified and been authorized, and only forward: to a version greater than the one `latest`
-  names, never to a pre-release (§19). It is moved by the token in the first publication and by OIDC
-  afterwards (npm 11.21.0 or later, "Allow npm dist-tag").
-- npm's `0.0.0-stage` placeholders never count as a release, because version checks accept only
-  `MAJOR.MINOR.PATCH`. `latest` is moved off them. The first publication deprecates them as
-  "placeholder created by npm staged publishing, not a release", using the token, since deprecate
-  has no OIDC path.
+**The problem.** Every release before 1.0 is a pre-release unless the maintainer says otherwise at
+dispatch (ADR 0070), so 0.2.11 is a pre-release by default. A pre-release never holds `latest`
+(as approved). The first stage of each package leaves `latest` on npm's empty `0.0.0-stage`
+placeholder (Context). Under the rules as first written, `latest` would therefore stay on the
+placeholder for every 0.x release, without the ADR saying so.
+
+**What the registry supports** (npm's documentation, read 2026-12-04:
+<https://docs.npmjs.com/staged-publishing/> and
+<https://docs.npmjs.com/cli/v12/commands/npm-dist-tag/>):
+
+- A dist-tag can be added to, or moved to, any published version, by the first publication's token
+  or, from npm 11.21.0, by OIDC ("Allow npm dist-tag").
+- `npm install <pkg>` with no version installs `latest`.
+- A version or a range never matches `0.0.0-stage`. It is a semver pre-release below every real
+  version, and version checks accept only `MAJOR.MINOR.PATCH`. Ranges such as Signage's
+  `>=0.2.6 <0.3.0` and exact pins are therefore unaffected by where `latest` is.
+- A version can be deprecated with the token or the maintainer's own login (there is no OIDC path).
+  Nothing is ever unpublished.
+- Removing `latest` is not documented. No option relies on it.
+
+That leaves three options for a package with no full release yet:
+
+| Option | `npm install @ekklesia/<pkg>` with no version | What it costs |
+| --- | --- | --- |
+| **A.** `latest` stays on the deprecated placeholder until the first full release. Each pre-release moves its own tag, `next`, forward. | The empty placeholder, with a deprecation message pointing to `@next` and to exact versions | A bare install is useless until the first full release. Every rule stays as approved. |
+| **B.** While no full release exists, `latest` may move forward onto a pre-release. | The newest pre-release, with nothing on npm saying it is one | An exception to "a pre-release never holds `latest`", in place until the first full release. |
+| **C.** The maintainer classifies 0.2.11 as a full release when dispatching it. | 0.2.11 | Installers then accept 0.2.11 without `PRERELEASE=yes`. It is a product decision about 0.2.11, not a fix for the registry. |
+
+None of these derives the classification from the version, the placeholder or `latest`. The
+classification is only the maintainer's `prerelease` input, sealed into the release manifest and
+signed (§19, requirement 1). Nothing classifies 0.2.11 as a full release unless the maintainer does
+so explicitly (option C).
+
+**Option A is recommended and written in below.** The maintainer chooses in review.
+
+- Staged versions carry `ekklesia-staging`, which is fixed at staging.
+- `finalize` moves one final tag, only after the whole train has verified and been authorized:
+  - **`latest`** for a full release;
+  - **`next`** for a pre-release.
+- Either tag moves only forward, to a version greater than the one it names. A placeholder, or a tag
+  that does not exist yet, counts as lowest. A release of an older line leaves both tags where they
+  are.
+- `latest` never names a pre-release, and `next` never names a full release.
+- `finalize` reads the tags back anonymously and stops if they are not where these rules put them.
+- The tags are moved by the token in the first publication and by OIDC afterwards.
+- While no full release exists, `latest` stays on `0.0.0-stage`. The first publication deprecates
+  every placeholder, using the token since deprecation has no OIDC path, as: "placeholder created by
+  npm staged publishing, not a release; install an exact version, or @next for the newest
+  pre-release". The first full release moves `latest` off it.
+- npm's placeholders never count as a release, because version checks accept only
+  `MAJOR.MINOR.PATCH`.
 - A placeholder, a partial train or an unverified package never becomes the intended public release.
 
 ### 8. The privileged jobs run only pinned, verified tools (maintainer)
@@ -216,7 +273,8 @@ version is spent, and the fix ships in the next patch.
 - restore no cache;
 - use a workflow artifact only after checking its files against `prepare`'s job outputs;
 - use only GitHub's checkout, artifact, setup-node and create-github-app-token actions, and (in
-  `authorize` only) the attest action, each pinned by commit.
+  `authorize` only) `actions/attest` with the release authorization's predicate type (§18), each
+  pinned by commit.
 
 npm 11.21.3 is fetched as its single, self-contained tarball and checked against its published
 sha512 before it runs. Every npm call runs with `--ignore-scripts` and an empty, temporary npmrc,
@@ -257,6 +315,9 @@ its submission. Because OIDC cannot list stages, the tool never depends on listi
    approves.
 4. Approve, or reject and restage.
 5. Run again.
+
+A version that resuming cannot finish is resolved by the maintainer through the attended recovery of
+§20, never by deleting its draft.
 
 ### 10. A release is authentic only when published, immutable and complete (maintainer)
 
@@ -323,7 +384,9 @@ Signage's release tooling makes the same GitHub calls and identity checks, creat
 tag through its own release App (D10), publishes nothing to npm, and publishes its immutable release
 last. Its six files still travel together (ADR 0055). Its releases carry the release authorization
 §18 and §19 require, signed by its own `authorize` job, and its repository enables immutable
-releases. Its manifest carries the pre-release classification. Its runs are serialized like Core's.
+releases. Its manifest carries the pre-release classification. Its runs are serialized like
+Core's, and its unresolved versions are decided and recovered the same way, with its own record and
+without the npm part (§20).
 
 Signage's next platform floor (D14) is decided in the pull request that moves Signage to the npm
 packages. The maintainer prefers raising it to `>=0.2.11`.
@@ -359,8 +422,9 @@ the maintainer.
 
 ### 16. The first release's version, and what this ADR does not decide
 
-**The first GitHub and npm release targets Core 0.2.11** (maintainer, D13): an ordinary patch
-release from `main`.
+**The first GitHub and npm release targets Core 0.2.11** (maintainer, D13): a patch release from
+`main`. Like every release before 1.0, it is a pre-release unless the maintainer dispatches it
+otherwise (ADR 0070). Its classification is the maintainer's input, and npm's tags follow it (§7).
 - 0.2.11 is inside every published first-party range (Signage 0.3.0: platform `>=0.2.10 <0.3.0`,
   moduleSdk `>=0.2.6 <0.3.0`).
 - No technical constraint requires 0.3.0, which keeps its Stage 2 gates (Stage 2, both parts of
@@ -388,9 +452,9 @@ release-related mutation. Each remaining authority, and the defense:
 | Dispatch `Release Ekklesia`, or re-run its jobs | Would run the privileged jobs | Every job refuses unless both the actor and the triggering actor are listed maintainers, before any secret, OIDC token or App token is used. The automation account is never listed. |
 | Push branches and run their workflows | None on a release | The `release` environment admits only `main`. Changes to the pipeline on `main` need the maintainer's review (§2). |
 | Create a tag, or a release that would create one | None | Only the release App may create `v*` tags (§4, D10). |
-| Create, edit or delete draft releases and their assets | Could alter or delete the in-flight draft, or the stage IDs recorded on it | Drafts are never trusted. `finalize` checks every asset against the digests in `prepare`'s job outputs and stops on any difference. Stage IDs only steer resumption: npm approval and provenance decide what is released. A deleted draft is recreated by the next run. |
+| Create, edit or delete draft releases and their assets | Could alter or delete the in-flight draft, or the stage IDs recorded on it | Drafts are never trusted. `finalize` checks every asset against the digests in `prepare`'s job outputs and stops on any difference. Stage IDs only steer resumption: npm approval and provenance decide what is released. A deleted draft is recreated by the next run, and deleting one never resolves a release (§20). |
 | Publish a draft, or create and publish a release, for a `v*` tag that already exists, including a spent version's tag | A published, immutable release the workflow did not make | `finalize` refuses a release it did not make, so that version is spent. Installers can only tell such a release apart by an attestation the release workflow made (D15). |
-| Delete a published release | Installers can no longer find it. The tag, its reserved name and the npm packages stay | Not preventable with Write. Found by the installer's refusal and the weekly drift check; fixed forward with the next version. |
+| Delete a published release | Installers can no longer find it. The tag, its reserved name and the npm packages stay | Not preventable with Write. Found by the installer's refusal and the weekly drift check. Its version becomes unresolved again, so releases stop until the maintainer records it (§20); it is fixed forward with the next version. |
 | Edit a published release's title, notes or pre-release flag | Misleading notes | Not preventable with Write, and harmless to installs: the installer takes the pre-release classification from the signed manifest, never from GitHub's flag (§19). What an installer verifies comes from the immutable assets. |
 | Delete workflow artifacts, read logs | A deleted artifact stops a resume | Availability only: `prepare` seals byte-identical output again. Logs and summaries hold no secret. |
 | Change environments, their secrets, rulesets or Actions settings | None | These need admin. |
@@ -409,11 +473,30 @@ may use.
 The maintainer set these requirements on 2026-12-04 and brought #7 into the first release. They
 apply to Core from 0.2.11, and equally to each first-party module from its first GitHub release.
 
-**What is attested.** After `verify` has passed, `authorize` attests the release manifest and every
-release asset with GitHub's build-provenance attestation: SLSA provenance v1, signed through
-Sigstore's public-good instance with the job's OIDC identity and recorded in its transparency log.
+**What is attested.** After `verify` has passed, `authorize` signs exactly one statement: the
+release authorization (§19, requirement 4).
+
+- It is an in-toto statement of its own predicate type,
+  `https://github.com/ZayinSoftware/Ekklesia/release-authorization/v1`. That type is used for
+  nothing else, and its predicate is defined in `docs/development/releases.md`.
+- It is signed through Sigstore's public-good instance with the job's OIDC identity and recorded in
+  its transparency log.
+- Its subjects are the release manifest and every other release asset, apart from the bundle itself,
+  each by SHA-256.
+- Signage's authorization has the same type. Its signer identity tells them apart.
+
 The Sigstore bundle is attached to the draft as an asset before publication, so an installer needs
 no GitHub sign-in to read it.
+
+**Build provenance is evidence, never authorization.** No build-provenance attestation (SLSA
+provenance) is made for the release assets. Build provenance exists only where npm makes it for each
+package (§6): `verify` checks it, and the release authorization records each bundle's digest. As
+the authority for a release, an installer and the module-ranges gate refuse every other statement,
+whoever signed it:
+
+- npm's provenance;
+- GitHub's build provenance, even from this workflow;
+- GitHub's own release attestation (see Alternatives).
 
 The release manifest states the release's composition:
 
@@ -451,6 +534,9 @@ base commit. A manifest without that record is refused.
    - Its release commit equals the tag, the release branch and the checkout.
    - Every asset the installer uses is listed once with its digest, and nothing it needs is missing.
    - The release is published and immutable.
+7. **The statement.** Its predicate type is the release authorization's. Its predicate agrees with
+   the verified manifest: the same manifest digest, asset digests and pre-release classification.
+   It records every `verify` result as a pass.
 
 **Fail closed.** Any of these stops the run before anything is made:
 
@@ -501,8 +587,9 @@ verifies:
 
   The predicate's own fields are read only after the signature and the certificate identity have
   passed, and only as statements by that identity.
-- The installer requires the release authorization's predicate type (§19). An ordinary
-  build-provenance attestation, even one from the same workflow, is not accepted.
+- The verifier runs with `--predicate-type` set to the release authorization's type (§19), so `gh`
+  itself refuses any other statement, including build provenance from the same workflow. The
+  installer then checks the predicate (item 7).
 
 **First-party modules.** The same requirements apply to every first-party module release, from each
 module's first GitHub release (Signage's next):
@@ -574,8 +661,9 @@ above or below. A slice that implements an area must meet the ones that touch it
    - the pre-release classification;
    - `verify`'s results, all of which must be passes.
 
-   The installer and the module-ranges gate accept only this predicate type. Build provenance alone,
-   including npm's, never substitutes for it.
+   The installer and the module-ranges gate accept only this predicate type (§18). Build
+   provenance, including npm's, is evidence that `verify` checks. It never substitutes for the
+   authorization.
 5. **What is public before `finalize`** is stated in the Consequences:
    - the tagged source, from the moment the tag is created;
    - each npm version, from its approval.
@@ -584,19 +672,20 @@ above or below. A slice that implements an area must meet the ones that touch it
 6. **Release operations are serialized, apart from development concurrency (ADR 0106).**
    - The workflow has its own concurrency group with `cancel-in-progress: false`, so a running
      release is never cancelled automatically.
-   - `prepare` refuses to start a version while an earlier release is unresolved. A release is
-     unresolved when its draft still exists. It is resolved by finishing it, by resuming, or by the
-     maintainer abandoning it with the workflow's `abandon` input. That is allowed only while none
-     of its packages is public on npm. It deletes the draft and leaves the tag, so the version is
-     spent.
-   - `latest`, on npm and on GitHub, only moves forward (§7). A release of an older line, or a
-     pre-release, leaves it where it is.
+   - `prepare` refuses to start a version while another version is unresolved. A version is
+     unresolved from the moment its tag or release branch exists, or any of its packages is on npm.
+     It stays unresolved until it is finished, or until the maintainer resolves it with a reviewed
+     record on `main` (§20). Whether a draft exists decides nothing.
+   - `latest` only moves forward, on npm and on GitHub, and so does `next` on npm (§7). A release
+     of an older line leaves them where they are.
 7. **Attestation is part of the slices that need it.**
    - R5 (installer) implements and tests #7's verification, for Core and for first-party modules.
    - R6 (release workflow) adds the `authorize` job. Only that job holds `attestations: write`, with
      `id-token: write` and `contents: read`. It holds no App token and makes no npm call.
    - SG1 (Signage) signs Signage's own release authorization.
-   - R3 verifies module releases in the module-ranges gate (requirement 2).
+   - R3 verifies module releases in the module-ranges gate (requirement 2). It also derives the
+     unresolved state from durable evidence and the maintainer's record (§20).
+   - R4 (publication tool) moves `latest` or `next` as §7 states.
    - R8, which enables publishing, waits until #7 is implemented and tested.
 8. **No privileged job runs unverified code** (§8). The privileged jobs (`publish`, `authorize` and
    `finalize`) run only:
@@ -613,6 +702,102 @@ above or below. A slice that implements an area must meet the ones that touch it
     the release Apps, the environments, the rulesets, immutable releases and the npm bootstrap. It
     is kept in `docs/development/releases.md` by R3 and R6, and each slice names the settings its
     proof needs. Nothing is configured ahead of the step that needs it.
+
+### 20. Unresolved releases and attended recovery (maintainer review, 2026-12-04)
+
+**A draft decides nothing.** Any writer can edit or delete a draft (§17), so whether a release is
+unresolved comes only from durable evidence:
+
+- **The protected refs.** `v<version>` and `release/v<version>` are created only by the release App
+  and never moved or deleted (§4). `record` creates them before any npm step. Every staged
+  submission, public package and authorization of a version therefore belongs to a version whose
+  refs exist.
+- **npm.** Whether any of the nine packages has the version, read anonymously. Versions are never
+  unpublished (§5).
+- **The recorded authorization.** The release authorization (§19, requirement 4) is permanent in
+  Sigstore's public transparency log once signed.
+- **The maintainer's record.** `.github/unfinished-releases.txt` on `main` (below).
+
+A version is **unresolved** from the moment its tag or release branch exists, or any of its packages
+is on npm, until one of these holds:
+
+1. **Finished.** Its GitHub release is published and immutable, and its release authorization
+   verifies as an installer verifies it (§18), with the pinned verifier.
+2. **Resolved by the maintainer.** `.github/unfinished-releases.txt` on `main` lists it as
+   `abandoned` or `withdrawn`. Only a reviewed pull request to `main` changes that file, with the
+   maintainer's code-owner review (§2). The record is therefore authenticated by `main`'s
+   protection. No release run and no Write access can make it.
+
+`plan` refuses to start any version while another one is unresolved, and `record` checks again
+before it writes. Versions in `.github/earlier-releases.txt` are resolved by definition.
+
+Nothing else resolves a version, whether it is done by accident or by a writer:
+
+- deleting or editing a draft;
+- a stage ID;
+- an edited release;
+- a missing workflow artifact.
+
+Evidence that cannot be read refuses, so releases fail closed. If a writer deletes a finished
+release (§17), its version is unresolved again. That stops releases until the maintainer records
+the version. It can never let a release through.
+
+**The records are checked again on every run**, against npm and GitHub:
+
+- an `abandoned` version must have no package on npm. If one appears later, for example a
+  submission that was approved after all, the planner refuses. It refuses until the record says
+  `withdrawn` and the procedure below is complete;
+- a `withdrawn` version's public packages must be deprecated, and no dist-tag other than
+  `ekklesia-staging` may name it;
+- a version can't be both finished and recorded.
+
+The workflow cannot list pending staged submissions: OIDC can't (§5). Only the maintainer, signed
+in to npm, sees them. That is why only the maintainer resolves a version, and why the record states
+that each of its pending submissions was rejected.
+
+**Attended recovery of a release that cannot be completed.** Some versions can never be finished by
+resuming (§9):
+
+- a public version whose provenance is invalid or missing (§6);
+- a public version whose bytes differ from the seal;
+- a train the maintainer decides not to finish before it is authorized, for example because a
+  defect is found during approval.
+
+Each is resolved with this procedure. It is documented in `docs/development/releases.md`.
+
+1. **Stop.** Do not run the release again. Until a run passes `verify` and `authorize`, no dist-tag
+   moves to the version and its GitHub release is never published.
+2. **Reject what is pending.** Signed in to npm with 2FA, list the version's pending submissions
+   (`npm stage list`, or `scripts/inspect-staged.ts`, which never approves or rejects). Reject each
+   one, so nothing more of the version becomes public later.
+3. **Deprecate what is public.** Deprecate each of the version's public packages with the
+   maintainer's own login, as "withdrawn: v<version> was not completed; use a later release".
+   Deprecation has no OIDC path.
+
+   Nothing is unpublished, overwritten or deleted, on npm or on GitHub. The tag and the release
+   branch stay.
+4. **Record it.** Open a pull request adding one line, `<version> abandoned|withdrawn <date>
+   <reason>`:
+   - `abandoned` only when no package of the version is public;
+   - `withdrawn` otherwise.
+
+   The maintainer reviews and merges it.
+5. **Remove the draft.** Run the workflow with the `abandon` input for the version. The job:
+   - refuses unless the record is on `main` and agrees with npm;
+   - deletes the draft;
+   - lists any stage IDs still recorded on the draft.
+
+   The version is spent.
+6. **Fix forward.** The fix ships in the next version, which `plan` now allows.
+
+**A version that was authorized is never withdrawn.** Its authorization is permanent, so it is
+finished by resuming instead. The `abandon` job refuses when the draft or GitHub's attestation store
+holds an authorization for the version. The record states that none was signed, which the stopped
+run shows.
+
+**A withdrawn version can never be installed by an installer.** Installers require a published,
+immutable release whose authorization verifies (§18), and none is ever made for a withdrawn
+version. Anyone who installs one of its packages from npm by exact version sees the deprecation.
 
 ## Consequences
 
@@ -631,6 +816,10 @@ above or below. A slice that implements an area must meet the ones that touch it
 - Each release App's private key is a long-lived secret. It is held only by its repository's
   `release` environment and rotated by the maintainer. Each App holds `contents: write` on its own
   repository only.
+- While no full release exists, installing a package without a version gets npm's deprecated
+  placeholder (§7, option A). Exact versions and ranges are unaffected.
+- A version the maintainer withdraws stays public on npm, deprecated, and is never released on
+  GitHub (§20). Nothing is unpublished.
 - A first install needs one more operator step: verifying the release manifest with the pinned
   verifier before running the installer (§18). Installers also need to reach Sigstore's TUF origin.
 - Signage's and the template's CI stay red until the first publication, because every job installs
