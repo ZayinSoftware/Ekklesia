@@ -8,7 +8,8 @@
   - D13 approved the same day: the first npm release targets Core 0.2.11. Its timing is a separate
     decision, and publication is not authorized;
   - D15 approved the same day: from the first release, installers require an attestation made by the
-    release workflow (§17).
+    release workflow (§17). The maintainer then set what an installer must verify, for Core and for
+    first-party modules (§18).
 
   The decisions marked *(proposed)* below await the maintainer. Publishing stays disabled (ADR 0105
   §3) until the maintainer authorizes enabling it and approves the first release.
@@ -274,10 +275,11 @@ subjects, which now read GitHub's merge and squash subjects.
 - Unchanged: exact versions only, pre-releases only with `PRERELEASE=yes`, the tag and release
   branch must name the checkout's commit, and the manifest must name it too. New: the release must
   be published and immutable. A stale read is refused, not retried forever.
-- From the first release (D15, §17), the installer requires the release workflow's attestation for
-  the release manifest and every asset it downloads, verified with a pinned verifier and trust root
-  before anything else is trusted. A release that carries none, or one made by another identity, is
-  refused (#7). The SHA-256 digests stay as a second check.
+- From the first release (D15), the installer requires the release workflow's attestation for the
+  release manifest and every asset it uses, before any release code runs. §18 states what it
+  verifies (#7). The SHA-256 digests stay as a second check.
+- *(proposed, D16)* Besides GitHub's origins, the installer may reach only
+  `tuf-repo-cdn.sigstore.dev`, for the pinned verifier's trust root (§18).
 
 ### 12. First-party module compatibility without an override (maintainer: D5 not approved; proposed: D12)
 
@@ -304,7 +306,8 @@ its archived release inventory has been checked.
 
 Signage's release tooling makes the same GitHub calls and identity checks, creates its branch and
 tag through the release App, publishes nothing to npm, and publishes its immutable release last. Its
-six files still travel together (ADR 0055).
+six files still travel together (ADR 0055). Its releases carry the attestation §18 requires, and its
+repository enables immutable releases.
 
 *(proposed, D11)* Its `release` environment admits only `main` and requires the maintainer's
 approval, since no npm approval stands between a run and its immutable release. The shared
@@ -376,10 +379,132 @@ release-related mutation. Each remaining authority, and the defense:
 (maintainer, D15). After `verify` passes, `finalize` signs a build-provenance attestation for the
 release manifest and every asset with the workflow's identity (`release.yml@refs/heads/main`,
 Sigstore), attaches it to the draft, then publishes. The installer verifies it with a pinned
-verifier and trust root before it trusts anything else (#7). A release published through Write alone
+verifier before any release code runs, as §18 states (#7). A release published through Write alone
 then fails, and so does one built by a run that never finished, because it is signed only after
 verification. `finalize` therefore also needs `attestations: write`, and
 `actions/attest-build-provenance`, pinned by commit, joins the actions the privileged jobs may use.
+
+### 18. What an installer verifies before it runs a release (maintainer: D15 requirements; proposed: D16)
+
+The maintainer set these requirements on 2026-12-04 and brought #7 into the first release. They
+apply to Core from 0.2.11, and equally to each first-party module from its first GitHub release.
+
+**What is attested.** After `verify` has passed, `finalize` attests the release manifest and every
+release asset with GitHub's build-provenance attestation: SLSA provenance v1, signed through
+Sigstore's public-good instance with the job's OIDC identity and recorded in its transparency log.
+The Sigstore bundle is attached to the draft as an asset before publication, so an installer needs
+no GitHub sign-in to read it.
+
+The release manifest states the release's composition:
+
+- the version, the release commit, and the base commit (`main` when the run started);
+- the name and SHA-256 of every other release asset, apart from the attestation bundle itself;
+- the nine packages' names, versions and sha512;
+- the container images the release pins, by digest.
+
+It also records what `prepare` found about `main` before releasing: the active rules that cover it
+(pull request and required checks, from `rules/branches/main`), and the CI evidence of §3 for the
+base commit. A manifest without that record is refused.
+
+**What the installer requires.** Every item below, or it makes nothing:
+
+1. **Signature.** The bundle verifies against Sigstore's trust root: a certificate chain to its
+   certificate authority, an inclusion proof in its transparency log, and a certificate that was
+   valid when the entry was logged.
+2. **Artifact digest.** The attested SHA-256 equals the bytes the installer read, for the manifest
+   and for every asset it uses.
+3. **Repository identity.** Issuer `https://token.actions.githubusercontent.com`. Source repository
+   `ZayinSoftware/Ekklesia`, by name and by its numeric repository and owner IDs. The installer pins
+   the IDs, so a renamed, transferred or re-created repository fails.
+4. **Exact workflow.** Signer workflow
+   `ZayinSoftware/Ekklesia/.github/workflows/release.yml@refs/heads/main`, trigger
+   `workflow_dispatch`, a GitHub-hosted runner, and the signer's commit equal to the base commit.
+   Another workflow file, a reusable workflow from elsewhere and another ref all fail.
+5. **Protected `main`.** Source ref `refs/heads/main`, and source commit equal to the manifest's
+   base commit. The release commit's only parent is that base commit, and the base commit is in
+   `main`'s history as the installer reads it. A signature proves where the workflow ran, not how
+   the branch was configured. The protection is therefore the release workflow's recorded evidence
+   (above), which the installer requires. It rests on the protected workflow, never on anyone with
+   Write.
+6. **Composition.**
+   - The manifest's version equals the requested version and the tag.
+   - Its release commit equals the tag, the release branch and the checkout.
+   - Every asset the installer uses is listed once with its digest, and nothing it needs is missing.
+   - The release is published and immutable.
+
+**Fail closed.** Any of these stops the run before anything is made:
+
+- a missing bundle;
+- an invalid or unverifiable signature;
+- any mismatch;
+- an unreadable trust root;
+- a verifier that cannot be obtained or does not match its pin.
+
+No option skips, weakens or replaces the verification, the trust root or the expected identity. The
+existing SHA-256 checks stay as a second check. A development composition, a checkout of a
+development line, is not a release and is unchanged.
+
+**Before any downloaded release code runs.** The verifier is never code from the release it
+verifies:
+
+- **Upgrades and module installs.** The installed release's verifier checks the target release
+  before any of the target's code runs. Fetching a commit with Git runs none of it.
+- **A first install.** The installer is itself release code, so it cannot vouch for itself. The
+  installation guide has the operator do three things before running it:
+  - verify the release manifest with the pinned verifier;
+  - clone the tag;
+  - check the clone's commit against the manifest.
+
+  The installer then verifies everything again.
+
+*(proposed, D16)* **The pinned verifier** is the GitHub CLI's `gh attestation verify`:
+
+- It is used with `--bundle`, so it needs no GitHub sign-in.
+- One exact version is used. Its release archive is pinned by SHA-256 for each platform, in the
+  installer and in the guide. A new version is a reviewed change to `main`.
+- Its trust root is Sigstore's public-good root, reached through TUF from the root embedded in that
+  version. `tuf-repo-cdn.sigstore.dev` becomes the one origin the installer may reach besides
+  GitHub's (§11).
+- The installer makes the checks `gh` has no flag for from the certificate and the manifest that
+  `gh` reports: the numeric IDs, the parent and history checks, and the composition.
+
+**First-party modules.** The same requirements apply to every first-party module release, from each
+module's first GitHub release (Signage's next):
+
+- The module's release workflow attests its release manifest and each Module Package after its own
+  checks, from `release.yml@refs/heads/main` of its own repository. That repository enables
+  immutable releases. Signage's ADR 0016 records its side.
+- For each repository in `.github/first-party-modules.txt`, the installer pins the numeric IDs and
+  the workflow. It requires the attestation before the image's package verifier opens the package.
+  The operator's SHA-256 pin stays as a second check.
+- Third-party modules are unchanged: the operator's SHA-256 pin decides.
+
+**Historical releases and test fixtures stay valid.** The requirement applies where an installer
+acquires a release from GitHub:
+
+- Modules already installed are kept as installed and are never acquired again, so existing
+  installations keep working.
+- Releases from before the requirement are never acquired by an installer that requires
+  attestations. That covers Core up to 0.2.10, Signage up to 0.3.0, and Signage 0.2.0 in
+  `Ekklesia-Test-Fixtures`.
+- The tests that use those releases supply them directly, pinned by SHA-256: the `deploy-smoke`
+  upgrade scenario, the frozen 0.2.8 fixture and the released-manifest fixtures. They keep working
+  unchanged.
+- Product code holds no exemption list.
+
+**Tests.** The installer's tests sign bundles with a test Sigstore instance (§15): a test
+certificate authority and a test log key. Each of these is refused:
+
+- a missing bundle and a bad signature;
+- another workflow, another ref and a self-hosted runner;
+- a renamed or re-created repository;
+- a wrong digest;
+- a manifest without the protection record;
+- an incomplete composition.
+
+The harness adds the test trust root to its own copy of the installer. A test proves that the
+shipped installer passes no custom trust root. After the first release, the weekly drift check
+verifies the real attestation against the real root.
 
 ## Consequences
 
@@ -393,6 +518,8 @@ verification. `finalize` therefore also needs `attestations: write`, and
 - The release App's private key is a long-lived secret. It is held only by the `release`
   environment, it is rotated by the maintainer, and its App holds `contents: write` on the release
   repositories only.
+- A first install needs one more operator step: verifying the release manifest with the pinned
+  verifier before running the installer (§18). Installers also need to reach Sigstore's TUF origin.
 - Signage's and the template's CI stay red until the first publication, because every job installs
   `@ekklesia/*` from npm first.
 - Gitea code, Gitea-shaped API paths and the disposable Gitea leave the repository as each
