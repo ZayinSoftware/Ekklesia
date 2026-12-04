@@ -4,7 +4,9 @@
 > runs included. This page describes the release process as it worked on the previous Gitea host and
 > its npm registry. It stays until GitHub-native publishing replaces it: npm trusted publishing to
 > `https://registry.npmjs.org/` under the `@ekklesia` organization, immutable GitHub releases, and the
-> actor checks in every job. Release tags and versions continue on the 0.3 line.
+> actor checks in every job. Versions continue from the releases made on Gitea, recorded in
+> `.github/earlier-releases.txt` (read today only by the deploy smoke; the release tooling must read it
+> too, #6); the 0.3.0 gates are unchanged.
 
 An Ekklesia platform release is one version. The platform image, the private workspace packages,
 and the public `@ekklesia/*` module-development packages all carry it. This page covers the order a
