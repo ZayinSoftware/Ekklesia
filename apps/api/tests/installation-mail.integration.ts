@@ -148,7 +148,8 @@ async function relayAddress(databaseUrl: string): Promise<string> {
   );
 }
 
-/** A test CA and a relay certificate for `address`, made with the system's OpenSSL. */
+/** A test CA and a relay certificate for `address`, made with the system's OpenSSL. P-256 keys, which
+ * take milliseconds, unlike RSA key generation on a busy runner. */
 async function certificates(address: string) {
   const directory = await mkdtemp(path.join(tmpdir(), "ekklesia-mail-tls-"));
   cleanups.push(() => rm(directory, { force: true, recursive: true }));
@@ -158,7 +159,9 @@ async function certificates(address: string) {
     "req",
     "-x509",
     "-newkey",
-    "rsa:2048",
+    "ec",
+    "-pkeyopt",
+    "ec_paramgen_curve:prime256v1",
     "-nodes",
     "-keyout",
     file("ca.key"),
@@ -176,7 +179,9 @@ async function certificates(address: string) {
   await openssl([
     "req",
     "-newkey",
-    "rsa:2048",
+    "ec",
+    "-pkeyopt",
+    "ec_paramgen_curve:prime256v1",
     "-nodes",
     "-keyout",
     file("relay.key"),
