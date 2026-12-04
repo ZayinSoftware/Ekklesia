@@ -24,8 +24,8 @@ const workflow = async () =>
   (parse(await read(".github/workflows/ci.yml")) as { jobs: Record<string, Job> }).jobs;
 
 /**
- * The checks `main` requires of a pull request: branch protection, which the release guard reads at
- * release time (`requiredContexts` in `scripts/release.ts`). Kept equal to it by hand.
+ * The checks `main` requires of a pull request: main's ruleset, which the release reads at release
+ * time (`mainProtection` in `scripts/release-github.ts`). Kept equal to it by hand.
  */
 const REQUIRED_CHECKS = [
   "verify",
@@ -44,7 +44,7 @@ const REQUIRED_CHECKS = [
 /** Retired: the aggregate that stood for both halves until each half was required on its own. */
 const RETIRED_CHECKS = ["deploy-smoke (split)"];
 
-/** What Gitea shows a job as: its `name` (or id), plus its matrix value when it has one axis of one or more values. */
+/** What GitHub shows a job as: its `name` (or id), plus its matrix value when it has one axis of one or more values. */
 function displayedNames(jobs: Record<string, Job>): string[] {
   const names: string[] = [];
   for (const [id, job] of Object.entries(jobs)) {

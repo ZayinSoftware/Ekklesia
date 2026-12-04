@@ -1,32 +1,55 @@
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { FakeGitHub, type Origins } from "../scripts/lib/fake-github/server.ts";
+import type { GitHubEnvironment, ReleaseObject } from "../scripts/release-github.ts";
 import {
+  FIRST_PARTY_MODULE_RELEASES_FILE,
   FIRST_PARTY_MODULES_FILE,
   firstPartyModuleRangeVerdict,
   firstPartyModulesFromFile,
   type ModuleRangeContracts,
-  type ReleaseEnvironment,
-} from "../scripts/release.ts";
-import { type FakeServer, repositoryRoot, startFakeServer } from "./release-test-support.ts";
+  type ModuleReleaseRecord,
+  type ModuleReleaseVerifier,
+  moduleReleaseRecordsFromFile,
+} from "../scripts/release-module-ranges.ts";
+import { repositoryRoot, runGit } from "./release-test-support.ts";
 
 /**
- * The release-tooling half of the module compatibility gate (Stage 2 implementation plan, task 2;
- * #153): a platform release is refused when a first-party module's latest published release excludes
- * it, unless a maintainer explicitly allows that module. Against a stand-in server; never the real one.
+ * The module-ranges gate (#153, ADR 0108 §12 and §19 requirement 2): a platform release is refused
+ * when a first-party module's latest release excludes it, unless a maintainer explicitly allows that
+ * module. A GitHub release of a module counts only once its release authorization is verified; a
+ * module whose latest release is in the archive is described by a reviewed record. Against an
+ * in-process fake GitHub; never the real one.
  */
 
 // The built @ekklesia/contracts, loaded exactly as `node scripts/release.ts module-ranges` loads it in
 // the release workflow (turbo.json builds it before these tests run).
 let contracts: ModuleRangeContracts;
-let server: FakeServer;
-let environment: ReleaseEnvironment;
+let github: FakeGitHub;
+let origins: Origins;
+let admin: string;
+let environment: GitHubEnvironment;
+let scratch: string;
 
-const releases = "/api/v1/repos/Zayin/Signage/releases";
-const raw = "/api/v1/repos/Zayin/Signage/raw/ekklesia.module.json";
+const SIGNAGE = "Zayin/Signage";
+const RANGE_0_3_0 = { moduleSdk: ">=0.2.6 <0.3.0", platform: ">=0.2.10 <0.3.0" };
 
-async function signageManifest(platform?: string): Promise<string> {
+const record = (overrides: Partial<ModuleReleaseRecord> = {}): ModuleReleaseRecord => ({
+  compatibility: RANGE_0_3_0,
+  manifestSha256: "c".repeat(64),
+  module: "signage",
+  repository: SIGNAGE,
+  verifiedFrom: "the archived v0.3.0 tag and its release tarball",
+  verifiedOn: "2026-12-04",
+  version: "0.3.0",
+  ...overrides,
+});
+
+async function signageManifest(version: string, platform: string): Promise<unknown> {
   const manifest = JSON.parse(
     await readFile(
       path.join(
@@ -36,49 +59,104 @@ async function signageManifest(platform?: string): Promise<string> {
       "utf8",
     ),
   ) as Record<string, unknown>;
-  return JSON.stringify(
-    platform === undefined
-      ? manifest
-      : { ...manifest, compatibility: { moduleSdk: platform, platform } },
-  );
+  return { ...manifest, compatibility: { moduleSdk: platform, platform }, version };
 }
 
-function publish(tags: { tag: string; publishedAt: string; draft?: boolean }[]) {
-  server.state.files[releases] = JSON.stringify(
-    tags.map(({ tag, publishedAt, draft }) => ({
-      draft: draft ?? false,
-      published_at: publishedAt,
-      tag_name: tag,
-    })),
-  );
+/** A verifier that trusts exactly the releases a test names, with the manifest it gives. */
+function verifierOf(verified: Record<string, unknown>): ModuleReleaseVerifier {
+  return async (_repository, release: ReleaseObject) => {
+    const manifest = verified[release.tag_name];
+    if (manifest === undefined)
+      return { reason: "its attestation did not verify", verified: false };
+    const bytes = `${JSON.stringify(manifest)}\n`;
+    return {
+      manifest,
+      manifestSha256: createHash("sha256").update(bytes).digest("hex"),
+      verified: true,
+    };
+  };
 }
+const sha256Of = (manifest: unknown) =>
+  createHash("sha256")
+    .update(`${JSON.stringify(manifest)}\n`)
+    .digest("hex");
+
+async function release(tag: string, options: { draft?: boolean; prerelease?: boolean } = {}) {
+  const response = await fetch(`${origins.api}/repos/${SIGNAGE}/releases`, {
+    body: JSON.stringify({
+      draft: options.draft ?? false,
+      prerelease: options.prerelease ?? false,
+      tag_name: tag,
+    }),
+    headers: { Authorization: `Bearer ${admin}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.status).toBe(201);
+}
+
+const verdict = (
+  version: string,
+  options: {
+    allowed?: string[];
+    records?: ModuleReleaseRecord[];
+    verify?: ModuleReleaseVerifier;
+    environment?: GitHubEnvironment;
+  } = {},
+) =>
+  firstPartyModuleRangeVerdict(
+    options.environment ?? environment,
+    version,
+    [SIGNAGE],
+    options.allowed ?? [],
+    contracts,
+    {
+      records: options.records ?? [record()],
+      ...(options.verify === undefined ? {} : { verify: options.verify }),
+    },
+  );
 
 beforeAll(async () => {
   contracts = (await import(
     pathToFileURL(path.join(repositoryRoot, "packages/contracts/dist/index.js")).href
   )) as ModuleRangeContracts;
-  server = await startFakeServer();
-  environment = {
-    fetch,
-    registry: `${server.url}/registry/`,
-    repository: "Zayin/Ekklesia",
-    serverUrl: server.url,
-    token: "test-token-never-printed",
-    workdir: repositoryRoot,
-  };
+  scratch = await mkdtemp(path.join(tmpdir(), "ekklesia-module-ranges-"));
 });
 afterAll(async () => {
-  await server.close();
+  await rm(scratch, { force: true, recursive: true });
 });
 beforeEach(async () => {
-  server.state.files = {};
-  server.state.failPaths = {};
-  server.state.requests.length = 0;
-  publish([{ publishedAt: "2026-10-20T02:38:51Z", tag: "v0.2.0" }]);
-  server.state.files[raw] = await signageManifest();
+  github = new FakeGitHub();
+  origins = await github.start();
+  admin = github.addUser("org-owner", { orgAdmin: true }).token;
+  github.createRepository({ name: "Ekklesia", owner: "Zayin" });
+  github.createRepository({ name: "Signage", owner: "Zayin", visibility: "public" });
+  // A commit for Signage's releases to tag.
+  const seed = await mkdtemp(path.join(scratch, "signage-"));
+  await runGit(seed, ["init", "--quiet", "--initial-branch=main"]);
+  await writeFile(path.join(seed, "README.md"), "Signage\n");
+  await runGit(seed, ["add", "--all"]);
+  await runGit(seed, ["commit", "--quiet", "-m", "Initial import"]);
+  const host = origins.web.replace(/^http:\/\//u, "");
+  await runGit(seed, [
+    "push",
+    "--quiet",
+    `http://x-access-token:${admin}@${host}/${SIGNAGE}.git`,
+    "main",
+  ]);
+  environment = {
+    apiUrl: origins.api,
+    fetch,
+    repository: "Zayin/Ekklesia",
+    serverUrl: origins.web,
+    token: "ghs_this-repository-only-never-sent-elsewhere",
+    uploadsUrl: origins.uploads,
+  };
+});
+afterEach(async () => {
+  await github.stop();
 });
 
-describe("the first-party modules file", () => {
+describe("the files the gate reads", () => {
   it("lists Signage, one Owner/Repository a line, comments ignored", async () => {
     const text = await readFile(path.join(repositoryRoot, FIRST_PARTY_MODULES_FILE), "utf8");
     expect(firstPartyModulesFromFile(text)).toEqual(["ZayinSoftware/Signage"]);
@@ -86,130 +164,200 @@ describe("the first-party modules file", () => {
       "Zayin/Signage",
     ]);
   });
+
+  it("holds the reviewed record of Signage 0.3.0, its manifest's digest and range (D12)", async () => {
+    const text = await readFile(
+      path.join(repositoryRoot, FIRST_PARTY_MODULE_RELEASES_FILE),
+      "utf8",
+    );
+    const { records, problems } = moduleReleaseRecordsFromFile(text);
+    expect(problems).toEqual([]);
+    expect(records).toEqual([
+      expect.objectContaining({
+        compatibility: RANGE_0_3_0,
+        manifestSha256: "c28f87a11fee34dfc2588a0b7d7b73d660bbc9fe2fe15799fa6fa9ebf47c89b5",
+        module: "signage",
+        repository: "ZayinSoftware/Signage",
+        version: "0.3.0",
+      }),
+    ]);
+    // It names where it was checked in words, never a private address.
+    expect(text).not.toMatch(/https?:\/\//u);
+  });
+
+  it("refuses a record file it cannot use, and two records of one version even when they agree", () => {
+    const file = (releases: unknown) => JSON.stringify({ firstPartyModuleReleases: 1, releases });
+    expect(moduleReleaseRecordsFromFile("{").problems).toEqual([
+      `${FIRST_PARTY_MODULE_RELEASES_FILE} is not JSON.`,
+    ]);
+    expect(moduleReleaseRecordsFromFile(JSON.stringify({ releases: [] })).problems[0]).toMatch(
+      /not a record file this release reads/u,
+    );
+    for (const broken of [
+      { ...record(), manifestSha256: "short" },
+      { ...record(), version: "v0.3.0" },
+      { ...record(), verifiedFrom: " " },
+      { ...record(), verifiedOn: "4 December" },
+      { ...record(), compatibility: {} },
+      { ...record(), repository: "not a repository" },
+    ]) {
+      expect(moduleReleaseRecordsFromFile(file([broken])).problems).toEqual([
+        `${FIRST_PARTY_MODULE_RELEASES_FILE} entry 1 is incomplete or malformed.`,
+      ]);
+    }
+    const twice = moduleReleaseRecordsFromFile(file([record(), record()]));
+    expect(twice.records).toHaveLength(1);
+    expect(twice.problems[0]).toMatch(/records Zayin\/Signage 0\.3\.0 twice/u);
+  });
 });
 
-describe("a release against the released Signage 0.2.0 (^0.2.6)", () => {
-  it("allows 0.2.10", async () => {
-    const verdict = await firstPartyModuleRangeVerdict(
-      environment,
-      "0.2.10",
-      ["Zayin/Signage"],
-      [],
-      contracts,
-    );
-    expect(verdict).toEqual({ overridden: [], problems: [] });
+describe("a release against Signage's archived 0.3.0 (>=0.2.10 <0.3.0)", () => {
+  it("allows 0.2.11, saying it decided from the reviewed record", async () => {
+    const result = await verdict("0.2.11");
+    expect(result.problems).toEqual([]);
+    expect(result.overridden).toEqual([]);
+    expect(result.basis).toEqual([
+      `signage 0.3.0: ${SIGNAGE} 0.3.0, an archived release (reviewed record, ${FIRST_PARTY_MODULE_RELEASES_FILE}), platform >=0.2.10 <0.3.0`,
+    ]);
   });
 
   it("refuses 0.3.0, naming the module, its release, its range, and both ways forward", async () => {
-    const verdict = await firstPartyModuleRangeVerdict(
-      environment,
-      "0.3.0",
-      ["Zayin/Signage"],
-      [],
-      contracts,
-    );
-    expect(verdict.overridden).toEqual([]);
-    expect(verdict.problems).toEqual([
-      "signage 0.2.0 (Zayin/Signage v0.2.0) declares platform ^0.2.6, which excludes 0.3.0: an installation running it would not start on this release. Release a version of it that supports 0.3.0 first, or name Zayin/Signage in allow_incompatible_modules to release anyway.",
+    const result = await verdict("0.3.0");
+    expect(result.overridden).toEqual([]);
+    expect(result.problems).toEqual([
+      `signage 0.3.0 (${SIGNAGE} 0.3.0, an archived release (reviewed record, ${FIRST_PARTY_MODULE_RELEASES_FILE})) declares platform >=0.2.10 <0.3.0, which excludes 0.3.0: an installation running it would not start on this release. Release a version of it that supports 0.3.0 first, or name ${SIGNAGE} in allow_incompatible_modules to release anyway.`,
     ]);
   });
 
   it("releases 0.3.0 only when a maintainer names the module, and says so", async () => {
-    const verdict = await firstPartyModuleRangeVerdict(
-      environment,
-      "0.3.0",
-      ["Zayin/Signage"],
-      ["Zayin/Signage"],
-      contracts,
-    );
-    expect(verdict.problems).toEqual([]);
-    expect(verdict.overridden).toEqual([
-      expect.stringContaining("Released anyway: a maintainer allowed Zayin/Signage."),
+    const result = await verdict("0.3.0", { allowed: [SIGNAGE] });
+    expect(result.problems).toEqual([]);
+    expect(result.overridden).toEqual([
+      expect.stringContaining(`Released anyway: a maintainer allowed ${SIGNAGE}.`),
     ]);
   });
 
   it("refuses an override for a module that is not listed, so a typo never passes silently", async () => {
-    const verdict = await firstPartyModuleRangeVerdict(
-      environment,
-      "0.3.0",
-      ["Zayin/Signage"],
-      ["Zayin/Signgae"],
-      contracts,
-    );
-    expect(verdict.problems).toHaveLength(2);
-    expect(verdict.problems[0]).toContain("names Zayin/Signgae, which is not listed");
+    const result = await verdict("0.3.0", { allowed: ["Zayin/Signgae"] });
+    expect(result.problems).toHaveLength(2);
+    expect(result.problems[0]).toContain("names Zayin/Signgae, which is not listed");
   });
 
-  it("allows 0.3.0 once Signage publishes a release whose range admits it", async () => {
-    publish([
-      { publishedAt: "2026-10-20T02:38:51Z", tag: "v0.2.0" },
-      { publishedAt: "2027-01-10T00:00:00Z", tag: "v0.3.0" },
-      { draft: true, publishedAt: "2027-02-01T00:00:00Z", tag: "v0.4.0" },
+  it("ignores GitHub releases below the record, verified or not", async () => {
+    await release("v0.2.0");
+    const result = await verdict("0.2.11");
+    expect(result.problems).toEqual([]);
+    expect(result.basis[0]).toContain("reviewed record");
+  });
+});
+
+describe("a GitHub release of a module counts only once it is verified", () => {
+  it("stops the gate at an unverified release at or above the record: neither trusted nor skipped", async () => {
+    await release("v0.3.1");
+    const result = await verdict("0.2.11");
+    expect(result.problems).toEqual([
+      expect.stringContaining(
+        `${SIGNAGE} v0.3.1 is a GitHub release whose release authorization is not verified (no verifier for module release authorizations is configured yet), so its compatibility is not trusted.`,
+      ),
     ]);
-    server.state.files[raw] = await signageManifest(">=0.2.10 <0.4.0");
-    const verdict = await firstPartyModuleRangeVerdict(
-      environment,
-      "0.3.0",
-      ["Zayin/Signage"],
-      [],
-      contracts,
+    expect(result.basis).toEqual([]);
+  });
+
+  it("does not let a verifier's failure pass", async () => {
+    await release("v0.3.1");
+    const result = await verdict("0.2.11", {
+      verify: async () => {
+        throw new Error("network down: /home/someone/.sigstore");
+      },
+    });
+    expect(result.problems[0]).toContain("is not verified (verification failed)");
+    expect(result.problems[0]).not.toContain("/home/someone");
+  });
+
+  it("decides from a verified release above the record: Signage 0.3.1 admits 0.3.0", async () => {
+    await release("v0.3.1");
+    const manifest = await signageManifest("0.3.1", ">=0.2.10 <0.4.0");
+    const result = await verdict("0.3.0", { verify: verifierOf({ "v0.3.1": manifest }) });
+    expect(result).toEqual({
+      basis: [`signage 0.3.1: ${SIGNAGE} v0.3.1, verified, platform >=0.2.10 <0.4.0`],
+      overridden: [],
+      problems: [],
+    });
+  });
+
+  it("takes the highest version, not the most recently published one, and never a draft", async () => {
+    await release("v0.3.2");
+    await release("v0.3.1");
+    await release("v0.4.0", { draft: true });
+    const verify = verifierOf({
+      "v0.3.1": await signageManifest("0.3.1", ">=0.2.10 <0.3.0"),
+      "v0.3.2": await signageManifest("0.3.2", ">=0.2.10 <0.4.0"),
+      "v0.4.0": await signageManifest("0.4.0", ">=0.4.0 <0.5.0"),
+    });
+    const result = await verdict("0.3.0", { verify });
+    expect(result.problems).toEqual([]);
+    expect(result.basis[0]).toContain("v0.3.2, verified");
+  });
+
+  it("refuses a verified release whose manifest disagrees with the record of the same version", async () => {
+    await release("v0.3.0");
+    const manifest = await signageManifest("0.3.0", ">=0.2.0 <1.0.0");
+    const result = await verdict("0.3.0", { verify: verifierOf({ "v0.3.0": manifest }) });
+    expect(result.problems[0]).toContain(
+      `${SIGNAGE} 0.3.0 has a reviewed record and a verified release that disagree. Conflicting records are refused.`,
     );
-    expect(verdict).toEqual({ overridden: [], problems: [] });
-    // The newest published release decides; a draft never does.
-    expect(server.state.requests).toContain(`GET ${raw}?ref=v0.3.0`);
+  });
+
+  it("accepts a verified release that is exactly the recorded one", async () => {
+    await release("v0.3.0");
+    const manifest = await signageManifest("0.3.0", RANGE_0_3_0.platform);
+    const result = await verdict("0.2.11", {
+      records: [record({ manifestSha256: sha256Of(manifest) })],
+      verify: verifierOf({ "v0.3.0": manifest }),
+    });
+    expect(result.problems).toEqual([]);
+    expect(result.basis[0]).toContain("v0.3.0, verified");
+  });
+
+  it("refuses a verified manifest that is not one this release reads, or states another version", async () => {
+    await release("v0.3.1");
+    let result = await verdict("0.2.11", {
+      verify: verifierOf({ "v0.3.1": { id: "signage", manifestVersion: 99 } }),
+    });
+    expect(result.problems[0]).toContain("verified manifest is not one this release reads.");
+    result = await verdict("0.2.11", {
+      verify: verifierOf({ "v0.3.1": await signageManifest("0.3.9", RANGE_0_3_0.platform) }),
+    });
+    expect(result.problems[0]).toContain("verified manifest states another version.");
   });
 });
 
 describe("it fails closed", () => {
-  it("refuses when the module's releases cannot be read", async () => {
-    server.state.failPaths[releases] = 500;
-    const verdict = await firstPartyModuleRangeVerdict(
-      environment,
-      "0.2.10",
-      ["Zayin/Signage"],
-      [],
-      contracts,
-    );
-    expect(verdict.problems).toEqual([
-      expect.stringContaining("Zayin/Signage's latest published release could not be read."),
+  it("refuses when the module's releases cannot be listed, record or not", async () => {
+    github.addFault({
+      fault: { kind: "status", status: 500 },
+      path: `/repos/${SIGNAGE}/releases`,
+      role: "api",
+    });
+    const result = await verdict("0.2.11");
+    expect(result.problems).toEqual([
+      expect.stringContaining(`${SIGNAGE}'s releases could not be listed.`),
     ]);
   });
 
-  it("refuses when the manifest cannot be read, or is not one this release reads", async () => {
-    server.state.failPaths[raw] = 404;
-    let verdict = await firstPartyModuleRangeVerdict(
-      environment,
-      "0.2.10",
-      ["Zayin/Signage"],
-      [],
-      contracts,
-    );
-    expect(verdict.problems[0]).toContain("ekklesia.module.json could not be read.");
-    server.state.failPaths = {};
-    server.state.files[raw] = JSON.stringify({ manifestVersion: 11, id: "signage" });
-    verdict = await firstPartyModuleRangeVerdict(
-      environment,
-      "0.2.10",
-      ["Zayin/Signage"],
-      [],
-      contracts,
-    );
-    expect(verdict.problems[0]).toContain("manifest is not one this release reads.");
+  it("refuses a module with neither a record nor a release", async () => {
+    const result = await verdict("0.2.11", { records: [] });
+    expect(result.problems[0]).toContain(`${SIGNAGE} has no release this gate can read.`);
   });
 
-  it("reads the module anonymously: the repository-scoped token is never sent", async () => {
+  it("reads the module anonymously: this repository's token is never sent there", async () => {
     let authorized = false;
     const spying: typeof fetch = async (input, init) => {
       if (new Headers(init?.headers).has("authorization")) authorized = true;
       return await fetch(input, init);
     };
-    await firstPartyModuleRangeVerdict(
-      { ...environment, fetch: spying },
-      "0.2.10",
-      ["Zayin/Signage"],
-      [],
-      contracts,
-    );
+    await release("v0.3.1");
+    await verdict("0.2.11", { environment: { ...environment, fetch: spying } });
     expect(authorized).toBe(false);
   });
 });

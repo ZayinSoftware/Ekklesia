@@ -928,6 +928,8 @@ function workflowRunJson(
 function pullJson(state: RestState, repository: Repository, pull: Repository["pulls"][number]) {
   return {
     ...pull,
+    // A listing states only when a pull request merged, never `merged` itself.
+    merged_at: pull.merged ? "2026-01-01T00:00:00Z" : null,
     url: `${state.origins.api}/repos/${repository.fullName}/pulls/${pull.number}`,
     html_url: `${state.origins.web}/${repository.fullName}/pull/${pull.number}`,
   };
