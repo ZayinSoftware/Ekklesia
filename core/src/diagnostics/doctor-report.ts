@@ -36,7 +36,7 @@ const sections: readonly DoctorSection[] = Object.freeze([
   ]),
   section("Object storage", ["object-storage.integration", "object-storage.bindings"]),
   section("Outbound email", ["outbound-email.configuration"]),
-  section("Security", ["security.encryption"]),
+  section("Security", ["security.encryption", "storage.encryption"]),
   section("Security audit", [
     "audit.store",
     "audit.capture",
