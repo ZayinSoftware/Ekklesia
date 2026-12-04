@@ -1,0 +1,11 @@
+{
+  "name": "@ekklesia/module-ui-sdk",
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "ekklesia": {
+    "layer": "module-ui-sdk"
+  }
+}

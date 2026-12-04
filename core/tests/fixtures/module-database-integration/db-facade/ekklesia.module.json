@@ -1,0 +1,28 @@
+{
+  "manifestVersion": 8,
+  "id": "db-facade",
+  "name": "Database Facade Integration Test Module",
+  "description": "Test-only installed module fixture proving ModuleDatabase against real PostgreSQL. Never discovered by production startup, Doctor, or normal migration aggregation — only apps/api/tests/module-database.integration.ts points discovery at it explicitly.",
+  "version": "0.1.0",
+  "compatibility": {
+    "platform": "^0.2.0",
+    "moduleSdk": "^0.2.0"
+  },
+  "permissions": [
+    {
+      "id": "db-facade.records.read",
+      "baseline": "public",
+      "description": "Read database facade test records."
+    },
+    {
+      "id": "db-facade.records.write",
+      "baseline": "authenticated",
+      "description": "Write database facade test records."
+    }
+  ],
+  "entrypoints": {
+    "server": "./server/index.js",
+    "schema": "./schema/index.js",
+    "migrations": "./drizzle"
+  }
+}

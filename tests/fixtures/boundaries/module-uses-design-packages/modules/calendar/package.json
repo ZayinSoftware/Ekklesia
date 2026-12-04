@@ -1,0 +1,13 @@
+{
+  "name": "@ekklesia/module-calendar",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/design-tokens": "workspace:*",
+    "@ekklesia/ui": "workspace:*",
+    "react": "19.2.8"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

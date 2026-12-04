@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "moduleId": "core",
+  "entries": [
+    {
+      "tag": "0000_identity_core_tables",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0001_authorization_core_tables",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0002_authorization_integrity",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0003_dashboard_navigation_tables",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0004_module_lifecycle_state",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0005_module_configuration",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0006_device_identity",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0007_verified_bootstrap_owners",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0008_user_preferences",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0009_platform_display_pairing",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0010_dashboard_group_icon",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0011_security_audit",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0012_security_audit_capture",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0013_event_log",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0014_event_delivery",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0015_security_audit_checkpoints",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0016_security_audit_strict_privileges",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0017_device_module_audit",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0018_roles_permission_records",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0019_account_status",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0020_permission_reactivation",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0021_grant_expiry_change",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0022_permission_declaration_accept",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0023_relationship_grants",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0024_account_identifier_alignment",
+      "destructive": {
+        "mode": "none"
+      }
+    }
+  ]
+}

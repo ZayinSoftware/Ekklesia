@@ -1,0 +1,1427 @@
+{
+  "_purpose": "The frozen 0.2.8 upgrade fixture (Stage 2 implementation plan, task 1). Every value is synthetic and test-only.",
+  "identitySecret": "upgrade-fixture-0.2.8-identity-secret-not-for-production",
+  "accounts": {
+    "owner": {
+      "email": "owner@upgrade-fixture.test",
+      "password": "Owner passphrase for the 0.2.8 fixture",
+      "name": "Fixture Owner",
+      "userId": "XXzn9C5KRsQctT2p2V4rSyLMFxJhc5HR"
+    },
+    "formerOwner": {
+      "email": "former-owner@upgrade-fixture.test",
+      "password": "Former owner passphrase 0.2.8",
+      "name": "Former Owner",
+      "userId": "8n3nVmwa7lWBBATDa8EftHiSB4aVmA3T"
+    },
+    "member": {
+      "email": "member@upgrade-fixture.test",
+      "password": "Pw0208ab",
+      "name": "Plain Member",
+      "userId": "yr2i36H6qBBBG9ApFMtuSmT7ymb8jyrm"
+    },
+    "editor": {
+      "email": "signage-editor@upgrade-fixture.test",
+      "password": "Signage editor passphrase 0.2.8",
+      "name": "Signage Editor",
+      "userId": "mQnrlYF9rf9ipyIvf597pyxsPdZWY7vV"
+    },
+    "deviceManager": {
+      "email": "device-manager@upgrade-fixture.test",
+      "password": "Device manager passphrase 0.2.8",
+      "name": "Device Manager",
+      "userId": "ndALs6GYOmh8XVBHf7pIcGkVx38zJafq"
+    },
+    "relationship": {
+      "email": "relationship@upgrade-fixture.test",
+      "password": "Relationship passphrase 0.2.8",
+      "name": "Relationship Viewer",
+      "userId": "NOTCj9qPT6Kod34ZduynXxAq2maYOs8l"
+    },
+    "expired": {
+      "email": "expired-grant@upgrade-fixture.test",
+      "password": "Expired grant passphrase 0.2.8",
+      "name": "Expired Grant",
+      "userId": "BU2NS98IB8t4DxPffdwVjZpiLZ11hZV5"
+    },
+    "revoked": {
+      "email": "revoked-grant@upgrade-fixture.test",
+      "password": "Revoked grant passphrase 0.2.8",
+      "name": "Revoked Grant",
+      "userId": "xrGDB1e96QkLIbqpHv1FtcH2nluECizP"
+    }
+  },
+  "sessions": {
+    "owner": {
+      "cookieValue": "rqlAfQDhlSlXAKuDbXxQvSUOfpIoIm5f.VAhiJ3Q0v0A%2BJMcLrimGNHiNGkwlXEFwldqAYreTrjE%3D",
+      "token": "rqlAfQDhlSlXAKuDbXxQvSUOfpIoIm5f",
+      "expiresAt": "2026-11-17T23:37:53.970Z"
+    },
+    "member": {
+      "cookieValue": "czVcUYvvVOJ7f3aThPDPm29eIykYP9XH.%2BDaAZQWYRwM%2Bl2%2BRuYPub5rdDvb3auj9YGZhG8QAyNI%3D",
+      "token": "czVcUYvvVOJ7f3aThPDPm29eIykYP9XH",
+      "expiresAt": "2026-11-17T23:37:54.556Z"
+    },
+    "editor": {
+      "cookieValue": "t6DxSJMTMzDa9A50TkQFSNtiAhy5DxTj.TnU0NL6mwOeNWDQPGm7uRCwERachq2ZPhPkIpi4J960%3D",
+      "token": "t6DxSJMTMzDa9A50TkQFSNtiAhy5DxTj",
+      "expiresAt": "2026-11-17T23:38:05.840Z"
+    }
+  },
+  "grants": [
+    {
+      "id": "a54cdc82-04ec-42fc-9edc-c6962d0a7cdb",
+      "subject": "editor",
+      "permission": "signage.view",
+      "source": "explicit"
+    },
+    {
+      "id": "6d59a06f-ea1a-470c-8e75-5dc8d0e54aba",
+      "subject": "editor",
+      "permission": "signage.timelines.manage",
+      "source": "explicit"
+    },
+    {
+      "id": "2ac6ea0e-5977-474b-8771-20e62a5a8fbc",
+      "subject": "editor",
+      "permission": "signage.playback.control",
+      "source": "explicit"
+    },
+    {
+      "id": "7d71c95f-e779-4d1b-ae55-cf237a7de0ea",
+      "subject": "editor",
+      "permission": "signage.displays.manage",
+      "source": "explicit"
+    },
+    {
+      "id": "41975578-509b-479a-a82d-ba9db77ba3a4",
+      "subject": "editor",
+      "permission": "signage.assets.manage",
+      "expiresAt": "2099-01-01T00:00:00.000Z",
+      "source": "explicit"
+    },
+    {
+      "id": "75930094-ddea-4109-8091-d423d6e57e94",
+      "subject": "deviceManager",
+      "permission": "core.devices.manage",
+      "source": "explicit"
+    },
+    {
+      "id": "b923f607-18e4-47c2-8041-c90368837eb8",
+      "subject": "revoked",
+      "permission": "signage.view",
+      "source": "explicit",
+      "revoked": true
+    },
+    {
+      "id": "30154fd2-4e19-46b3-9b3a-e5b70fd8ecf0",
+      "subject": "relationship",
+      "permission": "signage.view",
+      "source": "relationship",
+      "sourceRef": "signage:viewer-team"
+    },
+    {
+      "id": "5292bfbf-ea5d-4b94-b466-ee9b3bdf66fc",
+      "subject": "member",
+      "permission": "signage.view",
+      "scope": "channel-group:main-hall",
+      "source": "explicit"
+    },
+    {
+      "id": "de1b6a0f-20f8-409f-accb-0e83719b00e8",
+      "subject": "expired",
+      "permission": "signage.view",
+      "source": "explicit",
+      "expired": true
+    }
+  ],
+  "platformOwners": {
+    "current": [
+      "owner"
+    ],
+    "revoked": [
+      "formerOwner"
+    ]
+  },
+  "devices": {
+    "foyer": {
+      "deviceId": "4a901738-323d-4f0e-83e5-3fbd37223a33",
+      "listed": {
+        "createdAt": "2026-11-10T23:38:18.208Z",
+        "id": "4a901738-323d-4f0e-83e5-3fbd37223a33",
+        "name": "Foyer screen",
+        "permissions": [
+          "signage.display.view"
+        ],
+        "revoked": false,
+        "lastSeenAt": "2026-11-10T23:38:18.215Z"
+      },
+      "deviceName": "Foyer screen",
+      "self": {
+        "displays": [
+          {
+            "moduleId": "signage",
+            "url": "/display/signage"
+          }
+        ],
+        "name": "Foyer screen"
+      },
+      "sessionCookie": "FVBF2gcp6ZZ-9TXqzB80ZiMT_hRjLOLCPV2KAaRmd8U",
+      "viewer": {
+        "channelId": "1f7473a6-708d-44d2-9fcd-fd64a7802abb",
+        "channelKey": "default",
+        "groupId": "b0dbe510-dabc-45af-802e-271fd3db2dce",
+        "heartbeatIntervalMs": 12000,
+        "viewerId": "4f54f3e1-60f1-41d7-8f32-a45d016beba0",
+        "viewerName": "New display"
+      },
+      "displayState": {
+        "channel": {
+          "groupId": "b0dbe510-dabc-45af-802e-271fd3db2dce",
+          "id": "1f7473a6-708d-44d2-9fcd-fd64a7802abb",
+          "key": "default",
+          "name": "Default"
+        },
+        "crossfadeMs": 1000,
+        "current": null,
+        "playback": {
+          "activeTimelineId": null,
+          "blackout": false,
+          "currentSelectionId": null,
+          "currentSlotId": null,
+          "deadlineAtMs": null,
+          "groupId": "b0dbe510-dabc-45af-802e-271fd3db2dce",
+          "pendingTimelineId": null,
+          "remainingMs": null,
+          "revision": 1,
+          "scheduledActivationAtMs": null,
+          "scheduledTimelineId": null,
+          "selectionRevision": null,
+          "serverNowMs": 1794353898251,
+          "startedAtMs": null,
+          "staticAssetId": null,
+          "transport": "idle"
+        },
+        "selections": [],
+        "serverNowMs": 1794353898252,
+        "staticHold": null,
+        "timeline": null
+      }
+    },
+    "lobby": {
+      "deviceId": "50107d41-da4b-4311-a363-654f9229c0ea",
+      "deviceName": "Old lobby screen",
+      "self": {
+        "displays": [
+          {
+            "moduleId": "signage",
+            "url": "/display/signage"
+          }
+        ],
+        "name": "Old lobby screen"
+      },
+      "sessionCookie": "J8Dwvch5sDS93lbBSyZPCy2fvLFdB0Nj2BGE6uWt9cM",
+      "revoked": true
+    }
+  },
+  "signage": {
+    "timelineId": "87cb21aa-fa90-4396-877f-693b73b31901",
+    "channelGroupId": "cca17577-efdc-42c2-8451-92a8fbaa6b2b"
+  },
+  "navigationGroup": {
+    "icon": null,
+    "id": "group-0e7ab3c7-b4e5-4669-aa9d-4c16f2909d59",
+    "label": "Worship",
+    "order": 0
+  },
+  "ownerNavigation": {
+    "groups": [
+      {
+        "icon": null,
+        "id": "group-0e7ab3c7-b4e5-4669-aa9d-4c16f2909d59",
+        "label": "Worship",
+        "modules": [
+          {
+            "module": {
+              "api": {
+                "baseUrl": "/api/v1/modules/signage"
+              },
+              "contributions": [],
+              "display": {
+                "url": "/display/signage"
+              },
+              "id": "signage",
+              "permissions": [
+                "signage.view",
+                "signage.assets.manage",
+                "signage.timelines.manage",
+                "signage.playback.control",
+                "signage.displays.manage",
+                "signage.display.view"
+              ],
+              "realtime": {
+                "baseUrl": "/api/v1/module-realtime/signage"
+              },
+              "ui": {
+                "url": "/api/v1/module-ui/signage/0.2.0"
+              },
+              "version": "0.2.0"
+            },
+            "name": "Signage",
+            "navigation": {
+              "icon": "monitor-play",
+              "landingLabel": "Signage",
+              "landingIcon": null,
+              "pages": [
+                {
+                  "id": "timelines",
+                  "label": "Timelines",
+                  "icon": null,
+                  "path": "timelines"
+                },
+                {
+                  "id": "images",
+                  "label": "Images",
+                  "icon": null,
+                  "path": "images"
+                },
+                {
+                  "id": "displays",
+                  "label": "Displays",
+                  "icon": null,
+                  "path": "displays"
+                },
+                {
+                  "id": "providers",
+                  "label": "Providers",
+                  "icon": null,
+                  "path": "providers"
+                }
+              ]
+            }
+          }
+        ],
+        "order": 0
+      }
+    ],
+    "ungrouped": []
+  },
+  "memberAccount": {
+    "email": "member@upgrade-fixture.test",
+    "name": "Plain Member",
+    "preferences": {
+      "appearance": "dark",
+      "motion": "system"
+    }
+  },
+  "settings": {
+    "owner": {
+      "modules": [
+        {
+          "id": "signage",
+          "name": "Signage",
+          "available": true
+        }
+      ],
+      "sections": [
+        "general",
+        "branding",
+        "displays",
+        "navigation",
+        "discover",
+        "system"
+      ]
+    },
+    "formerOwner": {
+      "modules": [],
+      "sections": []
+    },
+    "member": {
+      "modules": [],
+      "sections": []
+    },
+    "editor": {
+      "modules": [],
+      "sections": []
+    },
+    "deviceManager": {
+      "modules": [],
+      "sections": [
+        "displays"
+      ]
+    },
+    "relationship": {
+      "modules": [],
+      "sections": []
+    },
+    "expired": {
+      "modules": [],
+      "sections": []
+    },
+    "revoked": {
+      "modules": [],
+      "sections": []
+    }
+  },
+  "moduleConfiguration": {
+    "signage": {
+      "timezone": "Europe/London",
+      "crossfadeMilliseconds": 750
+    }
+  },
+  "decisions": [
+    {
+      "principal": "owner",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": true
+    },
+    {
+      "principal": "owner",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": true
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": false
+    },
+    {
+      "principal": "formerOwner",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "member",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "member",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "member",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": true
+    },
+    {
+      "principal": "member",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": false
+    },
+    {
+      "principal": "editor",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "editor",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "editor",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "editor",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "editor",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "editor",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "editor",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "editor",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "editor",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "editor",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "editor",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "editor",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "editor",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "editor",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": true
+    },
+    {
+      "principal": "editor",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": true
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": false
+    },
+    {
+      "principal": "deviceManager",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "relationship",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "relationship",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "relationship",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "relationship",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": true
+    },
+    {
+      "principal": "relationship",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": true
+    },
+    {
+      "principal": "expired",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "expired",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "expired",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": false
+    },
+    {
+      "principal": "expired",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "revoked",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": true
+    },
+    {
+      "principal": "revoked",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": false
+    },
+    {
+      "principal": "revoked",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": true
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": false
+    },
+    {
+      "principal": "device:foyer",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": false
+    },
+    {
+      "principal": "device:lobby",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "core.authorization.grants.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "core.modules.ui.read",
+      "baseline": "authenticated",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "core.dashboard.navigation.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "core.modules.lifecycle.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "core.modules.configuration.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "core.devices.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "core.account.self.manage",
+      "baseline": "authenticated",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "signage.assets.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "signage.timelines.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "signage.playback.control",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "signage.displays.manage",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "signage.display.view",
+      "baseline": "restricted",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:main-hall",
+      "allowed": false
+    },
+    {
+      "principal": "anonymous",
+      "permission": "signage.view",
+      "baseline": "restricted",
+      "scope": "channel-group:elsewhere",
+      "allowed": false
+    }
+  ],
+  "tables": {
+    "public.ekklesia_core_account": 8,
+    "public.ekklesia_core_authorization_audit": 14,
+    "public.ekklesia_core_dashboard_group": 1,
+    "public.ekklesia_core_dashboard_placement": 1,
+    "public.ekklesia_core_device": 2,
+    "public.ekklesia_core_device_pairing_request": 2,
+    "public.ekklesia_core_device_permission": 2,
+    "public.ekklesia_core_grant": 10,
+    "public.ekklesia_core_migrations": 12,
+    "public.ekklesia_core_module_configuration": 2,
+    "public.ekklesia_core_module_state": 1,
+    "public.ekklesia_core_platform_owner": 2,
+    "public.ekklesia_core_platform_owner_bootstrap": 1,
+    "public.ekklesia_core_session": 8,
+    "public.ekklesia_core_user": 8,
+    "public.ekklesia_core_user_preference": 1,
+    "public.ekklesia_core_verification": 0,
+    "public.signage_channel_groups": 2,
+    "public.signage_channels": 2,
+    "public.signage_image_assets": 0,
+    "public.signage_image_renditions": 0,
+    "public.signage_playback_states": 2,
+    "public.signage_provider_sources": 0,
+    "public.signage_selection_variants": 0,
+    "public.signage_selections": 0,
+    "public.signage_timeline_slots": 0,
+    "public.signage_timelines": 1,
+    "public.signage_viewers": 1
+  },
+  "provenance": {
+    "release": "v0.2.8",
+    "releaseCommit": "7412668c8257106cc1dd6b41b3b2e0e40c253459",
+    "imageId": "sha256:3a89d76e465f3dc04a612cfc723629906485df7d350a78b3704c105e1bede78a",
+    "imageBuiltFrom": "the v0.2.8 tag's own deploy/Dockerfile",
+    "betterAuth": "1.6.23 (the version 0.2.8 ships)",
+    "signagePackageSha256": "00dfeda5a38f6ce08eb23395b9b8e82064ed2d069d525a4d59641f1e986ddf3f",
+    "generator": "scripts/fixtures/upgrade-0.2.8/generate.sh",
+    "generatedAt": "2026-11-10T23:38:22.923Z",
+    "databaseSha256": "840fbfc8cc4e29245d311b468d2aed0701b297a15902a725ced5c2b722eac9c8"
+  }
+}

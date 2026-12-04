@@ -1,0 +1,162 @@
+import { pathToFileURL } from "node:url";
+import type { Pool } from "pg";
+import {
+  isSecurityAuditError,
+  recordSecurityAuditVerificationFailure,
+  type SecurityAuditVerification,
+  verifySecurityAudit,
+} from "../audit/index.js";
+import { recordSecurityAuditAnchorGap } from "../audit/checkpointer.js";
+import { readSecurityAuditHostEvidence, SECURITY_AUDIT_DIR_ENV } from "../audit/host-evidence.js";
+import { loadSuppliedEvidence } from "../audit/supplied-evidence.js";
+import { createValidatedPostgresPool } from "../database/index.js";
+import { loadHostConfiguration } from "../host/index.js";
+import {
+  AuditCommandUsageError,
+  operatingSystemUser,
+  parseAuditArguments,
+} from "./audit-arguments.js";
+import {
+  formatSecurityAuditVerification,
+  securityAuditVerificationFailed,
+} from "./audit-report.js";
+import { resolveExecutableDatabaseTransport } from "./database-transport-environment.js";
+
+/**
+ * `pnpm audit:verify [-- --anchors <file>… --public-key <file>… --trusted-key <fingerprint>…]`
+ * (ADR 0080 §6): recomputes the chain against `DATABASE_URL`, checks the database's checkpoints and
+ * every anchor, and reports what it found, by sequence number, with the assurance it can establish.
+ *
+ * - **Anchors** are this server's checkpoint file and the files it retained (`EKKLESIA_AUDIT_DIR`),
+ *   plus each `--anchors` file: a copy of a checkpoint file, an export, or printed reference lines.
+ *   Each is reported with what it is, and is not, independent of.
+ * - **Trusted keys** are this server's public key file (`EKKLESIA_AUDIT_PUBLIC_KEY_FILE`), each
+ *   `--public-key`, the keys anchors carry, and any key the database names whose fingerprint was given
+ *   with `--trusted-key`. A key the database names is never trusted for that reason alone.
+ *
+ * Exits 1 when a problem is found, a protection has changed, a restore is pending, or an anchor could
+ * not be read. Every failed verification writes one `audit.verify.failed` record (counts only), and an
+ * anchor reaching beyond the database's head writes `audit.restore.detected` once. Neither stops the
+ * platform: the evidence must be preserved, not overwritten (ADR 0080 §6). A successful verification
+ * writes nothing.
+ */
+
+async function recordFailure(pool: Pool, result: SecurityAuditVerification): Promise<void> {
+  try {
+    await recordSecurityAuditVerificationFailure(pool, result, {
+      systemUser: operatingSystemUser(),
+    });
+  } catch {
+    console.error("The failed verification could not be recorded in the security audit.");
+  }
+}
+
+/** Records `audit.restore.detected` for each anchor that reaches beyond the head. Idempotent. */
+async function recordGaps(pool: Pool, result: SecurityAuditVerification): Promise<void> {
+  const ahead = result.anchors.filter(
+    (anchor) => anchor.status === "ahead" && anchor.newest !== null,
+  );
+  if (ahead.length === 0) {
+    return;
+  }
+  const client = await pool.connect();
+  try {
+    for (const report of ahead) {
+      if (report.newest === null) {
+        continue;
+      }
+      await client.query("BEGIN");
+      try {
+        await recordSecurityAuditAnchorGap(client, report.newest, {
+          databaseHead: result.head === null ? null : BigInt(result.head),
+          consistentThrough:
+            report.verifiesThrough === null ? null : BigInt(report.verifiesThrough),
+          anchorKind: report.kind,
+        });
+        await client.query("COMMIT");
+      } catch {
+        await client.query("ROLLBACK").catch(() => undefined);
+        console.error("A detected restore gap could not be recorded in the security audit.");
+      }
+    }
+  } finally {
+    client.release();
+  }
+}
+
+export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
+  let parsed: ReturnType<typeof parseAuditArguments>;
+  try {
+    parsed = parseAuditArguments(argv, {
+      multi: ["--anchors", "--public-key", "--trusted-key"],
+    });
+  } catch (error) {
+    if (error instanceof AuditCommandUsageError) {
+      console.error(error.message);
+      console.error(
+        "Usage: pnpm audit:verify [-- --anchors <file>… --public-key <file>… --trusted-key <fingerprint>…]",
+      );
+      process.exitCode = 64;
+      return;
+    }
+    throw error;
+  }
+  const databaseUrl = process.env.DATABASE_URL;
+  if (typeof databaseUrl !== "string" || databaseUrl.trim() === "") {
+    console.error("DATABASE_URL is not configured.");
+    process.exitCode = 1;
+    return;
+  }
+  const host = await readSecurityAuditHostEvidence(loadHostConfiguration(process.env).audit);
+  const supplied = await loadSuppliedEvidence({
+    anchorPaths: parsed.values.get("--anchors") ?? [],
+    publicKeyPaths: parsed.values.get("--public-key") ?? [],
+    fingerprints: parsed.values.get("--trusted-key") ?? [],
+    auditDirectory: process.env[SECURITY_AUDIT_DIR_ENV]?.trim() || undefined,
+  });
+  const transport = resolveExecutableDatabaseTransport(databaseUrl);
+  const { pool, close } = createValidatedPostgresPool(databaseUrl, {
+    connectionTimeoutMs: 10_000,
+    operationTimeoutMs: 300_000,
+    transport,
+  });
+  try {
+    const result = await verifySecurityAudit(pool, {
+      anchors: [...host.anchors, ...supplied.anchors],
+      trustedKeys: [...host.trustedKeys, ...supplied.trustedKeys],
+      trustedFingerprints: supplied.trustedFingerprints,
+    });
+    for (const line of formatSecurityAuditVerification(result)) {
+      console.log(line);
+    }
+    for (const problem of supplied.problems) {
+      console.log(`  Not used: ${problem.label} (${problem.code}).`);
+    }
+    if (host.file?.status === "unreadable") {
+      console.log(`  Not used: this server's checkpoint file (${host.file.code}).`);
+    }
+    if (host.publicKey.status === "invalid") {
+      console.log(`  Not used: this server's public key file (${host.publicKey.code}).`);
+    }
+    await recordGaps(pool, result);
+    if (securityAuditVerificationFailed(result) || supplied.problems.length > 0) {
+      if (securityAuditVerificationFailed(result)) {
+        await recordFailure(pool, result);
+      }
+      process.exitCode = 1;
+    }
+  } finally {
+    await close().catch(() => undefined);
+  }
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error: unknown) => {
+    console.error(
+      isSecurityAuditError(error)
+        ? error.message
+        : "The security audit could not be verified. Check DATABASE_URL and that migrations are applied.",
+    );
+    process.exitCode = 1;
+  });
+}

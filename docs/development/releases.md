@@ -1,0 +1,544 @@
+# Releases and the public package train
+
+> **Publishing is not enabled on GitHub yet.** Release Ekklesia's first step refuses every run, dry
+> runs included. This page describes the release process as it worked on the previous Gitea host and
+> its npm registry. It stays until GitHub-native publishing replaces it: npm trusted publishing to
+> `https://registry.npmjs.org/` under the `@ekklesia` organization, immutable GitHub releases, and the
+> actor checks in every job. Release tags and versions continue on the 0.3 line.
+
+An Ekklesia platform release is one version. The platform image, the private workspace packages,
+and the public `@ekklesia/*` module-development packages all carry it. This page covers the order a
+release happens in and the public package train
+([ADR 0053](../architecture/decisions/0053-standalone-module-development-packages.md)): how its
+artifacts are produced, what proves them, and how exactly those artifacts are published.
+
+> **The packages are publicly readable, on purpose**
+> ([ADR 0054](../architecture/decisions/0054-public-package-reads-before-launch.md)). Anyone can
+> search, read, and install `@ekklesia/*` from the registry with no account and no token, like any
+> public npm package. That is not a public launch: Ekklesia's source is already publicly readable,
+> and the project is simply not promoted yet. Only **publishing** is restricted, to one manual,
+> authenticated workflow. Before 1.0, the APIs may change between versions under the project's
+> SemVer policy: a 0.x minor version may break them.
+
+## Releasing a version
+
+A release is **one workflow run**. There is no version pull request, no editing of nine package
+versions, no separate publishing step, and no tag to make by hand
+([ADR 0070](../architecture/decisions/0070-one-workflow-releases.md)).
+
+1. Open **Actions → Release Ekklesia → Run workflow**, on `main`.
+2. Enter the **Version**: the next release of `main`'s line, such as `0.2.11` (no `v`).
+3. Optionally enter a **Title** and **Notes** ([Release notes](#release-notes)). Leave **Pre-release**
+   ticked before 1.0.
+4. To rehearse first, tick **Dry run**. It checks everything and builds and proves the packages, and
+   changes nothing: no branch, tag, release, package, or commit.
+5. Leave the last box (**Release even if these modules cannot run on it**) empty
+   ([First-party modules](#first-party-modules)).
+6. Run it. When it is green, the release is done and verified: read its last step for the release URL.
+   Nothing follows: `main` is not changed, and no pull request is opened.
+
+You must be listed in [`.github/release-maintainers.txt`](../../.github/release-maintainers.txt), and the
+tip of `main` must have passed every check `main` requires; the workflow refuses otherwise, with the
+reason, before it changes anything. "Passed" means that commit's own push run, **or**, for a merge whose
+files are byte-identical to the pull request that was merged, that pull request's run, so you can
+release right after merging without waiting for the second run
+([ADR 0071](../architecture/decisions/0071-release-accepts-the-merged-pull-requests-ci.md)). A failed
+push run is never overridden, and a pull request that was behind `main` needs the push run. A run that is refused or fails before **Record** leaves nothing
+behind, so fix the cause and run it again with the same version.
+
+### What it does
+
+| Job | Step | What happens |
+| --- | --- | --- |
+| `prepare` (read-only token, no secret) | Check the release is allowed | Maintainer, `main`, the version (in `main`'s development line, and the next release of that line after every tag and every published version), existing tags, releases, branches and packages, and CI on `main`'s tip |
+| | Make the release commit | `main`'s tip plus the version edit and **nothing else**, locally |
+| | Check out, install, verify | `pnpm install --frozen-lockfile` and `pnpm verify` on that commit |
+| | Check every first-party module admits the version | Each module in `.github/first-party-modules.txt` (Signage): its latest published release's `compatibility.platform` must admit the version, or the release is refused ([below](#first-party-modules)) |
+| | Build, reproduce, and consume the train | The package gate ([below](#proving-the-artifacts)), from that commit |
+| | Seal | The proven train is that commit's |
+| `publish` (the only credentials) | Record | Pushes `release/v<version>` and prepares a **draft** Gitea release holding every artifact. All reversible |
+| | Publish the packages | The nine packages, verified byte for byte, `latest` last |
+| | Tag, publish the release, verify | Tags the verified commit, publishes the release, and checks the registry, tag, release, and every asset |
+
+The version is set in the root and every platform package, and in the standalone fixture's
+`@ekklesia/*` ranges and exact `module-pack` pin: fifteen files, the release commit's only change.
+Nothing is written to `main`, and nothing follows the release.
+
+### Where versions come from
+
+([ADR 0082](../architecture/decisions/0082-versions-come-from-releases-not-main.md))
+
+| Concept | Where it lives | Who sets it |
+| --- | --- | --- |
+| **Released versions** | Release tags `v<version>`, their `release/v<version>` branches, published Gitea releases, and the registry's package versions | Only the release workflow |
+| **What a release is** | The release commit: `main`'s tip plus the version edit, under the tag. Its packages, manifests, and image state the exact version | The workflow, from the version it was given |
+| **What `main` states** | `<line>.0-development` in every versioned file (today `0.2.0-development`): the line it is developed in, never a release | A reviewed pull request, only when a new minor line starts (`pnpm release:set-line 0.3`) |
+| **A development build** | That development version plus its Git revision, shown as `0.2.0-development+<revision>` by `pnpm doctor` | The build: the checkout's commit, or the image's `REVISION` build argument |
+| **What a development build is checked as** | `DEVELOPMENT_COMPATIBILITY_TARGET` (today `0.2.10`): the release whose capabilities it provides | A reviewed change adding those capabilities; `pnpm release:set-line` with the line |
+
+The workflow finds the latest release from the tags and the registry, never from `main`'s files, and
+never with `git describe` (release tags are on release commits, which are not in `main`'s history).
+Nothing reads Gitea at run time: a running platform knows its version from its own files.
+
+**Module compatibility in a development build.** A development version is not a release, so a
+module's `compatibility.platform` and `compatibility.moduleSdk` are checked against the development
+build's explicit **compatibility target**, `DEVELOPMENT_COMPATIBILITY_TARGET` in
+`packages/contracts/src/versions.ts` (today `0.2.10`): the release whose capabilities this source is
+known to provide. A `0.2.0-development` build runs Signage (`>=0.2.10 <0.3.0`) and the template
+(`>=0.2.10`), and refuses a module that needs `>=0.2.99 <0.3.0`, `>=0.2.11`, or `^0.3.0`. Raise the
+target only in the reviewed change that adds the capabilities a later release will carry; it must stay
+a release of the development line (`pnpm release:set-line` moves it to `<line>.0`), and without a valid
+one a development build accepts no module. A release is always checked as its own exact version. Where CI must test one exact release, it gives the build that version explicitly: the release
+gate (the release commit), and the deploy smoke (`smoke_platform_version`: the next release of `main`'s
+line, read from the tags).
+
+### First-party modules
+
+A platform release must not strand an installed first-party module (#153). An installed module whose
+`compatibility.platform` excludes the running platform is refused at discovery, and the platform
+then refuses to start: disabling the module does not help, because compatibility is checked before
+enablement (ADR 0028). Before 1.0 a new minor is a breaking release, so a range written for the
+current line, such as Signage 0.2.0's `^0.2.6`, excludes the next minor (`0.3.0`).
+
+So the workflow checks every module listed in
+[`.github/first-party-modules.txt`](../../.github/first-party-modules.txt) before anything is recorded:
+it reads the module's latest published release's `ekklesia.module.json` from its repository,
+anonymously, and refuses a version that release's platform range excludes. A module whose release or
+manifest cannot be read is refused the same way, never assumed compatible.
+
+- **The normal fix** is to publish a release of the module whose range admits the version first
+  (for Signage and 0.3.0, Stage 2 implementation plan task 59), then release the platform.
+- **The explicit override** is the **allow_incompatible_modules** input: the modules (`Owner/Repo`,
+  comma-separated) a maintainer accepts will not start on this release. Each is printed as a warning,
+  and a name not in the file is refused, so a typo never passes silently. Say so in the release notes.
+
+`pnpm doctor` names the same thing on an installation: each installed module whose range excludes
+the next minor release (`modules.compatibility`).
+
+### Release notes
+
+The title and notes come from the first of these that is present:
+
+1. the **title** and **notes** inputs (Markdown; write `\n` for a new line);
+2. a **draft release prepared in Gitea for the tag** (Releases → New release, tag `v0.2.8`, *Save draft*):
+   write the title and notes in the editor and run the workflow; it fills in the artifacts and
+   publishes that same release;
+3. **generated starter notes**: the titles of the pull requests merged since the last *published*
+   release, in Git's own words, marked as generated. Nothing is summarized or invented.
+
+Edit a release in Gitea afterwards as often as you like: no pull request is needed.
+
+A change that needs words in a release's notes, such as compatibility notes for module authors, keeps
+them in [prepared-release-notes.md](prepared-release-notes.md) until a release carries it: paste the
+entry into the notes, and remove it in a later pull request.
+
+### Verifying a release
+
+- The workflow run is green, and its last step names the release URL.
+- The release page shows the tag `v<version>`, your notes, and twelve assets: the nine tarballs,
+  `SHA256SUMS`, `ekklesia-package-train.json`, and `publication-record.json`.
+  `sha256sum -c SHA256SUMS` in a directory holding the tarballs passes.
+- `git show v<version>:package.json` says the version, and `git rev-parse v<version>` equals
+  `git rev-parse origin/release/v<version>`.
+- `main` is exactly where it was, still stating its development version, and no pull request was
+  opened.
+- `npm view @ekklesia/module-sdk@<version> dist.integrity --registry <registry>`
+  matches the manifest, and every package's `latest` is the version.
+
+### When a release fails
+
+Nothing is ever deleted, moved, or overwritten, so **run the workflow again with the same version**: it
+reads what exists and finishes the release. The run's log says where it stopped.
+
+| It stopped | What exists | What to do |
+| --- | --- | --- |
+| Refused (the message says why), or any `prepare` step | nothing | Fix the cause and run again. No version is spent |
+| **Record**: a permission message | possibly `release/v<version>` | Give the credential the missing right ([Credentials](#credentials)), run again |
+| **Record**: "has other bytes than the artifact" | a draft release with a stray file | Delete the named asset from the draft in Gitea, run again |
+| **Publish the packages** (network, registry, interruption) | some packages | Run again: it publishes only what is missing and accepts what is identical |
+| **Publish the packages**: "burned version" | a package with other bytes | Stop. That version is spent: release the next one. Never delete the package |
+| **Tag, publish the release** | all packages, a draft | Run again |
+| **Tag, publish the release**: "Tag v… is protected" | all packages, a draft, no tag | Allow the credential to create `v*` tags ([Credentials](#credentials)), run again |
+| The version is "already released" | everything | Done: nothing to do |
+
+Do not delete `release/v<version>`, the draft, the tag, or any package to retry. Never run the
+publication tool by hand against the real registry.
+
+### Credentials
+
+| Where | What | Needs |
+| --- | --- | --- |
+| `.github/release-maintainers.txt` | who may run a release | a reviewed change to `main` |
+| Repository secret `EKKLESIA_PACKAGES_PUBLISH_TOKEN` | publishing the packages | the dedicated publisher's `write:package` token ([below](#credentials-1)). Only the publishing step receives it |
+| The Actions job token | reading in `prepare`; pushing `release/v*` and the tag and managing the release in `publish` | **Settings → Actions**: the repository's token must be allowed to write contents, or use the next row |
+| Repository secret `EKKLESIA_RELEASE_TOKEN` (optional) | the same, when the job token cannot | a token with `write:repository`, from an account with write access to the repository. Never give it push access to `main` |
+
+No credential may push to `main`, and branch protection is untouched. The first real run proves the
+rights to push `release/v*` and manage the release at the reversible stage (**Record**), before any
+package is published, and fails there naming the missing permission.
+
+The right to create the tag is the exception. If your tag rules protect `v*`, the credential that
+tags must be allowed to create those tags, and nothing checks that before **Tag, publish the
+release**, which runs after the packages are published. A credential without it leaves a published
+train with no tag and no published release until the rule is corrected and the workflow is run again
+([When a release fails](#when-a-release-fails)). Check the tag rule before the first release, and
+after any change to it.
+
+### Minor and major releases
+
+Before 1.0 a new minor version is a breaking release: manifests that declare
+`compatibility.platform` and `compatibility.moduleSdk` as `^0.x.0` no longer match it. So the workflow
+releases only `main`'s development line. Start a new line in a reviewed pull request that moves the
+line (`pnpm release:set-line 0.3`, which sets `0.3.0-development` in the files the workflow edits) and
+every module built for the release (the template, the standalone fixture, the native proof module),
+the test fixtures that model a module of the current release or platform, and the module-development
+guide's examples. Once that merges, Release Ekklesia releases `0.3.0` like any other version: the
+version edit on `main`'s tip. A patch release changes none of this, and nothing is changed after a
+release.
+
+## Where each step sits
+
+```text
+version set (the workflow) ─▶ verify ─▶ pack the public package train ─▶ standalone consumer proof
+                                                                                  │
+          tag and release (the workflow) ◀─ publish the exact train (the workflow) ◀─┘
+```
+
+Steps 2 to 4 also run in CI on every pull request and on `main`, and CI publishes each proven train to
+a disposable registry (`package-publication`), never the real one. The release workflow repeats them
+on the release commit before it publishes anything.
+
+## The public package train
+
+| Package | Role |
+| --- | --- |
+| `@ekklesia/module-sdk`, `@ekklesia/module-database`, `@ekklesia/module-ui-sdk`, `@ekklesia/design-tokens` | author API |
+| `@ekklesia/module-ui-build`, `@ekklesia/module-pack`, `@ekklesia/typescript-config` | tooling |
+| `@ekklesia/ui` | publishable, pre-1.0 component API |
+| `@ekklesia/contracts` | implementation dependency of the packages above: published only because they need it, never a supported direct dependency of a module |
+
+The list lives in `scripts/package-release.ts` (`PUBLIC_PACKAGES`). Every other workspace package is
+`private`, and the release builder refuses to run if a package outside the list is publishable or
+carries the `module-development` distribution marker.
+
+- **One version.** Every package in the train has the platform release version.
+- **One train.** Every `@ekklesia/*` dependency in a packed manifest names a package of the same
+  train at exactly that version. `workspace:` ranges become those exact versions when packed.
+- **No independent versions.** A package cannot be released on its own.
+
+## Producing the release artifacts
+
+```bash
+pnpm packages:release          # writes .package-release/ekklesia-packages-<version>/
+```
+
+`scripts/package-release.ts`:
+
+1. **Refuses a modified source tree, before it builds anything.** A release is built from a
+   commit. A tree is clean when `git status` shows no change to a tracked file and no untracked file
+   that Git does not ignore. Ignored files are build output and package-manager state:
+   `node_modules`, `dist`, `.turbo`, and pnpm's `.pnpm-store`, which pnpm creates at the checkout's
+   root when the checkout is its own mount (a CI runner's workspace volume). The failure lists every
+   change. `--allow-modified` exists for local development only; its manifest then says
+   `"modified": true`, and such a release must never be published.
+2. **Checks the release set and versions** in the workspace.
+3. **Rebuilds from clean output.** It removes each public package's `dist/` and rebuilds without the
+   build cache, so output from a deleted source file can never ship. It then checks the source tree
+   again: a build that changed a tracked file, or wrote an untracked one Git does not ignore, fails
+   the release, because what is packed must be exactly the commit.
+4. **Packs each package with `pnpm pack`.** Pack-only pnpm hooks (`scripts/lib/pack-hooks.cjs`)
+   apply, never the workspace's install settings ([Reproducibility](#reproducibility)).
+5. **Inspects every tarball.** It checks:
+   - the expected name, version, and file name;
+   - a `LICENSE`, and only the `files` the manifest declares, each built file with the source it
+     came from, and no source, test, or configuration file;
+   - no `workspace:` range, no `devDependencies`, no `publishConfig`, and no install-time lifecycle
+     script;
+   - only public `@ekklesia/*` dependencies, at the train's version;
+   - the distribution marker;
+   - no local path (the checkout, the home directory, or the temporary directory) in any file.
+6. **Checks the set.** The release must hold exactly the expected tarballs: none missing, none extra.
+7. **Writes the release directory only when everything passed,** in one step. It refuses to
+   overwrite one that exists.
+
+```text
+ekklesia-packages-<version>/
+├── ekklesia-contracts-<version>.tgz
+├── ekklesia-design-tokens-<version>.tgz
+├── … one .tgz per package in the train
+├── SHA256SUMS                     `sha256sum -c SHA256SUMS` compatible
+└── ekklesia-package-train.json    the release manifest
+```
+
+### The release manifest
+
+`ekklesia-package-train.json` describes the train by content. It is provider-neutral: it names no
+registry and is not a registry catalog.
+
+```json
+{
+  "packageTrain": 1,
+  "version": "0.2.0",
+  "source": { "modified": false, "revision": "<full commit id>" },
+  "packages": [
+    {
+      "file": "ekklesia-contracts-0.2.0.tgz",
+      "integrity": "sha512-<base64>",
+      "name": "@ekklesia/contracts",
+      "role": "implementation",
+      "sha256": "<hex>",
+      "size": 87379,
+      "version": "0.2.0"
+    }
+  ]
+}
+```
+
+`integrity` is the npm `dist.integrity` form: a registry computes the same value from the same
+bytes, and a module's lockfile records it. The packages are sorted by name, and the file's bytes
+depend only on the commit.
+
+## Proving the artifacts
+
+```bash
+pnpm test:package-release      # scripts/test-package-release.sh
+```
+
+1. **Builds the train** from this checkout. Nothing is built before it.
+2. **Builds it again** from a second worktree of the same commit at another absolute path, and
+   requires both release directories to be byte-identical: every tarball, `SHA256SUMS`, and the
+   manifest.
+3. **Builds Core's verifier**, then **runs the standalone consumer proof** (`scripts/test-standalone-module.sh --release <dir>`) on
+   that release:
+   - **The release is checked first.** Every artifact must match the manifest's size, SHA-256, and
+     integrity, and the release must not be built from a modified tree.
+   - **The fixture module installs from those tarballs alone.** It is
+     `tests/fixtures/standalone-module`, copied outside the repository. Every `@ekklesia/*`
+     package, direct or transitive, resolves to its release tarball. There is no workspace link and
+     no Ekklesia source checkout. Third-party packages come from the workspace install's own pnpm
+     store, named explicitly because pnpm otherwise picks a store per file system. The first install
+     prefers that store (`--prefer-offline`) rather than requiring it: resolving fully offline also
+     needs pnpm's registry metadata cache, which a fresh CI container need not hold (#239), so pnpm
+     may read metadata from the registry. It never chooses a version from it: the pins below choose
+     every version, and the check rejects anything else. The reinstall from the lockfile runs
+     offline.
+   - **Third-party versions are the workspace's.** The fixture has no lockfile of its own, so
+     without pins pnpm would resolve each range from the registry metadata it last cached, and the
+     workspace install refreshes that metadata: a release published after the workspace lockfile
+     was written would be chosen and would not be in the store (`csstype` 3.2.4, #233). So every
+     third-party package the workspace lockfile holds at one version is pinned to it, a package it
+     holds at several is pinned edge by edge (`parent@version>child`), and the install must contain
+     no third-party version the workspace lockfile does not.
+   - **The lockfile matches the release.** It must record each artifact's own integrity. The module
+     then reinstalls from the lockfile alone with `--frozen-lockfile`.
+   - **The install has the right shape.** There is no `drizzle-orm`, and exactly one `react`, which
+     `@ekklesia/ui` resolves to as well. `@ekklesia/contracts` is installed only transitively: it is
+     not in the module's `package.json` and not directly under `node_modules/@ekklesia`. Every
+     installed `@ekklesia/*` package, `module-pack` included, is exactly the release version, and
+     the fixture pins `module-pack` exactly.
+   - **The module builds.** It typechecks with `skipLibCheck: false`, so every published declaration
+     it reaches is checked, then builds its backend and UI.
+   - **It packages and verifies.** It is packed with the release's own `ekklesia-pack-module`, with
+     no workspace file present. Core's verifier then verifies it. The package must:
+     - incorporate the train's packages at the release version;
+     - name the release's module-pack as its packager;
+     - credit no Ekklesia package and exactly one React;
+     - contain no local path.
+
+## Reproducibility
+
+Two builds of the same commit produce byte-identical tarballs, and CI proves it on every run.
+
+- **pnpm normalizes the tar entries.** Every entry gets the fixed modification time 1985-10-26, owner
+  0, and a mode of 0644, or 0755 when executable. The gzip header records no time.
+- **The build output is deterministic,** and source maps use relative paths.
+- **One nondeterminism came from pnpm itself.** pnpm rewrites `workspace:` ranges concurrently and
+  inserts each dependency as its lookup resolves. A package with more than one `workspace:`
+  dependency in one field could therefore be packed with those keys in a different order. Builds
+  from two checkouts of one commit differed in exactly that way: `@ekklesia/module-pack`'s
+  `package.json` ordered `@ekklesia/module-sdk` and `@ekklesia/module-database` differently.
+  - **The fix is pnpm's own hook.** The pack-only `beforePacking` hook puts each dependency map back
+    in the source `package.json`'s key order. It changes no name, range, or field. The tarball stays
+    an ordinary `pnpm pack` tarball.
+  - **The inspection enforces it.** It fails any packed map whose order differs from its source.
+- **The hook also drops `devDependencies`** from packed manifests. A consumer never installs them,
+  and a tooling package's test-only development dependencies named private workspace packages
+  outside the train.
+
+**What reproducibility does not cover:**
+- The module package the consumer proof builds is deterministic only for a fixed install layout.
+  pnpm names a `file:` tarball's install directory after its path, and bundlers keep those names in
+  comments. So the proof always installs from the same relative path. From a registry, the directory
+  is simply `<name>@<version>`.
+- Byte identity is proven for the pinned toolchain: Node.js from `.node-version`, and pnpm from
+  `packageManager`. Another Node.js or zlib build may compress differently. Each artifact's
+  integrity is recorded either way, and that, not byte identity, is what a publication step must
+  verify.
+
+## Publishing the train
+
+On Gitea, the registry was the Gitea npm registry under the `Zayin` owner (`<registry>` on this
+page). On GitHub it becomes `https://registry.npmjs.org/`.
+
+| Who | May |
+| --- | --- |
+| Anyone, signed in or not | search, read metadata, download, and install `@ekklesia/*` |
+| The publisher account, through the Release Ekklesia workflow | publish new versions and move dist-tags |
+| Anyone else | nothing more: publishing needs the publisher team's package write permission |
+
+### The workflow
+
+`.github/workflows/release.yml` ([Releasing a version](#releasing-a-version)) is the only workflow that
+publishes. Nothing else can start it: no pull request or push does, and CI holds no registry
+credential at all.
+
+1. **The gate.** Its `prepare` job runs the same credential-free gate as CI (build, reproduce,
+   consume) on the release commit and hands the proven release on as a workflow artifact, with its
+   manifest's SHA-256.
+2. **The publish step.** The `publish` job builds and installs nothing. It downloads the artifact and
+   runs `scripts/publish-package-train.ts` with the secret `EKKLESIA_PACKAGES_PUBLISH_TOKEN`, which only
+   this step receives, after it has recorded the release commit and a draft release (all reversible).
+3. **The publication record** is attached to the release and kept as an artifact of the run.
+
+### What the publication tool does
+
+`scripts/publish-package-train.ts` publishes exactly the `.tgz` files in the release directory. It
+never builds, packs, or edits a package, and it never deletes, unpublishes, or overwrites anything.
+
+1. **Validates the whole train before sending anything.** The manifest must be the one the gate
+   proved (`--manifest-sha256`), for the requested version and this commit (`--revision`), from a
+   clean tree (`"modified": false`), with exactly the nine expected packages. Every artifact's file
+   name, size, SHA-256, integrity, `SHA256SUMS` line, and the `package.json` inside it must match.
+2. **Publishes in dependency order.** Each package comes after the train packages it depends on,
+   then alphabetically. For each package:
+   - **absent:** `npm publish <file.tgz>` under the staging dist-tag `ekklesia-staging`, given the
+     artifact's absolute path (npm runs in a temporary directory of its own), after the file is
+     checked once more against the manifest. npm sends the file's own bytes and runs no script for a
+     file; the registry checks them against their integrity and stores them as they are;
+   - **present with the same bytes:** accepted as already published, and verified;
+   - **present with other bytes:** a hard stop. Nothing is deleted or overwritten, nothing after it
+     is published, and the version is burned ([Immutability](#immutability)).
+3. **Reads every package back.** The registry's metadata must name the package and version, report
+   the artifact's integrity, and list the same `dependencies`, `peerDependencies`,
+   `optionalDependencies`, and `bin` as the tarball's `package.json` (npm writes `bin` paths without
+   a leading `./`). Its tarball URL must be on the configured registry, and the tarball it serves must
+   be the release artifact, byte for byte. With `--require-public-read`, an anonymous download must
+   give the same bytes too. A package is published only once all of that holds.
+4. **Moves `latest` last.** Only when all nine are verified does `latest` move to the train, never
+   backwards past a newer version. The train is published when every package's `latest` agrees.
+5. **Writes the publication record** (`--record`).
+
+A rerun is always safe. It publishes only what is missing, accepts what is already there and
+identical, and moves only the tags that are not yet right. A train interrupted after five packages,
+or after four tags, finishes on the next run. No retry ever deletes anything.
+
+### The publication record
+
+Evidence that one train was published, not a second package catalog, and never a secret:
+
+```json
+{
+  "publicationRecord": 1,
+  "packageTrain": { "version": "0.2.0", "revision": "<commit>", "manifestSha256": "<hex>" },
+  "registry": "<registry>",
+  "finalTag": "latest",
+  "completedAt": "<ISO time>",
+  "packages": [
+    {
+      "name": "@ekklesia/contracts",
+      "version": "0.2.0",
+      "file": "ekklesia-contracts-0.2.0.tgz",
+      "outcome": "published",
+      "artifact": { "sha256": "<hex>", "integrity": "sha512-…", "size": 87379 },
+      "registry": { "tarball": "<url>", "sha256": "<hex>", "integrity": "sha512-…", "publicRead": true },
+      "finalTag": "moved",
+      "distTags": { "ekklesia-staging": "0.2.0", "latest": "0.2.0" }
+    }
+  ]
+}
+```
+
+`outcome` is `published` or `already-present`. `finalTag` is `moved`, `already-current`, or
+`kept-newer` (a newer version already holds `latest`).
+
+### Credentials
+
+(The release's other credentials, and who may start a release, are in
+[Releasing a version](#credentials).)
+
+- **The publishing credential:** `EKKLESIA_PACKAGES_PUBLISH_TOKEN`, a repository Actions secret, used
+  only by the publish step. Nobody needs a token to read or install.
+- **The publisher** is a dedicated account, member only of a `Zayin` team whose one
+  permission is Packages: Write. Its token has only the `write:package` scope. Gitea's
+  `write:package` also allows deleting packages; the tool never does, and nothing else uses the
+  token.
+- **No token in git or in an `.npmrc`.** The tool writes a temporary npm configuration that refers to
+  the variable (`_authToken=${EKKLESIA_PACKAGES_PUBLISH_TOKEN}`), ignores every user, global, and
+  project npm configuration, sends the token only to the registry itself, and removes the
+  configuration afterwards.
+- **What remains trusted:** Gitea gives repository secrets to workflows run for pull requests from
+  branches of this same repository, so anyone who can push a branch here could read the secret
+  through a changed workflow. Keep write access to this repository to the maintainers.
+
+### Immutability
+
+Gitea refuses to upload a version that exists (409). But it lets anyone with package write
+permission delete a version, deletion leaves nothing behind, and an owner's package cleanup rules
+can delete versions on a schedule. So immutability is Ekklesia's policy, not the registry's
+guarantee:
+
+- **A published version is never deleted,** by anyone, for any reason short of a security incident.
+- **A version number is never reused with other bytes.** A version found on the registry with other
+  bytes is burned: investigate how it got there, and publish the train under a new version.
+- **No package cleanup rule** may be configured for the `Zayin` owner.
+- **The publisher never deletes.** The tool has no delete, unpublish, or overwrite, and its tests
+  check that.
+
+Module lockfiles record each package's integrity, so a replaced package would fail every install of
+it, rather than install silently.
+
+### Moving to another registry
+
+Only configuration changes: the registry URL (the workflow's `EKKLESIA_PACKAGES_REGISTRY`), the
+publisher credential, and modules' `@ekklesia:registry`. Modules then regenerate their lockfiles,
+because Gitea's tarball URLs are its own. Package sources, the train, its manifests, and every
+artifact already built stay as they are; the same bytes keep the same integrity.
+
+### Proving the publication machinery
+
+`pnpm test:package-publication` (`scripts/test-package-publication.sh`, the CI `package-publication`
+job) publishes a real release train to a disposable Gitea 1.27.2 configured like the real one:
+public owners, a publisher team, and an outsider. In CI it publishes the very artifact the
+`package-release` job handed on, after checking its manifest hash. It proves:
+
+- anonymous search, metadata, and download work;
+- publishing without credentials, or by a user outside the publisher team, fails;
+- the round trip is byte-identical, also anonymously;
+- the registry refuses a second upload of a published version;
+- a train interrupted before its sixth package resumes, verifying the five and publishing the rest,
+  with `latest` untouched until all nine are verified;
+- a version already published with other bytes stops the train, deleting and overwriting nothing,
+  and publishing nothing after it, on every retry;
+- a train interrupted while moving `latest` converges on a rerun, moving only the missing tags.
+
+### The first publication
+
+The first train published is **0.2.0**, the next platform release, not 0.1.2. The `v0.1.2` tag
+predates the curated SDK and this release tooling, so packages built now and called 0.1.2 would
+claim to be source that 0.1.2 never contained.
+
+Before it, an administrator of the Gitea instance:
+
+1. creates the dedicated publisher account;
+2. creates a `Zayin` team, for example `package-publishers`, with only the Packages
+   unit at Write, and adds the account to it;
+3. creates a token for the account with only `write:package`, and stores it as the repository
+   Actions secret `EKKLESIA_PACKAGES_PUBLISH_TOKEN`;
+4. checks that the owner has no package cleanup rule.
+
+Then releases proceed as in [Releasing a version](#releasing-a-version). (Until 0.2.7 a release was a
+version pull request, a manually started `Publish packages` workflow, and a tag made by hand; the
+`v0.2.7` tag was made before its version was set, which is why packages for it were refused and
+none exist. That process is superseded by
+[ADR 0070](../architecture/decisions/0070-one-workflow-releases.md).)
+

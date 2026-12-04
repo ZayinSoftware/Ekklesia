@@ -1,0 +1,11 @@
+{
+  "name": "@ekklesia/contracts",
+  "version": "0.0.0",
+  "type": "module",
+  "ekklesia": {
+    "layer": "contracts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

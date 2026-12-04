@@ -1,0 +1,12 @@
+{
+  "name": "@ekklesia/module-calendar",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "compat": "npm:react@19.2.0",
+    "preact": "10.27.2"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

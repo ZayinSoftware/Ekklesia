@@ -1,0 +1,15 @@
+{
+  "name": "@ekklesia/consumer",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/conditional": "workspace:*",
+    "@ekklesia/contracts": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "ekklesia": {
+    "layer": "shared"
+  }
+}

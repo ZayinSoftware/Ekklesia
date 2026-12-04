@@ -1,0 +1,316 @@
+# Ekklesia's reference self-hosted deployment: the base project (ADR 0044).
+#
+# `api`, `audit` (the security audit worker: it seals the chain and signs checkpoints, with a key
+# mounted only there, as the database's sealer role), `postgres`, and `object-storage`, plus three
+# operator-only services: `migrate` (Doctor and the operator commands, as the database's runtime
+# role), `migrations` (planning and applying migrations, as its owner role), and `provision` (prints
+# the SQL that provisions the three roles; it connects to nothing). Nothing here publishes a port. Add `compose.proxy.yaml` for the reference TLS proxy, and `compose.tunnel.yaml`
+# on top of that for a Cloudflare Tunnel connector; or attach `api` and `object-storage` to an
+# existing proxy's network yourself (deploy/README.md).
+#
+# Non-secret settings come from `deploy/.env` (copy `env/compose.env.example`). Secrets live in
+# root-owned, mode-600 files under EKKLESIA_ENV_DIR, one per service, so no container receives
+# another service's credentials. TLS material comes from `scripts/init-tls.sh`.
+#
+# Database credentials (ADR 0084): `postgres.env` holds the cluster's bootstrap superuser and reaches
+# only `postgres`; `migrations.env` holds the owner role and reaches only `migrations` and
+# `provision`, neither of which loads module code; `ekklesia.env` holds the runtime role, which owns
+# nothing and is all `api` and `migrate` ever hold; `audit.env` holds the sealer role, which owns
+# nothing and reaches only `audit` and `provision` (ADR 0084 P4).
+#
+# The audit signing key (ADR 0080 §6, ADR 0084 §6, #197) is mounted into `audit` alone: never into
+# `api`, which loads module code, nor `migrate`. `audit` loads no module code and reads `audit.env`,
+# which holds the sealer role's connection and nothing else. The audit directory (the checkpoint file and
+# the key's public half) is `audit`'s to write; `migrate` reads it for Doctor and verification. Both
+# host directories belong OUTSIDE the database's backup set (deploy/README.md).
+
+name: ekklesia
+
+x-ekklesia-hardening: &ekklesia-hardening
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+# Installation-owned module storage, outside the image (ADR 0048). Read-only: Ekklesia never writes
+# installed code. The host directory must already exist; a missing one stops the container from
+# starting instead of Compose quietly creating an empty, root-owned directory.
+x-ekklesia-modules: &ekklesia-modules
+  type: bind
+  source: ${EKKLESIA_MODULES_HOST_DIR:-/var/lib/ekklesia/modules}
+  target: /var/lib/ekklesia/modules
+  read_only: true
+  bind:
+    create_host_path: false
+
+# The audit directory on the host: the checkpoint file, retained files, and the signing key's public
+# half. Never created by Compose, and never part of a database backup: it is the anchor a restored
+# database is checked against. `audit` writes it; `migrate` mounts it read-only.
+x-ekklesia-audit-directory: &ekklesia-audit-directory
+  type: bind
+  source: ${EKKLESIA_AUDIT_HOST_DIR:-/var/lib/ekklesia/audit}
+  target: /var/lib/ekklesia/audit
+  bind:
+    create_host_path: false
+
+x-ekklesia-app: &ekklesia-app
+  <<: *ekklesia-hardening
+  image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required, for example registry.example.org/ekklesia:0.1.0}
+  env_file:
+    - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/ekklesia.env
+  environment:
+    # Core's object-storage client trusts Node's default CA set. Adding the installation-private CA
+    # to it, from the file below, is what lets the API verify `object-storage`'s certificate
+    # without any storage TLS exception. The database CA travels separately, as PEM text in
+    # EKKLESIA_DATABASE_CA, and is the only CA the database connection trusts.
+    NODE_EXTRA_CA_CERTS: /run/ekklesia/tls/ca.crt
+    # Installed modules (ADR 0048). The image sets the same value; stating it beside the mount below
+    # keeps the variable and the mount target from ever drifting apart.
+    EKKLESIA_MODULES_DIR: /var/lib/ekklesia/modules
+  volumes:
+    - ${EKKLESIA_TLS_DIR:-/etc/ekklesia/tls}/ca.crt:/run/ekklesia/tls/ca.crt:ro
+    - *ekklesia-modules
+  networks:
+    data: {}
+    storage: {}
+    egress: {}
+
+services:
+  api:
+    <<: *ekklesia-app
+    restart: unless-stopped
+    # The image's own HEALTHCHECK (GET /api/v1/health/ready) applies unchanged.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      object-storage:
+        condition: service_healthy
+
+  # Operator commands only: Doctor, the initial owner, module enablement, audit verification, and the
+  # read-only migration plan. `profiles` keeps `docker compose up` from ever starting it; it runs only
+  # through `docker compose run --rm migrate …`. It holds what the API holds, the runtime role, so it
+  # cannot apply a migration: `migrations` does that.
+  migrate:
+    <<: *ekklesia-app
+    profiles:
+      - ops
+    restart: "no"
+    healthcheck:
+      disable: true
+    command: ["node", "core/dist/cli/plan-migrations.js"]
+    environment:
+      NODE_EXTRA_CA_CERTS: /run/ekklesia/tls/ca.crt
+      EKKLESIA_MODULES_DIR: /var/lib/ekklesia/modules
+      # Public evidence only (ADR 0080 §6): the checkpoint file and the key's public half, read-only.
+      # The private key's directory is never mounted here: this service loads module code.
+      EKKLESIA_AUDIT_DIR: /var/lib/ekklesia/audit
+      EKKLESIA_AUDIT_PUBLIC_KEY_FILE: /var/lib/ekklesia/audit/signing-key.pub
+    volumes:
+      - ${EKKLESIA_TLS_DIR:-/etc/ekklesia/tls}/ca.crt:/run/ekklesia/tls/ca.crt:ro
+      - *ekklesia-modules
+      - <<: *ekklesia-audit-directory
+        read_only: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      object-storage:
+        condition: service_healthy
+
+  # The security audit worker (ADR 0080 §6, ADR 0084 §6 and P4; plan task 12): it seals the chain
+  # and checkpoints it, signed with the Ed25519 key mounted here and nowhere else, and keeps the
+  # host's checkpoint file. `api` does not seal. Same image, another command. It loads no module
+  # code, has no module storage, reaches only the database, and reads `audit.env`: the sealer role's
+  # connection, nothing else.
+  #
+  # Create the key before the first `up` (deploy/README.md, "The audit signing key"):
+  #   sh scripts/create-audit-key.sh /etc/ekklesia/audit-key "$EKKLESIA_IMAGE"
+  # To run without a key (unsigned checkpoints, which Doctor reports as reduced assurance), set
+  # EKKLESIA_AUDIT_SIGNING_KEY_FILE= (empty) in deploy/.env; the key directory must still exist.
+  audit:
+    <<: *ekklesia-hardening
+    image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required, for example registry.example.org/ekklesia:0.1.0}
+    restart: unless-stopped
+    # The image's HEALTHCHECK probes the API, which does not run here. This one is the worker's
+    # readiness: alive, and both sealing and checkpoints finished a pass recently without stopping
+    # (core/src/audit/worker-status.ts). A worker whose sealing stopped on a changed protection, or
+    # whose checkpoints wait for a restore gap's acknowledgement, is reported unhealthy, never healthy.
+    healthcheck:
+      test: ["CMD", "node", "core/dist/cli/audit-worker-health.js"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    env_file:
+      - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/audit.env
+    environment:
+      EKKLESIA_AUDIT_DIR: /var/lib/ekklesia/audit
+      EKKLESIA_AUDIT_SIGNING_KEY_FILE: ${EKKLESIA_AUDIT_SIGNING_KEY_FILE-/run/ekklesia/audit-key/signing-key.pem}
+    volumes:
+      - type: bind
+        source: ${EKKLESIA_AUDIT_KEY_HOST_DIR:-/etc/ekklesia/audit-key}
+        target: /run/ekklesia/audit-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - *ekklesia-audit-directory
+    command: ["node", "core/dist/cli/audit-worker.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      data: {}
+
+  # Migrations only, as the database's owner role (ADR 0084): `docker compose run --rm migrations`
+  # plans (read-only), and `… migrations node core/dist/cli/apply-migrations.js` applies and reconciles
+  # the runtime role's grants. It reads `migrations.env` and nothing else: no identity secret, no
+  # storage key, no module secret. It reads installed modules' migration files but never imports
+  # their code, and it reaches only the database.
+  migrations:
+    <<: *ekklesia-hardening
+    image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required, for example registry.example.org/ekklesia:0.1.0}
+    profiles:
+      - ops
+    restart: "no"
+    healthcheck:
+      disable: true
+    env_file:
+      - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/migrations.env
+    environment:
+      EKKLESIA_MODULES_DIR: /var/lib/ekklesia/modules
+    volumes:
+      - *ekklesia-modules
+    command: ["node", "core/dist/cli/plan-migrations.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      data: {}
+
+  # Prints the SQL that provisions the owner, runtime, and sealer roles (ADR 0084);
+  # `scripts/provision-database.sh` pipes it into psql inside `postgres`, as its bootstrap superuser,
+  # over the container's socket. It needs the three roles' passwords, so it reads `audit.env`,
+  # `ekklesia.env`, and `migrations.env`, but it has no network at all, connects to nothing, loads no
+  # module code, and exits once it has printed.
+  provision:
+    <<: *ekklesia-hardening
+    image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required, for example registry.example.org/ekklesia:0.1.0}
+    profiles:
+      - ops
+    restart: "no"
+    healthcheck:
+      disable: true
+    network_mode: none
+    env_file:
+      # audit.env first: an earlier audit.env's DATABASE_URL must never stand in for the runtime
+      # role's, which ekklesia.env, read after it, always sets.
+      - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/audit.env
+      - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/ekklesia.env
+      - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/migrations.env
+      # The backup role's (ADR 0102 §6): optional for an installation made before it, which then
+      # gets no backup role. The installer always writes it.
+      - path: ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/backup.env
+        required: false
+    environment:
+      EKKLESIA_MODULES_DIR: /var/lib/ekklesia/modules
+    volumes:
+      - *ekklesia-modules
+    command: ["node", "core/dist/cli/provision-database.js"]
+
+  postgres:
+    image: postgres:18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/postgres.env
+    environment:
+      POSTGRES_INITDB_ARGS: --data-checksums --auth-host=scram-sha-256 --auth-local=trust
+      TZ: UTC
+    # TLS with the installation-private CA's server certificate for the name `postgres`, TLS 1.3
+    # only, and a host-based authentication file that rejects every non-TLS network connection.
+    # The API connects with verify-full; there is no plaintext path to fall back to.
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/ekklesia/tls/postgres.crt
+      - -c
+      - ssl_key_file=/run/ekklesia/tls/postgres.key
+      - -c
+      - ssl_min_protocol_version=TLSv1.3
+      - -c
+      - hba_file=/etc/ekklesia/pg_hba.conf
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ${EKKLESIA_TLS_DIR:-/etc/ekklesia/tls}/postgres.crt:/run/ekklesia/tls/postgres.crt:ro
+      - ${EKKLESIA_TLS_DIR:-/etc/ekklesia/tls}/postgres.key:/run/ekklesia/tls/postgres.key:ro
+      - ./postgres/pg_hba.conf:/etc/ekklesia/pg_hba.conf:ro
+    # Only `data`: never a proxy-facing network, and no route out of the host.
+    networks:
+      data: {}
+    # Over TCP, not the socket: on a fresh volume the image first runs a temporary server that
+    # listens only on the socket, before POSTGRES_DB exists, and pg_isready would call that ready
+    # (issue #177). Only the real server listens on TCP. pg_isready does not authenticate, so the
+    # rules that refuse a plaintext connection still count as a running server.
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  object-storage:
+    image: chrislusf/seaweedfs:4.28@sha256:d071979843142451d41566bc09f6adaa36902c112683d900a417247c82e9c3c1
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/object-storage.env
+    environment:
+      TZ: UTC
+    # The S3 API over HTTPS on 8443, with the installation-private CA's certificate for the name
+    # `object-storage`: production storage must be https (ADR 0030), for the API and for the proxy.
+    command:
+      - mini
+      - -dir=/data
+      # A bucket is a SeaweedFS collection and claims a block of volumes. The ~1 GB automatic
+      # volume size leaves modest hosts with room for only a few collections; after that, writes
+      # stall instead of failing. This changes allocation granularity, not object or total capacity.
+      - -master.volumeSizeLimitMB=32
+      - -s3.port.https=8443
+      - -s3.cert.file=/run/ekklesia/tls/object-storage.crt
+      - -s3.key.file=/run/ekklesia/tls/object-storage.key
+    volumes:
+      - object-storage-data:/data
+      - ${EKKLESIA_TLS_DIR:-/etc/ekklesia/tls}/object-storage.crt:/run/ekklesia/tls/object-storage.crt:ro
+      - ${EKKLESIA_TLS_DIR:-/etc/ekklesia/tls}/object-storage.key:/run/ekklesia/tls/object-storage.key:ro
+    networks:
+      storage: {}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status"]
+      interval: 5s
+      timeout: 5s
+      retries: 18
+      start_period: 15s
+
+networks:
+  # The database network: postgres, api, audit, migrate, and migrations. Internal, so nothing on it reaches beyond the
+  # host and no proxy is ever attached to it.
+  data:
+    internal: true
+  # The storage network: object-storage, api, and migrate. Internal for the same reason; browsers
+  # reach storage only through a proxy that joins it on `edge`.
+  storage:
+    internal: true
+  # Outbound access for api and migrate (an SMTP relay, for example). Nothing listens on it.
+  egress: {}
+
+volumes:
+  postgres-data:
+  object-storage-data:

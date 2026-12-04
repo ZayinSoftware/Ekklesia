@@ -1,0 +1,12 @@
+{
+  "name": "@ekklesia/module-calendar",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/contracts": "workspace:@ekklesia/surface-dashboard@*",
+    "dashboard-data": "workspace:@ekklesia/surface-dashboard@*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

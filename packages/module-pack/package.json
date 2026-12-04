@@ -1,0 +1,53 @@
+{
+  "name": "@ekklesia/module-pack",
+  "version": "0.2.0-development",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "files": [
+    "bin",
+    "corresponding-sources",
+    "dist",
+    "license-supplements",
+    "licenses"
+  ],
+  "bin": {
+    "ekklesia-corresponding-source": "./bin/ekklesia-corresponding-source.mjs",
+    "ekklesia-pack-module": "./bin/ekklesia-pack-module.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "lint": "biome lint .",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit --project tsconfig.json"
+  },
+  "dependencies": {
+    "@ekklesia/contracts": "workspace:*",
+    "@ekklesia/module-ui-build": "workspace:*",
+    "esbuild": "0.28.1",
+    "semver": "7.8.5"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.3",
+    "@ekklesia/core": "workspace:*",
+    "@ekklesia/module-database": "workspace:*",
+    "@ekklesia/module-sdk": "workspace:*",
+    "@ekklesia/module-template": "workspace:*",
+    "@types/node": "24.13.3",
+    "@types/semver": "7.7.1",
+    "drizzle-orm": "0.45.2",
+    "sharp": "0.35.5",
+    "sharp-0.35.4": "npm:sharp@0.35.4",
+    "typescript": "7.0.2",
+    "vitest": "4.1.10"
+  },
+  "ekklesia": {
+    "layer": "tooling",
+    "distribution": "module-development"
+  }
+}

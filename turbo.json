@@ -1,0 +1,54 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": ["biome.json", "vitest.config.ts"],
+  "ui": "stream",
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**"]
+    },
+    "lint": {
+      "outputs": []
+    },
+    "test": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "@ekklesia/core#test": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/.env.example",
+        "$TURBO_ROOT$/apps/*/package.json",
+        "$TURBO_ROOT$/apps/*/src/**",
+        "$TURBO_ROOT$/packages/*/package.json",
+        "$TURBO_ROOT$/packages/*/src/**",
+        "$TURBO_ROOT$/packages/contracts/tests/fixtures/**",
+        "$TURBO_ROOT$/surfaces/*/package.json",
+        "$TURBO_ROOT$/surfaces/*/src/**",
+        "$TURBO_ROOT$/templates/*/*.json",
+        "$TURBO_ROOT$/templates/*/src/**"
+      ],
+      "outputs": []
+    },
+    "@ekklesia/module-pack#test": {
+      "dependsOn": ["^build", "@ekklesia/module-template#test"],
+      "outputs": []
+    },
+    "typecheck": {
+      "dependsOn": ["^build", "^typecheck"],
+      "outputs": []
+    },
+    "//#lint:root": {
+      "outputs": []
+    },
+    "//#test:root": {
+      "dependsOn": ["@ekklesia/contracts#build"],
+      "outputs": []
+    },
+    "//#typecheck:root": {
+      "outputs": []
+    }
+  }
+}

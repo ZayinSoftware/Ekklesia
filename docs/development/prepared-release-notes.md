@@ -1,0 +1,270 @@
+# Prepared release notes
+
+Notes written with the change that needs them, for the maintainer to paste into the **notes** of the
+`Release Ekklesia` run (or the Gitea draft) that first publishes that change
+([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
+here is a version number: which release carries a change is decided when it is released.
+
+## Restore gaps: an acknowledgement covers only an expected truncation (ADR 0102 §15, slice S8a)
+
+**For operators:** after a restore, `pnpm doctor`'s `audit.checkpoints` narrows what an acknowledged
+restore gap excuses:
+- links lost **after** the database's head when the restore was found are the expected truncation,
+  and stay a warning once acknowledged;
+- an anchor that disagrees with the database **at or before** that head is a failure, acknowledged or
+  not, shown as acknowledged but unresolved: the restored history is not the history the anchor saw.
+
+**On upgrade, an installation whose acknowledged gap is such a disagreement fails
+`audit.checkpoints` again.** That is by design. The audit worker keeps running. Restore a backup
+whose history agrees with the anchors, or investigate.
+
+`audit-acknowledge-gap --reason restored-from-backup` now checks the gap first, in the `audit`
+service, and refuses a disagreement, recording nothing. `investigated` and `other` are still
+accepted, so the worker can resume. It takes `--anchors` and `--public-key`, as `audit-verify`
+does: give it the same kept files after a restore onto a rebuilt host.
+
+The command now classifies the gap for every reason and records the result in the audit directory
+(`acknowledged/<record id>.<acknowledgement id>.json`). Where Doctor can't classify a gap itself
+(its anchor is on no file on this server, or the chain wasn't verified), only that recorded check
+makes it a warning. **Acknowledgements made before this release have none, so such a gap fails
+`audit.checkpoints` until it is acknowledged again**, in the `audit` service, with the anchor file
+(`--anchors`). The worker keeps running either way.
+
+No migration, permission, or contract changes.
+
+## Permission review in Settings (Stage 2 task 19d, ADR 0097)
+
+**For administrators** (holders of `core.authorization.roles.manage`): **Settings → Roles & Access →
+Permission review** lists every permission that waits for a decision:
+- **Switched off:** the installed software no longer declares it, because its module was removed or
+  an installed version stopped declaring it.
+- **Came back:** it is declared again, and waits for your host operator to turn it back on.
+- **Asks for more:** an update declares more than was approved. What was approved stays in force
+  until the wider version is accepted.
+
+Each shows what changed, who it would affect (counts only), and what can be done:
+- **Keep switched off** records your decision, and changes nobody's access;
+- **every other decision** is your host operator's, and the page gives the exact commands to copy,
+  dry run first.
+
+The count of what waits appears on the Settings page, in Roles & Access, and in Settings → System.
+
+**For operators:** `pnpm doctor` gains **Permission review** (`permissions.review`):
+- one line per waiting permission: its kind, its first host command, and its review link;
+- information only: it never affects readiness;
+- set `EKKLESIA_DASHBOARD_ORIGIN` for absolute links.
+
+No migration, permission, or contract changes.
+
+## Exact Account identifiers (#273 step 273b, ADR 0100)
+
+**Account identifiers are now exact.** An Account identifier is a string, well-formed, without
+U+0000, of 1 to 128 code points, and nothing about it is ever trimmed or normalized.
+
+**For module authors** (`@ekklesia/contracts` and `@ekklesia/module-sdk`):
+- `ekklesiaUserIdSchema`, `parseEkklesiaUserId`, and `safeParseEkklesiaUserId` no longer trim:
+  - a value they trimmed is accepted unchanged, as its own identifier (U+00A0 followed by `a` is not
+    `a`);
+  - a lone surrogate and U+0000 are refused;
+  - identifiers of 65 to 128 astral characters are accepted (the limit counts code points).
+- `isEkklesiaUserId` is new, in both packages. Validate with it and compare with `===`.
+- Account event payloads carry the exact stored identifier. Event types, versions, and shapes are
+  unchanged.
+- **An installed module keeps the contracts it bundled.** Upgrading the platform doesn't change a
+  module's own parsing: rebuild it against this release's packages, and declare them as
+  `compatibility.moduleSdk`'s lowest version.
+
+Details: [Account identifiers in a module](../module-development/account-identifiers.md).
+
+**For operators.** Run `pnpm doctor` before upgrading. If `accounts.identifiers` reports Accounts its
+strict handling refuses (or, from this release, Accounts that modules built before it mishandle),
+follow [the upgrade procedure](../module-development/account-identifiers.md#upgrading-an-installation-that-holds-affected-identifiers):
+turn off every module not yet rebuilt or verified, upgrade, install the rebuilt modules, and turn
+each back on. Otherwise, nothing changes and no step is needed.
+
+**Completed by #267** (below): an operation that must be audited, on an Account whose identifier
+holds a character outside the audit writer's old `[A-Za-z0-9._:@/-]` (every non-ASCII one, and ASCII
+ones such as `a b`), is recorded exactly, and such an Account's parked event stream can be retried
+or skipped.
+
+## One URL for every Account identifier (#273 step 273c, ADR 0100 §8)
+
+**A compatibility change for API clients.** An Account identifier travels in a URL in one form,
+decided by its position, and never reinterpreted:
+- **Plain identifiers keep their URLs.** An identifier of 1 to 128 of `[A-Za-z0-9_-]`, which every
+  generated one is, travels as itself, exactly as before: `/api/v1/accounts/<id>`, `?userId=<id>`,
+  and the Dashboard's `/settings/accounts/<id>`.
+- **Every other identifier moves to an encoded namespace,** as canonical unpadded base64url of its
+  UTF-8 bytes: `GET /api/v1/encoded-accounts/<encoded>` (and its `/access` and `/access/explain`),
+  `?encodedUserId=<encoded>` on the grant and role-assignment listings, and the Dashboard's
+  `/settings/accounts/~/<encoded>` and `/settings/access/accounts/~/<encoded>`. For example `.` is
+  `Lg`, and U+00A0 followed by `a` is `wqBh`.
+- **What changes for an existing client:** a request that put a non-plain identifier, percent-encoded,
+  in `/api/v1/accounts/…` or `?userId=` now gets `400 {"code":"ACCOUNT_REFERENCE_NOT_PLAIN"}`; send it
+  in the encoded position instead. A listing takes exactly one of `userId` and `encodedUserId`: both
+  are refused, on the role-assignment listing too. These routes also refuse a request target that
+  URL parsing would change, such as one with a dot segment, so `/api/v1/accounts/./x` no longer
+  reaches `x`. JSON bodies are unchanged.
+
+**For module authors:** `@ekklesia/contracts`, `@ekklesia/module-sdk`, and `@ekklesia/module-ui-sdk`
+publish the same helpers, for a module that carries an identifier in its own URLs:
+`ekklesiaUserIdReference`, `isPlainEkklesiaUserId`, `encodeEkklesiaUserId`, and
+`decodeEkklesiaUserId`; `@ekklesia/module-ui-sdk` also publishes `isEkklesiaUserId`. They need nothing
+beyond what browsers and Node provide. Rebuild to use them; nothing else in a module changes.
+
+**For people using the Dashboard:** links and bookmarks to ordinary Accounts are unchanged. A link
+the Dashboard made before this release to an Account whose identifier isn't plain now opens nothing by
+itself: it says the link uses an older format, shows the Account it names, and offers its current
+link. Settings → Accounts now lists every Account the identifier contract accepts (#280).
+
+**For operators:** `--account-encoded <encoded>` beside `--account`, the pair `--user-id-encoded` and
+`--confirm-user-id-encoded` beside bootstrap's literal pair, and `--stream-account-encoded <encoded>`
+beside `--stream` on `events:retry` and `events:skip`. Literal values are never decoded. The encoded
+form is an Account's Dashboard address after `~/`, and `events:list -- --streams` shows it for each
+stream that needs it. The bootstrap command now refuses an option it doesn't know.
+
+An audited operation on any valid Account, whichever form names it, is recorded exactly (#267,
+below).
+
+## Account identifier diagnosis (#273 step 273d, ADR 0100 §7)
+
+**For operators.** `pnpm doctor`'s `accounts.identifiers` check now reports every kind of Account
+identifier finding, as counts only. It never shows an identifier, and it changes nothing. Each line
+appears only when its count isn't zero, and the counts overlap, so they don't add up:
+- **outside the contract** (a failure, as before): recovery needs a reviewed procedure;
+- **refused by this database's capture checks** (a warning, new): an Account with a character this
+  database counts as whitespace at an end of its identifier. Its name and email changes, deletion,
+  and deactivation stay refused until migration 0024 corrects those checks (below). Which characters
+  count depends on how the database was initialized;
+- **mishandled by modules built before 273b** (a warning, as before, and it persists after
+  upgrading): keep modules not yet rebuilt or verified turned off;
+- **confusable groups** (informational, new): separate Accounts connected through the approved
+  comparisons, identifiers equal after trimming, NFC normalization, or lowercasing. Their access may
+  be worth reviewing in Settings → Accounts;
+- **outside the creation rule** (informational, new): they remain valid. No identifier changes are
+  required, and every audited operation records them exactly (#267).
+
+A finding Doctor can't establish (a capture function this release didn't install, or more than
+100,000 Accounts to group) says so, as a warning, rather than reporting zero.
+
+**Still limited:** the capture restriction above remains until migration 0024 (below) is applied.
+
+## Account identifiers in the database (#273 step 273e, ADR 0100 §8)
+
+**For operators. Migration `core:0024_account_identifier_alignment` is applied by `pnpm
+migrations:apply`** (the reference deployment's `migrations` service), as every migration is.
+- **It needs a UTF-8 database.** On any other encoding it refuses, and the run applies nothing: the
+  command reports `Migration execution failed. Migration: core:0024_account_identifier_alignment.`
+  `pnpm doctor`'s `postgresql.encoding` says why. Core never converts an encoding; move the data into
+  a new UTF-8 database with a reviewed backup and restore. The reference deployment creates UTF-8
+  databases.
+- **New Account identifiers** must be a letter or digit, then up to 127 letters, digits, `_`, or `-`.
+  The database refuses any other new one, for every role and every import, direct SQL included.
+  Better Auth's generated identifiers already meet it. **No existing identifier is checked, changed,
+  or migrated.**
+- **Until it is applied,** this release's Doctor fails `events.log` and the audit's integrity check:
+  it sees the two capture functions as changed and the creation rule as missing, and its wording is
+  meant for tampering. Doctor's migration section shows 0024 pending; applying it clears both (#285).
+- **Accounts whose identifier this database's locale counted as whitespace at an end** can again
+  have their name and email changed, be deleted, and be deactivated and reactivated. Doctor's
+  capture warning retires once the migration is applied.
+- **Unchanged:** every other behaviour of the two capture functions, their events and event schema
+  versions, every historical event and audit record, the audit chain, and every privilege.
+- **Backups and restores:** the supported full restore (`deploy/README.md`, *Backups*) loads
+  existing Accounts before it creates triggers, so an installation holding identifiers outside the
+  rule restores as before, before or after this migration. A data-only restore into an existing
+  schema isn't supported.
+- **Rolling back the Core release after applying it:** the earlier release runs, but its audit
+  sealing stops (it sees the replaced functions and the new trigger as changed protections) and its
+  Doctor reports them, until you roll forward again. Its `migrations:apply` refuses.
+
+**Still limited:** an identifier outside the contract (empty, or over 128 code points, only possible
+in a row from before migration 0013) is still refused and still a Doctor fault: its recovery needs
+its own reviewed procedure.
+
+## Security audit exports with U+2028 or U+2029 verify (#274)
+
+**For operators.** An audit export (`pnpm audit:export`) is JSON Lines, and **LF alone ends a line**.
+- **Exports written before this release:** an export holding U+2028 or U+2029 inside a record
+  couldn't be verified: `audit:verify-export` refused it as malformed (`export-line-invalid`). It also
+  couldn't serve as an anchor to `audit:verify --anchors` when the character appeared by its first
+  link. It now verifies unchanged: keep it as it is, without rewriting it.
+- **Exports written from this release** carry those two characters as their JSON escapes (` `,
+  ` `). Nothing a record says changes, nor its hash, a link, a checkpoint, or a signature, and
+  the format is still version 1. Earlier releases' verifiers read them too.
+- **Stricter, where the earlier reader was lenient:**
+  - an export whose lines are separated by a CR alone, or by U+2028 or U+2029 between records, is now
+    refused, though no Ekklesia release writes one;
+  - so is one holding a malformed UTF-8 sequence, which was turned into U+FFFD. Where no hash
+    covered it, the export could be accepted; inside a record, the record was reported altered. Now
+    the file is refused as malformed.
+- **Memory:** a line longer than 1 MiB is refused as soon as it is read, rather than once it had
+  been held in memory.
+
+## Every valid Account is audited exactly (#267, ADR 0099)
+
+**For operators.** Before this release, the security audit's writer refused an Account identifier
+holding anything but letters, digits, and `._:@/-` (every non-ASCII one, and ASCII ones such as
+`a b`). Every operation on such an Account that must be recorded failed closed:
+- its details and access answered `503`;
+- roles, grants, and their removal failed;
+- the host's `accounts:deactivate` and `accounts:reactivate` failed, as did its bootstrap;
+- its parked event stream couldn't be retried or skipped;
+- its sign-outs went unrecorded and were logged as a database outage.
+
+Now each records the Account exactly as its identifier is, and completes. Accounts with generated
+identifiers were never affected.
+- **Nothing to do,** and no migration: no identifier, record, hash, checkpoint, or signature changes.
+  Earlier exports verify as before.
+- **Shown safely.** Wherever Core shows such an identifier, a character that prints nothing or
+  controls layout appears as its code (`U+202E`), and Copy copies the exact identifier. The
+  Dashboard still offers a copyable status command only for identifiers that are safe in one; name
+  any other by `--account-encoded` (its Dashboard address after `~/`).
+- **A refused record is not an outage.** If the writer ever refuses a best-effort record (a sign-out,
+  say) because it doesn't match its schema, the log says so, naming only the action, and it isn't
+  counted as lost. Doctor's `audit.capture` loss warning still means an outage.
+- **Doctor** no longer says audited operations refuse identifiers outside the creation rule.
+
+**For module authors.** A relationship grant for such an Account, which failed with
+`MODULE_RELATIONSHIP_GRANT_FAILED`, now succeeds and is recorded. No module API changes.
+
+## The read-only backup role (ADR 0102 §6, Stage 2.5a slice S1a)
+
+**For operators:**
+- **A fifth database role, `<database>_backup`,** for the backups Stage 2.5a adds. It reads every
+  table through one membership of `pg_read_all_data`, which it inherits and can never `SET ROLE` to,
+  and changes no table: no grant beyond `CONNECT`, nothing owned, no temporary object, no sequence,
+  no privileged routine, and no bypass of row-level security. Like every role that can connect, it
+  can still take advisory locks, send notifications and create large objects; Doctor counts any large
+  object it owns.
+- **It's optional for an existing installation.**
+  - **To add it:** `sh deploy/scripts/gen-secrets.sh` now prints a fifth password. Put
+    `EKKLESIA_BACKUP_DATABASE_URL` in `/etc/ekklesia/backup.env` (root, mode 600, from
+    `deploy/env/backup.env.example`), and run `bash scripts/provision-database.sh` again.
+  - **Without it:** nothing changes, and Doctor's `database.roles` warns ("No backup role").
+  - **The installer** (slice S1b) always creates it.
+- **Doctor fails `database.roles` for a backup role that can do more than read,** whatever made it
+  so: another membership, a settable or grantable one, an attribute such as `BYPASSRLS`, anything it
+  owns, a default privilege, or a write, sequence, `CREATE`, `TEMPORARY`, `MAINTAIN` or privileged
+  `EXECUTE` privilege, found from PostgreSQL's own catalogs. Provisioning again repairs it.
+- **Requirements:**
+  - the backup role needs PostgreSQL 16 or later; the reference deployment ships 18;
+  - **Docker Compose 2.24 or later**: `compose.yaml` now lists `backup.env` as an optional env file,
+    which older Compose can't parse, for any command.
+- **Large objects:** the backup role can't read them, because `pg_read_all_data` doesn't cover them,
+  so `pg_dump` as it would fail rather than leave one out. Ekklesia stores none. Doctor fails while
+  one exists, and also fails for one the backup role may write, or while `lo_compat_privileges` is on.
+- **The API refuses to start with `EKKLESIA_BACKUP_DATABASE_URL` in its environment,** and Doctor
+  fails while it holds it, so neither the API nor a module can.
+- **Rolling back to an earlier image:** its Doctor reads the backup role's `CONNECT` as an unexpected
+  grant.
+  - **Prefer** the upgrade's verified restore point (slice S9), or rolling forward.
+  - **Until S9:** remove the role through the socket and confirm that image's Doctor passes. Never run
+    with Doctor failing.
+
+  See `deploy/README.md`, *Rolling back past the backup role*.
+- **Recovery mode's documentation is revised:** trusted local administrative access through the
+  `postgres` container's socket comes first. An installation whose superuser has no network password
+  gives it a temporary one through the socket for recovery mode, and removes it again afterwards.
+
+No migration, permission, or contract changes.

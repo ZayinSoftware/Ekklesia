@@ -1,0 +1,3169 @@
+#!/usr/bin/env bash
+#
+# ekklesia-install: installs one named Ekklesia instance on this host, and reports on or discards it
+# (ADR 0102 §3, §5, §6; deploy/README.md, "The installer").
+#
+#   sudo deploy/ekklesia-install install [--answers FILE] [--instance NAME]
+#   sudo deploy/ekklesia-install status  [--answers FILE] [--instance NAME]
+#   sudo deploy/ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
+#
+# It installs one of two compositions (ADR 0102 §4), chosen by COMPOSITION:
+#   - release: a published release, from a clean checkout of its commit. Before anything is made, the
+#     release server (never a local git reference) must show the tag v<version> and the branch
+#     release/v<version> at that commit, and a published, non-draft release whose package-train
+#     manifest names it. A prerelease needs PRERELEASE=yes. Releases are not independently signed:
+#     trust ends at the release server and its TLS (#204);
+#   - development: a DEVELOPMENT BUILD of a development line's checkout, never a release, labelled
+#     `org.ekklesia.build=development`; Doctor reports it as such. A release commit is refused here.
+# Either image is built locally from exactly the commit (`git archive`), in a buildx builder whose
+# container carries BUILD_CPUS and BUILD_MEMORY. The proxy, the initial owner, modules, backups and
+# upgrades come with later slices; their commands say so.
+#
+# It is a host-side orchestrator and adds no mechanism of its own. Every action is one of:
+#   - the reference deployment's scripts: init-tls.sh, gen-secrets.sh, create-audit-key.sh,
+#     provision-database.sh, and three that act through the postgres container's socket on the
+#     clusters this installer creates (isolate-cluster.sh, remove-superuser-password.sh, and the
+#     read-only database-state.sh);
+#   - the image's own commands, through Compose (migrations, Doctor);
+#   - Compose itself, on a copy of this checkout's compose.yaml and pg_hba.conf;
+#   - for a release, `git ls-remote` against the release server, and scripts/release-metadata.mjs in
+#     the Node image deploy/Dockerfile pins, which reads the release and its manifest;
+#   - writing its own files: the instance's env files, Compose settings and record.
+#
+# Runs as root, on the Docker host: the paths it writes are the paths it hands the Docker daemon.
+# Needs Docker with Compose 2.24 or later and buildx, OpenSSL, git, tar, timeout and flock.
+#
+# Every step is check, act, verify. A step already done is verified again, never skipped on its
+# marker alone. A lock stops two runs of one instance at once, and no child process inherits it, so
+# a run killed mid-step can be re-run at once. Every file is written to a temporary name, synced, and
+# renamed; the env files are generated once, as one set, and committed with one rename before
+# anything uses them. No secret is ever an argument, an answer, a log line or part of the record.
+#
+# EKKLESIA_INSTALL_FAULT=<step>:<before|mid|after> kills the installer at that point: before a step
+# acts, in the middle of its first file write (written, not yet renamed), or after it acted but before
+# it was recorded. Also secrets:staged and secrets:committed (either side of the record that commits
+# the credential set) and discard:fenced. It exists only for the installer's own tests
+# (scripts/test-installer.sh); never set it on an installation.
+
+set -Eeuo pipefail
+umask 077
+
+# Only an allowlist of the caller's environment reaches the installer and everything it runs. Compose
+# interpolates the shell's variables before the env file it is given, so a deployment setting left in
+# the caller's environment (another installation's EKKLESIA_ENV_DIR or EKKLESIA_IMAGE, a
+# COMPOSE_PROJECT_NAME or COMPOSE_PROFILES) would otherwise redirect this instance's resources. What
+# remains says how to reach Docker and the terminal, and the tests' fault point.
+while IFS= read -r variable; do
+  case "$variable" in
+  PATH | HOME | USER | LOGNAME | TERM | LANG | LC_ALL | TMPDIR | SSH_AUTH_SOCK) ;;
+  DOCKER_HOST | DOCKER_CONTEXT | DOCKER_CONFIG | DOCKER_CERT_PATH | DOCKER_TLS_VERIFY) ;;
+  EKKLESIA_INSTALL_FAULT) ;;
+  *) unset "$variable" 2>/dev/null || true ;;
+  esac
+done < <(compgen -e)
+# Set after the allowlist, which would otherwise remove them again.
+export LC_ALL=C DOCKER_BUILDKIT=1
+
+self_directory="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+checkout="$(cd -- "$self_directory/.." && pwd)"
+scripts_directory="$self_directory/scripts"
+
+readonly RECORD_FORMAT=1
+# The exit status of an install that left the installation healthy, but its initial owner pending.
+readonly OWNER_PENDING_STATUS=3
+readonly ID_LABEL="org.ekklesia.install.id"
+readonly INSTANCE_LABEL="org.ekklesia.install.instance"
+readonly PROJECT_LABEL="org.ekklesia.install.project"
+readonly BUILT_LABEL="org.ekklesia.install.built"
+readonly COMPOSE_PROJECT_LABEL="com.docker.compose.project"
+readonly MARKER_NAME=".ekklesia-installation"
+readonly STEPS=(directories image modules tls secrets audit-key compose data-services cluster-isolation
+  provision migrations superuser-password services ingress doctor owner)
+# The checks ADR 0102 §6 requires before an install reports success.
+readonly DOCTOR_GATE="database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker"
+
+# Every service's CPU and memory limit (owner decision B5): `name cpus memory`. Conservative,
+# documented in deploy/README.md with the peaks measured under them, and overridden per service by
+# LIMIT_<SERVICE>_CPUS and LIMIT_<SERVICE>_MEMORY.
+readonly DEFAULT_LIMITS=(
+  "api 1.0 768M"
+  "audit 0.5 256M"
+  "postgres 1.0 1G"
+  "object-storage 1.0 512M"
+  "migrate 1.0 768M"
+  "migrations 1.0 512M"
+  "provision 0.5 256M"
+)
+readonly ENV_FILES=(ekklesia audit backup migrations postgres object-storage)
+readonly RESERVED_INSTANCES=" tls audit-key audit modules env "
+
+lock_fd=""
+builder_lock_fd=""
+# The operator's standard input, kept on its own descriptor: every child gets /dev/null instead, so
+# no `compose run` (interactive by default) can read what the operator types or pipes. Only the
+# installer's own questions, and the initial-owner command, read it (ADR 0102 §8).
+operator_input=""
+owner_pending=0
+current_step=""
+fence_pid=""
+fence_input=""
+fence_output=""
+fence_verdict=""
+
+# --- Output --------------------------------------------------------------------------------------
+
+say() { printf '%s\n' "$*"; }
+note() { printf 'ekklesia-install: %s\n' "$*"; }
+die() {
+  printf 'ekklesia-install: %s\n' "$*" >&2
+  exit 1
+}
+usage() {
+  cat >&2 <<'EOF'
+Usage: ekklesia-install install [--answers FILE] [--instance NAME]
+       ekklesia-install status  [--answers FILE] [--instance NAME]
+       ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
+       ekklesia-install configure [--answers FILE] [--instance NAME] --password-breach-check VALUE
+
+An install that leaves the installation healthy but its initial owner pending (no password was
+given) exits 3; a later run resumes it.
+EOF
+  exit "${1:-64}"
+}
+
+# --- Child processes never hold the lock ---------------------------------------------------------
+# A killed run's orphaned `docker compose up` must not keep the instance locked: every docker command
+# and script runs with the lock's descriptor closed. Nor may one keep the account fence held after it
+# is released: while the fence is held, its descriptors are closed for them too.
+
+# The instance's lock is never inherited: a child the installer leaves running (Compose, say) must not
+# keep the instance locked. The builder's lock is: a build an interrupted installer leaves running
+# keeps the builder locked until it ends, so no other installation replaces the builder under it.
+docker() {
+  if [[ -n "$fence_pid" ]]; then
+    command docker "$@" {lock_fd}>&- {operator_input}<&- {fence_input}>&- {fence_output}<&-
+  elif [[ -n "$lock_fd" ]]; then
+    command docker "$@" {lock_fd}>&- {operator_input}<&-
+  else
+    command docker "$@" {operator_input}<&-
+  fi
+}
+
+without_lock() {
+  if [[ -n "$lock_fd" ]]; then
+    "$@" {lock_fd}>&- {operator_input}<&-
+  else
+    "$@" {operator_input}<&-
+  fi
+}
+
+# --- Fault injection (tests only) ----------------------------------------------------------------
+
+# Kills the installer, and the subshell it is reached from when that is not the installer itself (a
+# write fed through a pipe), so nothing after the point runs.
+fault_point() {
+  local step="$1" point="$2"
+  if [[ -n "${EKKLESIA_INSTALL_FAULT:-}" && "$EKKLESIA_INSTALL_FAULT" == "${step}:${point}" ]]; then
+    printf 'ekklesia-install: fault injected at %s:%s\n' "$step" "$point" >&2
+    kill -KILL "$$" "$BASHPID"
+  fi
+}
+
+# --- Files ---------------------------------------------------------------------------------------
+
+# write_file <path> <mode> <owner>: stdin to a temporary name beside it, synced, then renamed.
+write_file() {
+  local path="$1" mode="$2" owner="$3" temporary="$1.next"
+  cat >"$temporary"
+  chmod "$mode" "$temporary"
+  chown "$owner" "$temporary"
+  sync "$temporary"
+  fault_point "$current_step" mid
+  mv -fT "$temporary" "$path"
+  sync "$(dirname -- "$path")"
+}
+
+# write_if_changed <path> <mode> <owner> <content>: only when the content or mode differs.
+write_if_changed() {
+  local path="$1" mode="$2" owner="$3" content="$4"
+  if [[ -f "$path" ]] && [[ "$(cat -- "$path")" == "$content" ]] &&
+    [[ "$(stat -c '%a %U:%G' -- "$path")" == "$mode $owner" ]]; then
+    return 0
+  fi
+  printf '%s\n' "$content" | write_file "$path" "$mode" "$owner"
+}
+
+# copy_if_changed <source> <path> <mode> <owner>: a byte-exact copy, written only when it differs.
+copy_if_changed() {
+  if [[ -f "$2" ]] && cmp -s -- "$1" "$2" && [[ "$(stat -c '%a %U:%G' -- "$2")" == "$3 $4" ]]; then
+    return 0
+  fi
+  write_file "$2" "$3" "$4" <"$1"
+}
+
+digest_of() { sha256sum | awk '{ print "sha256:" $1 }'; }
+file_digest() { sha256sum -- "$1" | awk '{ print "sha256:" $1 }'; }
+
+# env_get <file> <key>: the value, exactly as written. Never printed by the caller.
+env_get() {
+  KEY="$2" awk 'index($0, ENVIRON["KEY"] "=") == 1 { print substr($0, length(ENVIRON["KEY"]) + 2); exit }' "$1"
+}
+
+env_has() {
+  KEY="$2" awk 'index($0, ENVIRON["KEY"] "=") == 1 { found = 1 } END { exit !found }' "$1"
+}
+
+# env_set <key> <value>: stdin with the first `key=` line replaced, or the line appended. The value
+# reaches awk through its environment, never its arguments.
+env_set() {
+  KEY="$1" VALUE="$2" awk '
+    BEGIN { done = 0 }
+    !done && index($0, ENVIRON["KEY"] "=") == 1 { print ENVIRON["KEY"] "=" ENVIRON["VALUE"]; done = 1; next }
+    { print }
+    END { if (!done) print ENVIRON["KEY"] "=" ENVIRON["VALUE"] }'
+}
+
+marker_get() {
+  [[ -f "$1" ]] || return 0
+  KEY="$2" awk -F= '$1 == ENVIRON["KEY"] { print $2; exit }' "$1"
+}
+
+# --- Answers -------------------------------------------------------------------------------------
+
+declare -A answers=()
+
+limit_key() { # limit_key <service> <cpus|memory>
+  local service="${1^^}"
+  printf 'LIMIT_%s_%s' "${service//-/_}" "${2^^}"
+}
+
+answer_known() {
+  case "$1" in
+  INSTANCE | HOSTNAME | STORAGE_HOSTNAME | ETC_ROOT | STATE_ROOT | CONFIRM_MIGRATIONS) return 0 ;;
+  COMPOSITION | RELEASE | PRERELEASE | RELEASE_REPOSITORY | RELEASE_CA_FILE) return 0 ;;
+  BUILDER | BUILD_CPUS | BUILD_MEMORY) return 0 ;;
+  OWNER_EMAIL | PASSWORD_BREACH_CHECK | MODULE_CA_FILE) return 0 ;;
+  PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE) return 0 ;;
+  MODULE_[1-9]) return 0 ;;
+  esac
+  local entry service
+  for entry in "${DEFAULT_LIMITS[@]}"; do
+    service="${entry%% *}"
+    [[ "$1" == "$(limit_key "$service" cpus)" || "$1" == "$(limit_key "$service" memory)" ]] && return 0
+  done
+  return 1
+}
+
+# An answers file holds KEY=value lines, comments and blank lines. It is read, never sourced or
+# evaluated, and every value must match its question's pattern, so no answer can be a secret.
+load_answers() {
+  local file="$1" line key number=0
+  [[ -f "$file" && -r "$file" ]] || die "the answers file cannot be read."
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    number=$((number + 1))
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || die "answers file line ${number}: expected NAME=value."
+    key="${BASH_REMATCH[1]}"
+    answer_known "$key" || die "answers file line ${number}: ${key} is not a question this installer asks."
+    [[ -z "${answers[$key]+set}" ]] || die "answers file line ${number}: ${key} is given twice."
+    answers["$key"]="${BASH_REMATCH[2]}"
+  done <"$file"
+}
+
+valid_hostname() {
+  local value="$1" label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  ((${#value} <= 253)) && [[ "$value" =~ ^${label}(\.${label})+$ ]]
+}
+
+valid_root() {
+  local value="$1"
+  [[ "$value" =~ ^/[A-Za-z0-9._/-]*[A-Za-z0-9._-]$ ]] && [[ "$value" != *//* ]] &&
+    [[ "/$value/" != */../* && "/$value/" != */./* ]]
+}
+
+# valid_module_pin <pin>: <id> <version> <target> <repository> <sha256> [prerelease].
+valid_module_pin() {
+  local id version target repository sha256 flag extra
+  read -r id version target repository sha256 flag extra <<<"$1"
+  [[ "$id" =~ ^[a-z][a-z0-9-]{0,63}$ && "$version" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(-[0-9A-Za-z.]{1,40})?$ &&
+    "$target" =~ ^[a-z0-9][a-z0-9-]{0,63}$ &&
+    "$repository" =~ ^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$ &&
+    "$sha256" =~ ^[0-9a-f]{64}$ && (-z "$flag" || "$flag" == prerelease) && -z "$extra" ]]
+}
+
+# valid_answer <key> <value>: says why not, without repeating the value.
+valid_answer() {
+  local key="$1" value="$2"
+  case "$key" in
+  INSTANCE)
+    [[ "$value" =~ ^[a-z][a-z0-9-]{0,53}$ && "$value" != *- && "$value" != *--* ]] || {
+      echo "INSTANCE must be 1 to 54 lower-case letters, digits and single hyphens, starting with a letter."
+      return 1
+    }
+    [[ "$RESERVED_INSTANCES" != *" $value "* ]] || {
+      echo "INSTANCE cannot be '${value}': the manually configured deployment uses that directory."
+      return 1
+    }
+    ;;
+  HOSTNAME | STORAGE_HOSTNAME | DASHBOARD_HOSTNAME)
+    valid_hostname "$value" || {
+      echo "${key} must be a fully qualified host name in lower case, such as ekklesia.example.org."
+      return 1
+    }
+    ;;
+  ETC_ROOT | STATE_ROOT)
+    valid_root "$value" || {
+      echo "${key} must be an absolute directory path without . or .. components."
+      return 1
+    }
+    ;;
+  OWNER_EMAIL)
+    ((${#value} <= 254)) && [[ "$value" =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || {
+      echo "OWNER_EMAIL must be an email address, such as owner@example.org."
+      return 1
+    }
+    ;;
+  PASSWORD_BREACH_CHECK)
+    [[ "$value" == off || "$value" == haveibeenpwned ||
+      "$value" =~ ^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] || {
+      echo "PASSWORD_BREACH_CHECK must be off, haveibeenpwned, or your range server's https:// address, without credentials, a query or a fragment."
+      return 1
+    }
+    ;;
+  CONFIRM_MIGRATIONS | PRERELEASE | PRIVATE)
+    [[ "$value" == yes || "$value" == no ]] || {
+      echo "${key} must be yes or no."
+      return 1
+    }
+    ;;
+  PROXY)
+    [[ "$value" =~ ^(none|existing|caddy|tunnel|other)$ ]] || {
+      echo "PROXY must be none, existing, caddy, tunnel or other."
+      return 1
+    }
+    ;;
+  ORIGINS)
+    [[ "$value" == same || "$value" == split ]] || {
+      echo "ORIGINS must be same or split (ADR 0045)."
+      return 1
+    }
+    ;;
+  PUBLIC_HOSTNAMES)
+    local name names=0
+    for name in $value; do
+      valid_hostname "$name" || {
+        echo "PUBLIC_HOSTNAMES must be this installation's host names, separated by spaces."
+        return 1
+      }
+      names=$((names + 1))
+    done
+    ((names > 0 && names <= 3)) || {
+      echo "PUBLIC_HOSTNAMES must be this installation's host names, separated by spaces."
+      return 1
+    }
+    ;;
+  COMPOSITION)
+    [[ "$value" == release || "$value" == development ]] || {
+      echo "COMPOSITION must be release or development."
+      return 1
+    }
+    ;;
+  RELEASE)
+    [[ "$value" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(-[0-9A-Za-z.]{1,40})?$ && "$value" != *-development ]] || {
+      echo "RELEASE must be a release version, such as 0.3.0 or 0.3.0-rc.1."
+      return 1
+    }
+    ;;
+  RELEASE_REPOSITORY)
+    [[ "$value" =~ ^https://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$ ]] || {
+      echo "RELEASE_REPOSITORY must be the repository's https address, such as https://git.example.org/owner/repository."
+      return 1
+    }
+    ;;
+  RELEASE_CA_FILE | MODULE_CA_FILE | PROXY_CA_FILE)
+    valid_root "$value" || {
+      echo "${key} must be an absolute file path without . or .. components."
+      return 1
+    }
+    ;;
+  MODULE_[1-9])
+    valid_module_pin "$value" || {
+      echo "${key} must be '<module id> <version> <target> <repository https address> <SHA-256 of the package> [prerelease]'."
+      return 1
+    }
+    ;;
+  BUILDER)
+    [[ "$value" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || {
+      echo "BUILDER must be 1 to 63 lower-case letters, digits, hyphens and underscores."
+      return 1
+    }
+    ;;
+  BUILD_CPUS) valid_answer LIMIT_BUILD_CPUS "$value" || return 1 ;;
+  BUILD_MEMORY) valid_answer LIMIT_BUILD_MEMORY "$value" || return 1 ;;
+  LIMIT_*_CPUS)
+    [[ "$value" =~ ^[0-9]{1,3}(\.[0-9]{1,2})?$ && ! "$value" =~ ^0+(\.0*)?$ ]] || {
+      echo "${key} must be a number of CPUs greater than zero, such as 0.5 or 2."
+      return 1
+    }
+    ;;
+  LIMIT_*_MEMORY)
+    [[ "$value" =~ ^([1-9][0-9]{0,5})([MG])$ ]] &&
+      { [[ "${BASH_REMATCH[2]}" == G ]] || ((BASH_REMATCH[1] >= 64)); } || {
+      echo "${key} must be a memory size of at least 64M, such as 512M or 2G."
+      return 1
+    }
+    ;;
+  *) return 1 ;;
+  esac
+}
+
+# answer <key> <question> [default]: the answers file's value, the default, or (on a terminal) asked.
+answer() {
+  local key="$1" question="$2" default="${3-}" value reason
+  if [[ -n "${answers[$key]+set}" ]]; then
+    value="${answers[$key]}"
+  elif [[ -n "${3+set}" ]]; then
+    value="$default"
+  elif [[ -t "$operator_input" ]]; then
+    read -r -u "$operator_input" -p "${question}: " value
+  else
+    die "${key} is required: give it in the answers file, or run the installer on a terminal."
+  fi
+  reason="$(valid_answer "$key" "$value")" || die "$reason"
+  answers["$key"]="$value"
+}
+
+# --- Instance ------------------------------------------------------------------------------------
+
+resolve_instance() {
+  answer INSTANCE "Instance name (for example: main)"
+  instance="${answers[INSTANCE]}"
+  answer ETC_ROOT "Configuration root" /etc/ekklesia
+  answer STATE_ROOT "State root" /var/lib/ekklesia
+  project="ekklesia-${instance}"
+  etc_root="${answers[ETC_ROOT]}"
+  state_root="${answers[STATE_ROOT]}"
+  etc_directory="${etc_root}/${instance}"
+  state_directory="${state_root}/${instance}"
+  image_tag=""
+  lock_file="${etc_root}/.${instance}.lock"
+  compose_args=(
+    --project-name "$project"
+    --project-directory "$etc_directory/compose"
+    --env-file "$etc_directory/compose.env"
+    --file "$etc_directory/compose/compose.yaml"
+    --file "$etc_directory/resources.yaml"
+  )
+}
+
+resolve_install_answers() {
+  answer HOSTNAME "The Dashboard's host name (for example: ekklesia.example.org)"
+  answer STORAGE_HOSTNAME "Object storage's host name (for example: storage.ekklesia.example.org)"
+  [[ "${answers[HOSTNAME]}" != "${answers[STORAGE_HOSTNAME]}" ]] ||
+    die "HOSTNAME and STORAGE_HOSTNAME must differ: browsers reach object storage on its own host name."
+  local entry service cpus memory
+  for entry in "${DEFAULT_LIMITS[@]}"; do
+    read -r service cpus memory <<<"$entry"
+    answer "$(limit_key "$service" cpus)" "" "$cpus"
+    answer "$(limit_key "$service" memory)" "" "$memory"
+  done
+  # The image build's own limits (owner decision B1): they constrain the builder that runs it.
+  answer BUILDER "" ekklesia-install
+  answer BUILD_CPUS "" 2
+  answer BUILD_MEMORY "" 4G
+  builder_name="${answers[BUILDER]}"
+}
+
+# --- Networking (ADR 0102 §7, slice S3a) ----------------------------------------------------------
+# How browsers reach the installation. PROXY=none (the default, as before S3a) publishes nothing.
+# PROXY=existing serves it through a reverse proxy the operator already runs: the installation keeps a
+# network of its own for that proxy, which the operator connects only their proxy to (#357), and the
+# installer writes the proxy's routes from the Caddyfile examples. The answers are recorded in the
+# instance's `network` file; an install run never changes them. Every host name is the installation's
+# own among those recorded under the configuration root (#138), and a public path is authorized by
+# naming its host names (PUBLIC_HOSTNAMES).
+
+network_file() { printf '%s/network' "$etc_directory"; }
+recorded_network() { marker_get "$(network_file)" "$1"; }
+
+# network_answer <key> <recorded key> <default>: the answer, else the recorded value, else the default.
+# A given answer that differs from the recorded one is refused: an install run never changes it.
+network_answer() {
+  local key="$1" recorded
+  recorded="$(recorded_network "$2")"
+  if [[ -n "${answers[$key]+set}" ]]; then
+    answer "$key" ""
+    [[ -z "$recorded" || "$recorded" == "${answers[$key]}" ]] ||
+      die "${key} differs from what instance ${instance} was installed with (${recorded}); an install run never changes how it is reached. Nothing was changed."
+  elif [[ -n "$recorded" ]]; then
+    answers["$key"]="$recorded"
+  else
+    answer "$key" "" "$3"
+  fi
+}
+
+# add_ingress_overlay: an installation with PROXY=existing has its ingress overlay in every Compose
+# command, so no command (install, configure, status, discard) runs the API without its ingress network
+# and the proxy it trusts. Outside install, only once the overlay has been written.
+add_ingress_overlay() {
+  local argument
+  [[ "${answers[PROXY]:-}" == existing ]] ||
+    { [[ "$(recorded_network proxy)" == existing && -f "$etc_directory/ingress.yaml" ]]; } || return 0
+  for argument in "${compose_args[@]}"; do
+    [[ "$argument" != "$etc_directory/ingress.yaml" ]] || return 0
+  done
+  compose_args+=(--file "$etc_directory/ingress.yaml")
+}
+
+# installation_hostnames: every host name this installation answers on, sorted, one per line.
+installation_hostnames() {
+  {
+    printf '%s\n' "${answers[HOSTNAME]}" "${answers[STORAGE_HOSTNAME]}"
+    [[ "${answers[ORIGINS]}" != split ]] || printf '%s\n' "${answers[DASHBOARD_HOSTNAME]}"
+  } | sort -u
+}
+
+# A public path: a proxy, and not private. PROXY=none serves nothing outside Docker's networks.
+public_path() { [[ "${answers[PROXY]}" != none && "${answers[PRIVATE]}" == no ]]; }
+
+resolve_network_answers() {
+  local recorded_hostnames given
+  network_answer PROXY proxy none
+  case "${answers[PROXY]}" in
+  none | existing) ;;
+  caddy) die "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer (ADR 0102 S3b). Choose none or existing; nothing was changed." ;;
+  tunnel | other) die "PROXY=${answers[PROXY]} comes with a later part of the installer (ADR 0102 S3a). Choose none or existing; nothing was changed." ;;
+  esac
+  network_answer ORIGINS origins same
+  if [[ "${answers[ORIGINS]}" == split ]]; then
+    if [[ -z "${answers[DASHBOARD_HOSTNAME]+set}" && -n "$(recorded_network dashboard-hostname)" ]]; then
+      answers[DASHBOARD_HOSTNAME]="$(recorded_network dashboard-hostname)"
+    fi
+    answer DASHBOARD_HOSTNAME "The Dashboard's own host name, with ORIGINS=split (for example: dashboard.example.org)"
+    [[ -z "$(recorded_network dashboard-hostname)" || "$(recorded_network dashboard-hostname)" == "${answers[DASHBOARD_HOSTNAME]}" ]] ||
+      die "DASHBOARD_HOSTNAME differs from what instance ${instance} was installed with; an install run never changes how it is reached. Nothing was changed."
+    [[ "${answers[DASHBOARD_HOSTNAME]}" != "${answers[HOSTNAME]}" && "${answers[DASHBOARD_HOSTNAME]}" != "${answers[STORAGE_HOSTNAME]}" ]] ||
+      die "DASHBOARD_HOSTNAME must differ from HOSTNAME and STORAGE_HOSTNAME: with ORIGINS=split the Dashboard has an origin of its own (ADR 0045)."
+  else
+    [[ -z "${answers[DASHBOARD_HOSTNAME]+set}" ]] ||
+      die "DASHBOARD_HOSTNAME is only for ORIGINS=split; with ORIGINS=same the Dashboard is served on HOSTNAME."
+  fi
+  network_answer PRIVATE private yes
+  # The host names the installation was recorded with stay its own: a later run with others is refused.
+  recorded_hostnames="$(recorded_network hostnames)"
+  [[ -z "$recorded_hostnames" || "$recorded_hostnames" == "$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')" ]] ||
+    die "HOSTNAME, STORAGE_HOSTNAME or DASHBOARD_HOSTNAME differs from what instance ${instance} was installed with (${recorded_hostnames}); an install run never changes them. Nothing was changed."
+  if public_path; then
+    [[ -n "${answers[PUBLIC_HOSTNAMES]+set}" ]] ||
+      die "PROXY=${answers[PROXY]} with PRIVATE=no makes the installation public. Authorize that by setting PUBLIC_HOSTNAMES to exactly its host names: $(installation_hostnames | tr '\n' ' ' | sed 's/ $//'). Nothing was changed."
+    given="$(tr ' ' '\n' <<<"${answers[PUBLIC_HOSTNAMES]}" | sed '/^$/d' | sort -u)"
+    [[ "$given" == "$(installation_hostnames)" ]] ||
+      die "PUBLIC_HOSTNAMES must name exactly this installation's host names, no more and no fewer: $(installation_hostnames | tr '\n' ' ' | sed 's/ $//'). Nothing was changed."
+  else
+    [[ -z "${answers[PUBLIC_HOSTNAMES]+set}" ]] ||
+      die "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public (PROXY=${answers[PROXY]}, PRIVATE=${answers[PRIVATE]}). Remove it; nothing was changed."
+  fi
+  if [[ "${answers[PROXY]}" == existing ]]; then
+    [[ -z "${answers[PROXY_CA_FILE]+set}" ]] || answer PROXY_CA_FILE ""
+    add_ingress_overlay
+  else
+    [[ -z "${answers[PROXY_CA_FILE]+set}" ]] || die "PROXY_CA_FILE is only for PROXY=existing."
+  fi
+}
+
+# --- The host name registry (#138) ---------------------------------------------------------------
+# The installations this installer knows of are those under the same configuration root: every
+# instance it made there (its `network` file, or, made before S3a, its env file), and the manually
+# configured deployment's env file at the root itself. Installations elsewhere, and on other hosts,
+# are not known to it (deploy/README.md, "Networking", and ADR 0104 §11).
+
+hostnames_lock_file() { printf '%s/.hostnames.lock' "$etc_root"; }
+readonly HOSTNAMES_LOCK_WAIT_SECONDS=120
+hostnames_lock_fd=""
+
+take_hostnames_lock() {
+  local waited=0
+  [[ -d "$etc_root" ]] || install -d -m 755 -o root -g root -- "$etc_root"
+  exec {hostnames_lock_fd}>>"$(hostnames_lock_file)"
+  # Bounded, and without flock -w, which BusyBox lacks.
+  until flock -n "$hostnames_lock_fd"; do
+    ((waited < HOSTNAMES_LOCK_WAIT_SECONDS)) ||
+      die "another installation under ${etc_root} has been claiming its host names for ${HOSTNAMES_LOCK_WAIT_SECONDS} seconds; run the installer again once it is done. Nothing was changed."
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+release_hostnames_lock() {
+  [[ -n "$hostnames_lock_fd" ]] || return 0
+  exec {hostnames_lock_fd}>&-
+  hostnames_lock_fd=""
+}
+
+# url_host <url>: the host of an https:// URL, in lower case, without a port, path or trailing dot.
+url_host() {
+  local host="${1#https://}"
+  host="${host%%/*}"
+  host="${host%%:*}"
+  host="${host%.}"
+  printf '%s\n' "${host,,}"
+}
+
+# env_file_hostnames <env file>: the host names an installation's env file serves.
+env_file_hostnames() {
+  local key value
+  for key in EKKLESIA_IDENTITY_BASE_URL S3_DELIVERY_ENDPOINT EKKLESIA_DASHBOARD_ORIGIN; do
+    value="$(env_get "$1" "$key")" || return 1
+    value="${value#\"}"
+    value="${value%\"}"
+    [[ -z "$value" ]] || url_host "$value"
+  done
+}
+
+# known_hostnames: `<host name> <installation>` for every installation under the root but this one.
+# Fails, so the caller stops, when any of them cannot be read: a registry that cannot be read is never
+# read as empty.
+known_hostnames() {
+  local entry name hosts
+  # An instance's directory is renamed into place before its host names are claimed, so a
+  # `.<instance>.installing` directory never holds a claim.
+  for entry in "$etc_root"/*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    name="${entry##*/}"
+    [[ -L "$entry" ]] && {
+      [[ -e "$entry/$MARKER_NAME" ]] || continue
+      echo "${entry} is a link to an installation; the installer never follows one." >&2
+      return 1
+    }
+    [[ -d "$entry" && -f "$entry/$MARKER_NAME" ]] || continue
+    [[ "$entry" != "$etc_directory" ]] || continue
+    if [[ -f "$entry/network" ]]; then
+      [[ ! -L "$entry/network" && -r "$entry/network" ]] || {
+        echo "the host names of ${name} cannot be read." >&2
+        return 1
+      }
+      hosts="$(marker_get "$entry/network" hostnames | tr ' ' '\n')"
+    elif [[ -f "$entry/env/ekklesia.env" ]]; then
+      hosts="$(env_file_hostnames "$entry/env/ekklesia.env")" || {
+        echo "the host names of ${name} cannot be read." >&2
+        return 1
+      }
+    else
+      echo "the host names of ${name} cannot be read: finish or discard that installation first." >&2
+      return 1
+    fi
+    [[ -n "$hosts" ]] || {
+      echo "the host names of ${name} cannot be read." >&2
+      return 1
+    }
+    sed "s/\$/ ${name}/" <<<"$hosts"
+  done
+  if [[ -f "$etc_root/env/ekklesia.env" ]]; then
+    hosts="$(env_file_hostnames "$etc_root/env/ekklesia.env")" || {
+      echo "the host names of the manually configured deployment in ${etc_root} cannot be read." >&2
+      return 1
+    }
+    [[ -z "$hosts" ]] || sed "s/\$/ the manually configured deployment/" <<<"$hosts"
+  fi
+}
+
+# refuse_used_hostnames: before anything is made, every host name of this installation, in every role,
+# against every host name the root's other installations use, in every role.
+refuse_used_hostnames() {
+  local known own used by
+  known="$(known_hostnames)" || die "the host names of the installations under ${etc_root} could not all be read, so none is claimed (see above). Nothing was changed."
+  while IFS= read -r own; do
+    while read -r used by; do
+      [[ -n "$used" && "$used" == "$own" ]] || continue
+      die "${own} is already a host name of ${by} under ${etc_root}; two installations on one host name sign each other out (#138). Choose another. Nothing was changed."
+    done <<<"$known"
+  done < <(installation_hostnames)
+}
+
+# write_network [<ingress subnet>]: the networking answers and host names, as this installation's own.
+write_network() {
+  write_if_changed "$(network_file)" 600 root:root "$(printf 'proxy=%s\norigins=%s\ndashboard-hostname=%s\nprivate=%s\nhostnames=%s\ningress-subnet=%s' \
+    "${answers[PROXY]}" "${answers[ORIGINS]}" "${answers[DASHBOARD_HOSTNAME]:-}" "${answers[PRIVATE]}" \
+    "$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')" "${1-}")"
+}
+
+# claim_hostnames: right after the directories step, under the root's host name lock (taken before
+# it), checked once more and recorded, so two installations started at once cannot both take a host
+# name. Releases the lock.
+claim_hostnames() {
+  local subnet
+  refuse_used_hostnames
+  subnet="$(recorded_network ingress-subnet)"
+  if [[ "${answers[PROXY]}" == existing && -z "$subnet" ]]; then
+    subnet="$(choose_ingress_subnet)" || exit 1
+  fi
+  write_network "$subnet"
+  release_hostnames_lock
+}
+
+# --- PROXY=existing: the installation's own ingress network --------------------------------------
+# api and object-storage never join a network shared with unrelated containers: object storage's own
+# endpoints answer any peer (#357). The installation keeps `<project>_ingress`, internal, on a /24 of
+# 10.249.0.0/16 chosen when its host names are claimed (the deploy smokes take 10.249.20-219, and
+# compose.proxy.yaml's `edge` 10.249.250), and the operator connects only their proxy to it, at the
+# one address outside the range Docker hands out. The API trusts that address alone to name clients.
+readonly INGRESS_OCTET_FIRST=220
+readonly INGRESS_OCTET_LAST=249
+
+ingress_network() { printf '%s_ingress' "$project"; }
+ingress_address() {
+  local subnet
+  subnet="$(recorded_network ingress-subnet)"
+  printf '%s.254' "${subnet%.0/24}"
+}
+
+# cidr_bounds <a.b.c.d[/len]>: its first and last address, as integers.
+cidr_bounds() {
+  local address="${1%/*}" length=32 a b c d size first
+  [[ "$1" != */* ]] || length="${1#*/}"
+  IFS=. read -r a b c d <<<"$address"
+  size=$((1 << (32 - length)))
+  first=$((((a << 24) + (b << 16) + (c << 8) + d) & ~(size - 1) & 0xFFFFFFFF))
+  printf '%s %s\n' "$first" "$((first + size - 1))"
+}
+
+cidrs_overlap() {
+  local s1 e1 s2 e2
+  read -r s1 e1 <<<"$(cidr_bounds "$1")"
+  read -r s2 e2 <<<"$(cidr_bounds "$2")"
+  ((s1 <= e2 && s2 <= e1))
+}
+
+# used_ipv4_ranges: every IPv4 subnet a Docker network holds and every route on this host. Fails when
+# Docker or the routing table cannot be read, which is never read as nothing being used.
+used_ipv4_ranges() {
+  local ids id subnets routes
+  command -v ip >/dev/null 2>&1 || {
+    echo "ip (iproute2) is required on this host for PROXY=existing." >&2
+    return 1
+  }
+  ids="$(docker network ls --quiet --no-trunc)" || return 1
+  for id in $ids; do
+    subnets="$(docker network inspect --format '{{range .IPAM.Config}}{{println .Subnet}}{{end}}' "$id")" || return 1
+    printf '%s\n' "$subnets"
+  done | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/'
+  routes="$(ip -4 route show table all)" || return 1
+  printf '%s\n' "$routes" | awk '{
+    for (i = 1; i <= 2; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) { print $i; break }
+  }'
+}
+
+choose_ingress_subnet() {
+  local used octet candidate range clash
+  used="$(used_ipv4_ranges)" ||
+    die "the networks and routes on this host could not be read, so no ingress network was chosen. Nothing was changed."
+  for ((octet = INGRESS_OCTET_FIRST; octet <= INGRESS_OCTET_LAST; octet++)); do
+    candidate="10.249.${octet}.0/24"
+    clash=0
+    while IFS= read -r range; do
+      [[ -n "$range" ]] || continue
+      if cidrs_overlap "$candidate" "$range"; then
+        clash=1
+        break
+      fi
+    done <<<"$used"
+    ((clash)) || {
+      printf '%s\n' "$candidate"
+      return 0
+    }
+  done
+  die "every ingress subnet the installer may use (10.249.${INGRESS_OCTET_FIRST}.0/24 to 10.249.${INGRESS_OCTET_LAST}.0/24) overlaps a network or route on this host. Nothing was changed."
+}
+
+ingress_content() {
+  local subnet address labels
+  subnet="$(recorded_network ingress-subnet)"
+  address="$(ingress_address)"
+  cat <<YAML
+# Written by ekklesia-install for instance ${instance}. Regenerated on every run; do not edit.
+# PROXY=existing (ADR 0102 §7, slice S3a): this installation's own ingress network. Only api and
+# object-storage are on it, under names of their own, and the operator connects only their proxy,
+# at ${address}:
+#   docker network connect --ip ${address} $(ingress_network) <the proxy's container>
+# The API trusts that address alone to say who the client is.
+x-ekklesia-client-address: &ekklesia-client-address
+  EKKLESIA_CLIENT_ADDRESS_MODE: trusted-proxy
+  EKKLESIA_CLIENT_ADDRESS_HEADER: x-forwarded-for
+  EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: ${address}/32
+services:
+  api:
+    networks:
+      ingress:
+        aliases:
+          - api.${project}
+    environment: *ekklesia-client-address
+  migrate:
+    environment: *ekklesia-client-address
+  object-storage:
+    networks:
+      ingress:
+        aliases:
+          - object-storage.${project}
+networks:
+  ingress:
+    internal: true
+    labels:
+      ${ID_LABEL}: "${install_id}"
+      ${INSTANCE_LABEL}: "${instance}"
+    ipam:
+      config:
+        - subnet: ${subnet}
+          ip_range: ${subnet%.0/24}.0/25
+YAML
+}
+
+# --- Step: ingress ---------------------------------------------------------------------------------
+# For every path: nothing of the installation publishes a port or uses the host's network (ADR 0102
+# §7; a database or infrastructure endpoint is never published). For PROXY=existing: the proxy's
+# routes, written from the reviewed Caddyfile examples, and the installation CA its routes to object
+# storage verify against.
+
+routes_directory() { printf '%s/routes' "$etc_directory"; }
+
+ingress_description() {
+  if [[ "${answers[PROXY]}" == existing ]]; then
+    printf "your proxy's routes (%s), and nothing published" "$(routes_directory)/Caddyfile"
+  else
+    printf 'nothing published (PROXY=none)'
+  fi
+}
+
+# routes_content: the Caddyfile example for the topology, for the operator's own Caddy: without the
+# managed proxy's global options, with this installation's host names and its services' names on the
+# ingress network. The example stays the one definition of the routes.
+routes_content() {
+  local example="$checkout/deploy/Caddyfile.example"
+  [[ "${answers[ORIGINS]}" != split ]] || example="$checkout/deploy/Caddyfile.split.example"
+  printf '# Written by ekklesia-install for instance %s, from deploy/%s at %s.\n' "$instance" "${example##*/}" "$source_revision"
+  printf '# Regenerated on every run; do not edit. Import it into your Caddy configuration, with %s/ca.crt\n' "$(routes_directory)"
+  printf '# readable at /etc/caddy/%s-ca.crt; another proxy must do what it does (deploy/README.md,\n' "$project"
+  printf '# "Behind an existing reverse proxy"). Your proxy connects to %s at %s.\n' "$(ingress_network)" "$(ingress_address)"
+  HOST="${answers[HOSTNAME]}" STORAGE="${answers[STORAGE_HOSTNAME]}" DASHBOARD="${answers[DASHBOARD_HOSTNAME]:-}" \
+    API="api.${project}" STORE="object-storage.${project}" CA="/etc/caddy/${project}-ca.crt" awk '
+    BEGIN { global = 0; started = 0 }
+    # The managed proxy global options block, the first top-level block, is the operator proxy own.
+    !started && /^\{$/ { global = 1; started = 1; next }
+    global { if ($0 ~ /^\}$/) global = 0; next }
+    /^[[:space:]]*#/ { next }
+    {
+      gsub(/\{\$EKKLESIA_HOSTNAME\}/, ENVIRON["HOST"])
+      gsub(/\{\$EKKLESIA_STORAGE_HOSTNAME\}/, ENVIRON["STORAGE"])
+      gsub(/\{\$EKKLESIA_DASHBOARD_HOSTNAME\}/, ENVIRON["DASHBOARD"])
+      gsub(/https:\/\/object-storage:8443/, "https://" ENVIRON["STORE"] ":8443")
+      gsub(/[[:space:]]api:3000/, " " ENVIRON["API"] ":3000")
+      gsub(/\/etc\/caddy\/ekklesia-ca\.crt/, ENVIRON["CA"])
+      print
+    }' "$example" | cat -s
+}
+
+# publication_problems: one line for each container of the project, stopped ones too, that publishes
+# a port or uses the host's network. A container Docker cannot describe is a problem too.
+publication_problems() {
+  local ids id line name mode bindings ports
+  ids="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}")" || {
+    echo "Docker could not list the project's containers"
+    return 0
+  }
+  for id in $ids; do
+    line="$(docker inspect --format '{{.Name}}|{{.HostConfig.NetworkMode}}|{{json .HostConfig.PortBindings}}|{{json .NetworkSettings.Ports}}' "$id")" || {
+      echo "container ${id:0:12} could not be inspected"
+      continue
+    }
+    IFS='|' read -r name mode bindings ports <<<"$line"
+    name="${name#/}"
+    [[ "$mode" != host ]] || echo "${name} uses the host's network"
+    if [[ ( "$bindings" != "{}" && "$bindings" != null ) || "$ports" == *HostPort* ]]; then
+      echo "${name} publishes a port"
+    fi
+  done
+}
+
+inputs_ingress() {
+  {
+    printf '%s %s %s\n' "${answers[PROXY]}" "${answers[ORIGINS]}" "${answers[PRIVATE]}"
+    installation_hostnames
+    if [[ "${answers[PROXY]}" == existing ]]; then
+      recorded_network ingress-subnet
+      file_digest "$checkout/deploy/Caddyfile.example"
+      file_digest "$checkout/deploy/Caddyfile.split.example"
+      # The proxy's CA, given now or copied by an earlier run; omitted later, the copy is kept.
+      if [[ -n "${answers[PROXY_CA_FILE]:-}" ]]; then
+        [[ -f "${answers[PROXY_CA_FILE]}" && -r "${answers[PROXY_CA_FILE]}" ]] || die "PROXY_CA_FILE cannot be read."
+        file_digest "${answers[PROXY_CA_FILE]}"
+      elif [[ -f "$(proxy_ca_copy)" ]]; then
+        file_digest "$(proxy_ca_copy)"
+      fi
+    fi
+  } | digest_of
+}
+
+act_ingress() {
+  if [[ "${answers[PROXY]}" == existing ]]; then
+    ensure_directory 755 root:root "$(routes_directory)"
+    write_if_changed "$(routes_directory)/Caddyfile" 644 root:root "$(routes_content)"
+    copy_if_changed "$etc_directory/tls/ca.crt" "$(routes_directory)/ca.crt" 644 root:root
+    if [[ -n "${answers[PROXY_CA_FILE]:-}" ]]; then
+      [[ -f "${answers[PROXY_CA_FILE]}" && -r "${answers[PROXY_CA_FILE]}" ]] || die "PROXY_CA_FILE cannot be read."
+      copy_if_changed "${answers[PROXY_CA_FILE]}" "$(proxy_ca_copy)" 644 root:root
+    fi
+  fi
+}
+
+verify_ingress() {
+  local problems line
+  problems="$(publication_problems)"
+  if [[ -n "$problems" ]]; then
+    while IFS= read -r line; do note "$line"; done <<<"$problems"
+    note "PROXY=${answers[PROXY]} publishes no port, and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
+    return 1
+  fi
+  [[ "${answers[PROXY]}" != existing ]] && return 0
+  [[ "$(cat -- "$(routes_directory)/Caddyfile" 2>/dev/null)" == "$(routes_content)" ]] &&
+    cmp -s -- "$etc_directory/tls/ca.crt" "$(routes_directory)/ca.crt" &&
+    { [[ -z "${answers[PROXY_CA_FILE]:-}" ]] || cmp -s -- "${answers[PROXY_CA_FILE]}" "$(proxy_ca_copy)"; }
+}
+
+# --- Readiness: local, and externally verified (ADR 0102 §7) --------------------------------------
+# Local readiness is checked through the operator's proxy at its address on the ingress network:
+# HTTPS with the certificate verified, and the application's own answers. External verification
+# uses this host's DNS and public trust, as a visitor would; when the host names do not resolve here
+# yet, or the path to the proxy is managed elsewhere, it says so rather than reporting the
+# installation unreachable.
+
+# proxy_container: the container at the proxy's address on the ingress network, or nothing.
+proxy_container() {
+  local listing
+  listing="$(docker network inspect --format '{{range $id, $c := .Containers}}{{$id}} {{$c.IPv4Address}}{{println}}{{end}}' "$(ingress_network)")" || return 1
+  ADDRESS="$(ingress_address)/24" awk '$2 == ENVIRON["ADDRESS"] { print $1; exit }' <<<"$listing"
+}
+
+proxy_ca_copy() { printf '%s/proxy-ca.crt' "$(routes_directory)"; }
+
+# ingress_check <network> [<address>]: the readiness check, from the installation's own image.
+ingress_check() {
+  local network="$1" address="${2-}" dashboard="https://${answers[HOSTNAME]}" mounts ca=""
+  [[ "${answers[ORIGINS]}" != split ]] || dashboard="https://${answers[DASHBOARD_HOSTNAME]}"
+  mounts=(-v "$scripts_directory/ingress-check.mjs:/check/ingress-check.mjs:ro")
+  if [[ -f "$(proxy_ca_copy)" ]]; then
+    mounts+=(-v "$(proxy_ca_copy):/check/proxy-ca.crt:ro")
+    ca=/check/proxy-ca.crt
+  fi
+  docker run --rm --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" \
+    -e "CHECK_API_ORIGIN=https://${answers[HOSTNAME]}" -e "CHECK_DASHBOARD_ORIGIN=${dashboard}" \
+    -e "CHECK_ADDRESS=${address}" -e "CHECK_CA_FILE=${ca}" \
+    --entrypoint node "$image_tag" /check/ingress-check.mjs 2>/dev/null
+}
+
+# private_address <address>: loopback, private (RFC 1918), shared (RFC 6598), link-local, or an IPv6
+# unique-local, link-local or loopback address.
+private_address() {
+  local address="$1" second
+  case "$address" in
+  127.* | 10.* | 192.168.* | 169.254.* | ::1 | [fF][eE]80:* | [fF][cCdD]*) return 0 ;;
+  172.* | 100.*)
+    IFS=. read -r _ second _ <<<"$address"
+    [[ "$address" != 172.* ]] || { ((second >= 16 && second <= 31)); return; }
+    ((second >= 64 && second <= 127))
+    ;;
+  *) return 1 ;;
+  esac
+}
+
+# refuse_public_proxy <container>: PRIVATE=yes, so the proxy may listen only on private addresses. A
+# port bound to every address, or a proxy on the host's own network, is private only when every
+# address of this host is.
+refuse_public_proxy() {
+  local line name mode bound address host_addresses wildcard=0 public=""
+  line="$(docker inspect --format '{{.Name}}|{{.HostConfig.NetworkMode}}|{{range $port, $bindings := .NetworkSettings.Ports}}{{range $bindings}}{{.HostIp}} {{end}}{{end}}' "$1")" ||
+    die "Docker could not describe the proxy connected at $(ingress_address); PRIVATE=yes cannot be verified."
+  IFS='|' read -r name mode bound <<<"$line"
+  name="${name#/}"
+  [[ "$mode" != host ]] || wildcard=1
+  for address in $bound; do
+    case "$address" in
+    0.0.0.0 | :: | "") wildcard=1 ;;
+    *) private_address "$address" || public+=" ${address}" ;;
+    esac
+  done
+  if ((wildcard)); then
+    host_addresses="$(ip -o addr show 2>/dev/null | awk '{ split($4, a, "/"); print a[1] }')" ||
+      die "this host's addresses could not be read; PRIVATE=yes cannot be verified."
+    [[ -n "$host_addresses" ]] || die "this host's addresses could not be read; PRIVATE=yes cannot be verified."
+    for address in $host_addresses; do
+      private_address "$address" || public+=" ${address}"
+    done
+  fi
+  [[ -z "$public" ]] ||
+    die "PRIVATE=yes, but your proxy ${name} listens on a public address of this host:${public}. Bind it to private addresses only, or install with PRIVATE=no and PUBLIC_HOSTNAMES. The installation itself is unchanged."
+}
+
+report_readiness() {
+  local proxy output
+  if [[ "${answers[PROXY]}" == none ]]; then
+    say "It publishes no port (PROXY=none): a proxy can be connected later (deploy/README.md, \"Networking\")."
+    return 0
+  fi
+  say "Your proxy's routes: $(routes_directory)/Caddyfile, with the installation's CA at $(routes_directory)/ca.crt."
+  proxy="$(proxy_container)" || die "Docker could not describe $(ingress_network); readiness was not checked."
+  if [[ -z "$proxy" ]]; then
+    say "Local readiness: waiting for your proxy. Connect it, then run the installer again:"
+    say "  docker network connect --ip $(ingress_address) $(ingress_network) <your proxy's container>"
+    say "Externally verified: not yet."
+    return 0
+  fi
+  [[ "${answers[PRIVATE]}" != yes ]] || refuse_public_proxy "$proxy"
+  if output="$(ingress_check "$(ingress_network)" "$(ingress_address)")"; then
+    say "Local readiness: verified through your proxy at $(ingress_address)."
+  else
+    say "Local readiness: NOT verified through your proxy at $(ingress_address). Check its routes and certificate:"
+  fi
+  sed 's/^/  /' <<<"$output"
+  if output="$(ingress_check host)"; then
+    say "Externally verified, from this host by the installation's host names."
+  else
+    say "Not verified externally: from this host, by the installation's host names. DNS and the path to your proxy are yours to manage:"
+  fi
+  sed 's/^/  /' <<<"$output"
+}
+
+require_root() {
+  [[ "$(id -u)" == 0 ]] || die "run the installer as root: it writes root-owned configuration and gives keys to the services' users."
+}
+
+take_lock() {
+  # A root that exists (a manual installation's /etc/ekklesia, say) is left exactly as it is.
+  [[ -d "$etc_root" ]] || install -d -m 755 -o root -g root -- "$etc_root"
+  exec {lock_fd}>>"$lock_file"
+  flock -n "$lock_fd" || die "another run of the installer holds instance ${instance}'s lock."
+}
+
+# The installation's identity: the id in its configuration directory's marker, or in a directory an
+# interrupted run was creating, or in its state directory's marker. Empty for a new instance.
+installation_id() {
+  local file value
+  for file in "$etc_directory/$MARKER_NAME" "${etc_root}/.${instance}.installing/$MARKER_NAME" \
+    "$state_directory/$MARKER_NAME" "${state_root}/.${instance}.installing/$MARKER_NAME"; do
+    value="$(marker_get "$file" id)"
+    if [[ -n "$value" ]]; then
+      printf '%s' "$value"
+      return 0
+    fi
+  done
+}
+
+# The image tag names the installation, so an image a discarded installation left behind never
+# stands in the way of a new installation of the same name.
+set_installation_id() {
+  install_id="$1"
+  set_image_tag
+}
+
+# The tag names the composition's kind and the installation: release-<id> or development-<id>.
+set_image_tag() {
+  local kind="${composition_kind:-$(marker_get "$etc_directory/composition" kind)}"
+  image_tag=""
+  [[ -z "$install_id" ]] || image_tag="ekklesia-${instance}:${kind:-development}-${install_id:0:8}"
+}
+
+new_installation_id() {
+  local hex
+  hex="$(openssl rand -hex 16)"
+  printf '%s-%s-%s-%s-%s' "${hex:0:8}" "${hex:8:4}" "${hex:12:4}" "${hex:16:4}" "${hex:20:12}"
+}
+
+# owned_directory <path>: whether it carries this installation's marker.
+owned_directory() {
+  [[ -d "$1" && ! -L "$1" ]] &&
+    [[ "$(marker_get "$1/$MARKER_NAME" instance)" == "$instance" ]] &&
+    [[ -n "$install_id" && "$(marker_get "$1/$MARKER_NAME" id)" == "$install_id" ]]
+}
+
+# project_resources: `kind id` for every container, volume and network of the Compose project, for
+# every volume or network with one of the project's names, whoever created it, and for the instance's
+# image. Each comes from a full listing: a listing that fails makes it fail, so a Docker error is never
+# read as nothing being there. Callers capture it and check its status.
+project_resources() {
+  local listing
+  listing="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}")" || return 1
+  printf '%s\n' "$listing" | sed '/^$/d; s/^/container /'
+  listing="$(docker volume ls --format "{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
+  printf '%s\n' "$listing" | PROJECT="$project" awk -F'\t' '
+    $2 == ENVIRON["PROJECT"] || $1 == ENVIRON["PROJECT"] "_postgres-data" ||
+      $1 == ENVIRON["PROJECT"] "_object-storage-data" { print "volume " $1 }'
+  listing="$(docker network ls --no-trunc --format "{{.ID}}	{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
+  printf '%s\n' "$listing" | PROJECT="$project" awk -F'\t' '
+    $3 == ENVIRON["PROJECT"] || $2 == ENVIRON["PROJECT"] "_data" || $2 == ENVIRON["PROJECT"] "_storage" ||
+      $2 == ENVIRON["PROJECT"] "_egress" || $2 == ENVIRON["PROJECT"] "_ingress" { print "network " $1 }'
+  if [[ -n "$image_tag" ]]; then
+    listing="$(docker image ls --quiet --no-trunc "$image_tag")" || return 1
+    printf '%s\n' "$listing" | sed '/^$/d; s/^/image /' | sort -u
+  fi
+}
+
+# list_project_resources: project_resources, or the installer stops.
+list_project_resources() {
+  local resources
+  resources="$(project_resources)" ||
+    die "Docker could not list project ${project}'s containers, volumes, networks or image; nothing was changed. Is the daemon reachable?"
+  printf '%s' "$resources"
+}
+
+# volume_exists <name>: from a full listing; a failed listing stops the installer.
+volume_exists() {
+  local names
+  names="$(docker volume ls --quiet)" || die "Docker could not list its volumes; nothing was changed."
+  printf '%s\n' "$names" | NAME="$1" awk '$0 == ENVIRON["NAME"] { found = 1 } END { exit !found }'
+}
+
+resource_install_id() { # resource_install_id <kind> <id>
+  case "$1" in
+  container | image) docker "$1" inspect --format "{{index .Config.Labels \"${ID_LABEL}\"}}" "$2" ;;
+  volume | network) docker "$1" inspect --format "{{index .Labels \"${ID_LABEL}\"}}" "$2" ;;
+  esac
+}
+
+# Refuses any Docker resource of the project, or the instance's image tag, that this installation
+# did not create: the installer never adopts.
+refuse_foreign_resources() {
+  local kind id owner resources
+  resources="$(list_project_resources)"
+  while read -r kind id; do
+    [[ -n "$kind" ]] || continue
+    # An inspection that fails leaves the owner unknown, which is refused like a foreign one.
+    owner="$(resource_install_id "$kind" "$id" 2>/dev/null || true)"
+    if [[ -z "$install_id" || "$owner" != "$install_id" ]]; then
+      die "a Docker ${kind} of project ${project} exists that this installation did not create (or Docker could not say who did); the installer never adopts one. Choose another instance name."
+    fi
+  done <<<"$resources"
+}
+
+# A directory an interrupted run was creating before its marker was renamed into place: empty, or
+# holding only the marker's temporary file.
+unmarked_installing_directory() {
+  local entry
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    [[ "${entry##*/}" == "${MARKER_NAME}.next" && -f "$entry" && ! -L "$entry" ]] || return 1
+  done
+}
+
+refuse_foreign_directories() {
+  local directory
+  for directory in "$etc_directory" "$state_directory"; do
+    if [[ -e "$directory" || -L "$directory" ]] && ! owned_directory "$directory"; then
+      die "${directory} exists and was not created by this installation; the installer never adopts a directory. Choose another instance name or roots."
+    fi
+  done
+  for directory in "${etc_root}/.${instance}.installing" "${state_root}/.${instance}.installing"; do
+    if [[ -e "$directory" || -L "$directory" ]]; then
+      [[ -d "$directory" && ! -L "$directory" ]] || die "${directory} is not a directory this installer made."
+      if [[ -e "$directory/$MARKER_NAME" ]]; then
+        owned_directory "$directory" || die "${directory} belongs to another installation."
+      elif ! unmarked_installing_directory "$directory"; then
+        die "${directory} holds more than a marker being written; the installer did not make it."
+      fi
+    fi
+  done
+}
+
+# --- Steps: markers and the record ---------------------------------------------------------------
+
+step_marker() { printf '%s/steps/%s' "$state_directory" "$1"; }
+
+step_recorded_inputs() { marker_get "$(step_marker "$1")" inputs; }
+
+mark_step() {
+  printf 'inputs=%s\n' "$2" | write_file "$(step_marker "$1")" 600 root:root
+}
+
+json_string() { printf '"%s"' "$1"; } # every value here is one the installer validated
+
+write_record() {
+  [[ -d "$state_directory/steps" ]] || return 0
+  write_if_changed "$state_directory/installation.json" 600 root:root "$(record_content)"
+}
+
+# The installation record (ADR 0102 §3): for people and later slices. The installer never reads it
+# back; it works from its step markers and its labels. It holds no secret.
+record_content() {
+  local step state inputs first=1 entry service cpus memory image_id dependency history_line
+  image_id="$(docker image inspect --format '{{.Id}}' "$image_tag" 2>/dev/null || true)"
+  {
+    printf '{\n  "format": %s,\n' "$RECORD_FORMAT"
+    printf '  "instance": %s,\n  "installationId": %s,\n' "$(json_string "$instance")" "$(json_string "$install_id")"
+    printf '  "composeProject": %s,\n' "$(json_string "$project")"
+    printf '  "paths": { "configuration": %s, "state": %s },\n' "$(json_string "$etc_directory")" "$(json_string "$state_directory")"
+    printf '  "composition": {\n    "kind": %s,\n' "$(json_string "$composition_kind")"
+    if [[ "$composition_kind" == release ]]; then
+      # As installed: promoting a prerelease later changes neither the composition nor this record.
+      printf '    "version": %s,\n    "repository": %s,\n    "manifestSha256": %s,\n    "installedAsPrerelease": %s,\n' \
+        "$(json_string "$release_version")" "$(json_string "$release_repository")" \
+        "$(json_string "$release_manifest_sha256")" "$(as_installed="$(recorded_composition installed-as-prerelease || true)"
+          printf '%s' "${as_installed:-null}")"
+      printf '    "note": "A published release, its tag, release branch and package-train manifest verified against the release server over HTTPS. Releases are not independently signed: trust ends at the release server and its TLS (#204).",\n'
+    else
+      printf '    "note": "A development build of a checkout, not a release (ADR 0102 S1).",\n'
+    fi
+    printf '    "builder": { "name": %s, "cpus": %s, "memory": %s },\n' "$(json_string "$builder_name")" \
+      "$(json_string "${answers[BUILD_CPUS]}")" "$(json_string "${answers[BUILD_MEMORY]}")"
+    printf '    "revision": %s,\n    "image": %s,\n    "imageId": %s,\n' "$(json_string "$source_revision")" "$(json_string "$image_tag")" "$(json_string "$image_id")"
+    printf '    "dependencyImages": ['
+    first=1
+    while IFS= read -r dependency; do
+      [[ -n "$dependency" ]] || continue
+      ((first)) || printf ','
+      printf '\n      %s' "$(json_string "$dependency")"
+      first=0
+    done < <(sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")
+    printf '\n    ]\n  },\n  "limits": {'
+    first=1
+    for entry in "${DEFAULT_LIMITS[@]}"; do
+      service="${entry%% *}"
+      cpus="${answers[$(limit_key "$service" cpus)]}"
+      memory="${answers[$(limit_key "$service" memory)]}"
+      ((first)) || printf ','
+      printf '\n    %s: { "cpus": %s, "memory": %s }' "$(json_string "$service")" "$(json_string "$cpus")" "$(json_string "$memory")"
+      first=0
+    done
+    printf '\n  },\n  "firstUse": { "passwordBreachCheck": %s },' \
+      "$(json_string "$(recorded_first_use password-breach-check || true)")"
+    printf '\n  "steps": ['
+    first=1
+    for step in "${STEPS[@]}"; do
+      inputs="$(step_recorded_inputs "$step")"
+      state=pending
+      [[ -z "$inputs" ]] || state="done"
+      ((first)) || printf ','
+      printf '\n    { "name": %s, "state": %s, "inputs": %s }' "$(json_string "$step")" "$(json_string "$state")" "$(json_string "$inputs")"
+      first=0
+    done
+    printf '\n  ],\n  "history": ['
+    first=1
+    if [[ -f "$state_directory/history" ]]; then
+      while read -r entry history_line; do
+        ((first)) || printf ','
+        printf '\n    { "action": %s, "at": %s }' "$(json_string "$entry")" "$(json_string "$history_line")"
+        first=0
+      done <"$state_directory/history"
+    fi
+    printf '\n  ]\n}\n'
+  }
+}
+
+# run_step <name> <description>: check (a recorded step with unchanged inputs that still verifies is
+# done), else act and verify, then record it.
+run_step() {
+  local step="$1" description="$2" inputs recorded
+  current_step="$step"
+  step_number=$((step_number + 1))
+  inputs="$("inputs_${step//-/_}")"
+  recorded="$(step_recorded_inputs "$step" 2>/dev/null || true)"
+  # Doctor is always run: it is how every earlier step is verified once more.
+  if [[ "$step" != doctor && -n "$recorded" && "$recorded" == "$inputs" ]] && "verify_${step//-/_}"; then
+    say "==> [${step_number}/${#STEPS[@]}] ${step}: done, and verified again"
+    return 0
+  fi
+  say "==> [${step_number}/${#STEPS[@]}] ${step}: ${description}"
+  fault_point "$step" before
+  "act_${step//-/_}"
+  if [[ "$step" == owner ]] && ((owner_pending)); then
+    return 0
+  fi
+  fault_point "$step" after
+  "verify_${step//-/_}" || die "${step}: the result could not be verified (see above)."
+  mark_step "$step" "$inputs"
+  write_record
+}
+
+# --- Preflight -----------------------------------------------------------------------------------
+
+compose_version_supported() {
+  [[ "$1" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)?([-+.][0-9A-Za-z.+-]*)?$ ]] || return 1
+  local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
+  ((10#$major > 2 || (10#$major == 2 && 10#$minor >= 24)))
+}
+
+# Docker's own storage holds the image, the build cache, the database and object storage. It is
+# measured where the daemon keeps it, through a container, which works wherever the daemon runs. A
+# first install builds the image and needs room for it; later runs need room to keep working.
+docker_storage_check() {
+  local root free required=8 image
+  # The checkout's own pinned PostgreSQL image, which the installation pulls anyway.
+  image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")"
+  [[ "$image" == postgres:*@sha256:* && "$image" != *$'\n'* ]] || die "compose.yaml names no single pinned PostgreSQL image."
+  [[ -z "$(step_recorded_inputs image 2>/dev/null || true)" ]] || required=2
+  root="$(docker info --format '{{.DockerRootDir}}')" && [[ "$root" == /* ]] ||
+    die "the Docker daemon did not say where it keeps its data."
+  free="$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -v "${root}:/docker-root:ro" --entrypoint df "$image" -Pk /docker-root 2>/dev/null |
+    awk 'NR == 2 { print $4 }')" && [[ "$free" =~ ^[0-9]+$ ]] ||
+    die "the free space in Docker's storage (${root}) could not be measured."
+  ((free >= required * 1048576)) ||
+    die "less than ${required} GiB is free in Docker's storage (${root}); the image, its build and the data need it."
+}
+
+existing_ancestor() {
+  local path="$1"
+  while [[ ! -e "$path" ]]; do path="$(dirname -- "$path")"; done
+  printf '%s' "$path"
+}
+
+preflight() {
+  local command version daemon_time skew free state
+  for command in docker openssl flock git awk sha256sum tar timeout; do
+    command -v "$command" >/dev/null 2>&1 || die "${command} is required on this host."
+  done
+  docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || die "the Docker daemon cannot be reached."
+  version="$(docker compose version --short 2>/dev/null)" ||
+    die "Docker Compose v2 is required (the docker compose plugin)."
+  compose_version_supported "$version" ||
+    die "Docker Compose ${version} is too old: 2.24 or later is required (an optional env file needs it)."
+  docker buildx version >/dev/null 2>&1 || die "Docker's buildx plugin is required: the image is built in a builder with limits."
+  daemon_time="$(date -d "$(docker info --format '{{.SystemTime}}')" +%s 2>/dev/null)" ||
+    die "the Docker daemon's clock cannot be read."
+  skew=$((daemon_time - $(date +%s)))
+  ((skew < 0)) && skew=$((-skew))
+  ((skew <= 120)) || die "this host's clock and the Docker daemon's differ by ${skew} seconds; fix the clock first."
+  for command in "$etc_root" "$state_root"; do
+    free="$(df -Pk -- "$(existing_ancestor "$command")" | awk 'NR == 2 { print $4 }')"
+    ((free >= 1048576)) || die "less than 1 GiB is free for ${command}."
+  done
+  docker_storage_check
+  source_revision="$(git -c safe.directory="$checkout" -C "$checkout" rev-parse HEAD 2>/dev/null)" ||
+    die "the installer must run from a git checkout: a development build is identified by its commit."
+  [[ -z "$(git -c safe.directory="$checkout" -C "$checkout" status --porcelain 2>/dev/null)" ]] ||
+    die "the checkout has uncommitted changes: commit them first, so the build is exactly the commit it is labelled with."
+  # The builder is judged only under its lock: while another installation replaces it, its container
+  # is briefly gone and its cache not yet, which is no orphan. Held, the image step judges it instead.
+  if try_builder_lock; then
+    state="$(builder_state)"
+    refuse_builder_state "$state"
+    release_builder_lock
+  fi
+}
+
+# --- Step: directories ---------------------------------------------------------------------------
+
+inputs_directories() { printf '%s %s %s %s' "$instance" "$install_id" "$etc_directory" "$state_directory" | digest_of; }
+
+# ensure_owned_directory <root> <directory>: created under a temporary name with its marker, then
+# renamed into place, so it never exists without one.
+ensure_owned_directory() {
+  local root="$1" directory="$2" temporary="$1/.${instance}.installing"
+  [[ -d "$directory" ]] && return 0
+  [[ -d "$root" ]] || install -d -m 755 -o root -g root -- "$root"
+  [[ -d "$temporary" ]] || install -d -m 700 -o root -g root -- "$temporary"
+  if [[ ! -f "$temporary/$MARKER_NAME" ]]; then
+    printf 'instance=%s\nid=%s\n' "$instance" "$install_id" | write_file "$temporary/$MARKER_NAME" 600 root:root
+  fi
+  mv -T -- "$temporary" "$directory"
+  sync -- "$root"
+}
+
+# ensure_directory <mode> <owner> <path>: created when missing; an existing one is left as it is,
+# since a later step may have given it its final owner (init-tls.sh, create-audit-key.sh).
+ensure_directory() {
+  [[ -d "$3" ]] || install -d -m "$1" -o "${2%:*}" -g "${2#*:}" -- "$3"
+}
+
+act_directories() {
+  ensure_owned_directory "$etc_root" "$etc_directory"
+  ensure_owned_directory "$state_root" "$state_directory"
+  ensure_directory 700 root:root "$etc_directory/tls"
+  ensure_directory 700 root:root "$etc_directory/audit-key"
+  ensure_directory 755 root:root "$etc_directory/compose"
+  ensure_directory 755 root:root "$etc_directory/compose/postgres"
+  ensure_directory 700 root:root "$state_directory/steps"
+  ensure_directory 700 root:root "$state_directory/logs"
+  ensure_directory 755 root:root "$state_directory/modules"
+  # The audit directory belongs to the image's user: the worker writes the checkpoint file there.
+  ensure_directory 755 1000:1000 "$state_directory/audit"
+}
+
+verify_directories() {
+  owned_directory "$etc_directory" && owned_directory "$state_directory" &&
+    [[ -d "$state_directory/steps" && -d "$state_directory/modules" && -d "$etc_directory/audit-key" ]] &&
+    [[ "$(stat -c '%u %a' -- "$state_directory/audit")" == "1000 755" ]] &&
+    [[ "$(stat -c '%U %a' -- "$etc_directory")" == "root 700" ]]
+}
+
+# --- Composition: what is installed, verified before anything is made -----------------------------
+# A release composition (ADR 0102 §4) is a published, non-draft release whose tag, release branch and
+# package-train manifest all name the checkout's own commit, read from the release server, never from
+# local git references. A development composition is a checkout of a development line, labelled as
+# such. Either is resolved and verified before any directory, volume, network or builder exists.
+# Releases are not independently signed: trust ends at the release server and its TLS (#204).
+
+readonly DEFAULT_RELEASE_REPOSITORY="https://github.com/ZayinSoftware/Ekklesia"
+# How long a run waits for a builder another installation is using: less than any CI job's limit, so
+# a lock that is never released fails with this installer's own message.
+readonly BUILDER_LOCK_WAIT_SECONDS=1200
+readonly BUILDKIT_IMAGE="moby/buildkit:v0.26.3@sha256:5601811fde88bb9e8a577bfe804af82bccb712e1cd07ff94663bded5e628cf75"
+
+composition_file() { printf '%s/composition' "$etc_directory"; }
+
+recorded_composition() { marker_get "$(composition_file)" "$1"; }
+
+# The version the checkout's own files state (the root package.json), never a tag's name.
+checkout_version() {
+  local manifest
+  manifest="$(git -c safe.directory="$checkout" -C "$checkout" show "${source_revision}:package.json" 2>/dev/null)" ||
+    die "the checkout's package.json could not be read."
+  printf '%s\n' "$manifest" | awk 'match($0, /^  "version": "[^"]+"/) && !found {
+    value = substr($0, RSTART + 14, RLENGTH - 15); print value; found = 1 } END { exit !found }'
+}
+
+# resolve_composition: the kind and, for a release, its version and repository, from the answers and
+# the record. An existing installation keeps its kind and its release repository; a new one must say
+# which kind.
+resolve_composition() {
+  local recorded_kind recorded_repository
+  recorded_kind="$(recorded_composition kind)"
+  if [[ -n "${answers[COMPOSITION]+set}" ]]; then
+    answer COMPOSITION ""
+  elif [[ -n "$recorded_kind" ]]; then
+    answers[COMPOSITION]="$recorded_kind"
+  else
+    answer COMPOSITION "Install a published release, or a development build of this checkout (release or development)"
+  fi
+  composition_kind="${answers[COMPOSITION]}"
+  [[ -z "$recorded_kind" || "$recorded_kind" == "$composition_kind" ]] ||
+    die "this installation is a ${recorded_kind} installation; it never becomes a ${composition_kind} one. Discard it and install again."
+  release_version="" release_repository="" release_ca_file="" release_prerelease="" release_manifest_sha256=""
+  if [[ "$composition_kind" == release ]]; then
+    if [[ -n "${answers[RELEASE]+set}" ]]; then
+      answer RELEASE ""
+    elif [[ -n "$(recorded_composition version)" ]]; then
+      answers[RELEASE]="$(recorded_composition version)"
+    else
+      answer RELEASE "The release to install (for example: 0.3.0)"
+    fi
+    release_version="${answers[RELEASE]}"
+    answer PRERELEASE "" no
+    recorded_repository="$(recorded_composition repository)"
+    if [[ -n "${answers[RELEASE_REPOSITORY]+set}" ]]; then
+      answer RELEASE_REPOSITORY ""
+    elif [[ -n "$recorded_repository" ]]; then
+      answers[RELEASE_REPOSITORY]="$recorded_repository"
+    else
+      answer RELEASE_REPOSITORY "" "$DEFAULT_RELEASE_REPOSITORY"
+    fi
+    release_repository="${answers[RELEASE_REPOSITORY]}"
+    # The trusted release source is part of the composition: an ordinary run never changes it, and
+    # never contacts another one to find out.
+    [[ -z "$recorded_repository" || "$recorded_repository" == "$release_repository" ]] ||
+      die "this installation's releases come from ${recorded_repository}, and RELEASE_REPOSITORY names another repository. An ordinary run never changes an installation's trusted release source; nothing was contacted or changed."
+    if [[ -n "${answers[RELEASE_CA_FILE]+set}" ]]; then
+      answer RELEASE_CA_FILE ""
+      release_ca_file="${answers[RELEASE_CA_FILE]}"
+      [[ -f "$release_ca_file" && -r "$release_ca_file" ]] || die "RELEASE_CA_FILE cannot be read."
+    fi
+  fi
+  set_image_tag
+}
+
+# git, for the release server only: its own configuration ignored (no insteadOf, credential helper or
+# TLS override can apply), HTTPS only, certificates verified, no prompt, bounded in time.
+release_git() {
+  local ca=()
+  [[ -z "$release_ca_file" ]] || ca=(-c "http.sslCAInfo=${release_ca_file}")
+  (cd / && without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    GIT_ASKPASS= SSH_ASKPASS= timeout 120 git -c credential.helper= -c core.askPass= \
+    -c http.sslVerify=true "${ca[@]}" -c protocol.allow=never -c protocol.https.allow=always \
+    -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 "$@")
+}
+
+# The release's metadata (scripts/release-metadata.mjs), read in the Node image deploy/Dockerfile
+# already pins by digest, on the host's network: the same view git has. No credential reaches it.
+release_metadata() {
+  local node_image mount=() ca=()
+  node_image="$(sed -n 's/^FROM \(node:[^[:space:]]*@sha256:[0-9a-f]\{64\}\).*/\1/p' "$checkout/deploy/Dockerfile" | sed -n 1p)"
+  [[ "$node_image" == node:*@sha256:* ]] || die "deploy/Dockerfile names no pinned Node image."
+  if [[ -n "$release_ca_file" ]]; then
+    mount=(-v "${release_ca_file}:/run/release/ca.pem:ro")
+    ca=(/run/release/ca.pem)
+  fi
+  docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --user 65534:65534 --memory 256m --pids-limit 64 \
+    -v "${scripts_directory}/release-metadata.mjs:/run/release/release-metadata.mjs:ro" "${mount[@]}" \
+    --entrypoint node "$node_image" /run/release/release-metadata.mjs \
+    "$release_repository" "v${release_version}" "${ca[@]}"
+}
+
+verify_composition() {
+  local files_version refs tag_commit branch_commit metadata value tag="v${release_version}"
+  files_version="$(checkout_version)" || die "the checkout's package.json states no version."
+  if [[ "$composition_kind" == development ]]; then
+    [[ "$files_version" == *-development ]] ||
+      die "this checkout is release ${files_version}, not a development line: install it as a release (COMPOSITION=release, RELEASE=${files_version}), never as a development build."
+    return 0
+  fi
+  [[ "$files_version" == "$release_version" ]] ||
+    die "the checkout's files state version ${files_version}, not ${release_version}: check out the release's commit."
+  say "Verifying release ${release_version} against ${release_repository}: its tag, its release branch and its package-train manifest."
+  refs="$(release_git ls-remote "${release_repository}.git" "refs/tags/${tag}" "refs/tags/${tag}^{}" \
+    "refs/heads/release/${tag}")" ||
+    die "the release repository could not be read over verified HTTPS; nothing was made."
+  tag_commit="$(printf '%s\n' "$refs" | TAG="$tag" awk -F'\t' '$2 == "refs/tags/" ENVIRON["TAG"] "^{}" { peeled = $1 }
+    $2 == "refs/tags/" ENVIRON["TAG"] { direct = $1 } END { print (peeled != "" ? peeled : direct) }')"
+  branch_commit="$(printf '%s\n' "$refs" | TAG="$tag" awk -F'\t' '$2 == "refs/heads/release/" ENVIRON["TAG"] { print $1 }')"
+  [[ -n "$tag_commit" ]] || die "the release repository has no tag ${tag}; nothing was made."
+  [[ "$tag_commit" == "$source_revision" ]] ||
+    die "the release repository's tag ${tag} names commit ${tag_commit}, not the checkout's ${source_revision}; nothing was made."
+  [[ "$branch_commit" == "$source_revision" ]] ||
+    die "the release repository's branch release/${tag} does not name the checkout's commit ${source_revision}; nothing was made."
+  metadata="$(release_metadata 2>&1)" || {
+    value="$(printf '%s\n' "$metadata" | sed -n 's/^release-metadata: \([A-Z_]*\)$/\1/p' | sed -n 1p)"
+    case "$value" in
+    RELEASE_NOT_FOUND) die "no published release ${tag} exists (a draft is never installable); nothing was made." ;;
+    RELEASE_IS_DRAFT) die "release ${tag} is a draft, which is never installable; nothing was made." ;;
+    TLS_VERIFICATION_FAILED) die "the release server's certificate could not be verified; nothing was made." ;;
+    *) die "release ${tag}'s metadata could not be read or was refused (${value:-FAILED}); nothing was made." ;;
+    esac
+  }
+  meta() { printf '%s\n' "$metadata" | KEY="$1" awk -F= '$1 == ENVIRON["KEY"] { print substr($0, length($1) + 2) }'; }
+  [[ "$(meta draft)" == false ]] || die "release ${tag} is a draft, which is never installable; nothing was made."
+  release_prerelease="$(meta prerelease)"
+  if [[ "$release_prerelease" == true && "${answers[PRERELEASE]}" != yes ]]; then
+    die "release ${tag} is a prerelease: installing it needs PRERELEASE=yes; nothing was made."
+  fi
+  [[ "$(meta manifest-version)" == "$release_version" ]] ||
+    die "release ${tag}'s package-train manifest is for another version; nothing was made."
+  [[ "$(meta manifest-revision)" == "$source_revision" ]] ||
+    die "release ${tag}'s package-train manifest names another commit than the checkout's; nothing was made."
+  [[ "$(meta manifest-modified)" == false ]] ||
+    die "release ${tag}'s package-train manifest says it was built from modified source; nothing was made."
+  release_manifest_sha256="$(meta manifest-sha256)"
+  [[ "$release_manifest_sha256" =~ ^[0-9a-f]{64}$ ]] || die "release ${tag}'s manifest digest is missing; nothing was made."
+  say "Release ${release_version} verified: tag, branch and manifest name commit ${source_revision}$([[ "$release_prerelease" == true ]] && printf ', a prerelease'). Releases are not independently signed: trust ends at the release server and its TLS."
+}
+
+# Refuses any other composition than the one recorded: that would be an upgrade (S9). Its identity is
+# the kind, version, commit, manifest digest and release repository; a prerelease being promoted
+# changes none of them. The kind and the repository are compared earlier, in resolve_composition,
+# before anything is contacted. The image step's recorded inputs hold all of it, should the record
+# itself be lost.
+refuse_unintended_upgrade() {
+  local field recorded current recorded_inputs
+  for field in kind version revision manifest-sha256; do
+    recorded="$(recorded_composition "$field")"
+    case "$field" in
+    kind) current="$composition_kind" ;;
+    version) current="$release_version" ;;
+    revision) current="$source_revision" ;;
+    manifest-sha256) current="$release_manifest_sha256" ;;
+    esac
+    [[ -z "$recorded" || "$recorded" == "$current" ]] ||
+      die "this installation's composition has ${field} ${recorded}, and this run's has ${current:-none}. Changing it is an upgrade, which this release of the installer does not do: check out the recorded commit and give the recorded answers."
+  done
+  recorded_inputs="$(step_recorded_inputs image)"
+  [[ -z "$recorded_inputs" || "$recorded_inputs" == "$(inputs_image)" ]] ||
+    die "this installation was built from another composition than this run's, and its record of which is gone. Upgrading is not in this release of the installer."
+}
+
+write_composition() {
+  [[ -z "$(recorded_composition kind)" ]] || return 0
+  {
+    printf 'kind=%s\nrevision=%s\n' "$composition_kind" "$source_revision"
+    if [[ "$composition_kind" == release ]]; then
+      printf 'version=%s\nmanifest-sha256=%s\nrepository=%s\ninstalled-as-prerelease=%s\n' "$release_version" \
+        "$release_manifest_sha256" "$release_repository" "${release_prerelease:-false}"
+    fi
+  } | write_file "$(composition_file)" 600 root:root
+}
+
+# --- Step: image ---------------------------------------------------------------------------------
+# Built locally from exactly the verified commit (`git archive`, so nothing ignored or uncommitted
+# can reach it), in a buildx builder whose container carries the BUILD_CPUS and BUILD_MEMORY limits
+# (owner decision B1). Acquiring the image stays apart from verifying the composition, so a prebuilt
+# image can later be loaded instead without changing what is verified.
+
+inputs_image() {
+  if [[ "$composition_kind" == release ]]; then
+    printf 'release %s %s %s %s' "$release_version" "$source_revision" "$release_manifest_sha256" \
+      "$release_repository" | digest_of
+  else
+    printf '%s' "$source_revision" | digest_of
+  fi
+}
+
+image_label() { docker image inspect --format "{{index .Config.Labels \"$1\"}}" "$image_tag" 2>/dev/null; }
+
+builder_container() { printf 'buildx_buildkit_%s0' "$builder_name"; }
+builder_volume() { printf '%s_state' "$(builder_container)"; }
+
+# The builder's lock, beside the configuration root's instance locks (an instance name has no dot).
+# Taken before the builder is created or replaced and held to the end of the build, so no other
+# installation of this root replaces or removes a builder in use. The build's own process inherits
+# it: killed mid-build, the installer leaves its build running, and the lock held, until the build
+# ends. The builder's mark names this root, so no installation of another root uses it, and this
+# lock covers every installation that can.
+builder_lock_file() { printf '%s/.builder.%s.lock' "$etc_root" "$builder_name"; }
+
+try_builder_lock() {
+  [[ -z "$builder_lock_fd" ]] || return 0
+  exec {builder_lock_fd}>>"$(builder_lock_file)"
+  flock -n "$builder_lock_fd" && return 0
+  release_builder_lock
+  return 1
+}
+
+# Waits by trying again every 2 seconds, rather than with `flock -w`, which BusyBox's flock lacks.
+take_builder_lock() {
+  local waited=0
+  try_builder_lock && return 0
+  say "    Waiting for builder ${builder_name}: another installation is using it (at most $((BUILDER_LOCK_WAIT_SECONDS / 60)) minutes)."
+  until try_builder_lock; do
+    ((waited < BUILDER_LOCK_WAIT_SECONDS)) ||
+      die "builder ${builder_name} stayed in use by another installation for $((BUILDER_LOCK_WAIT_SECONDS / 60)) minutes; nothing was built or replaced. Run the installer again once its build is done."
+    without_lock sleep 2
+    waited=$((waited + 2))
+  done
+}
+
+release_builder_lock() {
+  [[ -n "$builder_lock_fd" ]] || return 0
+  exec {builder_lock_fd}>&-
+  builder_lock_fd=""
+}
+
+# builder_state: absent; ours (it carries this root's mark); another root's; foreign (no mark); or
+# an orphaned cache (its cache volume without its container). A failed listing stops.
+builder_state() {
+  local names environment mark
+  names="$(docker ps --all --format '{{.Names}}')" || die "Docker could not list its containers."
+  if ! printf '%s\n' "$names" | NAME="$(builder_container)" awk '$0 == ENVIRON["NAME"] { found = 1 } END { exit !found }'; then
+    names="$(docker volume ls --format '{{.Name}}')" || die "Docker could not list its volumes."
+    if printf '%s\n' "$names" | NAME="$(builder_volume)" awk '$0 == ENVIRON["NAME"] { found = 1 } END { exit !found }'; then
+      echo orphaned-cache
+    else
+      echo absent
+    fi
+    return 0
+  fi
+  environment="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(builder_container)")" ||
+    die "Docker could not inspect the builder."
+  mark="$(printf '%s\n' "$environment" | awk -F= '$1 == "EKKLESIA_INSTALL_BUILDER" { print substr($0, length($1) + 2); exit }')"
+  if [[ -z "$mark" ]]; then
+    echo foreign
+  elif [[ "$mark" == "$etc_root" ]]; then
+    echo ours
+  else
+    echo another-root
+  fi
+}
+
+# refuse_builder_state <state>: stops on any builder the installer may not use; never adopts one.
+refuse_builder_state() {
+  case "$1" in
+  foreign) die "a buildx builder named ${builder_name} exists that this installer did not create; it never adopts one. Choose another BUILDER." ;;
+  another-root) die "the buildx builder named ${builder_name} belongs to installations under another configuration root (ETC_ROOT); a builder is shared only within one. Choose another BUILDER." ;;
+  orphaned-cache) die "builder ${builder_name}'s build cache, volume $(builder_volume), exists without its builder; the installer never adopts a cache it did not see made. If it is not needed, remove it with: docker volume rm $(builder_volume)" ;;
+  esac
+}
+
+builder_memory_bytes() {
+  local value="${answers[BUILD_MEMORY]}"
+  case "$value" in
+  *G) echo $((${value%G} * 1073741824)) ;;
+  *M) echo $((${value%M} * 1048576)) ;;
+  esac
+}
+
+builder_cpu_quota() { CPUS="${answers[BUILD_CPUS]}" awk 'BEGIN { printf "%d", ENVIRON["CPUS"] * 100000 + 0.5 }'; }
+
+# The builder's container is the truth: buildx reuses an existing one whatever limits it is asked for.
+builder_limits_hold() {
+  [[ "$(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}' \
+    "$(builder_container)" 2>/dev/null)" == "$(builder_memory_bytes) $(builder_cpu_quota) 100000" ]]
+}
+
+# ensure_builder: under the builder's lock (take_builder_lock), from creation to the end of the build.
+ensure_builder() {
+  local state
+  [[ -n "$builder_lock_fd" ]] || die "the builder's lock is not held."
+  export BUILDX_CONFIG="${etc_root}/.buildx"
+  [[ -d "$BUILDX_CONFIG" ]] || install -d -m 700 -o root -g root -- "$BUILDX_CONFIG"
+  state="$(builder_state)"
+  refuse_builder_state "$state"
+  if [[ "$state" == ours ]] && ! builder_limits_hold; then
+    say "    The builder's limits differ from BUILD_CPUS and BUILD_MEMORY: replacing it (its build cache goes with it)."
+    docker rm --force "$(builder_container)" >/dev/null || die "the builder's container could not be removed; nothing was built."
+    # Interrupted here, the cache is left without its builder, and the next run refuses it as such.
+    docker volume rm "$(builder_volume)" >/dev/null 2>&1 || true
+    [[ "$(builder_state)" == absent ]] ||
+      die "builder ${builder_name}'s old build cache could not be removed; nothing was built. Remove it with: docker volume rm $(builder_volume)"
+    state=absent
+  fi
+  if [[ "$state" == absent ]]; then
+    docker buildx rm "$builder_name" >/dev/null 2>&1 || true
+  fi
+  # Creates it, or (with the container already there) registers it with this configuration.
+  if [[ "$state" == absent ]] || ! docker buildx inspect "$builder_name" >/dev/null 2>&1; then
+    docker buildx create --name "$builder_name" --driver docker-container \
+      --driver-opt "image=${BUILDKIT_IMAGE}" --driver-opt "memory=${answers[BUILD_MEMORY],,}" \
+      --driver-opt "cpu-quota=$(builder_cpu_quota)" --driver-opt cpu-period=100000 \
+      --driver-opt "env.EKKLESIA_INSTALL_BUILDER=${etc_root}" --bootstrap >/dev/null 2>&1 ||
+      die "the builder could not be created."
+  fi
+  [[ "$(builder_state)" == ours ]] && builder_limits_hold ||
+    die "the builder's container does not carry the limits it was given; nothing was built."
+}
+
+builder_oom_kills() {
+  docker exec "$(builder_container)" cat /sys/fs/cgroup/memory.events 2>/dev/null |
+    awk '$1 == "oom_kill" { print $2; found = 1 } END { if (!found) print 0 }'
+}
+
+act_image() {
+  local context="$state_directory/build-context" oom_before oom_after version_args=()
+  write_composition
+  if docker image inspect "$image_tag" >/dev/null 2>&1; then
+    [[ "$(image_label "$ID_LABEL")" == "$install_id" ]] ||
+      die "the image ${image_tag} was not built by this installation."
+    verify_image && return 0
+    die "the image ${image_tag} is not the one this composition builds."
+  fi
+  take_builder_lock
+  ensure_builder
+  if [[ "$composition_kind" == release ]]; then
+    version_args=(--build-arg "VERSION=${release_version}" --build-arg "SOURCE=${release_repository}")
+    say "    Building release ${release_version} (commit ${source_revision}) in a builder limited to ${answers[BUILD_CPUS]} CPUs and ${answers[BUILD_MEMORY]} (log: ${state_directory}/logs/image.log)."
+  else
+    say "    Building a development image of ${source_revision} in a builder limited to ${answers[BUILD_CPUS]} CPUs and ${answers[BUILD_MEMORY]} (log: ${state_directory}/logs/image.log)."
+  fi
+  # Exactly the commit: an archive of it, never the working tree.
+  if [[ -e "$context" ]]; then rm -rf -- "$context"; fi
+  install -d -m 700 -o root -g root -- "$context"
+  without_lock git -c safe.directory="$checkout" -C "$checkout" archive --format=tar "$source_revision" |
+    tar -x -C "$context" || die "the commit could not be archived for the build."
+  oom_before="$(builder_oom_kills)"
+  if ! docker buildx build --builder "$builder_name" --load --progress plain \
+    --file "$context/deploy/Dockerfile" --build-arg "REVISION=${source_revision}" "${version_args[@]}" \
+    --label "org.ekklesia.build=${composition_kind}" \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    --label "${PROJECT_LABEL}=${project}" --label "${BUILT_LABEL}=$(date +%s)" \
+    --tag "$image_tag" "$context" >"$state_directory/logs/image.log" 2>&1; then
+    rm -rf -- "$context"
+    oom_after="$(builder_oom_kills)"
+    tail -n 30 -- "$state_directory/logs/image.log" >&2
+    ((oom_after <= oom_before)) ||
+      die "the build ran out of memory under BUILD_MEMORY=${answers[BUILD_MEMORY]}: raise it, then run the installer again."
+    die "the image could not be built."
+  fi
+  rm -rf -- "$context"
+  oom_after="$(builder_oom_kills)"
+  ((oom_after <= oom_before)) ||
+    die "a build process was killed for memory under BUILD_MEMORY=${answers[BUILD_MEMORY]}: raise it, then run the installer again."
+  release_builder_lock
+}
+
+verify_image() {
+  local expected_version=""
+  [[ "$composition_kind" != release ]] || expected_version="$release_version"
+  [[ "$(recorded_composition revision)" == "$source_revision" ]] &&
+    [[ "$(image_label "$ID_LABEL")" == "$install_id" ]] &&
+    [[ "$(image_label org.opencontainers.image.revision)" == "$source_revision" ]] &&
+    [[ "$(image_label org.ekklesia.build)" == "$composition_kind" ]] &&
+    [[ "$(image_label org.opencontainers.image.version)" == "$expected_version" ]]
+}
+
+# --- Step: modules (ADR 0102 §8) ------------------------------------------------------------------
+# Optional: Core installs with none. Each is pinned by the operator (MODULE_1 to MODULE_9: id,
+# version, target, repository, SHA-256, and `prerelease` to accept one) and must be named, with that
+# repository, in the reviewed catalog of the verified commit (deploy/module-catalog). Before anything
+# is made, each package is fetched from its module's own release (never a draft) and its SHA-256
+# checked against the pin. The step then has the image's own verifier check it again and extract it,
+# compares the package's own identity with the pin, and installs it into module storage: right after
+# the image, so before the first migration plan.
+#
+# The selection is always recorded, in <ETC_ROOT>/<instance>/modules, an empty one too (`selection=0`):
+# `selection=<n>`, n `pin=` lines and, for each, `package=<id> <SHA-256 of its ekklesia.package.json>`.
+# Verifying the step establishes the exact inventory: that record complete, module storage holding
+# exactly the recorded modules, and each installed module's every file checked against its recorded
+# package metadata by the image's own verifier (verify-module-package.js --installed). A selection that
+# no longer verifies is never repaired, replaced or adopted.
+#
+# Interrupted, it never resumes with other packages. Every package is verified and extracted first,
+# with module storage untouched: a run stopped there, or refused by the verifier, installed nothing,
+# so its pins may still be corrected. Then the pins, with each package's identity, are recorded
+# BEFORE the first package enters module storage; from that moment every run must give exactly those
+# pins, and a module already in storage counts as installed only if it is the recorded package.
+# Changing modules afterwards is not in this release of the installer.
+
+module_pins=()
+module_downloads=""
+
+modules_file() { printf '%s/modules' "$etc_directory"; }
+
+# The pins, in answer order; a re-run without any keeps the recorded ones.
+resolve_modules() {
+  local n key pin id catalog repository recorded="" seen=" "
+  module_pins=()
+  for n in 1 2 3 4 5 6 7 8 9; do
+    key="MODULE_${n}"
+    [[ -n "${answers[$key]+set}" ]] || continue
+    answer "$key" ""
+    module_pins+=("${answers[$key]}")
+  done
+  if [[ -f "$(modules_file)" ]]; then recorded="$(sed -n 's/^pin=//p' "$(modules_file)")"; fi
+  if ((${#module_pins[@]} == 0)) && [[ -n "$recorded" ]]; then
+    mapfile -t module_pins <<<"$recorded"
+  fi
+  if [[ -f "$(modules_file)" && "$(printf '%s\n' "${module_pins[@]}")" != "$recorded" ]]; then
+    die "this installation's modules were recorded with other pins: they are installed, or were being installed when a run was interrupted, and a run never resumes with other packages. Changing modules is not in this release of the installer; nothing was changed."
+  fi
+  ((${#module_pins[@]} > 0)) || return 0
+  catalog="$(git -c safe.directory="$checkout" -C "$checkout" show "${source_revision}:deploy/module-catalog" 2>/dev/null)" ||
+    die "the verified commit has no module catalog (deploy/module-catalog); no module can be installed."
+  for pin in "${module_pins[@]}"; do
+    read -r id _ _ repository _ <<<"$pin"
+    [[ "$seen" != *" ${id} "* ]] || die "module ${id} is pinned twice."
+    seen+="${id} "
+    printf '%s\n' "$catalog" | ID="$id" REPOSITORY="$repository" awk '!/^#/ && $1 == ENVIRON["ID"] && $2 == ENVIRON["REPOSITORY"] && NF == 2 { found = 1 } END { exit !found }' ||
+      die "module ${id} from ${repository} is not in the reviewed module catalog of this commit; only reviewed first-party modules are installed."
+  done
+}
+
+# module_helper <metadata|download> <pin>: scripts/module-package.mjs in the pinned Node image, on the
+# host's network, with no credential, read-only.
+module_helper() {
+  local mode="$1" id version target repository node_image mount=() ca=()
+  read -r id version target repository _ <<<"$2"
+  node_image="$(sed -n 's/^FROM \(node:[^[:space:]]*@sha256:[0-9a-f]\{64\}\).*/\1/p' "$checkout/deploy/Dockerfile" | sed -n 1p)"
+  [[ "$node_image" == node:*@sha256:* ]] || die "deploy/Dockerfile names no pinned Node image."
+  if [[ -n "${answers[MODULE_CA_FILE]+set}" ]]; then
+    mount=(-v "${answers[MODULE_CA_FILE]}:/run/release/ca.pem:ro")
+    ca=(/run/release/ca.pem)
+  fi
+  docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --user 65534:65534 --memory 256m --pids-limit 64 \
+    -v "${scripts_directory}/release-metadata.mjs:/run/release/release-metadata.mjs:ro" \
+    -v "${scripts_directory}/module-package.mjs:/run/release/module-package.mjs:ro" "${mount[@]}" \
+    --entrypoint node "$node_image" /run/release/module-package.mjs "$mode" \
+    "$repository" "v${version}" "${id}-${version}-${target}.tar.gz" "${ca[@]}"
+}
+
+# Before anything is made: each pinned package, fetched and checked against its pin's SHA-256.
+fetch_modules() {
+  local pin id version target sha256 flag file metadata value
+  ((${#module_pins[@]} > 0)) || return 0
+  # A step done needs no package: its modules are installed, and verified where they are.
+  [[ -z "$(step_recorded_inputs modules 2>/dev/null || true)" ]] || return 0
+  if [[ -n "${answers[MODULE_CA_FILE]+set}" ]]; then
+    answer MODULE_CA_FILE ""
+    [[ -f "${answers[MODULE_CA_FILE]}" && -r "${answers[MODULE_CA_FILE]}" ]] || die "MODULE_CA_FILE cannot be read."
+  fi
+  module_downloads="$(mktemp -d)"
+  chmod 755 "$module_downloads"
+  trap remove_module_downloads EXIT
+  for pin in "${module_pins[@]}"; do
+    read -r id version target _ sha256 flag <<<"$pin"
+    file="${id}-${version}-${target}.tar.gz"
+    say "Fetching module ${id} ${version} (${target}) from its release, and checking it against its pinned SHA-256."
+    metadata="$(module_helper metadata "$pin" 2>&1)" || {
+      value="$(printf '%s\n' "$metadata" | sed -n 's/^module-package: \([A-Z_]*\)$/\1/p' | sed -n 1p)"
+      die "module ${id} ${version}'s release could not be read or was refused (${value:-FAILED}); a draft is never installable. Nothing was made."
+    }
+    if [[ "$(printf '%s\n' "$metadata" | sed -n 's/^prerelease=//p')" == true && "$flag" != prerelease ]]; then
+      die "module ${id} ${version} is a prerelease: installing it needs 'prerelease' at the end of its pin. Nothing was made."
+    fi
+    module_helper download "$pin" >"$module_downloads/$file" 2>"$module_downloads/$file.error" || {
+      value="$(sed -n 's/^module-package: \([A-Z_]*\)$/\1/p' "$module_downloads/$file.error" | sed -n 1p)"
+      die "module ${id} ${version}'s package could not be downloaded (${value:-FAILED}); nothing was made."
+    }
+    [[ "$(sha256sum -- "$module_downloads/$file" | awk '{ print $1 }')" == "$sha256" ]] ||
+      die "module ${id} ${version}'s package does not have its pinned SHA-256; nothing was opened or made."
+    chmod 644 "$module_downloads/$file"
+  done
+}
+
+# The downloads live only for this run, whatever ends it.
+remove_module_downloads() {
+  if [[ -n "$module_downloads" && -d "$module_downloads" ]]; then rm -rf -- "$module_downloads"; fi
+}
+
+inputs_modules() { printf '%s\n' "${module_pins[@]}" | digest_of; }
+
+act_modules() {
+  local directory pin id version target sha256 file packages="$state_directory/module-packages" staging="$state_directory/module-staging" identity storage="$state_directory/modules" recorded_digest status problem listing
+  local -A staged_digest=()
+  # A selection already recorded as installed is never repaired, replaced or adopted: verify_modules
+  # has said what is wrong.
+  if [[ -n "$(step_recorded_inputs modules 2>/dev/null || true)" ]]; then
+    die "this installation's modules are not as they were installed (see above). The installer never repairs, replaces or adopts module storage; nothing was changed."
+  fi
+  if ((${#module_pins[@]} == 0)); then
+    # No modules, said explicitly: storage must hold nothing, and the empty selection is recorded.
+    if [[ ! -f "$(modules_file)" ]]; then
+      listing="$(module_storage_listing)" ||
+        die "module storage (${storage}) is a link or not a directory, or could not be listed; nothing was installed."
+      [[ -z "$listing" ]] ||
+        die "module storage (${storage}) holds $(sed -n 1p <<<"$listing"), which this installation did not install; it never adopts a module. Nothing was installed."
+      printf 'selection=0\n' | write_file "$(modules_file)" 600 root:root
+    fi
+    return 0
+  fi
+  [[ -n "$module_downloads" ]] || die "the modules' packages were not fetched in this run."
+  for directory in "$packages" "$staging"; do
+    if [[ -e "$directory" ]]; then rm -rf -- "$directory"; fi
+  done
+  install -d -m 755 -o root -g root -- "$packages"
+  # Writable only by the image's unprivileged user, as deploy/README.md's procedure has it.
+  install -d -m 700 -o 1000 -g 1000 -- "$staging"
+  # Every package verified and extracted first: module storage is untouched until all have passed.
+  for pin in "${module_pins[@]}"; do
+    read -r id version target _ sha256 _ <<<"$pin"
+    file="${id}-${version}-${target}.tar.gz"
+    install -m 644 -o root -g root -- "$module_downloads/$file" "$packages/$file"
+    [[ "$(sha256sum -- "$packages/$file" | awk '{ print $1 }')" == "$sha256" ]] ||
+      die "module ${id}'s package changed after its check; nothing was installed."
+    say "    Verifying module ${id} ${version} with the image's own verifier."
+    docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+      --tmpfs /run/ekklesia-verifier:rw,nosuid,nodev,exec,size=1100m,mode=0700,uid=1000,gid=1000 \
+      --cap-drop ALL --security-opt no-new-privileges \
+      -e EKKLESIA_MODULE_VERIFIER_SCRATCH_DIR=/run/ekklesia-verifier \
+      -v "$packages:/package:ro" -v "$staging:/staging" \
+      --entrypoint node "$image_tag" core/dist/cli/verify-module-package.js \
+      "/package/$file" --sha256 "$sha256" --extract-to "/staging/$id" >"$state_directory/logs/module-${id}.log" 2>&1 || {
+      tail -n 20 -- "$state_directory/logs/module-${id}.log" >&2
+      die "module ${id} ${version} was refused by the image's verifier; nothing was installed, and its pin may be corrected."
+    }
+    # The package's own identity, from its files, never the verifier's message.
+    identity="$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+      -v "$staging/$id:/module:ro" --entrypoint node "$image_tag" -e \
+      'const p = JSON.parse(require("node:fs").readFileSync("/module/ekklesia.package.json", "utf8")); console.log([p.module.id, p.module.version, p.target].join(" "))')" ||
+      die "module ${id}'s package identity could not be read; nothing was installed."
+    [[ "$identity" == "${id} ${version} ${target}" ]] ||
+      die "the package pinned as module ${id} ${version} (${target}) is another package; nothing was installed."
+    staged_digest[$id]="$(sha256sum -- "$staging/$id/ekklesia.package.json" | awk '{ print $1 }')"
+  done
+  # The pins, and each package's identity, recorded before the first package enters module storage:
+  # from here on, every run must give exactly these pins (resolve_modules).
+  listing="$(module_storage_listing)" ||
+    die "module storage (${storage}) is a link or not a directory, or could not be listed; nothing was installed."
+  if [[ ! -f "$(modules_file)" ]]; then
+    [[ -z "$listing" ]] ||
+      die "module storage (${storage}) holds $(sed -n 1p <<<"$listing"), which this installation did not install; it never adopts a module. Nothing was installed."
+    {
+      printf 'selection=%s\n' "${#module_pins[@]}"
+      for pin in "${module_pins[@]}"; do
+        read -r id _ <<<"$pin"
+        printf 'pin=%s\npackage=%s %s\n' "$pin" "$id" "${staged_digest[$id]}"
+      done
+    } | write_file "$(modules_file)" 600 root:root
+  fi
+  problem="$(modules_record_problem)"
+  [[ -z "$problem" ]] || die "${problem}; nothing was installed."
+  fault_point modules recorded
+  read_recorded_packages
+  for pin in "${module_pins[@]}"; do
+    read -r id _ <<<"$pin"
+    recorded_digest="$(recorded_digest_of "$id")" ||
+      die "module ${id} has no single package entry in this installation's record; nothing was installed."
+    [[ "$recorded_digest" == "${staged_digest[$id]}" ]] ||
+      die "module ${id}'s package is not the one recorded for this installation; nothing was installed."
+    if [[ -e "$storage/$id" || -L "$storage/$id" ]]; then
+      # Installed by a run that was interrupted: kept only if every file is the recorded package's,
+      # by the image's own verifier.
+      status=0
+      installed_module_check "$id" "$recorded_digest" || status=$?
+      case "$status" in
+      0) continue ;;
+      1) die "module storage holds a ${id} that is not the recorded package; nothing was replaced." ;;
+      10) die "module storage holds ${id}, which is a link or not a directory; it is never handed to the verifier, and nothing was replaced." ;;
+      *) die "module ${id} in module storage could not be checked: the image's verifier did not run. Nothing was changed." ;;
+      esac
+    fi
+    if [[ -e "$storage/.incoming-${id}" ]]; then rm -rf -- "${storage:?}/.incoming-${id}"; fi
+    cp -R -- "$staging/$id" "$storage/.incoming-${id}"
+    chown -R root:root -- "$storage/.incoming-${id}"
+    chmod -R a+rX,go-w -- "$storage/.incoming-${id}"
+    mv -- "$storage/.incoming-${id}" "$storage/$id"
+    fault_point modules installed
+  done
+  rm -rf -- "$staging" "$packages"
+  problem="$(module_storage_problem)"
+  [[ -z "$problem" ]] || die "${problem}; it never adopts or replaces a module."
+}
+
+# The record's package entries, read literally into `recorded_ids` and `recorded_digests`, in order.
+# Identifiers are only ever compared exactly, never put into a pattern.
+read_recorded_packages() {
+  local line id digest extra
+  recorded_ids=()
+  recorded_digests=()
+  while IFS= read -r line; do
+    [[ "$line" == package=* ]] || continue
+    read -r id digest extra <<<"${line#package=}"
+    recorded_ids+=("$id")
+    recorded_digests+=("$digest")
+  done <"$(modules_file)"
+}
+
+# recorded_digest_of <id>: the one recorded metadata digest of that exact module id; fails when there is
+# none, or more than one.
+recorded_digest_of() {
+  local index found=""
+  for index in "${!recorded_ids[@]}"; do
+    if [[ "${recorded_ids[$index]}" == "$1" ]]; then
+      [[ -z "$found" ]] || return 1
+      found="${recorded_digests[$index]}"
+    fi
+  done
+  [[ -n "$found" ]] || return 1
+  printf '%s' "$found"
+}
+
+# module_storage_listing: every entry of module storage, hidden ones too, one per line. Fails, and is
+# never read as empty, when module storage is a link, is not a directory, or cannot be listed.
+module_storage_listing() {
+  local storage="$state_directory/modules"
+  [[ -d "$storage" && ! -L "$storage" ]] || return 1
+  find "$storage" -mindepth 1 -maxdepth 1 -printf '%f\n'
+}
+
+# modules_record_problem: what is wrong with the modules record, or nothing.
+modules_record_problem() {
+  local file selection pins packages pin id digest matched
+  local -a pin_ids
+  file="$(modules_file)"
+  [[ -f "$file" ]] || {
+    echo "the record of this installation's modules (${file}) is gone"
+    return 0
+  }
+  selection="$(sed -n 's/^selection=//p' "$file")"
+  [[ "$selection" =~ ^[0-9]$ ]] || {
+    echo "the record of this installation's modules states no selection"
+    return 0
+  }
+  pins="$(grep -c '^pin=' "$file" || true)"
+  packages="$(grep -c '^package=' "$file" || true)"
+  if ((pins != selection || packages != selection)) || grep -qvE '^(selection|pin|package)=' "$file"; then
+    echo "the record of this installation's modules is incomplete or damaged: it states ${selection} module(s), with ${pins} pin(s) and ${packages} package entries"
+    return 0
+  fi
+  read_recorded_packages
+  pin_ids=()
+  while IFS= read -r pin; do
+    read -r id _ <<<"$pin"
+    digest="$(recorded_digest_of "$id")" && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || {
+      echo "the record of this installation's modules has no single package entry for module ${id}"
+      return 0
+    }
+    pin_ids+=("$id")
+  done < <(sed -n 's/^pin=//p' "$file")
+  for id in "${recorded_ids[@]}"; do
+    matched=0
+    for pin in "${pin_ids[@]}"; do
+      if [[ "$pin" == "$id" ]]; then matched=$((matched + 1)); fi
+    done
+    ((matched == 1)) || {
+      echo "the record of this installation's modules has a package entry for ${id} that no single pin names"
+      return 0
+    }
+  done
+}
+
+# installed_module_check <id> <metadata sha256>: 0 intact, 1 not the recorded package, 10 a link or
+# not a directory (never handed to the verifier); any other status means the check itself could not
+# run, never that the module is intact.
+installed_module_check() {
+  local status=0 directory="$state_directory/modules/$1"
+  # A link is never bind-mounted: the mount would follow it to wherever it points.
+  [[ -d "$directory" && ! -L "$directory" && ! -L "$state_directory/modules" ]] || return 10
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -v "$state_directory/modules/$1:/module:ro" --entrypoint node "$image_tag" \
+    core/dist/cli/verify-module-package.js --installed /module --metadata-sha256 "$2" \
+    >"$state_directory/logs/module-${1}-installed.log" 2>&1 || status=$?
+  return "$status"
+}
+
+# module_storage_problem: what module storage holds that the record does not say, or nothing.
+module_storage_problem() {
+  local storage="$state_directory/modules" listing entry index id digest status
+  listing="$(module_storage_listing)" || {
+    echo "module storage (${storage}) is a link or not a directory, or could not be listed"
+    return 0
+  }
+  read_recorded_packages
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    if [[ -L "$storage/$entry" || ! -d "$storage/$entry" ]]; then
+      echo "module storage holds ${entry}, which is a link or not a directory: nothing there is handed to the verifier"
+      return 0
+    fi
+    recorded_digest_of "$entry" >/dev/null || {
+      echo "module storage holds ${entry}, which this installation did not install"
+      return 0
+    }
+  done <<<"$listing"
+  for index in "${!recorded_ids[@]}"; do
+    id="${recorded_ids[$index]}"
+    digest="${recorded_digests[$index]}"
+    [[ -e "$storage/$id" || -L "$storage/$id" ]] || {
+      echo "module ${id} is missing from module storage"
+      return 0
+    }
+    status=0
+    installed_module_check "$id" "$digest" || status=$?
+    case "$status" in
+    0) ;;
+    1)
+      echo "module ${id} in module storage is not the recorded package: its files differ from its recorded package metadata"
+      return 0
+      ;;
+    10)
+      echo "module storage holds ${id}, which is a link or not a directory: nothing there is handed to the verifier"
+      return 0
+      ;;
+    *)
+      echo "module ${id} could not be checked: the image's verifier did not run"
+      return 0
+      ;;
+    esac
+  done
+}
+
+verify_modules() {
+  local problem
+  problem="$(modules_record_problem)"
+  [[ -z "$problem" ]] || {
+    note "${problem}."
+    return 1
+  }
+  problem="$(module_storage_problem)"
+  [[ -z "$problem" ]] || {
+    note "${problem}."
+    return 1
+  }
+}
+
+# --- Step: tls -----------------------------------------------------------------------------------
+
+inputs_tls() { file_digest "$scripts_directory/init-tls.sh"; }
+
+act_tls() {
+  # Once recorded, the CA and keys exist and are in use: missing ones are never made again.
+  if [[ -n "$(step_recorded_inputs tls)" ]] && ! verify_tls; then
+    die "this installation's TLS material in ${etc_directory}/tls is missing or damaged. It is never made again: a new CA would no longer match the one its settings and services trust. Restore it, or discard this instance and install again."
+  fi
+  without_lock sh "$scripts_directory/init-tls.sh" "$etc_directory/tls" >"$state_directory/logs/tls.log" 2>&1 || {
+    tail -n 5 -- "$state_directory/logs/tls.log" >&2
+    die "init-tls.sh failed."
+  }
+}
+
+verify_tls() {
+  local directory="$etc_directory/tls"
+  [[ -f "$directory/ca.crt" && -f "$directory/postgres.key" && -f "$directory/object-storage.key" ]] &&
+    openssl verify -CAfile "$directory/ca.crt" "$directory/postgres.crt" "$directory/object-storage.crt" >/dev/null 2>&1 &&
+    [[ "$(stat -c '%u %a' -- "$directory/postgres.key")" == "70 600" ]] &&
+    [[ "$(stat -c '%u %a' -- "$directory/object-storage.key")" == "1000 600" ]]
+}
+
+# The CA certificate as one env value, exactly as init-tls.sh prints it. Public, not a secret.
+database_ca_value() {
+  printf '"%s"' "$(awk 'BEGIN { ORS = "\\n" } { print }' "$etc_directory/tls/ca.crt")"
+}
+
+# --- Step: secrets -------------------------------------------------------------------------------
+
+inputs_secrets() {
+  {
+    file_digest "$scripts_directory/gen-secrets.sh"
+    database_ca_value
+    printf '%s %s' "${answers[HOSTNAME]}" "${answers[STORAGE_HOSTNAME]}"
+    # Split origins only, so a same-origin installation's input is what it was before S3a.
+    [[ "${answers[ORIGINS]:-same}" != split ]] || printf ' %s' "${answers[DASHBOARD_HOSTNAME]}"
+  } | digest_of
+}
+
+# The values that are not secret, by file and key. ADR 0045: the base URL is the API's origin, and the
+# trusted origin the Dashboard's, which with ORIGINS=split is also EKKLESIA_DASHBOARD_ORIGIN; with
+# ORIGINS=same both are the one origin, and EKKLESIA_DASHBOARD_ORIGIN stays unset.
+expected_settings() {
+  local ca dashboard_origin="https://${answers[HOSTNAME]}"
+  ca="$(database_ca_value)"
+  if [[ "${answers[ORIGINS]:-same}" == split ]]; then
+    dashboard_origin="https://${answers[DASHBOARD_HOSTNAME]}"
+    printf '%s\t%s\t%s\n' ekklesia EKKLESIA_DASHBOARD_ORIGIN "$dashboard_origin"
+  fi
+  printf '%s\t%s\t%s\n' \
+    ekklesia EKKLESIA_DATABASE_CA "$ca" \
+    ekklesia EKKLESIA_IDENTITY_BASE_URL "https://${answers[HOSTNAME]}" \
+    ekklesia EKKLESIA_IDENTITY_TRUSTED_ORIGINS "$dashboard_origin" \
+    ekklesia S3_DELIVERY_ENDPOINT "https://${answers[STORAGE_HOSTNAME]}" \
+    ekklesia EKKLESIA_PASSWORD_BREACH_CHECK "${answers[PASSWORD_BREACH_CHECK]}" \
+    audit EKKLESIA_DATABASE_CA "$ca" \
+    migrations EKKLESIA_DATABASE_CA "$ca"
+}
+
+# Generated once, as one set, by gen-secrets.sh: written into a staging directory and committed with
+# one rename before any service reads them. Never generated again: a pair (the storage keys in two
+# files, a role's password and its provisioned verifier) would no longer match.
+# The set's digest, from the staging directory or the committed one: every file's name and content.
+env_set_digest() {
+  (cd -- "$1" && for file in "${ENV_FILES[@]}"; do printf '%s\n' "$file"; cat -- "${file}.env"; done) | digest_of
+}
+
+committed_marker() { printf '%s.committed' "$(step_marker secrets)"; }
+
+# Whether this installation's credentials were ever committed: the commit's own marker, the step's
+# marker, or a database volume (which holds their verifiers). Any of them means a missing set is lost,
+# never a set still to generate.
+credentials_were_committed() {
+  [[ -f "$(committed_marker)" || -n "$(step_recorded_inputs secrets)" ]] || volume_exists "${project}_postgres-data"
+}
+
+act_secrets() {
+  local env_directory="$etc_directory/env" staging="$etc_directory/env.new" secrets file key value committed
+  if [[ -d "$env_directory" ]]; then
+    [[ -f "$(committed_marker)" ]] ||
+      printf 'staging=%s\n' "$(env_set_digest "$env_directory")" | write_file "$(committed_marker)" 600 root:root
+    return 0
+  fi
+  committed="$(marker_get "$(committed_marker)" staging)"
+  # Committed, and interrupted between the commit's marker and its rename: finish the rename, if the
+  # staged set is exactly the one the marker names.
+  if [[ -n "$committed" && -d "$staging" && ! -L "$staging" ]] &&
+    [[ "$(env_set_digest "$staging" 2>/dev/null || true)" == "$committed" ]]; then
+    mv -T -- "$staging" "$env_directory"
+    sync -- "$etc_directory"
+    return 0
+  fi
+  if credentials_were_committed; then
+    die "this installation's credentials (${env_directory}) are gone. Committed credentials are never generated again: new ones would no longer match the database's roles, object storage, or each other. Restore the directory from a backup, or discard this instance and install again."
+  fi
+  # Never committed: a staging directory left by an interrupted run never reached a service. Start again.
+  if [[ -e "$staging" ]]; then
+    [[ -d "$staging" && ! -L "$staging" ]] || die "${staging} is not a directory this installer made."
+    rm -rf -- "$staging"
+  fi
+  install -d -m 700 -o root -g root -- "$staging"
+  secrets="$(without_lock sh "$scripts_directory/gen-secrets.sh")" || die "gen-secrets.sh failed."
+  secret() { printf '%s\n' "$secrets" | KEY="$1" awk '!found && index($0, ENVIRON["KEY"] "=") == 1 { print substr($0, length(ENVIRON["KEY"]) + 2); found = 1 }'; }
+  for file in "${ENV_FILES[@]}"; do
+    cp -- "$checkout/deploy/env/${file}.env.example" "$staging/${file}.env"
+  done
+  apply() { # apply <file> <key> <value>
+    local content
+    content="$(env_set "$2" "$3" <"$staging/$1.env")"
+    printf '%s\n' "$content" >"$staging/$1.env"
+  }
+  apply ekklesia DATABASE_URL "$(secret DATABASE_URL)"
+  apply ekklesia EKKLESIA_IDENTITY_SECRET "$(secret EKKLESIA_IDENTITY_SECRET)"
+  apply ekklesia S3_ACCESS_KEY "$(secret S3_ACCESS_KEY)"
+  apply ekklesia S3_SECRET_KEY "$(secret S3_SECRET_KEY)"
+  apply audit EKKLESIA_SEALER_DATABASE_URL "$(secret EKKLESIA_SEALER_DATABASE_URL)"
+  apply backup EKKLESIA_BACKUP_DATABASE_URL "$(secret EKKLESIA_BACKUP_DATABASE_URL)"
+  apply migrations EKKLESIA_MIGRATION_DATABASE_URL "$(secret EKKLESIA_MIGRATION_DATABASE_URL)"
+  apply postgres POSTGRES_PASSWORD "$(secret POSTGRES_PASSWORD)"
+  apply object-storage AWS_ACCESS_KEY_ID "$(secret S3_ACCESS_KEY)"
+  apply object-storage AWS_SECRET_ACCESS_KEY "$(secret S3_SECRET_KEY)"
+  while IFS=$'\t' read -r file key value; do
+    apply "$file" "$key" "$value"
+  done < <(expected_settings)
+  secrets=""
+  chmod 600 "$staging"/*.env
+  chown root:root "$staging"/*.env
+  sync -- "$staging"/*.env
+  fault_point secrets staged
+  # The commit: its marker first, then the rename. From here on the set is never generated again.
+  printf 'staging=%s\n' "$(env_set_digest "$staging")" | write_file "$(committed_marker)" 600 root:root
+  fault_point secrets committed
+  mv -T -- "$staging" "$env_directory"
+  sync -- "$etc_directory"
+}
+
+# Each file root-owned, mode 600, with every credential it must hold, the pairs that must match
+# matching, and the settings the answers give. POSTGRES_PASSWORD may be gone once its removal began.
+verify_secrets() {
+  local env="$etc_directory/env" file key value
+  [[ "$(stat -c '%U %a' -- "$env" 2>/dev/null)" == "root 700" ]] || {
+    note "the env directory ${env} is missing or not root-only. A credential that is lost is not generated again: restore the directory, or discard this instance and install again."
+    return 1
+  }
+  for file in "${ENV_FILES[@]}"; do
+    [[ -f "$env/${file}.env" && "$(stat -c '%U %a' -- "$env/${file}.env")" == "root 600" ]] || {
+      note "${env}/${file}.env is missing or not root-only (mode 600). It is not generated again: restore it, or discard this instance and install again."
+      return 1
+    }
+  done
+  while read -r file key; do
+    [[ -n "$(env_get "$env/${file}.env" "$key")" ]] || {
+      note "${file}.env holds no ${key}. It is not generated again: restore it, or discard this instance and install again."
+      return 1
+    }
+  done <<'EOF'
+ekklesia DATABASE_URL
+ekklesia EKKLESIA_IDENTITY_SECRET
+ekklesia S3_ACCESS_KEY
+ekklesia S3_SECRET_KEY
+audit EKKLESIA_SEALER_DATABASE_URL
+backup EKKLESIA_BACKUP_DATABASE_URL
+migrations EKKLESIA_MIGRATION_DATABASE_URL
+object-storage AWS_ACCESS_KEY_ID
+object-storage AWS_SECRET_ACCESS_KEY
+EOF
+  if [[ ! -f "$(step_marker superuser-password).started" ]]; then
+    [[ -n "$(env_get "$env/postgres.env" POSTGRES_PASSWORD)" ]] || {
+      note "postgres.env holds no POSTGRES_PASSWORD, which the new cluster needs to initialize."
+      return 1
+    }
+  fi
+  [[ "$(env_get "$env/ekklesia.env" S3_ACCESS_KEY)" == "$(env_get "$env/object-storage.env" AWS_ACCESS_KEY_ID)" &&
+    "$(env_get "$env/ekklesia.env" S3_SECRET_KEY)" == "$(env_get "$env/object-storage.env" AWS_SECRET_ACCESS_KEY)" ]] || {
+    note "ekklesia.env and object-storage.env hold different storage keys."
+    return 1
+  }
+  while IFS=$'\t' read -r file key value; do
+    [[ "$(env_get "$env/${file}.env" "$key")" == "$value" ]] || {
+      if [[ "$key" == EKKLESIA_PASSWORD_BREACH_CHECK ]]; then
+        note "ekklesia.env's breach check differs from the one recorded for this installation: a configure run was interrupted. Finish it by running ekklesia-install configure --password-breach-check <value> again."
+      else
+        note "${file}.env's ${key} differs from what this installation's answers and CA give. Changing host names is not in this release of the installer."
+      fi
+      return 1
+    }
+  done < <(expected_settings)
+}
+
+# --- Step: audit-key -----------------------------------------------------------------------------
+
+inputs_audit_key() { file_digest "$scripts_directory/create-audit-key.sh"; }
+
+act_audit_key() {
+  local directory="$etc_directory/audit-key"
+  [[ -e "$directory/signing-key.pem" ]] && return 0
+  # Once recorded, the key has signed checkpoints: a missing one is never replaced by a new one.
+  [[ -z "$(step_recorded_inputs audit-key)" ]] ||
+    die "this installation's audit signing key (${directory}) is gone. It is never replaced by a new one here: checkpoints it signed would no longer verify. Restore it, or discard this instance and install again."
+  [[ ! -e "$directory/signing-key.pem.pub" ]] ||
+    die "${directory} holds a public key without its private key; it is never replaced. Discard this instance and install again."
+  say "    The audit signing key's fingerprint and public key follow. Keep the public key line OFF this server (deploy/README.md)."
+  without_lock sh "$scripts_directory/create-audit-key.sh" "$directory" "$image_tag" ||
+    die "create-audit-key.sh failed."
+}
+
+verify_audit_key() {
+  local directory="$etc_directory/audit-key"
+  [[ "$(stat -c '%u %a' -- "$directory" 2>/dev/null)" == "1000 700" ]] &&
+    [[ "$(stat -c '%u %a' -- "$directory/signing-key.pem" 2>/dev/null)" == "1000 600" ]]
+}
+
+# --- Step: compose -------------------------------------------------------------------------------
+# A copy of this checkout's compose.yaml and pg_hba.conf, the instance's Compose settings, and its
+# resource overlay: limits for every service, and this installation's labels on everything Compose
+# creates for it, so another run, `status` and `discard` can tell its resources from anyone else's.
+
+compose_env_content() {
+  cat <<EOF
+# Written by ekklesia-install for instance ${instance}. Regenerated on every run; do not edit.
+EKKLESIA_IMAGE=${image_tag}
+EKKLESIA_ENV_DIR=${etc_directory}/env
+EKKLESIA_TLS_DIR=${etc_directory}/tls
+EKKLESIA_AUDIT_KEY_HOST_DIR=${etc_directory}/audit-key
+EKKLESIA_MODULES_HOST_DIR=${state_directory}/modules
+EKKLESIA_AUDIT_HOST_DIR=${state_directory}/audit
+EOF
+}
+
+resources_content() {
+  local entry service labels
+  labels="      ${ID_LABEL}: \"${install_id}\"
+      ${INSTANCE_LABEL}: \"${instance}\""
+  printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
+  printf '# CPU and memory limits for every service (ADR 0102 §3, owner decision B5), and labels that\n'
+  printf '# name this installation on everything Compose creates for it.\nservices:\n'
+  for entry in "${DEFAULT_LIMITS[@]}"; do
+    service="${entry%% *}"
+    printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
+    printf '    deploy:\n      resources:\n        limits:\n          cpus: "%s"\n          memory: %s\n' \
+      "${answers[$(limit_key "$service" cpus)]}" "${answers[$(limit_key "$service" memory)]}"
+  done
+  printf 'volumes:\n'
+  for service in postgres-data object-storage-data; do
+    printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
+  done
+  printf 'networks:\n'
+  for service in data storage egress; do
+    printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
+  done
+}
+
+inputs_compose() {
+  {
+    compose_env_content
+    resources_content
+    [[ "${answers[PROXY]:-none}" != existing ]] || ingress_content
+    cat -- "$checkout/deploy/compose.yaml" "$checkout/deploy/postgres/pg_hba.conf"
+  } | digest_of
+}
+
+act_compose() {
+  copy_if_changed "$checkout/deploy/compose.yaml" "$etc_directory/compose/compose.yaml" 644 root:root
+  copy_if_changed "$checkout/deploy/postgres/pg_hba.conf" "$etc_directory/compose/postgres/pg_hba.conf" 644 root:root
+  write_if_changed "$etc_directory/compose.env" 600 root:root "$(compose_env_content)"
+  # Before resources.yaml: an install run asks Compose anything only once compose.yaml and
+  # resources.yaml exist, and by then the overlay does too.
+  [[ "${answers[PROXY]}" != existing ]] || write_if_changed "$etc_directory/ingress.yaml" 600 root:root "$(ingress_content)"
+  write_if_changed "$etc_directory/resources.yaml" 600 root:root "$(resources_content)"
+}
+
+verify_compose() {
+  [[ "$(cat -- "$etc_directory/compose.env" 2>/dev/null)" == "$(compose_env_content)" ]] &&
+    [[ "$(cat -- "$etc_directory/resources.yaml" 2>/dev/null)" == "$(resources_content)" ]] &&
+    { [[ "${answers[PROXY]}" != existing ]] || [[ "$(cat -- "$etc_directory/ingress.yaml" 2>/dev/null)" == "$(ingress_content)" ]]; } &&
+    cmp -s -- "$etc_directory/compose/compose.yaml" "$checkout/deploy/compose.yaml" &&
+    cmp -s -- "$etc_directory/compose/postgres/pg_hba.conf" "$checkout/deploy/postgres/pg_hba.conf" &&
+    docker compose "${compose_args[@]}" --profile ops config --quiet >/dev/null 2>&1
+}
+
+# --- Compose helpers -----------------------------------------------------------------------------
+
+compose() { docker compose "${compose_args[@]}" "$@"; }
+
+# compose_up <log name> [services...]: start, then wait for health. A run killed during `up` may
+# leave its Compose process running; a second attempt covers the race between the two.
+compose_up() {
+  local log="$state_directory/logs/$1.log"
+  shift
+  require_data_volumes
+  if compose up --detach --wait --wait-timeout 300 "$@" >"$log" 2>&1; then
+    return 0
+  fi
+  without_lock sleep 5
+  compose up --detach --wait --wait-timeout 300 "$@" >"$log" 2>&1 && return 0
+  tail -n 20 -- "$log" >&2
+  return 1
+}
+
+# healthy <service>...: each has a running container whose health check passes.
+healthy() {
+  local service state
+  for service in "$@"; do
+    state="$(compose ps --format '{{.State}} {{.Health}}' "$service" 2>/dev/null)"
+    [[ "$state" == "running healthy" ]] || return 1
+  done
+}
+
+database_state() { # database_state <name>: one fact from database-state.sh, or nothing on failure
+  without_lock bash "$scripts_directory/database-state.sh" "${compose_args[@]}" 2>/dev/null |
+    KEY="$1" awk -F= '$1 == ENVIRON["KEY"] { print $2; found = 1 } END { exit !found }'
+}
+
+# --- Step: data-services -------------------------------------------------------------------------
+
+inputs_data_services() { inputs_compose; }
+
+# Once the data services have been recorded, both persistent data volumes hold this installation's
+# data. Neither may be missing when Compose starts anything: it would quietly create an empty one in
+# its place, and the installation would go on without its database or its stored objects.
+require_data_volumes() {
+  local name
+  [[ -n "$(step_recorded_inputs data-services 2>/dev/null || true)" ]] || return 0
+  for name in postgres-data object-storage-data; do
+    volume_exists "${project}_${name}" ||
+      die "the volume ${project}_${name} is gone, and this installation's data with it. It is never replaced by an empty one. Restore it from a backup; to remove the installation instead, see deploy/README.md (Discard)."
+  done
+}
+
+act_data_services() {
+  require_data_volumes
+  compose_up data-services postgres object-storage || die "postgres and object storage did not become healthy."
+}
+
+verify_data_services() {
+  healthy postgres object-storage && volume_exists "${project}_postgres-data" &&
+    volume_exists "${project}_object-storage-data"
+}
+
+# --- Step: cluster-isolation ---------------------------------------------------------------------
+
+inputs_cluster_isolation() { file_digest "$scripts_directory/isolate-cluster.sh"; }
+
+act_cluster_isolation() {
+  without_lock bash "$scripts_directory/isolate-cluster.sh" "${compose_args[@]}" || die "the cluster could not be isolated."
+}
+
+verify_cluster_isolation() { [[ "$(database_state public-connect)" == none ]]; }
+
+# --- Step: provision -----------------------------------------------------------------------------
+
+inputs_provision() {
+  { file_digest "$scripts_directory/provision-database.sh"; image_label org.opencontainers.image.revision; } | digest_of
+}
+
+act_provision() {
+  without_lock bash "$scripts_directory/provision-database.sh" "${compose_args[@]}" ||
+    die "the database roles could not be provisioned."
+}
+
+# The backup role is mandatory here (ADR 0102 §6): Compose treats backup.env as optional, for
+# installations made before it, so its role is checked on its own.
+verify_provision() { [[ "$(database_state backup-role)" == present ]]; }
+
+# --- Step: migrations ----------------------------------------------------------------------------
+
+inputs_migrations() { inputs_image; }
+
+# plan_counts: "<pending> <approval-blocked>" from the owner role's read-only plan, which it prints.
+migration_plan() {
+  compose run --rm --no-deps -T migrations 2>&1
+}
+
+# Reads its input to the end: an early exit would cut off a writer still printing the plan, and with
+# pipefail its broken pipe would read as a failure.
+plan_counts() {
+  awk '!found && match($0, /\(([0-9]+) applied, ([0-9]+) pending, ([0-9]+) approval-blocked/) {
+    line = substr($0, RSTART, RLENGTH); gsub(/[^0-9 ]/, "", line); split(line, n, " ")
+    print n[2], n[3]; found = 1
+  } END { exit !found }'
+}
+
+act_migrations() {
+  local plan counts pending blocked reply
+  plan="$(migration_plan)" || {
+    printf '%s\n' "$plan" >&2
+    die "the migration plan could not be made."
+  }
+  counts="$(printf '%s\n' "$plan" | plan_counts)" || die "the migration plan could not be read."
+  read -r pending blocked <<<"$counts"
+  printf '%s\n' "$plan" | sed 's/^/    /'
+  ((blocked == 0)) || die "${blocked} migration(s) need approval; a new installation should have none."
+  ((pending > 0)) || return 0
+  if [[ -n "${answers[CONFIRM_MIGRATIONS]+set}" ]]; then
+    [[ "${answers[CONFIRM_MIGRATIONS]}" == yes ]] ||
+      die "CONFIRM_MIGRATIONS is no: the plan above was not applied."
+  elif [[ -t "$operator_input" ]]; then
+    read -r -u "$operator_input" -p "Apply these ${pending} migration(s)? Type yes to apply: " reply
+    [[ "$reply" == yes ]] || die "not confirmed: the plan above was not applied."
+  else
+    die "applying migrations needs the operator's confirmation: CONFIRM_MIGRATIONS=yes in the answers file, or a terminal."
+  fi
+  compose run --rm --no-deps -T migrations node core/dist/cli/apply-migrations.js \
+    >"$state_directory/logs/migrations.log" 2>&1 || {
+    tail -n 20 -- "$state_directory/logs/migrations.log" >&2
+    die "the migrations could not be applied."
+  }
+}
+
+verify_migrations() {
+  local plan counts
+  plan="$(migration_plan)" && counts="$(printf '%s\n' "$plan" | plan_counts)" && [[ "$counts" == "0 0" ]] && return 0
+  printf '%s\n' "$plan" | tail -n 5 | sed 's/^/    /' >&2
+  note "the migration plan does not show every migration applied."
+  return 1
+}
+
+# --- Step: superuser-password --------------------------------------------------------------------
+# The superuser's password exists only to initialize the cluster. Once removal begins (marked
+# first), it is never generated or required again; the cluster is reached through the socket.
+
+inputs_superuser_password() { file_digest "$scripts_directory/remove-superuser-password.sh"; }
+
+# container_variable <service> <name>: whether the service's running container has the variable,
+# `present` or `absent`; nothing, and failure, when Docker cannot say. Values are never printed.
+container_variable() {
+  local id environment
+  id="$(compose ps --quiet "$1" 2>/dev/null)" || return 1
+  [[ -n "$id" ]] || return 1
+  environment="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id")" || return 1
+  printf '%s\n' "$environment" |
+    NAME="$2" awk -F= '$1 == ENVIRON["NAME"] { found = 1 } END { print (found ? "present" : "absent") }'
+}
+
+act_superuser_password() {
+  local file="$etc_directory/env/postgres.env" content
+  # Only its existence counts, so a plain write is enough; the fault point `mid` falls on postgres.env.
+  if [[ ! -f "$(step_marker superuser-password).started" ]]; then
+    printf 'started\n' >"$(step_marker superuser-password).started"
+    sync -- "$(step_marker superuser-password).started"
+  fi
+  without_lock bash "$scripts_directory/remove-superuser-password.sh" "${compose_args[@]}" ||
+    die "the superuser's password could not be removed."
+  if env_has "$file" POSTGRES_PASSWORD; then
+    content="$(awk 'index($0, "POSTGRES_PASSWORD=") != 1' "$file")"
+    printf '%s\n' "$content" | write_file "$file" 600 root:root
+  fi
+  local in_container
+  in_container="$(container_variable postgres POSTGRES_PASSWORD)" ||
+    die "Docker could not say whether the running postgres container still has the password."
+  if [[ "$in_container" == present ]]; then
+    compose_up superuser-password --force-recreate --no-deps postgres ||
+      die "postgres did not come back without its password."
+  fi
+}
+
+verify_superuser_password() {
+  [[ "$(database_state superuser-password)" == none ]] &&
+    ! env_has "$etc_directory/env/postgres.env" POSTGRES_PASSWORD &&
+    [[ "$(container_variable postgres POSTGRES_PASSWORD || true)" == absent ]]
+}
+
+# --- Step: services ------------------------------------------------------------------------------
+
+inputs_services() { { inputs_compose; inputs_image; } | digest_of; }
+
+act_services() { compose_up services || die "the services did not become healthy."; }
+
+verify_services() { healthy api audit postgres object-storage; }
+
+# --- Step: doctor --------------------------------------------------------------------------------
+# Always run: Doctor is how every earlier step is verified once more.
+
+inputs_doctor() { inputs_services; }
+
+act_doctor() {
+  local waited=0 output status=0
+  # The worker writes its first checkpoint shortly after it starts; Doctor's audit checks read it.
+  while [[ ! -f "$state_directory/audit/checkpoints.json" ]] && ((waited < 120)); do
+    without_lock sleep 5
+    waited=$((waited + 5))
+  done
+  output="$(compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require "$DOCTOR_GATE" 2>&1)" || status=$?
+  printf '%s\n' "$output" | sed 's/^/    /'
+  ((status == 0)) || die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE})."
+}
+
+verify_doctor() { return 0; }
+
+# --- First use: the initial owner and the password breach check (ADR 0102 §8) ------------------
+# Both answers are recorded on the first run, in <ETC_ROOT>/<instance>/first-use. A re-run without
+# them keeps the recorded ones; a different one is refused. The breach check changes only through
+# `ekklesia-install configure --password-breach-check <value>`. The owner's address is the bootstrap's
+# setting, kept as history: it places no restriction on the owner's Account email afterwards.
+
+first_use_file() { printf '%s/first-use' "$etc_directory"; }
+recorded_first_use() { marker_get "$(first_use_file)" "$1"; }
+
+readonly BREACH_CHECK_EXPLANATION="The password breach check is optional, and off unless you choose it (ADR 0101 §6). The local password policy always applies. When the check is on, a new password that passes it is also checked against known breaches: the first 5 characters of the password's SHA-1 hash are sent to Have I Been Pwned (haveibeenpwned) or to your own range server (https://...). Nothing else is sent."
+
+resolve_first_use() {
+  local recorded value="" reason
+  recorded="$(recorded_first_use owner-email)"
+  if [[ -n "${answers[OWNER_EMAIL]+set}" ]]; then
+    answer OWNER_EMAIL ""
+  elif [[ -n "$recorded" ]]; then
+    answers[OWNER_EMAIL]="$recorded"
+  else
+    answer OWNER_EMAIL "The initial owner's email address"
+  fi
+  # As the initial-owner command stores it.
+  answers[OWNER_EMAIL]="${answers[OWNER_EMAIL],,}"
+  [[ -z "$recorded" || "$recorded" == "${answers[OWNER_EMAIL]}" ]] ||
+    die "OWNER_EMAIL differs from the address this installation's initial owner was bootstrapped with, which is kept as a record of the bootstrap. Omit OWNER_EMAIL, or give that address; the owner's Account email may still change in the Dashboard. Nothing was changed."
+  recorded="$(recorded_first_use password-breach-check)"
+  if [[ -n "${answers[PASSWORD_BREACH_CHECK]+set}" ]]; then
+    answer PASSWORD_BREACH_CHECK ""
+  elif [[ -n "$recorded" ]]; then
+    answers[PASSWORD_BREACH_CHECK]="$recorded"
+  else
+    # Asked, with what it sends and to whom, before any password is.
+    if [[ -t "$operator_input" ]]; then
+      say "$BREACH_CHECK_EXPLANATION"
+      read -r -u "$operator_input" -p "Password breach check: off, haveibeenpwned, or https://<your range server> [off]: " value
+    fi
+    answers[PASSWORD_BREACH_CHECK]="${value:-off}"
+    reason="$(valid_answer PASSWORD_BREACH_CHECK "${answers[PASSWORD_BREACH_CHECK]}")" || die "$reason"
+  fi
+  [[ -z "$recorded" || "$recorded" == "${answers[PASSWORD_BREACH_CHECK]}" ]] ||
+    die "this installation's password breach check is ${recorded}, and PASSWORD_BREACH_CHECK says otherwise. An install run never changes it: use ekklesia-install configure --password-breach-check <value>. Nothing was changed."
+}
+
+write_first_use() {
+  [[ -f "$(first_use_file)" ]] && return 0
+  printf 'owner-email=%s\npassword-breach-check=%s\n' "${answers[OWNER_EMAIL]}" "${answers[PASSWORD_BREACH_CHECK]}" |
+    write_file "$(first_use_file)" 600 root:root
+}
+
+# api_breach_check <container>: the breach check the API container was started with. Fails when Docker
+# cannot say, which callers treat as a stop, never as "no API".
+api_breach_check() {
+  local environment
+  environment="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1")" || return 1
+  printf '%s\n' "$environment" |
+    awk -F= '$1 == "EKKLESIA_PASSWORD_BREACH_CHECK" { print substr($0, length($1) + 2); found = 1; exit } END { exit !found }'
+}
+
+# Before anything is changed: an ordinary run refuses a configure run that was interrupted, whether
+# ekklesia.env and the record disagree, or agree while the running API still has the previous setting.
+refuse_interrupted_configure() {
+  local recorded env_file="$etc_directory/env/ekklesia.env" api_container api_value
+  [[ -n "$install_id" && -f "$(first_use_file)" && -f "$env_file" ]] || return 0
+  recorded="$(recorded_first_use password-breach-check)"
+  [[ "$(env_get "$env_file" EKKLESIA_PASSWORD_BREACH_CHECK)" == "$recorded" ]] ||
+    die "a configure run was interrupted: ekklesia.env's breach check differs from the one recorded for this installation. Finish it by running ekklesia-install configure --password-breach-check <value> again; nothing was changed."
+  [[ -f "$etc_directory/compose/compose.yaml" && -f "$etc_directory/resources.yaml" ]] || return 0
+  api_container="$(compose ps --quiet api)" || die "Docker could not list instance ${instance}'s services; nothing was changed."
+  [[ -n "$api_container" ]] || return 0
+  api_value="$(api_breach_check "$api_container")" ||
+    die "Docker could not say what instance ${instance}'s API was started with; nothing was changed."
+  [[ "$api_value" == "$recorded" ]] ||
+    die "a configure run was interrupted: the running API still has the previous breach check. Finish it by running ekklesia-install configure --password-breach-check ${recorded} again; nothing was changed."
+}
+
+# What the breach check sends, and to whom, said before the owner's password is asked for.
+breach_check_notice() {
+  case "${answers[PASSWORD_BREACH_CHECK]}" in
+  off) say "    The password breach check is off: the password is judged by the local policy alone, and nothing about it is sent anywhere." ;;
+  haveibeenpwned) say "    The password breach check is on: the first 5 characters of the password's SHA-1 hash are sent to Have I Been Pwned's range API (api.pwnedpasswords.com)." ;;
+  *) say "    The password breach check is on: the first 5 characters of the password's SHA-1 hash are sent to your range server, ${answers[PASSWORD_BREACH_CHECK]}." ;;
+  esac
+}
+
+# --- Step: owner -----------------------------------------------------------------------------------
+# After Doctor's required checks have passed (its step dies otherwise), the initial owner, by
+# create-initial-owner.js. The password goes from the operator's terminal or standard input straight
+# to that command; the installer never reads it, and it is never in an argument, the answers, the
+# environment, a record or a log. A completed bootstrap is never run again, and asks for nothing. An
+# Account that already exists for the address (a partial failure) is adopted by the command, without
+# a password. With no password given (exit status 3), the step stays pending and a later run resumes it.
+
+inputs_owner() { printf 'owner %s' "${answers[OWNER_EMAIL]}" | digest_of; }
+
+verify_owner() { [[ "$(database_state owner-bootstrap)" == completed ]]; }
+
+act_owner() {
+  local bootstrap status=0 terminal=(-T)
+  bootstrap="$(database_state owner-bootstrap)"
+  case "$bootstrap" in
+  completed)
+    say "    The initial owner's bootstrap has already completed; nothing is asked for."
+    return 0
+    ;;
+  none) ;;
+  *) die "whether this installation has an initial owner cannot be established; nothing was changed." ;;
+  esac
+  breach_check_notice
+  [[ ! -t "$operator_input" ]] || terminal=()
+  command docker compose "${compose_args[@]}" run --rm --no-deps "${terminal[@]}" migrate \
+    node core/dist/cli/create-initial-owner.js --email "${answers[OWNER_EMAIL]}" \
+    <&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?
+  case "$status" in
+  0) ;;
+  3)
+    owner_pending=1
+    say "    No password was given: the owner step stays pending, and nothing was created."
+    ;;
+  *) die "the initial owner was not created (see above). Run the installer again to retry." ;;
+  esac
+}
+
+# --- Commands ------------------------------------------------------------------------------------
+
+composition_description() {
+  if [[ "$composition_kind" == release ]]; then
+    printf 'release %s (commit %s%s)' "$release_version" "$source_revision" \
+      "$([[ "$release_prerelease" == true ]] && printf ', a prerelease' || true)"
+  else
+    printf 'a DEVELOPMENT build of %s, not a release' "$source_revision"
+  fi
+}
+
+command_install() {
+  require_root
+  resolve_install_answers
+  take_lock
+  set_installation_id "$(installation_id)"
+  preflight
+  # The composition is resolved and verified, and compared with the recorded one, before anything is
+  # made: a refusal here leaves no directory, volume, network, image or builder behind.
+  resolve_composition
+  resolve_first_use
+  resolve_network_answers
+  refuse_used_hostnames
+  verify_composition
+  refuse_unintended_upgrade
+  resolve_modules
+  fetch_modules
+  refuse_foreign_directories
+  refuse_foreign_resources
+  refuse_interrupted_configure
+  if [[ -z "$install_id" ]]; then
+    set_installation_id "$(new_installation_id)"
+    say "Installing instance ${instance} (installation ${install_id}): $(composition_description)."
+  else
+    say "Instance ${instance} (installation ${install_id}): checking every step, and finishing any that is not done."
+  fi
+  step_number=0
+  local step first_install=0
+  [[ -n "$(step_recorded_inputs doctor 2>/dev/null || true)" ]] || first_install=1
+  # Held from here to just after the directories step, where the host names are recorded.
+  take_hostnames_lock
+  for step in "${STEPS[@]}"; do
+    case "$step" in
+    directories)
+      run_step "$step" "creating ${etc_directory} and ${state_directory}"
+      write_first_use
+      claim_hostnames
+      ;;
+    image) run_step "$step" "the development image" ;;
+    modules) run_step "$step" "first modules ($((${#module_pins[@]})) pinned), verified by the image's own verifier" ;;
+    tls) run_step "$step" "the installation-private CA and server certificates (init-tls.sh)" ;;
+    secrets) run_step "$step" "credentials and env files (gen-secrets.sh), generated once" ;;
+    audit-key) run_step "$step" "the audit signing key (create-audit-key.sh)" ;;
+    compose) run_step "$step" "Compose files, settings, resource limits and labels" ;;
+    data-services) run_step "$step" "starting postgres and object storage" ;;
+    cluster-isolation) run_step "$step" "connections limited to the installation's database (isolate-cluster.sh)" ;;
+    provision) run_step "$step" "the owner, runtime, sealer and backup roles (provision-database.sh)" ;;
+    migrations) run_step "$step" "planning, confirming and applying migrations" ;;
+    superuser-password) run_step "$step" "removing the superuser's network password (remove-superuser-password.sh)" ;;
+    services) run_step "$step" "starting every service" ;;
+    ingress) run_step "$step" "$(ingress_description)" ;;
+    doctor) run_step "$step" "Doctor" ;;
+    owner) run_step "$step" "the initial owner (create-initial-owner.js), once Doctor's required checks have passed" ;;
+    esac
+  done
+  current_step=""
+  if ((first_install)) && [[ ! -f "$state_directory/history" ]]; then
+    printf 'install %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$state_directory/history" 600 root:root
+  fi
+  write_record
+  say ""
+  if ((owner_pending)); then
+    say "Instance ${instance} is installed and healthy, but has no initial owner yet: $(composition_description)."
+    say "Its owner step is pending. Run the installer again with the owner's password at a terminal, or on"
+    say "standard input (deploy/README.md, \"The initial owner\"); a later run resumes from here."
+    report_readiness
+    exit "$OWNER_PENDING_STATUS"
+  fi
+  say "Instance ${instance} is installed, with its initial owner: $(composition_description)."
+  report_readiness
+}
+
+command_status() {
+  local step done_steps="" pending_steps="" image_id
+  require_root
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  add_ingress_overlay
+  for step in "${STEPS[@]}"; do
+    if [[ -n "$(step_recorded_inputs "$step" 2>/dev/null || true)" ]]; then
+      done_steps+=" $step"
+    else
+      pending_steps+=" $step"
+    fi
+  done
+  image_id="$(docker image inspect --format '{{.Id}}' "$image_tag" 2>/dev/null || echo "missing")"
+  say "Instance:      ${instance} (installation ${install_id})"
+  say "Configuration: ${etc_directory}"
+  say "State:         ${state_directory} (record: installation.json)"
+  if [[ "$(recorded_composition kind)" == release ]]; then
+    say "Build:         release $(recorded_composition version), commit $(image_label org.opencontainers.image.revision || true) (${image_tag}, ${image_id})"
+  else
+    say "Build:         DEVELOPMENT build of $(image_label org.opencontainers.image.revision || true), not a release (${image_tag}, ${image_id})"
+  fi
+  say "Steps done:   ${done_steps:- none}"
+  say "Steps to do:  ${pending_steps:- none}"
+  say "Breach check:  $(recorded_first_use password-breach-check || true) (change it with: ekklesia-install configure --password-breach-check <value>)"
+  say "Compose:       docker compose ${compose_args[*]}"
+  say ""
+  compose ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Health}}' 2>/dev/null || true
+  if [[ -z "$pending_steps" ]]; then
+    say ""
+    compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require "$DOCTOR_GATE" 2>&1 |
+      grep -E '^(Result:|Required check)' || true
+  fi
+}
+
+# disconnect_from_network <network>: every container still on it that is not the project's own, which
+# can only be the proxy an operator connected to the ingress network (PROXY=existing).
+disconnect_from_network() {
+  local listing container name
+  listing="$(docker network inspect --format '{{range $id, $c := .Containers}}{{$id}} {{$c.Name}}{{println}}{{end}}' "$1")" ||
+    die "Docker could not describe network ${1:0:12}; nothing more was removed."
+  while read -r container name; do
+    [[ -n "$container" ]] || continue
+    [[ "$(docker inspect --format "{{index .Config.Labels \"${COMPOSE_PROJECT_LABEL}\"}}" "$container" 2>/dev/null)" != "$project" ]] || continue
+    docker network disconnect --force "$1" "$container" >/dev/null ||
+      die "${name} could not be disconnected from the installation's ingress network; nothing more was removed."
+    say "    Disconnected ${name} from the installation's ingress network."
+  done <<<"$listing"
+}
+
+discard_remove_resources() {
+  local kind listed id resources
+  for kind in container network volume; do
+    resources="$(list_project_resources)"
+    while read -r listed id; do
+      [[ "$listed" == "$kind" ]] || continue
+      case "$kind" in
+      container) docker rm --force --volumes "$id" >/dev/null ;;
+      network)
+        disconnect_from_network "$id"
+        docker network rm "$id" >/dev/null
+        ;;
+      volume) docker volume rm "$id" >/dev/null ;;
+      esac
+    done <<<"$resources"
+  done
+}
+
+# Evidence, from this installation's own records, that its database was created, and that its
+# migrations completed. A database that says otherwise is damaged, never an empty installation.
+database_was_created() {
+  [[ -n "$(step_recorded_inputs data-services 2>/dev/null || true)" ]] || migrations_completed
+}
+
+migrations_completed() {
+  [[ -n "$(step_recorded_inputs migrations 2>/dev/null || true)" ||
+    -n "$(step_recorded_inputs doctor 2>/dev/null || true)" ||
+    -f "$state_directory/history" || -f "$(step_marker superuser-password).started" ]]
+}
+
+# discard_remove_postgres: the project's postgres containers, from a checked listing.
+discard_remove_postgres() {
+  local ids id
+  ids="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=postgres")" ||
+    die "Docker could not list the database container; nothing was removed."
+  for id in $ids; do
+    docker rm --force --volumes "$id" >/dev/null
+  done
+}
+
+# The account fence (scripts/account-fence.sh), held as a coprocess for the rest of a discard: it
+# reports whether Accounts exist, and holds them still until it is released or postgres is removed.
+start_account_fence() {
+  local log=/dev/null
+  [[ ! -d "$state_directory/logs" ]] || log="$state_directory/logs/account-fence.log"
+  coproc FENCE { exec bash "$scripts_directory/account-fence.sh" "${compose_args[@]}" {lock_fd}>&- {operator_input}<&- 2>"$log"; }
+  fence_pid="$FENCE_PID"
+  fence_output="${FENCE[0]}"
+  fence_input="${FENCE[1]}"
+  fence_verdict=""
+  read -r -t 120 -u "$fence_output" fence_verdict || fence_verdict=""
+}
+
+# Closes this shell's ends of the fence. The redirection that hides an already-closed descriptor's
+# error applies to the group only: written on `exec` itself, it would silence the shell for good.
+release_account_fence() {
+  [[ -n "$fence_pid" ]] || return 0
+  { exec {fence_input}>&-; } 2>/dev/null || true
+  { exec {fence_output}<&-; } 2>/dev/null || true
+  wait "$fence_pid" 2>/dev/null || true
+  fence_pid=""
+}
+
+command_discard() {
+  local typed="${confirm_name:-}" resources remaining started directory
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -z "$install_id" ]] || add_ingress_overlay
+  if [[ -z "$install_id" ]]; then
+    resources="$(list_project_resources)"
+    [[ -z "$resources" ]] || die "Docker resources of project ${project} exist that no installation of this installer owns; nothing was removed."
+    [[ ! -e "$etc_directory" && ! -e "$state_directory" ]] || die "${etc_directory} or ${state_directory} exists without this installer's marker; nothing was removed."
+    # A run interrupted before its first marker was in place leaves only a directory it was creating.
+    for started in "${etc_root}/.${instance}.installing" "${state_root}/.${instance}.installing"; do
+      [[ -e "$started" || -L "$started" ]] || continue
+      [[ -d "$started" && ! -L "$started" ]] && unmarked_installing_directory "$started" ||
+        die "${started} is not a directory this installer was creating; nothing was removed."
+      rm -rf -- "$started"
+      note "removed ${started}, left by an install interrupted before it began."
+    done
+    note "there is no installation named ${instance}; nothing else to discard."
+    return 0
+  fi
+  refuse_foreign_directories
+  # Every resource must carry this installation's id, the image included (it is kept, not removed).
+  refuse_foreign_resources
+  if [[ -z "$typed" ]]; then
+    [[ -t "$operator_input" ]] || die "discarding needs the instance's name typed: --confirm ${instance}, or a terminal."
+    read -r -u "$operator_input" -p "This removes instance ${instance}'s containers, volumes, configuration and state. Type its name to confirm: " typed
+  fi
+  [[ "$typed" == "$instance" ]] || die "the name typed does not match; nothing was removed."
+
+  # Whether an owner or any Account exists (ADR 0102 §5). The database answers through the account
+  # fence, which from then on keeps anything from adding an Account or an owner, or starting a
+  # migration, until postgres itself is removed below. Only `none`, or `unmigrated` where this
+  # installation never recorded completed migrations, lets it go on. No database volume establishes
+  # nothing either, unless the database was never created.
+  if volume_exists "${project}_postgres-data"; then
+    [[ -f "$etc_directory/compose.env" && -f "$etc_directory/resources.yaml" && -d "$etc_directory/env" ]] ||
+      die "the database volume exists but this instance's configuration does not, so whether it has an owner cannot be established; nothing was removed."
+    compose_up discard --no-deps postgres ||
+      die "postgres did not start, so whether this instance has an owner cannot be established; nothing was removed."
+    start_account_fence
+    fault_point discard fenced
+    case "$fence_verdict" in
+    accounts=none) ;;
+    accounts=unmigrated)
+      if migrations_completed; then
+        release_account_fence
+        die "migrations completed on instance ${instance} before, yet its database has neither a migration history nor an Account table: it is damaged, and whether it has an owner cannot be established. Nothing was removed; see deploy/README.md (Discard)."
+      fi
+      ;;
+    accounts=present)
+      release_account_fence
+      die "instance ${instance} has an owner or Accounts. It is never discarded (ADR 0102 §5): it is the installation an upgrade starts from."
+      ;;
+    *)
+      release_account_fence
+      die "whether instance ${instance} has an owner or Accounts cannot be established (a migration may be running, or its tables are incomplete); nothing was removed. Finish or repair the installation, then try again."
+      ;;
+    esac
+  elif database_was_created; then
+    die "the database volume ${project}_postgres-data of instance ${instance} is gone, but its database was created: whether it ever had an owner cannot be established. Nothing was removed; see deploy/README.md (Discard)."
+  fi
+  # A backup also forbids discarding (ADR 0102 §5); this release makes none.
+
+  say "Discarding instance ${instance} (installation ${install_id})."
+  if [[ -n "$fence_pid" ]]; then
+    # The fence must still hold as the database goes: postgres is removed first, while it does.
+    kill -0 "$fence_pid" 2>/dev/null ||
+      die "the account fence ended before the database could be removed; nothing was removed. Run discard again."
+    discard_remove_postgres
+  fi
+  discard_remove_resources
+  release_account_fence
+  resources="$(list_project_resources)"
+  remaining="$(printf '%s\n' "$resources" | grep -v -e '^image ' -e '^$' || true)"
+  [[ -z "$remaining" ]] || die "some of project ${project}'s Docker resources could not be removed; run discard again."
+  for directory in "$state_directory" "${state_root}/.${instance}.installing" \
+    "${etc_root}/.${instance}.installing" "$etc_directory"; do
+    [[ -e "$directory" ]] || continue
+    owned_directory "$directory" || { [[ "$directory" == *.installing ]] && unmarked_installing_directory "$directory"; } ||
+      die "${directory} no longer carries this installation's marker; it was not removed."
+    rm -rf -- "$directory"
+  done
+  # The lock file stays: removing it while holding its lock would let a run that opened it before the
+  # removal and one that creates it again afterwards both believe they hold the instance's lock.
+  say "Discarded. The image ${image_tag} is kept; remove it with \`docker image rm ${image_tag}\` when nothing uses it."
+}
+
+# --- Main ----------------------------------------------------------------------------------------
+
+# configure --password-breach-check <value>: the one explicit way to change the breach check
+# (ADR 0101 §6). It writes ekklesia.env and the first-use record, and recreates the API, which reads
+# it at start; the initial-owner command reads it from the same file. Run again, it finishes a change
+# an interruption left half-made.
+command_configure() {
+  local value="$configure_breach_check" reason env_file current_env current_record changed=0 api_container api_value
+  [[ -n "$value" ]] || usage
+  require_root
+  reason="$(valid_answer PASSWORD_BREACH_CHECK "$value")" || die "$reason"
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" && -f "$(first_use_file)" ]] ||
+    die "instance ${instance} has no installation under ${etc_root} to configure."
+  add_ingress_overlay
+  # The installer's own safeguards, before anything is changed: both directories this installation's,
+  # and every Docker resource of its project too.
+  refuse_foreign_directories
+  owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "instance ${instance}'s directories are not this installation's; nothing was changed."
+  refuse_foreign_resources
+  env_file="$etc_directory/env/ekklesia.env"
+  [[ -f "$env_file" ]] || die "instance ${instance} has no settings yet: run the installer first."
+  api_container="$(compose ps --quiet api)" || die "Docker could not list instance ${instance}'s services; nothing was changed."
+  api_value=""
+  if [[ -n "$api_container" ]]; then
+    api_value="$(api_breach_check "$api_container")" ||
+      die "Docker could not say what instance ${instance}'s API was started with; nothing was changed."
+  fi
+  current_env="$(env_get "$env_file" EKKLESIA_PASSWORD_BREACH_CHECK)"
+  current_record="$(recorded_first_use password-breach-check)"
+  # Each part is checked, and done only if it is not yet: so a configure that was interrupted (after
+  # ekklesia.env, after the record, or before the API was recreated) is finished by running it again.
+  if [[ "$current_env" != "$value" ]]; then
+    env_set EKKLESIA_PASSWORD_BREACH_CHECK "$value" <"$env_file" | write_file "$env_file" 600 root:root
+    changed=1
+  fi
+  fault_point configure env
+  if [[ "$current_record" != "$value" ]]; then
+    printf 'owner-email=%s\npassword-breach-check=%s\n' "$(recorded_first_use owner-email)" "$value" |
+      write_file "$(first_use_file)" 600 root:root
+    changed=1
+  fi
+  fault_point configure recorded
+  answers[PASSWORD_BREACH_CHECK]="$value"
+  if [[ -n "$api_container" ]]; then
+    if [[ "$api_value" != "$value" ]]; then
+      compose_up configure --no-deps --force-recreate api || die "the API did not become healthy again with the new setting."
+      changed=1
+    fi
+    api_container="$(compose ps --quiet api)" || die "Docker could not list instance ${instance}'s services after recreating the API."
+    [[ -n "$api_container" && "$(api_breach_check "$api_container")" == "$value" ]] ||
+      die "the API does not run with the new breach check after it was recreated; run configure again."
+  fi
+  if ((changed == 0)); then
+    say "The password breach check is already ${value}; nothing was changed."
+    return 0
+  fi
+  say "The password breach check is now ${value}."
+  breach_check_notice
+}
+
+main() {
+  local command="${1-}" answers_file="" instance_option="" option
+  # The operator's input on its own descriptor; every child gets /dev/null as its standard input.
+  exec {operator_input}<&0 </dev/null
+  [[ -n "$command" ]] || usage
+  shift
+  case "$command" in
+  install | status | discard | configure) ;;
+  upgrade | rollback | backup | restore | fence | rotate | keys)
+    printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
+    exit 64
+    ;;
+  -h | --help | help) usage 0 ;;
+  *) usage ;;
+  esac
+  confirm_name=""
+  configure_breach_check=""
+  while (($# > 0)); do
+    option="$1"
+    case "$option" in
+    --answers)
+      [[ $# -ge 2 ]] || usage
+      answers_file="$2"
+      shift
+      ;;
+    --instance)
+      [[ $# -ge 2 ]] || usage
+      instance_option="$2"
+      shift
+      ;;
+    --confirm)
+      [[ "$command" == discard && $# -ge 2 ]] || usage
+      confirm_name="$2"
+      shift
+      ;;
+    --password-breach-check)
+      [[ "$command" == configure && $# -ge 2 ]] || usage
+      configure_breach_check="$2"
+      shift
+      ;;
+    *) usage ;;
+    esac
+    shift
+  done
+  [[ -z "$answers_file" ]] || load_answers "$answers_file"
+  if [[ -n "$instance_option" ]]; then
+    [[ -z "${answers[INSTANCE]+set}" || "${answers[INSTANCE]}" == "$instance_option" ]] ||
+      die "--instance and the answers file name different instances."
+    answers[INSTANCE]="$instance_option"
+  fi
+  resolve_instance
+  source_revision=""
+  case "$command" in
+  install) command_install ;;
+  status) command_status ;;
+  discard) command_discard ;;
+  configure) command_configure ;;
+  esac
+}
+
+main "$@"

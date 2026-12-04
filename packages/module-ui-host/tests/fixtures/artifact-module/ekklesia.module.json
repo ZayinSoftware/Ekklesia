@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 8,
+  "id": "example",
+  "name": "Example",
+  "version": "0.1.0",
+  "compatibility": {
+    "platform": "^0.1.0",
+    "moduleSdk": "^0.1.0"
+  },
+  "entrypoints": {
+    "server": "./dist/server/index.js",
+    "ui": "./dist/ui/index.js"
+  }
+}

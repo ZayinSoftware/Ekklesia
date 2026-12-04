@@ -1,0 +1,14 @@
+{
+  "name": "@ekklesia/two",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/one": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "ekklesia": {
+    "layer": "shared"
+  }
+}

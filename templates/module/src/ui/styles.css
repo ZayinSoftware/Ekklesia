@@ -1,0 +1,58 @@
+/*
+ * This module's own stylesheet.
+ *
+ * `@ekklesia/module-ui-build` compiles it into the declared browser artifact as text, and the host
+ * installs it into this artifact's isolated root at mount (ADR 0040). There is no sidecar file to
+ * publish and no URL to fetch.
+ *
+ * Two rules make this safe to write freely:
+ *
+ * 1. These selectors apply **only** inside this artifact's own root. `.example-summary` here cannot
+ *    reach the Dashboard, another module, or another contributed renderer — and their rules cannot
+ *    reach in.
+ * 2. Reference Ekklesia's global theme variables; never declare one. A private alias under your own
+ *    prefix, like `--example-*` below, is exactly the supported way to name a local value (ADR 0039).
+ *    The build rejects a stylesheet that declares an `--ekklesia-*` property.
+ */
+
+:host {
+  --example-summary-gap: var(--ekklesia-spacing-sm);
+}
+
+.example-summary {
+  display: grid;
+  gap: var(--example-summary-gap);
+}
+
+.example-summary__count {
+  color: var(--ekklesia-text-secondary);
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+
+.example-page {
+  display: grid;
+  gap: var(--ekklesia-spacing-lg);
+}
+
+.example-text {
+  color: var(--ekklesia-text-primary);
+  margin: 0;
+}
+
+.example-list {
+  display: grid;
+  gap: var(--ekklesia-spacing-xs);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.example-link {
+  color: var(--ekklesia-accent-strong);
+}
+
+.example-link:focus-visible {
+  outline: var(--ekklesia-state-focus-visible-width) solid var(--ekklesia-accent-focus);
+  outline-offset: var(--ekklesia-state-focus-visible-offset);
+}

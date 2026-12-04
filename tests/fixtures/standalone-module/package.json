@@ -1,0 +1,33 @@
+{
+  "name": "@ekklesia-fixtures/standalone-proof",
+  "version": "0.1.0",
+  "description": "A module built outside the Ekklesia repository from packed @ekklesia/* tarballs. Not a workspace package: scripts/test-standalone-module.sh copies it elsewhere and installs it.",
+  "license": "AGPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.0 <25"
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json && ekklesia-build-module-ui",
+    "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project tsconfig.ui.json"
+  },
+  "dependencies": {
+    "@ekklesia/design-tokens": "^0.2.0-development",
+    "@ekklesia/module-database": "^0.2.0-development",
+    "@ekklesia/module-sdk": "^0.2.0-development",
+    "@ekklesia/module-ui-sdk": "^0.2.0-development",
+    "@ekklesia/ui": "^0.2.0-development",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@ekklesia/module-pack": "0.2.0-development",
+    "@ekklesia/module-ui-build": "^0.2.0-development",
+    "@ekklesia/typescript-config": "^0.2.0-development",
+    "@types/node": "24.13.3",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.4",
+    "typescript": "7.0.2"
+  }
+}

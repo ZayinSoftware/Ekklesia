@@ -1,0 +1,6 @@
+# First-party modules whose latest published release a platform release must not strand (Stage 2
+# plan task 2, #153). One Owner/Repository a line. `node scripts/release.ts module-ranges` reads each
+# one's latest release manifest and refuses a version its platform range excludes, unless the
+# maintainer names it in the workflow's allow_incompatible_modules input. Adding a line is a reviewed
+# change to main.
+ZayinSoftware/Signage

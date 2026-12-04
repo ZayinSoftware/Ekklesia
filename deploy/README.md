@@ -1,0 +1,1847 @@
+# Deployment
+
+This directory holds Ekklesia's reference self-hosted deployment
+([ADR 0044](../docs/architecture/decisions/0044-self-hosted-reference-deployment.md)): one Linux
+host, one Docker Compose project, and the production container image it runs. Nothing here is
+specific to one organization.
+
+| File | What it is |
+| --- | --- |
+| [`compose.yaml`](compose.yaml) | The base: `api`, `postgres`, `object-storage`, and the operator-only `migrate`, `migrations`, and `provision`. Publishes no port. |
+| [`compose.proxy.yaml`](compose.proxy.yaml) | Overlay: Caddy as the TLS proxy, the only service with published ports. |
+| [`compose.tunnel.yaml`](compose.tunnel.yaml) | Overlay on top of the proxy: a Cloudflare Tunnel connector. |
+| [`Caddyfile.example`](Caddyfile.example) | The proxy's configuration for the default same-origin topology; copy to `Caddyfile`. |
+| [`Caddyfile.split.example`](Caddyfile.split.example) | The proxy's configuration when the Dashboard and the API have separate hostnames ([Split Dashboard and API origins](#split-dashboard-and-api-origins)); copy to `Caddyfile` instead. |
+| [`postgres/pg_hba.conf`](postgres/pg_hba.conf) | PostgreSQL client authentication: TLS only, SCRAM passwords. |
+| [`env/`](env/) | Commented examples of every env file. No values. |
+| [`scripts/init-tls.sh`](scripts/init-tls.sh) | Creates the installation-private CA and the `postgres` and `object-storage` server certificates. |
+| [`scripts/gen-secrets.sh`](scripts/gen-secrets.sh) | Prints freshly generated secrets to paste into the env files. Writes nothing. |
+| [`scripts/provision-database.sh`](scripts/provision-database.sh) | Provisions the database's owner and runtime roles ([Database roles](#database-roles)). Idempotent; runs no migration. |
+| [`ekklesia-install`](ekklesia-install) | The installer: installs, reports on, and discards a named instance ([The installer](#the-installer)). Builds development builds only, for now. |
+| [`scripts/isolate-cluster.sh`](scripts/isolate-cluster.sh) | On a dedicated cluster only: lets the installation's roles connect to its own database and no other. The installer runs it on the clusters it creates. |
+| [`scripts/remove-superuser-password.sh`](scripts/remove-superuser-password.sh) | Removes the bootstrap superuser's network password; the socket still reaches it. |
+| [`scripts/database-state.sh`](scripts/database-state.sh) | Read-only: the facts about the database that the installer checks. |
+| [`scripts/account-fence.sh`](scripts/account-fence.sh) | Read-only: says whether any Account or owner exists, and holds them still (no Account, owner, or migration can be added) until it is released. `discard` decides with it. |
+| [`Dockerfile`](Dockerfile) | The one production image, for the API and every operator command ([The production image](#the-production-image)). |
+| [`display-kiosk.md`](display-kiosk.md) | Setting up an unattended display screen: launch, pairing, and recovery. |
+
+## The reference deployment
+
+### Shape
+
+```sh
+cd deploy
+# Base and proxy: the reference.
+docker compose -f compose.yaml -f compose.proxy.yaml up -d
+# Base, proxy, and Cloudflare Tunnel.
+docker compose -f compose.yaml -f compose.proxy.yaml -f compose.tunnel.yaml up -d
+# Base only, behind a reverse proxy the installation already runs.
+docker compose -f compose.yaml -f compose.myproxy.yaml up -d
+```
+
+Pass the same `-f` files to every later `up`, `down`, `ps`, and `logs`. `migrate` commands need only
+the base: `docker compose run --rm migrate …` from this directory uses `compose.yaml` by default.
+
+| Network | Kind | Members |
+| --- | --- | --- |
+| `data` | internal | `postgres`, `api`, `migrate` |
+| `storage` | internal | `object-storage`, `api`, `migrate` |
+| `egress` | bridge | `api`, `migrate` (outbound only, for example an SMTP relay) |
+| `edge` | bridge, fixed subnet (proxy overlay) | `proxy` (fixed address), `api`, `object-storage`, `tunnel` (fixed address) |
+
+PostgreSQL is only ever on `data`, so no proxy and no tunnel can reach it. `internal` networks have
+no route off the host. Object storage joins `edge` only when the proxy overlay attaches it.
+
+TLS is everywhere, without any exception in Core:
+
+- **Browsers to the proxy:** publicly trusted ACME certificates.
+- **API to PostgreSQL:** `verify-full` against the installation-private CA, passed as PEM text in
+  `EKKLESIA_DATABASE_CA`. PostgreSQL accepts only TLS 1.3 network connections.
+- **API (and proxy) to object storage:** HTTPS on port 8443 with a certificate from the same CA.
+  Production storage must be https (ADR 0030). Core's S3 client uses Node's default trust store, so
+  Compose adds the CA with `NODE_EXTRA_CA_CERTS`.
+
+### Where configuration and secrets live
+
+| File (on the host) | Holds | Read by |
+| --- | --- | --- |
+| `deploy/.env` (from [`env/compose.env.example`](env/compose.env.example)) | Non-secret settings: the image, hostnames, paths, the edge subnet | Compose itself |
+| `/etc/ekklesia/ekklesia.env` | Everything the API needs: `DATABASE_URL` (the runtime role), the S3 keys, the identity secret | `api`, `migrate`, `provision` |
+| `/etc/ekklesia/migrations.env` | `EKKLESIA_MIGRATION_DATABASE_URL` (the owner role) and the database TLS settings | `migrations`, `provision` |
+| `/etc/ekklesia/audit.env` | `EKKLESIA_SEALER_DATABASE_URL` (the sealer role, ADR 0084 P4) and the database TLS settings | `audit`, `provision` |
+| `/etc/ekklesia/backup.env` | `EKKLESIA_BACKUP_DATABASE_URL` (the read-only backup role, ADR 0102 §6). Optional for an installation made before the backup role; one made by the installer always has it | `provision` |
+| `/etc/ekklesia/postgres.env` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`: the cluster's bootstrap superuser | `postgres` |
+| `/etc/ekklesia/object-storage.env` | The S3 key pair | `object-storage` |
+| `/etc/ekklesia/tunnel.env` | `TUNNEL_TOKEN` | `tunnel` |
+| `/etc/ekklesia/tls/` | The CA and server certificates and keys | mounted file by file |
+| `/var/lib/ekklesia/modules/` | Installed modules ([Installed modules](#installed-modules)); not a secret | `api`, `migrate`, `migrations`, `provision`, read-only |
+
+The secret files are owned by root with mode 600, one per service, so no container receives another
+service's credentials. None is committed, and `deploy/.env` is ignored by Git. `EKKLESIA_ENV_DIR`
+and `EKKLESIA_TLS_DIR` in `deploy/.env` move the directories.
+
+### Database roles
+
+The database has five identities (ADR 0084, ADR 0102 §6), and each credential reaches only what
+uses it:
+
+| Role | Credential in | Used by | Can |
+| --- | --- | --- | --- |
+| Bootstrap superuser (`POSTGRES_USER`) | `postgres.env` | `postgres` itself; provisioning, through the container's socket | Everything. No Ekklesia service ever receives it. |
+| Owner, `<POSTGRES_DB>_owner` | `migrations.env` | `migrations` (and `provision`, which only prints SQL) | Own the schema and everything in it: apply migrations, grant |
+| Runtime, `<POSTGRES_DB>_runtime` | `ekklesia.env` | `api`, `migrate` | Read and write data, through exactly the privileges Core's manifest lists. No DDL, ownership, `TRUNCATE`, or server access. Appends audit records through the definer function only. |
+| Sealer, `<POSTGRES_DB>_sealer` | `audit.env` | `audit` | Seal the audit and record checkpoints: insert links, move the sealer's progress, call the re-baseline and the checkpoint functions. Reads no identity or module table. |
+| Backup, `<POSTGRES_DB>_backup` | `backup.env` | backups (slice S6); `provision` hashes its password | Read every table, through one membership of `pg_read_all_data`, which it inherits and can never `SET ROLE` to. It can change no table: it owns nothing, holds no grant but `CONNECT`, cannot create temporary objects, use a sequence, or run a privileged routine, and does not bypass row-level security. Like every role that can connect, it can still take advisory locks, send notifications, and create large objects; Doctor counts any large object it owns. It cannot read large objects, which `pg_read_all_data` does not cover: Ekklesia stores none, and Doctor fails while one exists, because `pg_dump` as this role would fail rather than leave it out. `pg_dump` works as it otherwise. The API refuses to start with its credential in its environment, so neither the API nor a module can hold it. Needs PostgreSQL 16 or later. |
+
+- **No Ekklesia role is a superuser.** None can create a database, a role, a schema, or a temporary
+  table.
+- **`migrations` holds the owner credential and nothing else.** It loads no module code; it reads
+  installed modules' migration files only.
+- **`api` and `migrate` load module code**, so they never hold the owner credential: the API refuses
+  to start with `EKKLESIA_MIGRATION_DATABASE_URL` in its environment.
+- **The audit is separated from the API (ADR 0084 P2 and P4).** The runtime role appends audit
+  records only through a definer function, and cannot insert or change a record, a link, a
+  checkpoint, or the sealer's progress, directly or through a function. The `audit` service seals and
+  signs as the sealer role; the API does not seal. The checkpoint **signing key** is out of the API's
+  reach too: only `audit` mounts it (next section). Doctor's `database.privileges`,
+  `audit.privileges`, and `audit.worker` checks say so on every run. Anything holding the runtime
+  credential can still append a forged record through the function (ADR 0080 §11).
+
+### The audit signing key and the audit directory
+
+The `audit` service is the security audit's worker ([security-audit.md](../docs/development/security-audit.md#checkpoints-and-the-signing-key)):
+it seals the chain, checkpoints it, signs each checkpoint with an Ed25519 key, and keeps a checkpoint
+file. It is the only service the key is mounted into; it loads no module code and reads `audit.env`,
+which holds the sealer role's connection and nothing else. Its health check is its readiness: it is
+unhealthy while sealing or checkpoints have stopped (a changed protection, a restore gap waiting for
+an acknowledgement), however alive the process is. Before the first `up`, and when upgrading to a
+release that has it **before running any `migrate` or `migrations` command** (`migrate` mounts the
+audit directory, and does not start without it):
+
+1. Install `audit.env` from `env/audit.env.example` (root-owned, mode 600), with the sealer role's
+   `EKKLESIA_SEALER_DATABASE_URL` (from `gen-secrets.sh`) and the same TLS lines as `ekklesia.env`.
+   On an installation not yet converted to the database roles, put the one role's `DATABASE_URL`
+   there instead: the worker then runs in single-role mode, beside the API's own sealer.
+2. Create the audit directory, writable by the image's user:
+   `sudo install -d -o 1000 -g 1000 -m 755 /var/lib/ekklesia/audit`
+3. Create the key, inside a container with no network, into a directory only `audit` mounts:
+   `sudo sh scripts/create-audit-key.sh /etc/ekklesia/audit-key "$EKKLESIA_IMAGE"`
+   It prints the key's fingerprint and an `ekklesia-audit-key-v1 …` line. **Write that line down and
+   keep it off this server**: it is how a verifier later trusts this key without trusting the server.
+4. `docker compose up -d`. Doctor's `audit.checkpoints` passes once the first checkpoint is made.
+
+Move either directory with `EKKLESIA_AUDIT_KEY_HOST_DIR` and `EKKLESIA_AUDIT_HOST_DIR` in `deploy/.env`.
+To run without a key, set `EKKLESIA_AUDIT_SIGNING_KEY_FILE=` (empty) there: checkpoints are then
+unsigned, prove nothing against anyone who can write the database, and Doctor says so. A configured key
+that is missing, readable by others, or otherwise unusable stops the service from starting; it never
+signs nothing silently. Rotation, escrow, and compromise response are not implemented yet (ADR 0081
+§9).
+
+**Neither directory belongs in a database backup.** The audit directory holds the evidence a restored
+database is checked against, and a copy restored with the database proves nothing about it. Back the
+key up as its own item, kept apart, and keep anchors of your own off this server:
+`docker compose run --rm migrate node core/dist/cli/audit-checkpoint.js --print` on paper, or an
+export (below).
+- **Modules are not isolated from one another.** Every installed module runs in the API's process,
+  with its credentials. Install only modules you trust (ADR 0084 §3).
+
+`scripts/provision-database.sh` creates and repairs the roles. Run it after `postgres` is up, from
+this directory, with the same Compose files as every other command. It is one transaction and
+idempotent: a fresh database, an existing installation, and one provisioned before all end in the
+same state. It never alters the superuser and never runs a migration.
+
+**The backup role** is provisioned when `backup.env` exists, which the provision service reads only
+if it is there: that optional `env_file` entry needs **Docker Compose 2.24 or later** (`docker
+compose version`), as every Compose command reads the file. Without it, provisioning creates no
+backup role, and Doctor's `database.roles` warns. A backup role that already exists is never dropped:
+provisioning without `backup.env` leaves its password as it is and brings it back to its read-only
+shape. Doctor fails `database.roles` for a backup role with anything more than that: another
+membership, a settable or grantable one, an attribute such as `BYPASSRLS`, anything it owns, a
+default privilege, or anything the catalogs say it may do beyond reading, a module's privileged
+routine included.
+
+It refuses, and changes nothing, when:
+
+- a role with one of the derived names exists that it did not create;
+- schema `public` holds an object that belongs to neither Core nor an installed or retained module;
+- anything grants privileges to a role Ekklesia does not manage.
+
+It names what it found; move or remove it, then run the script again. A reporting role can be a
+member of `pg_read_all_data` instead of holding grants.
+
+### The installer
+
+`deploy/ekklesia-install` sets up a named instance of this deployment on one host, doing what the
+rest of this section describes doing by hand (ADR 0102 §3). The manual procedure stays the reference
+for what it does.
+
+It installs one of two compositions, chosen by `COMPOSITION`:
+- **a release** ([Release compositions](#release-compositions)), from a clean checkout of a published
+  release's commit, verified against the release server before anything is made;
+- **a development build** of a development line's checkout
+  ([Development builds](#development-builds)), never presented as a release.
+
+It also sets up first use (ADR 0102 §8): the password breach check, the first modules, and the
+initial owner ([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)), and
+how browsers reach the installation ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)):
+no proxy yet, publishing nothing, or a reverse proxy you already run. It sets up no backup: that
+comes with a later slice, and its other commands (`upgrade`, `backup`, and so on) say so.
+
+```sh
+sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
+printf '%s' "$PASSWORD" | sudo deploy/ekklesia-install install --answers answers.env  # unattended
+sudo deploy/ekklesia-install status --instance main
+sudo deploy/ekklesia-install configure --instance main --password-breach-check off
+sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
+```
+
+An install that leaves the installation healthy but its initial owner pending, because no password
+was given, **exits 3**. A later run resumes from there.
+
+It runs as root on the Docker host, and needs:
+- Docker, with Compose 2.24 or later and the buildx plugin;
+- OpenSSL;
+- git;
+- tar, timeout and flock.
+
+Run it from a clean git checkout. A checkout with uncommitted changes is refused.
+
+The image is built locally from exactly that commit: an archive of it, never the working tree, so
+nothing ignored or uncommitted can reach it. It is labelled with the commit. The build runs in a
+buildx builder whose container carries `BUILD_CPUS` and `BUILD_MEMORY` (owner decision B1). Docker's
+own builder could not enforce either. The builder:
+- is named `BUILDER` (`ekklesia-install` by default). It is shared by the instances under one
+  configuration root (`ETC_ROOT`), so its build cache is too.
+- **has a lock,** `<ETC_ROOT>/.builder.<name>.lock`. A run takes it before it creates or replaces
+  the builder and holds it to the end of the build. Another installation's run then waits, for up to
+  20 minutes, and never replaces or removes a builder in use. A waiting run says so.
+  - **The build itself holds it too.** An installer interrupted mid-build leaves its build running,
+    and the builder locked, until that build ends. Only then may another installation replace it.
+  - **The instance's own lock is freed at once,** so the interrupted instance can be run again.
+- carries a mark naming its configuration root, and is used only by that root's installations, so
+  its lock covers every installation that can use it. Refused, so never adopted:
+  - a builder of that name without the mark;
+  - one marked for another root;
+  - its build cache (the volume `buildx_buildkit_<name>0_state`) without its builder. Remove that
+    volume with `docker volume rm` if it isn't needed. A run interrupted while it replaced the
+    builder can leave one.
+- is replaced if its container's limits differ from the answers (its cache goes with it);
+- is created only after the composition has been verified;
+- is kept by `discard`, like the image. Remove it with `docker buildx rm <name>` when nothing needs
+  its cache.
+
+A build that runs out of memory is reported as such: raise `BUILD_MEMORY`. A cold build measured a
+peak of about 3.7 GiB within 4G.
+
+Building needs the network: the Docker registry for the base and BuildKit images, and the npm registry
+for packages. The buildx client fetches registry tokens itself, so the installer needs the network
+too, not only the daemon. Published images, loaded instead of built, may come later; verifying the
+composition is kept apart from getting its image so that they can.
+
+**Preflight** also checks the free space: 1 GiB for each of the two roots, and in Docker's own storage
+8 GiB before the first build and 2 GiB after it. Docker's storage is measured where the daemon keeps
+it (`docker info`'s root directory), through a short-lived container of the pinned PostgreSQL image.
+
+**Its environment.** It keeps only what says how to reach Docker and the terminal (`PATH`, `HOME`,
+`DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG` and the like), and drops every other variable before
+it runs anything. Compose would otherwise read settings such as `EKKLESIA_ENV_DIR`, `EKKLESIA_IMAGE`
+or `COMPOSE_PROJECT_NAME` from the shell before the instance's own `compose.env`, so a shell set up
+for another installation could point this one at that installation's files.
+
+**Answers.** Each is asked on a terminal, or read from an answers file of `NAME=value` lines. The file
+is read, never sourced, and every value must match its question's pattern, so no answer can hold a
+secret.
+
+| Answer | Meaning | Default |
+| --- | --- | --- |
+| `INSTANCE` | The instance's name: its Compose project is `ekklesia-<name>`, its directories `<ETC_ROOT>/<name>` and `<STATE_ROOT>/<name>` | asked |
+| `HOSTNAME`, `STORAGE_HOSTNAME` | The installation's host name, which is the API's and, unless `ORIGINS=split`, the Dashboard's; and object storage's own. Each must be this installation's alone under the root. An install run never changes them | asked |
+| `PROXY` | How browsers reach it: `none`, nothing published; or `existing`, a reverse proxy you already run ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). `other`, `tunnel` and `caddy` come with later parts of the installer. Recorded | `none` |
+| `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
+| `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
+| `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. Recorded | `yes` |
+| `PUBLIC_HOSTNAMES` | For a public path only: exactly the installation's host names, separated by spaces. Checked on every run | none |
+| `PROXY_CA_FILE` | With `PROXY=existing`: a PEM file of the CA your proxy's certificate chains to, only if that is a private CA, for the readiness check. Verification stays on | the system's CAs |
+| `ETC_ROOT`, `STATE_ROOT` | Where the instances' directories go | `/etc/ekklesia`, `/var/lib/ekklesia` |
+| `CONFIRM_MIGRATIONS` | `yes` applies the migration plan it has just shown; `no` stops there. Without it, it asks. | asked |
+| `COMPOSITION` | `release` or `development`. An existing installation keeps its own; it never changes kind. | asked for a new installation |
+| `RELEASE` | The release to install, such as `0.3.0` (a release composition only) | asked |
+| `PRERELEASE` | `yes` to install a release the server marks as a prerelease | `no` |
+| `RELEASE_REPOSITORY` | The release repository's https address. Part of the composition: never changed by a re-run | `https://github.com/ZayinSoftware/Ekklesia`, or the recorded one |
+| `RELEASE_CA_FILE` | A PEM file of the CAs that sign the release server's certificate, only for a server with a private CA. Validation stays on: these CAs replace the system's, for that server alone. | the system's CAs |
+| `BUILDER`, `BUILD_CPUS`, `BUILD_MEMORY` | The image builder's name and limits | `ekklesia-install`, `2`, `4G` |
+| `OWNER_EMAIL` | The address the initial owner is bootstrapped with. Recorded as the bootstrap's setting, which an install run keeps; it places no restriction on the owner's Account email afterwards | asked |
+| `PASSWORD_BREACH_CHECK` | `off`, `haveibeenpwned`, or your range server's `https://` address ([The password breach check](#the-password-breach-check-optional)). Recorded; an install run never changes it, `configure` does | asked on a terminal, after saying what it sends; otherwise `off` |
+| `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository> <SHA-256 of the package>`, and `prerelease` to accept one. Recorded once installed | none |
+| `MODULE_CA_FILE` | A PEM file of the CAs that sign the module repositories' certificates, only for a server with a private CA. Validation stays on | the system's CAs |
+| `LIMIT_<SERVICE>_CPUS`, `LIMIT_<SERVICE>_MEMORY` | One service's limits, such as `LIMIT_OBJECT_STORAGE_MEMORY=1G` ([below](#resource-limits)) | the defaults |
+
+**What it does,** in this order. Each step is checked, done, and verified:
+
+| Step | What | By hand |
+| --- | --- | --- |
+| `directories` | The instance's two directories, each created under a temporary name with its marker and then renamed | [First boot](#first-boot) 4–5 |
+| (before any step) | The composition: for a release, its tag, branch and manifest, verified against the release server; for either, compared with the one recorded. The networking answers, and every host name against the root's other installations | — |
+| (after `directories`) | The host names claimed under the root's lock, with the networking answers, in `<ETC_ROOT>/<instance>/network` | — |
+| `image` | Built from an archive of the commit in the limited builder, labelled `org.ekklesia.build=<release or development>`, its commit and, for a release, its version; tagged `ekklesia-<instance>:<release or development>-<id>` | [Building](#building) |
+| `modules` | The pinned first modules: each package's SHA-256 (checked before anything was made), then the image's own verifier, then its identity from its own files, then installed into module storage. None pinned, nothing | [Installed modules](#installed-modules) |
+| `tls` | `init-tls.sh` | First boot 2 |
+| `secrets` | `gen-secrets.sh`, run once: all six env files, `backup.env` included, written together and put in place with one rename | First boot 3–4 |
+| `audit-key` | `create-audit-key.sh`. It prints the public key line to keep off the server. | [The audit signing key](#the-audit-signing-key-and-the-audit-directory) |
+| `compose` | A copy of `compose.yaml` and `postgres/pg_hba.conf`, the instance's `compose.env`, and `resources.yaml`: the limits, and labels naming the installation | `deploy/.env` |
+| `data-services` | Starts `postgres` and `object-storage` | First boot 7 |
+| `cluster-isolation` | `isolate-cluster.sh` | (installer only, below) |
+| `provision` | `provision-database.sh`, then checks the backup role exists | First boot 7 |
+| `migrations` | Plans, shows the plan, asks, applies | First boot 7 |
+| `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
+| `services` | Starts everything | First boot 8 |
+| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/` | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
+| `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
+
+**Re-runs and interruptions.** Run it again after any failure or interruption:
+- A step already done is verified again. One whose inputs changed, such as a limit, is done again.
+- A lock stops two runs of one instance at once. No child process inherits it, so a run killed
+  midway, even while Compose is still starting services, can be re-run at once.
+- Every file is written under a temporary name, synced, and renamed.
+- **It never makes again what it has committed.** Each of these is refused once it exists:
+  - **Credentials.** They are generated once, as a set, in a staging directory. The installer records
+    the set's digest, and then puts it in place with one rename. If it was interrupted before the
+    record, it starts again. If it was interrupted after the record, it finishes the rename. Once
+    recorded, a lost file or a lost `env/` directory is refused: restore it, or discard the instance
+    and install again. A new credential would no longer match the database's roles, object storage,
+    or the other files.
+  - **The TLS material.** A new CA would no longer match the one the settings and services trust.
+  - **The audit signing key.** Checkpoints signed with it would no longer verify.
+  - **The two data volumes,** the database's and object storage's, once the data services have
+    started. Before Compose starts anything, both must exist: otherwise it would quietly create an
+    empty one in its place.
+- **The commit it was built from is recorded** (`<ETC_ROOT>/<instance>/composition`) before the first
+  build. A checkout at any other commit is refused, even when the image itself is gone: the image is
+  rebuilt only from that commit. Changing a host name is refused too. Either is an upgrade, which
+  this release does not do.
+
+**It never adopts anything.** It refuses a directory, Compose project, volume or network it didn't
+create. It labels everything it creates with the installation's id (`org.ekklesia.install.id`), and
+checks that label on every later run. Several instances can share a host. Each has its own
+PostgreSQL cluster.
+
+**What differs from an installation made by hand:**
+- **The cluster is dedicated, and isolated.** PUBLIC's `CONNECT` on the cluster's `postgres` and
+  `template1` databases is revoked (`isolate-cluster.sh`). The installation's roles connect only to
+  its own database, so the backup role's `pg_read_all_data` reaches nothing else. This is never done
+  to an installation the installer didn't create: on a shared cluster, another application may rely
+  on it.
+- **The superuser has no network password** (ADR 0102 §6, database trust boundaries §10.4). Only the
+  `postgres` container's socket reaches it. [Recovery mode](#recovery-mode) says how to give it a
+  temporary one, and how to remove it again.
+- **The backup credential is mandatory.** `backup.env` always exists, the backup role is
+  provisioned, and an installation without either is refused.
+- **Every service has CPU and memory limits.**
+
+#### Resource limits
+
+The base `compose.yaml` sets no limit. The installer gives every service one (ADR 0102 §3, owner
+decision B5), in `resources.yaml`.
+
+The defaults are deliberately modest. Raise any of them with its answer. A service that reaches its
+memory limit is stopped by the kernel: `docker inspect` shows `"OOMKilled": true`, and Compose
+restarts it.
+
+| Service | CPUs | Memory | Peak measured |
+| --- | --- | --- | --- |
+| `api` | 1.0 | 768M | 147 MiB |
+| `audit` | 0.5 | 256M | 48 MiB |
+| `postgres` | 1.0 | 1G | 66 MiB |
+| `object-storage` | 1.0 | 512M | 146 MiB |
+| `migrate` (operator commands) | 1.0 | 768M | 105 MiB, running Doctor |
+| `migrations` (one-shot) | 1.0 | 512M | 52 MiB, planning |
+| `provision` (one-shot) | 0.5 | 256M | 50 MiB, printing the provisioning SQL |
+
+The peaks are the higher of two runs of the installer's test (`pnpm test:installer`), on a fresh
+installation, after installing and running Doctor. That is a light load: measure yours under real
+use, with
+`docker exec <container> cat /sys/fs/cgroup/memory.peak`.
+
+#### Its files
+
+```text
+<ETC_ROOT>/<instance>/        root, 700
+  .ekklesia-installation      the marker: instance name and installation id
+  env/                        the six env files, root, 600
+  tls/  audit-key/            as init-tls.sh and create-audit-key.sh make them
+  compose/                    the copy of compose.yaml and postgres/pg_hba.conf
+  compose.env  resources.yaml Compose's settings, and the limits and labels
+  composition                 the commit it is a development build of
+<STATE_ROOT>/<instance>/      root, 700
+  .ekklesia-installation
+  installation.json           the record: paths, composition, limits, steps, history; no secret
+  steps/  logs/               what is done, and each step's output
+  modules/  audit/            module storage, and the audit directory
+```
+
+`status` prints the Compose command for running anything by hand: always pass all of its arguments.
+
+#### Discard
+
+`discard` removes the instance's containers, networks, volumes and directories, after you type its
+name (`--confirm <name>` in a script). It is how to start again after a failed install.
+- It refuses once the instance has an owner or any Account (ADR 0102 §5). Such an installation is
+  the one an upgrade starts from, and is never discarded.
+- It also refuses when that can't be established, for example:
+  - the database volume exists but PostgreSQL won't start;
+  - migrations have run but one of the Account or owner tables is missing;
+  - a migration holds its lock;
+  - Docker can't list the project's containers, volumes or networks, or can't say who created one.
+
+  If an install was interrupted while applying migrations, run `install` again to finish it, then
+  discard.
+- **It tells an installation that was never migrated from a damaged one.** A database with no
+  migration history and no Account table counts as never migrated only if this installation never
+  recorded its migrations as complete. Otherwise it is damaged, and refused. Likewise, a missing
+  database volume establishes nothing once the database was created.
+
+  **A damaged installation is not discarded.** Restore what it lost, or remove it by hand, with care,
+  using the Compose command `status` prints: `docker compose … down --volumes`. Then remove its two
+  directories. That decision is yours, not the installer's.
+- **It holds the Accounts still while it decides and removes** (`account-fence.sh`). In one
+  transaction, it takes the migration runner's lock and an exclusive lock on the Account and owner
+  tables. Nothing can add an Account or an owner, or start a migration, until PostgreSQL itself is
+  removed. A write already under way finishes first, and is then counted.
+- It keeps the image. Remove it with `docker image rm` once nothing uses it.
+- It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
+  could let two runs both believe they hold it.
+
+#### Release compositions
+
+`COMPOSITION=release` with `RELEASE=<version>` installs a published release (ADR 0102 §4), from a clean
+checkout of its commit.
+
+**Before anything is made,** the installer verifies the release against the release server, never
+against local git references:
+- **the checkout's own files state that version;**
+- **the server's tag and branch:** `git ls-remote` shows the tag `v<version>` (peeled, if it is
+  annotated) and the branch `release/v<version>`, both at the checkout's commit. git's own
+  configuration is ignored for this: no `insteadOf`, credential helper or certificate override
+  applies, and only HTTPS, with certificates verified, is allowed;
+- **the published release itself:** it must not be a draft, which is never installable. Its
+  package-train manifest (`ekklesia-package-train.json`) must name that version and commit, and say
+  it was built from unmodified source.
+  - The release and its manifest are read by `scripts/release-metadata.mjs`, in the Node image
+    `deploy/Dockerfile` pins by digest, on the host's own network.
+  - It sends no credential, reads at most 1 MiB of each, refuses a malformed answer, and follows a
+    redirect only within the same server. It gives up on a connection idle for 30 seconds, and on
+    the whole read if it takes longer than 2 minutes.
+  - It downloads the manifest from the server's own download path, never from an address a response
+    names.
+- **a prerelease** needs `PRERELEASE=yes`. Promoting it later (unticking the flag) changes nothing for
+  an installation.
+
+**Releases are not independently signed: trust ends at the release server and its TLS** (#204). The
+installer says so whenever it verifies one.
+
+**A re-run verifies the release again,** so the release server must be reachable. The composition
+recorded in `<ETC_ROOT>/<instance>/composition` (the version, commit, manifest digest and release
+repository) must match. A different release is an upgrade, which this release of the installer
+refuses. So is changing an installation's kind.
+
+**The release repository is part of the composition.** A re-run without `RELEASE_REPOSITORY` keeps
+the recorded one. A different one is refused before anything is contacted: an ordinary run never
+changes an installation's trusted release source. `RELEASE_CA_FILE` may change, for a renewed CA,
+and TLS verification stays on.
+
+The image is built with the release's version and commit. Doctor reports `Release <version>`.
+
+#### Development builds
+
+The image is labelled `org.ekklesia.build=development`, and the record calls its composition
+`development`. Doctor reports `Development build, not a release`, so an installation made this way
+reports `READY WITH WARNINGS`, never `READY`. It is not for production, and a development installation
+never becomes a release one.
+
+A development build is only of a development line, a checkout whose files state a `-development`
+version. **A release commit is refused as a development build:** install it as a release, verified.
+
+#### First use: the initial owner, the breach check, and first modules
+
+ADR 0102 §8. The installer asks, and records, two first-use answers before anything is made:
+- **`OWNER_EMAIL`**, the address the initial owner is bootstrapped with. It is kept as a record of
+  the bootstrap, and an install run never changes it; the owner's Account email may still change
+  later, in the Dashboard.
+- **`PASSWORD_BREACH_CHECK`**, off unless you choose it. On a terminal it first says what the check
+  sends, and to whom. An install run keeps the recorded answer and refuses another one. Change it
+  only with `ekklesia-install configure --password-breach-check <value>`, which writes `ekklesia.env`
+  and the record, and recreates the API.
+
+**First modules are optional:** Core installs with none.
+- **Pinning:** each is pinned (`MODULE_1` to `MODULE_9`) by its id, version, target, repository and
+  the SHA-256 of its package, copied from the module's release. Add `prerelease` to accept one the
+  release marks as a prerelease.
+- **Eligibility:** only a reviewed first-party module is installed. The module, with that
+  repository, must be in `deploy/module-catalog` of the commit being installed; the catalog changes
+  only in a reviewed pull request.
+- **Before anything is made,** each package is fetched from its module's own release (never a
+  draft) by `scripts/module-package.mjs`. That helper runs in the same pinned Node image as the
+  release check, with HTTPS validated and no credential, and reads at most the format's 256 MiB.
+  Its SHA-256 must be the pin's.
+- **Then, right after the image is built, and so before the first migration plan,** the image's own
+  verifier checks each package again and extracts it. The package's identity, from its own files,
+  must be the pin's. It is installed into module storage as [Installed modules](#installed-modules)
+  describes.
+- **The selection is always recorded,** in `<ETC_ROOT>/<instance>/modules`, an empty one too
+  (`selection=0`). It holds each pin, and each package's identity: the SHA-256 of its
+  `ekklesia.package.json`. The pins are recorded before the first package enters module storage, and
+  from then on never change in an install run: changing modules is not in this release of the
+  installer.
+- **Every run verifies the exact inventory:**
+  - the record complete, with a package entry for every pin;
+  - module storage holding exactly the recorded modules;
+  - each installed module's every file checked against its recorded package metadata, by the image's
+    own verifier (`verify-module-package.js --installed`).
+
+  A missing or incomplete record, an unexpected module, and a changed, missing or added file are each
+  refused. The installer never repairs, replaces or adopts module storage.
+
+**The initial owner comes last,** only after Doctor's required checks have passed.
+- The installer runs `create-initial-owner.js` for `OWNER_EMAIL`, after saying whether the breach check
+  sends anything.
+- **The password** goes from your terminal (a hidden prompt), or from the installer's standard input
+  when unattended, straight to that command. The installer never reads it. It is never in an
+  argument, the answers, the environment, a record or a log, and no other command the installer runs
+  can read its standard input.
+- **No password given:** the installation stays healthy, the owner step stays pending, and the
+  install exits 3. A later run resumes it. No default password is ever made.
+- **Once the owner's bootstrap has completed,** a run never asks for a password, or runs the command,
+  again. An Account that already exists for the address is adopted, as the command does.
+
+**Interrupted, each part resumes safely:**
+- **First modules never resume with other packages.**
+  - Every package is verified and extracted first, with module storage untouched. A run stopped
+    there, or a package the verifier refuses, installs nothing, so the pins may still be corrected.
+  - Then the pins, and each package's identity, are recorded, before the first package enters module
+    storage. From that moment every run must give exactly those pins.
+  - A module already in storage counts as installed only if every file is the recorded package's,
+    by the same check. Storage that holds anything else is refused.
+- **The initial owner:**
+  - Killed before the command ran, the owner step is still pending, and the next run asks again.
+  - Killed after the owner was created but before the step was recorded, the next run finds the
+    bootstrap complete and asks for nothing.
+  - A failure part-way through creating the owner leaves an Account the command adopts on the next
+    run, without a password.
+  - The password is never kept: a resumed run asks for it only if the Account still has to be created.
+- **`configure`** first applies the installer's own safeguards: both directories, and every Docker
+  resource of the project, must be this installation's. It then writes `ekklesia.env`, then the
+  record, then recreates the API, each only if not yet done, and confirms the API runs with the new
+  setting. A Docker listing or inspection that fails stops it, with nothing changed: it is never read
+  as "no API".
+  - Interrupted, an install run refuses before changing anything, saying a configure run was
+    interrupted. It does so whether `ekklesia.env` and the record disagree, or agree while the running
+    API still has the previous setting.
+  - Running `configure` again with the same value finishes it.
+
+### Networking: a proxy, host names of their own, and exposure
+
+How browsers reach an installation is chosen when it is installed, and kept (ADR 0104, ADR 0102 §7).
+The networking answers are recorded in `<ETC_ROOT>/<instance>/network`. An install run never changes
+them; one that omits them uses the recorded ones.
+
+- **`PROXY=none`** (the default, and every installation made before this): nothing is published. The
+  API and its health checks run on Docker's networks only. A proxy can be connected later.
+- **`PROXY=existing`: a reverse proxy you already run.** The installation never joins your proxy's
+  network: object storage's own endpoints answer any container on a network it is on (#357).
+  Instead, it keeps an internal network of its own, `ekklesia-<instance>_ingress`:
+  - only the API and object storage are on it, as `api.ekklesia-<instance>` and
+    `object-storage.ekklesia-<instance>`: names of their own, so one proxy can serve several
+    installations, each part within DNS's 63-character limit;
+  - you connect **only your proxy** to it, at the one address the installer printed, which Docker
+    never hands to anything else: `docker network connect --ip <address> ekklesia-<instance>_ingress
+    <your proxy's container>`. The API trusts that address alone to say who the client is;
+  - the installer writes your proxy's routes to `<ETC_ROOT>/<instance>/routes/Caddyfile`, from
+    `Caddyfile.example` or, with split origins, `Caddyfile.split.example`, with the installation's
+    CA beside them as `ca.crt` for the routes to object storage. For Caddy, import the file and make
+    the CA readable at the path it names. Another proxy must do what they do
+    ([Behind an existing reverse proxy](#behind-an-existing-reverse-proxy));
+  - its subnet is a /24 of `10.249.220.0`–`10.249.249.0`, chosen clear of every network and route
+    on the host, and recorded.
+- **`ORIGINS=split`** serves the Dashboard on `DASHBOARD_HOSTNAME` and the API on `HOSTNAME`
+  ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). The installer sets the
+  identity settings ADR 0045 asks for.
+
+**A host name of its own (#138).** Two installations on one host name sign each other out. Before
+anything is made, every host name of a new installation, in any role (API, storage, Dashboard), is
+compared with every host name of the other installations **under the same configuration root**: the
+instances the installer made there, and a manually configured deployment's `env/ekklesia.env` at the
+root itself. A used one is refused. Installations under other roots or on other hosts are not known
+to it. A registry it cannot read fails closed. The host names are claimed under a lock, so two
+installations started at once cannot both take one, and discarding an installation releases them.
+
+**Private, or public by name.**
+- **`PRIVATE=yes`** (the default): served on private networks only. On every run the installer checks
+  that nothing of the installation publishes a port or uses the host's network. With
+  `PROXY=existing` it also checks the proxy connected at its address: it must listen only on private
+  addresses. A port bound to every address passes only when every address of the host is private.
+  Otherwise the run stops and says which address is public.
+- **`PRIVATE=no`** makes a proxy path public, which needs `PUBLIC_HOSTNAMES` naming exactly the
+  installation's host names. It is checked on every run, and refused when nothing is public.
+- A database port, or an infrastructure or administrative endpoint, is never published, in any mode.
+
+**Readiness, reported at the end of every install run:**
+- **Local readiness:** through your proxy at its ingress address, over HTTPS with the certificate
+  verified (`PROXY_CA_FILE` for a private CA). The Dashboard must name the API's origin, and the API
+  must report itself ready, with its database. A proxy not yet connected is reported with the command
+  that connects it.
+- **Externally verified:** from the host, by the installation's host names, with public trust. When
+  that cannot succeed from the host (the names do not resolve here, or the path to your proxy is
+  managed elsewhere), it says *not verified externally* rather than reporting the installation
+  unreachable.
+
+### First boot
+
+1. **Get the image.** Build it ([Building](#building)) or pull it, and set `EKKLESIA_IMAGE` in
+   `deploy/.env`.
+2. **Create the TLS material**, as root:
+
+   ```sh
+   sudo sh deploy/scripts/init-tls.sh /etc/ekklesia/tls
+   ```
+
+   It creates the CA once and a certificate for each of `postgres` and `object-storage`, gives each
+   key to its server's uid (PostgreSQL 70, SeaweedFS 1000) with mode 600, and prints the exact
+   `EKKLESIA_DATABASE_CA="…"` line. It never overwrites an existing key or certificate and never
+   prints a private key. `ca.key` is needed only to issue certificates: keep a copy offline.
+3. **Generate secrets** with `sh deploy/scripts/gen-secrets.sh`, and paste each line into the file
+   named above it. It prints five different database passwords: the superuser's (`postgres.env`),
+   the owner role's (`migrations.env`), the runtime role's (`ekklesia.env`), the sealer role's
+   (`audit.env`), and the read-only backup role's (`backup.env`).
+4. **Write the env files** from [`env/`](env/), then install each one owned by root with mode 600:
+
+   ```sh
+   sudo install -d -m 755 /etc/ekklesia
+   sudo install -o root -g root -m 600 ekklesia.env /etc/ekklesia/ekklesia.env
+   ```
+
+   `EKKLESIA_IDENTITY_BASE_URL` and `EKKLESIA_IDENTITY_TRUSTED_ORIGINS` are `https://` and your
+   Ekklesia hostname. `S3_DELIVERY_ENDPOINT` is `https://` and your storage hostname. In
+   `migrations.env`, copy `EKKLESIA_DATABASE_TLS_MODE` and `EKKLESIA_DATABASE_CA` from
+   `ekklesia.env`: migrations connect with the same verified TLS.
+5. **Create module storage**, empty, even if you install no module yet:
+
+   ```sh
+   sudo install -d -o root -g root -m 755 /var/lib/ekklesia/modules
+   ```
+
+   `api` and `migrate` refuse to start without it: Compose never creates it for you, so a mistyped
+   path cannot quietly become an empty directory. `EKKLESIA_MODULES_HOST_DIR` in `deploy/.env`
+   moves it.
+6. **Configure the proxy:** copy `Caddyfile.example` to `Caddyfile`, and set `EKKLESIA_HOSTNAME`,
+   `EKKLESIA_STORAGE_HOSTNAME`, and `EKKLESIA_ACME_EMAIL` in `deploy/.env`. Both hostnames must
+   resolve to this host with ports 80 and 443 reachable for HTTP-01, or see [DNS-01](#dns-01).
+7. **Start the data services, provision the database roles, then migrate explicitly:**
+
+   ```sh
+   docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait postgres object-storage
+   bash scripts/provision-database.sh                                   # the owner and runtime roles
+   docker compose run --rm migrations                                   # plan: read-only
+   docker compose run --rm migrations node core/dist/cli/apply-migrations.js
+   ```
+
+   Nothing ever applies migrations automatically: the API never does, and could not (it connects as
+   the runtime role, which cannot change the schema). `migrations` runs only when you run it, as the
+   owner role, and reconciles the runtime role's grants in the same transaction.
+8. **Start everything:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`.
+9. **Check it:** `curl https://<hostname>/api/v1/health/ready` answers `{"status":"ready"}`, and
+   `docker compose run --rm migrate node core/dist/cli/doctor.js` reports `READY` (with warnings
+   for anything optional you left unconfigured, such as email). Its `Database roles` section shows
+   the runtime and owner roles separated, the privileges matching the manifest, and no owner-rights
+   object.
+
+### The initial owner
+
+> **Planned change:** [ADR 0077](../docs/architecture/decisions/0077-administrative-authority-without-a-permanent-owner.md)
+> replaces this command with *initial-administrator enrollment* (same shape, with the password on
+> standard input), and adds a host-side *recovery* command. Existing owners are converted by an
+> explicit migration in the cutover release. Until then, use the command below.
+
+```sh
+docker compose run --rm -it migrate node core/dist/cli/create-initial-owner.js --email owner@example.org
+```
+
+The installer runs this for you, as its last step ([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)).
+
+It prompts for the password with hidden input and never accepts it on the command line. The owner
+is created already verified, so they can sign in before any email relay exists
+([ADR 0035](../docs/architecture/decisions/0035-initial-platform-owner-bootstrap.md)). To supply the
+password from a secret manager instead, pipe it on standard input and use `-T` instead of `-it`.
+
+**The password policy applies**
+([ADR 0101](../docs/architecture/decisions/0101-password-security-policy.md)).
+- **What it needs:** at least 15 characters. A few unrelated words make a good one.
+- **What it refuses:** a commonly used password or pattern, or anything made from the owner's name
+  and email or the installation's domains. The list of common passwords ships in the image and is
+  checked offline; nothing is sent anywhere.
+- **On a terminal,** a refused password is asked for again, with the reason.
+- **From a pipe,** the command stops with the reason, and changes nothing.
+- **If the address already has an account,** no password is asked for: ownership is granted to it,
+  and its password is left as it is. Nor is one asked for once bootstrap has completed.
+- **Exit status:** 0 done; **3** when the Account had to be created and no password was given (an
+  empty entry, or nothing on standard input), changing nothing; 1 anything else.
+- **The domains come from `ekklesia.env`.** The command reads the installation's origins
+  (`EKKLESIA_IDENTITY_BASE_URL` and the others) from it, and stops before asking for a password if
+  one is invalid.
+- **If the image's list of common passwords is damaged,** no password can be checked: the command
+  stops, the API refuses every new password with a `503` while sign-in keeps working, and Doctor
+  reports `identity.password-list` as failed. Pull the release's image again.
+
+### The password breach check (optional)
+
+**Off by default** ([ADR 0101](../docs/architecture/decisions/0101-password-security-policy.md) §6).
+The local policy always applies: length, predictable passwords, and the bundled common-password list.
+When you turn the check on, a password that passes it is also checked against known breaches.
+
+- **To turn it on,** set `EKKLESIA_PASSWORD_BREACH_CHECK` in `ekklesia.env`, or, on an installation
+  the installer made, run `ekklesia-install configure --password-breach-check <value>`. `api` and
+  `migrate` (the initial-owner command) both read it:
+  - `haveibeenpwned`: Have I Been Pwned's range API, reached over the `egress` network;
+  - `https://<your range server>`: your own server, speaking the same protocol at
+    `<address>/range/<prefix>`. Its certificate may come from the installation's private CA, which
+    `NODE_EXTRA_CA_CERTS` already trusts. Keep request paths out of its access logs.
+- **What is sent:** only the first 5 characters of a password's SHA-1 hash, with padding.
+- **If the service is slow or down,** each password is judged by the local policy alone. Doctor's
+  `identity.breach-check` warns, and each such check is recorded as `auth.password.check.degraded`.
+  Account recovery never depends on it.
+- **A malformed value stops the API,** and Doctor reports `PASSWORD_BREACH_CHECK_INVALID`. Only
+  `off`, `haveibeenpwned`, or an `https://` address without credentials, a query, or a fragment is
+  accepted.
+- **Proxies:** the check connects directly, and doesn't use `HTTP_PROXY` or `HTTPS_PROXY`. If this
+  host reaches the internet only through a forward proxy, run your own range server.
+
+### Installed modules
+
+The image contains no modules
+([ADR 0048](../docs/architecture/decisions/0048-generic-image-and-installed-module-storage.md)).
+Installed modules live on the host, in module storage: `/var/lib/ekklesia/modules`, or
+`EKKLESIA_MODULES_HOST_DIR`. Compose mounts it **read-only** at `/var/lib/ekklesia/modules` in `api`
+and `migrate`, which is where `EKKLESIA_MODULES_DIR` points. Ekklesia never writes there.
+Installing, updating, or removing a module never needs a new image, only a restart.
+
+**What belongs there.** One directory per module, each extracted from that module's **Ekklesia
+Module Package**
+([ADR 0049](../docs/architecture/decisions/0049-module-package-v1.md)): one archive,
+`<id>-<version>-<target>.tar.gz`, and the SHA-256 published beside it. A package holds the module's
+generated `package.json`, its manifest, `ekklesia.package.json`, bundled backend code, built browser
+artifacts, migrations, and `THIRD_PARTY_NOTICES`
+([Module development](../docs/module-development/README.md#an-installed-module-is-self-contained)).
+Copying a module's `dist/` alone is not enough. Files are owned by root and readable by everyone
+(directories 755, files 644), so the API's unprivileged user can read them and never change them.
+The digest proves the archive is the one you were given; it does not prove who published it.
+
+**Nothing else belongs there.** Every non-hidden directory must be a valid module, or the API does
+not start. That includes `lost+found`, so if module storage is a file system of its own, mount it
+one level up and point `EKKLESIA_MODULES_HOST_DIR` at a directory inside it. Hidden entries are
+ignored, which is what makes staging possible.
+
+**Changes take effect only at a restart.** A running API never notices module storage changing, and
+never loads or unloads a module while it runs. Change module storage only while the API is stopped:
+it reads browser artifacts from disk as it serves them, so files changed under a running API would
+serve one version's browser code beside another's server code.
+
+The installer installs first modules this way, pinned, from the reviewed catalog
+([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)).
+
+To **install or update** a module, with `<id>` its module id and the package and its `.sha256` in
+the current directory, first **verify** it with the image's own verifier. It checks the archive's
+digest, its safety (no links, special files, or escaping paths), every file's digest, the package's
+identity, target, and Node.js range against this platform, runs the platform's module and migration
+validation, and loads the backend once in a short-lived process with no environment. Only then does
+it write the verified module directory, to a new directory outside module storage:
+
+The backend probe executes the package's server-side code; the verifier container is its isolation
+boundary. Keep the general-purpose `/tmp` mount `noexec`, and give only this one-shot verifier a
+separate executable scratch tmpfs. The mount below is ephemeral, bounded at 1100 MiB (just above the
+package format's 1 GiB expanded limit), `nodev`, `nosuid`, and writable only by the image's
+unprivileged `node` user. `EKKLESIA_MODULE_VERIFIER_SCRATCH_DIR` tells the CLI where that mount is;
+the verifier creates a unique child for each run and removes it on success or failure.
+
+```sh
+mkdir -m 777 staging        # writable by the image's unprivileged user; nothing else is
+docker run --rm --network none --read-only \
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+  --tmpfs /run/ekklesia-verifier:rw,nosuid,nodev,exec,size=1100m,mode=0700,uid=1000,gid=1000 \
+  --cap-drop ALL --security-opt no-new-privileges \
+  -e EKKLESIA_MODULE_VERIFIER_SCRATCH_DIR=/run/ekklesia-verifier \
+  -v "$PWD:/package:ro" -v "$PWD/staging:/staging" \
+  --entrypoint node "$EKKLESIA_IMAGE" core/dist/cli/verify-module-package.js \
+  /package/<id>-<version>-any.tar.gz --sha256-file /package/<id>-<version>-any.tar.gz.sha256 \
+  --extract-to /staging/<id>
+```
+
+Then install the verified directory:
+
+```sh
+docker compose stop api
+# Stage under a hidden name, which discovery ignores, then rename it into place in one step.
+sudo cp -R staging/<id> /var/lib/ekklesia/modules/.incoming-<id>
+sudo chown -R root:root /var/lib/ekklesia/modules/.incoming-<id>
+sudo chmod -R a+rX,go-w /var/lib/ekklesia/modules/.incoming-<id>
+sudo mv /var/lib/ekklesia/modules/<id> /var/lib/ekklesia/modules/.previous-<id>   # update only
+sudo mv /var/lib/ekklesia/modules/.incoming-<id> /var/lib/ekklesia/modules/<id>
+docker compose run --rm migrate node core/dist/cli/validate-modules.js
+docker compose run --rm migrations                                         # plan: review it
+docker compose run --rm migrations node core/dist/cli/apply-migrations.js  # only when the plan is right
+docker compose up -d --wait api
+```
+
+Applying also grants the runtime role exactly the new module's tables, by its prefix: a module's
+tables are reachable only once `migrations` has run with the module installed. Back up before an
+update that brings migrations: migrations are forward-only. A newly installed
+module is enabled unless an administrator disabled it before; set its configuration and grants as
+its documentation says. Keep `.previous-<id>` until the update has proven itself, then delete it.
+
+To **remove** a module, stop the API, delete (or move away) its directory, and start the API again.
+Remove first any module that *requires* it, or the API refuses to start. Removing a module's code
+deletes nothing else. Its tables and rows, its buckets and objects, its enablement, configuration,
+Dashboard placement, and grants all stay. Its applied migration history stays too, and the
+migration plan and Doctor report it as `retained` history for a module that is not installed. That
+is information, not a problem, and it blocks no other migration. To stop a module without removing
+it, disable it instead (`set-module-enabled.js --disable`, [Operator commands](#operator-commands)).
+There is no purge: deleting a module's data is a separate operation that does not exist yet.
+
+To **restore** a removed module, verify and install its package again as above, at the same version
+or a newer one. It
+finds its data, its settings, and its history where it left them. Its history is strict again: a
+package that no longer contains a migration that was applied, or contains one with different
+contents, is refused by the migration plan, so an older version cannot be installed over newer data.
+
+Module storage is installation state: back it up with the database and the buckets.
+
+### Upgrading
+
+1. **Pull or build the new image**, and change `EKKLESIA_IMAGE` in `deploy/.env`. Keep the old tag.
+   Installed modules stay where they are, in module storage.
+2. **Back up** ([Backups](#backups)).
+3. **Check the installed modules against the new platform:**
+   `docker compose run --rm migrate node core/dist/cli/validate-modules.js`. A module whose
+   `compatibility.platform` range excludes the new version fails here, and would stop the API from
+   starting: update it first, or stay on the old image.
+   `docker compose run --rm migrate node core/dist/cli/doctor.js` also names each installed module
+   that does not support the *next* minor release (`modules.compatibility`), before you get there.
+4. **Plan, review, then apply:** `docker compose run --rm migrations` with the new image, then
+   `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`.
+   **Upgrading across migration `core:0017_device_module_audit`: stop the API first**
+   (`docker compose stop api`). 0017 baselines the displays and module decisions that exist when it
+   runs, so they are not reported as missing their records (ADR 0086 §5). One made by the old API
+   after 0017 and before the restart is recorded as an unexplained change, and Doctor's
+   `audit.integrity` then reports it as having no record of its creation. An installation that
+   still runs as the superuser converts first ([Converting an existing installation](#converting-an-existing-installation-to-the-database-roles)).
+5. **Restart on the new image:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`.
+
+**Upgrading to the release whose evaluator reads permission records (ADR 0090, Stage 2 task 16).**
+From this release, a permission whose record is `dormant` or `pending_review` authorizes nobody but a
+platform owner, and a role gives its permissions to its assignees. Earlier releases only kept the
+records. Before upgrading an installation that has run any build with permission records (since
+migration `core:0018_roles_permission_records`), list them with the old image:
+`docker compose run --rm migrations node core/dist/cli/permission-records.js --list` (or, on an
+image without that command, after the upgrade with the new one). Anything listed loses access at
+the upgrade until you recover it
+([Recovering suspended permission records](#recovering-suspended-permission-records)) or an
+administrator reviews it.
+
+**Upgrading to the release with migration `core:0024_account_identifier_alignment` (ADR 0100 §8,
+#273 step 273e).**
+- **It needs a UTF-8 database.** Check `postgresql.encoding` in step 3's Doctor first. On any other
+  encoding, step 4's apply refuses and applies nothing (`Migration execution failed. Migration:
+  core:0024_account_identifier_alignment.`); the database server's log records the reason. Core
+  never converts an encoding; moving the data into a new UTF-8 database is a reviewed backup and
+  restore. The reference deployment's `postgres` creates UTF-8 databases.
+- **Until it is applied,** the new image's Doctor reports the event log's and the audit's
+  protections as changed, and shows 0024 pending (#285). Applying it clears both.
+- **From then on** the database refuses a new Account identifier outside the creation rule, for every
+  role and every import, and no existing identifier is checked or changed.
+
+**Upgrading to the release with the administrative Account reads (ADR 0097, Stage 2 task 19a).** It
+adds no migration and no permission.
+- **`accounts` and `access` are now reserved module ids,** for the Settings sections that follow. A
+  module installed with either id is refused (`MODULE_ID_RESERVED`), and stops the API from starting:
+  step 3's `validate-modules.js` on the new image names it. Remove or rename it before upgrading.
+- **The platform owner can read every Account's name, email, and status** (Accounts directory), and
+  role, grant, and inspection administrators can find one Account by its exact sign-in email. Each
+  read is recorded in the security audit before it is answered, and limited per Account. The limits
+  are kept in the API process: a restart resets them, and replicas do not share them.
+- **A Dashboard tab open across the upgrade** may show Settings as unavailable until it is reloaded;
+  nothing else in it changes. Settings now tells the Dashboard which access features the viewer has.
+
+**Upgrading to the release with migration runner safety (ADR 0084 P3).** It adds no migration. Step
+4's apply now refuses, before anything commits:
+- **a module whose pending migrations change Core's objects** (`MIGRATION_CORE_OBJECTS_CHANGED`),
+  **create an object no module may create** (`MIGRATION_OBJECTS_NOT_ALLOWED`), or **contain
+  transaction control** (`Migration execution failed.`). The error names the module, and never
+  contains SQL. Update or remove that module's package, then apply again;
+- **any run, even with no module migration pending, while a deferrable trigger that isn't Core's
+  exists** (`MIGRATION_OBJECTS_NOT_ALLOWED`, naming the trigger and its table). Remove that trigger,
+  or update the module that created it, then apply again;
+- **a database whose audit protections or grants are broken** in a way the apply cannot repair
+  (`MIGRATION_PROTECTIONS_FAILED`). Step 3's Doctor names the cause in its `audit.*` and
+  `database.*` checks.
+
+An object that Doctor's `database.owner-rights` already reports does not block the upgrade, except a
+trigger on a Core table: the audit's integrity check names it too (`MIGRATION_PROTECTIONS_FAILED`,
+`trigger-unexpected`). Remove it as Doctor says, then apply again.
+
+### Converting an existing installation to the database roles
+
+An installation set up before ADR 0084 connects everything as the bootstrap superuser. It keeps
+working that way, and Doctor's `database.roles` check warns about it, until you convert it. The
+conversion changes ownership and grants only, never data, history, or the audit. Run it with the new
+image, during a maintenance window:
+
+1. **Back up** ([Backups](#backups)).
+2. **Generate three new passwords** with `sh deploy/scripts/gen-secrets.sh`; use its `DATABASE_URL`,
+   `EKKLESIA_MIGRATION_DATABASE_URL`, and `EKKLESIA_SEALER_DATABASE_URL` lines, not its superuser
+   password, which is already set. Put the sealer line in `audit.env`, replacing its `DATABASE_URL`.
+3. **Write `migrations.env`** from [`env/migrations.env.example`](env/migrations.env.example), with
+   the owner URL and the TLS lines from `ekklesia.env`, and install it root-owned with mode 600.
+4. **Change `DATABASE_URL` in `ekklesia.env`** to the runtime role's URL. The running API keeps its
+   old connection until it restarts.
+5. **Provision:** `bash scripts/provision-database.sh`. In one transaction it creates the three roles,
+   gives schema `public` and everything in it to the owner role, and applies the grants. If it
+   refuses, nothing changed: it names the cause.
+6. **Apply migrations as the owner:** `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`.
+   It applies anything pending and reconciles the grants again, which changes nothing new.
+7. **Restart:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`. The API now
+   connects as the runtime role.
+8. **Check:** `docker compose run --rm migrate node core/dist/cli/doctor.js` passes all three
+   `database.*` checks, `audit.privileges`, and `audit.worker`.
+
+**If it goes wrong.** Every step is one transaction or a file change, and the superuser is never
+altered, so there is always a way back:
+
+- **Provisioning or applying failed.** Nothing they did was committed. Fix the cause and run the
+  step again.
+- **The API does not become ready after step 7.** Usually a wrong runtime password in
+  `ekklesia.env`, or a skipped step 5. The API never tries another credential. Fix the file, or run
+  step 5 again, and restart.
+- **You need the old behaviour back.** That is *recovery mode*, below.
+
+### Upgrading an installation already on the roles to the audit worker's own role (ADR 0084 P4)
+
+An installation converted before P4 has the owner and runtime roles, and its `audit` service connects
+as the runtime role. P4 adds the sealer role, and takes sealing away from the API. Grants and a
+credential only: no migration, no data change. During a maintenance window:
+
+1. **Back up** ([Backups](#backups)).
+2. **Write the sealer's credential:** run `sh deploy/scripts/gen-secrets.sh`, take its
+   `EKKLESIA_SEALER_DATABASE_URL` line, and put it in `audit.env` **instead of** the `DATABASE_URL`
+   line there. Keep the TLS lines. `audit.env` stays root-owned, mode 600.
+3. **Change `EKKLESIA_IMAGE`** to the new release and pull it.
+4. **Provision:** `bash scripts/provision-database.sh`. It creates the sealer role and reconciles the
+   grants in one transaction. From that commit the runtime role can no longer seal: an API still on
+   the old image stops sealing (it logs it, and fails nothing else), and records wait for step 6.
+5. **Plan, then apply:** `docker compose run --rm migrations`, then
+   `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`. It reports
+   `Privileges reconciled for the runtime role … and the sealer role …`.
+6. **Restart:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`. The API logs that
+   the audit worker seals; `audit` connects as the sealer role, seals the waiting records, and turns
+   healthy.
+7. **Check:** Doctor's `database.roles`, `database.privileges`, `audit.privileges`, and `audit.worker`
+   pass.
+
+`migrations:apply` before step 4 refuses with `MIGRATION_SEALER_ROLE_MISSING` and changes nothing. An
+`audit.env` still holding the runtime role's `DATABASE_URL` stops the worker from starting, naming the
+variable: it never runs with the API's credential. The worker checks the role it actually connected as
+before it starts either job, so a credential that reaches the owner, the runtime role or a superuser is
+refused whatever its URL says.
+
+### Recovery mode
+
+Recovery mode is a deliberate, temporary step, never a fallback: nothing in Ekklesia ever switches
+to the superuser on its own (ADR 0084 §7).
+
+**Trusted local administrative access comes first.** The `postgres` container's own socket trusts
+local connections (`deploy/postgres/pg_hba.conf`): anyone who can `docker compose exec` into it is
+the superuser already, which is host root (trust boundaries W11). Inspect and repair through it,
+with no password and nothing over the network:
+
+```sh
+docker compose exec postgres sh -c 'exec psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB"'
+```
+
+Provisioning runs this way too.
+
+**Only when the API itself must run as the superuser:**
+
+1. **Enter it.** Stop the API.
+   - **On an installation whose superuser has no network password** (the installer removes it after
+     initialization, ADR 0102 §6, trust boundaries §10.4), first give it a temporary one through the
+     socket. `\password` asks for it with hidden input, and sends only a verifier:
+
+     ```sh
+     docker compose exec -it postgres sh -c 'exec psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -c "\\password $POSTGRES_USER"'
+     ```
+
+   - **On an installation made before that,** the password is the one in `postgres.env`.
+
+   Then write the superuser's URL as `DATABASE_URL` in `ekklesia.env` by hand, and start the API.
+2. **While it lasts:** the installation behaves as it did before the conversion. Doctor's
+   `database.roles` check **fails** on a converted installation that connects as a superuser, on
+   every run, so it can never read as ready.
+3. **End it:**
+   1. Repair the cause (`bash scripts/provision-database.sh` is idempotent).
+   2. Put the runtime role's URL back, and restart.
+   3. **Remove the temporary password again**, through the socket, so no network credential for the
+      superuser stays behind:
+
+      ```sh
+      docker compose exec postgres sh -c 'exec psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -c "ALTER ROLE \"$POSTGRES_USER\" PASSWORD NULL"'
+      ```
+
+   4. Confirm Doctor passes.
+
+Note in the installation's records that recovery mode was used, and when.
+
+**Upgrading to a release with the security audit (migration `core:0011_security_audit`):** the
+migration creates the audit store, imports the existing authorization history into it (marked
+imported), and freezes the old `ekklesia_core_authorization_audit` table, which stays readable. Once
+the API runs, it seals the imported records within seconds. Afterwards, `audit-verify.js`
+([Operator commands](#operator-commands)) should report no problem, and Doctor gains four
+`audit.*` checks. See [the security audit](../docs/development/security-audit.md) for what it does
+and does not yet establish.
+
+**Upgrading to a release with authentication records (migration `core:0012_security_audit_capture`):**
+the migration adds functions and triggers only, no table or column. From then on, sign-ins, password
+changes and reset requests, verifications, and changes to Accounts are recorded in the security audit
+by triggers in the same transaction, so **a sign-in fails if its record cannot be written**, exactly as
+a grant change already does. Failed sign-ins, sign-outs, and refused tokens are recorded after the
+response, best effort. Every API response carries an `X-Request-Id`; quote it when reporting a
+problem.
+
+**Upgrading to a release whose `compose.yaml` checks PostgreSQL over TCP (issue #177):** the health
+check changed from the Unix socket to `127.0.0.1`, so step 5 recreates the `postgres` container once.
+PostgreSQL restarts as it would for any restart, on the same data volume; nothing else is needed.
+The old check could call a fresh volume's temporary first-start server ready before the database
+existed. Only a brand-new installation was exposed, and only for anything that used the socket.
+
+**Upgrading to a release with Dashboard page addresses (ADR 0057):** compare your `Caddyfile` with
+the new `Caddyfile.example` (or `Caddyfile.split.example`). Each gains a `@dashboardPage` matcher
+and `handle` block that forward every top-level path shaped like a module id — `/settings`,
+`/account`, and each installed module's page such as `/signage` — to the API, which answers with
+the Dashboard page where one exists and its sanitized `404` elsewhere. Without it the Dashboard still
+opens at `/`, but refreshing or bookmarking any other Dashboard page is the proxy's `404`. Reload the
+proxy after editing it. Installing or removing a module needs no proxy change.
+
+**If the API refuses to start because of a module.** The API's log and
+`docker compose run --rm migrate node core/dist/cli/validate-modules.js` name the module, what it
+requires (`MODULE_PLATFORM_INCOMPATIBLE` or `MODULE_SDK_INCOMPATIBLE`), and what is running. Nothing
+of that module has run, and nothing has been written. Either go back to the previous image, or
+install a release of the module that supports this platform, or remove the module's directory from
+module storage (its data, settings, and grants are kept, and come back with it). Disabling it does
+not help: compatibility is checked before enablement.
+
+A module can also be compatible and still fail to load, register, or start, for example when its
+server entrypoint declares another version than its manifest. Doctor never loads module code, so
+it cannot see this. The API then prints which module, a fixed code, and the phase, one line each:
+`Module example: MODULE_RUNTIME_VERSION_MISMATCH (load).` Update or remove that module's package,
+then start the API again.
+
+### Rolling back
+
+Set `EKKLESIA_IMAGE` back to the previous tag and run `up -d --wait` again. That is enough only when
+the upgrade applied no migrations (the plan in step 4 showed none pending). Migrations are
+forward-only. If any were applied, restore the backup taken in step 2 before starting the previous
+image, because it was not built for the newer schema. Module storage is not part of the image, so a
+rollback does not change installed modules: remove (or downgrade) any module that requires the newer
+platform first. A manifest version 10 module, for example, requires 0.2.10 or later.
+
+**Rolling back past the security audit (`core:0011_security_audit`).** That migration cannot be
+undone, and **writable rollback onto the migrated database is not supported**. The previous image
+runs against it, but its grant and owner changes fail: it records them in the old authorization
+audit table, which the migration froze, so nothing changes unrecorded. Never disable that table's
+triggers to work around this: nothing would import what the previous release then wrote. To go back,
+**restore the backup taken in step 2** (everything written since, and its audit records, is discarded
+together), or roll forward with a fix. Upgrading the restored installation again imports its
+authorization history afresh. See [the security audit](../docs/development/security-audit.md#upgrade-and-rollback).
+
+**Rolling back past the strict audit privileges (`core:0016_security_audit_strict_privileges`,
+ADR 0084 P2).** The previous image still records changes against the migrated database, but its
+sealer stops, because the append function is no longer the one it was built with, and its Doctor
+fails `audit.capture`. Its `migrations:apply` refuses the database (`MIGRATION_UNKNOWN_APPLIED`)
+and changes nothing. `docker compose up` never runs `migrations` or `provision`, which are behind a
+profile. **Do not run the previous image's `provision`** against it: its provisioning SQL applies
+the previous release's grants, which gives the runtime role back a direct insert of audit records and
+an update of the restore marker. If that happened, roll forward, and run this image's provisioning or
+`migrations:apply` again; either revokes both. Otherwise restore the backup taken in step 2.
+
+**Rolling back past the backup role (ADR 0102 §6, slice S1a).** It needs no migration, so the
+previous image runs. But that image's Doctor doesn't know the backup role: its `database.privileges`
+check reads the role's `CONNECT` as an unexpected grant, and fails. Its `provision` would revoke that
+`CONNECT` without removing the role.
+- **Prefer restoring the verified restore point the upgrade took before it changed anything**, which
+  the installer's upgrade takes (ADR 0102 §5, slice S9), or **rolling forward** with a fix.
+- **Until S9,** if the previous image must run: remove the role as the superuser through the socket
+  (`DROP ROLE "<POSTGRES_DB>_backup"`), take `backup.env` away, and confirm the previous image's
+  Doctor passes. Provision again once you upgrade.
+- **Never run with Doctor failing** as the way to roll back.
+
+**Rolling back past account status (`core:0019_account_status`, ADR 0088 §9).** The previous image
+runs and signs active Accounts in. A deactivated Account still cannot sign in: the database refuses
+its session, which the previous image reports as an error rather than a refusal. Its protection check
+fails on the session table's new trigger, so **its sealer stops** and nothing is sealed until you
+roll forward. Its `migrations:apply` refuses the database and changes nothing. **Do not run its
+`provision`**: it revokes the runtime role's `SELECT` on account status, after which this image
+refuses every signed-in request (`503`) until provisioning or `migrations:apply` restores it. Roll
+forward, or restore the backup taken in step 2.
+
+**Rolling back past the evaluator that reads permission records (ADR 0090).** It adds no migration,
+so the previous image runs as before. Its evaluator ignores the records and roles: a grant holder
+of a suspended permission is allowed again, and access given only by a role stops. Roll forward to
+restore both.
+
+**Rolling back past permission-record recovery (`core:0020_permission_reactivation`, ADR 0089
+§7).** The previous image runs and is ready, and leaves recovered records as they are. Its protection
+check fails on the replaced capture function, so **its sealer stops** and nothing is sealed until you
+roll forward. Its `migrations:apply` refuses the database and changes nothing, and it has no recovery
+command. 0020 adds no object and no privilege, so its provisioning changes nothing of it. Roll
+forward, or restore the backup taken in step 2.
+
+**Rolling back past authorization administration (`core:0021_grant_expiry_change`, ADR 0091
+§10).**
+
+- **What the previous image does.** It runs and is ready. Its start does not declare
+  `core.authorization.roles.manage` or `core.authorization.roles.assign`, so it makes both
+  `dormant`, and nobody but an owner holds them.
+- **Its sealer stops.** Its protection check fails on the replaced capture function, so nothing is
+  sealed until you roll forward.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing. 0021 adds
+  no object and no privilege, so its provisioning changes nothing of it.
+- **Rolling forward.** This image's start holds the two permissions for review rather than
+  reinstating them. Return them with
+  `permission-records.js --reactivate --core`
+  ([Recovering suspended permission records](#recovering-suspended-permission-records)), or restore
+  the backup taken in step 2.
+
+**Rolling back past access inspection (ADR 0092, task 17b).** It adds no migration, so the
+previous image runs as before. Its start does not declare `core.authorization.access.inspect`, so
+it makes it `dormant`, and nobody but an owner can inspect access. Rolling forward holds it for
+review. Return it with `permission-records.js --reactivate --core`
+([Recovering suspended permission records](#recovering-suspended-permission-records)).
+
+**Rolling back past permission review (`core:0022_permission_declaration_accept`, ADR 0093 §6).**
+- **What the previous image does.** It runs, and suspends no Core permission, because it declares the
+  same ones. Its protection check fails on the replaced capture function, so **its sealer stops**
+  until you roll forward.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing.
+- **Accepted expansions stay approved.** It has no start-fresh or accept-expansion command.
+- **0022 adds no object and no privilege.**
+- **To recover,** roll forward, or restore the backup taken in step 2.
+
+**Rolling back past scoped delegation (ADR 0095, task 18b).** It adds no migration, so the previous
+image runs, and **audit compatibility is not authorization compatibility**:
+- **Its audit keeps working.** It verifies and seals the chain this release wrote, including
+  `permission.management.restored` and a held permission's records. That is all a successful
+  verification proves: it is not evidence that this release's authorization guarantees survive.
+- **Its authorization is the previous release's.** Rolling back removes the safeguards this release
+  added:
+  - **The startup hold:** a permission the previous image records first approves its whole
+    declaration, even where that restores preserved scoped management.
+  - **The installed-owner rule:** a grant or assignment at a scope type no installed module owns
+    counts again.
+  - **Confirmed listings:** its scoped listings follow its own rules.
+
+  A type this release held stays pending: the previous image approves nothing pending.
+- **Before you roll back, assess** the scoped grants and assignments, and the module inventory. In
+  particular, look for modules removed since, and for preserved management at a module's scope
+  types. Revoke what should not return under the previous rules.
+- **Rolling back is not security-equivalent** to running this release. Roll forward when you can.
+
+**Rolling back past relationship grants (`core:0023_relationship_grants`, ADR 0096 §9).**
+- **What the previous image does.** It runs and is ready. Without this release's module service, no
+  module writes or revokes a relationship grant; a module that needs one answers as on any Core without
+  it (the template answers `501`).
+- **Its sealer stops.** Its protection check fails on the two replaced capture functions, so nothing
+  is sealed until you roll forward. Its verifier still finds the chain intact, but counts relationship
+  grants as having no record of their creation, a warning.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing. 0023 adds no
+  privilege.
+- **Audit compatibility is not authorization compatibility.** The previous image knows no
+  relationship-grant flag: **it honours every relationship grant, whatever its permission's approved
+  declaration**, so a grant this release kept but no longer counts (its flag withdrawn, or never
+  accepted) counts again under it. **Before you roll back,** list the relationship grants of
+  permissions whose flag is not approved (`ekklesia_core_grant` rows with `source_kind =
+  'relationship'` and no revocation, against `ekklesia_core_permission_record.approved_relationship_grantable`),
+  and revoke what should not count, or accept that it will.
+- **To recover,** roll forward: every approved flag is kept, and recovery approves none. Or restore
+  the backup taken in step 2.
+
+**Rolling back past Account identifier alignment (`core:0024_account_identifier_alignment`, ADR
+0100 §8).**
+- **What the previous image does.** It runs and is ready; its Better Auth creates Accounts as before,
+  and their identifiers meet the creation rule, which stays in force: the database refuses a new
+  identifier outside it, whichever image runs.
+- **Its sealer stops.** Its protection check fails on the two replaced capture functions and on the
+  creation rule's trigger, which it doesn't know, so nothing is sealed until you roll forward. Its
+  verifier still finds the chain intact.
+- **Its Doctor fails `database.owner-rights`,** naming the creation rule's trigger and function as
+  objects Core doesn't ship, and can't establish its capture finding.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing. 0024 adds
+  no privilege.
+- **To recover,** roll forward: nothing is applied again, and every check passes. Or restore the
+  backup taken in step 2.
+
+**Rolling back past the administrative Account reads (ADR 0097 §16, task 19a).** It adds no
+migration, so the previous image runs and is ready.
+- **Its audit keeps working.** It seals and verifies the chain this release wrote, the
+  `account.lookup` and `account.directory.read` records included, and its protection check passes.
+- **The routes and their limits go,** and its Dashboard reads Settings as before.
+- **A module named `accounts` or `access`** that this release refused starts again under it.
+
+**Changing an Account's status** (ADR 0088): `docker compose run --rm migrations node
+core/dist/cli/account-status.js --deactivate --account <account-id>` (or `--reactivate`). It runs as the
+owner role, in the `migrations` service. Deactivation ends the Account's sessions at once; it refuses
+the last active platform owner. Settings → Accounts shows the platform owner this exact command for
+one Account, to copy and hand to the host operator; nothing in the Dashboard runs it. It builds the
+command only for an id that begins with a letter or a digit and holds only letters, digits, `.`, `_`,
+`:`, and `-`, as every id this platform creates does. For any other id it shows no command, and the
+host operator finds the Account by its sign-in email instead. Such an id is named on the host by its
+encoded form, never typed literally: `--account-encoded <encoded>` in place of `--account`, where
+`<encoded>` is the part of the Account's Dashboard address after `~/` (ADR 0100 §8). The bootstrap
+command takes `--user-id-encoded` and `--confirm-user-id-encoded` likewise, and `events:retry` and
+`events:skip` take `--stream-account-encoded`, which `events:list -- --streams` shows.
+
+**Rolling back past roles and permission records (`core:0018_roles_permission_records`,
+ADR 0087 §9).** The previous image runs against the migrated database and is ready. It writes none of
+the new tables, and its own grant changes are recorded as before. Its Doctor fails
+`database.privileges` and `database.owner-rights`, naming the new objects, and its `migrations:apply`
+refuses the database (`MIGRATION_UNKNOWN_APPLIED`) and changes nothing. **Do not run its
+`provision`**: it revokes the runtime role's grants on the new tables, and this image's startup
+comparison of permission records then fails until you roll forward. While the previous image runs,
+nothing checks the new tables' triggers. Roll forward (this image's provisioning or `migrations:apply`
+restores every grant), or restore the backup taken in step 2.
+
+**Rolling back past the audit worker's own role (ADR 0084 P4).** P4 adds no migration, so the
+previous image runs against the database, and still records changes. Under P4's grants its sealer
+and its checkpoint worker cannot claim, so nothing is sealed or signed until you go one way or the
+other:
+
+- **Roll forward** (preferred): put the new image back and `up -d --wait`.
+- **Roll back deliberately:** with the previous image, run its `migrations:apply`
+  (`docker compose run --rm migrations node core/dist/cli/apply-migrations.js`). It succeeds and
+  reconciles the previous release's grants: the runtime role regains link `INSERT`, the sealer's
+  progress columns, and the re-baseline, claim, and checkpoint functions, and the sealer role loses
+  its grants. The previous release then seals in the API again. **That reopens the P2–P4 interim**
+  ([the security audit](../docs/development/security-audit.md#upgrade-and-rollback)); it is never
+  done for you, and this release's Doctor fails `audit.privileges` and `database.privileges` while it
+  lasts. Put the runtime role's `DATABASE_URL` back in `audit.env` for the previous image's worker.
+- **Return to P4:** with the new image, run provisioning or `migrations:apply`; either restores P4's
+  grants exactly.
+
+### Recovering suspended permission records
+
+Every API start compares the installed software's permissions with Core's permission records (ADR
+0087). **One start with a different set decides:**
+- a rollback to an older image that does not declare a newer Core permission;
+- an empty or missing module mount;
+- an instance started with the wrong `EKKLESIA_MODULES_DIR`.
+
+Each makes the permissions it does not see `dormant`, and they come back only as `pending_review`. While a permission is suspended, **nothing new can be given that involves it, even by an owner**.
+That covers a grant, an assignment, an extension, or unarchiving a role (`409`, naming the permission;
+ADR 0091 §5). Access held before the suspension is kept, and works again once it is recovered.
+From task 16 on, a permission that is not `active` authorizes nobody, and that can include the very
+permission an administrator needs to review it. This command is the way back that depends on nothing
+it repairs (ADR 0089). It needs no Account, no permission, and no platform owner.
+
+**Where to see what waits.** An administrator with `roles.manage` sees each waiting permission in
+**Settings → Roles & Access → Permission review**, with the commands that apply to it, ready to copy.
+The Dashboard never runs them. On the host, `docker compose run --rm migrate node core/dist/cli/doctor.js`
+lists the same permissions under **Permission review** (`permissions.review`), each with its first
+command and its review link, as information that never affects readiness. Set
+`EKKLESIA_DASHBOARD_ORIGIN` for the links to be absolute.
+
+**Before you run it:**
+1. **Fix the cause first.** Put the module mount back, or run the image you mean to keep, on every
+   instance. Recovery does not stick: the next start with the old set makes the permissions dormant
+   again (and records that).
+2. **Stop any instance that still runs with the other set**, so it cannot start again behind you.
+3. **Run it in the `migrations` service of the same image and Compose files as the API.** It reads
+   the same `EKKLESIA_MODULES_DIR`, and it needs the owner role's credential, which only that service
+   holds. It refuses the runtime role's.
+
+**Then:**
+
+```sh
+cd deploy
+# 1. See what is suspended, and what recovery would do with each (read-only):
+docker compose run --rm migrations node core/dist/cli/permission-records.js --list
+# 2. See exactly what one selection would change, changing nothing:
+docker compose run --rm migrations node core/dist/cli/permission-records.js --reactivate --core --dry-run
+# 3. Recover it: Core's own permissions, a module's (--module <id>), or one (--permission <id>):
+docker compose run --rm migrations node core/dist/cli/permission-records.js --reactivate --core
+# 4. Confirm: the listing no longer names them, and Doctor is ready.
+docker compose run --rm migrations node core/dist/cli/permission-records.js --list
+docker compose run --rm migrate node core/dist/cli/doctor.js
+```
+
+**What to expect.** Each recovered permission is listed on its own line:
+- `active` under what its approved and its current declarations have in common, with its baseline
+  and how many scope types and `implies` targets it keeps;
+- what was **dropped**, because the installed software no longer declares it;
+- what is **left pending** until accepted with `--accept-expansion` (below), because it is declared now
+  and was never approved.
+
+Each is recorded in the security audit as `permission.reactivate`, by the `operator`. A permission
+the installed software does not declare is listed under "Left as they are" and stays dormant. A second
+run changes nothing.
+
+**Warnings:**
+- **It never widens access.** It approves nothing the installed software adds (a new `implies` target,
+  a new scope type, a looser baseline); accepting that is a separate decision (below). It never
+  grants, assigns, or edits a role.
+- **What it drops stays dropped.** If the current declaration is narrower than what was approved, the
+  narrower one is what becomes active. Nothing in the command gives back the difference. Run the dry
+  run first, and recover only with the image and modules you mean to keep.
+- **There is no "everything".** Name Core, each module, or each permission.
+- **It can restore Core's scoped management.** If it approves a scope type again, the management
+  preserved there returns. The dry run counts it (*Core management can return with a scope type*,
+  below).
+- **If it says the records are in use**, an API instance is comparing them at startup. Nothing changed;
+  run it again. If it says the database is not migrated, run `apply-migrations.js` first.
+
+### Starting a permission fresh, and accepting an expansion
+
+These are ADR 0076 §11's other two host decisions (ADR 0093). An administrator sees what waits, and
+which of these apply, in **Settings → Roles & Access → Permission review**, which gives each one's
+dry run and command to copy. The operator makes the decision here.
+- **Same transaction and owner check** as the recovery above.
+- **Named permissions only:** each takes `--permission` (repeatable), and refuses `--module` and
+  `--core`.
+- **All or nothing.** If any permission is refused, nothing changes. Run each with `--dry-run` first.
+
+```sh
+cd deploy
+# Start fresh: remove a suspended permission from every role, revoke its grants, then make it
+# active with no holders. Assignments keep their roles.
+docker compose run --rm migrations node core/dist/cli/permission-records.js --start-fresh --permission <id> --dry-run
+docker compose run --rm migrations node core/dist/cli/permission-records.js --start-fresh --permission <id>
+# Accept an expansion: approve what an active permission's module now declares, exactly as pending.
+docker compose run --rm migrations node core/dist/cli/permission-records.js --accept-expansion --permission <id> --dry-run
+docker compose run --rm migrations node core/dist/cli/permission-records.js --accept-expansion --permission <id>
+```
+
+- **Starting fresh is refused:**
+  - while another permission's approved declaration implies it, whether that permission is active
+    or suspended, because its holders would hold it again;
+  - unless it is suspended and declared by the installed software;
+  - unless the declaration it would become active under is `restricted`. With an `authenticated` or
+    `public` baseline, every signed-in Account or everyone holds it with no role or grant, so it
+    cannot be left without holders. Reactivate it instead, or start it fresh after installing a
+    version that declares it `restricted`: reactivation approves the stricter baseline. The review's
+    `affects.baseline` shows which applies, and `hostActions` offers `start-fresh` only when it
+    would be accepted.
+- **"No holders" means through a role or a grant.** Platform owners still pass through the bypass, and
+  a paired display holding it as its own permission is untouched.
+- **What starting fresh records:** a `role.update` per role and a `grant.revoke` per grant, then
+  `permission.reactivate` and `permission.dormant.purge`, all by the `operator`.
+- **Accepting is refused:**
+  - if the installed software declares anything other than what is pending (start the API with it
+    first);
+  - if the expansion would imply a permission that is suspended or not yet recorded.
+- **What accepting records:** `permission.declaration.accept`, with the live references naming it
+  and the Accounts that hold it, directly or through what implies it. Every one of them gains what it
+  adds, at once. The dry run prints the same counts.
+- **Core management can return with a scope type (ADR 0095 §3).** Reactivating, starting fresh, or
+  accepting an expansion can be the first approval of a module's scope type. Each one, dry run
+  included, then prints a `Core management (roles.assign, grants.manage)` line. The line counts the
+  preserved scoped management that returns at the newly approved types:
+  - the Accounts that regain delegable management;
+  - the grants and assignments of each management permission;
+  - the Accounts that regain it only through relationship grants;
+  - the sources that stay ineffective: archived roles' assignments and deactivated Accounts.
+
+  It names no Account and no scope. Starting fresh does **not** discard this management: revoke it
+  separately if it should not return. Each operation that restores any records one
+  `permission.management.restored`, with the counts.
+- **Neither can be undone by a command.** Restore the backup taken before, if needed.
+
+### Backups
+
+Slice 6 adds the scheduled backup job and the restore procedure (ADR 0044, Backups). Until then,
+take a `pg_dump`, a copy of every bucket, and a copy of module storage before each upgrade by hand.
+
+**Restoring with the database roles (ADR 0084 §7).** `pg_dump` carries no roles. Restore in this
+order:
+
+1. Start `postgres`, and run `bash scripts/provision-database.sh`.
+2. Restore as the owner role, with `pg_restore --no-owner --no-privileges`, into an empty UTF-8
+   database. It loads the data before it creates triggers, so existing Accounts restore whatever
+   their identifiers; a data-only restore into an existing schema isn't supported.
+3. Run `bash scripts/provision-database.sh` again: it gives every restored object to the owner and
+   reapplies the grants.
+4. Restore neither audit directory from the same backup. Start the stack, and let the API run until
+   Doctor's `audit.sealing` passes: after a restore onto another PostgreSQL cluster the sealer seals
+   the restored records and re-baselines by itself.
+5. Before reopening, verify the audit with **every** anchor you kept off this server:
+   `docker compose run --rm -v /path/to/kept:/kept:ro migrate node core/dist/cli/audit-verify.js --anchors /kept/…`.
+   If it reports records lost after the database's head when the restore was found (*truncated*, or
+   *rewritten* once new records reuse their numbers), they were lost with the restore: the `audit`
+   worker stops checkpointing until you acknowledge it with
+   `docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-acknowledge-gap.js --record <id> --reason restored-from-backup --operator "<name>" --anchors /kept/…`,
+   with the same kept files. That erases nothing. It must run in the `audit` service: it also marks
+   the acknowledgement in the audit directory, and the worker resumes only when both exist. The command refuses
+   `restored-from-backup`, recording nothing, when the anchor disagrees with the database at or
+   before that head: the restored history is not the history the anchor saw. Don't reopen; restore a
+   backup whose history agrees with the anchors, or investigate. `--reason investigated` lets the
+   worker resume, but Doctor keeps failing the gap. If it reports that completeness cannot be established, nothing you hold
+   covers the end of the history: record that with the restore.
+
+### Split Dashboard and API origins
+
+By default one hostname serves the Dashboard (`/`), the API (`/api/*`), and displays (`/display/*`).
+An installation may instead give the Dashboard its own hostname, for example `dash.example.org`
+beside `api.example.org` ([ADR 0045](../docs/architecture/decisions/0045-split-dashboard-and-api-origins.md)).
+The same image serves both; only configuration differs.
+
+| Hostname | Serves | Refuses (`404`) |
+| --- | --- | --- |
+| Dashboard (`EKKLESIA_DASHBOARD_HOSTNAME`) | `/`, `/assets/ekklesia-dashboard/*`, and every module-shaped top-level path (the Dashboard's pages, such as `/settings` and `/signage`; the API answers the rest with its `404`) | everything else, including `/api/*`, `/display/*`, and `/assets/*` |
+| API (`EKKLESIA_HOSTNAME`) | `/api/*`, `/display/*`, `/assets/ekklesia-display/*` | everything else, including `/` |
+| Storage (`EKKLESIA_STORAGE_HOSTNAME`) | signed object URLs, unchanged | |
+
+Displays live on the API's hostname (`https://api.example.org/display/<module>`), because their
+device cookies are bound to it and their offline cache keeps only same-origin responses. That
+hostname is what every screen and paired device depends on: choose it once.
+
+To run split:
+
+1. Copy `Caddyfile.split.example` to `Caddyfile` instead of `Caddyfile.example`.
+2. In `deploy/.env`, set `EKKLESIA_HOSTNAME` to the API's hostname and `EKKLESIA_DASHBOARD_HOSTNAME`
+   to the Dashboard's.
+3. In `ekklesia.env`, set `EKKLESIA_IDENTITY_BASE_URL` to `https://` and the API's hostname,
+   `EKKLESIA_DASHBOARD_ORIGIN` to `https://` and the Dashboard's, and
+   `EKKLESIA_IDENTITY_TRUSTED_ORIGINS` to the Dashboard's origin. The API always trusts its own
+   origin, so it need not be listed.
+
+**Both hostnames must belong to one registrable domain** (`dash.example.org` and `api.example.org`,
+not `dash.example.org` and `api.example.net`). The session cookie stays host-only on the API's
+hostname; browsers send it from the Dashboard only between origins of the same site. Doctor reports
+the topology and warns when the two hostnames are not siblings.
+
+The Dashboard learns the API's origin at run time: the API writes its identity base URL into the page
+it serves (`<meta name="ekklesia-api-origin">`). Nothing about the topology is built into the image.
+
+### Storage delivery: CORS is the deployment's
+
+Browsers fetch objects directly from the storage hostname through signed, expiring URLs (ADR 0031).
+**Which pages may read those bytes with `fetch()` is decided by the delivery layer, the proxy, and
+never by the object store.** That policy therefore stays the same with SeaweedFS, R2, or any other
+S3 backend behind it, and an installation that changes backends changes nothing about CORS.
+
+The reference proxy's storage block:
+
+- grants CORS only to the origins whose pages read objects with `fetch()`: the Ekklesia origin in the
+  same-origin topology; the API origin (displays) and the Dashboard origin (a module's preview) in
+  the split topology. An `<img>` needs no CORS and is unaffected;
+- allows `GET` and `HEAD` only, and no request header beyond the CORS-safelisted ones, always with
+  `Vary: Origin`;
+- answers preflight `OPTIONS` requests itself, so they never reach storage;
+- removes the object store's own CORS headers. SeaweedFS's default reflects any origin and
+  advertises `PUT`, `POST`, and `DELETE`.
+
+The proxy reaches storage over **HTTP/1.1 only**. Over HTTP/2, SeaweedFS answers a conditional
+request with a `304` that declares a `Content-Length` it never sends. The proxy then resets the
+browser's stream, and every reload of a cached image fails with `ERR_HTTP2_PROTOCOL_ERROR`.
+Browsers still reach the proxy itself over HTTP/2 and HTTP/3.
+
+### Behind an existing reverse proxy
+
+**With the installer,** answer `PROXY=existing`
+([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). It keeps an internal ingress
+network of the installation's own and writes your proxy's routes. You connect only your proxy to that
+network.
+
+**Never attach `api` or `object-storage` to a network your proxy shares with other containers** (#357).
+Object storage's master, filer and admin endpoints answer any container on a network it is on, without
+credentials. A shared proxy network, as Traefik, nginx-proxy or a shared Caddy often use, would let
+every other container read and overwrite stored files.
+
+**By hand,** do what the installer does. Make a network that only the deployment's `api` and
+`object-storage` join, internal, with an explicit subnet whose dynamic range leaves room for one fixed
+address. Then connect your proxy to it at that address. For example, as `compose.myproxy.yaml` on top
+of the base:
+
+```yaml
+services:
+  api:
+    networks:
+      ingress: {}
+    environment:
+      # Exactly one trusted peer: your proxy, at the fixed address below.
+      EKKLESIA_CLIENT_ADDRESS_MODE: trusted-proxy
+      EKKLESIA_CLIENT_ADDRESS_HEADER: x-forwarded-for
+      EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: 10.249.240.254/32
+  object-storage:
+    networks:
+      ingress: {}
+
+networks:
+  ingress:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.249.240.0/24
+          ip_range: 10.249.240.0/25
+```
+
+```sh
+docker network connect --ip 10.249.240.254 <project>_ingress <your proxy's container>
+```
+
+**What every route must do.** The written routes do this; another proxy must do the same:
+
+- forward `/`, `/api/*`, `/display/*`, and `/assets/*` on the Ekklesia hostname to the API (`api.ekklesia-<instance>:3000`; `api:3000` by hand),
+  and every path whose first segment is shaped like a module id, `^/[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:/.*)?$` (ADR 0057): that is
+  `/settings`, `/account`, and each installed module's page such as `/signage`, and the API answers
+  anything that is not a real page with its sanitized `404`. Without it, refreshing any Dashboard page
+  other than `/` is your proxy's `404`. Do not list module ids: they change as modules are installed;
+- **overwrite** `X-Forwarded-For` with the one client address it resolved, and strip
+  `CF-Connecting-IP`, `X-Real-IP`, `Forwarded`, and `True-Client-IP`;
+- stream responses on `/api/v1/module-realtime/*` without buffering (Server-Sent Events);
+- set no request-body limit below 32 MiB; the API enforces its own ceilings;
+- forward the storage hostname to object storage (`https://object-storage.ekklesia-<instance>:8443`; `https://object-storage:8443` by hand), verifying it against
+  `/etc/ekklesia/tls/ca.crt` with server name `object-storage`, and **pass the original `Host`
+  through unchanged**, or every signed URL fails (ADR 0031).
+- reach `object-storage` over **HTTP/1.1** only, and own the storage hostname's CORS as described in
+  [Storage delivery](#storage-delivery-cors-is-the-deployments).
+
+The proxy's address must be fixed and never handed to anything else, which the dynamic range above
+ensures, as `compose.proxy.yaml` does for its own proxy.
+
+### Fixed addresses on `edge`
+
+`compose.proxy.yaml` gives `edge` the subnet `10.249.250.0/24` and lets Docker assign dynamic
+addresses only from its lower half (`10.249.250.0/25`). The proxy (`.254`) and the tunnel connector
+(`.253`) take fixed addresses from the top of the upper half, which Docker never assigns to anything
+else. That is what makes "only the proxy" and "only the connector" expressible as `/32` trust
+entries. If the subnet collides with one on your host, change `EKKLESIA_EDGE_SUBNET`,
+`EKKLESIA_EDGE_DYNAMIC_RANGE`, `EKKLESIA_PROXY_ADDRESS`, and `EKKLESIA_TUNNEL_ADDRESS` together,
+keeping the fixed addresses at the top and outside the dynamic range.
+
+### Cloudflare Tunnel
+
+`compose.tunnel.yaml` runs `cloudflared` with a token, so the tunnel is managed in the Cloudflare
+dashboard. No Cloudflare API is called from here.
+
+1. In Cloudflare Zero Trust, under **Networks → Tunnels**, create a Cloudflared tunnel. Copy its
+   token into `/etc/ekklesia/tunnel.env` as `TUNNEL_TOKEN`.
+2. Add a **public hostname** (shown as a *published application route* in newer dashboards) for
+   the Ekklesia hostname. Service type **HTTPS**, URL `proxy:443`.
+3. Under that hostname's **TLS** settings, set **Origin Server Name** to the same Ekklesia hostname,
+   and leave **No TLS Verify** off. The connector then verifies the proxy's certificate for that name.
+4. Add a public hostname for the storage hostname, the same way, with its own origin server name.
+   In the [split topology](#split-dashboard-and-api-origins), add one for the Dashboard's hostname
+   too: three in all, each with its own origin server name.
+5. Start with all three files. The proxy honors `CF-Connecting-IP` only from the connector's fixed
+   address. From any other peer it is stripped.
+
+With this reference overlay, the proxy's certificate must still be publicly trusted, and an HTTP-01
+challenge cannot reach the proxy through a tunnel, because Cloudflare terminates TLS at its edge. A
+tunnel-only installation made this way therefore uses [DNS-01](#dns-01). A tunnel in itself does not
+need DNS-01 (ADR 0104 §7). Its origin may be an isolated internal HTTP origin, or an HTTPS origin the
+connector verifies against the installation's own CA (a route's *CA Pool*). The installer's tunnel
+path, a later part of S3a, uses one of those. Origin TLS verification is never turned off. An installation that also serves local displays should give the
+same hostnames a LAN path to the proxy (split-horizon DNS), so displays do not depend on the
+Internet link.
+
+### DNS-01
+
+For an installation off the public Internet, LAN-only, or tunnel-only. DNS-01 needs a DNS provider
+module, which the stock Caddy image does not contain:
+
+1. Build a Caddy image with the module (for example
+   `xcaddy build --with github.com/caddy-dns/cloudflare`) and pin it by digest.
+2. Override the proxy's `image:` in an overlay of your own. Give it `CLOUDFLARE_API_TOKEN` (a token
+   scoped to DNS edits for the zone) through a root-owned env file.
+3. Enable the commented `acme_dns` line in your `Caddyfile`.
+
+### Launch checklist
+
+The ten items in [Security § launch checklist](../docs/development/security.md) mapped to this
+deployment:
+
+| # | Item | Where it is met |
+| --- | --- | --- |
+| 1 | The proxy forwards the Dashboard and `/api` on the intended origin | `Caddyfile.example` routes `/`, `/api/*`, `/display/*`, `/assets/*`, and every module-shaped top-level path (the Dashboard's pages) on one hostname to `api`; the API serves the Dashboard itself. In the split topology, `Caddyfile.split.example` gives each hostname exactly its own paths and the exact trusted-origin CORS of ADR 0045 covers the rest. |
+| 2 | The origin port is unreachable from the Internet | The base publishes no port; only `proxy` publishes 80 and 443. An installation made by the installer is checked on every run: nothing of it publishes a port or uses the host's network, and with `PRIVATE=yes` an existing proxy listens only on private addresses ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). |
+| 3 | The origin port is unreachable from untrusted networks | `api` is reachable only on Docker networks; `EKKLESIA_PUBLISH_ADDRESS` limits the proxy to one interface. Firewall the host itself. |
+| 4 | The proxy overwrites the trusted client-IP header | `header_up X-Forwarded-For {client_ip}` in `Caddyfile.example`. |
+| 5 | Rotating forwarding headers cannot rotate the rate-limit bucket | The same, plus stripping `CF-Connecting-IP`, `X-Real-IP`, `Forwarded`, and `True-Client-IP`; the API overwrites its internal header. Proven by the smoke test. |
+| 6 | The proxy peer is the only trusted proxy | `compose.proxy.yaml` sets `EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES` to the proxy's fixed `/32`. |
+| 7 | Proxy logs record no cookies, credentials, bodies, or forwarding chains | Caddy access logs are off in `Caddyfile.example`. If you enable them, exclude request headers. |
+| 8 | PostgreSQL only from the API, over verified TLS | `postgres` is only on internal `data`; `pg_hba.conf` rejects non-TLS; `verify-full` with `EKKLESIA_DATABASE_CA`. Proven by the smoke test. |
+| 9 | The deployed login and logout flow keeps its contract | Unchanged by the proxy; the smoke test signs in and out through it. |
+| 10 | A supported way to create the first production identity | `create-initial-owner.js` through `migrate` ([The initial owner](#the-initial-owner)). Exercised by the smoke test. |
+
+### Testing this deployment
+
+- `pnpm deploy:config` validates the base, base + proxy, and base + proxy + tunnel with the example
+  env files. CI runs it in `pnpm ci:verify`.
+- `bash scripts/check-image.sh` builds the image and proves it is generic: no `/opt/ekklesia/modules`,
+  no module template, no `ekklesia.module.json` outside installed dependencies, an empty root-owned
+  `/var/lib/ekklesia/modules`, and `EKKLESIA_MODULES_DIR` set. It then builds again from a checkout
+  with a populated `modules/` directory and requires an identical runtime file system. CI runs it.
+- `pnpm deploy:smoke` (`scripts/smoke-deploy.sh`) runs the whole deployment end to end, against the
+  generic image, empty module storage, and a disposable PostgreSQL and SeaweedFS that exist only for
+  that run. It follows the first boot above and checks the following through the proxy:
+  - readiness and the Dashboard;
+  - a signed object URL fetched through the storage hostname, and the same image loaded twice over
+    HTTP/2, the second time as a conditional request that must be a clean `304`;
+  - storage CORS: exactly the allowed origins, `GET` and `HEAD` only, preflights answered by the
+    proxy, and none of the object store's own CORS headers;
+  - the client-address chain, both from an ordinary peer and from the tunnel connector's address;
+  - initial-owner sign-in and sign-out;
+  - that the API's database connection is TLS 1.3, and that it, and the `migrations` service's, are
+    refused by a foreign CA and by a wrong host name;
+  - the database roles (ADR 0084): provisioning, twice, before the first migration; migrations applied
+    by `migrations` as the owner, reconciling the runtime and sealer roles, while `migrate` (the
+    runtime role) is refused; every API connection is `ekklesia_runtime`, which is no superuser and
+    owns nothing; the API's environment, mounts, and container configuration hold neither the
+    owner's, the sealer's, nor the superuser's password, and no private key or other service's
+    credential file; `migrations` holds the owner's credential and no identity, storage, runtime, or
+    sealer secret; `audit` holds the sealer's credential alone, and every one of its connections is
+    `ekklesia_sealer`, which owns nothing and is a member of nothing; twenty-seven privileged
+    operations, run with the deployed runtime credential, are refused, a link insert, every sealer
+    progress update, and the re-baseline, claim, and checkpoint functions among them; the audit
+    privileges are exactly ADR 0084's P4 for both roles (checked as privileges, without writing); the
+    API refuses to start with the owner's credential;
+  - the audit worker (P4): healthy by its readiness check, both claims held by `ekklesia_sealer`, and
+    the API's log saying it does not seal;
+  - Doctor: `READY`, with its role checks passing, `audit.privileges` passing, `audit.worker` passing,
+    and the audit worker's separation named; and failing when the converted installation is connected
+    as the superuser (recovery mode);
+  - `audit-verify.js`, as the runtime role, once the audit worker has sealed every record.
+
+  `EKKLESIA_SMOKE_SCENARIO=upgrade` starts from an installation the released 0.2.8 wrote instead of
+  a fresh one. It restores the frozen 0.2.8 database (as the superuser, the way 0.2.8 ran), installs
+  the released Signage 0.2.0, converts it to the database roles exactly as
+  [Converting an existing installation](#converting-an-existing-installation-to-the-database-roles)
+  says, migrates with this image as the owner, and proves, with the API as the runtime role, that
+  people, live sessions, grants, Settings, Signage, and the paired display still work. `EKKLESIA_SMOKE_ROLLBACK_IMAGE` adds a rollback rehearsal. See
+  [Testing → The upgrade path](../docs/development/testing.md#the-upgrade-path), which also lists what
+  an operator checks before upgrading a real installation.
+
+  `EKKLESIA_SMOKE_TOPOLOGY=split` runs the [split topology](#split-dashboard-and-api-origins)
+  instead, on the **same generic image**, and also proves [Installed modules](#installed-modules)
+  end to end:
+  - the image boots with no module;
+  - the repository's module template, packaged as an Ekklesia Module Package v1 by the canonical
+    packager, is verified by the image itself and installed into module storage, its migration is
+    planned and explicitly applied, the API restarts, and the module reads data it owns;
+  - every hostname's served and refused paths, exact CORS for the Dashboard's origin and none for
+    others;
+  - a real headless Chromium (pinned by digest, driven over the DevTools protocol) signs in on the
+    Dashboard's hostname, checks the session cookie lives only on the API's, mounts the module's UI
+    from the API's origin and sees its own credentialed requests succeed, mounts its display on the
+    API's hostname with its service worker, and signs out;
+  - the module is removed and the API restarted: Core still runs, the module's routes are gone,
+    migration planning and applying succeed and report its retained history, and its data is intact;
+  - the exact same package is verified and installed again and the API restarted: its history
+    validates strictly and it returns its previous data.
+
+  CI runs both topologies on every change.
+- **Test-only:** the smoke test runs Caddy with its internal CA (`local_certs`), because a test run
+  has no public hostname. Never use it in an installation; `Caddyfile.example` does not contain it.
+
+The smoke test uses no module, so it does not exercise realtime streams or large uploads. Through
+this same proxy configuration, a scratch module confirmed both:
+
+- a Server-Sent Event crossed the proxy in milliseconds;
+- a 32 MiB streamed upload passed with and without `Content-Length`;
+- one byte more was refused by the API's own `413 REQUEST_BODY_TOO_LARGE`.
+
+## The production image
+
+[`Dockerfile`](Dockerfile) builds **one image** for two jobs: the long-running `api` service, and
+every operator-run command (migrations, Doctor, initial-owner creation, module enablement). There
+is no second image and no second build.
+
+### What it builds
+
+The build context is **this repository**, and the image is the same for every installation
+([ADR 0048](../docs/architecture/decisions/0048-generic-image-and-installed-module-storage.md)). It
+contains **zero feature modules**: installed modules live in module storage outside it
+([Installed modules](#installed-modules)). No input is specific to an installation: no module list,
+no lockfile of its own, no branding, no configuration.
+
+A `modules/` directory in the checkout never reaches the image. `.dockerignore` keeps it out of the
+build context, and the build refuses a context that still contains one. The module template is a
+workspace package, so it is built and validated with everything else, but neither its files nor its
+dependencies reach the runtime image. `scripts/check-image.sh` proves all of this on every change
+([Testing this deployment](#testing-this-deployment)).
+
+| Stage | Does |
+| --- | --- |
+| `base` | `node:24.18.0-trixie-slim`, pinned by its multi-architecture index digest. Debian, so glibc, because module dependencies such as sharp ship glibc prebuilt binaries. Every stage starts here. |
+| `toolchain` | Enables pnpm through Corepack, at exactly the root `packageManager` version. |
+| `manifests` | Collects the lockfile, workspace configuration, `.npmrc`, and the `package.json` of every platform package (not the module template's) at its repository path. |
+| `build` | Refuses a context containing `modules/`, then `pnpm install --frozen-lockfile`, `pnpm boundaries`, `pnpm modules:validate`, `pnpm migrations:validate`, and `pnpm build`. Never uses host `node_modules`: `.dockerignore` excludes them. |
+| `prod-deps` | The same lockfile with `--prod`, for the platform packages only: production dependencies only. |
+| `runtime` | Production dependencies plus built outputs, owned by root and run as the unprivileged `node` user (uid 1000), and an empty, root-owned `/var/lib/ekklesia/modules`. No pnpm, no compiler, no curl. |
+
+The runtime keeps the repository layout at `/opt/ekklesia`, because that layout is how the platform
+finds its files:
+
+- the API takes the repository root as three directories above `apps/api/dist/`, and reads
+  `package.json` and `packages/module-sdk/package.json` beneath it;
+- every CLI takes its **working directory** as the root and also reads Core's migrations in
+  `core/drizzle/`, so commands must run from `/opt/ekklesia`, the image's `WORKDIR`;
+- the Dashboard and display host files are read from `surfaces/shell/dist/browser/`;
+- installed modules are read from `EKKLESIA_MODULES_DIR`, `/var/lib/ekklesia/modules`, never from
+  under `/opt/ekklesia`. With nothing mounted there, the image runs with no modules.
+
+### Building
+
+```sh
+docker build \
+  --file deploy/Dockerfile \
+  --build-arg VERSION="$(node -p 'require("./package.json").version')" \
+  --build-arg REVISION="$(git rev-parse HEAD)" \
+  --build-arg SOURCE=https://git.example.org/your-org/ekklesia \
+  --tag "ekklesia:$(node -p 'require("./package.json").version')" \
+  .
+```
+
+Build from a release tag (`git checkout v0.2.11`) for a release image: its files state that release's
+version. A checkout of `main` states a development version, `0.2.0-development` (ADR 0082), and the
+image reports itself as a development build of that line, with its revision.
+
+The three build arguments become the OCI labels `org.opencontainers.image.version`, `.revision`,
+and `.source`. They have no defaults: the repository cannot know an installation's Git host. The
+image also records its base image name and digest. BuildKit is required (Docker's default builder);
+set `DOCKER_BUILDKIT=1` if your Docker CLI has no buildx plugin.
+
+No secret is a build argument, and none enters any layer. `.env` files are excluded from the build
+context entirely, and no registry credentials are needed.
+
+### The runtime an installed module targets
+
+An installed module runs on the image's Node.js, inside the API process, from its own directory
+([ADR 0048](../docs/architecture/decisions/0048-generic-image-and-installed-module-storage.md)):
+
+- **Node.js 24.18.0 on Debian 13, so glibc**, for the architecture the image was built for. A native
+  dependency such as sharp must be built or downloaded for exactly that.
+- **Its own dependencies only.** Node resolves a module's imports from the module's directory, and
+  the platform's `node_modules` is never on that path. A module whose server code imports something
+  its directory does not contain stops the API from starting, with a sanitized
+  `MODULE_RUNTIME_IMPORT_FAILED`.
+- **The platform's exact Drizzle version, for now.** Core runs a module's queries through its own
+  Drizzle instance over tables the module defined with its own copy, so the two copies must be
+  interchangeable. That is a constraint of the current implementation, not a permanent contract.
+
+The repository's boundary checks (`pnpm boundaries`) prove only the source modules in a workspace.
+An installed module's conformance is its own CI's job, so check a module before installing it:
+`validate-modules.js` ([Operator commands](#operator-commands)) validates what can be checked on an
+installed directory, and the API's startup refuses anything it cannot load.
+
+### Configuration
+
+Configuration comes **only from the container environment**, never from a file inside the image.
+The image sets exactly four variables itself:
+
+| Variable | Image value | Why |
+| --- | --- | --- |
+| `NODE_ENV` | `production` | Stated rather than relied on. Anything other than `development` already validates as production. |
+| `EKKLESIA_API_HOST` | `0.0.0.0` | Reachable from other containers. Outside a container the platform default stays `127.0.0.1`. |
+| `EKKLESIA_API_PORT` | `3000` | The platform default, made explicit; `EXPOSE 3000`. |
+| `EKKLESIA_MODULES_DIR` | `/var/lib/ekklesia/modules` | Where installed modules are read from (ADR 0048). Outside a container, unset means the checkout's own `modules/`. Compose states the same value beside the mount. |
+
+Everything else is the ordinary host configuration in
+[API § Required configuration](../docs/development/api.md#required-configuration), supplied by the
+reference deployment's `ekklesia.env`. `EKKLESIA_DATABASE_CA` is the CA's PEM text itself, on one
+double-quoted line with `\n` escapes. Compose expands those escapes; plain `docker run --env-file`
+does not, which is why every command here goes through Compose.
+
+Never publish the API's port to the host or the Internet. Only the proxy publishes ports.
+
+### Process, signals, and the read-only posture
+
+`compose.yaml` runs `api` and `migrate` with `init: true`, `read_only: true`, `tmpfs: /tmp`,
+`cap_drop: [ALL]`, and `no-new-privileges`. That is the supported production posture:
+
+- **`init: true`** runs a minimal init as PID 1 that forwards signals and reaps children, so
+  `docker stop` reaches the API's own SIGTERM handler promptly. The API then drains in-flight
+  requests, stops modules in reverse order, and closes its pool.
+- **Read-only:** the image was verified under exactly these flags. The API reached `healthy`, and
+  the migration and Doctor commands ran. Nothing wrote to `/tmp`, which stays mounted as headroom
+  for module code that needs scratch space. The installation, `/home/node` included, is not
+  writable, and neither is module storage, which is mounted read-only. Anything that needs a
+  writable path other than `/tmp` is a defect to report, not to work around.
+
+### Health
+
+The image's `HEALTHCHECK` calls `GET /api/v1/health/ready` on `127.0.0.1` with Node's built-in
+`fetch`, every 30 seconds after a 30-second start period, with three retries. Readiness means the
+database answered within 2 seconds and the instance is not shutting down; see
+[API § Health](../docs/development/api.md#health). Because it probes `127.0.0.1`, keep
+`EKKLESIA_API_HOST` at `0.0.0.0` (or any address that includes loopback) inside the container. The
+API trusts only the proxy's address for client-address headers, so the loopback probe is an
+ordinary direct peer.
+
+An external monitor can use the same endpoint through the proxy. Use `/api/v1/health/live` to ask
+only whether the process is serving.
+
+### Operator commands
+
+The same image runs every CLI, directly with `node core/dist/cli/<command>.js`, through the
+`migrate` service, or, for migrations, the `migrations` service. The `pnpm` scripts of the same
+names rebuild first and read `.env`, so they are for a development checkout, not for the image.
+
+`migrate`, `migrations`, and `provision` have `profiles: ["ops"]`, so `up` never starts them. They
+never restart and have no health check, and the default command of `migrate` and `migrations` is the
+read-only plan. **Nothing applies migrations automatically.** `migrate` holds the runtime role, as
+the API does, so it cannot apply a migration: `apply-migrations.js` there refuses
+(`MIGRATION_ROLE_INVALID`) and names `migrations` instead.
+
+Run operator commands with the same Compose files as the stack. `COMPOSE_FILE` in `deploy/.env`
+(set in [`env/compose.env.example`](env/compose.env.example)) does that for every plain
+`docker compose` command below. It matters for Doctor in particular: Doctor checks the
+client-address configuration of the process it runs in. The proxy overlay gives `migrate` the
+API's trusted-proxy settings, so Doctor reports what the API runs. Without the overlay, Doctor
+reports direct mode for an API that trusts its proxy. The running API's own value is shown by
+`docker compose exec api printenv EKKLESIA_CLIENT_ADDRESS_MODE`.
+
+| Task | Command (from `deploy/`) |
+| --- | --- |
+| Plan migrations (read-only) | `docker compose run --rm migrations` |
+| Apply migrations, and reconcile grants | `docker compose run --rm migrations node core/dist/cli/apply-migrations.js` |
+| Provision or repair the database roles | `bash scripts/provision-database.sh` |
+| Doctor (read-only report) | `docker compose run --rm migrate node core/dist/cli/doctor.js` |
+| Create the initial owner (interactive) | `docker compose run --rm -it migrate node core/dist/cli/create-initial-owner.js --email owner@example.org` |
+| Validate the installed modules (read-only) | `docker compose run --rm migrate node core/dist/cli/validate-modules.js` |
+| Verify a module package (read-only unless extracting) | `node core/dist/cli/verify-module-package.js <archive> --sha256-file <archive>.sha256 [--extract-to <new directory>]`, in a `docker run` of the image ([Installed modules](#installed-modules)) |
+| Enable or disable a module | `docker compose run --rm migrate node core/dist/cli/set-module-enabled.js --enable --module <id>` (or `--disable`) |
+| List suspended permission records, and what recovery would do (read-only) | `docker compose run --rm migrations node core/dist/cli/permission-records.js --list` |
+| Recover suspended permission records ([how](#recovering-suspended-permission-records); records `permission.reactivate`) | `docker compose run --rm migrations node core/dist/cli/permission-records.js --reactivate --core` (or `--module <id>`, `--permission <id>`; add `--dry-run` first) |
+| Verify the security audit's chain (read-only, except one `audit.verify.failed` record on a problem) | `docker compose run --rm migrate node core/dist/cli/audit-verify.js` (add `--anchors <files>` for anchors you kept, mounted in) |
+| Create the audit signing key | `sudo sh scripts/create-audit-key.sh /etc/ekklesia/audit-key "$EKKLESIA_IMAGE"` |
+| Show the key's fingerprint | `docker compose run --rm --no-deps audit node core/dist/cli/audit-signing-key.js show` |
+| Record the key's registration (informational) | `docker compose run --rm --no-deps audit node core/dist/cli/audit-signing-key.js register --operator "<name>"` |
+| Print the newest checkpoint to keep off this server | `docker compose run --rm migrate node core/dist/cli/audit-checkpoint.js --print` |
+| Export the audit (records `audit.export`) | `docker compose run --rm -T migrate node core/dist/cli/audit-export.js --out - --operator "<name>" > audit.jsonl` |
+| Verify an export anywhere, with no database | `node core/dist/cli/audit-verify-export.js audit.jsonl --public-key signing-key.pub --anchors <kept files>` |
+| Acknowledge a restore gap (records `audit.gap.acknowledge` and marks it in the audit directory; erases nothing; `restored-from-backup` only for an expected truncation) | `docker compose run --rm --no-deps audit node core/dist/cli/audit-acknowledge-gap.js --record <id> --reason restored-from-backup --operator "<name>"` |
+
+Every command reads installed modules from the same `EKKLESIA_MODULES_DIR` the API does. The plan,
+apply, Doctor, and initial-owner commands are exercised by the smoke test, and so are installing,
+removing, and restoring a module; module validation and enablement are not.
+
+### Size
+
+The image is about 378 MB, and it contains no module: the Debian slim Node base (about 230 MB), production
+dependencies (about 141 MB), and built outputs (about 6 MB). A rebuild that reuses a warm pnpm store
+cache can come out about 21 MB larger. When esbuild's install script runs, it hard-links its
+`bin/esbuild` to the native binary it ships beside it; when pnpm restores esbuild from the store's
+cached post-install state instead, that file is a second full copy. Both are esbuild, one of the
+unused tools below.
+
+About 57 MB of the production dependencies are development tools that no runtime code imports:
+`vitest`, `vite`, `drizzle-kit`, `tsx`, `esbuild`, and their native bindings. They arrive as
+optional peer dependencies of Better Auth (and `esbuild` through the module UI builder), which pnpm
+resolves because the workspace already has them. Excluding them means changing dependency
+resolution and the lockfile, which is separate work.

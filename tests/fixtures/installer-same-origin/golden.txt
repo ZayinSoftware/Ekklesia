@@ -1,0 +1,220 @@
+== compose arguments
+--project-name
+ekklesia-main
+--project-directory
+<work>/etc/main/compose
+--env-file
+<work>/etc/main/compose.env
+--file
+<work>/etc/main/compose/compose.yaml
+--file
+<work>/etc/main/resources.yaml
+== inputs_secrets
+sha256:955c53073963ca5717d1abe8e343c88a6b6ae951c35ed8cb72d42d25fc0a1520
+== expected_settings
+ekklesia	EKKLESIA_DATABASE_CA	"-----BEGIN CERTIFICATE-----\nMIIBgoldenFixtureNotARealCertificateOnlyItsBytesMatter\n-----END CERTIFICATE-----\n"
+ekklesia	EKKLESIA_IDENTITY_BASE_URL	https://ekklesia.example.org
+ekklesia	EKKLESIA_IDENTITY_TRUSTED_ORIGINS	https://ekklesia.example.org
+ekklesia	S3_DELIVERY_ENDPOINT	https://storage.ekklesia.example.org
+ekklesia	EKKLESIA_PASSWORD_BREACH_CHECK	off
+audit	EKKLESIA_DATABASE_CA	"-----BEGIN CERTIFICATE-----\nMIIBgoldenFixtureNotARealCertificateOnlyItsBytesMatter\n-----END CERTIFICATE-----\n"
+migrations	EKKLESIA_DATABASE_CA	"-----BEGIN CERTIFICATE-----\nMIIBgoldenFixtureNotARealCertificateOnlyItsBytesMatter\n-----END CERTIFICATE-----\n"
+== compose_env_content
+# Written by ekklesia-install for instance main. Regenerated on every run; do not edit.
+EKKLESIA_IMAGE=ekklesia-main:golden
+EKKLESIA_ENV_DIR=<work>/etc/main/env
+EKKLESIA_TLS_DIR=<work>/etc/main/tls
+EKKLESIA_AUDIT_KEY_HOST_DIR=<work>/etc/main/audit-key
+EKKLESIA_MODULES_HOST_DIR=<work>/state/main/modules
+EKKLESIA_AUDIT_HOST_DIR=<work>/state/main/audit
+== resources_content
+# Written by ekklesia-install for instance main. Regenerated on every run; do not edit.
+# CPU and memory limits for every service (ADR 0102 §3, owner decision B5), and labels that
+# name this installation on everything Compose creates for it.
+services:
+  api:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+  audit:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+  postgres:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+  object-storage:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+  migrate:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+  migrations:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+  provision:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+volumes:
+  postgres-data:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+  object-storage-data:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+networks:
+  data:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+  storage:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+  egress:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+== inputs_compose (what it hashes)
+# Written by ekklesia-install for instance main. Regenerated on every run; do not edit.
+EKKLESIA_IMAGE=ekklesia-main:golden
+EKKLESIA_ENV_DIR=<work>/etc/main/env
+EKKLESIA_TLS_DIR=<work>/etc/main/tls
+EKKLESIA_AUDIT_KEY_HOST_DIR=<work>/etc/main/audit-key
+EKKLESIA_MODULES_HOST_DIR=<work>/state/main/modules
+EKKLESIA_AUDIT_HOST_DIR=<work>/state/main/audit
+# Written by ekklesia-install for instance main. Regenerated on every run; do not edit.
+# CPU and memory limits for every service (ADR 0102 §3, owner decision B5), and labels that
+# name this installation on everything Compose creates for it.
+services:
+  api:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+  audit:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+  postgres:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+  object-storage:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+  migrate:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+  migrations:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+  provision:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+volumes:
+  postgres-data:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+  object-storage-data:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+networks:
+  data:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+  storage:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+  egress:
+    labels:
+      org.ekklesia.install.id: "golden-installation"
+      org.ekklesia.install.instance: "main"
+# A fixed stand-in for deploy/compose.yaml: only its bytes reach the probe.
+services: {}
+# A fixed stand-in for deploy/postgres/pg_hba.conf.
+hostssl all all all scram-sha-256

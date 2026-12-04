@@ -1,0 +1,6 @@
+# The first-party modules the installer may install (ADR 0102 §8): one per line, `<module id>
+# <repository>`, each reviewed. An operator pins a module's id, version, target, repository and the
+# SHA-256 of its package (MODULE_1 to MODULE_9); a module or repository not named here is refused.
+# The installer reads this file from the verified commit it installs, never from the working tree.
+# Changed only in a reviewed pull request.
+signage https://github.com/ZayinSoftware/Signage

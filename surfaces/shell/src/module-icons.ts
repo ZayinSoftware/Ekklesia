@@ -1,0 +1,117 @@
+/**
+ * The Lucide icons the Dashboard can draw for a module (manifest v9, ADR 0063), by Lucide name.
+ *
+ * The same curated set `@ekklesia/contracts` validates manifests against (`MODULE_NAVIGATION_ICONS`).
+ * A surface may not import that package — its type graph is the server's (ADR 0024) — so the list is
+ * repeated here, and `apps/api` tests hold the two equal: the platform cannot accept an icon the
+ * Dashboard cannot draw. The browser's map from these names to Lucide components is
+ * `browser/module-icon.tsx`, which imports exactly these icons and no others.
+ *
+ * Framework-free and exported on its own subpath, so the server's parity test reads the list without
+ * importing React.
+ */
+export const DASHBOARD_MODULE_ICON_NAMES = Object.freeze([
+  "activity",
+  "archive",
+  "baby",
+  "bell",
+  "book-open",
+  "book-open-text",
+  "bookmark",
+  "briefcase",
+  "building",
+  "bus",
+  "calendar",
+  "calendar-check",
+  "calendar-days",
+  "camera",
+  "car",
+  "chart-column",
+  "chart-pie",
+  "church",
+  "clipboard-check",
+  "clipboard-list",
+  "clock",
+  "coffee",
+  "contact",
+  "credit-card",
+  "database",
+  "door-open",
+  "file-text",
+  "files",
+  "film",
+  "flag",
+  "folder",
+  "gift",
+  "globe",
+  "graduation-cap",
+  "hand-coins",
+  "hand-heart",
+  "handshake",
+  "headphones",
+  "heart",
+  "heart-handshake",
+  "house",
+  "image",
+  "images",
+  "inbox",
+  "key-round",
+  "landmark",
+  "layout-grid",
+  "library",
+  "list-checks",
+  "list-todo",
+  "mail",
+  "map",
+  "map-pin",
+  "megaphone",
+  "message-circle",
+  "message-square",
+  "mic",
+  "monitor",
+  "monitor-play",
+  "music",
+  "newspaper",
+  "notebook",
+  "package",
+  "palette",
+  "party-popper",
+  "phone",
+  "play",
+  "plug",
+  "presentation",
+  "printer",
+  "projector",
+  "radio",
+  "receipt",
+  "school",
+  "send",
+  "shield",
+  "shopping-bag",
+  "sparkles",
+  "star",
+  "sun",
+  "tablet-smartphone",
+  "tag",
+  "tent",
+  "ticket",
+  "trophy",
+  "truck",
+  "tv",
+  "user-check",
+  "user-round",
+  "users",
+  "users-round",
+  "utensils",
+  "video",
+  "wallet",
+  "wrench",
+] as const);
+
+export type DashboardModuleIconName = (typeof DASHBOARD_MODULE_ICON_NAMES)[number];
+
+const iconNames: ReadonlySet<string> = new Set(DASHBOARD_MODULE_ICON_NAMES);
+
+export function isDashboardModuleIconName(value: unknown): value is DashboardModuleIconName {
+  return typeof value === "string" && iconNames.has(value);
+}

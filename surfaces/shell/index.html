@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en" style="min-width: 0; scrollbar-gutter: stable">
+  <head>
+    <meta charset="utf-8" />
+    <!-- viewport-fit=cover lets the shell lay itself out around a notch, a status bar, and a home
+         indicator with env(safe-area-inset-*) (ADR 0064), rather than the browser letterboxing it. -->
+    <meta content="width=device-width, initial-scale=1, viewport-fit=cover" name="viewport" />
+    <!-- The API's origin (ADR 0045). The API serving this page fills it in at startup; empty means
+         this page's own origin, the same-origin topology. Never an inline script, so a strict
+         script-src needs no exception for it. -->
+    <meta content="" name="ekklesia-api-origin" />
+    <!-- Light and dark are both supported (ADR 0060). The browser paints its own canvas in the
+         system's scheme before any script runs, so a dark system never flashes white first. -->
+    <meta content="light dark" name="color-scheme" />
+    <!-- The pre-paint appearance script (ADR 0062): classic, same-origin, and render-blocking on
+         purpose, so a person who chose Light or Dark sees it from the first frame. It reads this
+         browser's cached copy of their choice (two words, nothing about the account) and sets the
+         theme attributes and the colour scheme above. Never inline. -->
+    <script src="/assets/ekklesia-dashboard/appearance.js"></script>
+    <!-- Roboto, the interface typeface (ADR 0073), served by this installation itself: no font CDN,
+         no request to anyone else. Declared here rather than in a script so it exists before the
+         first paint, and at the document level because a face declared inside an isolated root is
+         not used; every module's root inherits the body's font and resolves this face. The Latin
+         file is preloaded; Latin Extended loads only when a page uses one of its characters. -->
+    <link
+      as="font"
+      crossorigin="anonymous"
+      href="/assets/ekklesia-dashboard/fonts/roboto-latin.woff2"
+      rel="preload"
+      type="font/woff2"
+    />
+    <style>
+      @font-face {
+        font-display: swap;
+        font-family: "Roboto";
+        font-style: normal;
+        font-weight: 100 900;
+        src: url("/assets/ekklesia-dashboard/fonts/roboto-latin-ext.woff2") format("woff2");
+        unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308,
+          U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113,
+          U+2C60-2C7F, U+A720-A7FF;
+      }
+      @font-face {
+        font-display: swap;
+        font-family: "Roboto";
+        font-style: normal;
+        font-weight: 100 900;
+        src: url("/assets/ekklesia-dashboard/fonts/roboto-latin.woff2") format("woff2");
+        unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+          U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+      }
+    </style>
+    <title>Ekklesia</title>
+  </head>
+  <body
+    style="
+      margin: 0;
+      min-width: 0;
+      background: var(--ekklesia-background-page);
+      color: var(--ekklesia-text-primary);
+      font-family: var(--ekklesia-typography-family-sans);
+      font-size: var(--ekklesia-typography-size-md);
+      line-height: var(--ekklesia-typography-line-height-normal);
+    "
+  >
+    <!-- The shell's root. A module UI never receives this element: it is given a container the
+         shell creates inside its own layout. -->
+    <div id="ekklesia-host"></div>
+    <!-- A real module script, from the same origin, with no inline script anywhere on the page:
+         a deployment can therefore apply a strict script-src without exceptions, and the runtime
+         `import()` of a published module artifact stays same-origin under it. The path is absolute
+         and fixed, exactly like the display host's, so it names one host-owned route rather than a
+         file relative to whatever URL served the page. -->
+    <script src="/assets/ekklesia-dashboard/app.js" type="module"></script>
+  </body>
+</html>

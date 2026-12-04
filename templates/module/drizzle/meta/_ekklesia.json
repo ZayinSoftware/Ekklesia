@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "moduleId": "example",
+  "entries": [
+    {
+      "tag": "0000_initial",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0001_account_links",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0002_board_notes",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0003_boards",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0004_board_members",
+      "destructive": {
+        "mode": "none"
+      }
+    }
+  ]
+}

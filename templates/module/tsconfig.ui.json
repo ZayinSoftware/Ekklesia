@@ -1,0 +1,16 @@
+{
+  "extends": "@ekklesia/typescript-config/browser-react.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": []
+  },
+  "include": [
+    "src/module-styles.d.ts",
+    "src/ui/**/*.tsx",
+    "src/ui/**/*.ts",
+    "src/display/**/*.tsx",
+    "src/display/**/*.ts",
+    "src/contributions/**/*.tsx",
+    "src/contributions/**/*.ts"
+  ]
+}

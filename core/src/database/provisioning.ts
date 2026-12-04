@@ -1,0 +1,372 @@
+import {
+  CORE_OBJECT_PREFIX,
+  createPrivilegeReconciliationSql,
+  normalizeModulePrefixes,
+  EXTENSION_MEMBER_CONDITION as notExtensionMember,
+} from "./privileges.js";
+import {
+  assertDatabaseName,
+  BACKUP_DATABASE_ROLE_PURPOSE,
+  DATABASE_ROLE_MARKER_PREFIX,
+  DATABASE_ROLE_PURPOSES,
+  databaseRoleMarker,
+  databaseRoleNames,
+  dollarQuoteTag,
+  type ProvisionedDatabaseRolePurpose,
+  scramSha256Verifier,
+  sqlLiteral,
+} from "./roles.js";
+
+export interface DatabaseProvisioningInput {
+  /** The database whose roles are provisioned. The SQL refuses to run anywhere else. */
+  readonly databaseName: string;
+  /** The owner role's password: verified, turned into a SCRAM verifier here, never sent as text. */
+  readonly ownerPassword: string;
+  readonly runtimePassword: string;
+  /** The sealer role's password: the audit worker's (ADR 0084 P4). */
+  readonly sealerPassword: string;
+  /**
+   * The backup role's password (ADR 0102 §6, slice S1a), when the installation has a backup
+   * credential. Without it no backup role is created; one that exists is still brought to the
+   * read-only shape below, its password left as it is.
+   */
+  readonly backupPassword?: string;
+  /** Installed modules' table prefixes, for the module grant rule. */
+  readonly modulePrefixes: readonly string[];
+}
+
+/**
+ * The SQL that provisions an installation's owner, runtime, and sealer roles (ADR 0084 §1, §6, and
+ * §7), for the
+ * bootstrap superuser to run, normally through `psql` on the database container's own socket, so
+ * that no Ekklesia process ever holds the superuser's credential.
+ *
+ * One transaction, and idempotent: a clean database, an existing single-role database (every 0.2.x
+ * installation), and a database provisioned before all converge on the same state.
+ *
+ * 1. **Guards.** It refuses unless it runs as a superuser, in exactly the named database. It refuses
+ *    to adopt a role that exists without the marker naming this database and purpose, so a
+ *    colliding name, or a person's own login, is never taken over. It refuses, naming them, when
+ *    schema `public` holds objects that belong to neither Core nor an installed or retained module,
+ *    and when the database or anything in `public` grants privileges to a role Ekklesia does not
+ *    manage: neither is ever changed silently (ADR 0084, phase P1b).
+ * 2. **Roles.** It creates each role, or updates it, as `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+ *    NOREPLICATION NOBYPASSRLS NOINHERIT`, with a SCRAM verifier computed on the client. It removes
+ *    every role membership either role has or confers, and every role-level setting either holds.
+ *    **The backup role** (ADR 0102 §6) is provisioned the same way when its credential is given, and
+ *    then granted exactly one membership, `pg_read_all_data`, `WITH INHERIT TRUE, SET FALSE`: it
+ *    reads every table through the membership and can never switch to it, or to anything else.
+ *    PostgreSQL 16 is the first with those grant options; provisioning refuses the backup role below
+ *    it.
+ * 3. **The database.** `PUBLIC`, and every role but the database's owner, lose every right on it
+ *    (`CONNECT` and `TEMPORARY`); each of the three roles gets `CONNECT` only, so neither can create
+ *    schemas or temporary objects, and no other role can connect. Database-level `ekklesia.*`
+ *    settings, which could pre-set the audit's flags, are removed.
+ * 4. **Ownership.** Schema `public` and every object in it are given to the owner role. Extension
+ *    members stay as their extension made them.
+ * 5. **Grants.** The privilege manifest is applied (`createPrivilegeReconciliationSql`).
+ *
+ * The superuser itself is never altered, so pointing an installation back at it remains possible
+ * (ADR 0084 §7, recovery mode).
+ */
+export function createDatabaseProvisioningSql(input: DatabaseProvisioningInput): string {
+  const database = assertDatabaseName(input.databaseName);
+  const names = databaseRoleNames(database);
+  const verifiers: Record<ProvisionedDatabaseRolePurpose, string> = {
+    owner: scramSha256Verifier(input.ownerPassword),
+    runtime: scramSha256Verifier(input.runtimePassword),
+    sealer: scramSha256Verifier(input.sealerPassword),
+  };
+  const backupVerifier =
+    input.backupPassword === undefined ? undefined : scramSha256Verifier(input.backupPassword);
+
+  const prefixes = normalizeModulePrefixes(input.modulePrefixes).map(sqlLiteral);
+  const roleRows = DATABASE_ROLE_PURPOSES.map(
+    (purpose) =>
+      `(${sqlLiteral(names[purpose])}, ${sqlLiteral(databaseRoleMarker(database, purpose))}, ${sqlLiteral(verifiers[purpose])})`,
+  ).join(", ");
+
+  const body = `
+DECLARE
+  target_database constant text := ${sqlLiteral(database)};
+  owner_role constant text := ${sqlLiteral(names.owner)};
+  runtime_role constant text := ${sqlLiteral(names.runtime)};
+  sealer_role constant text := ${sqlLiteral(names.sealer)};
+  backup_role constant text := ${sqlLiteral(names.backup)};
+  backup_marker constant text := ${sqlLiteral(databaseRoleMarker(database, BACKUP_DATABASE_ROLE_PURPOSE))};
+  backup_verifier constant text := ${backupVerifier === undefined ? "NULL" : sqlLiteral(backupVerifier)};
+  role_entry record;
+  member_entry record;
+  setting_entry record;
+  setting text;
+  object record;
+  installed_prefixes constant text[] := ARRAY[${prefixes.join(", ")}]::text[];
+  retained_prefixes text[] := '{}'::text[];
+  unexpected text;
+  unexpected_count integer;
+  unmanaged text;
+BEGIN
+  IF NOT coalesce((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user), false) THEN
+    RAISE EXCEPTION 'ekklesia provisioning: run this as the bootstrap superuser';
+  END IF;
+  IF current_database() <> target_database THEN
+    RAISE EXCEPTION 'ekklesia provisioning: connected to a different database than the one named';
+  END IF;
+  IF current_user IN (owner_role, runtime_role, sealer_role, backup_role) THEN
+    RAISE EXCEPTION 'ekklesia provisioning: a derived role name is the superuser running this';
+  END IF;
+
+  -- Everything provisioning is about to take over, it must recognise: Core's namespace, an
+  -- installed module's prefix, or the prefix of a module whose migration history is retained
+  -- (ADR 0048). Anything else was put there by someone else, so provisioning stops and names it
+  -- instead of silently taking it over. Extension members are an extension's and are left alone.
+  IF pg_catalog.to_regclass('public.ekklesia_core_migrations') IS NOT NULL THEN
+    EXECUTE $retained$SELECT coalesce(array_agg(DISTINCT replace(module_id, '-', '_') || '_'), '{}'::text[])
+      FROM public.ekklesia_core_migrations WHERE module_id <> 'core'$retained$ INTO retained_prefixes;
+  END IF;
+  SELECT string_agg(o.name, ', ' ORDER BY o.name) FILTER (WHERE o.rank <= 20), count(*)
+    INTO unexpected, unexpected_count
+    FROM (
+      SELECT x.name, row_number() OVER (ORDER BY x.name) AS rank FROM (
+        SELECT c.relname::text AS name FROM pg_catalog.pg_class AS c
+         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+           AND ${notExtensionMember("pg_catalog.pg_class", "c.oid")}
+        UNION ALL
+        SELECT c.relname::text FROM pg_catalog.pg_class AS c
+         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S'
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS d
+                            WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
+                              AND d.deptype IN ('a', 'i', 'e'))
+        UNION ALL
+        SELECT p.proname::text FROM pg_catalog.pg_proc AS p
+         WHERE p.pronamespace = 'public'::regnamespace
+           AND ${notExtensionMember("pg_catalog.pg_proc", "p.oid")}
+        UNION ALL
+        SELECT t.typname::text FROM pg_catalog.pg_type AS t
+         WHERE t.typnamespace = 'public'::regnamespace
+           AND (t.typtype IN ('e', 'd', 'r')
+                OR (t.typtype = 'c' AND (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = t.typrelid) = 'c'))
+           AND ${notExtensionMember("pg_catalog.pg_type", "t.oid")}
+      ) AS x
+      WHERE NOT starts_with(x.name, ${sqlLiteral(CORE_OBJECT_PREFIX)})
+        AND NOT EXISTS (SELECT 1 FROM unnest(installed_prefixes || retained_prefixes) AS m(prefix)
+                         WHERE starts_with(x.name, m.prefix))
+    ) AS o;
+  IF unexpected_count > 0 THEN
+    RAISE EXCEPTION 'ekklesia provisioning: % object(s) in schema public belong to neither Core nor an installed or retained module: %. Move them to another schema or remove them, then run provisioning again.',
+      unexpected_count, unexpected;
+  END IF;
+
+  -- Database-level grants, likewise: only PUBLIC, superusers, and Ekklesia's own roles are revoked.
+  SELECT string_agg(DISTINCT pg_catalog.pg_get_userbyid(a.grantee)::text, ', ') INTO unmanaged
+    FROM pg_catalog.pg_database AS d, aclexplode(d.datacl) AS a
+   WHERE d.datname = target_database AND a.grantee <> 0 AND a.grantee <> d.datdba
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_roles AS r
+        WHERE r.oid = a.grantee
+          AND (r.rolsuper OR r.rolname IN (owner_role, runtime_role, sealer_role, backup_role)
+               OR coalesce(pg_catalog.shobj_description(r.oid, 'pg_authid'), '') LIKE ${sqlLiteral(`${DATABASE_ROLE_MARKER_PREFIX}%`)}));
+  IF unmanaged IS NOT NULL THEN
+    RAISE EXCEPTION 'ekklesia provisioning: the database grants privileges to roles Ekklesia does not manage: %. Revoke them, then run provisioning again.', unmanaged;
+  END IF;
+
+  FOR role_entry IN SELECT * FROM (VALUES ${roleRows}) AS r(name, marker, verifier) LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = role_entry.name) THEN
+      IF pg_catalog.shobj_description(
+           (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = role_entry.name), 'pg_authid')
+         IS DISTINCT FROM role_entry.marker THEN
+        RAISE EXCEPTION 'ekklesia provisioning: a role with a derived name exists and was not provisioned for this database';
+      END IF;
+      EXECUTE format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT -1 VALID UNTIL %L PASSWORD %L',
+        role_entry.name, 'infinity', role_entry.verifier);
+    ELSE
+      EXECUTE format('CREATE ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',
+        role_entry.name, role_entry.verifier);
+      EXECUTE format('COMMENT ON ROLE %I IS %L', role_entry.name, role_entry.marker);
+    END IF;
+
+    FOR member_entry IN
+      SELECT m.roleid::regrole::text AS granted, m.member::regrole::text AS member,
+             m.grantor::regrole::text AS grantor
+        FROM pg_catalog.pg_auth_members AS m
+       WHERE m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = role_entry.name)
+          OR m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = role_entry.name)
+    LOOP
+      EXECUTE format('REVOKE %s FROM %s GRANTED BY %s',
+        member_entry.granted, member_entry.member, member_entry.grantor);
+    END LOOP;
+
+    EXECUTE format('ALTER ROLE %I RESET ALL', role_entry.name);
+    FOR setting_entry IN
+      SELECT d.datname FROM pg_catalog.pg_db_role_setting AS s
+        JOIN pg_catalog.pg_database AS d ON d.oid = s.setdatabase
+       WHERE s.setrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = role_entry.name)
+    LOOP
+      EXECUTE format('ALTER ROLE %I IN DATABASE %I RESET ALL', role_entry.name, setting_entry.datname);
+    END LOOP;
+  END LOOP;
+
+  -- The backup role (ADR 0102 §6): provisioned with its credential; one that exists without it is
+  -- brought to the same read-only shape, its password left as it is. Never dropped.
+  IF backup_verifier IS NOT NULL OR EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = backup_role) THEN
+    IF pg_catalog.current_setting('server_version_num')::integer < 160000 THEN
+      RAISE EXCEPTION 'ekklesia provisioning: the backup role needs PostgreSQL 16 or later';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = backup_role) THEN
+      IF pg_catalog.shobj_description(
+           (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = backup_role), 'pg_authid')
+         IS DISTINCT FROM backup_marker THEN
+        RAISE EXCEPTION 'ekklesia provisioning: a role with a derived name exists and was not provisioned for this database';
+      END IF;
+      IF backup_verifier IS NOT NULL THEN
+        EXECUTE format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT -1 VALID UNTIL %L PASSWORD %L',
+          backup_role, 'infinity', backup_verifier);
+      ELSE
+        EXECUTE format('ALTER ROLE %I WITH NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT -1',
+          backup_role);
+      END IF;
+    ELSE
+      EXECUTE format('CREATE ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',
+        backup_role, backup_verifier);
+      EXECUTE format('COMMENT ON ROLE %I IS %L', backup_role, backup_marker);
+    END IF;
+    FOR member_entry IN
+      SELECT m.roleid::regrole::text AS granted, m.member::regrole::text AS member,
+             m.grantor::regrole::text AS grantor
+        FROM pg_catalog.pg_auth_members AS m
+       WHERE m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = backup_role)
+          OR m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = backup_role)
+    LOOP
+      EXECUTE format('REVOKE %s FROM %s GRANTED BY %s',
+        member_entry.granted, member_entry.member, member_entry.grantor);
+    END LOOP;
+    EXECUTE format('ALTER ROLE %I RESET ALL', backup_role);
+    FOR setting_entry IN
+      SELECT d.datname FROM pg_catalog.pg_db_role_setting AS s
+        JOIN pg_catalog.pg_database AS d ON d.oid = s.setdatabase
+       WHERE s.setrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = backup_role)
+    LOOP
+      EXECUTE format('ALTER ROLE %I IN DATABASE %I RESET ALL', backup_role, setting_entry.datname);
+    END LOOP;
+    -- Its one membership: it reads through pg_read_all_data and can never SET ROLE to it.
+    EXECUTE format('GRANT pg_read_all_data TO %I WITH INHERIT TRUE, SET FALSE', backup_role);
+  END IF;
+
+  EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC, %I, %I, %I CASCADE', target_database, owner_role, runtime_role, sealer_role);
+  FOR member_entry IN
+    SELECT DISTINCT a.grantee::regrole::text AS grantee
+      FROM pg_catalog.pg_database AS d, aclexplode(d.datacl) AS a
+     WHERE d.datname = target_database AND a.grantee <> 0 AND a.grantee <> d.datdba
+  LOOP
+    EXECUTE format('REVOKE ALL ON DATABASE %I FROM %s CASCADE', target_database, member_entry.grantee);
+  END LOOP;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I, %I, %I', target_database, owner_role, runtime_role, sealer_role);
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = backup_role) THEN
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', target_database, backup_role);
+  END IF;
+  FOR setting IN
+    SELECT split_part(c.setting, '=', 1)
+      FROM pg_catalog.pg_db_role_setting AS s, unnest(s.setconfig) AS c(setting)
+     WHERE s.setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = target_database)
+       AND s.setrole = 0
+       AND starts_with(lower(c.setting), 'ekklesia.')
+  LOOP
+    EXECUTE format('ALTER DATABASE %I RESET %I', target_database, setting);
+  END LOOP;
+
+  IF pg_catalog.to_regnamespace('public') IS NULL THEN
+    RAISE EXCEPTION 'ekklesia provisioning: schema public does not exist';
+  END IF;
+  EXECUTE format('ALTER SCHEMA public OWNER TO %I', owner_role);
+
+  -- Tables, views, materialized views, and foreign tables; their indexes, and the sequences a
+  -- column owns, follow their table.
+  FOR object IN
+    SELECT c.oid, c.relkind FROM pg_catalog.pg_class AS c
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+       AND c.relowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owner_role)
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS ext
+                        WHERE ext.classid = 'pg_catalog.pg_class'::regclass AND ext.objid = c.oid AND ext.deptype = 'e')
+  LOOP
+    EXECUTE format('ALTER %s %s OWNER TO %I',
+      CASE object.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
+                          WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END,
+      object.oid::regclass, owner_role);
+  END LOOP;
+  -- Sequences no column owns.
+  FOR object IN
+    SELECT c.oid FROM pg_catalog.pg_class AS c
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S'
+       AND c.relowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owner_role)
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS d
+                        WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
+                          AND d.deptype IN ('a', 'i', 'e'))
+  LOOP
+    EXECUTE format('ALTER SEQUENCE %s OWNER TO %I', object.oid::regclass, owner_role);
+  END LOOP;
+  -- Functions, procedures, and aggregates.
+  FOR object IN
+    SELECT p.oid FROM pg_catalog.pg_proc AS p
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND p.proowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owner_role)
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS ext
+                        WHERE ext.classid = 'pg_catalog.pg_proc'::regclass AND ext.objid = p.oid AND ext.deptype = 'e')
+  LOOP
+    EXECUTE format('ALTER ROUTINE %s OWNER TO %I', object.oid::regprocedure, owner_role);
+  END LOOP;
+  -- Enums, domains, ranges, and free-standing composite types. Array and multirange types, and a
+  -- table's own row type, follow the type or table they belong to.
+  FOR object IN
+    SELECT t.oid FROM pg_catalog.pg_type AS t
+     WHERE t.typnamespace = 'public'::regnamespace
+       AND t.typowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owner_role)
+       AND (t.typtype IN ('e', 'd', 'r')
+            OR (t.typtype = 'c' AND (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = t.typrelid) = 'c'))
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS ext
+                        WHERE ext.classid = 'pg_catalog.pg_type'::regclass AND ext.objid = t.oid AND ext.deptype = 'e')
+  LOOP
+    EXECUTE format('ALTER TYPE %s OWNER TO %I', object.oid::regtype, owner_role);
+  END LOOP;
+  -- Operators. Doctor reports any that exist (D10); they still belong to the owner, not the superuser.
+  FOR object IN
+    SELECT o.oid FROM pg_catalog.pg_operator AS o
+     WHERE o.oprnamespace = 'public'::regnamespace
+       AND o.oprowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owner_role)
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS ext
+                        WHERE ext.classid = 'pg_catalog.pg_operator'::regclass AND ext.objid = o.oid AND ext.deptype = 'e')
+  LOOP
+    EXECUTE format('ALTER OPERATOR %s OWNER TO %I', object.oid::regoperator, owner_role);
+  END LOOP;
+END
+`;
+  const tag = dollarQuoteTag(body, "ekklesia_provision");
+  // A first block that carries no verifier: it refuses anyone but a superuser, then stops PostgreSQL
+  // from writing a failing statement into the server log for the rest of this transaction, so the
+  // verifiers in the block after it can never reach a log (log_min_error_statement and
+  // log_statement are a superuser's to set).
+  const guard = `
+BEGIN
+  IF NOT coalesce((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user), false) THEN
+    RAISE EXCEPTION 'ekklesia provisioning: run this as the bootstrap superuser';
+  END IF;
+  PERFORM pg_catalog.set_config('log_min_error_statement', 'panic', true);
+  PERFORM pg_catalog.set_config('log_statement', 'none', true);
+END
+`;
+  const guardTag = dollarQuoteTag(guard, "ekklesia_provision_guard");
+  return [
+    "-- Ekklesia database role provisioning (ADR 0084). Run as the bootstrap superuser, in the",
+    "-- named database, for example through psql on the database container's socket.",
+    "BEGIN;",
+    "SET LOCAL search_path = pg_catalog, pg_temp;",
+    `DO ${guardTag}${guard}${guardTag};`,
+    `DO ${tag}${body}${tag};`,
+    createPrivilegeReconciliationSql({
+      modulePrefixes: input.modulePrefixes,
+      runtimeRole: names.runtime,
+      sealerRole: names.sealer,
+    }),
+    "COMMIT;",
+    "",
+  ].join("\n");
+}

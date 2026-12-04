@@ -1,0 +1,826 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+/**
+ * The installer, deploy/ekklesia-install (ADR 0102 §3, slice S1). Its behaviour on Docker is proved by
+ * scripts/test-installer.sh (CI `installer`); these hold what can be read from the files themselves,
+ * and the refusals that happen before it needs root.
+ */
+
+const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const installerPath = path.join(repositoryRoot, "deploy", "ekklesia-install");
+const execFileAsync = promisify(execFile);
+
+async function installer(): Promise<string> {
+  return readFile(installerPath, "utf8");
+}
+
+/** The installer's own code: comments and blank lines removed. */
+async function installerCode(): Promise<string> {
+  return (await installer())
+    .split("\n")
+    .filter((line) => !/^\s*#/u.test(line) && line.trim() !== "")
+    .join("\n");
+}
+
+async function run(args: readonly string[]): Promise<{ code: number; output: string }> {
+  try {
+    const { stdout, stderr } = await execFileAsync("bash", [installerPath, ...args], {
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    });
+    return { code: 0, output: stdout + stderr };
+  } catch (error) {
+    const failure = error as { code?: number; stdout?: string; stderr?: string };
+    return { code: failure.code ?? 1, output: (failure.stdout ?? "") + (failure.stderr ?? "") };
+  }
+}
+
+async function answersFile(content: string): Promise<string> {
+  const directory = await mkdtemp(path.join(tmpdir(), "installer-test-"));
+  const file = path.join(directory, "answers.env");
+  await writeFile(file, content, { mode: 0o600 });
+  return file;
+}
+
+describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
+  it("runs only the reference deployment's scripts", async () => {
+    const used = new Set(
+      [...(await installer()).matchAll(/\$scripts_directory\/([a-z-]+\.sh)/gu)].map(
+        (match) => match[1],
+      ),
+    );
+    expect([...used].sort()).toEqual(
+      [
+        "account-fence.sh",
+        "create-audit-key.sh",
+        "database-state.sh",
+        "gen-secrets.sh",
+        "init-tls.sh",
+        "isolate-cluster.sh",
+        "provision-database.sh",
+        "remove-superuser-password.sh",
+      ].sort(),
+    );
+  });
+
+  it("holds no SQL: what it changes in the database goes through documented scripts", async () => {
+    const code = await installerCode();
+    expect(code).not.toMatch(
+      /\b(?:SELECT|INSERT|UPDATE|DELETE|ALTER|REVOKE|GRANT|CREATE ROLE|DROP)\s/u,
+    );
+    expect(code).not.toMatch(/\bpsql\b/u);
+  });
+
+  it("never sources or evaluates the answers file, and passes no secret as an argument", async () => {
+    const code = await installerCode();
+    expect(code).not.toMatch(/\beval\b/u);
+    expect(code).not.toMatch(/^\s*(?:source|\.)\s+"?\$/mu);
+    // Values reach awk through its environment, never its arguments.
+    expect(code).not.toMatch(/awk\s+-v/u);
+  });
+
+  it("requires the five Doctor checks ADR 0102 §6 names", async () => {
+    // That each is a check Doctor reports is pinned in core/tests/doctor-requirements.test.ts.
+    const gate = /readonly DOCTOR_GATE="([^"]+)"/u.exec(await installer())?.[1];
+    expect(gate?.split(",")).toEqual([
+      "database.roles",
+      "database.privileges",
+      "database.owner-rights",
+      "audit.privileges",
+      "audit.worker",
+    ]);
+  });
+
+  it("gives every service in compose.yaml a default limit (owner decision B5)", async () => {
+    const compose = parse(
+      await readFile(path.join(repositoryRoot, "deploy", "compose.yaml"), "utf8"),
+    );
+    const services = Object.keys((compose as { services: Record<string, unknown> }).services);
+    const block = /readonly DEFAULT_LIMITS=\(([\s\S]*?)\n\)/u.exec(await installer())?.[1] ?? "";
+    const limited = [...block.matchAll(/"([a-z-]+) ([0-9.]+) ([0-9]+[MG])"/gu)].map(
+      (match) => match[1],
+    );
+    expect(limited.sort()).toEqual(services.sort());
+  });
+
+  it("builds exactly the verified commit, in a limited builder, labelled with its composition (S2a)", async () => {
+    const code = await installerCode();
+    // An archive of the commit, never the working tree.
+    expect(code).toContain('archive --format=tar "$source_revision"');
+    expect(code).toContain('--label "org.ekklesia.build=${composition_kind}"');
+    expect(code).toContain('--build-arg "REVISION=${source_revision}"');
+    // Only a release states a version.
+    expect(code).toContain('version_args=(--build-arg "VERSION=${release_version}"');
+    // The builder is a container with limits and the installer's mark, its digest pinned.
+    expect(code).toMatch(/readonly BUILDKIT_IMAGE="moby\/buildkit:[^"]+@sha256:[0-9a-f]{64}"/u);
+    expect(code).toContain('--driver-opt "memory=${answers[BUILD_MEMORY],,}"');
+    expect(code).toContain(
+      '--driver-opt "cpu-quota=$(builder_cpu_quota)" --driver-opt cpu-period=100000',
+    );
+    // The mark names the configuration root whose installations share the builder, and its lock.
+    expect(code).toContain('--driver-opt "env.EKKLESIA_INSTALL_BUILDER=${etc_root}"');
+    expect(code).not.toMatch(/^\s*if ! docker build /mu);
+  });
+
+  it("holds the builder's own lock from creating or replacing it to the end of the build (S2a)", async () => {
+    const code = await installerCode();
+    const actImage = code.slice(code.indexOf("act_image() {"), code.indexOf("verify_image() {"));
+    const locked = actImage.indexOf("take_builder_lock");
+    expect(locked).toBeGreaterThan(0);
+    expect(actImage.indexOf("ensure_builder")).toBeGreaterThan(locked);
+    // Released only after the build and its memory check, never before.
+    expect(actImage.lastIndexOf("release_builder_lock")).toBeGreaterThan(
+      actImage.lastIndexOf("builder_oom_kills"),
+    );
+    expect(actImage.indexOf("release_builder_lock")).toBe(
+      actImage.lastIndexOf("release_builder_lock"),
+    );
+    // ensure_builder never runs without it. The build inherits it, so an installer killed mid-build
+    // leaves the builder locked until its build ends; the instance's lock is never inherited.
+    expect(code).toContain(`[[ -n "$builder_lock_fd" ]] || die "the builder's lock is not held."`);
+    const wrapper = code.slice(code.indexOf("docker() {"), code.indexOf("without_lock() {"));
+    expect(wrapper).toContain('command docker "$@" {lock_fd}>&-');
+    // Only release_builder_lock closes it, in the installer itself: never for a child.
+    const closing = code.split("\n").filter((line) => line.includes("{builder_lock_fd}>&-"));
+    expect(closing.map((line) => line.trim())).toEqual(["exec {builder_lock_fd}>&-"]);
+    // A run waits for the lock, but less than a CI job's limit, then stops with its own message.
+    const wait = /readonly BUILDER_LOCK_WAIT_SECONDS=(\d+)/u.exec(code);
+    expect(Number(wait?.[1])).toBeGreaterThan(0);
+    expect(Number(wait?.[1])).toBeLessThanOrEqual(20 * 60);
+    // By trying again, not `flock -w`: BusyBox's flock has no -w.
+    expect(code).not.toContain("flock -w");
+    expect(code).toMatch(
+      /until try_builder_lock; do\s+\(\(waited < BUILDER_LOCK_WAIT_SECONDS\)\) \|\|/u,
+    );
+    // Preflight judges the builder only while it holds the lock; held, the image step judges it.
+    const preflight = code.slice(
+      code.indexOf("preflight() {"),
+      code.indexOf("# --- Step: directories"),
+    );
+    expect(preflight).toMatch(
+      /if try_builder_lock; then\s+state="\$\(builder_state\)"\s+refuse_builder_state "\$state"/u,
+    );
+    // Never adopted: no mark, another root's mark, or a cache without its builder.
+    for (const state of ["foreign)", "another-root)", "orphaned-cache)"]) {
+      expect(code.slice(code.indexOf("refuse_builder_state() {"))).toContain(state);
+    }
+  });
+
+  it("verifies a release against the release server, never local references or configuration (S2a)", async () => {
+    const code = await installerCode();
+    for (const setting of [
+      "GIT_CONFIG_GLOBAL=/dev/null",
+      "GIT_CONFIG_NOSYSTEM=1",
+      "GIT_TERMINAL_PROMPT=0",
+      "-c credential.helper=",
+      "-c http.sslVerify=true",
+      "-c protocol.allow=never -c protocol.https.allow=always",
+    ]) {
+      expect(code).toContain(setting);
+    }
+    expect(code).toContain('ls-remote "${release_repository}.git"');
+    // The helper runs in the Node image deploy/Dockerfile pins, with no credential and no write access.
+    expect(code).toContain("release-metadata.mjs:/run/release/release-metadata.mjs:ro");
+    expect(code).toMatch(/docker run --rm --network host --read-only --cap-drop ALL/u);
+    // Verification, and the comparison with the recorded composition, come before anything is made.
+    const install = code.slice(code.indexOf("command_install() {"));
+    const verified = install.indexOf("verify_composition");
+    expect(verified).toBeGreaterThan(0);
+    expect(install.indexOf("refuse_unintended_upgrade")).toBeGreaterThan(verified);
+    expect(install.indexOf("refuse_foreign_directories")).toBeGreaterThan(verified);
+    expect(install.indexOf("run_step")).toBeGreaterThan(verified);
+    // The release repository is part of the composition, compared before anything is contacted.
+    const resolve = code.slice(
+      code.indexOf("resolve_composition() {"),
+      code.indexOf("release_git() {"),
+    );
+    expect(resolve).toContain('"$recorded_repository" == "$release_repository"');
+    expect(install.indexOf("resolve_composition")).toBeLessThan(verified);
+    expect(code).toMatch(
+      /printf 'release %s %s %s %s' "\$release_version" "\$source_revision" "\$release_manifest_sha256" \\\n\s+"\$release_repository"/u,
+    );
+  });
+
+  it("closes the lock's descriptor for every docker command and script it runs", async () => {
+    const code = await installerCode();
+    expect(code).toContain('command docker "$@" {lock_fd}>&-');
+    for (const line of code.split("\n")) {
+      if (/(?:^|\s)(?:sh|bash) "\$scripts_directory\//u.test(line)) {
+        expect(line).toMatch(/without_lock (?:sh|bash) "\$scripts_directory\/|\{lock_fd\}>&-/u);
+      }
+    }
+  });
+});
+
+describe("the installer keeps what it must never make again", () => {
+  it("never redirects its own error output away for good (`exec … 2>/dev/null`)", async () => {
+    expect(await installerCode()).not.toMatch(/^\s*exec\s[^\n]*2>\/dev\/null/mu);
+  });
+
+  it("keeps the lock file it holds, never unlinking it", async () => {
+    expect(await installerCode()).not.toMatch(/rm [^\n]*\$lock_file/u);
+  });
+
+  it("refuses, rather than generating again, credentials, TLS material, or an audit key once recorded", async () => {
+    const code = await installerCode();
+    expect(code).toContain("Committed credentials are never generated again");
+    expect(code).toContain("TLS material");
+    expect(code).toContain("It is never replaced by a new one here");
+    // The commit's marker is written before the rename that commits the set.
+    expect(code.indexOf('write_file "$(committed_marker)"')).toBeLessThan(
+      code.indexOf('mv -T -- "$staging" "$env_directory"\n  sync'),
+    );
+  });
+
+  it("keeps none of its caller's environment but an allowlist, and sets its own after it", async () => {
+    const text = await installer();
+    const start = text.indexOf("while IFS= read -r variable; do");
+    const end = text.indexOf("export LC_ALL=C DOCKER_BUILDKIT=1");
+    expect(start).toBeGreaterThan(0);
+    // Set after the allowlist, which would otherwise remove them again.
+    expect(end).toBeGreaterThan(text.indexOf("done < <(compgen -e)", start));
+    const prologue = text.slice(start, text.indexOf("\n", end));
+    const { stdout } = await execFileAsync("bash", ["-c", `${prologue}\nenv`], {
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HOME: "/root",
+        DOCKER_HOST: "unix:///run/docker.sock",
+        EKKLESIA_INSTALL_FAULT: "",
+        EKKLESIA_ENV_DIR: "/etc/ekklesia/other/env",
+        EKKLESIA_IMAGE: "registry.example.org/other:1",
+        COMPOSE_PROJECT_NAME: "ekklesia-other",
+        COMPOSE_FILE: "/elsewhere/compose.yaml",
+        DOCKER_BUILDKIT: "0",
+        BUILDX_BUILDER: "elsewhere",
+        LC_ALL: "fr_FR.UTF-8",
+      },
+    });
+    const names = stdout.split("\n").map((line) => line.split("=")[0]);
+    for (const dropped of [
+      "EKKLESIA_ENV_DIR",
+      "EKKLESIA_IMAGE",
+      "COMPOSE_PROJECT_NAME",
+      "COMPOSE_FILE",
+      "BUILDX_BUILDER",
+    ]) {
+      expect(names, dropped).not.toContain(dropped);
+    }
+    for (const kept of ["PATH", "HOME", "DOCKER_HOST", "EKKLESIA_INSTALL_FAULT"]) {
+      expect(names, kept).toContain(kept);
+    }
+    expect(stdout).toMatch(/^DOCKER_BUILDKIT=1$/mu);
+    expect(stdout).toMatch(/^LC_ALL=C$/mu);
+  });
+});
+
+/** Runs the account fence with a stub `docker`, its input held open for `holdMs`. */
+async function fence(
+  stub: string,
+  holdMs: number,
+): Promise<{ lines: string[]; endedAfterMs: number }> {
+  const directory = await mkdtemp(path.join(tmpdir(), "fence-test-"));
+  await writeFile(path.join(directory, "docker"), stub, { mode: 0o755 });
+  const { spawn } = await import("node:child_process");
+  const started = Date.now();
+  const child = spawn(
+    "bash",
+    [path.join(repositoryRoot, "deploy", "scripts", "account-fence.sh"), "-f", "x"],
+    {
+      env: { PATH: `${directory}:${process.env.PATH ?? "/usr/bin:/bin"}` },
+      stdio: ["pipe", "pipe", "ignore"],
+    },
+  );
+  const lines: string[] = [];
+  let buffered = "";
+  const ended = new Promise<number>((resolve) => {
+    child.stdout.on("data", (chunk: Buffer) => {
+      buffered += chunk.toString("utf8");
+      lines.push(...buffered.split("\n").slice(0, -1));
+      buffered = buffered.slice(buffered.lastIndexOf("\n") + 1);
+    });
+    child.stdout.on("end", () => resolve(Date.now() - started));
+  });
+  const release = setTimeout(() => child.stdin.end(), holdMs);
+  const endedAfterMs = await ended;
+  clearTimeout(release);
+  child.stdin.end();
+  return { lines, endedAfterMs };
+}
+
+describe("the account fence (deploy/scripts/account-fence.sh)", () => {
+  it("reports its verdict at once, and holds the session until its input closes", async () => {
+    const result = await fence("#!/bin/sh\necho accounts=none\ncat >/dev/null\n", 1500);
+    expect(result.lines).toEqual(["accounts=none"]);
+    expect(result.endedAfterMs).toBeGreaterThanOrEqual(1400);
+  });
+
+  it("ends its output as soon as the session fails, so the caller refuses at once", async () => {
+    const result = await fence("#!/bin/sh\nexit 1\n", 10_000);
+    expect(result.lines).toEqual([]);
+    expect(result.endedAfterMs).toBeLessThan(5000);
+  });
+});
+
+describe("the installer refuses before it needs root", () => {
+  it("says a later slice's command is not in this release", async () => {
+    for (const command of ["upgrade", "rollback", "backup", "restore", "fence", "rotate", "keys"]) {
+      const result = await run([command]);
+      expect(result.code, command).toBe(64);
+      expect(result.output).toContain(`'${command}' is not in this release of the installer`);
+    }
+  });
+
+  it("refuses an answers file with a question it does not ask, a repeated one, or a malformed line", async () => {
+    const cases: [string, string][] = [
+      [
+        "INSTANCE=main\nPOSTGRES_PASSWORD=x\n",
+        "POSTGRES_PASSWORD is not a question this installer asks",
+      ],
+      ["INSTANCE=main\nINSTANCE=other\n", "INSTANCE is given twice"],
+      ["INSTANCE=main\nexport HOSTNAME=x\n", "expected NAME=value"],
+      ["INSTANCE=main\n$(touch /tmp/x)\n", "expected NAME=value"],
+    ];
+    for (const [content, message] of cases) {
+      const result = await run(["status", "--answers", await answersFile(content)]);
+      expect(result.code, content).toBe(1);
+      expect(result.output).toContain(message);
+    }
+  });
+
+  it("refuses an instance name that is not a safe project and directory name, without repeating it", async () => {
+    for (const name of ["Main", "-main", "main-", "ma--in", "main/../x", "tls", "a".repeat(55)]) {
+      const result = await run(["status", "--instance", name]);
+      expect(result.code, name).toBe(1);
+      expect(result.output).toMatch(/INSTANCE (?:must be|cannot be)/u);
+    }
+  });
+
+  it("refuses roots that are not plain absolute paths", async () => {
+    for (const root of ["relative/etc", "/etc/../root", "/etc/./x", "/", "/etc//x"]) {
+      const result = await run([
+        "status",
+        "--answers",
+        await answersFile(`INSTANCE=main\nETC_ROOT=${root}\n`),
+      ]);
+      expect(result.code, root).toBe(1);
+      expect(result.output).toContain("ETC_ROOT must be an absolute directory path");
+    }
+  });
+
+  it("requires an answer it cannot ask without a terminal", async () => {
+    const result = await run(["status"]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("INSTANCE is required");
+  });
+});
+
+describe("the installer's first use (ADR 0102 §8, S2b)", () => {
+  it("gives the operator's input to the initial-owner command alone, and never reads a password itself", async () => {
+    const code = await installerCode();
+    // Saved on its own descriptor; every child gets /dev/null as its standard input.
+    expect(code).toContain("exec {operator_input}<&0 </dev/null");
+    const wrapper = code.slice(code.indexOf("docker() {"), code.indexOf("fault_point() {"));
+    for (const line of wrapper.split("\n").filter((candidate) => candidate.includes('"$@"'))) {
+      expect(line).toContain("{operator_input}<&-");
+    }
+    // Exactly one child reads it: the initial-owner command, with no password in its arguments.
+    const readers = code.split("\n").filter((line) => line.includes('<&"$operator_input"'));
+    expect(readers.map((line) => line.trim())).toEqual([
+      '<&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?',
+    ]);
+    const ownerStart = code.indexOf("act_owner() {");
+    const owner = code.slice(ownerStart, code.indexOf("\n}\n", ownerStart));
+    expect(code.slice(code.indexOf("act_owner() {"))).toContain(
+      'create-initial-owner.js --email "${answers[OWNER_EMAIL]}"',
+    );
+    expect(owner).not.toMatch(/--password|PASSWORD=/u);
+    expect(code).not.toMatch(/\bOWNER_PASSWORD\b/u);
+    // The installer's own reads are its questions, from a terminal only.
+    for (const line of code
+      .split("\n")
+      .filter((candidate) => /\bread -r\b.* -p /u.test(candidate))) {
+      expect(line).toContain('-u "$operator_input"');
+    }
+  });
+
+  it("installs modules right after the image, and the owner only after Doctor", async () => {
+    const code = await installerCode();
+    const steps =
+      /readonly STEPS=\(([^)]*)\)/u.exec(code)?.[1]?.split(/\s+/u).filter(Boolean) ?? [];
+    expect(steps.indexOf("modules")).toBe(steps.indexOf("image") + 1);
+    expect(steps.indexOf("modules")).toBeLessThan(steps.indexOf("migrations"));
+    expect(steps.at(-2)).toBe("doctor");
+    expect(steps.at(-1)).toBe("owner");
+    // Doctor's step stops the run when a required check fails, so the owner step is never reached.
+    expect(code).toContain(
+      'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}).',
+    );
+    // Pins and packages are judged before anything is made, after the composition is verified.
+    const install = code.slice(code.indexOf("command_install() {"));
+    expect(install.indexOf("fetch_modules")).toBeGreaterThan(install.indexOf("verify_composition"));
+    expect(install.indexOf("fetch_modules")).toBeLessThan(
+      install.indexOf("refuse_foreign_directories"),
+    );
+    // The digest is checked before the image's verifier ever opens the package, and handed to it.
+    expect(code).toContain("does not have its pinned SHA-256; nothing was opened or made.");
+    expect(code).toContain('--sha256 "$sha256" --extract-to "/staging/$id"');
+    // The catalog comes from the verified commit, never the working tree.
+    expect(code).toContain('show "${source_revision}:deploy/module-catalog"');
+  });
+
+  it("never lets an interrupted module install resume with other packages", async () => {
+    const code = await installerCode();
+    const start = code.indexOf("act_modules() {");
+    const act = code.slice(start, code.indexOf("\n}\n", start));
+    // Every package verified and extracted before anything is recorded or enters module storage.
+    const verified = act.indexOf("--extract-to");
+    const recorded = act.indexOf("printf 'selection=%s\\n' \"${#module_pins[@]}\"");
+    const installed = act.indexOf('mv -- "$storage/.incoming-${id}" "$storage/$id"');
+    expect(verified).toBeGreaterThan(0);
+    expect(recorded).toBeGreaterThan(verified);
+    expect(installed).toBeGreaterThan(recorded);
+    // A module already in storage counts only if it is exactly the recorded package.
+    expect(act).toContain("module storage holds a ${id} that is not the recorded package");
+    // Once recorded, a run with other pins is refused before anything is fetched.
+    expect(code).toContain("a run never resumes with other packages");
+    // A module an interrupted run installed is kept only if every file is the recorded package's.
+    expect(act).toContain('installed_module_check "$id" "$recorded_digest"');
+  });
+
+  it("verifies the exact module inventory, and every installed file, against the record", async () => {
+    const code = await installerCode();
+    // An empty selection is recorded explicitly.
+    expect(code).toContain("printf 'selection=0\\n' | write_file \"$(modules_file)\"");
+    const start = code.indexOf("verify_modules() {");
+    const verify = code.slice(start, code.indexOf("\n}\n", start));
+    expect(verify).toContain("modules_record_problem");
+    expect(verify).toContain("module_storage_problem");
+    // Every installed module checked by the image's own verifier, against its recorded metadata.
+    expect(code).toContain(
+      'core/dist/cli/verify-module-package.js --installed /module --metadata-sha256 "$2"',
+    );
+    // A committed selection that no longer verifies is never repaired, replaced or adopted.
+    expect(code).toContain("The installer never repairs, replaces or adopts module storage");
+  });
+
+  it("compares module ids exactly, fails closed on a listing, and never mounts a link", async () => {
+    const code = await installerCode();
+    const start = code.indexOf("read_recorded_packages() {");
+    const modules = code.slice(start, code.indexOf("verify_modules() {"));
+    // No identifier or storage entry is ever put into a pattern.
+    expect(modules).not.toMatch(/grep[^\n]*\$\{?(id|entry|pin)\b/u);
+    expect(code).not.toMatch(/sed -n "s\/\^package=\$\{id\}/u);
+    expect(modules).toContain('if [[ "${recorded_ids[$index]}" == "$1" ]]; then');
+    // Module storage is listed only through a listing whose failure is a refusal, never "empty".
+    const listings = code.split("\n").filter((line) => line.includes("-mindepth 1 -maxdepth 1"));
+    expect(listings.map((line) => line.trim())).toEqual([
+      "find \"$storage\" -mindepth 1 -maxdepth 1 -printf '%f\\n'",
+    ]);
+    expect(code).toContain('[[ -d "$storage" && ! -L "$storage" ]] || return 1');
+    for (const call of code
+      .split("\n")
+      .filter((line) => line.includes('listing="$(module_storage_listing)"'))) {
+      expect(call).toMatch(/\|\| \{?$|\|\|$/u);
+    }
+    // A link is refused before the verifier's bind mount.
+    const check = code.slice(code.indexOf("installed_module_check() {"));
+    expect(check.indexOf("|| return 10")).toBeGreaterThan(0);
+    expect(check.indexOf("|| return 10")).toBeLessThan(check.indexOf("docker run"));
+  });
+
+  it("finishes an interrupted configure when it is run again", async () => {
+    const code = await installerCode();
+    const start = code.indexOf("command_configure() {");
+    const configure = code.slice(start, code.indexOf("\n}\n", start));
+    // Each part done only if not yet done: the file, the record, then the running API's own setting.
+    expect(configure).toContain('if [[ "$current_env" != "$value" ]]; then');
+    expect(configure).toContain('if [[ "$current_record" != "$value" ]]; then');
+    expect(configure).toContain('if [[ "$api_value" != "$value" ]]; then');
+    expect(code).toContain(
+      "a configure run was interrupted. Finish it by running ekklesia-install configure",
+    );
+    // The installer's own safeguards come before anything is changed.
+    const firstChange = configure.indexOf("env_set EKKLESIA_PASSWORD_BREACH_CHECK");
+    for (const safeguard of [
+      "refuse_foreign_directories",
+      'owned_directory "$etc_directory" && owned_directory "$state_directory"',
+      "refuse_foreign_resources",
+    ]) {
+      expect(configure.indexOf(safeguard), safeguard).toBeGreaterThan(0);
+      expect(configure.indexOf(safeguard), safeguard).toBeLessThan(firstChange);
+    }
+    // No Docker failure is read as "no API".
+    expect(configure).not.toContain("2>/dev/null || true");
+    expect(configure).toContain('api_container="$(compose ps --quiet api)" || die');
+    // An ordinary run detects a configure that left the running API on the previous setting.
+    const install = code.slice(code.indexOf("command_install() {"));
+    expect(install.indexOf("refuse_interrupted_configure")).toBeGreaterThan(0);
+    expect(install.indexOf("refuse_interrupted_configure")).toBeLessThan(
+      install.indexOf("run_step"),
+    );
+    expect(code).toContain("the running API still has the previous breach check");
+  });
+
+  it("keeps the breach check off unless chosen, and changes it only through configure", async () => {
+    const code = await installerCode();
+    expect(code).toContain('answers[PASSWORD_BREACH_CHECK]="${value:-off}"');
+    expect(code).toContain(
+      "An install run never changes it: use ekklesia-install configure --password-breach-check <value>.",
+    );
+    expect(code).toContain("readonly OWNER_PENDING_STATUS=3");
+    const catalog = await readFile(path.join(repositoryRoot, "deploy", "module-catalog"), "utf8");
+    const entries = catalog
+      .split("\n")
+      .filter((line) => line.trim() !== "" && !line.startsWith("#"));
+    // Reviewed first-party modules only: each an id and its repository on the canonical server.
+    for (const entry of entries) {
+      expect(entry).toMatch(
+        /^[a-z][a-z0-9-]* https:\/\/github\.com\/ZayinSoftware\/[A-Za-z0-9._-]+$/u,
+      );
+    }
+  });
+});
+
+describe("the installer test's builder-contention holder (#351)", () => {
+  it("waits, bounded, for the lock instead of giving up while the poller probes it", async () => {
+    const host = await readFile(
+      path.join(repositoryRoot, "scripts", "lib", "installer-test-host.sh"),
+      "utf8",
+    );
+    const start = host.indexOf("builder-contention)");
+    const contention = host.slice(start, host.indexOf("\n  ;;\n", start));
+    expect(start).toBeGreaterThan(0);
+    // A single non-blocking attempt raced the poller's probe, and the lock was then never held.
+    expect(contention).not.toContain("flock -n 9 || exit 1");
+    expect(contention).toMatch(
+      /for _ in \$\(seq 1 40\); do\s+flock -n 9 && exec sleep 900\s+sleep 0\.25\s+done\s+exit 1/u,
+    );
+  });
+});
+
+describe("searching command output in the installer test (#352)", () => {
+  const listingPath = path.join(repositoryRoot, "scripts", "lib", "listing.sh");
+
+  /** Runs a script under the installer test's own shell options, with scripts/lib/listing.sh sourced. */
+  async function shell(script: string): Promise<{ code: number; stdout: string; stderr: string }> {
+    const prologue = `set -Eeuo pipefail\nsource ${JSON.stringify(listingPath)}\n`;
+    try {
+      const { stdout, stderr } = await execFileAsync("bash", ["-c", prologue + script], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      return { code: 0, stdout, stderr };
+    } catch (error) {
+      const failure = error as { code?: number; stdout?: string; stderr?: string };
+      return {
+        code: failure.code ?? 1,
+        stdout: failure.stdout ?? "",
+        stderr: failure.stderr ?? "",
+      };
+    }
+  }
+
+  // Far longer than a pipe holds: piped into `grep -q`, the listing would still be writing when grep
+  // exits at a match near its start, and pipefail would read the name as absent.
+  const long = "seq 1 300000";
+
+  it("finds a whole line anywhere in a long listing, and only a whole line", async () => {
+    const result = await shell(
+      [
+        `first() { echo buildx_buildkit_x0_state; ${long}; }`,
+        `last() { ${long}; echo buildx_buildkit_x0_state; }`,
+        "listing_has_line buildx_buildkit_x0_state first && echo first-found",
+        "listing_has_line buildx_buildkit_x0_state last && echo last-found",
+        "listing_has_line buildx_buildkit_x0 first || echo part-absent",
+        "listing_has_line buildx_buildkit_y0_state first || echo other-absent",
+      ].join("\n"),
+    );
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout.split("\n")).toEqual([
+      "first-found",
+      "last-found",
+      "part-absent",
+      "other-absent",
+      "",
+    ]);
+  });
+
+  it("finds text in a long output's standard output or standard error", async () => {
+    const result = await shell(
+      [
+        `logs() { echo "start the-secret"; ${long}; echo "an error with another-secret" >&2; }`,
+        "output_has_text the-secret logs && echo stdout-found",
+        "output_has_text another-secret logs && echo stderr-found",
+        "output_has_text not-there logs || echo absent",
+      ].join("\n"),
+    );
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toBe("stdout-found\nstderr-found\nabsent\n");
+  });
+
+  it("stops the test when the command fails, never reading that as absent or printing what it captured", async () => {
+    const failing = "failing() { echo the-listing; echo the-error >&2; return 3; }";
+    const stopped = (search: string, needle: string) =>
+      shell(
+        [
+          failing,
+          `if ${search} ${needle} failing; then echo found; else echo absent; fi`,
+          "echo unreachable",
+        ].join("\n"),
+      );
+    const message = "listing: failing failed, so its output could not be searched\n";
+    // A listing's own error messages still reach the log; its output is never printed.
+    const listing = await stopped("listing_has_line", "the-listing");
+    expect(listing).toEqual({ code: 2, stdout: "", stderr: `the-error\n${message}` });
+    // A leak check captures both streams, and prints neither.
+    const text = await stopped("output_has_text", "the-listing");
+    expect(text).toEqual({ code: 2, stdout: "", stderr: message });
+  });
+
+  it("is how both installer test scripts search Docker's output: no Docker command is piped into grep", async () => {
+    for (const file of ["scripts/test-installer.sh", "scripts/lib/installer-test-host.sh"]) {
+      const code = (await readFile(path.join(repositoryRoot, file), "utf8"))
+        .split("\n")
+        .filter((line) => !/^\s*#/u.test(line))
+        .join("\n")
+        // A command continued onto the next line is one command.
+        .replaceAll(/\\\n\s*/gu, " ")
+        .replaceAll(/\|\n\s*/gu, "| ");
+      expect(code, file).not.toMatch(/\bdocker\b[^\n|]*\|\s*grep\b/u);
+    }
+    const test = await readFile(path.join(repositoryRoot, "scripts", "test-installer.sh"), "utf8");
+    const host = await readFile(
+      path.join(repositoryRoot, "scripts", "lib", "installer-test-host.sh"),
+      "utf8",
+    );
+    expect(test).toContain('source "$repository_root/scripts/lib/listing.sh"');
+    expect(host).toContain('source "$(dirname "${BASH_SOURCE[0]}")/listing.sh"');
+    expect(host).toContain('output_has_text "$password" docker logs "$container"');
+  });
+});
+
+describe("an installation made before S3a, re-run by this installer (ADR 0102 S3)", () => {
+  it("computes every same-origin setting, input and Compose argument as main's installer did before S3a", async () => {
+    const fixture = path.join(repositoryRoot, "tests", "fixtures", "installer-same-origin");
+    const { stdout } = await execFileAsync(
+      "bash",
+      [path.join(fixture, "probe.sh"), installerPath],
+      {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    );
+    // golden.txt is what the installer on main before S3a (5dc516a) printed from the same inputs. A
+    // difference means an installation made before S3a would have its settings, its steps' inputs, or
+    // its Compose project changed by the next run, with no networking answer given.
+    expect(stdout).toBe(await readFile(path.join(fixture, "golden.txt"), "utf8"));
+  });
+});
+
+describe("the installer's networking checks, with Docker and the host stubbed (ADR 0104)", () => {
+  /** Runs a script with the installer's functions loaded (its final `main "$@"` dropped). */
+  async function withInstaller(script: string): Promise<{ code: number; output: string }> {
+    const work = await mkdtemp(path.join(tmpdir(), "ekklesia-networking-"));
+    const functions = path.join(work, "installer.sh");
+    const lines = (await installer()).split("\n");
+    while (lines.at(-1) === "") lines.pop();
+    expect(lines.at(-1)).toBe('main "$@"');
+    await writeFile(functions, `${lines.slice(0, -1).join("\n")}\n`);
+    try {
+      const { stdout, stderr } = await execFileAsync(
+        "bash",
+        ["-c", `source ${JSON.stringify(functions)}\nWORK=${JSON.stringify(work)}\n${script}`],
+        { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+      );
+      return { code: 0, output: stdout + stderr };
+    } catch (error) {
+      const failure = error as { code?: number; stdout?: string; stderr?: string };
+      return { code: failure.code ?? 1, output: (failure.stdout ?? "") + (failure.stderr ?? "") };
+    }
+  }
+
+  it("tells private addresses from public ones", async () => {
+    const result = await withInstaller(
+      [
+        'for a in 127.0.0.1 10.1.2.3 192.168.10.20 172.16.0.1 172.31.255.254 169.254.1.1 100.64.0.1 100.127.9.9 ::1 fe80::1 fd12::1 fc00::1; do private_address "$a" || echo "public? $a"; done',
+        'for a in 8.8.8.8 172.15.0.1 172.32.0.1 100.63.0.1 100.128.0.1 203.0.113.5 2001:db8::1; do private_address "$a" && echo "private? $a"; done',
+        "echo done",
+      ].join("\n"),
+    );
+    expect(result).toEqual({ code: 0, output: "done\n" });
+  });
+
+  it("refuses, in private mode, a proxy that listens on a public address of the host", async () => {
+    // docker inspect of the proxy: name|network mode|published host addresses.
+    const run = (inspect: string, addresses: string) =>
+      withInstaller(
+        [
+          `docker() { [[ "$1" == inspect ]] && printf '%s\\n' ${JSON.stringify(inspect)}; }`,
+          `ip() { printf '%s\\n' ${addresses
+            .split(" ")
+            .map((a, i) => JSON.stringify(`${i + 1}: eth${i} inet ${a}/24 scope global`))
+            .join(" ")}; }`,
+          "project=ekklesia-main; refuse_public_proxy proxy-id && echo private",
+        ].join("\n"),
+      );
+    // Bound to every address: private only when every address of the host is.
+    expect(await run("/proxy|bridge|0.0.0.0 :: ", "127.0.0.1 192.168.1.10")).toEqual({
+      code: 0,
+      output: "private\n",
+    });
+    const wildcard = await run("/proxy|bridge|0.0.0.0 ", "127.0.0.1 203.0.113.5");
+    expect(wildcard.code).toBe(1);
+    expect(wildcard.output).toContain(
+      "PRIVATE=yes, but your proxy proxy listens on a public address of this host: 203.0.113.5.",
+    );
+    // Bound to one private address: private, whatever else the host has.
+    expect(await run("/proxy|bridge|127.0.0.1 ", "203.0.113.5")).toEqual({
+      code: 0,
+      output: "private\n",
+    });
+    // On the host's own network: every address of the host counts.
+    const hostNetwork = await run("/proxy|host|", "10.0.0.2 2001:db8::5");
+    expect(hostNetwork.code).toBe(1);
+    expect(hostNetwork.output).toContain("listens on a public address of this host: 2001:db8::5.");
+  });
+
+  it("reads the host name registry under the root, and fails closed on what it cannot read", async () => {
+    const setup = [
+      'etc_root="$WORK/etc"; instance=new; etc_directory="$etc_root/new"; MARKER="$MARKER_NAME"',
+      'mkdir -p "$etc_root/one" "$etc_root/old/env" "$etc_root/env" "$etc_root/new"',
+      'touch "$etc_root/one/$MARKER" "$etc_root/old/$MARKER" "$etc_root/new/$MARKER"',
+      "printf 'hostnames=one.example.org storage.one.example.org\\n' >\"$etc_root/one/network\"",
+      "printf 'EKKLESIA_IDENTITY_BASE_URL=https://old.example.org\\nS3_DELIVERY_ENDPOINT=https://storage.old.example.org\\n' >\"$etc_root/old/env/ekklesia.env\"",
+      "printf 'EKKLESIA_IDENTITY_BASE_URL=https://Manual.Example.org.\\n' >\"$etc_root/env/ekklesia.env\"",
+      "printf 'hostnames=new.example.org\\n' >\"$etc_root/new/network\"",
+    ].join("\n");
+    const known = await withInstaller(`${setup}\nknown_hostnames`);
+    expect(known).toEqual({
+      code: 0,
+      output: [
+        "old.example.org old",
+        "storage.old.example.org old",
+        "one.example.org one",
+        "storage.one.example.org one",
+        "manual.example.org the manually configured deployment",
+        "",
+      ].join("\n"),
+    });
+    // Another installation's directory made by the installer, with no host names to read: fails closed.
+    const unreadable = await withInstaller(
+      `${setup}\nmkdir "$etc_root/half"; touch "$etc_root/half/$MARKER"\nknown_hostnames && echo read`,
+    );
+    expect(unreadable.code).toBe(1);
+    expect(unreadable.output).toContain("the host names of half cannot be read");
+    // A link to an installation is never followed.
+    const linked = await withInstaller(
+      `${setup}\nln -s "$etc_root/one" "$etc_root/alias"\nknown_hostnames && echo read`,
+    );
+    expect(linked.code).toBe(1);
+    expect(linked.output).toContain(
+      "is a link to an installation; the installer never follows one.",
+    );
+  });
+
+  it("keeps every DNS label of the ingress aliases within 63 characters, for the longest instance name", async () => {
+    // INSTANCE allows 54 characters, so the Compose project is up to 63. A label over 63 does not
+    // resolve, and the proxy's route to that service fails (502).
+    const longest = `a${"b".repeat(53)}`;
+    const result = await withInstaller(
+      [
+        `instance=${longest}; project="ekklesia-$instance"; install_id=x; etc_directory="$WORK/etc"`,
+        'mkdir -p "$etc_directory"; printf "ingress-subnet=10.249.230.0/24\\n" >"$etc_directory/network"',
+        "ingress_content",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
+    const aliases = [...result.output.matchAll(/^ {10}- (\S+)$/gmu)].map((match) => match[1] ?? "");
+    expect(aliases).toEqual([`api.ekklesia-${longest}`, `object-storage.ekklesia-${longest}`]);
+    for (const alias of aliases) {
+      for (const label of alias.split(".")) expect(label.length, alias).toBeLessThanOrEqual(63);
+    }
+  });
+
+  it("chooses an ingress subnet clear of every Docker network and route", async () => {
+    const result = await withInstaller(
+      [
+        "docker() {",
+        '  case "$1 $2" in',
+        '  "network ls") printf "n1\\nn2\\n" ;;',
+        '  "network inspect") [[ "${@: -1}" == n1 ]] && printf "10.249.220.0/24\\n" || printf "10.249.0.0/22\\nfd00::/64\\n" ;;',
+        "  esac",
+        "}",
+        "ip() { printf 'default via 192.168.1.1 dev eth0\\n10.249.221.0/24 dev wg0 scope link\\nlocal 10.249.222.7 dev lo table local\\n'; }",
+        "choose_ingress_subnet",
+      ].join("\n"),
+    );
+    // .220 is a network, .221 a route, .222 holds a local address: the first free /24 is .223.
+    expect(result).toEqual({ code: 0, output: "10.249.223.0/24\n" });
+  });
+});

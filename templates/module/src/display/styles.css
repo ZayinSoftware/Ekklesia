@@ -1,0 +1,36 @@
+/*
+ * The display artifact's own stylesheet.
+ *
+ * A full-viewport display is a different product experience from the management UI, so it gets its
+ * own rules in its own isolated root — the two artifacts of this one module share no styles unless
+ * they share a source file (ADR 0040).
+ *
+ * `:host { display: block }` is a deliberate override of the platform's transparent default: a
+ * display needs a real box to fill the viewport, and the host installs its base rules before this
+ * stylesheet precisely so an artifact can override them by ordinary cascade order.
+ */
+
+:host {
+  display: block;
+}
+
+.example-display {
+  align-items: center;
+  background: var(--ekklesia-background-page);
+  color: var(--ekklesia-text-primary);
+  display: flex;
+  font-family: var(--ekklesia-typography-family-sans);
+  height: 100%;
+  justify-content: center;
+  min-height: 100vh;
+  padding: var(--ekklesia-spacing-2xl);
+  text-align: center;
+  width: 100%;
+}
+
+.example-display__headline {
+  font-size: var(--ekklesia-typography-size-heading-1);
+  font-weight: var(--ekklesia-typography-weight-bold);
+  line-height: var(--ekklesia-typography-line-height-tight);
+  margin: 0;
+}

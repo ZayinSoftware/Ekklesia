@@ -1,0 +1,28 @@
+{
+  "manifestVersion": 8,
+  "id": "standalone-proof",
+  "name": "Standalone Proof",
+  "description": "Proves a module builds, packages, and verifies from published Ekklesia packages alone.",
+  "version": "0.1.0",
+  "compatibility": {
+    "platform": "^0.2.0",
+    "moduleSdk": "^0.2.0"
+  },
+  "database": {
+    "abi": 1
+  },
+  "capabilities": [],
+  "permissions": [
+    {
+      "id": "standalone-proof.notes.read",
+      "baseline": "restricted",
+      "description": "Read notes."
+    }
+  ],
+  "entrypoints": {
+    "server": "./dist/server/index.js",
+    "schema": "./dist/schema/index.js",
+    "migrations": "./drizzle",
+    "ui": "./dist/ui/index.js"
+  }
+}

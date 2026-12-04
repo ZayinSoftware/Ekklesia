@@ -1,0 +1,12 @@
+{
+  "name": "@ekklesia-fixtures/native-proof",
+  "version": "0.1.0",
+  "description": "The packager's native-target proof module. Not a workspace package: its tests link sharp and the Module SDK in.",
+  "license": "AGPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/module-sdk": "workspace:*",
+    "sharp": "0.35.5"
+  }
+}

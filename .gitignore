@@ -1,0 +1,39 @@
+node_modules/
+# pnpm's content-addressed package store. pnpm keeps it beside node_modules on the same file system,
+# so when the checkout is its own mount (a CI runner's workspace volume, a bind-mounted container),
+# `pnpm install` creates it here, at the checkout's root. A package cache, never source.
+.pnpm-store/
+.turbo/
+coverage/
+dist/
+.next/
+
+.env
+.env.*
+!.env.example
+!.env.migrations.example
+!.env.audit.example
+!.env.backup.example
+
+generated/*
+!generated/.gitkeep
+
+*.log
+.DS_Store
+
+core/.identity-schema-reference.ts
+core/.identity-schema-check-*
+
+# The packager tests copy fixture modules here (packages/module-pack/tests/support/fixture-module.ts).
+packages/module-pack/.fixtures/
+
+# `pnpm packages:release` writes package release trains here (scripts/package-release.ts).
+.package-release/
+# CI keeps the proven release here to hand it on as a workflow artifact (scripts/test-package-release.sh --keep).
+/package-train/
+# The release workflow's working directory (scripts/release.ts): the plan, the release commit's bundle,
+# the proven package train, and the sealed state, handed from its prepare job to its publish job.
+/release-prepared/
+
+# TypeScript incremental build state (tsc -b): local only.
+*.tsbuildinfo

@@ -1,0 +1,14 @@
+{
+  "name": "@ekklesia/surface-dashboard",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/contracts": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "ekklesia": {
+    "layer": "surface"
+  }
+}

@@ -1,0 +1,17 @@
+// Copied once per worker by scripts/test-integration-workers.sh. Every copy creates a database named
+// after itself, waits until every copy in every worker has, then proves its own cluster holds its
+// database and no other worker's.
+import { expect, it } from "vitest";
+import { admin, barrier, record, suiteName } from "./support.ts";
+
+it("reaches its own worker's cluster and no other", async () => {
+  const suite = suiteName(expect.getState().testPath);
+  const expected = Number(process.env.FIXTURE_SUITES);
+  await admin(`CREATE DATABASE "fx_${suite}"`);
+  await record(suite);
+  await barrier(expected);
+  const databases = await admin<{ datname: string }>(
+    "SELECT datname FROM pg_database WHERE datname LIKE 'fx\\_%' ORDER BY datname",
+  );
+  expect(databases.map((row) => row.datname)).toEqual([`fx_${suite}`]);
+}, 150_000);

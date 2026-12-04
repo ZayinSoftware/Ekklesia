@@ -1,0 +1,21 @@
+{
+  "extends": "@ekklesia/typescript-config/browser-react.json",
+  "compilerOptions": {
+    "declaration": true,
+    "declarationMap": true,
+    "outDir": "dist",
+    "rootDir": "src",
+    "sourceMap": true,
+    "types": []
+  },
+  "include": [
+    "src/dashboard-assets.ts",
+    "src/dashboard-routes.ts",
+    "src/display-assets.ts",
+    "src/host-protocol.ts",
+    "src/index.ts",
+    "src/module-context.ts",
+    "src/module-icons.ts",
+    "src/module-navigation.ts"
+  ]
+}

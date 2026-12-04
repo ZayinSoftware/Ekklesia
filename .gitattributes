@@ -1,0 +1,18 @@
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.woff2 binary
+# The bundled common-password list (ADR 0101 §4): hashed bytes, pinned by digest in Core's source.
+core/data/password-list/*.bin binary
+
+# Reviewed license supplements are named by the SHA-256 of their exact bytes (ADR 0052), so Git must
+# never rewrite their line endings.
+packages/module-pack/license-supplements/** -text
+
+# A historical security audit export is verified by the SHA-256 of its exact bytes (#274): Git must
+# never rewrite it.
+core/tests/fixtures/security-audit-export-*/** -text

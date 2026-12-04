@@ -1,0 +1,11 @@
+{
+  "name": "@ekklesia/included",
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "ekklesia": {
+    "layer": "tooling"
+  }
+}

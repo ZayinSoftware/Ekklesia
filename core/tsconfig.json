@@ -1,0 +1,14 @@
+{
+  "extends": "../packages/typescript-config/node.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node", "vitest/globals"],
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": [
+    "drizzle.config.ts",
+    "identity-schema-generator.config.ts",
+    "src/**/*.ts",
+    "tests/**/*.ts"
+  ]
+}

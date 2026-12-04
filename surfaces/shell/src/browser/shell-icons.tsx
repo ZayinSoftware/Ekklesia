@@ -1,0 +1,118 @@
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  Blocks,
+  ChevronRight,
+  CircleUserRound,
+  Compass,
+  EllipsisVertical,
+  Folder,
+  FolderInput,
+  FolderOutput,
+  FolderPlus,
+  FolderTree,
+  GripVertical,
+  KeyRound,
+  LayoutDashboard,
+  LogOut,
+  type LucideIcon,
+  Menu,
+  MonitorSmartphone,
+  Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  Plus,
+  Server,
+  Settings,
+  ShieldCheck,
+  SlidersHorizontal,
+  SunMoon,
+  Trash2,
+  UsersRound,
+  X,
+} from "lucide-react";
+import type { ReactElement } from "react";
+
+/**
+ * Every icon the shell uses, imported from Lucide in this one file (ADR 0058).
+ *
+ * Lucide is Ekklesia's icon vocabulary. Importing each icon by name keeps the bundle to exactly the
+ * icons named here, and keeping them in one place keeps the vocabulary reviewable: an icon is chosen
+ * for a meaning, once, rather than per call site.
+ *
+ * There is deliberately **no per-module entry**. Every module is drawn with the one generic
+ * {@link SHELL_ICONS.module} until modules can declare their own icon through the module navigation
+ * contract; a table of known module ids here would be a second, host-owned answer to a question the
+ * module should own.
+ */
+export const SHELL_ICONS = Object.freeze({
+  account: CircleUserRound,
+  addDisplay: Plus,
+  /** Leaving a module's own navigation for the list of every module. */
+  allModules: ArrowLeft,
+  appearance: SunMoon,
+  closeNavigation: X,
+  collapseSidebar: PanelLeftClose,
+  /** A navigation item that opens in place into the pages beneath it: points right while closed,
+   * down while open. */
+  disclosure: ChevronRight,
+  /** Grabbing an item to drag it to a new place (Settings → Navigation). */
+  dragHandle: GripVertical,
+  /** Opening a menu of actions on one item. */
+  moreActions: EllipsisVertical,
+  expandSidebar: PanelLeftOpen,
+  /** An administrator's navigation group with no icon of its own (ADR 0067). */
+  group: Folder,
+  groupDelete: Trash2,
+  groupEdit: Pencil,
+  groupNew: FolderPlus,
+  module: Blocks,
+  moveDown: ArrowDown,
+  moveIntoGroup: FolderInput,
+  moveOutOfGroup: FolderOutput,
+  moveUp: ArrowUp,
+  openNavigation: Menu,
+  overview: LayoutDashboard,
+  settings: Settings,
+  /** Accounts, the directory of everyone who can sign in (ADR 0097 design §3.2). */
+  settingsAccounts: UsersRound,
+  /** Roles & Access (ADR 0097). */
+  settingsAccess: ShieldCheck,
+  settingsBranding: Palette,
+  settingsDisplays: MonitorSmartphone,
+  settingsDiscover: Compass,
+  settingsGeneral: SlidersHorizontal,
+  settingsNavigation: FolderTree,
+  settingsSystem: Server,
+  signOut: LogOut,
+  /** Your access, in the account area (ADR 0097 design §3.13). */
+  yourAccess: KeyRound,
+} satisfies Record<string, LucideIcon>);
+
+export type ShellIconName = keyof typeof SHELL_ICONS;
+
+/** The size every navigation icon is drawn at, which the stylesheet lines nested items up against. */
+export const SHELL_ICON_SIZE = 20;
+
+/**
+ * A decorative icon. Always hidden from assistive technology: every control that shows one also
+ * has a text name, visible or not, so an icon never carries meaning on its own. The stroke follows
+ * the surrounding text colour, so icons take their colour from the design tokens like text does.
+ */
+export function ShellIcon(props: {
+  readonly name: ShellIconName;
+  readonly size?: number;
+}): ReactElement {
+  const Icon = SHELL_ICONS[props.name];
+  return (
+    <Icon
+      aria-hidden="true"
+      data-icon={props.name}
+      focusable="false"
+      size={props.size ?? SHELL_ICON_SIZE}
+      strokeWidth={1.75}
+    />
+  );
+}

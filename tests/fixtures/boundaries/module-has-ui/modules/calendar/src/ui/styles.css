@@ -1,0 +1,4 @@
+/* Legal since ADR 0040: a plain stylesheet inside a compiled browser source root. */
+.calendar-day {
+  color: var(--ekklesia-text-primary);
+}

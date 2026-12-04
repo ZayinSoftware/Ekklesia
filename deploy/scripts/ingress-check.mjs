@@ -1,0 +1,126 @@
+// The installer's readiness check (ADR 0102 §7, slice S3a), run by deploy/ekklesia-install in a
+// throwaway container from the installation's own image. It makes the requests a browser would, over
+// HTTPS with the certificate verified, and checks what the application answers, not just that a
+// proxy is up:
+//
+//   - the Dashboard's page, which must name the API's origin (ADR 0045's ekklesia-api-origin);
+//   - the API's readiness, which includes its database.
+//
+// CHECK_API_ORIGIN and CHECK_DASHBOARD_ORIGIN are https origins (one origin in the same-origin
+// topology). CHECK_ADDRESS, when set, sends every request to that address instead of resolving the
+// host names: the proxy's own address on the installation's ingress network, for local readiness.
+// CHECK_CA_FILE, when set, is trusted besides the public CAs: a proxy whose certificate is issued by a
+// private CA. Verification is never turned off.
+//
+// One line per check; exit 0 when all pass. Nothing printed carries a response body, a header value,
+// or an address beyond the ones it was given.
+import { readFileSync } from "node:fs";
+import { request } from "node:https";
+import { rootCertificates } from "node:tls";
+
+const apiOrigin = required("CHECK_API_ORIGIN");
+const dashboardOrigin = required("CHECK_DASHBOARD_ORIGIN");
+const address = optional("CHECK_ADDRESS");
+const caFile = optional("CHECK_CA_FILE");
+const ca = caFile ? [...rootCertificates, readFileSync(caFile, "utf8")] : undefined;
+const timeoutMs = 10_000;
+
+function optional(name) {
+  return process.env[name] || undefined;
+}
+
+function required(name) {
+  const value = process.env[name];
+  if (!value || !/^https:\/\/[a-z0-9.-]+$/u.test(value)) {
+    console.log(`failed: ${name} must be an https origin`);
+    process.exit(2);
+  }
+  return value;
+}
+
+/** GET <url>: its status, content type, and up to 64 KiB of its body, which is never printed. */
+function get(url) {
+  return new Promise((resolve) => {
+    const target = new URL(url);
+    const options = {
+      method: "GET",
+      host: target.hostname,
+      servername: target.hostname,
+      path: target.pathname,
+      headers: { accept: "text/html,application/json", origin: dashboardOrigin },
+      timeout: timeoutMs,
+      ...(ca ? { ca } : {}),
+      ...(address
+        ? {
+            lookup: (_name, options, callback) =>
+              options?.all ? callback(null, [{ address, family: 4 }]) : callback(null, address, 4),
+          }
+        : {}),
+    };
+    const req = request(options, (response) => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => {
+        if (body.length < 65_536) body += chunk;
+      });
+      response.on("end", () =>
+        resolve({
+          status: response.statusCode ?? 0,
+          type: String(response.headers["content-type"] ?? ""),
+          body,
+        }),
+      );
+    });
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", (error) => resolve({ error: classify(error) }));
+    req.end();
+  });
+}
+
+/** A fixed description of why a request failed, never the error's own message. */
+function classify(error) {
+  const code = String(error?.code ?? "");
+  if (error?.message === "timeout" || code === "ETIMEDOUT") return "no answer in time";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "the host name does not resolve";
+  if (code === "ECONNREFUSED" || code === "EHOSTUNREACH" || code === "ENETUNREACH")
+    return "nothing answers at that address";
+  if (code.startsWith("ERR_TLS") || code.includes("CERT") || code === "DEPTH_ZERO_SELF_SIGNED_CERT")
+    return "the certificate could not be verified";
+  return "the connection failed";
+}
+
+let failed = 0;
+function report(ok, what, why) {
+  if (ok) {
+    console.log(`ok     ${what}`);
+  } else {
+    failed += 1;
+    console.log(`failed ${what}: ${why}`);
+  }
+}
+
+const page = await get(`${dashboardOrigin}/`);
+// As apps/api/src/dashboard-host-assets.ts writes it, and the deploy smoke checks it.
+const expected = `<meta content="${apiOrigin}" name="ekklesia-api-origin" />`;
+if (page.error) {
+  report(false, `the Dashboard at ${dashboardOrigin}`, page.error);
+} else {
+  report(
+    page.status === 200 && page.type.startsWith("text/html") && page.body.includes(expected),
+    `the Dashboard at ${dashboardOrigin}, naming the API's origin`,
+    `it answered ${page.status} without the Dashboard's page`,
+  );
+}
+
+const ready = await get(`${apiOrigin}/api/v1/health/ready`);
+if (ready.error) {
+  report(false, `the API's readiness at ${apiOrigin}`, ready.error);
+} else {
+  report(
+    ready.status === 200 && ready.type.startsWith("application/json"),
+    `the API's readiness at ${apiOrigin}, with its database`,
+    `it answered ${ready.status}`,
+  );
+}
+
+process.exit(failed === 0 ? 0 : 1);

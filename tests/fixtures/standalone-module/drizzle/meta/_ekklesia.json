@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "moduleId": "standalone-proof",
+  "entries": [{ "tag": "0000_initial", "destructive": { "mode": "none" } }]
+}

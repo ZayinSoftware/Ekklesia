@@ -1,0 +1,20 @@
+{
+  "name": "@ekklesia/core",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/contracts": "^1.0.0"
+  },
+  "devDependencies": {
+    "@ekklesia/testing": "1.0.0"
+  },
+  "optionalDependencies": {
+    "@ekklesia/module-sdk": "~1.0.0"
+  },
+  "peerDependencies": {
+    "@ekklesia/surface-sdk": ">=1.0.0"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

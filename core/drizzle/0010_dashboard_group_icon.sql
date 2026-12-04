@@ -1,0 +1,2 @@
+ALTER TABLE "ekklesia_core_dashboard_group" ADD COLUMN "icon" text;--> statement-breakpoint
+ALTER TABLE "ekklesia_core_dashboard_group" ADD CONSTRAINT "ekklesia_core_dashboard_group_icon_check" CHECK ("ekklesia_core_dashboard_group"."icon" is null or "ekklesia_core_dashboard_group"."icon" ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$');

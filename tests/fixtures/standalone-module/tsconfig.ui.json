@@ -1,0 +1,11 @@
+{
+  "extends": "@ekklesia/typescript-config/browser-react.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": [],
+    "skipLibCheck": false
+  },
+  "include": [
+    "src/ui/**/*.tsx"
+  ]
+}

@@ -1,0 +1,5 @@
+# Releases published before this repository moved to GitHub, one version a line. Their tags are not
+# in this repository (it starts from a single commit), so the tools that decide the next release
+# read this file beside the tags: a version here counts as released, and is never made again.
+# Changed only in a reviewed pull request; never edited after a release.
+0.2.10

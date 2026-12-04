@@ -1,0 +1,19 @@
+{
+  "name": "@ekklesia/module-announcements",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/module-ui-sdk": "workspace:*",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "ekklesia": {
+    "layer": "module"
+  },
+  "devDependencies": {
+    "@ekklesia/module-ui-build": "workspace:*"
+  }
+}

@@ -1,0 +1,7 @@
+import { expect, it } from "vitest";
+import { record, suiteName } from "./support.ts";
+
+it("records that it started, then waits until the run is cancelled", async () => {
+  await record(suiteName(expect.getState().testPath), { started: true });
+  await new Promise((resolve) => setTimeout(resolve, 600_000));
+}, 900_000);

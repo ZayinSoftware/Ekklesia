@@ -1,0 +1,8 @@
+import { expect, it } from "vitest";
+import { record, suiteName } from "./support.ts";
+
+it("kills its own worker's Vitest, so the worker writes no report", async () => {
+  await record(suiteName(expect.getState().testPath));
+  process.kill(process.ppid, "SIGKILL");
+  await new Promise(() => undefined);
+}, 60_000);

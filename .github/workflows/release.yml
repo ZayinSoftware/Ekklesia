@@ -1,0 +1,270 @@
+name: Release Ekklesia
+
+# PUBLISHING IS NOT ENABLED ON GITHUB YET. Ekklesia moved its development home from Gitea to GitHub;
+# the release tooling still speaks the Gitea release and package APIs, and GitHub-native publishing
+# (npm trusted publishing, immutable releases, the actor checks in every job) must pass its security
+# requirements first. Until then the first step of `prepare` refuses every run, dry runs included.
+
+# One manually started workflow makes a whole release (ADR 0070, ADR 0082,
+# docs/development/releases.md): it checks the version against the release tags and the registry,
+# writes it into a release commit, proves the result, publishes the public package train, tags, and
+# publishes the release. There is no version-bump pull request, no separate publishing step, and
+# nothing is ever written to main: main states its line's development version (`0.2.0-development`),
+# and released versions live only in release commits, tags, and published packages.
+#
+# Open Actions -> Release Ekklesia -> Run workflow, enter the version (for example 0.2.11), and run
+# it. "Dry run" does everything that cannot change anything, so it can be tried at any time.
+#
+# Safety, in the order it is checked:
+#   * Only workflow_dispatch can start it: no pull request or push does.
+#   * Only a login listed in .github/release-maintainers.txt, only on main (a dry run may be rehearsed
+#     on any branch: it writes nothing and receives no secret).
+#   * The version must be in main's development line, and the next release of that line after every
+#     release tag and published package version (`<line>.0` when the line has none yet).
+#   * The main commit being released must have passed all the CI jobs main requires.
+#   * `prepare` has no secret and a read-only token. It builds the release commit (the base commit plus
+#     the version edit and nothing else), and proves it with the same gate CI runs.
+#   * `publish` is the only job with a credential. Everything it does before publishing packages is
+#     reversible: it pushes release/v<version> and prepares a DRAFT release holding every artifact.
+#     Only then does it publish the packages, and only after they verify does it tag and publish the
+#     release. A failed run is finished by running it again with the same version.
+#   * Runs never overlap, and a started release is never cancelled part way.
+#
+# Inputs, as the run form shows them:
+#   Version          the release, MAJOR.MINOR.PATCH with no "v", such as 0.2.11.
+#   Title, Notes     optional; empty uses a draft release prepared for the tag, or generated
+#                    notes. Notes are Markdown; type \n for a new line. Edit them afterwards.
+#   Pre-release      ticked by default before 1.0.
+#   Dry run          checks and builds everything, changes nothing.
+#   Allow modules    normally empty. Names first-party modules (Owner/Repo, comma-separated) that may be
+#                    left unable to run on this release; empty refuses such a release (#153).
+#
+# Credentials (see docs/development/releases.md):
+#   EKKLESIA_PACKAGES_PUBLISH_TOKEN  required: the publisher account's write:package token. Only the
+#                                    "Publish the packages" step receives it.
+#   EKKLESIA_RELEASE_TOKEN           optional: a token with write:repository for pushing the release
+#                                    branch and tag and managing the release, used instead of the job
+#                                    token when the job token cannot. It is never given push access to
+#                                    main, and the workflow never writes to main.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version (such as 0.2.11)
+        required: true
+        type: string
+      title:
+        description: Title (optional)
+        required: false
+        type: string
+      notes:
+        description: Notes (optional)
+        required: false
+        type: string
+      prerelease:
+        description: Pre-release
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: Dry run
+        required: false
+        default: false
+        type: boolean
+      allow_incompatible_modules:
+        description: Release even if these modules cannot run on it (normally leave empty)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# Never two releases at once, and never cancel one part way. A rerun resumes safely.
+concurrency:
+  group: release-ekklesia
+  cancel-in-progress: false
+
+env:
+  # The only registry-specific setting: where the train is published.
+  EKKLESIA_PACKAGES_REGISTRY: https://registry.npmjs.org/
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.commit.outputs.commit }}
+      manifest_sha256: ${{ steps.seal.outputs.manifest_sha256 }}
+    steps:
+      - name: Publishing is not enabled on GitHub yet
+        run: |
+          echo "::error::publishing is not enabled on GitHub yet (see the note at the top of release.yml)"
+          exit 1
+
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      # Read-only: who, where, which version, and what already exists. Inputs reach the script as
+      # environment variables, never as shell text.
+      - name: Check the release is allowed
+        id: plan
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_TITLE: ${{ inputs.title }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+          RELEASE_PRERELEASE: ${{ inputs.prerelease }}
+          RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_ACTOR: ${{ github.actor }}
+        run: node scripts/release.ts plan
+
+      # The base commit plus the version edit and nothing else. Nothing is pushed.
+      - name: Make the release commit
+        id: commit
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+        run: node scripts/release.ts commit
+
+      - name: Activate pinned pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.12.0 --activate
+
+      # From here the tree is the release commit: its package files say the new version, and the
+      # frozen lockfile must still match them.
+      - name: Check out the release commit
+        env:
+          RELEASE_COMMIT: ${{ steps.commit.outputs.commit }}
+        run: git checkout --quiet --detach "$RELEASE_COMMIT"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # No release strands a first-party module (Stage 2 plan task 2, #153): each listed module's
+      # latest published release must admit this version, unless the maintainer named it. Still
+      # before Record, so a refusal leaves nothing behind. Reads are anonymous and read-only.
+      - name: Check every first-party module admits the version
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_ALLOW_INCOMPATIBLE_MODULES: ${{ inputs.allow_incompatible_modules }}
+        run: |
+          pnpm exec turbo run build --filter=@ekklesia/contracts --output-logs=errors-only
+          node scripts/release.ts module-ranges
+
+      - name: Verify the release tree
+        run: pnpm verify
+
+      # The same credential-free gate as CI: build, reproduce byte for byte, and consume the train.
+      - name: Build, reproduce, and consume the public package train
+        run: pnpm test:package-release --keep release-prepared/package-train
+
+      - name: Seal what was proven
+        id: seal
+        run: node scripts/release.ts seal --train release-prepared/package-train
+
+      # Artifact actions version 3: version 4 refuses any server that is not github.com. The
+      # directory name must not start with a dot: the artifact actions leave hidden files out.
+      - name: Hand the proven release on
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-prepared
+          path: release-prepared/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Say what a dry run proved
+        if: steps.plan.outputs.mode == 'dry-run'
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          echo "Dry run complete: release $RELEASE_VERSION is allowed, its commit and package train are proven."
+          echo "Nothing was pushed, tagged, published, or released. Run again without Dry run to release."
+
+  publish:
+    needs: prepare
+    if: needs.prepare.outputs.mode == 'release' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      # Trusted scripts from main. The release commit differs from main only by the version edit,
+      # which `record` verifies again before it pushes anything.
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Receive the release the gate proved
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepared
+          path: release-prepared/
+
+      # Reversible: pushes release/v<version> and prepares a draft release with every artifact,
+      # which proves this credential can do everything it must before anything is published.
+      - name: Record the release commit and prepare the draft release
+        env:
+          RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
+        run: node scripts/release.ts record
+
+      # The tool validates the whole train against its manifest, that manifest against the gate's,
+      # its version against the request, and its revision against the release commit, before it
+      # sends anything; then publishes, verifies every package byte for byte, and moves `latest` last.
+      # A rerun publishes only what is missing and never replaces a package.
+      - name: Publish the packages
+        env:
+          EKKLESIA_PACKAGES_PUBLISH_TOKEN: ${{ secrets.EKKLESIA_PACKAGES_PUBLISH_TOKEN }}
+          MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
+          TRAIN_VERSION: ${{ needs.prepare.outputs.version }}
+          TRAIN_REVISION: ${{ needs.prepare.outputs.commit }}
+        run: |
+          node scripts/publish-package-train.ts \
+            --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)" \
+            --registry "$EKKLESIA_PACKAGES_REGISTRY" \
+            --version "$TRAIN_VERSION" \
+            --revision "$TRAIN_REVISION" \
+            --manifest-sha256 "$MANIFEST_SHA256" \
+            --record publication-record.json \
+            --require-public-read
+
+      # Verifies every package and artifact again, tags the verified commit, publishes the release,
+      # and reports success only when every required output is in place.
+      - name: Tag, publish the release, and verify it
+        env:
+          RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
+        run: node scripts/release.ts finalize --record publication-record.json
+
+      - name: Keep the release report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-report
+          path: |
+            release-prepared/release-report.json
+            publication-record.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Say how to finish a failed release
+        if: failure()
+        run: |
+          echo "The release did not finish. Nothing was overwritten or deleted."
+          echo "Run Release Ekklesia again with the same version: it verifies what exists and resumes."
+          echo "See docs/development/releases.md, 'When a release fails'."

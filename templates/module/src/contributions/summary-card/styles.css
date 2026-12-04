@@ -1,0 +1,27 @@
+/*
+ * A contribution's stylesheet works exactly like a module UI artifact's: compiled into the declared
+ * artifact as text and installed by the host into this renderer's own isolated root (ADR 0040). It
+ * therefore cannot restyle the consuming module's screen around it, and that module's rules cannot
+ * reach in here.
+ */
+
+.summary-card {
+  background: var(--ekklesia-background-surface);
+  border-radius: var(--ekklesia-radius-lg);
+  color: var(--ekklesia-text-primary);
+  display: grid;
+  font-family: var(--ekklesia-typography-family-sans);
+  gap: var(--ekklesia-spacing-xs);
+  padding: var(--ekklesia-spacing-lg);
+}
+
+.summary-card__heading {
+  font-size: var(--ekklesia-typography-size-heading-3);
+  font-weight: var(--ekklesia-typography-weight-bold);
+  margin: 0;
+}
+
+.summary-card__count {
+  color: var(--ekklesia-text-secondary);
+  margin: 0;
+}

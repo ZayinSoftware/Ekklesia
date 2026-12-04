@@ -1,0 +1,1266 @@
+#!/usr/bin/env bash
+# Tests the installer, deploy/ekklesia-install (ADR 0102 slice S1), on this Docker daemon, against
+# disposable instances that exist only for this run. CI runs it; it is safe on a workstation.
+#
+#   bash scripts/test-installer.sh
+#
+# It tests the COMMITTED state of this checkout: a shallow clone of HEAD is what the installer runs
+# from and builds, exactly as an operator's clean checkout would be. Uncommitted changes are not tested.
+#
+# The installer runs on a Docker host, as root, and hands the daemon the paths it writes. Here it runs
+# in a harness container (scripts/installer-harness.Dockerfile) with the Docker socket and a staging
+# directory under the Docker host's /tmp mounted at the same path the daemon sees, so that holds on a
+# workstation and inside a CI job container alike. Every helper that needs root on those paths is in
+# scripts/lib/installer-test-host.sh.
+#
+# What it proves (ADR 0102 S1's acceptance, and the owner's S1b list):
+#   - refusals before anything is made: unknown or malformed answers, a command not in this release,
+#     Compose older than 2.24 (with a stub CLI reporting each version), a checkout with uncommitted
+#     changes, and a directory or volume the installer did not create (it never adopts one);
+#   - one instance killed at every step, at the points a step can be interrupted (before it acts, in
+#     the middle of writing a file, after it acted but before it was recorded), and once by its own
+#     process id while Compose starts the services, re-run each time until it reaches Doctor with
+#     every required check passing; the lock is free straight after the kill;
+#   - a re-run then changes nothing: every file, mode, owner and digest, and every container;
+#   - a second, uninterrupted instance beside it reaches the same state and the same Doctor result;
+#   - the superuser has no network password anywhere, the backup role dumps the database and reaches
+#     no other database, no container running Ekklesia's code holds its credential, every service runs
+#     under its limit (one overridden), and no generated secret appears in any output, the record, the
+#     answers, the logs or the settings. Memory peaks under the limits are printed;
+#   - discard refuses a mistyped name and a run without one, refuses when a credential is missing,
+#     works after an install interrupted at three points, leaves nothing behind and the other instance
+#     untouched, and refuses once an owner exists.
+
+set -Eeuo pipefail
+
+repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repository_root"
+
+# shellcheck source=scripts/lib/ci-project.sh
+source "$repository_root/scripts/lib/ci-project.sh"
+# shellcheck source=scripts/lib/listing.sh
+source "$repository_root/scripts/lib/listing.sh"
+
+# Unique per invocation, and findable by run and job if this script is killed before its trap runs
+# (scripts/lib/ci-project.sh, scripts/ci-sweep.sh). Each instance's Compose project is this name with
+# a suffix, so it carries the same prefix; what is started outside Compose carries EKKLESIA_CI_LABEL.
+project="$(ci_project_name installer)"
+base="${project#ekklesia-}"
+stage="/tmp/${project}"
+postgres_image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*\)$/\1/p' deploy/compose.yaml | head -1)"
+harness_image="${project}:harness"
+label=(--label "${EKKLESIA_CI_LABEL}=${project}")
+socket=/var/run/docker.sock
+if [[ "${DOCKER_HOST:-}" == unix://* ]]; then socket="${DOCKER_HOST#unix://}"; fi
+
+a="${base}-a"
+b="${base}-b"
+c="${base}-c"
+d="${base}-d"
+e="${base}-e"
+f="${base}-f"
+g="${base}-g"
+m="${base}-m"
+r="${base}-r"
+x="${base}-x"
+y="${base}-y"
+instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$m" "$r" "$x" "$y")
+# The builders the installer creates (named, so a CI sweep finds them by this run's prefix): the shared
+# one, one too small to build with, and one a test plants without the installer's mark.
+builder="${project}-b"
+small_builder="${project}-s"
+foreign_builder="${project}-f"
+other_root_builder="${project}-r"
+orphan_builder="${project}-o"
+interrupt_builder="${project}-i"
+unused_builder="${project}-u"
+# One letter each: a run's project name can be 58 characters in CI, and a builder's name at most 63.
+for name in "$builder" "$small_builder" "$foreign_builder" "$other_root_builder" "$orphan_builder" \
+  "$interrupt_builder" "$unused_builder"; do
+  ((${#name} <= 63)) || { echo "test-installer: builder name ${name} is longer than 63 characters." >&2; exit 1; }
+done
+release_project="${project}-releases"
+release_dir="${stage}/release-server"
+etc_root="${stage}/etc"
+state_root="${stage}/state"
+started="$(date +%s)"
+runs=0
+harness_built=0
+
+step() { echo "==> $*"; }
+pass() { echo "ok   $*"; }
+fail() {
+  echo "test-installer: $*" >&2
+  exit 1
+}
+
+cleanup() {
+  local status=$? instance
+  trap - EXIT INT TERM
+  # Exactly this run's instances: their Compose projects, and the images the installer built for them.
+  for instance in "${instances[@]}"; do
+    docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" |
+      xargs -r docker rm --force --volumes >/dev/null 2>&1 || status=1
+    docker network ls --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" |
+      xargs -r docker network rm >/dev/null 2>&1 || status=1
+    docker volume ls --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" |
+      xargs -r docker volume rm --force >/dev/null 2>&1 || status=1
+    docker image ls --quiet --filter "label=org.ekklesia.install.project=ekklesia-${instance}" | sort -u |
+      xargs -r docker image rm --force >/dev/null 2>&1 || status=1
+  done
+  # What this script started itself.
+  docker ps --all --quiet --filter "label=${EKKLESIA_CI_LABEL}=${project}" |
+    xargs -r docker rm --force --volumes >/dev/null 2>&1 || true
+  docker volume ls --quiet --filter "label=${EKKLESIA_CI_LABEL}=${project}" |
+    xargs -r docker volume rm --force >/dev/null 2>&1 || true
+  # The staging directory holds root-owned keys and secrets: removed as root, by the image that made it.
+  for name in "$builder" "$small_builder" "$foreign_builder" "$other_root_builder" "$orphan_builder" \
+    "$interrupt_builder" "$unused_builder"; do
+    docker rm --force "buildx_buildkit_${name}0" >/dev/null 2>&1 || true
+    docker volume rm --force "buildx_buildkit_${name}0_state" >/dev/null 2>&1 || true
+  done
+  if [[ -f "${release_dir}/Caddyfile" || -n "$(docker ps --all --quiet --filter "label=com.docker.compose.project=${release_project}")" ]]; then
+    RELEASE_SERVER_DIR="$release_dir" docker compose --project-name "$release_project" \
+      --file scripts/lib/release-server.compose.yaml down --volumes --remove-orphans --timeout 10 >/dev/null 2>&1 || status=1
+  fi
+  docker run --rm --network none "${label[@]}" -v /tmp:/host-tmp --entrypoint rm "$postgres_image" \
+    -rf "/host-tmp/${project}" >/dev/null 2>&1 || status=1
+  if ((harness_built)); then
+    docker image rm --force "$harness_image" >/dev/null 2>&1 || true
+  fi
+  echo "test-installer: finished in $(($(date +%s) - started)) s, status ${status}."
+  exit "$status"
+}
+trap cleanup EXIT INT TERM
+
+# hrun <command...>: in the harness, as root, on the daemon's paths. EKKLESIA_INSTALL_FAULT from
+# `fault`, when set, and any further variables from `caller_environment` (`-e NAME=value` pairs). On
+# the Docker host's network, the view an installer on the host has: buildx fetches registry tokens on
+# the client's side of the build, and the release tests reach their server on the host's loopback.
+caller_environment=()
+harness_network=host
+# The checkout the installer runs from: the commit under test, or the release section's own clone.
+harness_checkout="${stage}/src"
+hrun() {
+  docker run --rm -i --network "$harness_network" "${label[@]}" \
+    -v "${socket}:/var/run/docker.sock" -v "${stage}:${stage}" -w "$harness_checkout" \
+    -e EKKLESIA_INSTALL_FAULT="${fault:-}" -e EKKLESIA_CI_LABEL="$EKKLESIA_CI_LABEL" \
+    -e EKKLESIA_TEST_PROJECT="$project" -e RUN_LOG="${run_log:-/dev/null}" \
+    "${caller_environment[@]}" "$harness_image" "$@"
+}
+
+host() { hrun bash scripts/lib/installer-test-host.sh "$@"; }
+
+# installer <name> <expected status> <arguments...>: runs it, keeps its output in the stage (where the
+# leak check reads it), and sets `output`.
+installer() {
+  local name="$1" expected="$2" status=0
+  shift 2
+  runs=$((runs + 1))
+  run_log="${stage}/runs/$(printf '%03d' "$runs")-${name}.log"
+  # No password on standard input, unless installer_with_password gives one (ADR 0102 §8).
+  output="$(hrun bash -c 'deploy/ekklesia-install "$@" 2>&1 <"${INSTALLER_INPUT:-/dev/null}" | tee "$RUN_LOG"; exit "${PIPESTATUS[0]}"' installer "$@" </dev/null)" ||
+    status=$?
+  run_log=""
+  if [[ "$status" != "$expected" ]]; then
+    printf '%s\n' "$output" | tail -n 40 >&2
+    fail "${name}: the installer exited ${status}, not ${expected}."
+  fi
+}
+
+# installer_with_password <name> <expected status> <password> <arguments...>: as installer, with the
+# password on the installer's standard input, as an unattended operator gives it (ADR 0102 §8).
+installer_with_password() {
+  local name="$1" expected="$2" password="$3" status=0
+  shift 3
+  runs=$((runs + 1))
+  run_log="${stage}/runs/$(printf '%03d' "$runs")-${name}.log"
+  output="$(printf '%s' "$password" |
+    hrun bash -c 'deploy/ekklesia-install "$@" 2>&1 | tee "$RUN_LOG"; exit "${PIPESTATUS[0]}"' installer "$@")" ||
+    status=$?
+  run_log=""
+  if [[ "$status" != "$expected" ]]; then
+    printf '%s\n' "$output" | tail -n 40 >&2
+    fail "${name}: the installer exited ${status}, not ${expected}."
+  fi
+}
+
+expect_output() { # expect_output <description> <fixed text>
+  grep -qF -- "$2" <<<"$output" || {
+    printf '%s\n' "$output" | tail -n 20 >&2
+    fail "$1: the output does not say '$2'."
+  }
+}
+
+put() { # put <path in stage> : stdin, mode 600, root-owned
+  hrun sh -c 'umask 077; cat >"$1"' put "$1"
+}
+
+answers_for() { # answers_for <instance> [extra lines]
+  printf 'INSTANCE=%s\nHOSTNAME=%s.installer.test\nSTORAGE_HOSTNAME=storage.%s.installer.test\n' "$1" "$1" "$1"
+  printf 'ETC_ROOT=%s\nSTATE_ROOT=%s\nCONFIRM_MIGRATIONS=yes\n' "$etc_root" "$state_root"
+  printf 'COMPOSITION=development\nBUILDER=%s\nOWNER_EMAIL=owner@%s.installer.test\n' "$builder" "$1"
+  printf '%s' "${2:-}"
+}
+
+# The facts a re-run must leave exactly as they were.
+instance_state() {
+  local instance="$1" id
+  host tree "${etc_root}/${instance}"
+  host tree "${state_root}/${instance}"
+  for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}"); do
+    docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}}' "$id"
+  done | sort
+  docker volume ls --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" | sort
+}
+
+nothing_left_of() {
+  local instance="$1"
+  [[ -z "$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}")" ]] &&
+    [[ -z "$(docker volume ls --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}")" ]] &&
+    [[ -z "$(docker network ls --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}")" ]] &&
+    hrun sh -c 'for path in "$1/$3" "$2/$3" "$1/.$3.installing" "$2/.$3.installing"; do
+      if [ -e "$path" ]; then exit 1; fi
+    done
+    # The lock file stays, empty: removing it while holding its lock could let two runs both hold it.
+    [ -f "$1/.$3.lock" ] && [ ! -s "$1/.$3.lock" ]' check "$etc_root" "$state_root" "$instance"
+}
+
+# --- Setup ---------------------------------------------------------------------------------------
+
+step "Building the harness and staging the commit under test"
+docker build --quiet "${label[@]}" --label "${EKKLESIA_CI_CREATED_LABEL}=$(date +%s)" \
+  --tag "$harness_image" - <scripts/installer-harness.Dockerfile >/dev/null
+harness_built=1
+docker run --rm --network none "${label[@]}" -v /tmp:/host-tmp --entrypoint mkdir "$postgres_image" \
+  -p "/host-tmp/${project}/src" "/host-tmp/${project}/runs" "/host-tmp/${project}/answers"
+clone="$(mktemp -d)"
+git clone --quiet --depth 1 "file://${repository_root}" "$clone/src"
+revision="$(git -C "$clone/src" rev-parse HEAD)"
+[[ "$revision" == "$(git rev-parse HEAD)" ]] || fail "the clone is not at this checkout's HEAD."
+[[ -z "$(git status --porcelain)" ]] || echo "test-installer: note: uncommitted changes are not tested; HEAD is."
+tar -C "$clone/src" -cf - . | hrun tar -xpf - -C "${stage}/src"
+rm -rf "$clone"
+pass "the harness runs $(hrun docker compose version --short | head -1) against this daemon; testing ${revision}"
+
+# The roots exist already, with a mode the installer would never choose: it must leave them exactly
+# as they are, as it must a manual installation's /etc/ekklesia.
+hrun install -d -m 711 "$etc_root" "$state_root"
+roots_before="$(hrun stat -c '%a %U:%G %n' "$etc_root" "$state_root")"
+
+answers_for "$a" | put "${stage}/answers/a.env"
+answers_for "$b" "LIMIT_API_MEMORY=896M"$'\n' | put "${stage}/answers/b.env"
+answers_for "$c" | put "${stage}/answers/c.env"
+answers_for "$c" | grep -v '^CONFIRM_MIGRATIONS=' | put "${stage}/answers/c-unconfirmed.env"
+answers_for "$c" | sed 's/^CONFIRM_MIGRATIONS=.*/CONFIRM_MIGRATIONS=no/' | put "${stage}/answers/c-declined.env"
+answers_for "$d" | put "${stage}/answers/d.env"
+answers_for "$e" | put "${stage}/answers/e.env"
+answers_for "$f" "BUILDER=${foreign_builder}"$'\n' | sed "/^BUILDER=${builder}\$/d" | put "${stage}/answers/f-foreign.env"
+answers_for "$f" "BUILDER=${small_builder}"$'\n'"BUILD_MEMORY=256M"$'\n' | sed "/^BUILDER=${builder}\$/d" |
+  put "${stage}/answers/f-small.env"
+answers_for "$f" "BUILDER=${small_builder}"$'\n'"BUILD_MEMORY=4G"$'\n' | sed "/^BUILDER=${builder}\$/d" |
+  put "${stage}/answers/f-small-replaced.env"
+answers_for "$f" "BUILDER=${other_root_builder}"$'\n' | sed "/^BUILDER=${builder}\$/d" | put "${stage}/answers/f-other-root.env"
+answers_for "$f" "BUILDER=${orphan_builder}"$'\n' | sed "/^BUILDER=${builder}\$/d" | put "${stage}/answers/f-orphan.env"
+answers_for "$f" | put "${stage}/answers/f.env"
+answers_for "$f" "BUILDER=${interrupt_builder}"$'\n' | sed "/^BUILDER=${builder}\$/d" | put "${stage}/answers/f-interrupt.env"
+answers_for "$g" "BUILDER=${interrupt_builder}"$'\n'"BUILD_MEMORY=3G"$'\n' | sed "/^BUILDER=${builder}\$/d" |
+  put "${stage}/answers/g-interrupt.env"
+
+# --- Refusals before anything is made ------------------------------------------------------------
+
+step "Refusals before anything is made"
+{
+  answers_for "$d"
+  echo "POSTGRES_PASSWORD=not-a-question"
+} | put "${stage}/answers/unknown-key.env"
+installer unknown-key 1 install --answers "${stage}/answers/unknown-key.env"
+expect_output "an unknown answer" "POSTGRES_PASSWORD is not a question this installer asks"
+answers_for "$d" | sed 's/^HOSTNAME=.*/HOSTNAME=not_a_host/' | put "${stage}/answers/bad-host.env"
+installer bad-hostname 1 install --answers "${stage}/answers/bad-host.env"
+expect_output "a malformed host name" "HOSTNAME must be a fully qualified host name"
+grep -qF "not_a_host" <<<"$output" && fail "the refusal repeats the answer it refused."
+pass "unknown and malformed answers are refused, without repeating the value"
+
+# network_refusal <name> <expected text> <answer>...: instance D, with the networking answers given.
+network_refusal() {
+  local name="$1" text="$2"
+  shift 2
+  answers_for "$d" "$(printf '%s\n' "$@")"$'\n' | put "${stage}/answers/net-${name}.env"
+  installer "net-${name}" 1 install --answers "${stage}/answers/net-${name}.env"
+  expect_output "$name" "$text"
+  hrun test ! -e "${etc_root}/${d}" || fail "the refused ${name} install made a directory."
+}
+network_refusal caddy "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer" PROXY=caddy
+network_refusal tunnel "PROXY=tunnel comes with a later part of the installer" PROXY=tunnel
+network_refusal other "PROXY=other comes with a later part of the installer" PROXY=other
+network_refusal dashboard-same "DASHBOARD_HOSTNAME is only for ORIGINS=split" "DASHBOARD_HOSTNAME=dashboard.${d}.installer.test"
+network_refusal dashboard-taken "DASHBOARD_HOSTNAME must differ from HOSTNAME and STORAGE_HOSTNAME" ORIGINS=split \
+  "DASHBOARD_HOSTNAME=${d}.installer.test"
+network_refusal public-unauthorized "makes the installation public. Authorize that by setting PUBLIC_HOSTNAMES to exactly its host names" \
+  PROXY=existing PRIVATE=no
+network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this installation's host names" \
+  PROXY=existing PRIVATE=no "PUBLIC_HOSTNAMES=${d}.installer.test"
+network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
+  "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
+pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, and a public path not authorized by exactly its host names"
+installer upgrade 64 upgrade --answers "${stage}/answers/d.env"
+expect_output "upgrade" "'upgrade' is not in this release"
+pass "a command from a later slice says it is not in this release"
+
+for version in v2.23.3 2.23.3 1.29.2; do
+  output="$(host stub-docker "compose-version=${version}" clock=unreadable -- install \
+    --answers "${stage}/answers/d.env" 2>&1)" && fail "Compose ${version} was accepted."
+  expect_output "Compose ${version}" "Docker Compose ${version} is too old: 2.24 or later is required"
+done
+for version in 2.24.0-desktop.1 2.26.1-4 v5.6.0; do
+  output="$(host stub-docker "compose-version=${version}" clock=unreadable -- install \
+    --answers "${stage}/answers/d.env" 2>&1)" && fail "the stubbed clock was accepted."
+  expect_output "Compose ${version}" "the Docker daemon's clock cannot be read"
+done
+pass "Compose v2.23.3, 2.23.3 and 1.29.2 are refused; 2.24.0-desktop.1, 2.26.1-4 and v5.6.0 pass"
+output="$(host stub-docker docker-free-kib=1048576 -- install --answers "${stage}/answers/d.env" 2>&1)" &&
+  fail "an install was allowed with 1 GiB free in Docker's storage."
+expect_output "Docker's storage" "less than 8 GiB is free in Docker's storage"
+pass "an install is refused when Docker's own storage, measured where the daemon keeps it, is nearly full"
+
+hrun touch "${stage}/src/uncommitted-file"
+installer dirty-checkout 1 install --answers "${stage}/answers/d.env"
+expect_output "a dirty checkout" "the checkout has uncommitted changes"
+hrun rm -f "${stage}/src/uncommitted-file"
+pass "a checkout with uncommitted changes is refused, so no build is labelled with a commit it is not"
+
+docker volume create "${label[@]}" "ekklesia-${d}_postgres-data" >/dev/null
+installer foreign-volume 1 install --answers "${stage}/answers/d.env"
+expect_output "a foreign volume" "that this installation did not create (or Docker could not say who did); the installer never adopts one"
+docker volume rm "ekklesia-${d}_postgres-data" >/dev/null
+hrun mkdir -p "${etc_root}/${d}"
+installer foreign-directory 1 install --answers "${stage}/answers/d.env"
+expect_output "a foreign directory" "was not created by this installation; the installer never adopts a directory"
+nothing_made="$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${d}")"
+[[ -z "$nothing_made" ]] || fail "a refused install started containers."
+pass "a volume and a directory the installer did not create are refused, and nothing is started"
+
+# --- Instance A: killed at every step ------------------------------------------------------------
+
+step "Instance A: killed at every step, re-run each time"
+faults=(
+  directories:mid directories:after image:before image:after modules:after tls:after secrets:staged secrets:mid secrets:committed secrets:after
+  audit-key:after compose:mid compose:after data-services:after cluster-isolation:after
+  provision:after migrations:before migrations:after
+)
+for fault in "${faults[@]}"; do
+  installer "fault-${fault/:/-}" 137 install --answers "${stage}/answers/a.env"
+  expect_output "fault ${fault}" "fault injected at ${fault}"
+  # The credential set's commit: the record is written first, then the set renamed into place.
+  case "$fault" in
+  secrets:staged | secrets:mid) expected="record=no staged=yes env=no" ;;
+  secrets:committed) expected="record=yes staged=yes env=no" ;;
+  secrets:after) expected="record=yes staged=no env=yes same-set=yes" ;;
+  *) expected="" ;;
+  esac
+  if [[ -n "$expected" ]]; then
+    commit_state="$(host secrets-commit "${etc_root}/${a}" "${state_root}/${a}")"
+    [[ "$commit_state" == "$expected" ]] || fail "after ${fault} the credential commit stands at '${commit_state}', not '${expected}'."
+  fi
+done
+pass "the credential set was generated again only before its commit was recorded; after, the recorded set itself was put in place"
+fault=""
+pass "killed at ${#faults[@]} points through migrations; each re-run went on from where the last stopped"
+host snapshot-superuser "${etc_root}/${a}" "${stage}/superuser-a"
+for fault in superuser-password:mid superuser-password:after; do
+  installer "fault-${fault/:/-}" 137 install --answers "${stage}/answers/a.env"
+  expect_output "fault ${fault}" "fault injected at ${fault}"
+done
+fault=""
+pass "killed while and after removing the superuser's password"
+host kill-during-up "${stage}/answers/a.env" \
+  "${state_root}/${a}" "${etc_root}/.${a}.lock" "${stage}/runs/kill-during-up.log"
+fault=doctor:after
+installer fault-doctor-after 137 install --answers "${stage}/answers/a.env"
+fault=owner:before
+installer fault-owner-before 137 install --answers "${stage}/answers/a.env"
+fault=""
+installer a-converged 3 install --answers "${stage}/answers/a.env"
+expect_output "instance A" "Required checks passed: database.roles, database.privileges, database.owner-rights, audit.privileges, audit.worker"
+expect_output "instance A" "a DEVELOPMENT build of ${revision}, not a release"
+a_doctor="$(grep -E '^ +Result:' <<<"$output")"
+pass "instance A converged: Doctor ${a_doctor##*Result: } with every required check passing"
+
+step "Instance A: a re-run changes nothing"
+before="$(instance_state "$a")"
+installer a-rerun 3 install --answers "${stage}/answers/a.env"
+after="$(instance_state "$a")"
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || fail "the re-run changed something."
+[[ "$(grep -c 'done, and verified again' <<<"$output")" == 14 ]] || fail "the re-run did not verify every step again."
+expect_output "instance A" "is installed and healthy, but has no initial owner yet"
+pass "every file, mode, owner, digest, container and volume is as it was; all 14 recorded steps verified again, the owner still pending"
+[[ "$(hrun cat "${etc_root}/${a}/modules")" == selection=0 ]] || fail "A's empty module selection was not recorded explicitly."
+hrun mkdir "${state_root}/${a}/modules/stray"
+installer a-stray-module 1 install --answers "${stage}/answers/a.env"
+expect_output "an unexpected module" "module storage holds stray, which this installation did not install."
+expect_output "an unexpected module" "The installer never repairs, replaces or adopts module storage; nothing was changed."
+hrun rmdir "${state_root}/${a}/modules/stray"
+pass "no modules is a selection recorded explicitly: a module in storage the record does not name is refused"
+
+# --- The builder ---------------------------------------------------------------------------------
+
+step "The image builder: limited, marked, locked, never adopted"
+host builder "$builder" 4294967296 200000 "$etc_root"
+docker run --detach "${label[@]}" --name "buildx_buildkit_${foreign_builder}0" --network none \
+  --entrypoint sleep "$postgres_image" 600 >/dev/null
+installer f-foreign-builder 1 install --answers "${stage}/answers/f-foreign.env"
+expect_output "a foreign builder" "a buildx builder named ${foreign_builder} exists that this installer did not create"
+hrun test ! -e "${etc_root}/${f}" || fail "the refused install made a directory."
+docker run --detach "${label[@]}" --name "buildx_buildkit_${other_root_builder}0" --network none \
+  -e EKKLESIA_INSTALL_BUILDER=/elsewhere/etc --entrypoint sleep "$postgres_image" 600 >/dev/null
+installer f-other-root-builder 1 install --answers "${stage}/answers/f-other-root.env"
+expect_output "another root's builder" "the buildx builder named ${other_root_builder} belongs to installations under another configuration root"
+hrun test ! -e "${etc_root}/${f}" || fail "the refused install made a directory."
+docker volume create "${label[@]}" "buildx_buildkit_${orphan_builder}0_state" >/dev/null
+installer f-orphaned-cache 1 install --answers "${stage}/answers/f-orphan.env"
+expect_output "an orphaned cache" "builder ${orphan_builder}'s build cache, volume buildx_buildkit_${orphan_builder}0_state, exists without its builder"
+expect_output "an orphaned cache" "remove it with: docker volume rm buildx_buildkit_${orphan_builder}0_state"
+hrun test ! -e "${etc_root}/${f}" || fail "the refused install made a directory."
+listing_has_line "buildx_buildkit_${orphan_builder}0_state" docker volume ls --format '{{.Name}}' ||
+  fail "the refused install removed the orphaned cache."
+[[ -z "$(docker ps --all --quiet --filter "name=^buildx_buildkit_${orphan_builder}0\$")" ]] ||
+  fail "the refused install made a builder over the orphaned cache."
+pass "refused before anything is made, and left as they are: a builder without the installer's mark, one marked for another configuration root, and a build cache without its builder"
+installer f-small-builder 1 install --answers "${stage}/answers/f-small.env"
+expect_output "a builder too small" "the build ran out of memory under BUILD_MEMORY=256M"
+host builder "$small_builder" 268435456 200000 "$etc_root"
+pass "the build runs within the builder's limits: 256 MiB is too little, and the build is stopped for memory"
+host builder-contention "${stage}/answers/f-small-replaced.env" "$etc_root" "$small_builder" \
+  "${stage}/runs/builder-contention.log"
+host builder "$small_builder" 268435456 200000 "$etc_root"
+docker rm --force "buildx_buildkit_${small_builder}0" >/dev/null
+installer f-orphaned-by-hand 1 install --answers "${stage}/answers/f-small.env"
+expect_output "a cache whose builder was removed" "builder ${small_builder}'s build cache, volume buildx_buildkit_${small_builder}0_state, exists without its builder"
+listing_has_line "buildx_buildkit_${small_builder}0_state" docker volume ls --format '{{.Name}}' ||
+  fail "the refused install removed the orphaned cache."
+[[ -z "$(docker ps --all --quiet --filter "name=^buildx_buildkit_${small_builder}0\$")" ]] ||
+  fail "the refused install made a builder over the orphaned cache."
+pass "a builder the installer made, its container then removed by hand: its cache is refused, never adopted, and left in place"
+host builder-interrupted-build "${stage}/answers/f-interrupt.env" "${stage}/answers/g-interrupt.env" "$etc_root" \
+  "$interrupt_builder" "$f" "${stage}/runs/builder-interrupted.log" "${stage}/runs/builder-interrupted-other.log"
+host builder-lock-spans-build "${stage}/answers/f.env" "$etc_root" "$builder" "${state_root}/${f}" \
+  "${stage}/runs/builder-lock-spans-build.log"
+installer f-discard 0 discard --answers "${stage}/answers/f.env" --confirm "$f"
+installer g-discard 0 discard --answers "${stage}/answers/g-interrupt.env" --confirm "$g"
+
+# --- Instance B beside A -------------------------------------------------------------------------
+
+step "Instance B: uninterrupted, beside A"
+installer b-install 3 install --answers "${stage}/answers/b.env"
+b_doctor="$(grep -E '^ +Result:' <<<"$output")"
+[[ "$a_doctor" == "$b_doctor" ]] || fail "A and B differ in Doctor's result."
+for tree in etc state; do
+  root="${stage}/${tree}"
+  diff <(host shape "${root}/${a}") <(host shape "${root}/${b}") >&2 ||
+    fail "the interrupted instance's ${tree} directory differs from the uninterrupted one's."
+done
+diff <(host env-keys "${etc_root}/${a}") <(host env-keys "${etc_root}/${b}") >&2 || fail "A and B hold different settings."
+pass "the interrupted instance and the uninterrupted one have the same files, modes, owners, settings and Doctor result"
+host limits "$b" api 939524096 1000000000
+pass "B's LIMIT_API_MEMORY=896M reached its container"
+answers_for "$b" "LIMIT_API_MEMORY=1G"$'\n' | put "${stage}/answers/b-1g.env"
+# The run that changes the limit recreates B's containers. It runs with A's deployment settings, and
+# Compose settings, in its environment: none of them may reach B.
+a_containers_before_b="$(instance_state "$a" | grep '^/')"
+caller_environment=(
+  -e "EKKLESIA_ENV_DIR=${etc_root}/${a}/env" -e "EKKLESIA_TLS_DIR=${etc_root}/${a}/tls"
+  -e "EKKLESIA_AUDIT_KEY_HOST_DIR=${etc_root}/${a}/audit-key" -e "EKKLESIA_MODULES_HOST_DIR=${state_root}/${a}/modules"
+  -e "EKKLESIA_AUDIT_HOST_DIR=${state_root}/${a}/audit" -e "EKKLESIA_IMAGE=${postgres_image}"
+  -e "COMPOSE_PROJECT_NAME=ekklesia-${a}" -e COMPOSE_PROFILES=ops -e COMPOSE_FILE=/nonexistent/compose.yaml
+)
+status=0
+output="$(host stub-docker "record-environment=${stage}/docker-environment-b" -- install \
+  --answers "${stage}/answers/b-1g.env" 2>&1)" || status=$?
+# 3: installed and healthy, its owner pending (no password was given).
+((status == 3)) || {
+  printf '%s\n' "$output" | tail -n 20 >&2
+  fail "B's run with A's settings in its environment failed."
+}
+caller_environment=()
+expect_output "a changed limit" "==> [7/16] compose: Compose files"
+seen="$(hrun cat "${stage}/docker-environment-b")"
+calls="$(grep -c '^---$' <<<"$seen")"
+((calls > 10)) || fail "the recording stub saw only ${calls} docker commands."
+leaked="$(grep -E '^(EKKLESIA_|COMPOSE_)' <<<"$seen" | grep -v '^EKKLESIA_INSTALL_FAULT$' | sort -u || true)"
+[[ -z "$leaked" ]] || fail "docker was given the caller's ${leaked//$'\n'/, }."
+[[ "$(grep -c '^DOCKER_BUILDKIT=1$' <<<"$seen")" == "$calls" ]] || fail "a docker command ran without DOCKER_BUILDKIT=1."
+pass "all ${calls} docker commands ran with no EKKLESIA_ or COMPOSE_ setting from the caller, and with DOCKER_BUILDKIT=1"
+host limits "$b" api 1073741824 1000000000
+pass "a changed limit is written and reaches the running container on the next run"
+b_image="$(docker image ls --filter "label=org.ekklesia.install.instance=${b}" --format '{{.Repository}}:{{.Tag}}')"
+host instance-wiring "${etc_root}/${b}" "${state_root}/${b}" "$b" "$b_image"
+[[ "$(instance_state "$a" | grep '^/')" == "$a_containers_before_b" ]] || fail "B's run touched A's containers."
+pass "another installation's settings and Compose settings in the caller's environment reached nothing"
+
+output="$(hrun bash -c 'flock "$1" deploy/ekklesia-install install --answers "$2" 2>&1' locked \
+  "${etc_root}/.${a}.lock" "${stage}/answers/a.env")" && fail "a second run was allowed while the lock was held."
+expect_output "a held lock" "another run of the installer holds instance ${a}'s lock"
+pass "a second run of the same instance is refused while one holds its lock"
+
+# --- Security properties and limits --------------------------------------------------------------
+
+step "Credentials, isolation and limits on instance A"
+host superuser-password "${etc_root}/${a}" "$a"
+host backup-role "${etc_root}/${a}" "$a"
+host backup-credential-isolated "${etc_root}/${a}" "$a"
+for entry in "api 805306368 1000000000" "audit 268435456 500000000" "postgres 1073741824 1000000000" \
+  "object-storage 536870912 1000000000"; do
+  read -r service memory cpus <<<"$entry"
+  host limits "$a" "$service" "$memory" "$cpus"
+done
+host peaks "${etc_root}/${a}" "$a"
+hrun jq -e '.composition.kind == "development"
+  and ([.steps[] | select(.name != "owner") | .state] | all(. == "done"))
+  and ([.steps[] | select(.name == "owner") | .state] == ["pending"])
+  and (.history | length == 1)' "${state_root}/${a}/installation.json" >/dev/null ||
+  fail "the record does not say a development build with every step done but its pending owner."
+pass "the record is valid JSON: a development composition, every step done but the pending owner, one install in its history"
+host secrets-absent "${etc_root}/${a}" "${stage}/superuser-a" "${stage}/runs" "${stage}/answers" \
+  "${state_root}/${a}" "${etc_root}/${a}/compose.env" "${etc_root}/${a}/resources.yaml"
+
+answers_for "$b" "LIMIT_API_MEMORY=1G"$'\n' | sed 's/^HOSTNAME=.*/HOSTNAME=elsewhere.installer.test/' |
+  put "${stage}/answers/b-renamed.env"
+installer b-renamed 1 install --answers "${stage}/answers/b-renamed.env"
+expect_output "a changed host name" "HOSTNAME, STORAGE_HOSTNAME or DASHBOARD_HOSTNAME differs from what instance ${b} was installed with"
+expect_output "a changed host name" "an install run never changes them. Nothing was changed."
+hrun git -c safe.directory="${stage}/src" -C "${stage}/src" -c user.name=test -c user.email=test@installer.test \
+  commit --quiet --allow-empty -m "a later commit"
+installer b-moved-checkout 1 install --answers "${stage}/answers/b-1g.env"
+expect_output "a moved checkout" "Changing it is an upgrade, which this release of the installer does not do"
+hrun git -c safe.directory="${stage}/src" -C "${stage}/src" reset --quiet --hard "$revision"
+[[ "$(hrun git -c safe.directory="${stage}/src" -C "${stage}/src" rev-parse HEAD)" == "$revision" ]] ||
+  fail "the staged checkout could not be put back."
+pass "a changed host name and a checkout at another commit are refused: either is an upgrade"
+
+# The image gone too, and the checkout moved: the installer must not build the other commit.
+docker image rm --force "$b_image" >/dev/null
+hrun git -c safe.directory="${stage}/src" -C "${stage}/src" -c user.name=test -c user.email=test@installer.test \
+  commit --quiet --allow-empty -m "a later commit"
+installer b-image-gone-moved 1 install --answers "${stage}/answers/b-1g.env"
+expect_output "a missing image and a moved checkout" "Changing it is an upgrade, which this release of the installer does not do"
+[[ -z "$(docker image ls --quiet "$b_image")" ]] || fail "B's image tag came back from the moved checkout."
+for id in $(docker image ls --quiet --filter "label=org.ekklesia.install.instance=${b}"); do
+  [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$id")" == "$revision" ]] ||
+    fail "an image was built for B from the moved checkout."
+done
+hrun git -c safe.directory="${stage}/src" -C "${stage}/src" reset --quiet --hard "$revision"
+installer b-image-rebuilt 3 install --answers "${stage}/answers/b-1g.env"
+[[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$b_image")" == "$revision" ]] ||
+  fail "B's image was not rebuilt from its recorded commit."
+pass "with its image gone, an installation is rebuilt only from its recorded commit; a moved checkout is refused"
+
+# --- Discard -------------------------------------------------------------------------------------
+
+step "Committed material is never made again; discard"
+hrun mv "${etc_root}/${b}/env/backup.env" "${stage}/backup-b.env"
+installer b-no-backup-credential 1 install --answers "${stage}/answers/b-1g.env"
+expect_output "a missing backup credential" "backup.env is missing or not root-only"
+hrun mv "${stage}/backup-b.env" "${etc_root}/${b}/env/backup.env"
+pass "an installation without its backup credential is refused, never given a new one"
+hrun mv "${etc_root}/${b}/env" "${stage}/env-b"
+installer b-no-env-directory 1 install --answers "${stage}/answers/b-1g.env"
+expect_output "a lost env directory" "credentials (${etc_root}/${b}/env) are gone. Committed credentials are never generated again"
+hrun test ! -e "${etc_root}/${b}/env" || fail "credentials were generated again for B."
+hrun mv "${stage}/env-b" "${etc_root}/${b}/env"
+pass "with its whole env directory gone, an installation is refused, and no credential is generated again"
+hrun mv "${etc_root}/${b}/audit-key" "${stage}/audit-key-b"
+installer b-no-audit-key 1 install --answers "${stage}/answers/b-1g.env"
+expect_output "a lost audit key" "audit signing key (${etc_root}/${b}/audit-key) is gone"
+hrun test ! -e "${etc_root}/${b}/audit-key/signing-key.pem" || fail "a new audit signing key was made for B."
+hrun rmdir "${etc_root}/${b}/audit-key"
+hrun mv "${stage}/audit-key-b" "${etc_root}/${b}/audit-key"
+installer b-restored 3 install --answers "${stage}/answers/b-1g.env"
+pass "with its audit signing key gone, an installation is refused, and no key is made again; restored, it passes"
+
+output="$(host stub-docker "fail=volume ls" -- discard --answers "${stage}/answers/b.env" --confirm "$b" 2>&1)" &&
+  fail "discard went ahead while Docker could not list volumes."
+expect_output "a failed listing" "Docker could not list"
+docker volume inspect "ekklesia-${b}_postgres-data" >/dev/null || fail "the refused discard removed B's database."
+pass "a Docker listing that fails is never read as nothing being there: discard refuses and removes nothing"
+
+a_containers="$(instance_state "$a" | grep '^/')"
+installer b-discard-mistyped 1 discard --answers "${stage}/answers/b.env" --confirm "${a}"
+expect_output "a mistyped name" "the name typed does not match; nothing was removed"
+installer b-discard-unconfirmed 1 discard --answers "${stage}/answers/b.env"
+expect_output "no name typed" "discarding needs the instance's name typed"
+installer b-discard 0 discard --answers "${stage}/answers/b.env" --confirm "$b"
+nothing_left_of "$b" || fail "discarding B left something behind."
+[[ "$(instance_state "$a" | grep '^/')" == "$a_containers" ]] || fail "discarding B touched A's containers."
+pass "B was discarded after its name was typed, nothing of it is left, and A was not touched"
+
+installer c-unconfirmed 1 install --answers "${stage}/answers/c-unconfirmed.env"
+expect_output "no confirmation" "applying migrations needs the operator's confirmation"
+expect_output "no confirmation" "(0 applied,"
+installer c-declined 1 install --answers "${stage}/answers/c-declined.env"
+expect_output "a declined plan" "CONFIRM_MIGRATIONS is no: the plan above was not applied"
+expect_output "a declined plan" "(0 applied,"
+pass "without a confirmation, or with CONFIRM_MIGRATIONS=no, the plan is shown and nothing is applied"
+installer c-discard-unapplied 0 discard --answers "${stage}/answers/c.env" --confirm "$c"
+nothing_left_of "$c" || fail "discarding C after a declined plan left something behind."
+
+for point in directories:mid secrets:mid data-services:after migrations:after; do
+  fault="$point"
+  installer "c-fault-${point/:/-}" 137 install --answers "${stage}/answers/c.env"
+  fault=""
+  if [[ "$point" == data-services:after ]]; then
+    # With the database volume there but no configuration to start it, whether an owner exists cannot
+    # be established: refused, and nothing removed.
+    hrun mv "${etc_root}/${c}/compose.env" "${stage}/compose-c.env"
+    installer c-discard-unestablished 1 discard --answers "${stage}/answers/c.env" --confirm "$c"
+    expect_output "an owner that cannot be established" "whether it has an owner cannot be established; nothing was removed"
+    docker volume inspect "ekklesia-${c}_postgres-data" >/dev/null || fail "the refused discard removed the database."
+    hrun mv "${stage}/compose-c.env" "${etc_root}/${c}/compose.env"
+    # Killed while it holds the account fence: nothing is removed, and the fence goes with it.
+    fault=discard:fenced
+    installer c-discard-killed-fenced 137 discard --answers "${stage}/answers/c.env" --confirm "$c"
+    fault=""
+    docker volume inspect "ekklesia-${c}_postgres-data" >/dev/null || fail "the killed discard removed the database."
+  fi
+  if [[ "$point" == migrations:after ]]; then
+    # Migrated, but an Account table missing: whether an owner exists cannot be established.
+    host rename-table "${etc_root}/${c}" "$c" ekklesia_core_platform_owner_bootstrap moved_away
+    installer c-discard-incomplete-tables 1 discard --answers "${stage}/answers/c.env" --confirm "$c"
+    expect_output "incomplete tables" "has an owner or Accounts cannot be established"
+    host rename-table "${etc_root}/${c}" "$c" moved_away ekklesia_core_platform_owner_bootstrap
+  fi
+  installer "c-discard-after-${point/:/-}" 0 discard --answers "${stage}/answers/c.env" --confirm "$c"
+  nothing_left_of "$c" || fail "discarding C after an interruption left something behind."
+done
+pass "an install interrupted while creating its directories, after its secrets, its data services, or its migrations is discarded completely"
+pass "discard refuses, and removes nothing, when whether an owner exists cannot be established: no configuration, or a migrated database missing an Account table"
+pass "a discard killed while it held the account fence removed nothing"
+
+
+# --- Release composition (S2a) -------------------------------------------------------------------
+
+step "Release composition: verified against the release server before anything is made"
+hrun cp -a "${stage}/src" "${stage}/release-src"
+host release-tls "$release_dir"
+release_compose=(docker compose --project-name "$release_project" --file scripts/lib/release-server.compose.yaml)
+RELEASE_SERVER_DIR="$release_dir" "${release_compose[@]}" up --detach --wait --wait-timeout 180 >/dev/null 2>&1 ||
+  fail "the disposable release server did not become ready."
+release_port="$(RELEASE_SERVER_DIR="$release_dir" "${release_compose[@]}" port tls 8443 | sed 's/.*://')"
+[[ "$release_port" =~ ^[0-9]+$ ]] || fail "the release server's port is unknown."
+release_url="https://127.0.0.1:${release_port}"
+release_ca="${release_dir}/certs/ca.crt"
+release_admin_password="admin-$(openssl rand -hex 12)"
+RELEASE_SERVER_DIR="$release_dir" "${release_compose[@]}" exec -T -u git gitea gitea admin user create --admin \
+  --username ekklesia-admin --password "$release_admin_password" --email admin@installer.test \
+  --must-change-password=false >/dev/null
+hrun curl -fsS --cacert "$release_ca" -u "ekklesia-admin:${release_admin_password}" -H "Content-Type: application/json" \
+  -X POST --data '{"username":"Zayin","visibility":"public"}' "${release_url}/api/v1/orgs" >/dev/null
+hrun curl -fsS --cacert "$release_ca" -u "ekklesia-admin:${release_admin_password}" -H "Content-Type: application/json" \
+  -X POST --data '{"name":"Ekklesia","default_branch":"main","private":false}' "${release_url}/api/v1/orgs/Zayin/repos" >/dev/null
+caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
+fixtures="$(host release-fixtures "${stage}/release-src" "$release_url" "$release_ca")"
+caller_environment=()
+declare -A release_commit=()
+while IFS='=' read -r version commit; do
+  [[ -n "$version" ]] && release_commit[$version]="$commit"
+done <<<"$fixtures"
+[[ "${release_commit[0.9.0]:-}" =~ ^[0-9a-f]{40}$ ]] || fail "the release fixtures are incomplete."
+pass "a disposable release server over HTTPS, with 12 release commits, their tags, branches and releases"
+
+release_answers() { # release_answers <version> [extra lines]: for instance R
+  printf 'INSTANCE=%s\nHOSTNAME=%s.installer.test\nSTORAGE_HOSTNAME=storage.%s.installer.test\n' "$r" "$r" "$r"
+  printf 'ETC_ROOT=%s\nSTATE_ROOT=%s\nCONFIRM_MIGRATIONS=yes\nCOMPOSITION=release\nRELEASE=%s\n' \
+    "$etc_root" "$state_root" "$1"
+  printf 'RELEASE_REPOSITORY=%s/Zayin/Ekklesia\nOWNER_EMAIL=owner@%s.installer.test\n' "$release_url" "$r"
+  printf '%s' "${2:-}"
+}
+at_release() { hrun git -c safe.directory="${stage}/release-src" -C "${stage}/release-src" checkout -q "$1"; }
+# release_refused <name> <answers file> <expected text>: refused, and nothing of R was made.
+release_refused() {
+  installer "$1" 1 install --answers "$2"
+  expect_output "$1" "$3"
+  hrun sh -c '! test -e "$1/$3" && ! test -e "$2/$3"' check "$etc_root" "$state_root" "$r" ||
+    fail "$1: the refused install made a directory."
+  [[ -z "$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${r}")" ]] &&
+    [[ -z "$(docker volume ls --quiet --filter "label=com.docker.compose.project=ekklesia-${r}")" ]] &&
+    [[ -z "$(docker image ls --quiet --filter "label=org.ekklesia.install.instance=${r}")" ]] ||
+    fail "$1: the refused install made a Docker resource."
+  [[ -z "$(docker ps --all --quiet --filter "name=^buildx_buildkit_${unused_builder}0\$")" ]] ||
+    fail "$1: the refused install created a builder."
+}
+refusal() { # refusal <name> <version> <checkout> <expected text> [extra answer lines]
+  at_release "$3"
+  release_answers "$2" "BUILDER=${unused_builder}"$'\n'"RELEASE_CA_FILE=${release_ca}"$'\n'"${5:-}" |
+    put "${stage}/answers/r-$1.env"
+  release_refused "r-$1" "${stage}/answers/r-$1.env" "$4"
+}
+
+r0="${release_commit[0.9.0]}"
+harness_checkout="${stage}/release-src"
+refusal no-prerelease-opt-in 0.9.0 "$r0" "release v0.9.0 is a prerelease: installing it needs PRERELEASE=yes"
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n' | put "${stage}/answers/r-no-ca.env"
+release_refused r-no-ca "${stage}/answers/r-no-ca.env" "the release repository could not be read over verified HTTPS"
+release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n' |
+  sed "s#^RELEASE_REPOSITORY=https#RELEASE_REPOSITORY=http#" |
+  put "${stage}/answers/r-http.env"
+release_refused r-http "${stage}/answers/r-http.env" "RELEASE_REPOSITORY must be the repository's https address"
+refusal wrong-version 0.9.1 "$r0" "the checkout's files state version 0.9.0, not 0.9.1"
+refusal local-tag-only 0.9.1 "${release_commit[0.9.1]}" "the release repository has no tag v0.9.1"
+refusal tag-elsewhere 0.9.2 "${release_commit[0.9.2]}" "the release repository's tag v0.9.2 names commit"
+refusal branch-elsewhere 0.9.3 "${release_commit[0.9.3]}" "branch release/v0.9.3 does not name the checkout's commit"
+refusal no-release 0.9.4 "${release_commit[0.9.4]}" "no published release v0.9.4 exists"
+caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
+host assert-draft "$release_url" "$release_ca" 0.9.5
+caller_environment=()
+refusal draft 0.9.5 "${release_commit[0.9.5]}" "a draft is never installable"
+refusal manifest-revision 0.9.6 "${release_commit[0.9.6]}" "manifest names another commit than the checkout's"
+refusal manifest-modified 0.9.7 "${release_commit[0.9.7]}" "built from modified source"
+refusal manifest-malformed 0.9.8 "${release_commit[0.9.8]}" "(MANIFEST_MALFORMED)"
+refusal manifest-oversized 0.9.9 "${release_commit[0.9.9]}" "(TOO_LARGE)"
+refusal manifest-missing 0.9.10 "${release_commit[0.9.10]}" "(MANIFEST_MISSING)"
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n' | sed 's/^COMPOSITION=release$/COMPOSITION=development/' |
+  put "${stage}/answers/r-development-on-release.env"
+release_refused r-development-on-release "${stage}/answers/r-development-on-release.env" \
+  "this checkout is release 0.9.0, not a development line"
+pass "15 refusals, each before anything was made: no prerelease opt-in, no CA, http, the files' version, a local tag only, a tag or branch elsewhere, no release, a draft, a manifest for another commit, from modified source, malformed, oversized or missing, and a development build of a release commit"
+
+step "Release composition: release 0.9.0 installed, verified, and kept"
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${builder}"$'\n'"PRERELEASE=yes"$'\n'"RELEASE_CA_FILE=${release_ca}"$'\n' |
+  put "${stage}/answers/r.env"
+installer r-install 3 install --answers "${stage}/answers/r.env"
+expect_output "release 0.9.0" "Release 0.9.0 verified: tag, branch and manifest name commit ${r0}, a prerelease."
+expect_output "release 0.9.0" "Releases are not independently signed: trust ends at the release server and its TLS."
+expect_output "release 0.9.0" "✓ Release 0.9.0"
+expect_output "release 0.9.0" "Required checks passed: database.roles, database.privileges, database.owner-rights, audit.privileges, audit.worker"
+r_image="$(docker image ls --filter "label=org.ekklesia.install.instance=${r}" --format '{{.Repository}}:{{.Tag}}' | sed -n 1p)"
+[[ "$(docker image inspect --format '{{index .Config.Labels "org.ekklesia.build"}} {{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$r_image")" == "release 0.9.0 ${r0}" ]] ||
+  fail "the release image is not labelled release 0.9.0 at its commit."
+hrun jq -e --arg r "$r0" '.composition.kind == "release" and .composition.version == "0.9.0"
+  and .composition.revision == $r and (.composition.manifestSha256 | test("^[0-9a-f]{64}$"))
+  and .composition.installedAsPrerelease == true' "${state_root}/${r}/installation.json" >/dev/null ||
+  fail "the record does not hold release 0.9.0's composition."
+pass "release 0.9.0 installed: labelled and recorded as that release, Doctor says Release 0.9.0, the required checks pass"
+before="$(instance_state "$r")"
+installer r-rerun 3 install --answers "${stage}/answers/r.env"
+caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
+host promote "$release_url" "$release_ca" 0.9.0
+caller_environment=()
+installer r-rerun-promoted 3 install --answers "${stage}/answers/r.env"
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
+  fail "a re-run, or the release's promotion, changed the installation."
+pass "a re-run verifies the release again and changes nothing; the release's promotion is not a new composition"
+hrun sh -c 'grep -v "^RELEASE_REPOSITORY=" "$1" >"$2"' x "${stage}/answers/r.env" "${stage}/answers/r-recorded-repository.env"
+installer r-rerun-recorded-repository 3 install --answers "${stage}/answers/r-recorded-repository.env"
+expect_output "the recorded repository" "Verifying release 0.9.0 against ${release_url}/Zayin/Ekklesia: its tag"
+hrun sh -c 'sed "s#^RELEASE_REPOSITORY=.*#RELEASE_REPOSITORY=$3#" "$1" >"$2"' x "${stage}/answers/r.env" \
+  "${stage}/answers/r-other-repository.env" "${release_url}/Zayin/Ekklesia-mirror"
+installer r-other-repository 1 install --answers "${stage}/answers/r-other-repository.env"
+expect_output "another repository" "this installation's releases come from ${release_url}/Zayin/Ekklesia, and RELEASE_REPOSITORY names another repository"
+! grep -qF "Verifying release" <<<"$output" || fail "a refused change of release source contacted a server."
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
+  fail "a re-run without RELEASE_REPOSITORY, or with another one, changed the installation."
+pass "the release repository is part of the composition: a re-run without it keeps the recorded one, and another one is refused before any server is contacted"
+at_release "${release_commit[0.9.11]}"
+release_answers 0.9.11 "BUILDER=${builder}"$'\n'"RELEASE_CA_FILE=${release_ca}"$'\n' | put "${stage}/answers/r-upgrade.env"
+installer r-upgrade 1 install --answers "${stage}/answers/r-upgrade.env"
+expect_output "another release" "this installation's composition has version 0.9.0, and this run's has 0.9.11"
+at_release "$r0"
+hrun sh -c 'sed "s/^COMPOSITION=release\$/COMPOSITION=development/" "$1" >"$2"' x "${stage}/answers/r.env" \
+  "${stage}/answers/r-to-development.env"
+installer r-to-development 1 install --answers "${stage}/answers/r-to-development.env"
+expect_output "a change of kind" "this installation is a release installation; it never becomes a development one"
+[[ "$(instance_state "$r")" == "$before" ]] || fail "a refused upgrade changed the installation."
+pass "another release, or a development build, on a release installation is refused as an upgrade"
+harness_checkout="${stage}/src"
+
+# --- First modules (S2b) -------------------------------------------------------------------------
+
+step "First modules: pinned, from the reviewed catalog, their digest checked before anything opens them"
+# The module template, packaged by the canonical packager from the commit under test, as the deploy
+# smoke test does: a disposable first-party module, published as a prerelease on the release server.
+# The context is a clone of the commit under test, made here: the docker client reads it, and in CI
+# the client runs in the job's container, which cannot see the stage under the Docker host's /tmp.
+module_build="$(mktemp -d)"
+git clone --quiet --depth 1 "file://${repository_root}" "${module_build}/src"
+DOCKER_BUILDKIT=1 docker build --file scripts/lib/build-module-package.Dockerfile "${label[@]}" \
+  --build-arg SOURCE_REVISION="$revision" --output "type=local,dest=${module_build}/out" "${module_build}/src" \
+  >"${module_build}/build.log" 2>&1 || {
+  tail -n 30 "${module_build}/build.log" >&2
+  rm -rf "$module_build"
+  fail "the module template could not be packaged."
+}
+module_file=example-0.1.0-any.tar.gz
+[[ -f "${module_build}/out/${module_file}" ]] || fail "the module package is not ${module_file}."
+module_sha256="$(sha256sum "${module_build}/out/${module_file}" | awk '{ print $1 }')"
+hrun sh -c 'cat >"$1"' x "${stage}/${module_file}" <"${module_build}/out/${module_file}"
+rm -rf "$module_build"
+# v0.1.1 carries no module at all: random bytes, gzipped. Its digest is right, so only the image's own
+# verifier can refuse it.
+hrun sh -c 'head -c 4096 /dev/urandom | gzip >"$1"' x "${stage}/example-0.1.1-any.tar.gz"
+bogus_sha256="$(hrun sha256sum "${stage}/example-0.1.1-any.tar.gz" | awk '{ print $1 }')"
+caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
+host module-release "$release_url" "$release_ca" "${stage}/${module_file}" "${stage}/example-0.1.1-any.tar.gz"
+caller_environment=()
+# The fixture catalog: one commit on a copy of the commit under test, naming this run's repository.
+# The installer reads the catalog from the commit it installs, as it does the real one.
+hrun cp -a "${stage}/src" "${stage}/module-src"
+hrun sh -c 'cd "$1" && printf "example %s\n" "$2" >>deploy/module-catalog &&
+  git -c safe.directory="$1" -c user.name=installer-test -c user.email=test@installer.test commit -qam "test: a disposable module in the catalog"' \
+  x "${stage}/module-src" "${release_url}/Zayin/Example"
+harness_checkout="${stage}/module-src"
+# M serves the Dashboard on its own origin, behind an existing proxy (ADR 0045, ADR 0102 §7).
+m_network="PROXY=existing"$'\n'"ORIGINS=split"$'\n'"DASHBOARD_HOSTNAME=dashboard.${m}.installer.test"$'\n'
+module_answers() { # module_answers <name> <pin> [extra lines]
+  answers_for "$m" "MODULE_1=$2"$'\n'"${3-MODULE_CA_FILE=${release_ca}}"$'\n'"${m_network}" | put "${stage}/answers/m-$1.env"
+}
+module_refused() { # module_refused <name> <expected text>
+  installer "m-$1" 1 install --answers "${stage}/answers/m-$1.env"
+  expect_output "m-$1" "$2"
+  hrun sh -c '! test -e "$1/$3" && ! test -e "$2/$3"' check "$etc_root" "$state_root" "$m" ||
+    fail "m-$1: the refused install made a directory."
+}
+pin="example 0.1.0 any ${release_url}/Zayin/Example"
+module_answers wrong-digest "${pin} $(printf '0%.0s' {1..64}) prerelease"
+module_refused wrong-digest "module example 0.1.0's package does not have its pinned SHA-256; nothing was opened or made"
+module_answers not-catalogued "other 0.1.0 any ${release_url}/Zayin/Other ${module_sha256} prerelease"
+module_refused not-catalogued "module other from ${release_url}/Zayin/Other is not in the reviewed module catalog"
+module_answers other-repository "example 0.1.0 any ${release_url}/Zayin/Elsewhere ${module_sha256} prerelease"
+module_refused other-repository "module example from ${release_url}/Zayin/Elsewhere is not in the reviewed module catalog"
+module_answers no-prerelease-opt-in "${pin} ${module_sha256}"
+module_refused no-prerelease-opt-in "module example 0.1.0 is a prerelease: installing it needs 'prerelease' at the end of its pin"
+module_answers no-ca "${pin} ${module_sha256} prerelease" ""
+module_refused no-ca "module example 0.1.0's release could not be read or was refused (TLS_VERIFICATION_FAILED)"
+pass "refused before anything is made: a wrong digest, a module or repository not in the reviewed catalog, a prerelease without its opt-in, and an unverified server"
+
+# Interruption and refusal (ADR 0102 §8): nothing installed means the pins may still be corrected; once
+# they are recorded, before the first package enters module storage, a run never resumes with others.
+module_answers verifier-refused "example 0.1.1 any ${release_url}/Zayin/Example ${bogus_sha256} prerelease"
+installer m-verifier-refused 1 install --answers "${stage}/answers/m-verifier-refused.env"
+expect_output "a package the verifier refuses" "module example 0.1.1 was refused by the image's verifier; nothing was installed, and its pin may be corrected."
+hrun sh -c '! test -e "$1/modules" && [ -z "$(ls -A "$2/modules")" ]' x "${etc_root}/${m}" "${state_root}/${m}" ||
+  fail "a package the verifier refused left pins recorded or something in module storage."
+module_answers install "${pin} ${module_sha256} prerelease"
+fault=modules:recorded
+installer m-interrupted-recorded 137 install --answers "${stage}/answers/m-install.env"
+fault=modules:installed
+installer m-interrupted-installed 137 install --answers "${stage}/answers/m-install.env"
+fault=""
+hrun grep -qx "pin=${pin} ${module_sha256} prerelease" "${etc_root}/${m}/modules" ||
+  fail "the pins were not recorded before the module entered module storage."
+stored="$(hrun sha256sum "${state_root}/${m}/modules/example/ekklesia.package.json")"
+installer m-resume-other 1 install --answers "${stage}/answers/m-verifier-refused.env"
+expect_output "a resume with other pins" "a run never resumes with other packages"
+[[ "$(hrun sha256sum "${state_root}/${m}/modules/example/ekklesia.package.json")" == "$stored" ]] ||
+  fail "a refused resume changed module storage."
+pass "a package the verifier refuses installs nothing, and its pin may be corrected; killed once its pins were recorded, and again once its package was in module storage, a run with other pins is refused, changing nothing"
+installer m-install 3 install --answers "${stage}/answers/m-install.env"
+expect_output "a module" "Verifying module example 0.1.0 with the image's own verifier."
+expect_output "a module" "Required checks passed"
+[[ "$(hrun stat -c '%U:%G %a' "${state_root}/${m}/modules/example" "${state_root}/${m}/modules/example/ekklesia.package.json")" == $'root:root 755\nroot:root 644' ]] ||
+  fail "the module was not installed root-owned and read-only to others."
+hrun grep -q '"id": *"example"' "${state_root}/${m}/modules/example/ekklesia.module.json" ||
+  fail "module storage does not hold the example module."
+[[ "$(hrun sh -c 'ls -A "$1"' x "${state_root}/${m}/modules")" == example ]] ||
+  fail "module storage holds more than the one module."
+step_lines="$(grep -E '^==> \[[0-9]+/[0-9]+\] (modules|migrations):' <<<"$output" | sed 's/: .*//')"
+[[ "$(sed -n 1p <<<"$step_lines")" == *"modules" && "$(sed -n 2p <<<"$step_lines")" == *"migrations" ]] ||
+  fail "the module was not installed before the first migration plan."
+pass "the interrupted install resumed with its recorded pins: its digest checked, then the image's own verifier, its identity from its own files, the module installed before the first migration plan; Doctor's required checks pass"
+# The exact inventory and every installed file, each break refused and then undone. Nothing is ever
+# repaired, replaced or adopted.
+m_storage="${state_root}/${m}/modules"
+m_record="${etc_root}/${m}/modules"
+hrun cp -a "${m_storage}/example" "${stage}/example-installed"
+hrun sh -c 'printf "\n" >>"$1/package.json"' x "${m_storage}/example"
+installer m-modified-file 1 install --answers "${stage}/answers/m-install.env"
+expect_output "a modified file" "module example in module storage is not the recorded package: its files differ from its recorded package metadata."
+expect_output "nothing changed" "The installer never repairs, replaces or adopts module storage; nothing was changed."
+hrun rm -rf "${m_storage}/example"
+hrun cp -a "${stage}/example-installed" "${m_storage}/example"
+hrun mkdir "${m_storage}/unexpected"
+installer m-unexpected-module 1 install --answers "${stage}/answers/m-install.env"
+expect_output "an unexpected module" "module storage holds unexpected, which this installation did not install."
+expect_output "nothing changed" "The installer never repairs, replaces or adopts module storage; nothing was changed."
+hrun rmdir "${m_storage}/unexpected"
+hrun cp -a "$m_record" "${stage}/m-modules-record"
+hrun sed -i '/^package=/d' "$m_record"
+installer m-incomplete-record 1 install --answers "${stage}/answers/m-install.env"
+expect_output "an incomplete record" "the record of this installation's modules is incomplete or damaged: it states 1 module(s), with 1 pin(s) and 0 package entries."
+expect_output "nothing changed" "The installer never repairs, replaces or adopts module storage; nothing was changed."
+hrun cp -a "${stage}/m-modules-record" "$m_record"
+hrun mv "$m_record" "${stage}/m-modules-record-moved"
+installer m-missing-record 1 install --answers "${stage}/answers/m-install.env"
+expect_output "a missing record" "the record of this installation's modules (${m_record}) is gone."
+expect_output "nothing changed" "The installer never repairs, replaces or adopts module storage; nothing was changed."
+hrun mv "${stage}/m-modules-record-moved" "$m_record"
+# Compared exactly, never as a pattern: an entry whose name, read as one, would match the recorded module.
+hrun mkdir "${m_storage}/e.ample"
+installer m-pattern-entry 1 install --answers "${stage}/answers/m-install.env"
+expect_output "a pattern-like entry" "module storage holds e.ample, which this installation did not install."
+hrun rmdir "${m_storage}/e.ample"
+# A link is never handed to the verifier: a bind mount would follow it elsewhere.
+hrun mv "${m_storage}/example" "${stage}/example-moved"
+hrun ln -s "${stage}/example-moved" "${m_storage}/example"
+installer m-linked-module 1 install --answers "${stage}/answers/m-install.env"
+expect_output "a linked module" "module storage holds example, which is a link or not a directory: nothing there is handed to the verifier."
+hrun rm "${m_storage}/example"
+hrun mv "${stage}/example-moved" "${m_storage}/example"
+hrun mv "$m_storage" "${stage}/m-storage-moved"
+hrun ln -s "${stage}/m-storage-moved" "$m_storage"
+installer m-linked-storage 1 install --answers "${stage}/answers/m-install.env"
+expect_output "linked module storage" "module storage (${m_storage}) is a link or not a directory, or could not be listed."
+hrun rm "$m_storage"
+hrun mv "${stage}/m-storage-moved" "$m_storage"
+pass "the exact inventory and every installed file are verified: a changed file, an unexpected module, an incomplete record and a missing one are each refused, and nothing is repaired, replaced or adopted"
+pass "module identifiers are compared exactly, never as patterns, and a link, for a module or for module storage itself, is refused before anything is mounted"
+before="$(instance_state "$m")"
+hrun sh -c 'grep -v "^MODULE_1=" "$1" >"$2"' x "${stage}/answers/m-install.env" "${stage}/answers/m-recorded.env"
+installer m-rerun-recorded 3 install --answers "${stage}/answers/m-recorded.env"
+expect_output "a re-run" "modules: done, and verified again"
+! grep -qF "Fetching module" <<<"$output" || fail "a re-run fetched the installed module again."
+module_answers changed "example 0.1.1 any ${release_url}/Zayin/Example ${module_sha256} prerelease"
+installer m-changed 1 install --answers "${stage}/answers/m-changed.env"
+expect_output "a changed pin" "Changing modules is not in this release of the installer"
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$m")") >&2 ||
+  fail "a re-run, or a changed pin, changed the installation."
+pass "a re-run keeps the recorded pins and fetches nothing; a changed pin is refused, changing nothing"
+
+step "First use: the password breach check, and the initial owner"
+hrun grep -qx 'password-breach-check=off' "${etc_root}/${m}/first-use" ||
+  fail "M's breach check was not recorded as off, the default."
+hrun grep -qx 'EKKLESIA_PASSWORD_BREACH_CHECK=off' "${etc_root}/${m}/env/ekklesia.env" ||
+  fail "M's ekklesia.env does not say the breach check is off."
+hrun sh -c 'cat "$1"; echo "PASSWORD_BREACH_CHECK=https://127.0.0.1:9"' x "${stage}/answers/m-install.env" |
+  put "${stage}/answers/m-breach-changed.env"
+before="$(instance_state "$m")"
+installer m-breach-implicit 1 install --answers "${stage}/answers/m-breach-changed.env"
+expect_output "an implicit change" "An install run never changes it: use ekklesia-install configure --password-breach-check <value>."
+[[ "$(instance_state "$m")" == "$before" ]] || fail "a refused change of the breach check changed M."
+pass "the breach check is off by default and recorded; an install run that would change it is refused, changing nothing"
+m_api() { docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api"; }
+m_api_breach_check() {
+  docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(m_api)" | sed -n 's/^EKKLESIA_PASSWORD_BREACH_CHECK=//p'
+}
+api_before="$(m_api)"
+fault=configure:env
+installer m-configure-interrupted 137 configure --answers "${stage}/answers/m-install.env" --password-breach-check https://127.0.0.1:9
+fault=""
+installer m-after-interrupted-configure 1 install --answers "${stage}/answers/m-install.env"
+expect_output "a half-made configure" "a configure run was interrupted: ekklesia.env's breach check differs from the one recorded for this installation."
+installer m-configure 0 configure --answers "${stage}/answers/m-install.env" --password-breach-check https://127.0.0.1:9
+expect_output "configure" "The password breach check is now https://127.0.0.1:9."
+expect_output "configure" "are sent to your range server, https://127.0.0.1:9"
+hrun grep -qx 'EKKLESIA_PASSWORD_BREACH_CHECK=https://127.0.0.1:9' "${etc_root}/${m}/env/ekklesia.env" ||
+  fail "configure did not write the breach check to ekklesia.env."
+api_after="$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api")"
+[[ -n "$api_after" && "$api_after" != "$api_before" ]] || fail "configure did not recreate the API with the new setting."
+installer m-after-configure 3 install --answers "${stage}/answers/m-install.env"
+installer m-configure-again 0 configure --answers "${stage}/answers/m-install.env" --password-breach-check https://127.0.0.1:9
+expect_output "configure, unchanged" "The password breach check is already https://127.0.0.1:9; nothing was changed."
+fault=configure:recorded
+installer m-configure-off-interrupted 137 configure --answers "${stage}/answers/m-install.env" --password-breach-check off
+fault=""
+[[ "$(m_api_breach_check)" == https://127.0.0.1:9 ]] || fail "the interrupted configure changed the running API."
+installer m-after-recorded-configure 1 install --answers "${stage}/answers/m-install.env"
+expect_output "a configure that left the API behind" "a configure run was interrupted: the running API still has the previous breach check."
+# A Docker inspection that fails stops configure, with nothing changed: never read as "no API".
+output="$(host stub-docker "fail=.Config.Env" -- configure --answers "${stage}/answers/m-install.env" \
+  --password-breach-check off 2>&1)" && fail "configure reported success when Docker could not inspect the API."
+expect_output "a failed inspection" "Docker could not say what instance ${m}'s API was started with; nothing was changed."
+[[ "$(m_api_breach_check)" == https://127.0.0.1:9 ]] || fail "a configure stopped by Docker changed the API."
+installer m-configure-off 0 configure --answers "${stage}/answers/m-install.env" --password-breach-check off
+expect_output "configure, finishing" "The password breach check is now off."
+[[ "$(m_api_breach_check)" == off ]] || fail "configure, run again, did not recreate the API with its setting."
+pass "configure changes the breach check, explicitly: ekklesia.env, the record and the API; a re-run keeps it, and configure again changes nothing"
+pass "an interrupted configure: an install run refuses and says how to finish it, whether the file and the record disagree or the API still has the old setting; a Docker inspection that fails stops configure, changing nothing; configure, run again, finishes it"
+
+owner_password="$(openssl rand -hex 24)"
+fault=owner:after
+installer_with_password m-owner 137 "$owner_password" install --answers "${stage}/answers/m-install.env"
+fault=""
+expect_output "the owner" "The password breach check is off: the password is judged by the local policy alone"
+expect_output "the owner" "Initial platform owner created successfully."
+installer m-owner-resumed 0 install --answers "${stage}/answers/m-install.env"
+expect_output "the owner, resumed" "The initial owner's bootstrap has already completed; nothing is asked for."
+expect_output "the owner, resumed" "is installed, with its initial owner"
+installer m-after-owner 0 install --answers "${stage}/answers/m-install.env"
+expect_output "after the owner" "owner: done, and verified again"
+! grep -qF "Initial platform owner" <<<"$output" || fail "a run after the owner was created ran the initial-owner command again."
+pass "the owner is created only with a password on standard input, after Doctor; killed before its step was recorded, the next run finds the bootstrap complete and asks for nothing; a later run never runs the command again"
+harness_checkout="${stage}/src"
+
+# --- Networking: an existing proxy, same and split origins, host names of their own -------------
+
+step "Networking: an existing proxy, same and split origins, private mode, host names of their own"
+caddy_image="$(sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]]*\)$/\1/p' deploy/compose.proxy.yaml)"
+[[ "$caddy_image" == caddy:*@sha256:* ]] || fail "compose.proxy.yaml's pinned Caddy image was not found."
+
+# ingress_address <instance>: the proxy's address on the instance's ingress network.
+ingress_address() {
+  local subnet
+  subnet="$(docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' "ekklesia-$1_ingress")" ||
+    fail "$1 has no ingress network."
+  printf '%s.254' "${subnet%.0/24}"
+}
+
+# stand_in_start <instance>: a stand-in for the operator's own proxy. The pinned Caddy of
+# compose.proxy.yaml, with exactly the routes the installer wrote and, TEST-ONLY, Caddy's internal CA
+# instead of ACME, started on the instance's ingress network at the proxy's address, where
+# `docker network connect --ip` puts an operator's proxy. Its CA lands in the stage, readable.
+stand_in_start() {
+  local instance="$1" name="${project}-proxy-${1##*-}" address
+  address="$(ingress_address "$instance")"
+  printf '{\n\tlocal_certs\n\tskip_install_trust\n}\nimport /etc/caddy/routes/Caddyfile\n' |
+    hrun sh -c 'cat >"$1" && chmod 644 "$1"' put "${stage}/stand-in-${instance}.Caddyfile"
+  docker run --detach --name "$name" "${label[@]}" --network "ekklesia-${instance}_ingress" --ip "$address" \
+    --tmpfs /data --tmpfs /config \
+    -v "${stage}/stand-in-${instance}.Caddyfile:/etc/caddy/Caddyfile:ro" \
+    -v "${etc_root}/${instance}/routes:/etc/caddy/routes:ro" \
+    -v "${etc_root}/${instance}/routes/ca.crt:/etc/caddy/ekklesia-${instance}-ca.crt:ro" \
+    "$caddy_image" >/dev/null || fail "the stand-in proxy for ${instance} did not start."
+  for _ in $(seq 1 60); do
+    docker exec "$name" test -s /data/caddy/pki/authorities/local/root.crt 2>/dev/null && break
+    sleep 1
+  done
+  docker exec "$name" cat /data/caddy/pki/authorities/local/root.crt |
+    hrun sh -c 'cat >"$1" && chmod 644 "$1"' put "${stage}/stand-in-${instance}-ca.crt" ||
+    fail "the stand-in proxy for ${instance} made no CA."
+  # The smoke client trusts the stand-in's CA, for the proxy, and the installation's, for object storage.
+  hrun sh -c 'cat "$1" "$2" >"$3" && chmod 644 "$3"' put "${stage}/stand-in-${instance}-ca.crt" \
+    "${etc_root}/${instance}/routes/ca.crt" "${stage}/stand-in-${instance}-client-ca.pem" ||
+    fail "the stand-in client's CA bundle for ${instance} could not be made."
+}
+
+# stand_in_client <instance> <mode> [<owner password> [<Dashboard host name>]]: the deploy smoke's own
+# client (scripts/lib/deploy-smoke-client.mjs) on the ingress network, every request through the
+# stand-in by host name, with the stand-in's CA trusted.
+stand_in_client() {
+  local instance="$1" mode="$2" password="${3:-}" dashboard="${4:-}" address image hosts own=() storage_address
+  address="$(ingress_address "$instance")"
+  # The edge checks exhaust the sign-in limiter for their own address on purpose. The session check
+  # signs in from a fixed address of its own, outside the range Docker hands out, as the deploy smoke's
+  # does, so its limiter bucket is its own.
+  [[ "$mode" != session ]] || own=(--ip "${address%.254}.252")
+  image="$(docker image ls --filter "label=org.ekklesia.install.instance=${instance}" --format '{{.Repository}}:{{.Tag}}')" ||
+    fail "${instance}'s image could not be listed."
+  hosts=(--add-host "${instance}.installer.test:${address}" --add-host "storage.${instance}.installer.test:${address}")
+  [[ -z "$dashboard" ]] || hosts+=(--add-host "${dashboard}:${address}")
+  # The storage check writes as the API does, to object storage by its service name and certificate:
+  # on the ingress network, at object storage's own address there.
+  storage_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${instance}_ingress\").IPAddress}}" \
+    "ekklesia-${instance}-object-storage-1")" || fail "${instance}'s object storage could not be inspected."
+  hosts+=(--add-host "object-storage:${storage_address}")
+  # The storage delivery check signs its own URLs with the installation's S3 keys, and the session check
+  # signs in as the owner: given to the client through its environment, never on a command line.
+  S3_ACCESS_KEY="$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/${instance}/env/ekklesia.env")" \
+    S3_SECRET_KEY="$(hrun sed -n 's/^S3_SECRET_KEY=//p' "${etc_root}/${instance}/env/ekklesia.env")" \
+    SMOKE_OWNER_PASSWORD="$password" \
+    docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges "${label[@]}" -e S3_ACCESS_KEY -e S3_SECRET_KEY \
+    --network "ekklesia-${instance}_ingress" "${own[@]}" "${hosts[@]}" \
+    -e NODE_EXTRA_CA_CERTS=/smoke/ca.pem -e "SMOKE_HOSTNAME=${instance}.installer.test" \
+    -e "SMOKE_DASHBOARD_HOSTNAME=${dashboard}" -e "SMOKE_STORAGE_HOSTNAME=storage.${instance}.installer.test" \
+    -e "SMOKE_OWNER_EMAIL=owner@${instance}.installer.test" -e SMOKE_OWNER_PASSWORD \
+    -v "${repository_root}/scripts/lib/deploy-smoke-client.mjs:/smoke/client.mjs:ro" \
+    -v "${stage}/stand-in-${instance}-client-ca.pem:/smoke/ca.pem:ro" \
+    --entrypoint node "$image" /smoke/client.mjs "$mode"
+}
+
+# A host name another installation under the root uses, in another role, is refused before anything is
+# made: from its `network` file, and from its env file as an installation made before S3a has.
+answers_for "$x" "PROXY=existing"$'\n' | sed "s/^STORAGE_HOSTNAME=.*/STORAGE_HOSTNAME=${a}.installer.test/" |
+  put "${stage}/answers/x-taken.env"
+installer x-hostname-taken 1 install --answers "${stage}/answers/x-taken.env"
+expect_output "a used host name" "${a}.installer.test is already a host name of ${a}"
+hrun mv "${etc_root}/${a}/network" "${stage}/network-a"
+installer x-hostname-taken-before-s3a 1 install --answers "${stage}/answers/x-taken.env"
+expect_output "a used host name, before S3a" "${a}.installer.test is already a host name of ${a}"
+hrun mv "${stage}/network-a" "${etc_root}/${a}/network"
+answers_for "$x" "PROXY=existing"$'\n' | sed "s/^HOSTNAME=.*/HOSTNAME=dashboard.${m}.installer.test/" |
+  put "${stage}/answers/x-taken-dashboard.env"
+installer x-dashboard-taken 1 install --answers "${stage}/answers/x-taken-dashboard.env"
+expect_output "a used Dashboard host name" "dashboard.${m}.installer.test is already a host name of ${m}"
+hrun test ! -e "${etc_root}/${x}" || fail "a refused install with a used host name made a directory."
+pass "a host name another installation under the root uses, in any role, is refused before anything is made, whether that installation was recorded by S3a or before it"
+
+# X: behind an existing proxy, same origin, private (the default). Installed before its proxy exists.
+x_password="$(openssl rand -hex 24)"
+answers_for "$x" "PROXY=existing"$'\n' | put "${stage}/answers/x.env"
+installer_with_password x-install 0 "$x_password" install --answers "${stage}/answers/x.env"
+expect_output "X, before its proxy" "Local readiness: waiting for your proxy. Connect it, then run the installer again:"
+expect_output "X, before its proxy" "docker network connect --ip $(ingress_address "$x") ekklesia-${x}_ingress <your proxy's container>"
+x_network="$(docker network inspect --format '{{.Internal}} {{range .IPAM.Config}}{{.Subnet}} {{.IPRange}}{{end}}' "ekklesia-${x}_ingress")" ||
+  fail "X's ingress network could not be inspected."
+[[ "$x_network" =~ ^true\ 10\.249\.(2[2-4][0-9])\.0/24\ 10\.249\.([0-9]+)\.0/25$ && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]] ||
+  fail "X's ingress network is '${x_network}', not internal on a /24 of 10.249.220-249 handing out only its lower half."
+x_members="$(docker network inspect --format '{{range .Containers}}{{.Name}}{{println}}{{end}}' "ekklesia-${x}_ingress")" ||
+  fail "X's ingress network could not be inspected."
+[[ "$(sort <<<"$x_members" | sed '/^$/d' | tr '\n' ' ')" == "ekklesia-${x}-api-1 ekklesia-${x}-object-storage-1 " ]] ||
+  fail "X's ingress network holds '${x_members//$'\n'/ }', not exactly its API and object storage."
+host routes "${etc_root}/${x}" "${x}.installer.test" "storage.${x}.installer.test" "ekklesia-${x}"
+pass "an existing-proxy installation keeps an internal ingress network of its own, with only its API and object storage on it, and its proxy's routes written from the Caddyfile example"
+
+stand_in_start "$x"
+answers_for "$x" "PROXY=existing"$'\n'"PROXY_CA_FILE=${stage}/stand-in-${x}-ca.crt"$'\n' | put "${stage}/answers/x-ca.env"
+installer x-with-proxy 0 install --answers "${stage}/answers/x-ca.env"
+expect_output "X, through its proxy" "Local readiness: verified through your proxy at $(ingress_address "$x")."
+expect_output "X, through its proxy" "ok     the Dashboard at https://${x}.installer.test, naming the API's origin"
+expect_output "X, through its proxy" "ok     the API's readiness at https://${x}.installer.test, with its database"
+expect_output "X, through its proxy" "Not verified externally: from this host, by the installation's host names."
+for check in edge session; do
+  client_output="$(stand_in_client "$x" "$check" "$x_password" 2>&1)" || {
+    tail -n 30 <<<"$client_output" >&2
+    fail "the deploy smoke's ${check} checks failed through X's proxy."
+  }
+done
+pass "through the operator's proxy at its address, over verified HTTPS: the Dashboard names the API's origin, the API is ready, and the deploy smoke's edge and sign-in checks pass; external verification says it could not be done here"
+
+x_before="$(instance_state "$x")"
+installer x-again 0 install --answers "${stage}/answers/x-ca.env"
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress owner; do
+  expect_output "X, again" "${step}: done, and verified again"
+done
+[[ "$(instance_state "$x")" == "$x_before" ]] || fail "a re-run of X changed its files or containers."
+pass "a re-run of an existing-proxy installation changes nothing"
+
+# As a run interrupted in its ingress step leaves it: the step not recorded, so the next run acts again.
+hrun rm "${state_root}/${x}/steps/ingress"
+fault=ingress:after
+installer x-fault-ingress 137 install --answers "${stage}/answers/x-ca.env"
+expect_output "X, killed in its ingress step" "fault injected at ingress:after"
+fault=""
+installer x-after-fault-ingress 0 install --answers "${stage}/answers/x-ca.env"
+expect_output "X, after an interrupted ingress step" "ingress: your proxy's routes"
+expect_output "X, after an interrupted ingress step" "Local readiness: verified through your proxy"
+pass "killed in its ingress step, the next run finishes it"
+
+# Nothing of the installation publishes a port: a container of X that does is refused on the next run.
+x_id="$(hrun sed -n 's/^id=//p' "${etc_root}/${x}/.ekklesia-installation")"
+docker run --detach --name "${project}-x-published" "${label[@]}" --label "com.docker.compose.project=ekklesia-${x}" \
+  --label "org.ekklesia.install.id=${x_id}" --label "org.ekklesia.install.instance=${x}" \
+  --publish 127.0.0.1::8080 --entrypoint sleep "$caddy_image" 600 >/dev/null || fail "the publishing container did not start."
+installer x-published 1 install --answers "${stage}/answers/x-ca.env"
+expect_output "a published port" "${project}-x-published publishes a port"
+docker rm --force "${project}-x-published" >/dev/null
+installer x-unpublished 0 install --answers "${stage}/answers/x-ca.env"
+pass "a container of the installation that publishes a port is refused by the next run, and the run after its removal passes"
+
+# The networking answers are the installation's own: an install run never changes them.
+answers_for "$x" "ORIGINS=split"$'\n'"DASHBOARD_HOSTNAME=dashboard.${x}.installer.test"$'\n' | put "${stage}/answers/x-changed.env"
+installer x-changed 1 install --answers "${stage}/answers/x-changed.env"
+expect_output "changed networking" "differs from what instance ${x} was installed with"
+answers_for "$x" | put "${stage}/answers/x-omitted.env"
+installer x-omitted 0 install --answers "${stage}/answers/x-omitted.env"
+expect_output "omitted networking" "Local readiness: verified through your proxy"
+pass "an install run never changes how an installation is reached; omitted, its recorded answers are used"
+
+# M: behind an existing proxy on split origins (ADR 0045), with its initial owner. M was installed
+# from the module section's checkout, so its runs use that checkout: any other commit is an upgrade.
+harness_checkout="${stage}/module-src"
+host routes "${etc_root}/${m}" "${m}.installer.test" "storage.${m}.installer.test" "ekklesia-${m}" "dashboard.${m}.installer.test"
+stand_in_start "$m"
+module_answers with-proxy "${pin} ${module_sha256} prerelease" "MODULE_CA_FILE=${release_ca}"$'\n'"PROXY_CA_FILE=${stage}/stand-in-${m}-ca.crt"
+installer m-with-proxy 0 install --answers "${stage}/answers/m-with-proxy.env"
+expect_output "M, through its proxy" "ok     the Dashboard at https://dashboard.${m}.installer.test, naming the API's origin"
+expect_output "M, through its proxy" "ok     the API's readiness at https://${m}.installer.test, with its database"
+for check in edge session; do
+  client_output="$(stand_in_client "$m" "$check" "$owner_password" "dashboard.${m}.installer.test" 2>&1)" || {
+    tail -n 30 <<<"$client_output" >&2
+    fail "the deploy smoke's ${check} checks failed through M's proxy, on split origins."
+  }
+done
+docker rm --force "${project}-proxy-${m##*-}" >/dev/null
+harness_checkout="${stage}/src"
+pass "on split origins too, through the operator's proxy: the Dashboard on its own origin names the API's, and the deploy smoke's edge and sign-in checks pass"
+
+# Discard: an installation with an owner is never discarded (ADR 0102 §5), so Y, behind an existing
+# proxy with its owner still pending, shows it. The operator's proxy is disconnected, the ingress
+# network goes, and with Y's configuration its host names' claim.
+answers_for "$y" "PROXY=existing"$'\n' | put "${stage}/answers/y.env"
+installer y-install 3 install --answers "${stage}/answers/y.env"
+docker run --detach --name "${project}-proxy-${y##*-}" "${label[@]}" --network "ekklesia-${y}_ingress" \
+  --ip "$(ingress_address "$y")" --entrypoint sleep "$caddy_image" 600 >/dev/null || fail "Y's stand-in proxy did not start."
+installer y-discard 0 discard --answers "${stage}/answers/y.env" --confirm "$y"
+expect_output "discarding Y" "Disconnected ${project}-proxy-${y##*-} from the installation's ingress network."
+nothing_left_of "$y" || fail "Y's discard left resources behind."
+hrun test ! -e "${etc_root}/${y}" || fail "Y's discard left its configuration, and with it its host names' claim."
+docker rm --force "${project}-proxy-${y##*-}" >/dev/null
+docker rm --force "${project}-proxy-${x##*-}" >/dev/null
+pass "discarding an existing-proxy installation disconnects its proxy, removes its ingress network, and with its configuration releases its host names"
+
+# --- Damaged installations ------------------------------------------------------------------------
+
+step "Instance E: refusals on a running and on a damaged installation"
+installer e-install 3 install --answers "${stage}/answers/e.env"
+host hold-migration-lock "${etc_root}/${e}" "$e" 45
+installer e-discard-migration-running 1 discard --answers "${stage}/answers/e.env" --confirm "$e"
+expect_output "a running migration" "has an owner or Accounts cannot be established"
+host wait-migration-lock-free "${etc_root}/${e}" "$e"
+pass "while a migration holds its lock, discard refuses and removes nothing"
+output="$(host stub-docker "fail=volume inspect" -- discard --answers "${stage}/answers/e.env" --confirm "$e" 2>&1)" &&
+  fail "discard went ahead while Docker could not inspect a volume."
+expect_output "a failed inspection" "or Docker could not say who did"
+pass "a Docker inspection that fails is refused like a foreign resource: discard removes nothing"
+
+# The database loses its migration history and every Account table, which a database that was never
+# migrated also lacks: this installation's own record says migrations completed.
+for table in ekklesia_core_user ekklesia_core_platform_owner ekklesia_core_platform_owner_bootstrap ekklesia_core_migrations; do
+  host rename-table "${etc_root}/${e}" "$e" "$table" "${table}_moved"
+done
+installer e-discard-damaged-database 1 discard --answers "${stage}/answers/e.env" --confirm "$e"
+expect_output "a damaged database" "yet its database has neither a migration history nor an Account table"
+docker volume inspect "ekklesia-${e}_postgres-data" >/dev/null || fail "the refused discard removed E's database."
+for table in ekklesia_core_user ekklesia_core_platform_owner ekklesia_core_platform_owner_bootstrap ekklesia_core_migrations; do
+  host rename-table "${etc_root}/${e}" "$e" "${table}_moved" "$table"
+done
+pass "a database that lost its migration history and Account tables after migrations completed is refused, not read as never migrated"
+
+# Object storage's volume gone: never replaced by an empty one.
+e_storage="$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${e}" \
+  --filter "label=com.docker.compose.service=object-storage")"
+docker rm --force "$e_storage" >/dev/null
+docker volume rm "ekklesia-${e}_object-storage-data" >/dev/null
+installer e-object-storage-gone 1 install --answers "${stage}/answers/e.env"
+expect_output "a lost object storage volume" "the volume ekklesia-${e}_object-storage-data is gone"
+volumes="$(docker volume ls --quiet)"
+! grep -qx "ekklesia-${e}_object-storage-data" <<<"$volumes" ||
+  fail "an empty object storage volume was created in place of the lost one."
+pass "with its object storage volume gone, an installation is refused, and no empty volume takes its place"
+
+# The database's volume gone too: that establishes nothing about an owner.
+e_database="$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${e}" \
+  --filter "label=com.docker.compose.service=postgres")"
+docker rm --force "$e_database" >/dev/null
+docker volume rm "ekklesia-${e}_postgres-data" >/dev/null
+installer e-discard-database-gone 1 discard --answers "${stage}/answers/e.env" --confirm "$e"
+expect_output "a lost database volume" "is gone, but its database was created: whether it ever had an owner cannot be established"
+hrun test -d "${etc_root}/${e}" || fail "the refused discard removed E's configuration."
+volumes="$(docker volume ls --quiet)"
+! grep -qx "ekklesia-${e}_postgres-data" <<<"$volumes" ||
+  fail "an empty database volume was created in place of the lost one."
+pass "with its database volume gone, an installation whose database was created is not discarded: nothing was removed or created"
+
+host fenced-owner "${etc_root}/${a}" "$a"
+installer a-discard-owner 1 discard --answers "${stage}/answers/a.env" --confirm "$a"
+expect_output "an owner" "has an owner or Accounts. It is never discarded"
+[[ "$(instance_state "$a" | grep '^/')" == "$a_containers" ]] || fail "the refused discard touched A."
+# Its owner made outside the installer: a run finds the bootstrap completed, asks for nothing, and is done.
+installer a-owner-completed 0 install --answers "${stage}/answers/a.env"
+expect_output "a completed bootstrap" "The initial owner's bootstrap has already completed; nothing is asked for."
+expect_output "a completed bootstrap" "is installed, with its initial owner"
+installer a-status 0 status --answers "${stage}/answers/a.env"
+expect_output "status" "Steps to do:   none"
+pass "discard refuses once an owner exists, and leaves the instance running"
+
+caller_environment=(-e "OWNER_PASSWORD=${owner_password}")
+host owner-password-absent "$etc_root" "$state_root" "${stage}/runs" "${stage}/answers" -- "${instances[@]}"
+caller_environment=()
+pass "the owner's password, given once on standard input, is written nowhere the installer writes or starts"
+
+[[ "$(hrun stat -c '%a %U:%G %n' "$etc_root" "$state_root")" == "$roots_before" ]] ||
+  fail "the installer changed a root directory it did not create."
+pass "the roots, which existed before, are exactly as they were after every install and discard"
+
+echo "test-installer: ${runs} installer runs."

@@ -1,0 +1,175 @@
+-- Permission-record operator recovery (ADR 0087 §8, ADR 0089; Stage 2 plan, task 15a). Migration
+-- 0018's capture function describes a permission record's return to `active` by nothing, so every
+-- such return is recorded `database.change.unattributed`. This replaces the function with one that
+-- also accepts `permission.reactivate` for that return, from the owner role's own session only, and
+-- records the new digest. Every other branch is 0018's, unchanged. The function's owner, its grants
+-- (EXECUTE revoked from PUBLIC), and its triggers are kept by CREATE OR REPLACE.
+CREATE OR REPLACE FUNCTION "ekklesia_core_security_audit_capture_authorization"() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  changed jsonb;
+  row_key text;
+  entries jsonb;
+  columns text[];
+  described boolean;
+BEGIN
+  IF TG_LEVEL = 'ROW' THEN
+    IF TG_OP = 'DELETE' THEN
+      changed := to_jsonb(OLD);
+    ELSE
+      changed := to_jsonb(NEW);
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+      SELECT coalesce(array_agg(n.key ORDER BY n.key), '{}') INTO columns
+        FROM jsonb_each(to_jsonb(NEW)) AS n
+       WHERE n.value IS DISTINCT FROM to_jsonb(OLD) -> n.key
+         AND n.key NOT IN ('updated_at', 'state_changed_at');
+      IF cardinality(columns) = 0 THEN
+        RETURN NULL;
+      END IF;
+    END IF;
+    -- What this transaction's Core records name (ADR 0080 §5's list), when it is attributed at all.
+    entries := CASE WHEN ekklesia_core_security_audit_attributed()
+      THEN coalesce(nullif(current_setting('ekklesia.audit_described', true), ''), '[]')::jsonb
+      ELSE '[]'::jsonb END;
+    IF TG_TABLE_NAME = 'ekklesia_core_role' THEN
+      row_key := changed ->> 'id';
+      IF TG_OP = 'INSERT' THEN
+        described := entries @> jsonb_build_array(jsonb_build_object(
+          'action', 'role.create', 'target', row_key));
+      ELSIF TG_OP = 'UPDATE' THEN
+        described := columns <@ ARRAY['name', 'description', 'scope_type', 'archived_at',
+                                      'archived_by_actor_type', 'archived_by_actor_id']
+          AND (NOT 'name' = ANY (columns) OR entries @> jsonb_build_array(jsonb_build_object(
+                'action', 'role.update', 'target', row_key, 'change', 'renamed')))
+          AND (NOT 'description' = ANY (columns) OR entries @> jsonb_build_array(jsonb_build_object(
+                'action', 'role.update', 'target', row_key, 'change', 'description-changed')))
+          AND (NOT 'scope_type' = ANY (columns) OR entries @> jsonb_build_array(jsonb_build_object(
+                'action', 'role.update', 'target', row_key, 'change', 'scope-type-changed')))
+          AND (NOT columns && ARRAY['archived_at', 'archived_by_actor_type', 'archived_by_actor_id']
+               OR entries @> jsonb_build_array(jsonb_build_object(
+                    'action', CASE WHEN NEW.archived_at IS NULL THEN 'role.unarchive' ELSE 'role.archive' END,
+                    'target', row_key)));
+      ELSE
+        described := false;
+      END IF;
+    ELSIF TG_TABLE_NAME = 'ekklesia_core_role_permission' THEN
+      row_key := (changed ->> 'role_id') || ':' || (changed ->> 'permission_id');
+      -- Adding or removing one permission is named by its own role.update, and by nothing else: not
+      -- by role.create, and not by a record naming another permission of the same role.
+      described := TG_OP <> 'UPDATE' AND entries @> jsonb_build_array(jsonb_build_object(
+        'action', 'role.update', 'target', changed ->> 'role_id',
+        'permission', changed ->> 'permission_id',
+        'change', CASE WHEN TG_OP = 'INSERT' THEN 'permission-added' ELSE 'permission-removed' END));
+    ELSIF TG_TABLE_NAME = 'ekklesia_core_role_assignment' THEN
+      row_key := changed ->> 'id';
+      IF TG_OP = 'INSERT' THEN
+        described := entries @> jsonb_build_array(jsonb_build_object(
+          'action', 'role.assign', 'target', row_key));
+      ELSIF TG_OP = 'UPDATE' THEN
+        described := columns <@ ARRAY['revoked_at', 'revoked_by_actor_type', 'revoked_by_actor_id',
+                                      'expires_at']
+          AND (NOT columns && ARRAY['revoked_at', 'revoked_by_actor_type', 'revoked_by_actor_id']
+               OR entries @> jsonb_build_array(jsonb_build_object(
+                    'action', 'role.assignment.revoke', 'target', row_key)))
+          AND (NOT 'expires_at' = ANY (columns) OR entries @> jsonb_build_array(jsonb_build_object(
+                'action', 'role.assignment.expiry.change', 'target', row_key)));
+      ELSE
+        -- Only an Account's deletion removes an assignment, and no service records it yet (task 48).
+        described := false;
+      END IF;
+    ELSE
+      row_key := changed ->> 'permission_id';
+      IF TG_OP = 'INSERT' THEN
+        described := entries @> jsonb_build_array(jsonb_build_object(
+          'action', 'permission.registered', 'target', row_key, 'permission', row_key));
+      ELSIF TG_OP = 'UPDATE' THEN
+        IF OLD.state IN ('dormant', 'pending_review') AND NEW.state = 'active' THEN
+          -- A return to active (ADR 0087 §8, ADR 0089): described only by permission.reactivate for
+          -- this permission, and only in a session the host operator opened as the database's owner
+          -- role. session_user is the role that logged in: SET ROLE and a SECURITY DEFINER function
+          -- change current_user, never it, and only a superuser can change it. The owner is the role
+          -- owning this table. The one record covers the state, the approved declaration, which may
+          -- only narrow, and the pending one. Any other return to active stays unattributed.
+          described := columns <@ ARRAY['state', 'approved_baseline', 'approved_scopes',
+                                        'approved_implies', 'approved_description',
+                                        'approved_module_version', 'pending_baseline',
+                                        'pending_scopes', 'pending_implies', 'pending_description',
+                                        'pending_module_version']
+            AND (SELECT r.oid FROM pg_catalog.pg_roles AS r WHERE r.rolname = session_user)
+                IS NOT DISTINCT FROM
+                (SELECT c.relowner FROM pg_catalog.pg_class AS c WHERE c.oid = TG_RELID)
+            AND NEW.approved_scopes <@ OLD.approved_scopes
+            AND NEW.approved_implies <@ OLD.approved_implies
+            AND (CASE NEW.approved_baseline WHEN 'public' THEN 0 WHEN 'authenticated' THEN 1 ELSE 2 END)
+                >= (CASE OLD.approved_baseline WHEN 'public' THEN 0 WHEN 'authenticated' THEN 1 ELSE 2 END)
+            AND entries @> jsonb_build_array(jsonb_build_object(
+                  'action', 'permission.reactivate', 'target', row_key, 'permission', row_key));
+        ELSE
+          -- Each part that changed is named by an action that changes that part (ADR 0087 §2): the
+          -- state by the transition into it; the approved declaration by a narrowing; the pending one
+          -- by whatever set, replaced, refreshed, or cleared it.
+          described := columns <@ ARRAY['state', 'approved_baseline', 'approved_scopes',
+                                        'approved_implies', 'approved_description',
+                                        'approved_module_version', 'pending_baseline',
+                                        'pending_scopes', 'pending_implies', 'pending_description',
+                                        'pending_module_version']
+            AND (NOT 'state' = ANY (columns) OR entries @> jsonb_build_array(jsonb_build_object(
+                  'action', CASE NEW.state WHEN 'dormant' THEN 'permission.dormant'
+                                           WHEN 'pending_review' THEN 'permission.returned'
+                                           ELSE 'permission.state.unrecorded' END,
+                  'target', row_key, 'permission', row_key)))
+            AND (NOT columns && ARRAY['approved_baseline', 'approved_scopes', 'approved_implies',
+                                      'approved_description', 'approved_module_version']
+                 OR entries @> jsonb_build_array(jsonb_build_object(
+                      'action', 'permission.declaration.narrowed', 'target', row_key,
+                      'permission', row_key)))
+            AND (NOT columns && ARRAY['pending_baseline', 'pending_scopes', 'pending_implies',
+                                      'pending_description', 'pending_module_version']
+                 OR EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(entries) AS entry
+                    WHERE entry ->> 'target' = row_key AND entry ->> 'permission' = row_key
+                      AND entry ->> 'action' = ANY (CASE
+                        -- Cleared: by going dormant, or by a withdrawn expansion.
+                        WHEN NEW.pending_baseline IS NULL
+                          THEN ARRAY['permission.dormant', 'permission.declaration.narrowed']
+                        -- Its meaning changed: by a return or an expansion.
+                        WHEN to_jsonb(NEW.pending_baseline) IS DISTINCT FROM to_jsonb(OLD.pending_baseline)
+                          OR to_jsonb(NEW.pending_scopes) IS DISTINCT FROM to_jsonb(OLD.pending_scopes)
+                          OR to_jsonb(NEW.pending_implies) IS DISTINCT FROM to_jsonb(OLD.pending_implies)
+                          THEN ARRAY['permission.returned', 'permission.declaration.expanded']
+                        -- Only its description or module version: by a refresh, and nothing else.
+                        ELSE ARRAY['permission.pending.refreshed']
+                      END)));
+        END IF;
+      ELSE
+        described := false;
+      END IF;
+    END IF;
+    IF described THEN
+      RETURN NULL;
+    END IF;
+  END IF;
+  PERFORM ekklesia_core_security_audit_append(jsonb_build_object(
+    'source', 'core', 'category', 'platform', 'action', 'database.change.unattributed',
+    'actionVersion', 1, 'outcome', 'succeeded', 'retentionClass', 'administrative',
+    'actor', jsonb_build_object('kind', 'database'),
+    'metadata', jsonb_strip_nulls(jsonb_build_object(
+      'table', TG_TABLE_NAME, 'operation', lower(TG_OP), 'key', row_key))));
+  RETURN NULL;
+END;
+$$;
+--> statement-breakpoint
+-- The replaced function's digest (ADR 0080 §6, layer 2), as migration 0016 recorded the append
+-- function's: the digest table refuses every write but a migration's, which lifts its refusal for
+-- this statement only.
+ALTER TABLE "ekklesia_core_security_audit_function" DISABLE TRIGGER "ekklesia_core_security_audit_function_refuse_change";
+--> statement-breakpoint
+UPDATE "ekklesia_core_security_audit_function" AS r
+   SET definition_sha256 = encode(sha256(convert_to(concat_ws(E'\n', p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', pg_get_function_result(p.oid), l.lanname, p.prosecdef::text, coalesce(array_to_string(p.proconfig, ','), ''), p.prosrc), 'UTF8')), 'hex'),
+       recorded_at = now()
+  FROM pg_proc AS p JOIN pg_language AS l ON l.oid = p.prolang
+ WHERE r.name = 'ekklesia_core_security_audit_capture_authorization()'
+   AND p.oid = to_regprocedure('ekklesia_core_security_audit_capture_authorization()');
+--> statement-breakpoint
+ALTER TABLE "ekklesia_core_security_audit_function" ENABLE ALWAYS TRIGGER "ekklesia_core_security_audit_function_refuse_change";

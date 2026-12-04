@@ -1,0 +1,3306 @@
+{
+  "id": "952eecbd-dbc2-4eb4-8edb-43f7fa86e24e",
+  "prevId": "f9fe6971-24f6-45b0-a9bd-b5952f8f3e5e",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.ekklesia_core_account": {
+      "name": "ekklesia_core_account",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_id": {
+          "name": "provider_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "access_token": {
+          "name": "access_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "refresh_token": {
+          "name": "refresh_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "id_token": {
+          "name": "id_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "access_token_expires_at": {
+          "name": "access_token_expires_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "refresh_token_expires_at": {
+          "name": "refresh_token_expires_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "password": {
+          "name": "password",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "ekklesia_core_account_user_id_idx": {
+          "name": "ekklesia_core_account_user_id_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "ekklesia_core_account_user_id_ekklesia_core_user_id_fk": {
+          "name": "ekklesia_core_account_user_id_ekklesia_core_user_id_fk",
+          "tableFrom": "ekklesia_core_account",
+          "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_session": {
+      "name": "ekklesia_core_session",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "token": {
+          "name": "token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ip_address": {
+          "name": "ip_address",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "user_agent": {
+          "name": "user_agent",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "ekklesia_core_session_user_id_idx": {
+          "name": "ekklesia_core_session_user_id_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "ekklesia_core_session_user_id_ekklesia_core_user_id_fk": {
+          "name": "ekklesia_core_session_user_id_ekklesia_core_user_id_fk",
+          "tableFrom": "ekklesia_core_session",
+          "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "ekklesia_core_session_token_unique": {
+          "name": "ekklesia_core_session_token_unique",
+          "nullsNotDistinct": false,
+          "columns": ["token"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_user": {
+      "name": "ekklesia_core_user",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email_verified": {
+          "name": "email_verified",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "image": {
+          "name": "image",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "ekklesia_core_user_email_unique": {
+          "name": "ekklesia_core_user_email_unique",
+          "nullsNotDistinct": false,
+          "columns": ["email"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_verification": {
+      "name": "ekklesia_core_verification",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "identifier": {
+          "name": "identifier",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "value": {
+          "name": "value",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "ekklesia_core_verification_identifier_idx": {
+          "name": "ekklesia_core_verification_identifier_idx",
+          "columns": [
+            {
+              "expression": "identifier",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_authorization_audit": {
+      "name": "ekklesia_core_authorization_audit",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "action": {
+          "name": "action",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_type": {
+          "name": "actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_id": {
+          "name": "actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "subject_user_id": {
+          "name": "subject_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "permission_id": {
+          "name": "permission_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "grant_id": {
+          "name": "grant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "ekklesia_core_authorization_audit_subject_idx": {
+          "name": "ekklesia_core_authorization_audit_subject_idx",
+          "columns": [
+            {
+              "expression": "subject_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_authorization_audit_action_check": {
+          "name": "ekklesia_core_authorization_audit_action_check",
+          "value": "\"ekklesia_core_authorization_audit\".\"action\" in ('grant.create', 'grant.revoke', 'platform_owner.grant', 'platform_owner.revoke')"
+        },
+        "ekklesia_core_authorization_audit_actor_type_check": {
+          "name": "ekklesia_core_authorization_audit_actor_type_check",
+          "value": "\"ekklesia_core_authorization_audit\".\"actor_type\" in ('user', 'system')"
+        },
+        "ekklesia_core_authorization_audit_scope_check": {
+          "name": "ekklesia_core_authorization_audit_scope_check",
+          "value": "\"ekklesia_core_authorization_audit\".\"scope\" is null or length(\"ekklesia_core_authorization_audit\".\"scope\") > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_grant": {
+      "name": "ekklesia_core_grant",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "permission_id": {
+          "name": "permission_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "source_kind": {
+          "name": "source_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_ref": {
+          "name": "source_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_by_actor_type": {
+          "name": "created_by_actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by_actor_id": {
+          "name": "created_by_actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_by_actor_type": {
+          "name": "revoked_by_actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_by_actor_id": {
+          "name": "revoked_by_actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "ekklesia_core_grant_user_permission_idx": {
+          "name": "ekklesia_core_grant_user_permission_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "permission_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "ekklesia_core_grant_user_id_ekklesia_core_user_id_fk": {
+          "name": "ekklesia_core_grant_user_id_ekklesia_core_user_id_fk",
+          "tableFrom": "ekklesia_core_grant",
+          "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_grant_source_kind_check": {
+          "name": "ekklesia_core_grant_source_kind_check",
+          "value": "\"ekklesia_core_grant\".\"source_kind\" in ('explicit', 'relationship')"
+        },
+        "ekklesia_core_grant_created_actor_type_check": {
+          "name": "ekklesia_core_grant_created_actor_type_check",
+          "value": "\"ekklesia_core_grant\".\"created_by_actor_type\" in ('user', 'system')"
+        },
+        "ekklesia_core_grant_revoked_actor_type_check": {
+          "name": "ekklesia_core_grant_revoked_actor_type_check",
+          "value": "\"ekklesia_core_grant\".\"revoked_by_actor_type\" is null or \"ekklesia_core_grant\".\"revoked_by_actor_type\" in ('user', 'system')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_permission_record": {
+      "name": "ekklesia_core_permission_record",
+      "schema": "",
+      "columns": {
+        "permission_id": {
+          "name": "permission_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "module_id": {
+          "name": "module_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_baseline": {
+          "name": "approved_baseline",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_scopes": {
+          "name": "approved_scopes",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_implies": {
+          "name": "approved_implies",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_description": {
+          "name": "approved_description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_module_version": {
+          "name": "approved_module_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pending_baseline": {
+          "name": "pending_baseline",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pending_scopes": {
+          "name": "pending_scopes",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pending_implies": {
+          "name": "pending_implies",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pending_description": {
+          "name": "pending_description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pending_module_version": {
+          "name": "pending_module_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state_changed_at": {
+          "name": "state_changed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "ekklesia_core_permission_record_module_idx": {
+          "name": "ekklesia_core_permission_record_module_idx",
+          "columns": [
+            {
+              "expression": "module_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_permission_record_state_check": {
+          "name": "ekklesia_core_permission_record_state_check",
+          "value": "\"ekklesia_core_permission_record\".\"state\" in ('active', 'dormant', 'pending_review')"
+        },
+        "ekklesia_core_permission_record_approved_baseline_check": {
+          "name": "ekklesia_core_permission_record_approved_baseline_check",
+          "value": "\"ekklesia_core_permission_record\".\"approved_baseline\" in ('public', 'authenticated', 'restricted')"
+        },
+        "ekklesia_core_permission_record_pending_check": {
+          "name": "ekklesia_core_permission_record_pending_check",
+          "value": "(\"ekklesia_core_permission_record\".\"pending_baseline\" is null) = (\"ekklesia_core_permission_record\".\"pending_scopes\" is null)\n        and (\"ekklesia_core_permission_record\".\"pending_baseline\" is null) = (\"ekklesia_core_permission_record\".\"pending_implies\" is null)\n        and (\"ekklesia_core_permission_record\".\"pending_baseline\" is null) = (\"ekklesia_core_permission_record\".\"pending_description\" is null)\n        and (\"ekklesia_core_permission_record\".\"pending_baseline\" is null or \"ekklesia_core_permission_record\".\"pending_baseline\" in ('public', 'authenticated', 'restricted'))\n        and (\"ekklesia_core_permission_record\".\"state\" <> 'pending_review' or \"ekklesia_core_permission_record\".\"pending_baseline\" is not null)\n        and (\"ekklesia_core_permission_record\".\"state\" <> 'dormant' or \"ekklesia_core_permission_record\".\"pending_baseline\" is null)"
+        },
+        "ekklesia_core_permission_record_owner_check": {
+          "name": "ekklesia_core_permission_record_owner_check",
+          "value": "(\"ekklesia_core_permission_record\".\"module_id\" is null) = (\"ekklesia_core_permission_record\".\"approved_module_version\" is null)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_platform_owner": {
+      "name": "ekklesia_core_platform_owner",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "granted_at": {
+          "name": "granted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "granted_by_actor_type": {
+          "name": "granted_by_actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "granted_by_actor_id": {
+          "name": "granted_by_actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_by_actor_type": {
+          "name": "revoked_by_actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_by_actor_id": {
+          "name": "revoked_by_actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ekklesia_core_platform_owner_user_id_ekklesia_core_user_id_fk": {
+          "name": "ekklesia_core_platform_owner_user_id_ekklesia_core_user_id_fk",
+          "tableFrom": "ekklesia_core_platform_owner",
+          "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_platform_owner_granted_actor_type_check": {
+          "name": "ekklesia_core_platform_owner_granted_actor_type_check",
+          "value": "\"ekklesia_core_platform_owner\".\"granted_by_actor_type\" in ('user', 'system')"
+        },
+        "ekklesia_core_platform_owner_revoked_actor_type_check": {
+          "name": "ekklesia_core_platform_owner_revoked_actor_type_check",
+          "value": "\"ekklesia_core_platform_owner\".\"revoked_by_actor_type\" is null or \"ekklesia_core_platform_owner\".\"revoked_by_actor_type\" in ('user', 'system')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_platform_owner_bootstrap": {
+      "name": "ekklesia_core_platform_owner_bootstrap",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "consumed_at": {
+          "name": "consumed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "consumed_for_user_id": {
+          "name": "consumed_for_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_platform_owner_bootstrap_singleton_check": {
+          "name": "ekklesia_core_platform_owner_bootstrap_singleton_check",
+          "value": "\"ekklesia_core_platform_owner_bootstrap\".\"id\" = 'singleton'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_role": {
+      "name": "ekklesia_core_role",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "scope_type": {
+          "name": "scope_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_by_actor_type": {
+          "name": "created_by_actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by_actor_id": {
+          "name": "created_by_actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "archived_at": {
+          "name": "archived_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "archived_by_actor_type": {
+          "name": "archived_by_actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "archived_by_actor_id": {
+          "name": "archived_by_actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_role_name_check": {
+          "name": "ekklesia_core_role_name_check",
+          "value": "length(\"ekklesia_core_role\".\"name\") between 1 and 80 and \"ekklesia_core_role\".\"name\" = btrim(\"ekklesia_core_role\".\"name\")"
+        },
+        "ekklesia_core_role_description_check": {
+          "name": "ekklesia_core_role_description_check",
+          "value": "length(\"ekklesia_core_role\".\"description\") <= 500"
+        },
+        "ekklesia_core_role_scope_type_check": {
+          "name": "ekklesia_core_role_scope_type_check",
+          "value": "\"ekklesia_core_role\".\"scope_type\" is null or length(\"ekklesia_core_role\".\"scope_type\") between 3 and 96"
+        },
+        "ekklesia_core_role_created_actor_type_check": {
+          "name": "ekklesia_core_role_created_actor_type_check",
+          "value": "\"ekklesia_core_role\".\"created_by_actor_type\" in ('user', 'system')"
+        },
+        "ekklesia_core_role_archived_check": {
+          "name": "ekklesia_core_role_archived_check",
+          "value": "(\"ekklesia_core_role\".\"archived_at\" is null) = (\"ekklesia_core_role\".\"archived_by_actor_type\" is null)\n        and (\"ekklesia_core_role\".\"archived_by_actor_type\" is null or \"ekklesia_core_role\".\"archived_by_actor_type\" in ('user', 'system'))"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_role_assignment": {
+      "name": "ekklesia_core_role_assignment",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "role_id": {
+          "name": "role_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_by_actor_type": {
+          "name": "created_by_actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by_actor_id": {
+          "name": "created_by_actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_by_actor_type": {
+          "name": "revoked_by_actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_by_actor_id": {
+          "name": "revoked_by_actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "ekklesia_core_role_assignment_user_idx": {
+          "name": "ekklesia_core_role_assignment_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ekklesia_core_role_assignment_role_idx": {
+          "name": "ekklesia_core_role_assignment_role_idx",
+          "columns": [
+            {
+              "expression": "role_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "ekklesia_core_role_assignment_user_id_ekklesia_core_user_id_fk": {
+          "name": "ekklesia_core_role_assignment_user_id_ekklesia_core_user_id_fk",
+          "tableFrom": "ekklesia_core_role_assignment",
+          "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ekklesia_core_role_assignment_role_id_ekklesia_core_role_id_fk": {
+          "name": "ekklesia_core_role_assignment_role_id_ekklesia_core_role_id_fk",
+          "tableFrom": "ekklesia_core_role_assignment",
+          "tableTo": "ekklesia_core_role",
+          "columnsFrom": ["role_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_role_assignment_scope_check": {
+          "name": "ekklesia_core_role_assignment_scope_check",
+          "value": "\"ekklesia_core_role_assignment\".\"scope\" is null or length(\"ekklesia_core_role_assignment\".\"scope\") between 1 and 256"
+        },
+        "ekklesia_core_role_assignment_created_actor_type_check": {
+          "name": "ekklesia_core_role_assignment_created_actor_type_check",
+          "value": "\"ekklesia_core_role_assignment\".\"created_by_actor_type\" in ('user', 'system')"
+        },
+        "ekklesia_core_role_assignment_revoked_check": {
+          "name": "ekklesia_core_role_assignment_revoked_check",
+          "value": "(\"ekklesia_core_role_assignment\".\"revoked_at\" is null) = (\"ekklesia_core_role_assignment\".\"revoked_by_actor_type\" is null)\n        and (\"ekklesia_core_role_assignment\".\"revoked_by_actor_type\" is null or \"ekklesia_core_role_assignment\".\"revoked_by_actor_type\" in ('user', 'system'))"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_role_permission": {
+      "name": "ekklesia_core_role_permission",
+      "schema": "",
+      "columns": {
+        "role_id": {
+          "name": "role_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "permission_id": {
+          "name": "permission_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "added_at": {
+          "name": "added_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "added_by_actor_type": {
+          "name": "added_by_actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "added_by_actor_id": {
+          "name": "added_by_actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ekklesia_core_role_permission_role_id_ekklesia_core_role_id_fk": {
+          "name": "ekklesia_core_role_permission_role_id_ekklesia_core_role_id_fk",
+          "tableFrom": "ekklesia_core_role_permission",
+          "tableTo": "ekklesia_core_role",
+          "columnsFrom": ["role_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "ekklesia_core_role_permission_role_id_permission_id_pk": {
+          "name": "ekklesia_core_role_permission_role_id_permission_id_pk",
+          "columns": ["role_id", "permission_id"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_role_permission_added_actor_type_check": {
+          "name": "ekklesia_core_role_permission_added_actor_type_check",
+          "value": "\"ekklesia_core_role_permission\".\"added_by_actor_type\" in ('user', 'system')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_dashboard_group": {
+      "name": "ekklesia_core_dashboard_group",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "label": {
+          "name": "label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "icon": {
+          "name": "icon",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sort_order": {
+          "name": "sort_order",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "ekklesia_core_dashboard_group_order_idx": {
+          "name": "ekklesia_core_dashboard_group_order_idx",
+          "columns": [
+            {
+              "expression": "sort_order",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_dashboard_group_id_check": {
+          "name": "ekklesia_core_dashboard_group_id_check",
+          "value": "length(\"ekklesia_core_dashboard_group\".\"id\") > 0"
+        },
+        "ekklesia_core_dashboard_group_label_check": {
+          "name": "ekklesia_core_dashboard_group_label_check",
+          "value": "length(btrim(\"ekklesia_core_dashboard_group\".\"label\")) > 0"
+        },
+        "ekklesia_core_dashboard_group_icon_check": {
+          "name": "ekklesia_core_dashboard_group_icon_check",
+          "value": "\"ekklesia_core_dashboard_group\".\"icon\" is null or \"ekklesia_core_dashboard_group\".\"icon\" ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_dashboard_placement": {
+      "name": "ekklesia_core_dashboard_placement",
+      "schema": "",
+      "columns": {
+        "module_id": {
+          "name": "module_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "group_id": {
+          "name": "group_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sort_order": {
+          "name": "sort_order",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "ekklesia_core_dashboard_placement_group_idx": {
+          "name": "ekklesia_core_dashboard_placement_group_idx",
+          "columns": [
+            {
+              "expression": "group_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sort_order",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "ekklesia_core_dashboard_placement_group_id_ekklesia_core_dashboard_group_id_fk": {
+          "name": "ekklesia_core_dashboard_placement_group_id_ekklesia_core_dashboard_group_id_fk",
+          "tableFrom": "ekklesia_core_dashboard_placement",
+          "tableTo": "ekklesia_core_dashboard_group",
+          "columnsFrom": ["group_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_dashboard_placement_module_check": {
+          "name": "ekklesia_core_dashboard_placement_module_check",
+          "value": "length(\"ekklesia_core_dashboard_placement\".\"module_id\") > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_module_state": {
+      "name": "ekklesia_core_module_state",
+      "schema": "",
+      "columns": {
+        "module_id": {
+          "name": "module_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_module_state_module_check": {
+          "name": "ekklesia_core_module_state_module_check",
+          "value": "length(\"ekklesia_core_module_state\".\"module_id\") > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_module_configuration": {
+      "name": "ekklesia_core_module_configuration",
+      "schema": "",
+      "columns": {
+        "module_id": {
+          "name": "module_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "value": {
+          "name": "value",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "ekklesia_core_module_configuration_module_idx": {
+          "name": "ekklesia_core_module_configuration_module_idx",
+          "columns": [
+            {
+              "expression": "module_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "ekklesia_core_module_configuration_module_id_key_pk": {
+          "name": "ekklesia_core_module_configuration_module_id_key_pk",
+          "columns": ["module_id", "key"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_module_configuration_module_check": {
+          "name": "ekklesia_core_module_configuration_module_check",
+          "value": "length(\"ekklesia_core_module_configuration\".\"module_id\") > 0"
+        },
+        "ekklesia_core_module_configuration_key_check": {
+          "name": "ekklesia_core_module_configuration_key_check",
+          "value": "length(\"ekklesia_core_module_configuration\".\"key\") > 0"
+        },
+        "ekklesia_core_module_configuration_value_check": {
+          "name": "ekklesia_core_module_configuration_value_check",
+          "value": "length(\"ekklesia_core_module_configuration\".\"value\") <= 2048"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_module_inventory": {
+      "name": "ekklesia_core_module_inventory",
+      "schema": "",
+      "columns": {
+        "module_id": {
+          "name": "module_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "blocked_reason": {
+          "name": "blocked_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "observed_at": {
+          "name": "observed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_module_inventory_module_check": {
+          "name": "ekklesia_core_module_inventory_module_check",
+          "value": "length(\"ekklesia_core_module_inventory\".\"module_id\") > 0"
+        },
+        "ekklesia_core_module_inventory_version_check": {
+          "name": "ekklesia_core_module_inventory_version_check",
+          "value": "length(\"ekklesia_core_module_inventory\".\"version\") > 0"
+        },
+        "ekklesia_core_module_inventory_blocked_reason_check": {
+          "name": "ekklesia_core_module_inventory_blocked_reason_check",
+          "value": "\"blocked_reason\" is null or \"blocked_reason\" in ('required_dependency_disabled', 'required_dependency_blocked', 'configuration_missing', 'configuration_invalid', 'secret_missing', 'storage_unavailable')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_device": {
+      "name": "ekklesia_core_device",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "credential_hash": {
+          "name": "credential_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_seen_at": {
+          "name": "last_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_by_user_id": {
+          "name": "revoked_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "ekklesia_core_device_credential_hash_idx": {
+          "name": "ekklesia_core_device_credential_hash_idx",
+          "columns": [
+            {
+              "expression": "credential_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ekklesia_core_device_revoked_idx": {
+          "name": "ekklesia_core_device_revoked_idx",
+          "columns": [
+            {
+              "expression": "revoked_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "ekklesia_core_device_created_by_user_id_ekklesia_core_user_id_fk": {
+          "name": "ekklesia_core_device_created_by_user_id_ekklesia_core_user_id_fk",
+          "tableFrom": "ekklesia_core_device",
+          "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["created_by_user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "ekklesia_core_device_revoked_by_user_id_ekklesia_core_user_id_fk": {
+          "name": "ekklesia_core_device_revoked_by_user_id_ekklesia_core_user_id_fk",
+          "tableFrom": "ekklesia_core_device",
+          "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["revoked_by_user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_device_name_check": {
+          "name": "ekklesia_core_device_name_check",
+          "value": "length(\"ekklesia_core_device\".\"name\") between 1 and 128"
+        },
+        "ekklesia_core_device_credential_hash_check": {
+          "name": "ekklesia_core_device_credential_hash_check",
+          "value": "length(\"ekklesia_core_device\".\"credential_hash\") = 64"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_device_pairing_request": {
+      "name": "ekklesia_core_device_pairing_request",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "code": {
+          "name": "code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "claim_secret_hash": {
+          "name": "claim_secret_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "module_id": {
+          "name": "module_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "permission_id": {
+          "name": "permission_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "device_name": {
+          "name": "device_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_by_user_id": {
+          "name": "approved_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "consumed_at": {
+          "name": "consumed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "device_id": {
+          "name": "device_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "ekklesia_core_device_pairing_code_idx": {
+          "name": "ekklesia_core_device_pairing_code_idx",
+          "columns": [
+            {
+              "expression": "code",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"ekklesia_core_device_pairing_request\".\"state\" <> 'consumed'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ekklesia_core_device_pairing_claim_idx": {
+          "name": "ekklesia_core_device_pairing_claim_idx",
+          "columns": [
+            {
+              "expression": "claim_secret_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "ekklesia_core_device_pairing_request_approved_by_user_id_ekklesia_core_user_id_fk": {
+          "name": "ekklesia_core_device_pairing_request_approved_by_user_id_ekklesia_core_user_id_fk",
+          "tableFrom": "ekklesia_core_device_pairing_request",
+          "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["approved_by_user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "ekklesia_core_device_pairing_request_device_id_ekklesia_core_device_id_fk": {
+          "name": "ekklesia_core_device_pairing_request_device_id_ekklesia_core_device_id_fk",
+          "tableFrom": "ekklesia_core_device_pairing_request",
+          "tableTo": "ekklesia_core_device",
+          "columnsFrom": ["device_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_device_pairing_code_check": {
+          "name": "ekklesia_core_device_pairing_code_check",
+          "value": "\"ekklesia_core_device_pairing_request\".\"code\" ~ '^[0-9]{6}$'"
+        },
+        "ekklesia_core_device_pairing_claim_hash_check": {
+          "name": "ekklesia_core_device_pairing_claim_hash_check",
+          "value": "length(\"ekklesia_core_device_pairing_request\".\"claim_secret_hash\") = 64"
+        },
+        "ekklesia_core_device_pairing_state_check": {
+          "name": "ekklesia_core_device_pairing_state_check",
+          "value": "\"ekklesia_core_device_pairing_request\".\"state\" in ('pending', 'approved', 'consumed')"
+        },
+        "ekklesia_core_device_pairing_module_check": {
+          "name": "ekklesia_core_device_pairing_module_check",
+          "value": "(\"ekklesia_core_device_pairing_request\".\"module_id\" is null) = (\"ekklesia_core_device_pairing_request\".\"permission_id\" is null)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_device_permission": {
+      "name": "ekklesia_core_device_permission",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "device_id": {
+          "name": "device_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "permission_id": {
+          "name": "permission_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "granted_at": {
+          "name": "granted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "granted_by_user_id": {
+          "name": "granted_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "ekklesia_core_device_permission_lookup_idx": {
+          "name": "ekklesia_core_device_permission_lookup_idx",
+          "columns": [
+            {
+              "expression": "device_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "permission_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "ekklesia_core_device_permission_device_id_ekklesia_core_device_id_fk": {
+          "name": "ekklesia_core_device_permission_device_id_ekklesia_core_device_id_fk",
+          "tableFrom": "ekklesia_core_device_permission",
+          "tableTo": "ekklesia_core_device",
+          "columnsFrom": ["device_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ekklesia_core_device_permission_granted_by_user_id_ekklesia_core_user_id_fk": {
+          "name": "ekklesia_core_device_permission_granted_by_user_id_ekklesia_core_user_id_fk",
+          "tableFrom": "ekklesia_core_device_permission",
+          "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["granted_by_user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_device_permission_id_check": {
+          "name": "ekklesia_core_device_permission_id_check",
+          "value": "length(\"ekklesia_core_device_permission\".\"permission_id\") between 1 and 128"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_user_preference": {
+      "name": "ekklesia_core_user_preference",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "appearance": {
+          "name": "appearance",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "motion": {
+          "name": "motion",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ekklesia_core_user_preference_user_id_ekklesia_core_user_id_fk": {
+          "name": "ekklesia_core_user_preference_user_id_ekklesia_core_user_id_fk",
+          "tableFrom": "ekklesia_core_user_preference",
+          "tableTo": "ekklesia_core_user",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_user_preference_appearance_check": {
+          "name": "ekklesia_core_user_preference_appearance_check",
+          "value": "\"ekklesia_core_user_preference\".\"appearance\" is null or \"ekklesia_core_user_preference\".\"appearance\" in ('system', 'light', 'dark')"
+        },
+        "ekklesia_core_user_preference_motion_check": {
+          "name": "ekklesia_core_user_preference_motion_check",
+          "value": "\"ekklesia_core_user_preference\".\"motion\" is null or \"ekklesia_core_user_preference\".\"motion\" in ('system', 'reduce', 'allow')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_installation": {
+      "name": "ekklesia_core_installation",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "'singleton'"
+        },
+        "installation_id": {
+          "name": "installation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_installation_singleton_check": {
+          "name": "ekklesia_core_installation_singleton_check",
+          "value": "\"ekklesia_core_installation\".\"id\" = 'singleton'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_security_audit": {
+      "name": "ekklesia_core_security_audit",
+      "schema": "",
+      "columns": {
+        "position": {
+          "name": "position",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "ekklesia_core_security_audit_position_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "xid": {
+          "name": "xid",
+          "type": "xid8",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "envelope_version": {
+          "name": "envelope_version",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "imported": {
+          "name": "imported",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "module_id": {
+          "name": "module_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "category": {
+          "name": "category",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "action": {
+          "name": "action",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "action_version": {
+          "name": "action_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reason_code": {
+          "name": "reason_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "actor_kind": {
+          "name": "actor_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_id": {
+          "name": "actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "authority": {
+          "name": "authority",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "actor_session_id": {
+          "name": "actor_session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "operator_label": {
+          "name": "operator_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "operator_system_user": {
+          "name": "operator_system_user",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "target_kind": {
+          "name": "target_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "target_id": {
+          "name": "target_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "subject_account_id": {
+          "name": "subject_account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "permission_id": {
+          "name": "permission_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "protection_level": {
+          "name": "protection_level",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "metadata": {
+          "name": "metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "correlation_id": {
+          "name": "correlation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "caused_by": {
+          "name": "caused_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "client_network": {
+          "name": "client_network",
+          "type": "cidr",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "client_kind": {
+          "name": "client_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "retention_class": {
+          "name": "retention_class",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp (6) with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "ekklesia_core_security_audit_id_key": {
+          "name": "ekklesia_core_security_audit_id_key",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ekklesia_core_security_audit_xid_idx": {
+          "name": "ekklesia_core_security_audit_xid_idx",
+          "columns": [
+            {
+              "expression": "xid",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ekklesia_core_security_audit_subject_idx": {
+          "name": "ekklesia_core_security_audit_subject_idx",
+          "columns": [
+            {
+              "expression": "subject_account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ekklesia_core_security_audit_idempotency_key": {
+          "name": "ekklesia_core_security_audit_idempotency_key",
+          "columns": [
+            {
+              "expression": "source",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "coalesce(\"module_id\", '')",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "idempotency_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"ekklesia_core_security_audit\".\"idempotency_key\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_security_audit_envelope_check": {
+          "name": "ekklesia_core_security_audit_envelope_check",
+          "value": "\"ekklesia_core_security_audit\".\"envelope_version\" = 1"
+        },
+        "ekklesia_core_security_audit_source_check": {
+          "name": "ekklesia_core_security_audit_source_check",
+          "value": "(\"ekklesia_core_security_audit\".\"source\" = 'core' and \"ekklesia_core_security_audit\".\"module_id\" is null) or (\"ekklesia_core_security_audit\".\"source\" = 'module' and \"ekklesia_core_security_audit\".\"module_id\" ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$' and \"ekklesia_core_security_audit\".\"category\" = 'module' and starts_with(\"ekklesia_core_security_audit\".\"action\", \"ekklesia_core_security_audit\".\"module_id\" || '.'))"
+        },
+        "ekklesia_core_security_audit_category_check": {
+          "name": "ekklesia_core_security_audit_category_check",
+          "value": "\"ekklesia_core_security_audit\".\"category\" in ('authentication', 'account', 'administration', 'authorization', 'protected', 'emergency', 'enrollment', 'device', 'module', 'platform', 'audit')"
+        },
+        "ekklesia_core_security_audit_action_check": {
+          "name": "ekklesia_core_security_audit_action_check",
+          "value": "\"ekklesia_core_security_audit\".\"action\" ~ '^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$' and length(\"ekklesia_core_security_audit\".\"action\") <= 128"
+        },
+        "ekklesia_core_security_audit_action_version_check": {
+          "name": "ekklesia_core_security_audit_action_version_check",
+          "value": "\"ekklesia_core_security_audit\".\"action_version\" between 1 and 1000"
+        },
+        "ekklesia_core_security_audit_outcome_check": {
+          "name": "ekklesia_core_security_audit_outcome_check",
+          "value": "(\"ekklesia_core_security_audit\".\"outcome\" = 'succeeded' and \"ekklesia_core_security_audit\".\"reason_code\" is null) or (\"ekklesia_core_security_audit\".\"outcome\" in ('refused', 'failed') and \"ekklesia_core_security_audit\".\"reason_code\" ~ '^[a-z][a-z0-9-]{0,63}$')"
+        },
+        "ekklesia_core_security_audit_actor_check": {
+          "name": "ekklesia_core_security_audit_actor_check",
+          "value": "\"ekklesia_core_security_audit\".\"actor_kind\" in ('account', 'device', 'operator', 'system', 'module', 'anonymous', 'database') and (\"ekklesia_core_security_audit\".\"actor_id\" is null or length(\"ekklesia_core_security_audit\".\"actor_id\") between 1 and 200)"
+        },
+        "ekklesia_core_security_audit_authority_check": {
+          "name": "ekklesia_core_security_audit_authority_check",
+          "value": "\"ekklesia_core_security_audit\".\"authority\" is null or \"ekklesia_core_security_audit\".\"authority\" in ('role', 'grant', 'relationship', 'request', 'emergency', 'recovery', 'setup', 'operator', 'self')"
+        },
+        "ekklesia_core_security_audit_operator_check": {
+          "name": "ekklesia_core_security_audit_operator_check",
+          "value": "(\"ekklesia_core_security_audit\".\"operator_label\" is null and \"ekklesia_core_security_audit\".\"operator_system_user\" is null) or (\"ekklesia_core_security_audit\".\"actor_kind\" = 'operator' and coalesce(length(\"ekklesia_core_security_audit\".\"operator_label\"), 1) between 1 and 200 and coalesce(length(\"ekklesia_core_security_audit\".\"operator_system_user\"), 1) between 1 and 200)"
+        },
+        "ekklesia_core_security_audit_target_check": {
+          "name": "ekklesia_core_security_audit_target_check",
+          "value": "(\"ekklesia_core_security_audit\".\"target_kind\" is null and \"ekklesia_core_security_audit\".\"target_id\" is null) or (\"ekklesia_core_security_audit\".\"target_kind\" in ('account', 'role', 'assignment', 'grant', 'permission', 'invitation', 'access-request', 'emergency-grant', 'appointment', 'custodianship-gap', 'device', 'pairing-request', 'module', 'module-configuration', 'installation', 'audit') and (\"ekklesia_core_security_audit\".\"target_id\" is null or length(\"ekklesia_core_security_audit\".\"target_id\") between 1 and 200))"
+        },
+        "ekklesia_core_security_audit_identifiers_check": {
+          "name": "ekklesia_core_security_audit_identifiers_check",
+          "value": "(\"ekklesia_core_security_audit\".\"actor_session_id\" is null or length(\"ekklesia_core_security_audit\".\"actor_session_id\") between 1 and 200) and (\"ekklesia_core_security_audit\".\"subject_account_id\" is null or length(\"ekklesia_core_security_audit\".\"subject_account_id\") between 1 and 200) and (\"ekklesia_core_security_audit\".\"permission_id\" is null or length(\"ekklesia_core_security_audit\".\"permission_id\") between 1 and 200) and (\"ekklesia_core_security_audit\".\"scope\" is null or length(\"ekklesia_core_security_audit\".\"scope\") between 1 and 200) and (\"ekklesia_core_security_audit\".\"idempotency_key\" is null or length(\"ekklesia_core_security_audit\".\"idempotency_key\") between 1 and 200)"
+        },
+        "ekklesia_core_security_audit_protection_level_check": {
+          "name": "ekklesia_core_security_audit_protection_level_check",
+          "value": "\"ekklesia_core_security_audit\".\"protection_level\" is null or \"ekklesia_core_security_audit\".\"protection_level\" in ('public', 'internal', 'sensitive', 'safeguarding')"
+        },
+        "ekklesia_core_security_audit_metadata_check": {
+          "name": "ekklesia_core_security_audit_metadata_check",
+          "value": "jsonb_typeof(\"ekklesia_core_security_audit\".\"metadata\") = 'object' and octet_length(\"ekklesia_core_security_audit\".\"metadata\"::text) <= 2048"
+        },
+        "ekklesia_core_security_audit_correlation_check": {
+          "name": "ekklesia_core_security_audit_correlation_check",
+          "value": "\"ekklesia_core_security_audit\".\"correlation_id\" is null or \"ekklesia_core_security_audit\".\"correlation_id\" ~ '^[A-Za-z0-9._:-]{1,64}$'"
+        },
+        "ekklesia_core_security_audit_client_check": {
+          "name": "ekklesia_core_security_audit_client_check",
+          "value": "(\"ekklesia_core_security_audit\".\"client_network\" is null or (family(\"ekklesia_core_security_audit\".\"client_network\") = 4 and masklen(\"ekklesia_core_security_audit\".\"client_network\") = 24) or (family(\"ekklesia_core_security_audit\".\"client_network\") = 6 and masklen(\"ekklesia_core_security_audit\".\"client_network\") = 56)) and (\"ekklesia_core_security_audit\".\"client_kind\" is null or length(\"ekklesia_core_security_audit\".\"client_kind\") between 1 and 64)"
+        },
+        "ekklesia_core_security_audit_retention_check": {
+          "name": "ekklesia_core_security_audit_retention_check",
+          "value": "\"ekklesia_core_security_audit\".\"retention_class\" in ('routine', 'failure-detail', 'administrative', 'protected')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_security_audit_baseline": {
+      "name": "ekklesia_core_security_audit_baseline",
+      "schema": "",
+      "columns": {
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "ekklesia_core_security_audit_baseline_kind_key_pk": {
+          "name": "ekklesia_core_security_audit_baseline_kind_key_pk",
+          "columns": ["kind", "key"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_security_audit_baseline_kind_check": {
+          "name": "ekklesia_core_security_audit_baseline_kind_check",
+          "value": "\"ekklesia_core_security_audit_baseline\".\"kind\" in ('device', 'module-decision')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_security_audit_checkpoint": {
+      "name": "ekklesia_core_security_audit_checkpoint",
+      "schema": "",
+      "columns": {
+        "number": {
+          "name": "number",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "ekklesia_core_security_audit_checkpoint_number_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "seq": {
+          "name": "seq",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "link_hash": {
+          "name": "link_hash",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "at": {
+          "name": "at",
+          "type": "timestamp (6) with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key_id": {
+          "name": "key_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "signature": {
+          "name": "signature",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp (6) with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "ekklesia_core_security_audit_checkpoint_seq_at_key": {
+          "name": "ekklesia_core_security_audit_checkpoint_seq_at_key",
+          "columns": [
+            {
+              "expression": "seq",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_security_audit_checkpoint_seq_check": {
+          "name": "ekklesia_core_security_audit_checkpoint_seq_check",
+          "value": "\"ekklesia_core_security_audit_checkpoint\".\"seq\" >= 1"
+        },
+        "ekklesia_core_security_audit_checkpoint_hash_check": {
+          "name": "ekklesia_core_security_audit_checkpoint_hash_check",
+          "value": "octet_length(\"ekklesia_core_security_audit_checkpoint\".\"link_hash\") = 32"
+        },
+        "ekklesia_core_security_audit_checkpoint_signature_check": {
+          "name": "ekklesia_core_security_audit_checkpoint_signature_check",
+          "value": "(\"ekklesia_core_security_audit_checkpoint\".\"key_id\" is null and \"ekklesia_core_security_audit_checkpoint\".\"signature\" is null) or (\"ekklesia_core_security_audit_checkpoint\".\"key_id\" ~ '^[0-9a-f]{64}$' and octet_length(\"ekklesia_core_security_audit_checkpoint\".\"signature\") = 64)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_security_audit_checkpointer": {
+      "name": "ekklesia_core_security_audit_checkpointer",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "'singleton'"
+        },
+        "generation": {
+          "name": "generation",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_security_audit_checkpointer_singleton_check": {
+          "name": "ekklesia_core_security_audit_checkpointer_singleton_check",
+          "value": "\"ekklesia_core_security_audit_checkpointer\".\"id\" = 'singleton'"
+        },
+        "ekklesia_core_security_audit_checkpointer_generation_check": {
+          "name": "ekklesia_core_security_audit_checkpointer_generation_check",
+          "value": "\"ekklesia_core_security_audit_checkpointer\".\"generation\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_security_audit_function": {
+      "name": "ekklesia_core_security_audit_function",
+      "schema": "",
+      "columns": {
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "definition_sha256": {
+          "name": "definition_sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_security_audit_function_digest_check": {
+          "name": "ekklesia_core_security_audit_function_digest_check",
+          "value": "\"ekklesia_core_security_audit_function\".\"definition_sha256\" ~ '^[0-9a-f]{64}$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_security_audit_link": {
+      "name": "ekklesia_core_security_audit_link",
+      "schema": "",
+      "columns": {
+        "seq": {
+          "name": "seq",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "record_id": {
+          "name": "record_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "retention_class": {
+          "name": "retention_class",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp (6) with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "record_hash": {
+          "name": "record_hash",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prev_link_hash": {
+          "name": "prev_link_hash",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "link_hash": {
+          "name": "link_hash",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sealed_at": {
+          "name": "sealed_at",
+          "type": "timestamp (6) with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "ekklesia_core_security_audit_link_record_key": {
+          "name": "ekklesia_core_security_audit_link_record_key",
+          "columns": [
+            {
+              "expression": "record_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_security_audit_link_seq_check": {
+          "name": "ekklesia_core_security_audit_link_seq_check",
+          "value": "\"ekklesia_core_security_audit_link\".\"seq\" >= 1"
+        },
+        "ekklesia_core_security_audit_link_hash_check": {
+          "name": "ekklesia_core_security_audit_link_hash_check",
+          "value": "octet_length(\"ekklesia_core_security_audit_link\".\"record_hash\") = 32 and octet_length(\"ekklesia_core_security_audit_link\".\"prev_link_hash\") = 32 and octet_length(\"ekklesia_core_security_audit_link\".\"link_hash\") = 32"
+        },
+        "ekklesia_core_security_audit_link_retention_check": {
+          "name": "ekklesia_core_security_audit_link_retention_check",
+          "value": "\"ekklesia_core_security_audit_link\".\"retention_class\" in ('routine', 'failure-detail', 'administrative', 'protected')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_security_audit_sealer": {
+      "name": "ekklesia_core_security_audit_sealer",
+      "schema": "",
+      "columns": {
+        "reader": {
+          "name": "reader",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "done_snapshot": {
+          "name": "done_snapshot",
+          "type": "pg_snapshot",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "target_snapshot": {
+          "name": "target_snapshot",
+          "type": "pg_snapshot",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "window_key": {
+          "name": "window_key",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "generation": {
+          "name": "generation",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "latest_snapshot": {
+          "name": "latest_snapshot",
+          "type": "pg_snapshot",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "restore_detected_at": {
+          "name": "restore_detected_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_security_audit_sealer_reader_check": {
+          "name": "ekklesia_core_security_audit_sealer_reader_check",
+          "value": "\"ekklesia_core_security_audit_sealer\".\"reader\" = 'sealer'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_event": {
+      "name": "ekklesia_core_event",
+      "schema": "",
+      "columns": {
+        "position": {
+          "name": "position",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "ekklesia_core_event_position_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "stream": {
+          "name": "stream",
+          "type": "text COLLATE \"C\"",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "stream_version": {
+          "name": "stream_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "xid": {
+          "name": "xid",
+          "type": "xid8",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "type": {
+          "name": "type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp (6) with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payload": {
+          "name": "payload",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "ekklesia_core_event_id_key": {
+          "name": "ekklesia_core_event_id_key",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ekklesia_core_event_stream_version_key": {
+          "name": "ekklesia_core_event_stream_version_key",
+          "columns": [
+            {
+              "expression": "stream",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "stream_version",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ekklesia_core_event_xid_idx": {
+          "name": "ekklesia_core_event_xid_idx",
+          "columns": [
+            {
+              "expression": "xid",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_event_stream_version_check": {
+          "name": "ekklesia_core_event_stream_version_check",
+          "value": "\"ekklesia_core_event\".\"stream_version\" >= 1"
+        },
+        "ekklesia_core_event_stream_check": {
+          "name": "ekklesia_core_event_stream_check",
+          "value": "\"ekklesia_core_event\".\"stream\" ~ '^[a-z][a-z0-9-]*:' and length(\"ekklesia_core_event\".\"stream\") between 3 and 200"
+        },
+        "ekklesia_core_event_type_check": {
+          "name": "ekklesia_core_event_type_check",
+          "value": "\"ekklesia_core_event\".\"type\" ~ '^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$' and length(\"ekklesia_core_event\".\"type\") <= 128"
+        },
+        "ekklesia_core_event_version_check": {
+          "name": "ekklesia_core_event_version_check",
+          "value": "\"ekklesia_core_event\".\"version\" between 1 and 1000"
+        },
+        "ekklesia_core_event_payload_check": {
+          "name": "ekklesia_core_event_payload_check",
+          "value": "jsonb_typeof(\"ekklesia_core_event\".\"payload\") = 'object' and octet_length(\"ekklesia_core_event\".\"payload\"::text) <= 1024"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_event_consumer": {
+      "name": "ekklesia_core_event_consumer",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "ekklesia_core_event_consumer_id_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "2147483647",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "module_id": {
+          "name": "module_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "subscription_id": {
+          "name": "subscription_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "done_snapshot": {
+          "name": "done_snapshot",
+          "type": "pg_snapshot",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "target_snapshot": {
+          "name": "target_snapshot",
+          "type": "pg_snapshot",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "window_key": {
+          "name": "window_key",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "generation": {
+          "name": "generation",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'reconciling'"
+        },
+        "pause_reason": {
+          "name": "pause_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state_since": {
+          "name": "state_since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "reconcile_head": {
+          "name": "reconcile_head",
+          "type": "pg_snapshot",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reconcile_attempts": {
+          "name": "reconcile_attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "consecutive_failures": {
+          "name": "consecutive_failures",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "paused_state": {
+          "name": "paused_state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reconcile_requested_at": {
+          "name": "reconcile_requested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error_code": {
+          "name": "last_error_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "ekklesia_core_event_consumer_subscription_key": {
+          "name": "ekklesia_core_event_consumer_subscription_key",
+          "columns": [
+            {
+              "expression": "module_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "subscription_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_event_consumer_module_check": {
+          "name": "ekklesia_core_event_consumer_module_check",
+          "value": "\"ekklesia_core_event_consumer\".\"module_id\" ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$' and length(\"ekklesia_core_event_consumer\".\"module_id\") <= 64"
+        },
+        "ekklesia_core_event_consumer_subscription_check": {
+          "name": "ekklesia_core_event_consumer_subscription_check",
+          "value": "\"ekklesia_core_event_consumer\".\"subscription_id\" ~ '^[a-z][a-z0-9._-]*$' and length(\"ekklesia_core_event_consumer\".\"subscription_id\") <= 128"
+        },
+        "ekklesia_core_event_consumer_state_check": {
+          "name": "ekklesia_core_event_consumer_state_check",
+          "value": "(\"ekklesia_core_event_consumer\".\"state\" in ('delivering', 'reconciling') and \"ekklesia_core_event_consumer\".\"pause_reason\" is null) or (\"ekklesia_core_event_consumer\".\"state\" = 'paused' and \"ekklesia_core_event_consumer\".\"pause_reason\" in ('failing', 'deferred-limit', 'operator'))"
+        },
+        "ekklesia_core_event_consumer_counters_check": {
+          "name": "ekklesia_core_event_consumer_counters_check",
+          "value": "\"ekklesia_core_event_consumer\".\"generation\" >= 0 and \"ekklesia_core_event_consumer\".\"reconcile_attempts\" >= 0 and \"ekklesia_core_event_consumer\".\"consecutive_failures\" >= 0"
+        },
+        "ekklesia_core_event_consumer_paused_state_check": {
+          "name": "ekklesia_core_event_consumer_paused_state_check",
+          "value": "(\"ekklesia_core_event_consumer\".\"state\" = 'paused') = (\"ekklesia_core_event_consumer\".\"paused_state\" is not null) and (\"ekklesia_core_event_consumer\".\"paused_state\" is null or \"ekklesia_core_event_consumer\".\"paused_state\" in ('delivering', 'reconciling'))"
+        },
+        "ekklesia_core_event_consumer_error_check": {
+          "name": "ekklesia_core_event_consumer_error_check",
+          "value": "\"ekklesia_core_event_consumer\".\"last_error_code\" is null or \"ekklesia_core_event_consumer\".\"last_error_code\" ~ '^[a-z][a-z0-9-]{0,63}$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_event_deferred_stream": {
+      "name": "ekklesia_core_event_deferred_stream",
+      "schema": "",
+      "columns": {
+        "consumer_id": {
+          "name": "consumer_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "stream": {
+          "name": "stream",
+          "type": "text COLLATE \"C\"",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "from_version": {
+          "name": "from_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "through_version": {
+          "name": "through_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state_since": {
+          "name": "state_since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "first_failure_at": {
+          "name": "first_failure_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error_code": {
+          "name": "last_error_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reconcile_through_version": {
+          "name": "reconcile_through_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ekklesia_core_event_deferred_stream_consumer_fk": {
+          "name": "ekklesia_core_event_deferred_stream_consumer_fk",
+          "tableFrom": "ekklesia_core_event_deferred_stream",
+          "tableTo": "ekklesia_core_event_consumer",
+          "columnsFrom": ["consumer_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "ekklesia_core_event_deferred_stream_pkey": {
+          "name": "ekklesia_core_event_deferred_stream_pkey",
+          "columns": ["consumer_id", "stream"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_event_deferred_stream_versions_check": {
+          "name": "ekklesia_core_event_deferred_stream_versions_check",
+          "value": "\"ekklesia_core_event_deferred_stream\".\"from_version\" >= 1 and \"ekklesia_core_event_deferred_stream\".\"from_version\" <= \"ekklesia_core_event_deferred_stream\".\"through_version\""
+        },
+        "ekklesia_core_event_deferred_stream_state_check": {
+          "name": "ekklesia_core_event_deferred_stream_state_check",
+          "value": "\"ekklesia_core_event_deferred_stream\".\"state\" in ('retrying', 'parked', 'reconciliation-required')"
+        },
+        "ekklesia_core_event_deferred_stream_attempts_check": {
+          "name": "ekklesia_core_event_deferred_stream_attempts_check",
+          "value": "\"ekklesia_core_event_deferred_stream\".\"attempts\" >= 0"
+        },
+        "ekklesia_core_event_deferred_stream_reconcile_check": {
+          "name": "ekklesia_core_event_deferred_stream_reconcile_check",
+          "value": "\"ekklesia_core_event_deferred_stream\".\"reconcile_through_version\" is null or (\"ekklesia_core_event_deferred_stream\".\"state\" = 'reconciliation-required' and \"ekklesia_core_event_deferred_stream\".\"reconcile_through_version\" >= 0)"
+        },
+        "ekklesia_core_event_deferred_stream_error_check": {
+          "name": "ekklesia_core_event_deferred_stream_error_check",
+          "value": "\"ekklesia_core_event_deferred_stream\".\"last_error_code\" is null or \"ekklesia_core_event_deferred_stream\".\"last_error_code\" ~ '^[a-z][a-z0-9-]{0,63}$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_event_delivery": {
+      "name": "ekklesia_core_event_delivery",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "'singleton'"
+        },
+        "latest_snapshot": {
+          "name": "latest_snapshot",
+          "type": "pg_snapshot",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "restore_detected_at": {
+          "name": "restore_detected_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rebaseline_count": {
+          "name": "rebaseline_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "pruned_through": {
+          "name": "pruned_through",
+          "type": "pg_snapshot",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_event_delivery_singleton_check": {
+          "name": "ekklesia_core_event_delivery_singleton_check",
+          "value": "\"ekklesia_core_event_delivery\".\"id\" = 'singleton'"
+        },
+        "ekklesia_core_event_delivery_rebaseline_check": {
+          "name": "ekklesia_core_event_delivery_rebaseline_check",
+          "value": "\"ekklesia_core_event_delivery\".\"rebaseline_count\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_event_retention_snapshot": {
+      "name": "ekklesia_core_event_retention_snapshot",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "ekklesia_core_event_retention_snapshot_id_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "snapshot": {
+          "name": "snapshot",
+          "type": "pg_snapshot",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "ekklesia_core_event_retention_snapshot_recorded_idx": {
+          "name": "ekklesia_core_event_retention_snapshot_recorded_idx",
+          "columns": [
+            {
+              "expression": "recorded_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.ekklesia_core_event_stream": {
+      "name": "ekklesia_core_event_stream",
+      "schema": "",
+      "columns": {
+        "stream": {
+          "name": "stream",
+          "type": "text COLLATE \"C\"",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "last_version": {
+          "name": "last_version",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ekklesia_core_event_stream_last_version_check": {
+          "name": "ekklesia_core_event_stream_last_version_check",
+          "value": "\"ekklesia_core_event_stream\".\"last_version\" >= 1"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

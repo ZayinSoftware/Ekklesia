@@ -1,0 +1,23 @@
+{
+  "name": "@ekklesia/typescript-config",
+  "version": "0.2.0-development",
+  "license": "AGPL-3.0-or-later",
+  "files": [
+    "base.json",
+    "browser-react.json",
+    "browser.json",
+    "node.json",
+    "react-native.json"
+  ],
+  "exports": {
+    "./base.json": "./base.json",
+    "./browser-react.json": "./browser-react.json",
+    "./browser.json": "./browser.json",
+    "./node.json": "./node.json",
+    "./react-native.json": "./react-native.json"
+  },
+  "ekklesia": {
+    "layer": "tooling",
+    "distribution": "module-development"
+  }
+}

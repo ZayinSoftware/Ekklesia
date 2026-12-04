@@ -1,0 +1,14 @@
+{
+  "name": "@ekklesia/design-tokens",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/api-client": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "ekklesia": {
+    "layer": "design-tokens"
+  }
+}

@@ -1,0 +1,112 @@
+{
+  "manifestVersion": 10,
+  "id": "example",
+  "name": "Example Module",
+  "description": "A minimal Ekklesia module template with backend behavior and optional primary and display UI.",
+  "version": "0.1.0",
+  "compatibility": {
+    "platform": ">=0.2.10 <0.3.0",
+    "moduleSdk": ">=0.2.6 <0.3.0"
+  },
+  "database": {
+    "abi": 1
+  },
+  "capabilities": [
+    {
+      "id": "example.records",
+      "version": "1.0.0"
+    }
+  ],
+  "permissions": [
+    {
+      "id": "example.records.read",
+      "baseline": "restricted",
+      "description": "Read example records.",
+      "protection": "internal"
+    },
+    {
+      "id": "example.display.view",
+      "baseline": "restricted",
+      "description": "View the example full-screen display.",
+      "protection": "internal"
+    },
+    {
+      "id": "example.notes.read",
+      "baseline": "restricted",
+      "description": "Read the notes on example boards.",
+      "protection": "internal",
+      "scopes": ["example.board"],
+      "relationshipGrantable": true
+    },
+    {
+      "id": "example.boards.members.manage",
+      "baseline": "restricted",
+      "description": "Add and remove the members of example boards.",
+      "protection": "internal",
+      "scopes": ["example.board"]
+    }
+  ],
+  "scopeTypes": [
+    {
+      "id": "example.board",
+      "description": "One board of example notes."
+    }
+  ],
+  "configuration": [
+    {
+      "key": "greeting",
+      "type": "string",
+      "default": "Hello",
+      "maxLength": 120,
+      "description": "Prefix this module puts in front of a record value."
+    }
+  ],
+  "account": {
+    "displayNames": true,
+    "events": [
+      {
+        "type": "core.account.created",
+        "version": 1
+      },
+      {
+        "type": "core.account.deleted",
+        "version": 1
+      }
+    ]
+  },
+  "contributions": [
+    {
+      "id": "example.summary-card",
+      "version": "1.0.0",
+      "capability": "example-host.summary-card",
+      "capabilityRange": "^1.0.0",
+      "artifact": "./dist/contributions/summary-card/index.js",
+      "description": "Renders this module's record summary inside a host module's own screen."
+    }
+  ],
+  "navigation": {
+    "icon": "clipboard-list",
+    "pages": [
+      {
+        "id": "records",
+        "label": "Records",
+        "path": "records"
+      },
+      {
+        "id": "about",
+        "label": "About",
+        "path": "about"
+      }
+    ]
+  },
+  "entrypoints": {
+    "server": "./dist/server/index.js",
+    "schema": "./dist/schema/index.js",
+    "migrations": "./drizzle",
+    "ui": "./dist/ui/index.js",
+    "display": {
+      "artifact": "./dist/display/index.js",
+      "permission": "example.display.view"
+    }
+  }
+}

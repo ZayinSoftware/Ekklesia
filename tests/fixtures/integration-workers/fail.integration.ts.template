@@ -1,0 +1,7 @@
+import { expect, it } from "vitest";
+import { record, suiteName } from "./support.ts";
+
+it("fails an assertion after recording that it ran", async () => {
+  await record(suiteName(expect.getState().testPath));
+  expect("this assertion").toBe("deliberately false");
+});

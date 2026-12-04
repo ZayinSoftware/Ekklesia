@@ -1,0 +1,31 @@
+{
+  "bytes": 8000000,
+  "encoding": {
+    "bytesPerEntry": 8,
+    "duplicates": "removed after truncation",
+    "hash": "SHA-1",
+    "order": "ascending, as unsigned bytes"
+  },
+  "entries": 1000000,
+  "format": "ekklesia-common-password-list/1",
+  "selection": {
+    "boundaryCount": 4430,
+    "order": "count descending, then hash ascending",
+    "size": 1000000,
+    "snapshotSha256": "6c29fc8dfe9faac5a3257259383486bc1f94b8d11ae3c30560525910b9388354",
+    "tiedAtBoundaryLeftOut": 51
+  },
+  "sha256": "424a7bda5fdad4a59ba8ac6eb1cb4e00e3ca437f1caf6f3d29ca397b2a41b587",
+  "source": {
+    "hashes": 2069122310,
+    "mode": "SHA-1",
+    "name": "Pwned Passwords",
+    "occurrences": 57005678190,
+    "publisher": "Have I Been Pwned",
+    "rangeUrl": "https://api.pwnedpasswords.com/range/{prefix}",
+    "ranges": 1048576,
+    "terms": "Have I Been Pwned's terms of use: Pwned Passwords may be used for any lawful purpose, including within commercial products; no attribution is required.",
+    "walkFinishedAt": "2026-11-30T18:20:03.892Z",
+    "walkStartedAt": "2026-11-30T17:39:00.580Z"
+  }
+}

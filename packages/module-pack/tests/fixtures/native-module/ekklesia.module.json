@@ -1,0 +1,19 @@
+{
+  "manifestVersion": 8,
+  "id": "native-proof",
+  "name": "Native proof",
+  "description": "A minimal native module: its backend uses sharp, so it packages for linux-x64-glibc.",
+  "version": "0.1.0",
+  "compatibility": {
+    "platform": "^0.2.0",
+    "moduleSdk": "^0.2.0"
+  },
+  "database": {
+    "abi": 1
+  },
+  "capabilities": [],
+  "permissions": [],
+  "entrypoints": {
+    "server": "./server/index.js"
+  }
+}
