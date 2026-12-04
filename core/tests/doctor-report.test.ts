@@ -176,6 +176,9 @@ Security
   ✓ Encryption not activated
     Encryption is activated in a later release. Until then this installation stores no encrypted data, and workflows that need it are unavailable.
     Protected levels (sensitive, safeguarding) cannot be used while the platform owner role exists. Modules that declare one are refused.
+  ○ Storage encryption not recorded
+    No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE). The installer writes one when it inspects the host; a manual deployment has none.
+    Doctor does not examine the host's storage itself.
 
 Security audit
   ○ Security audit skipped

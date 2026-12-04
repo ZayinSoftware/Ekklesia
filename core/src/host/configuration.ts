@@ -68,6 +68,12 @@ export interface HostConfiguration {
   readonly databaseTransport: DatabaseTransportPolicyInput;
   readonly databaseUrl: string | undefined;
   readonly identity: HostIdentityEnvironmentInput;
+  /**
+   * `EKKLESIA_INSTALLATION_REPORT_FILE`, raw and unvalidated: the installer's credential-free report
+   * on this host (ADR 0102 §3), mounted read-only where Doctor runs. `undefined` when unset, as in a
+   * manual deployment. Only Doctor reads it.
+   */
+  readonly installationReportFile: string | undefined;
   readonly mail: MailProviderConfigInput;
   /**
    * Whether `EKKLESIA_MIGRATION_DATABASE_URL`, the owner role's credential, is set (ADR 0084 §6).
@@ -188,6 +194,7 @@ export function loadHostConfiguration(environment: HostEnvironment): HostConfigu
       secret: environment.EKKLESIA_IDENTITY_SECRET,
       trustedOrigins: splitList(environment.EKKLESIA_IDENTITY_TRUSTED_ORIGINS),
     },
+    installationReportFile: environment.EKKLESIA_INSTALLATION_REPORT_FILE,
     // Names follow the platform's own `EKKLESIA_<DOMAIN>_<FIELD>` convention rather than a
     // provider's. Absent host means this installation sends no outbound email, which is a complete
     // deployment (ADR 0037); username and password are optional as a pair, because a relay
