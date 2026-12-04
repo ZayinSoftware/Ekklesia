@@ -949,59 +949,128 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
     expect(long.output).toContain("more than a Unix socket's path may hold");
   });
 
-  it("refuses an endpoint directory holding anything but its marker, its CA and its socket", async () => {
+  /** A `stat` stand-in: everything root's, mode 755, but for the names in FOREIGN (uid 1000) and LOOSE (777). */
+  const statStub = [
+    "stat() {",
+    '  [[ "$1" == -c ]] || { command stat "$@"; return; }',
+    '  local format="$2" path="${@: -1}" owner=0 mode=755 name',
+    '  name="${path##*/}"; [[ -n "$name" ]] || name=/',
+    '  [[ " ${FOREIGN:-} " != *" ${name} "* ]] || owner=1000',
+    '  [[ " ${LOOSE:-} " != *" ${name} "* ]] || mode=777',
+    '  [[ " ${STICKY:-} " != *" ${name} "* ]] || mode=1777',
+    '  case "$format" in',
+    "    '%u') echo \"$owner\" ;;",
+    "    '%u %a') echo \"$owner $mode\" ;;",
+    '    *) command stat "$@" ;;',
+    "  esac",
+    "}",
+  ].join("\n");
+
+  it("refuses an endpoint holding anything but root's marker, CA and socket, or under a directory others can write", async () => {
     const check = (extra: string) =>
       withInstaller(
         [
+          statStub,
           'directory="$WORK/endpoint"; mkdir -p "$directory"',
           'touch "$directory/$MARKER_NAME" "$directory/ca.crt"',
           extra,
-          'routing_endpoint_entries_allowed "$directory" && echo allowed || echo refused',
+          'routing_endpoint_foreign "$directory"; routing_endpoint_entries_allowed "$directory" && echo allowed || echo refused',
         ].join("\n"),
       );
     expect((await check("")).output).toBe("allowed\n");
-    expect((await check('touch "$directory/notes.txt"')).output).toBe("refused\n");
-    expect((await check('ln -s /etc/passwd "$directory/routing.sock"')).output).toBe("refused\n");
+    expect((await check('touch "$directory/notes.txt"')).output).toMatch(
+      /notes\.txt is not the installation's\nrefused\n$/u,
+    );
+    expect((await check('ln -s /etc/passwd "$directory/routing.sock"')).output).toMatch(
+      /refused\n$/u,
+    );
     expect(
       (await check('rm "$directory/ca.crt"; ln -s /etc/hosts "$directory/ca.crt"')).output,
-    ).toBe("refused\n");
+    ).toMatch(/refused\n$/u);
     // A regular file where the socket goes is not a socket.
-    expect((await check('touch "$directory/routing.sock"')).output).toBe("refused\n");
+    expect((await check('touch "$directory/routing.sock"')).output).toMatch(/refused\n$/u);
+    // Another owner's entry is foreign, and so is the directory itself, or one above it others can write.
+    expect((await check("FOREIGN=ca.crt")).output).toMatch(
+      /ca\.crt is not a file of root's\nrefused\n$/u,
+    );
+    expect((await check("FOREIGN=endpoint")).output).toMatch(/endpoint is not root's\nrefused\n$/u);
+    const loose = await check('LOOSE="${WORK##*/}"');
+    expect(loose.output).toMatch(
+      /a directory above .* is not root's alone, or is a link\nrefused\n$/u,
+    );
+    // A directory with the sticky bit (as /tmp) is safe above it: no one else can replace root's entries.
+    expect((await check('STICKY="${WORK##*/}"')).output).toBe("allowed\n");
   });
 
-  it("refuses, in private mode, a proxy on this host that listens for HTTP or HTTPS on a public address", async () => {
-    const run = (listeners: string, addresses: string) =>
+  it("needs a Docker daemon on this host, with this host's ids, shown through a bind mount", async () => {
+    const run = (seen: string) =>
       withInstaller(
         [
-          `ss() { printf '%s\\n' ${listeners
-            .split(",")
-            .map((l) => JSON.stringify(`LISTEN 0 4096 ${l} 0.0.0.0:*`))
-            .join(" ")}; }`,
+          `checkout=${JSON.stringify(repositoryRoot)}; etc_root="$WORK"; instance=main; routing_gid=4242`,
+          "chgrp() { :; }",
+          // The daemon's view of the probe: its owner and group, then its content.
+          `docker() { local a mount=""; for a in "$@"; do [[ "$a" != *:/probe:ro ]] || mount="\${a%%:*}"; done; printf '%s\\n' ${JSON.stringify(seen)}; cat "$mount/nonce"; }`,
+          "require_local_docker && echo local",
+          'ls -A "$WORK" | grep -c docker-probe || true',
+        ].join("\n"),
+      );
+    expect(await run("0:4242")).toEqual({ code: 0, output: "local\n0\n" });
+    // Another group across the boundary, or another owner (ids remapped): refused, and the probe removed.
+    for (const seen of ["0:0", "100000:4242"]) {
+      const refused = await run(seen);
+      expect(refused.code, seen).toBe(1);
+      expect(refused.output).toContain("PROXY=other needs the Docker daemon on this host");
+    }
+  });
+
+  it("refuses, in private mode, a proxy on this host listening on a public address: TCP or UDP, on 80, 443 or PROXY_PORTS", async () => {
+    const lines = (listeners: string) =>
+      listeners
+        .split(",")
+        .filter(Boolean)
+        .map((l) => JSON.stringify(`UNCONN 0 4096 ${l} 0.0.0.0:*`))
+        .join(" ");
+    const run = (tcp: string, udp: string, addresses: string, ports = "") =>
+      withInstaller(
+        [
+          `ss() { case "$1" in -Hltn) printf '%s\\n' ${lines(tcp)} ;; -Hlun) printf '%s\\n' ${lines(udp)} ;; esac; }`,
           `ip() { printf '%s\\n' ${addresses
             .split(" ")
             .map((a, i) => JSON.stringify(`${i + 1}: eth${i} inet ${a}/24 scope global`))
             .join(" ")}; }`,
+          `proxy_ports=${JSON.stringify(ports)}`,
           "refuse_public_host_listeners && echo private",
         ].join("\n"),
       );
-    expect(await run("127.0.0.1:443,192.168.1.5:80", "203.0.113.5")).toEqual({
+    expect(await run("127.0.0.1:443,192.168.1.5:80", "192.168.1.5:443", "203.0.113.5")).toEqual({
       code: 0,
       output: "private\n",
     });
-    // Another port is not inspected (the README says so).
-    expect(await run("203.0.113.5:8443", "203.0.113.5")).toEqual({ code: 0, output: "private\n" });
-    const specific = await run("203.0.113.5:443", "203.0.113.5 192.168.1.5");
-    expect(specific.code).toBe(1);
-    expect(specific.output).toContain(
-      "PRIVATE=yes, but this host listens for HTTP or HTTPS on a public address: 203.0.113.5:443.",
+    // A port neither 80, 443 nor named is not inspected (the run says so).
+    expect(await run("203.0.113.5:8443", "", "203.0.113.5")).toEqual({
+      code: 0,
+      output: "private\n",
+    });
+    const tcp = await run("203.0.113.5:443", "", "203.0.113.5 192.168.1.5");
+    expect(tcp.code).toBe(1);
+    expect(tcp.output).toContain(
+      "PRIVATE=yes, but this host listens on a public address: 203.0.113.5:443 (TCP or UDP, on 80, 443 or PROXY_PORTS).",
     );
+    // HTTP/3: UDP 443.
+    const udp = await run("", "203.0.113.5:443", "203.0.113.5 192.168.1.5");
+    expect(udp.code).toBe(1);
+    expect(udp.output).toContain("public address: 203.0.113.5:443");
+    // A port the operator named.
+    const named = await run("[2001:db8::5]:8443", "", "192.168.1.5", "8443");
+    expect(named.code).toBe(1);
+    expect(named.output).toContain("public address: 2001:db8::5:8443");
     // Bound to every address: private only when every address of the host is.
-    expect(await run("0.0.0.0:443,[::]:443", "127.0.0.1 192.168.1.10")).toEqual({
+    expect(await run("0.0.0.0:443,[::]:443", "*:443", "127.0.0.1 192.168.1.10")).toEqual({
       code: 0,
       output: "private\n",
     });
-    const wildcard = await run("*:80", "192.168.1.10 203.0.113.5");
+    const wildcard = await run("*:80", "", "192.168.1.10 203.0.113.5");
     expect(wildcard.code).toBe(1);
-    expect(wildcard.output).toContain("on a public address: 203.0.113.5.");
+    expect(wildcard.output).toContain("on a public address: 203.0.113.5 (");
   });
 });

@@ -265,6 +265,7 @@ secret.
 | `PUBLIC_HOSTNAMES` | For a public path only: exactly the installation's host names, separated by spaces. Checked on every run | none |
 | `PROXY_CA_FILE` | With `PROXY=existing`: a PEM file of the CA your proxy's certificate chains to, only if that is a private CA, for the readiness check. Verification stays on | the system's CAs |
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
+| `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
 | `ETC_ROOT`, `STATE_ROOT` | Where the instances' directories go | `/etc/ekklesia`, `/var/lib/ekklesia` |
 | `CONFIRM_MIGRATIONS` | `yes` applies the migration plan it has just shown; `no` stops there. Without it, it asks. | asked |
 | `COMPOSITION` | `release` or `development`. An existing installation keeps its own; it never changes kind. | asked for a new installation |
@@ -588,8 +589,10 @@ installations started at once cannot both take one, and discarding an installati
   that nothing of the installation publishes a port or uses the host's network. With
   `PROXY=existing` it also checks the proxy connected at its address: it must listen only on private
   addresses. A port bound to every address passes only when every address of the host is private.
-  With `PROXY=other` it checks this host's listeners on ports 80 and 443 the same way; other ports
-  are not inspected. Otherwise the run stops and says which address is public.
+  With `PROXY=other` it checks this host's TCP and UDP listeners on ports 80, 443 and `PROXY_PORTS`
+  the same way (UDP 443 is HTTP/3). That is all it verifies: your proxy's other ports, and anything
+  beyond this host (a firewall, NAT, port forwarding), are yours, and the run says so. Otherwise the
+  run stops and says which address is public.
 - **`PRIVATE=no`** makes a proxy path public, which needs `PUBLIC_HOSTNAMES` naming exactly the
   installation's host names. It is checked on every run, and refused when nothing is public.
 - A database port, or an infrastructure or administrative endpoint, is never published, in any mode.
@@ -1496,14 +1499,23 @@ a proxy that runs in Docker.
 - **Its socket:** `<STATE_ROOT>/.routing/<instance>/routing.sock`. The directory holds only the
   socket, `ca.crt` (the installation CA, for your proxy) and the installer's marker. The installer
   checks on every run:
-  - the directory is root's and the group's, mode 2750 (set-group-ID);
-  - the socket is root's and the group's, mode 220, so it is never writable by anyone outside the
-    group;
-  - anything else in the directory, a link, or another owner is refused;
-  - a loosened mode is set back.
+  - the directory is root's and the group's, mode 2750 (set-group-ID), and every directory above it
+    is root's and writable by root alone, or has the sticky bit (as `/tmp`);
+  - the marker and `ca.crt` are root's, and the socket is root's and the group's, mode 220, so it is
+    never writable by anyone outside the group;
+  - anything else in the directory, a link, or an entry of another owner is never trusted or changed:
+    the run stops the routing service (fences it) and stops itself, saying what it found;
+  - a group or mode of root's that drifted is fenced first, then set back, and the routing service
+    starts again.
 - **Nothing published:** no port, so the Docker version and the host's firewall play no part. The
   routing service sits on the installation's internal ingress network, at the one address the API
   trusts.
+
+**The Docker daemon must run on this host.** The routing service's directory is bound into its
+container, and the socket it makes there is checked by numeric owner and group. So the installer
+proves, before anything is made, that the daemon sees this host's files with this host's ids: a file
+it writes, with the group's id, must read back the same through a bind mount. A remote daemon
+(`DOCKER_HOST` elsewhere), or one remapping ids, is refused.
 
 **`PROXY_GROUP` is trusted-proxy authority.**
 - Every process that runs as a member of the group can open the socket, and is believed when it
