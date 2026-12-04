@@ -127,10 +127,15 @@
     the tracks;
   - dependencies decide the order, through the "Needs first" entries and the dependency map (§2),
     not a limit on open pull requests;
-  - each implementation thread works in its own Git worktree and branch, with its own pull request;
+  - each implementation pull request has its own Git worktree and branch, and a thread may have
+    several where its environment allows;
   - changes to shared files, contracts, migrations, deployment infrastructure and CI workflows are
-    coordinated between the threads that make them, and each pull request is revalidated against
-    current `main` before it merges;
+    coordinated between the threads that make them, with one owner and one implementation for each
+    shared interface; ownership sets the order of integration, not when independent work begins;
+  - before any implementation pull request merges, current `main` is fetched and brought into its
+    branch when it has advanced, overlapping changes are resolved and reviewed, the complete
+    required CI suite passes on the resulting commit, an approval of a changed implementation no
+    longer counts, and merges are coordinated so `main` does not advance unnoticed in between;
   - how many tasks run at once follows actual CI capacity, other resources, and review capacity;
   - modules remain independently developed, versioned and released against published Core
     contracts;
@@ -349,7 +354,7 @@ run at the same time; dependencies decide the order (ADR 0106). Each one:
 
 - is developed in its own Git worktree and branch, coordinates any change to shared files,
   contracts, migrations, deployment infrastructure or CI workflows with the other tasks in flight,
-  and is revalidated against current `main` before it merges;
+  and is revalidated against current `main` before it merges, as ADR 0106 rule 5 sets out;
 - runs `pnpm verify`, and `pnpm test:migrations:integration` when it touches the database or the API;
 - adds the tests it lists, as new tests, and keeps every existing test passing;
 - updates the documentation it changes, and adds an ADR cross-reference note when it implements one;

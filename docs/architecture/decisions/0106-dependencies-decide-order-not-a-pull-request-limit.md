@@ -1,8 +1,8 @@
 # 0106: Independent work runs concurrently: dependencies decide the order, not a limit on open pull requests
 
-- Status: **Proposed** (2026-12-04). It records the maintainer's decision of 2026-12-04, which
-  corrects how the two development tracks of 2026-12-01 were read. It is accepted at the
-  maintainer's approval of its pull request.
+- Status: **Proposed** (2026-12-04). It records the maintainer's decisions of 2026-12-04, which
+  correct how the two development tracks of 2026-12-01 were read and set how concurrent work is
+  integrated. It is accepted at the maintainer's approval of its pull request.
 - Date: 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md), *Implementation slices*,
   *Order*: its last sentence, "At most two of these are open at once, for the CI runner," is
@@ -42,9 +42,11 @@ exists, and a reading of the tracks that serializes independent work.
    everything it needs first is merged, released or decided, and when it is authorized. The "Needs
    first" column of ADR 0102's slices and the Stage 2 plan's dependency map stay authoritative.
    ADR 0102's cap of two is withdrawn, and no other fixed number replaces it.
-3. **Each implementation thread works in an isolated Git worktree and branch.** It has its own
-   worktree, its own branch off an up-to-date `origin/main`, and its own pull request. Two threads
-   never share a working tree, a branch or a pull request.
+3. **Each implementation pull request has its own isolated Git worktree and branch.** The branch
+   starts from an up-to-date `origin/main` and carries exactly one pull request. A thread with
+   several pull requests uses one branch and one worktree for each, where its execution environment
+   allows more than one branch; where it allows only one, that thread's pull requests run one after
+   another. Two threads never share a working tree, a branch or a pull request.
 4. **Changes to shared things are coordinated.** Before implementation, the threads that run at the
    same time identify where their work overlaps, in:
    - shared files, such as the ADR index and ADR numbers, `README.md`'s status, the implementation
@@ -54,12 +56,21 @@ exists, and a reading of the tracks that serializes independent work.
    - deployment infrastructure: `deploy/`, the installer, images, Compose files and Doctor's checks;
    - CI workflows and the release tooling.
 
-   Each shared change has one owning thread. Another thread that needs it builds on it after it
-   merges, and never copies it. Before a pull request merges, it is **revalidated against current
-   `main`**: brought up to date, with its required checks passing on the result, whenever `main` has
-   changed anything it depends on, and always when another thread has changed shared
-   infrastructure.
-5. **Concurrency reflects real capacity.** How many tasks run at once is decided from:
+   Each shared change has one owning thread, and each shared interface has one implementation:
+   threads agree on it before a dependent thread builds a competing version. Another thread that
+   needs it builds on it after it merges, and never copies it. Ownership sets the order in which
+   changes integrate, not when independent work may begin.
+5. **Parallel development is never unvalidated integration.** Before any implementation pull
+   request merges:
+   - current `main` is fetched;
+   - when `main` has advanced, it is rebased onto or merged into the pull request's branch;
+   - every change that overlaps with what merged in the meantime is resolved and reviewed;
+   - the complete required CI suite passes on the resulting commit;
+   - an approval given before the reviewed implementation changed no longer counts, and the pull
+     request is reviewed again;
+   - merges are coordinated, so that `main` does not advance unnoticed between that final
+     validation and the merge.
+6. **Concurrency reflects real capacity.** How many tasks run at once is decided from:
    - the CI capacity actually available: concurrent hosted jobs, minutes, and long jobs such as
      `installer`;
    - other resources: disposable hosts, and the real machines, hardware and attended time that a
@@ -68,16 +79,16 @@ exists, and a reading of the tracks that serializes independent work.
 
    When one of these is saturated, fewer tasks start. No check, limit, timeout or review is reduced
    to make room.
-6. **Modules remain independent products.** Modules are developed, versioned and released in their
+7. **Modules remain independent products.** Modules are developed, versioned and released in their
    own repositories against published Core contracts (ADR 0053), never against an unreleased Core
    branch. A change that needs a Core contract change is still two pull requests: Core first, then
    the module once that Core change is released, with the compatibility boundary stated.
-7. **Every existing requirement stays in effect.** Each task keeps its own tests, pull request,
+8. **Every existing requirement stays in effect.** Each task keeps its own tests, pull request,
    review and CI verification, and unrelated work is never bundled into one pull request.
    Architectural changes still need an ADR, and accepted ADRs still change only through new ones.
    Merging, tagging, releasing, publishing, deploying and changing live infrastructure still need
    the maintainer's explicit authorization. Migrations are still applied only by an operator.
-8. **This decides scheduling, not scope.** It authorizes no work. Stage 2.6's module
+9. **This decides scheduling, not scope.** It authorizes no work. Stage 2.6's module
    implementation, in Track B, still begins only after Stage 2.5a is complete and released, as Track
    A's M4 does. Until then, Stage 2.5a's own independent work runs concurrently as its dependencies
    allow.
@@ -85,7 +96,7 @@ exists, and a reading of the tracks that serializes independent work.
 ## Alternatives considered
 
 - **Keep a fixed cap** of two, or another number. Rejected: its reason, one shared runner, is gone.
-  A fixed number either idles independent work or, with long jobs, still overloads CI. Rule 5 asks
+  A fixed number either idles independent work or, with long jobs, still overloads CI. Rule 6 asks
   for the judgement a number stood in for.
 - **Concurrency without coordination,** relying on merge conflicts to show overlap. Rejected:
   changes to contracts, migrations, CI or the installer can merge without a textual conflict and
@@ -99,7 +110,9 @@ exists, and a reading of the tracks that serializes independent work.
   together once S1 is in, and S10 at any time after S1, as 0102 already says.
 - `main` moves more often. A pull request may need bringing up to date more than once, and its
   required checks run again each time.
-- Revalidation (rule 4) is a working rule. Whether GitHub enforces it, by requiring branches to be
-  up to date before merging, is a repository setting for the maintainer and is not decided here.
-- More pull requests can be open for review at once. Review capacity is one of rule 5's limits, so
+- Revalidation (rule 5) is a working rule, not a repository setting. The maintainer keeps GitHub's
+  "require branches to be up to date before merging" off for now (2026-12-04); the procedure in rule
+  5 applies instead. The `main` ruleset's dismissal of stale approvals on a new push enforces part
+  of it.
+- More pull requests can be open for review at once. Review capacity is one of rule 6's limits, so
   it decides how many start.

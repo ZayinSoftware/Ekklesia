@@ -116,9 +116,10 @@
 > [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) (proposed 2026-12-04, accepted
 > at the maintainer's approval of its pull request).** *Implementation slices*' cap, "At most two of
 > these are open at once, for the CI runner," is withdrawn. Independent slices run concurrently, in
-> the order their "Needs first" entries set, each in its own worktree, branch and pull request, as
-> CI, resource and review capacity allow. Every "Needs first" entry, every review, verification and
-> release requirement, and each slice's need for the maintainer's go-ahead are unchanged.
+> the order their "Needs first" entries set, each pull request in its own worktree and branch, as
+> CI, resource and review capacity allow, and each is revalidated against current `main` before it
+> merges. Every "Needs first" entry, every review, verification and release requirement, and each
+> slice's need for the maintainer's go-ahead are unchanged.
 
 ## Context
 
