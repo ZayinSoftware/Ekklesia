@@ -1502,6 +1502,14 @@ export interface RecordOptions {
   /** The release manifest's SHA-256 from the prepare job's outputs. */
   readonly expectedManifestSha256?: string | undefined;
   readonly appId?: number | undefined;
+  /** How long to wait for a second draft of the version to go before refusing (see `ensureDraft`). */
+  readonly settle?:
+    | {
+        readonly attempts: number;
+        readonly intervalMs: number;
+        readonly sleep?: (ms: number) => Promise<void>;
+      }
+    | undefined;
 }
 
 export interface RecordResult {
@@ -1547,11 +1555,32 @@ async function ensureRef(
  * one (GitHub allows several drafts per tag); the oldest is kept and a run deletes only the empty
  * draft it made itself.
  */
+/**
+ * The version's drafts as GitHub lists them now, not as they were when the run began. Two runs that
+ * create a draft at once each keep the oldest and delete their own, so a second draft can be one a
+ * concurrent run is about to delete, and GitHub's list can lag a write: more than one is read again
+ * a few times before it is refused as drafts a person made.
+ */
+async function currentDrafts(
+  environment: ReleaseEnvironment,
+  tag: string,
+  settle: NonNullable<RecordOptions["settle"]>,
+): Promise<readonly ReleaseObject[]> {
+  const sleep = settle.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  let drafts = releasesForTag(await listReleases(environment), tag).drafts;
+  for (let attempt = 1; drafts.length > 1 && attempt < settle.attempts; attempt += 1) {
+    await sleep(settle.intervalMs);
+    drafts = releasesForTag(await listReleases(environment), tag).drafts;
+  }
+  return drafts;
+}
+
 async function ensureDraft(
   environment: ReleaseEnvironment,
   state: ReleaseState,
-  existing: readonly ReleaseObject[],
+  settle: NonNullable<RecordOptions["settle"]>,
 ): Promise<ReleaseObject> {
+  const existing = await currentDrafts(environment, state.tag, settle);
   const fields = {
     body: state.notes.body,
     name: state.notes.title,
@@ -1684,7 +1713,11 @@ export async function recordRelease(
 
   // The draft first, then the branch and the tag. A branch whose draft is gone means someone deleted
   // the draft, which decides nothing (§20): resuming makes it again.
-  const draft = await ensureDraft(environment, state, forTag.drafts);
+  const draft = await ensureDraft(
+    environment,
+    state,
+    options.settle ?? { attempts: 5, intervalMs: 1_000 },
+  );
   const branch = await ensureRef(environment, branchRef, state.commit, refs.get(branchRef));
   const tag = await ensureRef(environment, tagRef, state.commit, refs.get(tagRef));
   await api(environment, "PATCH", `/releases/${draft.id}`, {

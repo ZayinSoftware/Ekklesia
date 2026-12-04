@@ -1466,6 +1466,49 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     expect(draftsFor("v0.2.11")).toHaveLength(1);
   });
 
+  it("waits for a concurrent run to delete its duplicate draft, and refuses two that stay", async () => {
+    const prepared = await prepare();
+    const kept = await adminRelease({ draft: true, tag_name: "v0.2.11" });
+    const duplicate = await adminRelease({ draft: true, tag_name: "v0.2.11" });
+    const options = {
+      actors: ACTORS,
+      appId: bench.app.id,
+      expectedManifestSha256: prepared.state.releaseManifest.sha256,
+    };
+    // The run began while both drafts existed; the other run deletes its own while this one waits.
+    const waits: number[] = [];
+    const result = await recordRelease(appEnv(), prepared.state, prepared.out, {
+      ...options,
+      settle: {
+        attempts: 3,
+        intervalMs: 10,
+        sleep: async (ms) => {
+          waits.push(ms);
+          const response = await fetch(
+            `${bench.origins.api}/repos/${REPOSITORY}/releases/${duplicate.id}`,
+            { headers: { Authorization: `Bearer ${bench.admin}` }, method: "DELETE" },
+          );
+          expect(response.status).toBe(204);
+        },
+      },
+    });
+    expect(waits).toEqual([10]);
+    expect(result.draftId).toBe(kept.id);
+    expect(draftsFor("v0.2.11").map((draft) => draft.id)).toEqual([kept.id]);
+
+    // Two drafts that are still there after the waits are a person's to sort out.
+    await adminRelease({ draft: true, tag_name: "v0.2.11" });
+    waits.length = 0;
+    const message = await refusal(
+      recordRelease(appEnv(), prepared.state, prepared.out, {
+        ...options,
+        settle: { attempts: 3, intervalMs: 10, sleep: async (ms) => void waits.push(ms) },
+      }),
+    );
+    expect(waits).toEqual([10, 10]);
+    expect(message).toMatch(/2 draft releases name v0\.2\.11\. Delete all but one by hand/u);
+  });
+
   it("refuses a credential that cannot write, leaving nothing behind", async () => {
     const prepared = await prepare();
     const before = await serverRefs();
