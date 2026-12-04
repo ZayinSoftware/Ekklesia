@@ -74,6 +74,8 @@ const none: readonly RuntimeTablePrivilege[] = Object.freeze([]);
 const readAndInsert: readonly RuntimeTablePrivilege[] = Object.freeze(["SELECT", "INSERT"]);
 /** Rows a service creates and changes but never deletes (ADR 0087 §1). */
 const noDelete: readonly RuntimeTablePrivilege[] = Object.freeze(["SELECT", "INSERT", "UPDATE"]);
+/** A seeded row a service changes in place but never creates or deletes (ADR 0102 §9). */
+const readAndUpdate: readonly RuntimeTablePrivilege[] = Object.freeze(["SELECT", "UPDATE"]);
 
 /** An ordinary table: the runtime role's privileges, and none for the sealer role. */
 function table(runtime: readonly RuntimeTablePrivilege[], note?: string): CoreTableManifestEntry {
@@ -155,6 +157,17 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
     readOnly,
     readOnly,
     "Written once by migration 0011, then frozen. The sealer reads the installation's id for the chain's genesis.",
+  ),
+  // The church's name and the installation's branding (migration 0025, ADR 0102 §9): one row each,
+  // seeded by the migration and changed in place by the owner's settings. Never inserted or deleted
+  // at run time.
+  ekklesia_core_installation_branding: table(
+    readAndUpdate,
+    "One row, seeded by migration 0025; changed in place, never inserted or deleted (ADR 0102 §9).",
+  ),
+  ekklesia_core_installation_identity: table(
+    readAndUpdate,
+    "One row, seeded by migration 0025; changed in place, never inserted or deleted (ADR 0102 §9).",
   ),
   ekklesia_core_migrations: table(readOnly, "Written only by pnpm migrations:apply, as the owner."),
   ekklesia_core_module_configuration: table(dml),

@@ -1,4 +1,10 @@
-import { MailError, type MailProvider, validateMailMessage } from "../mail/index.js";
+import type { InstallationNameSource } from "../installation/store.js";
+import {
+  MAIL_MAX_SUBJECT_LENGTH,
+  MailError,
+  type MailProvider,
+  validateMailMessage,
+} from "../mail/index.js";
 
 /**
  * The identity feature's outbound messages, and the seam between Better Auth's callbacks and the
@@ -70,6 +76,13 @@ export interface CreateIdentityNotificationsOptions {
   readonly dashboardOrigin: string;
   /** Defaults to a single fixed sanitized console line. */
   readonly report?: IdentityNotificationReporter;
+  /**
+   * Reads the church's name for each message (ADR 0102 §9): the messages name the church when one
+   * is set, and use neutral wording when none is (ADR 0046). A read that fails uses the neutral
+   * wording too: a message never waits on, or is lost to, the name. Without it, every message is
+   * neutral.
+   */
+  readonly readChurchName?: () => Promise<InstallationNameSource>;
 }
 
 export interface IdentityNotifications {
@@ -126,14 +139,16 @@ function resetUrl(options: CreateIdentityNotificationsOptions, token: string): s
   )}?callbackURL=${encodeURIComponent(callback)}`;
 }
 
-/** Escapes the four characters that could otherwise close an element or attribute in the HTML body.
- * Only the link and the greeting name are interpolated, and the name comes from the user record. */
+/** Escapes the five characters that could otherwise close an element or attribute in the HTML body.
+ * Only the link, the greeting name (from the user record), and the church's name (from the
+ * installation's settings) are interpolated, and each is escaped here. */
 function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 /**
@@ -179,20 +194,41 @@ interface MessageBodies {
   readonly html: string;
 }
 
-function verificationBodies(name: string | undefined, url: string): MessageBodies {
+/**
+ * A subject that names the church when it fits, and the neutral one otherwise. The name is already
+ * free of control characters (`parseInstallationName`), but a long name in a script outside the
+ * Basic Multilingual Plane can be more UTF-16 units than a subject may hold, and a message the
+ * validator refuses is a reset that never arrives.
+ */
+function subject(named: string | undefined, neutral: string): string {
+  return named !== undefined && named.length <= MAIL_MAX_SUBJECT_LENGTH ? named : neutral;
+}
+
+function verificationBodies(
+  name: string | undefined,
+  church: string | undefined,
+  url: string,
+): MessageBodies {
   const lead = greeting(name);
+  const purpose =
+    church === undefined
+      ? "Confirm this email address so it can be used to sign in."
+      : `Confirm this email address so it can be used to sign in to ${church}.`;
   return {
-    subject: "Verify your Ekklesia email address",
+    subject: subject(
+      church === undefined ? undefined : `Verify your email address for ${church}`,
+      "Verify your email address",
+    ),
     html: [
       `<p>${escapeHtml(lead)}</p>`,
-      "<p>Confirm this email address so it can be used to sign in to Ekklesia.</p>",
+      `<p>${escapeHtml(purpose)}</p>`,
       `<p><a href="${escapeHtml(url)}">Verify this email address</a></p>`,
       `<p>${EXPIRY_SENTENCE} ${escapeHtml(UNEXPECTED_SENTENCE)}</p>`,
     ].join("\n"),
     text: [
       lead,
       "",
-      "Confirm this email address so it can be used to sign in to Ekklesia:",
+      `${purpose.slice(0, -1)}:`,
       "",
       url,
       "",
@@ -202,21 +238,32 @@ function verificationBodies(name: string | undefined, url: string): MessageBodie
   };
 }
 
-function resetBodies(name: string | undefined, url: string): MessageBodies {
+function resetBodies(
+  name: string | undefined,
+  church: string | undefined,
+  url: string,
+): MessageBodies {
   const lead = greeting(name);
   const closing = `${UNEXPECTED_SENTENCE} Your current password stays in place until a new one is chosen.`;
+  const request =
+    church === undefined
+      ? "Someone asked to reset the password for this account."
+      : `Someone asked to reset the password for your account at ${church}.`;
   return {
-    subject: "Reset your Ekklesia password",
+    subject: subject(
+      church === undefined ? undefined : `Reset your password for ${church}`,
+      "Reset your password",
+    ),
     html: [
       `<p>${escapeHtml(lead)}</p>`,
-      "<p>Someone asked to reset the password for this Ekklesia account.</p>",
+      `<p>${escapeHtml(request)}</p>`,
       `<p><a href="${escapeHtml(url)}">Choose a new password</a></p>`,
       `<p>${EXPIRY_SENTENCE} ${escapeHtml(closing)}</p>`,
     ].join("\n"),
     text: [
       lead,
       "",
-      "Someone asked to reset the password for this Ekklesia account. Choose a new one here:",
+      `${request} Choose a new one here:`,
       "",
       url,
       "",
@@ -248,6 +295,19 @@ export function createIdentityNotifications(
 ): IdentityNotifications {
   const report = options.report ?? defaultReporter;
 
+  /** The church's name, or `undefined` for neutral wording: none set, no reader, or a failed read. */
+  const churchName = async (): Promise<string | undefined> => {
+    if (options.readChurchName === undefined) {
+      return undefined;
+    }
+    try {
+      const source = await options.readChurchName();
+      return source.state === "present" ? source.value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const deliver = async (
     kind: IdentityNotificationKind,
     recipient: IdentityNotificationRecipient,
@@ -276,14 +336,18 @@ export function createIdentityNotifications(
       await deliver(
         "password-reset",
         data.user,
-        resetBodies(data.user.name, resetUrl(options, data.token)),
+        resetBodies(data.user.name, await churchName(), resetUrl(options, data.token)),
       );
     },
     sendVerificationEmail: async (data) => {
       await deliver(
         "email-verification",
         data.user,
-        verificationBodies(data.user.name, verificationUrl(options, data.token)),
+        verificationBodies(
+          data.user.name,
+          await churchName(),
+          verificationUrl(options, data.token),
+        ),
       );
     },
   };
