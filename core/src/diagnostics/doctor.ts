@@ -162,6 +162,15 @@ import {
   unreadablePermissionReviewCheck,
 } from "./permission-review-check.js";
 import {
+  type InstallationReportReading,
+  readInstallationReportFile,
+} from "./installation-report.js";
+import {
+  type StorageEncryptionCheckId,
+  storageEncryptionCheck,
+  unreadableStorageEncryptionCheck,
+} from "./storage-encryption-check.js";
+import {
   moduleInventoryCheck,
   type SecurityAuditCheckId,
   securityAuditChecks,
@@ -192,6 +201,7 @@ export type DoctorCheckId =
   | "object-storage.bindings"
   | "outbound-email.configuration"
   | "security.encryption"
+  | StorageEncryptionCheckId
   | SecurityAuditCheckId
   | EventLogCheckId
   | AccountIdentifierCheckId
@@ -279,6 +289,9 @@ export interface DoctorOptions {
    * `audit`): the checkpoint file's directory and the signing key's public key file. Never the
    * private key, which only the audit worker reads (ADR 0084 §6, #197). */
   readonly auditEvidence?: HostAuditEvidenceInput | undefined;
+  /** `EKKLESIA_INSTALLATION_REPORT_FILE`, raw: the installer's report on this host (ADR 0102 §3),
+   * which `storage.encryption` reads. Unset or blank in a manual deployment, which skips the check. */
+  readonly installationReportFile?: string | undefined;
 }
 
 export interface DoctorDependencies {
@@ -394,6 +407,11 @@ export interface DoctorDependencies {
       | { readonly connectionString: string; readonly options: PostgresPoolOptions }
       | undefined;
   }) => Promise<{ readonly state: DashboardMailState; readonly config?: MailProviderConfig }>;
+  /** Reads and validates the installation report (ADR 0102 §3). Optional, defaulting to the file
+   * named by `installationReportFile`, so a test can hand over any reading without a file. */
+  readonly readInstallationReport?: (
+    file: string | undefined,
+  ) => Promise<InstallationReportReading>;
 }
 
 const doctorPostgresTimeoutMs = 10_000;
@@ -2265,6 +2283,19 @@ export async function diagnoseEkklesia(
     }
   }
 
+  // The installer's last recorded inspection of the host's storage (ADR 0102 §16): read from its
+  // report, never measured here, since this process can't see the host's block devices.
+  let storageEncryption: DoctorCheck;
+  try {
+    storageEncryption = storageEncryptionCheck(
+      await (dependencies.readInstallationReport ?? readInstallationReportFile)(
+        options.installationReportFile,
+      ),
+    );
+  } catch {
+    storageEncryption = unreadableStorageEncryptionCheck();
+  }
+
   return publishReport([
     buildCheck,
     runtimeCheck,
@@ -2290,6 +2321,7 @@ export async function diagnoseEkklesia(
     storageBindings,
     mailCheck,
     encryptionActivationCheck(),
+    storageEncryption,
     ...auditChecks,
     inventoryCheck,
     ...eventChecks,
