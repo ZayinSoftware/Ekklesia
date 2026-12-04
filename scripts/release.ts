@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   appendFile,
   mkdir,
@@ -780,12 +780,35 @@ export async function versionTree(
   }
 }
 
+/**
+ * Fetches one ref into the object store and returns the commit it names. The fetch goes into a
+ * private ref of its own, never FETCH_HEAD, which every fetch in the checkout rewrites: two runs
+ * sharing a checkout could otherwise read each other's, or an empty one mid-write.
+ */
+async function fetchCommit(
+  environment: ReleaseEnvironment,
+  source: string,
+  ref: string,
+  options: { authenticated?: boolean } = {},
+): Promise<string> {
+  const local = `refs/ekklesia-release/fetched/${randomUUID()}`;
+  await git(
+    environment,
+    ["fetch", "--quiet", "--no-write-fetch-head", source, `+${ref}:${local}`],
+    options,
+  );
+  try {
+    return await git(environment, ["rev-parse", "--verify", `${local}^{commit}`]);
+  } finally {
+    await git(environment, ["update-ref", "-d", local]).catch(() => undefined);
+  }
+}
+
 /** The tip of `main` on the server, fetched into the object store, as a commit id. */
 export async function fetchMain(environment: ReleaseEnvironment): Promise<string> {
-  await git(environment, ["fetch", "--quiet", remoteUrl(environment), "refs/heads/main"], {
+  return fetchCommit(environment, remoteUrl(environment), "refs/heads/main", {
     authenticated: true,
   });
-  return git(environment, ["rev-parse", "FETCH_HEAD"]);
 }
 
 /** What is wrong with a release commit, or nothing: one parent that is main's history, exactly the
@@ -907,26 +930,22 @@ export async function obtainReleaseCommit(
     () => false,
   );
   let how: "bundle" | "branch";
+  let fetched: string;
   if (hasBundle) {
     // The bundle names its ref; a failure here is a real failure (a corrupt artifact, a missing
     // prerequisite), reported with Git's own words.
-    await git(environment, ["fetch", "--quiet", bundle, bundleRef(state.version)]);
+    fetched = await fetchCommit(environment, bundle, bundleRef(state.version));
     how = "bundle";
   } else if (branchOnServer !== undefined) {
-    await git(
-      environment,
-      ["fetch", "--quiet", remoteUrl(environment), `refs/heads/${state.branch}`],
-      {
-        authenticated: true,
-      },
-    );
+    fetched = await fetchCommit(environment, remoteUrl(environment), `refs/heads/${state.branch}`, {
+      authenticated: true,
+    });
     how = "branch";
   } else {
     throw new ReleaseRefusal([
       `The release commit ${state.commit.slice(0, 8)} is not in this checkout, the artifact holds no ${BUNDLE_FILE}, and ${state.branch} does not exist on the server, so there is nothing to record. Run the release again from the start.`,
     ]);
   }
-  const fetched = await git(environment, ["rev-parse", "FETCH_HEAD"]);
   if (fetched !== state.commit || !(await present())) {
     throw new ReleaseRefusal([
       `What the ${how} holds (${fetched.slice(0, 8)}) is not the release commit that was verified (${state.commit.slice(0, 8)}).`,

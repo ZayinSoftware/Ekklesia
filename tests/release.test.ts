@@ -13,6 +13,7 @@ import {
   createReleaseBundle,
   EARLIER_RELEASES_FILE,
   earlierReleasesFromFile,
+  fetchMain,
   finalizeRelease,
   git,
   maintainersFromFile,
@@ -1028,6 +1029,22 @@ describe("getting the release commit into the publish job's checkout", () => {
   it("does nothing when the commit is already there", async () => {
     const { out, state } = await prepared();
     expect(await obtainReleaseCommit(env(), state, out, undefined)).toBe("present");
+  });
+
+  it("never reads FETCH_HEAD, so runs sharing a checkout cannot read each other's fetches", async () => {
+    // Two records at once in one checkout once failed: one run's fetch rewrote FETCH_HEAD while the
+    // other read it. Each fetch now lands in a private ref of its own, removed afterwards.
+    const { made, out, state } = await prepared();
+    const publish = await publishCheckout();
+    const sentinel = path.join(publish.workdir, ".git", "FETCH_HEAD");
+    await writeFile(sentinel, "untouched\n");
+    expect(await Promise.all(Array.from({ length: 6 }, () => fetchMain(publish)))).toEqual(
+      Array(6).fill(repository.main),
+    );
+    expect(await obtainReleaseCommit(publish, state, out, undefined)).toBe("bundle");
+    expect(await has(publish, made.commit)).toBe(true);
+    expect(await readFile(sentinel, "utf8")).toBe("untouched\n");
+    expect(await runGit(publish.workdir, ["for-each-ref", "refs/ekklesia-release"])).toBe("");
   });
 
   it("recovers an interrupted release from the branch it already pushed, when there is no bundle", async () => {
