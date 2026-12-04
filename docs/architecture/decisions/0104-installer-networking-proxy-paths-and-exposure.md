@@ -361,9 +361,19 @@ service may then publish one TCP port, under every one of these conditions:
 - Every install run and `status` lists each active certificate's end date, and warns from 30 days
   before it.
 
-**Revocation:** `proxy-client revoke --name <proxy> [--serial <serial>]`.
-- It marks the pin revoked, never deletes it, regenerates the configuration, and **restarts** the
-  routing service. That ends every established connection.
+**Revocation:** `proxy-client revoke --name <proxy> [--serial <serial>]` (maintainer: approved in
+principle, 2026-12-04).
+- **First, it persists the revocation:** it marks the pin revoked in the pin list, never deleting it,
+  and syncs the list.
+- **Then it regenerates the configuration and restarts** the routing service. That ends every
+  established connection, including other proxies' and the socket's. The README states that brief
+  interruption.
+- **Then it verifies,** from the host, that a connection with the revoked certificate is refused.
+- **It fails closed.** If the command is interrupted, or the restart fails, the revocation is
+  already persisted, and the routing service is never started without it:
+  - its configuration is generated from the persisted pin list on every start and every install run;
+  - until a restart succeeds, the remote listener stays closed;
+  - the next install run, or `revoke` again, finishes the restart and the check.
 - The restart also replaces the TLS session-ticket keys, which Caddy keeps in memory, so no session
   can resume with a ticket issued before the revocation. A resumed connection would otherwise skip
   the client certificate's checks. To be confirmed in the pinned Caddy: that it keeps no ticket key
@@ -379,10 +389,14 @@ service may then publish one TCP port, under every one of these conditions:
 **Backup and restore** (coordinated with S6, S8 and S12):
 - The client CA, the certificates and the pin list are installation configuration, backed up with
   `<ETC_ROOT>/<instance>`.
-- A restore may bring back a pin list older than a revocation made since. So after any restore, the
-  remote listener starts **closed**: the routing service serves the socket only. It opens when the
-  operator confirms the restored pins, revoking any that should not be there:
-  `proxy-client confirm`. A restore never silently authorizes a revoked client.
+- **A restore may bring back a pin list older than a revocation made since.** So after any restore,
+  the remote listener starts **closed**: the routing service serves the socket only (maintainer:
+  approved in principle, 2026-12-04).
+- **It reopens only after an attended review.** `proxy-client confirm` shows every restored pin. The
+  operator removes outdated or revoked certificates (`revoke`) before confirming.
+- **Nothing else reopens it.** The closed state is recorded in the instance's configuration, and the
+  routing service's configuration is generated from it. An ordinary install run, a container restart
+  and a host reboot all keep it closed. A restore never silently authorizes a revoked client.
 - S8 and S12 carry this rule. A recovery that rotates credentials (S12) issues a new client CA, and
   every proxy is issued a new certificate.
 
@@ -410,11 +424,17 @@ verification stays as §5 says.
   refused before anything is made, and so is a public address with `PRIVATE=yes`;
 - no certificate, one from another CA, an unpinned one, and a revoked one, each refused;
 - a pinned certificate from an address outside `PROXY_CLIENTS` refused;
-- after revocation, an established connection closed, and a resumed session refused;
+- after revocation, an established connection closed, a resumed session refused, and the revoked
+  certificate refused;
+- revocation interrupted before and after the pin list is written, and a restart that fails: each
+  leaves the listener closed or the certificate refused, and the next run finishes;
 - renewal's overlap, then the old certificate's revocation;
 - forwarded headers taken only from an authenticated, listed proxy, never a spoofed leftmost entry;
 - the publication check passing for exactly the one binding;
-- a restored installation's listener closed until `proxy-client confirm`;
+- a restored installation's listener closed until `proxy-client confirm`, through install runs, a
+  container restart and a restart of Docker;
+- restoring a backup older than a revocation: the listener stays closed, the review shows the
+  revoked certificate as active, and confirming after revoking it again refuses it;
 - the client CA's key never in the routing service's container or configuration;
 - interrupted issuance and revocation finishing on the next run, and discard removing it all.
 
