@@ -63,6 +63,7 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
         "gen-secrets.sh",
         "init-tls.sh",
         "isolate-cluster.sh",
+        "issue-routing-certificate.sh",
         "provision-database.sh",
         "remove-superuser-password.sh",
       ].sort(),
@@ -841,5 +842,166 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
     );
     // .220 is a network, .221 a route, .222 holds a local address: the first free /24 is .223.
     expect(result).toEqual({ code: 0, output: "10.249.223.0/24\n" });
+  });
+
+  // --- PROXY=other: the routing service and its Unix socket (ADR 0104 §12, S3a part 2a) ---------------
+
+  /** The answers of an installation with PROXY=other, under $WORK, for the functions that read them. */
+  const otherSetup = (origins: "same" | "split") =>
+    [
+      `checkout=${JSON.stringify(repositoryRoot)}; instance=main; project=ekklesia-main; install_id=id-1; source_revision=rev`,
+      'etc_root="$WORK/etc"; state_root="$WORK/state"; etc_directory="$etc_root/main"; state_directory="$state_root/main"',
+      "answers[PROXY]=other; answers[PRIVATE]=yes; answers[HOSTNAME]=ekklesia.example.org",
+      "answers[STORAGE_HOSTNAME]=storage.example.org; routing_gid=4242",
+      `answers[ORIGINS]=${origins}`,
+      origins === "split" ? "answers[DASHBOARD_HOSTNAME]=dashboard.example.org" : "",
+    ].join("\n");
+
+  it("serves every site of the routes on the group-only socket, with the routing certificate, and nothing else", async () => {
+    for (const origins of ["same", "split"] as const) {
+      const result = await withInstaller(`${otherSetup(origins)}\nrouting_caddyfile_content`);
+      expect(result.code, result.output).toBe(0);
+      const config = result.output;
+      const sites = [...config.matchAll(/^(\S+) \{$/gmu)].map((match) => match[1]);
+      const expected =
+        origins === "split"
+          ? ["dashboard.example.org", "ekklesia.example.org", "storage.example.org"]
+          : ["ekklesia.example.org", "storage.example.org"];
+      // The health listener, the snippet, and exactly the installation's host names.
+      expect(sites).toEqual(["http://127.0.0.1:2020", "(ekklesia_forwarding)", ...expected]);
+      for (const site of expected) {
+        const block = config.slice(config.indexOf(`${site} {\n`));
+        expect(block).toMatch(
+          new RegExp(
+            `^${site.replaceAll(".", "\\.")} \\{\\n\\tbind unix//run/ekklesia-routing/routing\\.sock\\|0220\\n\\ttls /etc/caddy/routing/routing\\.crt /etc/caddy/routing/routing\\.key\\n`,
+            "u",
+          ),
+        );
+      }
+      // Never world-writable, no ACME, no administration endpoint, and client addresses from the socket.
+      expect(config).not.toContain("|0222");
+      expect(config).toContain("\tauto_https off\n");
+      expect(config).toContain("\tadmin off\n");
+      expect(config).toContain("\t\ttrusted_proxies_unix\n");
+      expect(config).not.toMatch(/trusted_proxies static/u);
+      expect(config).not.toContain("{$");
+      expect(config).not.toContain("acme");
+      // The routes are the example's: the forwarding rules, and object storage verified by the CA.
+      expect(config).toContain("header_up X-Forwarded-For {client_ip}");
+      expect(config).toContain("tls_trust_pool file /etc/caddy/ekklesia-ca.crt");
+    }
+  });
+
+  it("records the group only for PROXY=other, and resolves PROXY_GROUP to its number", async () => {
+    const network = await withInstaller(
+      [
+        otherSetup("same"),
+        'mkdir -p "$etc_directory"',
+        "write_if_changed() { printf '%s\\n' \"$4\"; }",
+        "write_network 10.249.225.0/24",
+        "answers[PROXY]=existing; write_network 10.249.225.0/24",
+      ].join("\n"),
+    );
+    expect(network.code, network.output).toBe(0);
+    const [other, existing] = network.output.split("proxy=").slice(1);
+    expect(other).toContain("ingress-subnet=10.249.225.0/24\nproxy-group=4242\n");
+    expect(existing).not.toContain("proxy-group");
+
+    const groups = await withInstaller(
+      [
+        "getent() { [[ \"$1 $2\" == 'group www-data' ]] && echo 'www-data:x:33:'; }",
+        "group_id www-data; group_id 0042; group_id nobody-here || echo none",
+      ].join("\n"),
+    );
+    expect(groups).toEqual({ code: 0, output: "33\n42\nnone\n" });
+  });
+
+  it("refuses root's group, another recorded group, and a socket path too long for a Unix socket", async () => {
+    const base = [
+      otherSetup("same"),
+      'mkdir -p "$etc_directory"',
+      "getent() { case \"$2\" in www-data) echo 'www-data:x:33:' ;; root) echo 'root:x:0:' ;; esac; }",
+      "operator_input=0",
+    ].join("\n");
+    const root = await withInstaller(`${base}\nanswers[PROXY_GROUP]=root; resolve_routing_group`);
+    expect(root.code).toBe(1);
+    expect(root.output).toContain("PROXY_GROUP cannot be root's group");
+    const changed = await withInstaller(
+      `${base}\nprintf 'proxy-group=44\\n' >"$etc_directory/network"\nanswers[PROXY_GROUP]=www-data; resolve_routing_group`,
+    );
+    expect(changed.code).toBe(1);
+    expect(changed.output).toContain(
+      "PROXY_GROUP differs from what instance main was installed with (group 44)",
+    );
+    const recorded = await withInstaller(
+      `${base}\nprintf 'proxy-group=44\\n' >"$etc_directory/network"\nresolve_routing_group; echo "$routing_gid"`,
+    );
+    expect(recorded).toEqual({ code: 0, output: "44\n" });
+    const long = await withInstaller(
+      [
+        base,
+        `state_root="/${"s".repeat(80)}"`,
+        "answers[PROXY_GROUP]=www-data; answers[ORIGINS]=same; answers[PRIVATE]=yes",
+        "resolve_network_answers",
+      ].join("\n"),
+    );
+    expect(long.code).toBe(1);
+    expect(long.output).toContain("more than a Unix socket's path may hold");
+  });
+
+  it("refuses an endpoint directory holding anything but its marker, its CA and its socket", async () => {
+    const check = (extra: string) =>
+      withInstaller(
+        [
+          'directory="$WORK/endpoint"; mkdir -p "$directory"',
+          'touch "$directory/$MARKER_NAME" "$directory/ca.crt"',
+          extra,
+          'routing_endpoint_entries_allowed "$directory" && echo allowed || echo refused',
+        ].join("\n"),
+      );
+    expect((await check("")).output).toBe("allowed\n");
+    expect((await check('touch "$directory/notes.txt"')).output).toBe("refused\n");
+    expect((await check('ln -s /etc/passwd "$directory/routing.sock"')).output).toBe("refused\n");
+    expect(
+      (await check('rm "$directory/ca.crt"; ln -s /etc/hosts "$directory/ca.crt"')).output,
+    ).toBe("refused\n");
+    // A regular file where the socket goes is not a socket.
+    expect((await check('touch "$directory/routing.sock"')).output).toBe("refused\n");
+  });
+
+  it("refuses, in private mode, a proxy on this host that listens for HTTP or HTTPS on a public address", async () => {
+    const run = (listeners: string, addresses: string) =>
+      withInstaller(
+        [
+          `ss() { printf '%s\\n' ${listeners
+            .split(",")
+            .map((l) => JSON.stringify(`LISTEN 0 4096 ${l} 0.0.0.0:*`))
+            .join(" ")}; }`,
+          `ip() { printf '%s\\n' ${addresses
+            .split(" ")
+            .map((a, i) => JSON.stringify(`${i + 1}: eth${i} inet ${a}/24 scope global`))
+            .join(" ")}; }`,
+          "refuse_public_host_listeners && echo private",
+        ].join("\n"),
+      );
+    expect(await run("127.0.0.1:443,192.168.1.5:80", "203.0.113.5")).toEqual({
+      code: 0,
+      output: "private\n",
+    });
+    // Another port is not inspected (the README says so).
+    expect(await run("203.0.113.5:8443", "203.0.113.5")).toEqual({ code: 0, output: "private\n" });
+    const specific = await run("203.0.113.5:443", "203.0.113.5 192.168.1.5");
+    expect(specific.code).toBe(1);
+    expect(specific.output).toContain(
+      "PRIVATE=yes, but this host listens for HTTP or HTTPS on a public address: 203.0.113.5:443.",
+    );
+    // Bound to every address: private only when every address of the host is.
+    expect(await run("0.0.0.0:443,[::]:443", "127.0.0.1 192.168.1.10")).toEqual({
+      code: 0,
+      output: "private\n",
+    });
+    const wildcard = await run("*:80", "192.168.1.10 203.0.113.5");
+    expect(wildcard.code).toBe(1);
+    expect(wildcard.output).toContain("on a public address: 203.0.113.5.");
   });
 });
