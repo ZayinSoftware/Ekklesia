@@ -14,7 +14,11 @@ import {
   resolveConfiguredIdentityOrigins,
 } from "../identity/index.js";
 import { passwordInstallationDomains } from "../identity/password-enforcement.js";
-import type { PasswordEvaluationContext } from "../identity/password-policy.js";
+import type {
+  PasswordEvaluationContext,
+  PasswordInstallationContext,
+} from "../identity/password-policy.js";
+import { InstallationStoreError, readInstallationName } from "../installation/store.js";
 import {
   createPasswordBreachChecker,
   type PasswordBreachChecker,
@@ -194,11 +198,7 @@ async function main(): Promise<void> {
   const origins = resolveConfiguredIdentityOrigins(host.identity, {
     environment: host.environment,
   });
-  const installation = {
-    // No church name is stored yet (ADR 0101 §10, decision F).
-    churchName: { state: "not-configured" },
-    domains: passwordInstallationDomains(origins),
-  } as const;
+  const domains = passwordInstallationDomains(origins);
   // The breach check's setting, from the same env file as the API's (ADR 0101 §6): off unless the
   // operator chose it. Validated before any password is asked for.
   const breachChecker = createPasswordBreachChecker(
@@ -229,6 +229,12 @@ async function main(): Promise<void> {
     if (state === "unusable") {
       throw new InitialPlatformOwnerError("INITIAL_OWNER_IDENTITY_UNUSABLE");
     }
+    // The church's name as stored now (ADR 0101 §10, ADR 0102 §9), or not configured. A read that
+    // fails stops here, before any password is asked for: the policy never runs without it.
+    const installation: PasswordInstallationContext = {
+      churchName: await readInstallationName(identity.db),
+      domains,
+    };
     const displayName = name ?? email;
     const chosen =
       state === "absent"
@@ -292,6 +298,11 @@ function reportInitialOwnerCliError(error: unknown): void {
   }
   if (error instanceof PasswordBreachCheckSettingError) {
     // The breach check's setting (ADR 0101 §6): a fixed message naming the variable, never its value.
+    console.error(`[${error.code}] ${error.message} No changes were made.`);
+    return;
+  }
+  if (error instanceof InstallationStoreError) {
+    // The church's settings could not be read (ADR 0101 §10): a sanitized code, never a cause.
     console.error(`[${error.code}] ${error.message} No changes were made.`);
     return;
   }
