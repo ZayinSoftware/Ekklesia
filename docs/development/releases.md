@@ -58,8 +58,11 @@ push run is never overridden, and a pull request that was behind `main` needs th
 is refused or fails before **Record** leaves nothing behind, so fix the cause and run it again with
 the same version.
 
-Releases happen one at a time: while an earlier release is recorded but neither published nor
-abandoned, a new version is refused ([Abandoning a version](#abandoning-a-version)).
+Releases happen one at a time. A version is **unresolved** from the moment its tag or release branch
+exists, or any of its packages is on npm, until its release is published and immutable or you
+resolve it in `.github/unfinished-releases.txt`. While another version is unresolved, a new one is
+refused. Whether a draft release exists decides nothing
+([A release that cannot be completed](#a-release-that-cannot-be-completed)).
 
 ### What it does
 
@@ -130,7 +133,7 @@ refused otherwise.
 The workflow finds the latest release from the tags, the earlier-releases file and the registry, never
 from `main`'s files, and never with `git describe` (release tags are on release commits, which are not
 in `main`'s history). A version that was ever tagged, released before the move, or published is never
-used again, even if its release was abandoned. Nothing reads GitHub at run time: a running platform
+used again, even if its release was abandoned or withdrawn. Nothing reads GitHub at run time: a running platform
 knows its version from its own files.
 
 **Module compatibility in a development build.** A development version is not a release, so a
@@ -223,26 +226,58 @@ what exists and finishes the release. The run's log says where it stopped.
 | It stopped | What exists | What to do |
 | --- | --- | --- |
 | Refused (the message says why), or any `prepare` step | nothing | Fix the cause and run again. No version is spent |
-| "is still unresolved" | another version's draft and branch | Finish that release, or abandon it, first |
+| "is still unresolved" | another version's tag, branch or packages | Finish that release by running it again, or resolve it ([below](#a-release-that-cannot-be-completed)), first |
 | **Record**: a ruleset or permission message | nothing new | Correct the credential or the rule ([Credentials](#credentials)), run again |
 | **Record**: "has other bytes than the artifact" | a draft release with a stray file | Delete the named asset from the draft on GitHub, run again |
-| **Record**: "describes another release" | the draft of an earlier run | Run again with that run's inputs (such as **Pre-release**), or abandon the version |
+| **Record**: "describes another release" | the draft of an earlier run | Run again with that run's inputs (such as **Pre-release**), or resolve the version ([below](#a-release-that-cannot-be-completed)) |
 | **Stage the packages** (network, registry, interruption) | the draft, the tag, some staged packages | Run again: it restores the evidence from the draft and stages only what is missing |
-| **Stage the packages**: "burned version" | a package with other bytes | Stop. That version is spent: abandon it and release the next one. Never delete the package |
+| **Stage the packages**: "burned version" | a package with other bytes | Stop. That version can never be completed: resolve it ([below](#a-release-that-cannot-be-completed)) and release the next one. Never delete the package |
 | **Wait for approval**: still waiting (exit 75) | staged packages | Approve them on npm, run again |
 | **Verify and promote**, **Publish the release** | all packages, a draft | Run again |
 | The version is "already released" | everything | Done: nothing to do |
 
-Do not delete `release/v<version>`, the tag, or any package to retry, and do not delete the draft by
-hand: abandon the version instead. Never run the publication tool by hand against the real registry.
+Do not delete `release/v<version>`, the tag, or any package to retry. Deleting the draft by hand
+decides nothing: the version stays unresolved until it is finished or recorded. Never run the
+publication tool by hand against the real registry.
 
-### Abandoning a version
+### A release that cannot be completed
 
-A recorded release that cannot or should not be finished is abandoned with the same workflow: run it
-with the version and **Abandon** ticked. It is refused once any package of the version is public, and
-then nothing else runs. Otherwise it deletes the draft release, keeps `release/v<version>` and the tag
-(nothing moves or deletes them), and lists the packages still staged on npm: reject each of them on
-npmjs.com so none can become public. The version is spent; release the next one.
+Some versions can never be finished by running the release again:
+
+- a public version whose npm provenance is invalid or missing;
+- a public version whose bytes differ from the sealed artifact ("burned version");
+- a train you decide not to finish, for example because you find a defect while approving it.
+
+Resolve it with this attended procedure
+([ADR 0108 §20](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)).
+Nothing is unpublished, overwritten or deleted, on npm or on GitHub, and the tag and the release branch
+stay.
+
+1. **Move nothing forward.** Approve no more of its packages, and do not run the release again for
+   it. The workflow never moves a dist-tag to a version, or publishes its release, before every
+   package verifies.
+2. **Reject what is pending.** Signed in to npm with two-factor authentication, list the version's
+   pending submissions (`npm stage list`) and reject each one, so nothing more of it becomes public
+   later. The workflow cannot list them: only you can.
+3. **Deprecate what is public.** With your own npm login, deprecate each of the version's public
+   packages: `npm deprecate @ekklesia/<name>@<version> "withdrawn: v<version> was not completed; use
+   a later release"`. Deprecation has no trusted-publishing path. If `latest` or `next` names the
+   version, point it back at the version it named before (`npm dist-tag add`), or remove `next` if
+   there was none (`npm dist-tag rm`).
+4. **Record it.** Open a pull request adding one line to `.github/unfinished-releases.txt`:
+   `<version> abandoned|withdrawn <YYYY-MM-DD> <reason>`. Use `abandoned` only when no package of the
+   version is public, and `withdrawn` otherwise. Review and merge it: the file is yours as code owner,
+   and `main`'s protection is what makes the record trustworthy. Every run checks every line against
+   npm: an `abandoned` version has no public package, and a `withdrawn` one has each public package
+   deprecated and no dist-tag but `ekklesia-staging`.
+5. **Remove the draft.** Run **Release Ekklesia** with the version and **Abandon** ticked. It refuses
+   unless `main` records the version and every record agrees with npm. It deletes the draft and lists
+   the staged submissions the run's evidence names: check that you rejected each one in step 2.
+6. **Fix forward.** The fix ships in the next version, which the workflow now allows.
+
+A recorded version is spent: the workflow refuses it, and it no longer stops other versions. A
+version whose release is published is never recorded or withdrawn: a published release that turns out
+wrong is fixed in the next version.
 
 ### Credentials
 
@@ -558,8 +593,9 @@ registry is anonymous: what a release relies on is what anyone can read.
    version, or @next for the newest pre-release". The placeholder keeps `latest` until the first
    full release. The train is promoted when, for every package, the tag it moved names the version
    or a newer release and the other tag does not name the version.
-5. **`status`.** Read-only: whether any package of the train is public. A release can be abandoned
-   only while none is.
+5. **`status`.** Read-only: whether any package of the train is public, which decides whether a
+   version that cannot be completed is recorded as abandoned or withdrawn
+   ([A release that cannot be completed](#a-release-that-cannot-be-completed)).
 
 A rerun of any phase is always safe. Nothing is staged twice, nothing is deleted, and only the tags
 that are not yet right move. npm runs with an empty temporary configuration, `--ignore-scripts`, and

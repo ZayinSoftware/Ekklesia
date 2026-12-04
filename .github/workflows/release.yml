@@ -34,7 +34,8 @@ name: Release Ekklesia
 #     stages the nine packages and waits while the maintainer approves them on npm; each approved
 #     version is public from that moment, so nine packages are never published atomically. It
 #     publishes the immutable release only once every package verifies. A failed run is finished by
-#     running it again with the same version; a run that is never finished is abandoned (below).
+#     running it again with the same version. One that cannot be finished is resolved by the
+#     maintainer's attended recovery (ADR 0108 §20), which ends with the abandon input (below).
 #   * Runs never overlap, and a started release is never cancelled part way.
 #
 # Inputs, as the run form shows them:
@@ -47,9 +48,10 @@ name: Release Ekklesia
 #   Dry run          checks and builds everything, changes nothing.
 #   Allow modules    normally empty. Names first-party modules (Owner/Repo, comma-separated) that may be
 #                    left unable to run on this release; empty refuses such a release (#153).
-#   Abandon          gives the version up while none of its packages is public: deletes the draft
-#                    release, keeps the tag (the version is spent), and lists the staged submissions
-#                    to reject on npm. Nothing else runs.
+#   Abandon          the last step of the attended recovery (ADR 0108 §20), once main's
+#                    .github/unfinished-releases.txt records the version as abandoned or withdrawn:
+#                    deletes the draft release, keeps the tag, branch and packages (the version is
+#                    spent), and lists the staged submissions to reject on npm. Nothing else runs.
 #
 # Credentials (see docs/development/releases.md):
 #   NPM_STAGE_TOKEN                  the first publication only (ADR 0108 §7): the one-day, stage-only
@@ -91,7 +93,7 @@ on:
         required: false
         type: string
       abandon:
-        description: Abandon this version instead (only while none of its packages is public)
+        description: Remove this version's draft instead (only once main's unfinished-releases record lists it)
         required: false
         default: false
         type: boolean
@@ -406,8 +408,10 @@ jobs:
         with:
           node-version-file: .node-version
 
-      # Refused once any package of the version is public, or when the version has no draft. The
-      # tag and branch stay: the version is spent. The output names the staged submissions to reject.
+      # Step 5 of the attended recovery (ADR 0108 §20): refused unless main's
+      # .github/unfinished-releases.txt records the version and every record agrees with npm. Deletes
+      # the draft; the tag, branch and packages stay, and the version is spent. The output names the
+      # staged submissions its evidence records, each to be rejected on npm.
       - name: Abandon the version
         env:
           RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}

@@ -20,7 +20,7 @@ import {
   type PackageTrainManifest,
   PUBLIC_PACKAGES,
 } from "./package-release.ts";
-import { finalTag, tagsSettled } from "./publish-package-train.ts";
+import { DEFAULT_STAGING_TAG, finalTag, tagsSettled } from "./publish-package-train.ts";
 import {
   api,
   apiTreeOf,
@@ -75,11 +75,13 @@ import {
  *   record    Privileged (the release App). Before any npm step: the complete DRAFT release, the
  *             branch `release/v<version>` and the tag `v<version>`, all at the release commit (§4).
  *   evidence  Privileged. Keeps the staging evidence in the draft, so a rerun resumes (§9).
- *   finalize  Privileged. After the packages are published and `latest` moved forward: attaches the
- *             publication and promotion records, checks every asset, publishes the release and
- *             reads it back anonymously until GitHub reports it published and immutable (§10).
- *   abandon   Privileged. Deletes an unresolved release's draft while none of its packages is
- *             public; the tag stays, so the version is spent (§19).
+ *   finalize  Privileged. After the packages are published and `latest` or `next` moved forward:
+ *             attaches the publication and promotion records, checks every asset, publishes the
+ *             release and reads it back anonymously until GitHub reports it published and immutable
+ *             (§10).
+ *   abandon   Privileged. Once main's `.github/unfinished-releases.txt` records the version and
+ *             agrees with npm, deletes its draft; the tag, branch and packages stay, so the version
+ *             is spent (§20).
  *
  * The version commit is never written to `main` (it is protected): it lives on `release/v<version>`
  * and under the tag, neither of which ever moves. Nothing here forces, moves, or overwrites a ref, a
@@ -92,6 +94,8 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 
 export const MAINTAINERS_FILE = ".github/release-maintainers.txt";
 export const EARLIER_RELEASES_FILE = ".github/earlier-releases.txt";
+/** The maintainer's record of versions resolved without being finished (ADR 0108 §20). */
+export const UNFINISHED_RELEASES_FILE = ".github/unfinished-releases.txt";
 export const OUTPUT_DIRECTORY = "release-prepared";
 export const STATE_FILE = "release-state.json";
 export const PLAN_FILE = "release-plan.json";
@@ -209,6 +213,8 @@ export interface RegistryFacts {
   readonly versions: Readonly<Record<string, readonly string[]>>;
   readonly distTags: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly integrity: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Each version's deprecation message, for the versions that have one. */
+  readonly deprecated: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
 
 /** The registry's view of the nine packages, read anonymously: the registry is public. */
@@ -216,6 +222,7 @@ export async function readRegistry(environment: ReleaseEnvironment): Promise<Reg
   const versions: Record<string, string[]> = {};
   const distTags: Record<string, Record<string, string>> = {};
   const integrity: Record<string, Record<string, string>> = {};
+  const deprecated: Record<string, Record<string, string>> = {};
   for (const entry of PUBLIC_PACKAGES) {
     const url = `${environment.registry}${entry.name.replace("/", "%2F")}`;
     let response: Response;
@@ -239,7 +246,7 @@ export async function readRegistry(environment: ReleaseEnvironment): Promise<Reg
       );
     }
     const metadata = (await response.json()) as {
-      versions?: Record<string, { dist?: { integrity?: string } }>;
+      versions?: Record<string, { dist?: { integrity?: string }; deprecated?: unknown }>;
       "dist-tags"?: Record<string, string>;
     };
     versions[entry.name] = Object.keys(metadata.versions ?? {});
@@ -250,8 +257,15 @@ export async function readRegistry(environment: ReleaseEnvironment): Promise<Reg
         value.dist?.integrity ?? "",
       ]),
     );
+    deprecated[entry.name] = Object.fromEntries(
+      Object.entries(metadata.versions ?? {}).flatMap(([version, value]) =>
+        typeof value.deprecated === "string" && value.deprecated !== ""
+          ? [[version, value.deprecated]]
+          : [],
+      ),
+    );
   }
-  return { distTags, integrity, versions };
+  return { deprecated, distTags, integrity, versions };
 }
 
 /** What GitHub holds for one tag: its published release, and every draft naming it. */
@@ -266,14 +280,6 @@ export function releasesForTag(releases: readonly ReleaseObject[], tag: string):
     drafts: named.filter((release) => release.draft),
     published: named.find((release) => !release.draft),
   };
-}
-
-/** Whether this credential sees draft releases: only a writer does. */
-export async function seesDrafts(environment: ReleaseEnvironment): Promise<boolean> {
-  const repository = await api<{ permissions?: { push?: boolean } }>(environment, "GET", "").catch(
-    () => undefined,
-  );
-  return repository?.permissions?.push === true;
 }
 
 /** One version a line; `#` starts a comment. The same shape as the maintainers file. */
@@ -307,6 +313,18 @@ async function readListedFile(environment: ReleaseEnvironment, file: string): Pr
 }
 
 /**
+ * A file as `main` holds it at `commit`, or empty when it has none. A missing record lists nothing,
+ * which only leaves more versions unresolved: it can never let a release through.
+ */
+async function mainFile(
+  environment: ReleaseEnvironment,
+  commit: string,
+  file: string,
+): Promise<string> {
+  return git(environment, ["show", `${commit}:${file}`]).catch(() => "");
+}
+
+/**
  * Who may release (§2): the user who started the run and the user who triggered this attempt must
  * both be listed, so a writer who re-runs a maintainer's job is refused.
  */
@@ -332,32 +350,148 @@ export async function actorProblems(
   return problems;
 }
 
-/**
- * Releases this automation began and nobody finished or abandoned: a draft whose version also has
- * its `release/v<version>` branch. A draft without one is only notes someone prepared.
- */
-export function unresolvedReleases(
-  releases: readonly ReleaseObject[],
-  branches: ReadonlySet<string>,
-  version: string,
-): string[] {
-  return [
-    ...new Set(
-      releases
-        .filter((release) => release.draft && release.tag_name !== `v${version}`)
-        .map((release) => release.tag_name)
-        .filter(
-          (tag) =>
-            tag.startsWith("v") &&
-            parseVersion(tag.slice(1)) !== undefined &&
-            branches.has(`refs/heads/release/${tag}`),
-        ),
-    ),
-  ].sort();
+export type Resolution = "abandoned" | "withdrawn";
+
+/** One line of the maintainer's record: a version resolved without being finished (§20). */
+export interface UnfinishedRelease {
+  readonly version: string;
+  readonly resolution: Resolution;
+  readonly date: string;
+  readonly reason: string;
 }
 
-const unresolvedProblem = (tags: readonly string[]) =>
-  `${tags.join(", ")} ${tags.length === 1 ? "is" : "are"} still unresolved (a draft release exists with its release branch). Finish ${tags.length === 1 ? "it" : "them"} by running the release again with that version, or abandon ${tags.length === 1 ? "it" : "them"}, before starting another.`;
+/**
+ * The maintainer's record, `<version> abandoned|withdrawn <YYYY-MM-DD> <reason>` per line, or why it
+ * is not usable. Only a reviewed pull request to `main` changes it, so `main`'s protection is what
+ * authenticates it (ADR 0108 §20).
+ */
+export function unfinishedReleasesFromFile(text: string): {
+  records: UnfinishedRelease[];
+  problems: string[];
+} {
+  const records: UnfinishedRelease[] = [];
+  const problems: string[] = [];
+  for (const line of listFromFile(text)) {
+    const match = line.match(/^(\S+)\s+(abandoned|withdrawn)\s+(\d{4}-\d{2}-\d{2})\s+(\S.*)$/u);
+    if (match === null || parseVersion(match[1] as string) === undefined) {
+      problems.push(
+        `${UNFINISHED_RELEASES_FILE} has "${line}", which is not "<version> abandoned|withdrawn <YYYY-MM-DD> <reason>".`,
+      );
+      continue;
+    }
+    const version = match[1] as string;
+    if (records.some((record) => record.version === version)) {
+      problems.push(`${UNFINISHED_RELEASES_FILE} lists ${version} twice.`);
+      continue;
+    }
+    records.push({
+      date: match[3] as string,
+      reason: (match[4] as string).trim(),
+      resolution: match[2] as Resolution,
+      version,
+    });
+  }
+  return { problems, records };
+}
+
+/** Everything durable that decides whether a version is resolved (§20). Never a draft. */
+export interface DurableFacts {
+  /** Versions with a `v<version>` tag on the server. */
+  readonly tags: readonly string[];
+  /** Versions with a `release/v<version>` branch on the server. */
+  readonly branches: readonly string[];
+  readonly registry: RegistryFacts;
+  /** The repository's releases; only published ones count. */
+  readonly releases: readonly ReleaseObject[];
+  /** `.github/earlier-releases.txt`: released before the move to GitHub, resolved by definition. */
+  readonly earlier: readonly string[];
+  /** `.github/unfinished-releases.txt` on `main`. */
+  readonly records: readonly UnfinishedRelease[];
+}
+
+/**
+ * Which versions are unresolved, and what is wrong with the maintainer's record (ADR 0108 §20).
+ *
+ * A version is unresolved from the moment its tag or release branch exists, or any of its packages
+ * is on npm, until it is finished (its GitHub release published and immutable) or the maintainer's
+ * record lists it. A draft decides nothing: deleting or editing one resolves no version. The record
+ * is checked against npm on every run: an `abandoned` version has no public package, a `withdrawn`
+ * one has every public package deprecated and no dist-tag but the staging one, and no version is both
+ * finished and recorded.
+ *
+ * The release authorization a finished release carries (§18) is verified from R6, which adds it.
+ */
+export function releaseStates(facts: DurableFacts): {
+  unresolved: string[];
+  finished: string[];
+  problems: string[];
+} {
+  const problems: string[] = [];
+  const onRegistry = (version: string) =>
+    PUBLIC_PACKAGES.filter((entry) =>
+      (facts.registry.versions[entry.name] ?? []).includes(version),
+    ).map((entry) => entry.name);
+  const finished = new Set(
+    facts.releases
+      .filter(
+        (release) =>
+          !release.draft && release.immutable === true && release.tag_name.startsWith("v"),
+      )
+      .map((release) => release.tag_name.slice(1)),
+  );
+  const recorded = new Map(facts.records.map((record) => [record.version, record]));
+  const traced = new Set(
+    [
+      ...facts.tags,
+      ...facts.branches,
+      ...PUBLIC_PACKAGES.flatMap((entry) => facts.registry.versions[entry.name] ?? []),
+    ].filter((version) => parseVersion(version) !== undefined),
+  );
+  const unresolved = [...traced]
+    .filter(
+      (version) =>
+        !facts.earlier.includes(version) && !finished.has(version) && !recorded.has(version),
+    )
+    .sort((a, b) =>
+      compareVersions(parseVersion(a) as ParsedVersion, parseVersion(b) as ParsedVersion),
+    );
+  for (const record of facts.records) {
+    const { version, resolution } = record;
+    const where = `${UNFINISHED_RELEASES_FILE} records ${version} as ${resolution}`;
+    if (finished.has(version)) {
+      problems.push(`${where}, but its release is finished. A finished release is never recorded.`);
+    }
+    if (facts.earlier.includes(version)) {
+      problems.push(`${where}, but ${EARLIER_RELEASES_FILE} lists it as released.`);
+    }
+    const public_ = onRegistry(version);
+    if (resolution === "abandoned" && public_.length > 0) {
+      problems.push(
+        `${where}, but ${public_.join(", ")} ${public_.length === 1 ? "has" : "have"} it on npm. Complete the withdrawal and record it as withdrawn (ADR 0108 §20).`,
+      );
+    }
+    if (resolution === "withdrawn") {
+      for (const name of public_) {
+        if (facts.registry.deprecated[name]?.[version] === undefined) {
+          problems.push(`${where}, but ${name}@${version} is not deprecated.`);
+        }
+        for (const [tag, tagged] of Object.entries(facts.registry.distTags[name] ?? {})) {
+          if (tagged === version && tag !== DEFAULT_STAGING_TAG) {
+            problems.push(`${where}, but ${name}'s ${tag} tag names it.`);
+          }
+        }
+      }
+    }
+  }
+  return {
+    finished: [...finished].sort(),
+    problems,
+    unresolved,
+  };
+}
+
+const unresolvedProblem = (versions: readonly string[]) =>
+  `${versions.map((version) => `v${version}`).join(", ")} ${versions.length === 1 ? "is" : "are"} still unresolved: ${versions.length === 1 ? "its" : "their"} tag, release branch or packages exist, and ${versions.length === 1 ? "it is" : "they are"} neither finished nor recorded in ${UNFINISHED_RELEASES_FILE}. Finish ${versions.length === 1 ? "it" : "them"} by running the release again with that version, or resolve ${versions.length === 1 ? "it" : "them"} with the attended recovery (ADR 0108 §20), before starting another.`;
 
 // ---------------------------------------------------------------------------------------------
 // The state a release is in
@@ -371,24 +505,32 @@ export interface Observed {
   readonly branchCommit: string | undefined;
   /** This version's published release, if any. */
   readonly published: boolean;
-  /** Whether a draft names this version's tag; undefined when the credential cannot see drafts. */
-  readonly draft: boolean | undefined;
   /** Packages that already have this version on the registry. */
   readonly publishedPackages: readonly string[];
+  /** How the maintainer's record resolved this version, if it lists it (§20). */
+  readonly recorded: Resolution | undefined;
 }
 
 /**
  * Decides what an existing trace of this version means. A release is only ever *fresh* (nothing of
  * it exists but perhaps a draft with its notes) or a *resume* of one this automation began (its
- * `release/v<version>` branch exists, its draft still exists, and everything else that exists agrees
- * with it). A branch whose draft is gone was abandoned: the version is spent. Anything else is a
- * version someone else used: refused, never overwritten.
+ * `release/v<version>` branch exists, and everything else that exists agrees with it). Whether its
+ * draft exists decides nothing (§20): a resume makes a deleted draft again. A version the
+ * maintainer's record lists is spent. Anything else is a version someone else used: refused, never
+ * overwritten.
  */
 export function classifyRelease(
   observed: Observed,
 ): { mode: ReleaseMode } | { problems: string[] } {
-  const { version, tagCommit, branchCommit, published, draft, publishedPackages } = observed;
+  const { version, tagCommit, branchCommit, published, publishedPackages, recorded } = observed;
   const problems: string[] = [];
+  if (recorded !== undefined) {
+    return {
+      problems: [
+        `Version ${version} was ${recorded} (${UNFINISHED_RELEASES_FILE}). The version is spent; release the next one.`,
+      ],
+    };
+  }
   if (branchCommit === undefined) {
     if (tagCommit !== undefined) {
       problems.push(
@@ -417,13 +559,6 @@ export function classifyRelease(
   if (published) {
     return {
       problems: [`Version ${version} is already released: its published release exists.`],
-    };
-  }
-  if (draft === false) {
-    return {
-      problems: [
-        `Version ${version} was abandoned: release/v${version} exists but its draft release does not. The version is spent; release the next one.`,
-      ],
     };
   }
   return { mode: "resume" };
@@ -572,7 +707,6 @@ export async function planRelease(
   const tagCommit = refs.get(`refs/tags/${tag}`);
   const branchCommit = refs.get(`refs/heads/${branch}`);
   const mainTip = refs.get("refs/heads/main");
-  const drafts = await seesDrafts(environment);
   let releases: ReleaseObject[] = [];
   try {
     releases = await listReleases(environment);
@@ -589,24 +723,32 @@ export async function planRelease(
     (registry.versions[entry.name] ?? []).includes(version),
   ).map((entry) => entry.name);
 
-  // 3. One release at a time (§19): an earlier release still unresolved stops this one. Drafts are
-  //    visible only to a writer; without one, `record` (which holds the App's token) checks again
-  //    before it writes anything.
-  if (drafts) {
-    const unresolved = unresolvedReleases(releases, branches, version);
-    if (unresolved.length > 0) problems.push(unresolvedProblem(unresolved));
-  } else {
-    warnings.push(
-      "Draft releases are not visible to this credential: unresolved releases and abandoned versions are checked when the release is recorded.",
-    );
-  }
+  // 3. One release at a time (§19, §20): another version that is unresolved stops this one, and the
+  //    maintainer's record must agree with npm. Only durable evidence decides it, never a draft, and
+  //    all of it is public, so this credential sees all of it. `record` checks again before it
+  //    writes anything.
+  const unfinished = unfinishedReleasesFromFile(
+    await readListedFile(environment, UNFINISHED_RELEASES_FILE),
+  );
+  problems.push(...unfinished.problems);
+  const states = releaseStates({
+    branches: [...branches].map((ref) => ref.slice("refs/heads/release/v".length)),
+    earlier: earlier.versions,
+    records: unfinished.records,
+    registry,
+    releases,
+    tags,
+  });
+  problems.push(...states.problems);
+  const blocking = states.unresolved.filter((entry) => entry !== version);
+  if (blocking.length > 0) problems.push(unresolvedProblem(blocking));
 
   // 4. What state this version is in.
   const state = classifyRelease({
     branchCommit,
-    draft: drafts ? forTag.drafts.length > 0 : undefined,
     published: forTag.published !== undefined,
     publishedPackages,
+    recorded: unfinished.records.find((record) => record.version === version)?.resolution,
     tagCommit,
     version,
   });
@@ -1467,7 +1609,7 @@ export async function recordRelease(
   const refs = await remoteRefs(environment, [
     "refs/heads/main",
     "refs/heads/release/v*",
-    `refs/tags/${state.tag}`,
+    "refs/tags/v*",
   ]);
   if (refs.get("refs/heads/main") === undefined)
     throw new ReleaseRefusal(["main could not be read."]);
@@ -1491,17 +1633,35 @@ export async function recordRelease(
     );
   }
 
-  // One release at a time, and never a version that was abandoned (§19).
+  // One release at a time, and never a version the maintainer resolved (§19, §20), checked again
+  // against main's record as it is now, before anything is written.
   const releases = await listReleases(environment);
-  const branches = new Set([...refs.keys()].filter((ref) => ref.startsWith("refs/heads/release/")));
-  const unresolved = unresolvedReleases(releases, branches, state.version);
-  if (unresolved.length > 0) problems.push(unresolvedProblem(unresolved));
+  const unfinished = unfinishedReleasesFromFile(
+    await mainFile(environment, mainCommit, UNFINISHED_RELEASES_FILE),
+  );
+  problems.push(...unfinished.problems);
+  const states = releaseStates({
+    branches: [...refs.keys()]
+      .filter((ref) => ref.startsWith("refs/heads/release/v"))
+      .map((ref) => ref.slice("refs/heads/release/v".length)),
+    earlier: earlierReleasesFromFile(await mainFile(environment, mainCommit, EARLIER_RELEASES_FILE))
+      .versions,
+    records: unfinished.records,
+    registry: await readRegistry(environment),
+    releases,
+    tags: [...refs.keys()]
+      .filter((ref) => ref.startsWith("refs/tags/v"))
+      .map((ref) => ref.slice("refs/tags/v".length)),
+  });
+  problems.push(...states.problems);
+  const blocking = states.unresolved.filter((entry) => entry !== state.version);
+  if (blocking.length > 0) problems.push(unresolvedProblem(blocking));
   const forTag = releasesForTag(releases, state.tag);
   const classified = classifyRelease({
     branchCommit: refs.get(branchRef),
-    draft: forTag.drafts.length > 0,
     published: false,
     publishedPackages: [],
+    recorded: unfinished.records.find((record) => record.version === state.version)?.resolution,
     tagCommit: refs.get(tagRef),
     version: state.version,
   });
@@ -1522,7 +1682,8 @@ export async function recordRelease(
     if (rules.problems.length > 0) throw new ReleaseRefusal(rules.problems);
   }
 
-  // The draft first, so a branch without its draft can only mean an abandoned release.
+  // The draft first, then the branch and the tag. A branch whose draft is gone means someone deleted
+  // the draft, which decides nothing (§20): resuming makes it again.
   const draft = await ensureDraft(environment, state, forTag.drafts);
   const branch = await ensureRef(environment, branchRef, state.commit, refs.get(branchRef));
   const tag = await ensureRef(environment, tagRef, state.commit, refs.get(tagRef));
@@ -2002,20 +2163,22 @@ export async function finalizeRelease(
 }
 
 // ---------------------------------------------------------------------------------------------
-// abandon: an unresolved release that never became public (§19)
+// abandon: removes the draft of a version the maintainer resolved (§20)
 // ---------------------------------------------------------------------------------------------
 
 export interface AbandonResult {
   readonly version: string;
+  readonly resolution: Resolution;
   readonly deleted: number;
-  /** Submissions an earlier run staged that the maintainer must still reject on npm. */
+  /** Submissions an earlier run staged, as its evidence names them: each must be rejected on npm. */
   readonly stagedSubmissions: readonly { name: string; stageId: string }[];
-  readonly spent: boolean;
 }
 
 /**
- * Deletes the draft of an unresolved release, only while none of its packages is public. The tag
- * and the branch stay, so the version is spent; the next release takes the next version.
+ * Step 5 of the attended recovery (ADR 0108 §20). Refused unless `main`'s record lists the version,
+ * every record agrees with npm, and the release is not finished. Then it deletes the version's
+ * drafts and names the submissions an earlier run staged. The tag, the branch and every package
+ * stay: the version is spent. Deleting the draft resolves nothing by itself; the record does.
  */
 export async function abandonRelease(
   environment: ReleaseEnvironment,
@@ -2028,24 +2191,39 @@ export async function abandonRelease(
   if (parseVersion(version) === undefined) problems.push(`"${version}" is not a release version.`);
   if (problems.length > 0) throw new ReleaseRefusal(problems);
   const tag = `v${version}`;
-  const registry = await readRegistry(environment);
-  const publicPackages = PUBLIC_PACKAGES.filter((entry) =>
-    (registry.versions[entry.name] ?? []).includes(version),
-  ).map((entry) => entry.name);
-  if (publicPackages.length > 0) {
-    throw new ReleaseRefusal([
-      `${publicPackages.join(", ")} ${publicPackages.length === 1 ? "is" : "are"} already public at ${version}, so the release cannot be abandoned. Finish it by running the release again with that version.`,
-    ]);
+  const mainCommit = await fetchMain(environment);
+  const unfinished = unfinishedReleasesFromFile(
+    await mainFile(environment, mainCommit, UNFINISHED_RELEASES_FILE),
+  );
+  problems.push(...unfinished.problems);
+  const record = unfinished.records.find((entry) => entry.version === version);
+  if (record === undefined) {
+    problems.push(
+      `${version} is not recorded in ${UNFINISHED_RELEASES_FILE} on main. Record it there first, through a reviewed pull request: "abandoned" when none of its packages is public, "withdrawn" once each public one is deprecated (ADR 0108 §20).`,
+    );
   }
-  const forTag = releasesForTag(await listReleases(environment), tag);
+  const releases = await listReleases(environment);
+  const refs = await remoteRefs(environment, ["refs/tags/v*", "refs/heads/release/v*"]);
+  const states = releaseStates({
+    branches: [...refs.keys()]
+      .filter((ref) => ref.startsWith("refs/heads/release/v"))
+      .map((ref) => ref.slice("refs/heads/release/v".length)),
+    earlier: earlierReleasesFromFile(await mainFile(environment, mainCommit, EARLIER_RELEASES_FILE))
+      .versions,
+    records: unfinished.records,
+    registry: await readRegistry(environment),
+    releases,
+    tags: [...refs.keys()]
+      .filter((ref) => ref.startsWith("refs/tags/v"))
+      .map((ref) => ref.slice("refs/tags/v".length)),
+  });
+  // Every record must agree with npm, not only this one: a record that does not is fixed first.
+  problems.push(...states.problems);
+  const forTag = releasesForTag(releases, tag);
   if (forTag.published !== undefined) {
-    throw new ReleaseRefusal([
-      `${tag} is already released; a release is never abandoned after it.`,
-    ]);
+    problems.push(`${tag} is published; a published release is never abandoned or withdrawn.`);
   }
-  if (forTag.drafts.length === 0) {
-    throw new ReleaseRefusal([`There is no draft release for ${tag} to abandon.`]);
-  }
+  if (problems.length > 0) throw new ReleaseRefusal(problems);
   const stagedSubmissions: { name: string; stageId: string }[] = [];
   for (const draft of forTag.drafts) {
     const evidence = draft.assets.find((asset) => asset.name === STAGING_EVIDENCE);
@@ -2064,10 +2242,9 @@ export async function abandonRelease(
     }
   }
   for (const draft of forTag.drafts) await api(environment, "DELETE", `/releases/${draft.id}`);
-  const refs = await remoteRefs(environment, [`refs/tags/${tag}`, `refs/heads/release/${tag}`]);
   return {
     deleted: forTag.drafts.length,
-    spent: refs.size > 0,
+    resolution: (record as UnfinishedRelease).resolution,
     stagedSubmissions,
     version,
   };
@@ -2303,11 +2480,11 @@ async function main(argv: readonly string[]): Promise<void> {
       );
       process.stdout.write(
         [
-          `Abandoned v${result.version}: ${result.deleted} draft release${result.deleted === 1 ? "" : "s"} deleted.${result.spent ? " Its tag and branch stay, so the version is spent: release the next one." : ""}`,
+          `v${result.version} is ${result.resolution} (${UNFINISHED_RELEASES_FILE}): ${result.deleted} draft release${result.deleted === 1 ? "" : "s"} deleted. Its tag, branch and packages stay, and the version is spent: release the next one.`,
           ...(result.stagedSubmissions.length === 0
             ? []
             : [
-                "Reject these staged submissions on npm, so none of them can become public:",
+                "Its evidence names these staged submissions. Each must be rejected on npm (ADR 0108 §20, step 2):",
                 ...result.stagedSubmissions.map((entry) => `  ${entry.name}  ${entry.stageId}`),
               ]),
           "",

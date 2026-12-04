@@ -29,8 +29,8 @@ import { ci, MAINTAINER, protect, REPOSITORY, runGit } from "./release-test-supp
  *
  * The seeded repository is this tree at main's development version with the real earlier-releases
  * file, so its releases are 0.2.11 (the first publication, with the stage-only token), 0.2.12 (a
- * resumed run, with trusted publishing), an abandoned 0.2.13, a version someone published by hand,
- * and the first release of a new minor line, 0.3.0.
+ * resumed run, with trusted publishing), an abandoned 0.2.13, a version someone published by hand
+ * and the maintainer withdrew, and the first release of a new minor line, 0.3.0.
  */
 
 const execFileAsync = promisify(execFile);
@@ -430,6 +430,44 @@ async function approvePending(version: string): Promise<void> {
     if (stage.version === version && stage.status === "pending") await decide(stage.id, "approve");
   }
 }
+
+/** The maintainer deprecates a version with the real npm and their own login (ADR 0108 §20). */
+async function deprecateAsMaintainer(name: string, version: string): Promise<void> {
+  const home = await mkdtemp(path.join(work, "npm-maintainer-"));
+  const userconfig = path.join(home, ".npmrc");
+  await writeFile(userconfig, `//${new URL(registry).host}/:_authToken=${npmMaintainer.token}\n`, {
+    mode: 0o600,
+  });
+  const outcome = await run(
+    process.execPath,
+    [
+      npmCli,
+      "deprecate",
+      `${name}@${version}`,
+      `withdrawn: v${version} was not completed; use a later release`,
+      "--otp",
+      npmMaintainer.otp,
+    ],
+    {
+      cwd: home,
+      env: {
+        HOME: home,
+        npm_config_cache: path.join(home, "cache"),
+        npm_config_registry: registry,
+        npm_config_userconfig: userconfig,
+      },
+    },
+  );
+  expect(outcome.code, outcome.stderr).toBe(0);
+}
+
+/** The maintainer's record (ADR 0108 §20) lands on main through a reviewed pull request. */
+const recordOnMain = (line: string) =>
+  landOnMain("Record an unfinished release (#9)", async (directory) => {
+    const file = path.join(directory, ".github/unfinished-releases.txt");
+    const before = await readFile(file, "utf8").catch(() => "");
+    await writeFile(file, `${before}${line}\n`);
+  });
 
 // ---------------------------------------------------------------------------------------------
 // What the server and the registry hold
@@ -920,35 +958,68 @@ describe("release 0.2.12: a run that dies is finished by a new run, with trusted
 });
 
 // ---------------------------------------------------------------------------------------------
-// 0.2.13: abandoned while nothing is public
+// 0.2.13: abandoned while nothing is public (the attended recovery, ADR 0108 §20)
 // ---------------------------------------------------------------------------------------------
 
 describe("release 0.2.13: abandoned before the maintainer approved it", () => {
   let workflow: WorkflowRun;
 
-  it("is staged and waiting, and an earlier unresolved release blocks the next one", async () => {
+  it("is staged and waiting, and while it is unresolved no other version starts", async () => {
     workflow = await newRun("0.2.13");
     expect((await prepareJob(workflow)).code).toBe(0);
     expect((await release(workflow, "record", { token: appToken() })).code).toBe(0);
     expect((await stageAndWait(workflow, "oidc", appToken())).wait?.code).toBe(EXIT_WAITING);
+    const next = await newRun("0.2.14", { RELEASE_DRY_RUN: "true" });
+    const plan = await release(next, "plan", { token: jobToken() });
+    expect(plan.code).toBe(1);
+    expect(plan.stderr).toMatch(/v0\.2\.13 is still unresolved/u);
   });
 
-  it("is abandoned only by a maintainer: the draft goes, the tag stays, and the staged submissions are named", async () => {
+  it("deleting its draft by hand resolves nothing", async () => {
+    const draft = (await adminApi<ReleaseObject[]>("GET", "/releases")).find(
+      (entry) => entry.tag_name === "v0.2.13",
+    ) as ReleaseObject;
+    await adminApi("DELETE", `/releases/${draft.id}`);
+    const next = await newRun("0.2.14", { RELEASE_DRY_RUN: "true" });
+    expect((await release(next, "plan", { token: jobToken() })).stderr).toMatch(
+      /v0\.2\.13 is still unresolved/u,
+    );
+    // Recording again makes the draft again. This job still holds its evidence and keeps it there.
+    const again = await release(workflow, "record", { token: appToken() });
+    expect(again.code, again.stderr).toBe(0);
+    const kept = await release(workflow, "evidence", {
+      flags: ["push", "--file", EVIDENCE],
+      token: appToken(),
+    });
+    expect(kept.code, kept.stderr).toBe(0);
+  });
+
+  it("is abandoned only by a maintainer, only once main records it, and the staged submissions are named", async () => {
     const refused = await release(workflow, "abandon", {
       env: { RELEASE_TRIGGERING_ACTOR: "a-writer" },
       token: appToken(),
     });
     expect(refused.code).toBe(1);
-    const outcome = await release(workflow, "abandon", { token: appToken() });
-    expect(outcome.code, outcome.stderr).toBe(0);
-    expect(outcome.stdout).toContain("Abandoned v0.2.13");
+    const unrecorded = await release(workflow, "abandon", { token: appToken() });
+    expect(unrecorded.code).toBe(1);
+    expect(unrecorded.stderr).toMatch(
+      /0\.2\.13 is not recorded in \.github\/unfinished-releases\.txt/u,
+    );
+    // Step 2: the maintainer rejects what is pending. Step 4: the record lands on main.
     const pending = shim
       .stages()
       .filter((entry) => entry.version === "0.2.13" && entry.status === "pending");
-    for (const stage of pending) expect(outcome.stdout).toContain(stage.id);
+    expect(pending.length).toBeGreaterThan(0);
     for (const stage of pending) await decide(stage.id, "reject");
+    await recordOnMain("0.2.13 abandoned 2026-12-05 defect found during approval");
+    // Step 5: the draft goes; the tag and the branch stay.
+    const outcome = await release(workflow, "abandon", { token: appToken() });
+    expect(outcome.code, outcome.stderr).toBe(0);
+    expect(outcome.stdout).toContain("v0.2.13 is abandoned");
+    for (const stage of pending) expect(outcome.stdout).toContain(stage.id);
     const refs = await serverRefs();
     expect(refs["refs/tags/v0.2.13"]).toBe(workflow.outputs.commit);
+    expect(refs["refs/heads/release/v0.2.13"]).toBe(workflow.outputs.commit);
     expect(
       (await adminApi<ReleaseObject[]>("GET", "/releases")).some(
         (entry) => entry.tag_name === "v0.2.13",
@@ -967,7 +1038,7 @@ describe("release 0.2.13: abandoned before the maintainer approved it", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// A version published outside the workflow
+// A version published outside the workflow, then withdrawn (ADR 0108 §20)
 // ---------------------------------------------------------------------------------------------
 
 describe("a version someone published outside this workflow", () => {
@@ -1001,6 +1072,42 @@ describe("a version someone published outside this workflow", () => {
       /@ekklesia\/contracts already has version 0\.2\.14 on the registry/u,
     );
     expect(await snapshot()).toEqual(before);
+  });
+
+  it("stops every other version until the maintainer withdraws it, and is never recorded as abandoned", async () => {
+    const next = await newRun("0.2.15", { RELEASE_DRY_RUN: "true" });
+    expect((await release(next, "plan", { token: jobToken() })).stderr).toMatch(
+      /v0\.2\.14 is still unresolved/u,
+    );
+    // A package of it is public, so "abandoned" is refused on every run.
+    await recordOnMain("0.2.14 abandoned 2026-12-05 published outside the workflow");
+    expect(
+      (
+        await release(await newRun("0.2.15", { RELEASE_DRY_RUN: "true" }), "plan", {
+          token: jobToken(),
+        })
+      ).stderr,
+    ).toMatch(/records 0\.2\.14 as abandoned, but @ekklesia\/contracts has it on npm/u);
+    // Withdrawn, but not yet deprecated: still refused.
+    await landOnMain("Withdraw 0.2.14 (#9)", async (directory) => {
+      await writeFile(
+        path.join(directory, ".github/unfinished-releases.txt"),
+        "0.2.13 abandoned 2026-12-05 defect found during approval\n0.2.14 withdrawn 2026-12-05 published outside the workflow\n",
+      );
+    });
+    expect(
+      (
+        await release(await newRun("0.2.15", { RELEASE_DRY_RUN: "true" }), "plan", {
+          token: jobToken(),
+        })
+      ).stderr,
+    ).toMatch(/@ekklesia\/contracts@0\.2\.14 is not deprecated/u);
+    // Step 3: the maintainer deprecates it with their own login. The next version may start.
+    await deprecateAsMaintainer("@ekklesia/contracts", "0.2.14");
+    const plan = await release(await newRun("0.2.15", { RELEASE_DRY_RUN: "true" }), "plan", {
+      token: jobToken(),
+    });
+    expect(plan.code, plan.stderr).toBe(0);
   });
 });
 

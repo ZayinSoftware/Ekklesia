@@ -1708,8 +1708,9 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   (`scripts/lib/fake-github/`), with the real repository's rulesets and a release App, and a stand-in
   registry: who may release (both actors) and from where, the releases made before the move to
   GitHub, CI checked by the identity of the app and workflow that reported it (and ADR 0071's
-  pull-request evidence), one release at a time, the state a version is in (fresh, resumable,
-  abandoned, or refused), the release commit being exactly the version edit, the sealed release
+  pull-request evidence), one release at a time decided by durable state and the maintainer's record
+  of unfinished releases (never a draft), the state a version is in (fresh, resumable, recorded, or
+  refused), the release commit being exactly the version edit, the sealed release
   manifest, recording the draft, branch and tag before npm (concurrently, and with a ruleset that
   would stop it), the staging evidence kept in the draft, finalizing to an immutable release, the
   module-ranges gate's verified releases and reviewed records, no credential sent off GitHub's API
@@ -1723,9 +1724,11 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   write leaves nothing behind, the first publication with the stage-only token survives an
   interrupted stage and a new job (resuming from the evidence in the draft), the release is published
   immutable only after the maintainer's approval, a lost run is finished by a new one from the
-  recorded commit with trusted publishing and the notes a maintainer wrote, an abandoned version is
-  spent, a version someone published by hand is never overwritten, and a minor line is released from
-  its reviewed change.
+  recorded commit with trusted publishing and the notes a maintainer wrote, an unresolved version
+  stops every other one (a deleted draft changes nothing) until the maintainer's record on `main`
+  resolves it, an abandoned version is spent, a version someone published by hand is never
+  overwritten and is withdrawn only once deprecated, and a minor line is released from its reviewed
+  change.
 
 ## The generic platform image and the reference deployment
 

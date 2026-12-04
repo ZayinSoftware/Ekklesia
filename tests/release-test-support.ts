@@ -125,7 +125,12 @@ export const PINNED_IMAGE =
 export class StandInRegistry {
   readonly packages = new Map<
     string,
-    { versions: Record<string, string>; distTags: Record<string, string> }
+    {
+      versions: Record<string, string>;
+      distTags: Record<string, string>;
+      /** Deprecation messages by version. */
+      deprecated?: Record<string, string>;
+    }
   >();
   readonly requests: string[] = [];
   /** Answer requests whose path starts with a key with that status. */
@@ -155,7 +160,12 @@ export class StandInRegistry {
         versions: Object.fromEntries(
           Object.entries(found.versions).map(([version, integrity]) => [
             version,
-            { dist: { integrity } },
+            {
+              dist: { integrity },
+              ...(found.deprecated?.[version] === undefined
+                ? {}
+                : { deprecated: found.deprecated[version] }),
+            },
           ]),
         ),
       });

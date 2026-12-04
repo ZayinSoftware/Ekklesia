@@ -35,11 +35,13 @@ import {
   type ReleaseState,
   recordRelease,
   releaseCommitProblems,
+  releaseStates,
   STAGING_EVIDENCE,
   sealRelease,
   sha256,
   tagsProblem,
-  unresolvedReleases,
+  UNFINISHED_RELEASES_FILE,
+  unfinishedReleasesFromFile,
 } from "../scripts/release.ts";
 import {
   anonymousBytes,
@@ -148,6 +150,22 @@ async function advanceMain(file: string, title: string, options: { ci?: boolean 
   return sha;
 }
 
+/** The maintainer's record (ADR 0108 §20) lands on main through a reviewed change, with green CI. */
+async function recordOnMain(text: string): Promise<string> {
+  await writeFile(path.join(repository.checkout, UNFINISHED_RELEASES_FILE), text);
+  await runGit(repository.checkout, ["add", UNFINISHED_RELEASES_FILE]);
+  await runGit(repository.checkout, [
+    "commit",
+    "--quiet",
+    "-m",
+    "Record an unfinished release (#9)",
+  ]);
+  await runGit(repository.checkout, ["push", "--quiet", "origin", "main"]);
+  const sha = await runGit(repository.checkout, ["rev-parse", "HEAD"]);
+  ci(bench, sha);
+  return sha;
+}
+
 /** A release as an administrator makes one by hand on GitHub. */
 async function adminRelease(body: Record<string, unknown>): Promise<ReleaseObject> {
   const response = await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases`, {
@@ -160,6 +178,8 @@ async function adminRelease(body: Record<string, unknown>): Promise<ReleaseObjec
 }
 
 const repositoryState = () => bench.github.repositoryState(REPOSITORY);
+const draftsFor = (tag: string) =>
+  repositoryState().releases.filter((release) => release.tagName === tag && release.draft);
 const serverRefs = () =>
   runGit(repositoryState().gitDir, ["for-each-ref", "--format=%(refname) %(objectname)"]);
 
@@ -275,8 +295,15 @@ describe("which versions may be released", () => {
     expect(await refusal(planRelease(env(), input()))).toMatch(
       /Tag v0\.2\.11 already exists and no release\/v0\.2\.11 branch records it/u,
     );
-    // And the next one is 0.2.12: a spent tag counts as released.
-    await expect(planRelease(env(), input({ version: "0.2.12" }))).resolves.toBeDefined();
+    // A tag nobody resolved stops every other version too (ADR 0108 §20), until the maintainer
+    // records it. Then the next one is 0.2.12: a spent tag counts as released.
+    expect(await refusal(planRelease(env(), input({ version: "0.2.12" })))).toMatch(
+      /v0\.2\.11 is still unresolved/u,
+    );
+    const main = await recordOnMain("0.2.11 abandoned 2026-12-05 tag made by hand\n");
+    await expect(
+      planRelease(env(), input({ sha: main, version: "0.2.12" })),
+    ).resolves.toBeDefined();
   });
 
   it("refuses a version that a package already has on the registry without a release branch", async () => {
@@ -556,9 +583,9 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
 describe("what state a version is in", () => {
   const base = {
     branchCommit: undefined,
-    draft: undefined,
     published: false,
     publishedPackages: [],
+    recorded: undefined,
     tagCommit: undefined,
     version: "0.2.11",
   };
@@ -566,22 +593,18 @@ describe("what state a version is in", () => {
 
   it("is fresh when nothing of it exists, or only a draft with its notes", () => {
     expect(classifyRelease(base)).toEqual({ mode: "fresh" });
-    expect(classifyRelease({ ...base, draft: true })).toEqual({ mode: "fresh" });
   });
 
-  it("resumes a release this automation began: its branch and its draft exist", () => {
-    expect(classifyRelease({ ...base, branchCommit: a, draft: true })).toEqual({ mode: "resume" });
+  it("resumes a release this automation began: its branch exists, with or without its draft", () => {
+    expect(classifyRelease({ ...base, branchCommit: a })).toEqual({ mode: "resume" });
     expect(
       classifyRelease({
         ...base,
         branchCommit: a,
-        draft: true,
         publishedPackages: ["@ekklesia/contracts"],
         tagCommit: a,
       }),
     ).toEqual({ mode: "resume" });
-    // A credential that cannot see drafts leaves the question to `record`.
-    expect(classifyRelease({ ...base, branchCommit: a })).toEqual({ mode: "resume" });
   });
 
   it("refuses a tag, a published release, or published packages it has no record of", () => {
@@ -606,43 +629,188 @@ describe("what state a version is in", () => {
     expect("problems" in result && result.problems[0]).toMatch(/already released/u);
   });
 
-  it("refuses a release that was abandoned: its branch is there, its draft is not", () => {
-    const result = classifyRelease({ ...base, branchCommit: a, draft: false, tagCommit: a });
-    expect("problems" in result && result.problems[0]).toMatch(/was abandoned.*spent/u);
+  it("refuses a version the maintainer's record lists: it is spent (ADR 0108 §20)", () => {
+    for (const recorded of ["abandoned", "withdrawn"] as const) {
+      const result = classifyRelease({ ...base, branchCommit: a, recorded, tagCommit: a });
+      expect("problems" in result && result.problems[0]).toMatch(
+        new RegExp(
+          `was ${recorded} \\(\\.github/unfinished-releases\\.txt\\)\\. The version is spent`,
+          "u",
+        ),
+      );
+    }
   });
 });
 
-describe("one release at a time (ADR 0108 §19)", () => {
-  const draft = (tag: string): ReleaseObject => ({
+describe("one release at a time, decided by durable state (ADR 0108 §19, §20)", () => {
+  const release = (tag: string, fields: Partial<ReleaseObject> = {}): ReleaseObject => ({
     assets: [],
     body: "",
-    draft: true,
+    draft: false,
     id: 1,
+    immutable: true,
     name: tag,
     prerelease: true,
     tag_name: tag,
+    ...fields,
+  });
+  const NAMES = ["@ekklesia/contracts", "@ekklesia/ui"];
+  const registry = (
+    versions: Record<string, string[]>,
+    more: Partial<{
+      distTags: Record<string, Record<string, string>>;
+      deprecated: Record<string, Record<string, string>>;
+    }> = {},
+  ) => ({
+    deprecated: more.deprecated ?? {},
+    distTags: more.distTags ?? {},
+    integrity: {},
+    versions,
+  });
+  const facts = (overrides: Partial<Parameters<typeof releaseStates>[0]> = {}) => ({
+    branches: [],
+    earlier: ["0.2.9", "0.2.10"],
+    records: [],
+    registry: registry({}),
+    releases: [],
+    tags: [],
+    ...overrides,
+  });
+  const withdrawn = {
+    date: "2026-12-05",
+    reason: "invalid provenance",
+    resolution: "withdrawn" as const,
+    version: "0.2.11",
+  };
+
+  it("counts a version from its tag, its release branch or any package on npm, never from a draft", () => {
+    expect(releaseStates(facts({ tags: ["0.2.11"] })).unresolved).toEqual(["0.2.11"]);
+    expect(releaseStates(facts({ branches: ["0.2.12"] })).unresolved).toEqual(["0.2.12"]);
+    expect(
+      releaseStates(
+        facts({ registry: registry({ [NAMES[0] as string]: ["0.0.0-stage", "0.2.13"] }) }),
+      ).unresolved,
+    ).toEqual(["0.2.13"]);
+    // A draft alone is notes someone prepared; deleting one resolves nothing.
+    expect(
+      releaseStates(facts({ releases: [release("v0.2.11", { draft: true, immutable: false })] }))
+        .unresolved,
+    ).toEqual([]);
+    expect(
+      releaseStates(
+        facts({
+          branches: ["0.2.11"],
+          releases: [release("v0.2.11", { draft: true, immutable: false })],
+        }),
+      ).unresolved,
+    ).toEqual(["0.2.11"]);
   });
 
-  it("counts a draft as unresolved only when its release branch exists", () => {
-    const branches = new Set(["refs/heads/release/v0.2.11"]);
-    expect(unresolvedReleases([draft("v0.2.11"), draft("v0.2.12")], branches, "0.2.13")).toEqual([
-      "v0.2.11",
-    ]);
-    // Its own draft is not another release, and published releases are resolved.
-    expect(unresolvedReleases([draft("v0.2.11")], branches, "0.2.11")).toEqual([]);
-    expect(unresolvedReleases([{ ...draft("v0.2.11"), draft: false }], branches, "0.2.12")).toEqual(
-      [],
+  it("resolves a version only when finished or recorded; earlier releases are resolved", () => {
+    const traced = { branches: ["0.2.11"], tags: ["0.2.10", "0.2.11"] };
+    expect(releaseStates(facts({ ...traced, releases: [release("v0.2.11")] }))).toMatchObject({
+      finished: ["0.2.11"],
+      problems: [],
+      unresolved: [],
+    });
+    // Published but not yet immutable is not finished: finalize is still waiting for it.
+    expect(
+      releaseStates(facts({ ...traced, releases: [release("v0.2.11", { immutable: false })] }))
+        .unresolved,
+    ).toEqual(["0.2.11"]);
+    expect(
+      releaseStates(facts({ ...traced, records: [{ ...withdrawn, resolution: "abandoned" }] })),
+    ).toMatchObject({ problems: [], unresolved: [] });
+  });
+
+  it("checks every record against npm on every run", () => {
+    const onNpm = registry(
+      { [NAMES[0] as string]: ["0.2.11"], [NAMES[1] as string]: ["0.2.11"] },
+      {
+        deprecated: { [NAMES[0] as string]: { "0.2.11": "withdrawn: v0.2.11 was not completed" } },
+        distTags: {
+          [NAMES[0] as string]: { "ekklesia-staging": "0.2.11", latest: "0.0.0-stage" },
+          [NAMES[1] as string]: { next: "0.2.11" },
+        },
+      },
     );
+    const abandoned = releaseStates(
+      facts({ records: [{ ...withdrawn, resolution: "abandoned" }], registry: onNpm }),
+    ).problems;
+    expect(abandoned).toEqual([expect.stringMatching(/as abandoned, but .* have it on npm/u)]);
+    const problems = releaseStates(facts({ records: [withdrawn], registry: onNpm })).problems;
+    // The staging tag may still name it; any other tag may not, and every public package is
+    // deprecated.
+    expect(problems).toEqual([
+      expect.stringMatching(/@ekklesia\/ui@0\.2\.11 is not deprecated/u),
+      expect.stringMatching(/@ekklesia\/ui's next tag names it/u),
+    ]);
+    expect(
+      releaseStates(facts({ records: [withdrawn], releases: [release("v0.2.11")] })).problems,
+    ).toEqual([expect.stringMatching(/its release is finished/u)]);
+    expect(
+      releaseStates(facts({ records: [{ ...withdrawn, version: "0.2.10" }] })).problems,
+    ).toEqual([expect.stringMatching(/earlier-releases\.txt lists it as released/u)]);
   });
 
-  it("refuses to plan a version while an earlier release is unresolved, when it can see drafts", async () => {
-    await adminRelease({ draft: true, tag_name: "v0.2.11" });
-    await appPush(repository.main, "refs/heads/release/v0.2.11");
-    const message = await refusal(planRelease(appEnv(), input({ version: "0.2.12" })));
-    expect(message).toMatch(/v0\.2\.11 is still unresolved/u);
-    // Prepare's read-only token sees no draft: it says the check moves to `record`.
-    const readOnly = await refusal(planRelease(env(), input({ version: "0.2.12" })));
-    expect(readOnly).not.toMatch(/still unresolved/u);
+  it("reads the maintainer's record, and refuses one it cannot read", () => {
+    expect(
+      unfinishedReleasesFromFile(
+        "# version resolution date reason\n0.2.11 withdrawn 2026-12-05 invalid provenance\n0.2.12 abandoned 2026-12-06 defect found during approval\n",
+      ),
+    ).toEqual({
+      problems: [],
+      records: [
+        withdrawn,
+        {
+          date: "2026-12-06",
+          reason: "defect found during approval",
+          resolution: "abandoned",
+          version: "0.2.12",
+        },
+      ],
+    });
+    expect(
+      unfinishedReleasesFromFile(
+        "v0.2.11 withdrawn 2026-12-05 x\n0.2.11 deleted 2026-12-05 x\n0.2.11 withdrawn yesterday x\n0.2.11 withdrawn 2026-12-05\n0.2.12 abandoned 2026-12-05 a\n0.2.12 abandoned 2026-12-05 b\n",
+      ).problems,
+    ).toEqual([
+      expect.stringMatching(/"v0\.2\.11 withdrawn/u),
+      expect.stringMatching(/"0\.2\.11 deleted/u),
+      expect.stringMatching(/"0\.2\.11 withdrawn yesterday/u),
+      expect.stringMatching(/"0\.2\.11 withdrawn 2026-12-05"/u),
+      expect.stringMatching(/lists 0\.2\.12 twice/u),
+    ]);
+  });
+
+  it("refuses to plan a version while another is unresolved, whatever the credential and the drafts", async () => {
+    await appPush(repository.main, "refs/heads/release/v0.2.8");
+    for (const environment of [env(), appEnv()]) {
+      expect(await refusal(planRelease(environment, input()))).toMatch(
+        /v0\.2\.8 is still unresolved/u,
+      );
+    }
+    // A draft made and deleted changes nothing.
+    const draft = await adminRelease({ draft: true, tag_name: "v0.2.8" });
+    await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/${draft.id}`, {
+      headers: { Authorization: `Bearer ${bench.admin}` },
+      method: "DELETE",
+    });
+    expect(await refusal(planRelease(appEnv(), input()))).toMatch(/v0\.2\.8 is still unresolved/u);
+    // The maintainer's record on main resolves it.
+    const main = await recordOnMain("0.2.8 abandoned 2026-12-05 never staged\n");
+    await expect(planRelease(appEnv(), input({ sha: main }))).resolves.toMatchObject({
+      version: "0.2.11",
+    });
+  });
+
+  it("refuses to plan while the maintainer's record disagrees with npm", async () => {
+    await appPush(repository.main, "refs/heads/release/v0.2.8");
+    bench.registry.publish("@ekklesia/ui", "0.2.8", "sha512-x");
+    const main = await recordOnMain("0.2.8 abandoned 2026-12-05 never staged\n");
+    expect(await refusal(planRelease(env(), input({ sha: main })))).toMatch(
+      /records 0\.2\.8 as abandoned, but @ekklesia\/ui has it on npm/u,
+    );
   });
 });
 
@@ -676,10 +844,19 @@ describe("resuming a release", () => {
     expect(await refusal(planRelease(env(), input()))).toMatch(/already released/u);
   });
 
-  it("refuses a version whose draft was deleted: it was abandoned and is spent", async () => {
+  it("resumes a version whose draft was deleted: a draft decides nothing (ADR 0108 §20)", async () => {
     const commit = await recordCommitOnBranch("0.2.11");
     await appPush(commit, "refs/tags/v0.2.11");
-    expect(await refusal(planRelease(appEnv(), input()))).toMatch(/was abandoned/u);
+    expect((await planRelease(appEnv(), input())).mode).toBe("resume");
+  });
+
+  it("refuses a version the maintainer recorded: it is spent", async () => {
+    const commit = await recordCommitOnBranch("0.2.11");
+    await appPush(commit, "refs/tags/v0.2.11");
+    const main = await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
+    expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toMatch(
+      /Version 0\.2\.11 was abandoned .* spent/u,
+    );
   });
 
   it("verifies, never trusts, a recorded commit: a bad one stops the release", async () => {
@@ -1249,8 +1426,6 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
       appId: bench.app.id,
       expectedManifestSha256: prepared.state.releaseManifest.sha256,
     });
-  const draftsFor = (tag: string) =>
-    repositoryState().releases.filter((release) => release.tagName === tag && release.draft);
 
   it("creates the complete draft, then the branch and the tag at the release commit; main is untouched", async () => {
     const prepared = await prepare();
@@ -1321,19 +1496,32 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     expect(message).toMatch(/not the one the prepare job sealed/u);
   });
 
-  it("refuses while an earlier release is unresolved, before writing anything", async () => {
+  it("refuses while another release is unresolved, before writing anything", async () => {
     const prepared = await prepare();
-    await adminRelease({ draft: true, tag_name: "v0.2.10" });
-    await appPush(repository.main, "refs/heads/release/v0.2.10");
-    expect(await refusal(record(prepared))).toMatch(/v0\.2\.10 is still unresolved/u);
+    await appPush(repository.main, "refs/heads/release/v0.2.8");
+    expect(await refusal(record(prepared))).toMatch(/v0\.2\.8 is still unresolved/u);
     expect(draftsFor("v0.2.11")).toEqual([]);
   });
 
-  it("refuses a version that was abandoned", async () => {
+  it("refuses a version main's record resolved, whatever the checkout says", async () => {
     const prepared = await prepare();
     await record(prepared);
-    await abandonRelease(appEnv(), "0.2.11", ACTORS);
+    await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
     expect(await refusal(record(prepared))).toMatch(/was abandoned/u);
+  });
+
+  it("makes a deleted draft again when it resumes: a draft decides nothing", async () => {
+    const prepared = await prepare();
+    await record(prepared);
+    for (const draft of draftsFor("v0.2.11")) {
+      await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/${draft.id}`, {
+        headers: { Authorization: `Bearer ${bench.admin}` },
+        method: "DELETE",
+      });
+    }
+    expect(draftsFor("v0.2.11")).toEqual([]);
+    await expect(record(prepared)).resolves.toMatchObject({ branch: "found", tag: "found" });
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
   });
 
   it("finds a ruleset that would stop the App before it writes anything", async () => {
@@ -1632,40 +1820,78 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
   });
 });
 
-describe("abandon: only while nothing is public (ADR 0108 §19)", () => {
-  it("deletes the draft, keeps the tag and the branch, and names the submissions to reject", async () => {
+describe("abandon: removes the draft of a version main's record resolved (ADR 0108 §20)", () => {
+  it("refuses until main records the version, then deletes the draft and names the submissions to reject", async () => {
     const prepared = await prepare();
     await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
     await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, ["@ekklesia/contracts"]));
+    expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
+      /0\.2\.11 is not recorded in \.github\/unfinished-releases\.txt on main/u,
+    );
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+    const main = await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
     const result = await abandonRelease(appEnv(), "0.2.11", ACTORS);
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       deleted: 1,
-      spent: true,
+      resolution: "abandoned",
       stagedSubmissions: [{ name: "@ekklesia/contracts", stageId: "stage-0" }],
+      version: "0.2.11",
     });
     expect(repositoryState().releases).toEqual([]);
     expect(await serverRefs()).toContain("refs/tags/v0.2.11");
     // The version is spent: the next release is 0.2.12, and 0.2.11 is refused.
-    expect(await refusal(planRelease(appEnv(), input()))).toMatch(/was abandoned/u);
-    ci(bench, repository.main);
-    await expect(planRelease(appEnv(), input({ version: "0.2.12" }))).resolves.toBeDefined();
+    expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toMatch(/was abandoned/u);
+    await expect(
+      planRelease(appEnv(), input({ sha: main, version: "0.2.12" })),
+    ).resolves.toBeDefined();
+    // Running it again finds nothing more to delete.
+    await expect(abandonRelease(appEnv(), "0.2.11", ACTORS)).resolves.toMatchObject({
+      deleted: 0,
+    });
   });
 
-  it("refuses once any package is public, and refuses with nothing to abandon", async () => {
+  it("withdraws a partly public version only once its public packages are deprecated", async () => {
     const prepared = await prepare();
     await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
-    bench.registry.publish("@ekklesia/ui", "0.2.11", "sha512-x");
+    bench.registry.publish("@ekklesia/ui", "0.2.11", "sha512-x", {
+      "ekklesia-staging": "0.2.11",
+    });
+    await recordOnMain("0.2.11 abandoned 2026-12-05 invalid provenance\n");
     expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
-      /@ekklesia\/ui is already public at 0\.2\.11/u,
+      /as abandoned, but @ekklesia\/ui has it on npm/u,
     );
-    expect(await refusal(abandonRelease(appEnv(), "0.2.12", ACTORS))).toMatch(
-      /no draft release for v0\.2\.12/u,
+    await recordOnMain("0.2.11 withdrawn 2026-12-05 invalid provenance\n");
+    expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
+      /@ekklesia\/ui@0\.2\.11 is not deprecated/u,
     );
+    const entry = bench.registry.packages.get("@ekklesia/ui");
+    (entry as { deprecated?: Record<string, string> }).deprecated = {
+      "0.2.11": "withdrawn: v0.2.11 was not completed; use a later release",
+    };
+    await expect(abandonRelease(appEnv(), "0.2.11", ACTORS)).resolves.toMatchObject({
+      deleted: 1,
+      resolution: "withdrawn",
+    });
+  });
+
+  it("never abandons a published release, and only for a maintainer", async () => {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
     expect(
       await refusal(
         abandonRelease(appEnv(), "0.2.11", { actor: MAINTAINER, triggeringActor: "x" }),
       ),
     ).toMatch(/triggered by "x"/u);
+    const [draft] = draftsFor("v0.2.11");
+    await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/${draft?.id}`, {
+      body: JSON.stringify({ draft: false }),
+      headers: { Authorization: `Bearer ${bench.admin}`, "Content-Type": "application/json" },
+      method: "PATCH",
+    });
+    expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
+      /v0\.2\.11 is published; a published release is never abandoned/u,
+    );
   });
 });
 
