@@ -513,6 +513,8 @@ describe("TLS while connecting to an address", () => {
   let ca = "";
   const defaults = tls.getCACertificates("default");
 
+  // P-256 keys, not RSA: RSA key generation is a random search whose time grew past the hook's
+  // default bound on a busy CI runner; a P-256 key is generated in milliseconds, whatever the load.
   beforeAll(async () => {
     directory = await mkdtemp(path.join(tmpdir(), "ekklesia-mail-tls-"));
     const openssl = (args: readonly string[]) => run("openssl", [...args], { cwd: directory });
@@ -520,7 +522,9 @@ describe("TLS while connecting to an address", () => {
       "req",
       "-x509",
       "-newkey",
-      "rsa:2048",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
       "-nodes",
       "-keyout",
       "ca.key",
@@ -534,7 +538,9 @@ describe("TLS while connecting to an address", () => {
     await openssl([
       "req",
       "-newkey",
-      "rsa:2048",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
       "-nodes",
       "-keyout",
       "relay.key",
@@ -555,7 +561,7 @@ describe("TLS while connecting to an address", () => {
     cert = await readFile(path.join(directory, "relay.crt"), "utf8");
     ca = await readFile(path.join(directory, "ca.crt"), "utf8");
     tls.setDefaultCACertificates([...defaults, ca]);
-  });
+  }, 60_000);
 
   afterAll(async () => {
     tls.setDefaultCACertificates(defaults);
