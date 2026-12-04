@@ -632,7 +632,7 @@ docker run --rm --entrypoint cat "$nginx_image" /etc/group |
   { cat; printf 'ekklesia-proxy:x:%s:nginx\n' "$h_group"; } | hrun sh -c 'cat >"$1" && chmod 644 "$1"' put "${stage}/nginx.group" ||
   fail "the nginx stand-in's groups could not be made."
 hrun sh -c 'cd "$1" && openssl req -x509 -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -days 2 \
-  -subj "/CN=$2" -addext "subjectAltName=DNS:$2,DNS:storage.$2" -keyout nginx.key -out nginx.crt 2>/dev/null &&
+  -subj "/CN=TEST-ONLY nginx stand-in" -addext "subjectAltName=DNS:$2,DNS:storage.$2" -keyout nginx.key -out nginx.crt 2>/dev/null &&
   chmod 644 nginx.key nginx.crt' tls "$stage" "${h}.installer.test" || fail "the nginx stand-in's TEST-ONLY certificate could not be made."
 {
   printf 'user nginx;\nworker_processes 1;\nevents {}\nhttp {\n'
