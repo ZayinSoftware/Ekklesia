@@ -1,13 +1,17 @@
 # 0109: A dedicated Cloudflare Tunnel, provisioned through Cloudflare's API (C2)
 
-- Status: **Proposed** (2026-12-04). S3c's detailed design (ADR 0104 §1).
-  - **Approved in principle by the maintainer on 2026-12-04,** with decisions E1–E5 and the
-    corrections this revision incorporates. It is marked Accepted when the maintainer confirms them.
-  - **Revised after the maintainer's review of 2026-12-04:** the primary tunnel, once selected, is
-    kept for its generation (§4, §7), and closing is a local exposure state that the connector's guard
-    and the routing hop enforce, not only a journal entry (§8).
+- Status: **Accepted** (2026-12-04). S3c's detailed design (ADR 0104 §1).
+  - **Accepted by the maintainer on 2026-12-04,** after an independent review found the previous
+    findings resolved: the primary tunnel, kept once selected (§4, §7), and closing as a local
+    exposure state that the connector's guard and the routing hop enforce (§8).
+  - **Acceptance requires three proofs** in the implementation's tests (§10): the fence ends
+    WebSocket and streaming connections already established, refuses access whenever its state
+    cannot be reliably determined, and holds across service restarts. §8 says how the design meets
+    each.
+  - **Earlier the same day:** approved in principle with decisions E1–E5 and the corrections this
+    ADR incorporates, then revised for the primary tunnel and the enforced fence.
   - **The routing hop and its TLS are decided** (the maintainer, 2026-12-04: D2 and D2.1, §12).
-    Implementation waits for this ADR's acceptance and for S3a's routing foundation. No code, and no
+    Implementation waits for S3a's routing foundation. This ADR is design only: no code, and no
     Cloudflare change.
 - Date: 2026-12-04
 - Builds on [0104](0104-installer-networking-proxy-paths-and-exposure.md):
@@ -208,7 +212,8 @@ rules alone are compared).
 **It holds:**
 - the installation id, the account and zone ids, and the host binding (§7);
 - the current **generation**, and its primary tunnel once selected (§4), and its spares;
-- whether the exposure fence (§8) was written, and when;
+- the exposure state (§8): when the clearance was written, and when the fence was written and the
+  clearance removed;
 - each operation, with its state: intended, sent, confirmed, ambiguous, removed, unresolved;
 - each attempt's name, nonce and intent time, and the id it produced.
 
@@ -238,7 +243,8 @@ administrative token is given; what a run without it does is below.
    A run that finds a primary already recorded makes no new attempt. It reads the primary back, and
    goes on with it.
 3. **The closed configuration,** on the primary: write only the catch-all rule, then read it back.
-4. **The connector's token,** written as §3 says.
+4. **The connector's token,** written as §3 says, then the generation's clearance (§8), so the guard
+   can hand the connector its token.
 5. **The connector,** started with C1's authorization.
 6. **Connector readiness:** the local connector reports itself ready. The connections endpoint shows
    exactly the expected connector (§9).
@@ -359,11 +365,12 @@ recorded with no id. A request can still take effect after any number of lookups
   boot without any installer run, so a check made only by the installer would not stop a cloned
   disk's connector.
   - The connector never reads its token from where it is stored. A small guard service, from the
-    installation's image, compares the host binding, checks that the exposure fence (§8) is absent,
-    and only then copies the token into a memory-only volume shared with the connector alone.
+    installation's image, compares the host binding, checks that the path is open (§8: the
+    clearance present, the fence absent), and only then copies the token into a memory-only volume
+    shared with the connector alone.
   - That volume is empty after every boot. On a host whose binding does not match, the guard copies
-    nothing, so the connector has no token and cannot connect. While the fence is present, it also
-    empties the volume.
+    nothing, so the connector has no token and cannot connect.
+  - The guard keeps running beside the connector, and watches the exposure state (§8).
   - The same guard serves C1's connector. Its parts are coordinated with S3a part 2.
 - **The limit.** A clone that keeps both identifiers cannot be told apart locally. Its connector then
   shows up as an unexpected replica (§9) on the next run with the token, and publication is refused.
@@ -393,38 +400,76 @@ recorded with no id. A request can still take effect after any number of lookups
    unresolved stays in the journal.
 
 **The exposure fence.** Closing is a local state that every part of the routing path enforces, not
-only a journal entry that installer runs read. Docker restarts the connector and the routing hop at
-boot, and after a crash, with no installer run, so a state only the installer reads would not hold.
-Step 1 does, in order:
-1. **Write the fence:** `<etc>/tunnel/fence`, root-only, written atomically and synced. It holds no
-   credential. From then on:
-   - **the guard** (§7), whenever it runs, empties the connector's memory-only volume and copies no
-     token into it;
-   - **the routing hop** answers every request on its tunnel routes, the ones the connector reaches,
-     with a fixed closed response. Those routes check for the fence, mounted read-only, on every
-     request, so neither a reload nor a restart can reopen them. (To be confirmed when implementing:
-     Caddy's `file` matcher on that mount. Whatever mechanism is used, the hop must check the fence
-     when it serves a request, not only when it loads its configuration.)
-   - Until it is stopped, below, a connector already running may still hold its token. The hop's closed
-     routes are what close the path then, which is why the hop checks the fence too.
-2. **Enter `closing`** in the journal.
-3. **Read the routing path back:** a request for each host name through the hop gets the closed
-   response.
-4. **Stop the connector,** and empty its memory-only token volume.
+only a journal entry that installer runs read. Docker restarts the connector, the guard and the
+routing hop at boot, and after a crash, with no installer run, so a state only the installer reads
+would not hold.
+
+**Exposure needs positive evidence.** The state directory `<etc>/tunnel/`, root-only, is mounted
+read-only into the guard and the routing hop. It can hold two files, neither a credential:
+- **the clearance,** `clear`, naming the installation id and the generation it clears;
+- **the fence,** `fence`.
+
+The path is **open** only when the clearance is present and the fence absent, each determined without
+error. Anything else is **closed**:
+- the fence present;
+- the clearance missing, or, for the guard, which reads it, naming another installation or
+  generation;
+- the directory or its mount missing;
+- any error reading either file or the directory, such as a permission or input/output error.
+
+Nothing treats the fence's absence alone as open, because an unreadable directory gives that answer
+too.
+- **The guard** copies the connector's token only while the path is open (§7).
+- **The routing hop's tunnel routes,** the ones the connector reaches, check the state on every
+  request, not only when the hop loads its configuration, so neither a reload nor a restart reopens
+  them. A request on a closed path gets a fixed closed response.
+  - To be confirmed when implementing: Caddy's `file` matcher on the mount. It reports any error as a
+    missing file, so its check of the clearance fails closed.
+  - Whatever mechanism is used, the hop must check the state when it serves a request, and must
+    answer closed when it cannot read it.
+
+**Ending what is already established.** A check made on each request does not reach a request already
+in progress: a WebSocket, a server-sent event stream, a long download. Every connection the tunnel
+carries passes through the connector and then the hop, so the close ends them at both.
+- **Without an installer run.** The guard checks the state at a fixed short interval, set when
+  implementing and bounded by the tests. When the path stops being open, it:
+  - empties the connector's memory-only token volume, so a restart of the connector alone finds no
+    token;
+  - has the hop end its streaming and upgraded connections on the tunnel routes. To be confirmed when
+    implementing: a forced reload through the hop's administration endpoint, reachable by the guard
+    alone, with Caddy's `stream_close_delay` left at zero.
+- **In the installer's close** (step 1, below), the same, and the connector is also stopped.
+- **The limit.** While the guard is not running, a connection established before the fence can last
+  until the installer's close completes. New requests are still refused. Every run, and Doctor, report
+  a guard that is not running.
+
+**Step 1, closing locally,** does, in order:
+1. **Write the fence,** atomically and synced. From then on every new request, and every start of the
+   connector, finds the path closed.
+2. **Remove the clearance,** synced. Neither file alone now opens the path.
+3. **Enter `closing`** in the journal.
+4. **End what is established:** empty the token volume; stop the connector, which ends every
+   connection the tunnel carries, at the hop and at Cloudflare's edge; then have the hop end its
+   streaming connections on the tunnel routes.
+5. **Read the path back:** the connector is stopped and has no token, the hop holds no connection on
+   its tunnel routes, and a request for each host name through the hop gets the closed response.
 
 **Interrupted, restarted, fail closed.**
 - **Any interruption after the fence is written** leaves the path closed. The guard and the hop
-  enforce it on their own, whether or not an installer run comes next.
-- **A fence without `closing`,** from a run stopped between the two writes, is read as `closing`.
+  enforce it on their own, and the guard's watch ends what is established, whether or not an installer
+  run comes next.
+- **A restart** of the hop, the connector, the guard, Docker or the host ends the connections that
+  restart touches. What comes back finds the path closed.
+- **A fence without `closing`,** from a run stopped between the writes, is read as `closing`.
 - **A journal in `closing` without the fence,** whose fence was removed by hand, has the fence written
   again by the next run. Nothing reopens it.
-- **Every later run,** with or without the token, confirms the fence holds before anything else (§6),
-  and completes step 1's parts that are missing before any remote step.
-- **A restore** (§7, coordinated with S6 and S8) never removes a fence the host has, and brings back
-  one the backup has.
+- **Every later run,** with or without the token, confirms the path is closed before anything else
+  (§6), and completes step 1's parts that are missing before any remote step.
+- **A restore** (§7, coordinated with S6 and S8) never removes a fence the host has, brings back one
+  the backup has, and never restores a clearance. S12's rebind writes a new one.
 
-**The fence is lifted only by `tunnel-provision`** (below). Completing removal does not lift it: a
-removed installation stays fenced.
+**Only `tunnel-provision` reopens the path** (below). Completing removal does not: a removed
+installation stays fenced.
 
 **Ambiguous outcomes.** A deletion whose outcome is ambiguous is read back by id. Gone, or deleted: it
 is recorded as removed. Still present: it is retried within the bound.
@@ -445,9 +490,9 @@ three groups. Unresolved attempts are kept in the journal even after every known
 - the token.
 
 It starts a new journal generation. The earlier generation's records, and its unresolved attempts,
-stay. It lifts the fence only once the new generation's primary exists with its closed configuration,
-and the new connector token has replaced the old one; the routes stay closed at Cloudflare until
-`publish`. An ordinary install run never reprovisions: after removal it makes no remote call, starts no
+stay. Only once the new generation's primary exists with its closed configuration, and the new
+connector token has replaced the old one, does it write the new generation's clearance, then remove
+the fence. The routes stay closed at Cloudflare until `publish`. An ordinary install run never reprovisions: after removal it makes no remote call, starts no
 connector, and reports that the tunnel was removed.
 
 **Discard** (E2, decided) never changes anything at Cloudflare.
@@ -524,13 +569,26 @@ certificate comes from a TEST-ONLY CA. It can inject:
   - a covering wildcard, reported.
 - **Interruption:** a kill at every point of `tunnel`, `publish` and `tunnel-remove`, each followed by a
   converging run.
-- **The fence:**
-  - a kill at every point of `tunnel-remove`'s local close, then a restart of the connector alone, of
-    Docker, and of the host, with no installer run: the connector gets no token, or reaches only
-    closed routes, and the hop answers every host name closed;
-  - the hop answers closed without a reload once the fence is written;
-  - a fence without `closing` read as `closing`, and a deleted fence written again by the next run;
-  - the fence lifted only by `tunnel-provision`, and kept once removal completes.
+- **The fence ends established connections** (required by the maintainer's acceptance):
+  - a WebSocket, a server-sent event stream and a long download, each open through the stand-in
+    connector when `tunnel-remove` starts: each is ended by the local close, no application data
+    passes after the close's read-back, and reconnecting gets the closed response;
+  - the same three with the run killed right after the fence is written, and no further run: the
+    guard's watch ends each within its bound;
+  - the hop answers closed without a reload once the fence is written.
+- **The fence fails closed when its state is unknown** (required by the maintainer's acceptance). The
+  state directory missing, unmounted, unreadable, or failing with an injected input/output error; the
+  clearance missing, empty, or naming another installation or generation; the fence present but
+  unreadable. In each, the guard gives the connector no token, the hop answers every host name
+  closed, and a connection established before is ended.
+- **The fence holds across restarts** (required by the maintainer's acceptance): the hop, the guard
+  and the connector restarted one at a time, Docker restarted, and the host rebooted, each at every
+  point of the local close and after removal completes, with no installer run. The connector gets no
+  token, or reaches only closed routes; the hop answers every host name closed; and no connection
+  established before the close comes back.
+- **The fence's states:** a fence without `closing` read as `closing`; a deleted fence written again
+  by the next run; the path reopened only by `tunnel-provision`, and kept closed once removal
+  completes; a guard that is not running, reported by the run and by Doctor.
 - **Late and ambiguous outcomes:**
   - a creation that lands late after an empty lookup;
   - one that lands during removal, and one after it;
@@ -598,8 +656,8 @@ A run reports four things, each on its own line. None is inferred from another.
   it, for the exposure boundary.
 - **Coordinated with other slices:**
   - S6, S8 and S12: §7's backup, restore and host binding, and §9's rotation;
-  - S3a part 2: the guard (§7) for C1's connector, the routing hop's fence check (§8), and the
-    installer's step order.
+  - S3a part 2: the guard (§7) and its watch, the clearance for C1's connector, the routing hop's
+    per-request check of the exposure state (§8), and the installer's step order.
 
 ## Consequences
 
@@ -614,8 +672,9 @@ A run reports four things, each on its own line. None is inferred from another.
 - **Publication can take a second run** with the token, when the owner was pending.
 - **A new exit status, 4,** means the run is waiting for the administrative token.
 - **A guard service** stands between the stored connector token and the connector, for C1 and C2 alike.
-- **Closing is enforced locally.** The guard and the routing hop check the exposure fence on every start
-  and request, so neither an interrupted removal nor a restart reopens the path.
+- **Closing is enforced locally.** Exposure needs positive evidence: the guard and the routing hop
+  check it on every start and request, and the guard's watch ends what is already established, so
+  neither an interrupted removal, a restart nor an unreadable state reopens the path.
 - **A generation's primary tunnel is fixed** once selected. Late creations become spares.
 
 ## Alternatives considered
@@ -631,6 +690,10 @@ A run reports four things, each on its own line. None is inferred from another.
 - **Disconnecting unexpected replicas.** Rejected: one may be the operator's live deployment.
 - **Closing as a journal state only.** Rejected by the maintainer: Docker restarts the connector and
   the routing hop with no installer run, so only a state they enforce themselves holds.
+- **A fence alone, open whenever it is absent.** Rejected: an unreadable or missing state directory
+  also reads as absent. Exposure needs the clearance as positive evidence.
+- **A check on each request alone.** Rejected: it never reaches a WebSocket or stream already
+  established.
 - **Choosing the earliest bound attempt's tunnel on every run.** Rejected by the maintainer: a late
   creation from an earlier attempt would replace a tunnel already configured and published.
 - **An environment variable or answer that redirects the API, or adds a trusted CA, for the tests.**
