@@ -699,6 +699,21 @@ function withReportMount(golden: string, count: number): string {
   );
 }
 
+/**
+ * Dashboard mail's host directory (ADR 0107, D8), which joins each instance's compose.env after its
+ * audit directory: an installation made before it re-runs the compose step once, to mount that
+ * directory, and nothing else of compose.env changes. `instances` names, in order, each audit
+ * directory line the golden record holds.
+ */
+function withMailDirectory(golden: string, instances: readonly string[]): string {
+  const auditDirectory = /^EKKLESIA_AUDIT_HOST_DIR=<work>\/state\/([a-z]+)\/audit\n/gmu;
+  expect([...golden.matchAll(auditDirectory)].map((match) => match[1])).toEqual(instances);
+  return golden.replaceAll(
+    auditDirectory,
+    (line, instance: string) => `${line}EKKLESIA_MAIL_HOST_DIR=<work>/state/${instance}/mail\n`,
+  );
+}
+
 describe("an installation made before S3a, re-run by this installer (ADR 0102 S3)", () => {
   it("computes every same-origin setting, input and Compose argument as main's installer did before S3a", async () => {
     const fixture = path.join(repositoryRoot, "tests", "fixtures", "installer-same-origin");
@@ -714,9 +729,11 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
     // difference means an installation made before S3a would have its settings, its steps' inputs, or
     // its Compose project changed by the next run, with no networking answer given.
     //
-    // One difference is intended, and is the only one allowed: `migrate`'s report mount (withReportMount).
+    // Two differences are intended, and are the only ones allowed, each applied here rather than by
+    // editing golden.txt, so the evidence stays exactly what that installer printed: `migrate`'s report
+    // mount (withReportMount), and Dashboard mail's host directory in compose.env (withMailDirectory).
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
-    expect(stdout).toBe(withReportMount(golden, 2));
+    expect(stdout).toBe(withMailDirectory(withReportMount(golden, 2), ["main", "main"]));
   });
 });
 
@@ -734,10 +751,10 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
     // golden.txt is what the installer on main at 569ba12 (S3a part 1) printed from the same inputs and
     // the `network` file it recorded. A difference means an installation made with PROXY=existing would
     // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
-    // by the next run. The one difference allowed is `migrate`'s report mount (withReportMount), once
-    // for each instance.
+    // by the next run. The differences allowed are `migrate`'s report mount (withReportMount) and
+    // Dashboard mail's host directory in compose.env (withMailDirectory), once for each instance.
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
-    expect(stdout).toBe(withReportMount(golden, 2));
+    expect(stdout).toBe(withMailDirectory(withReportMount(golden, 2), ["x", "m"]));
   });
 });
 

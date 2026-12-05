@@ -288,11 +288,15 @@ describe.skipIf(!earlierFits)("the earlier release against a database migrated t
           await query(url, "SELECT identity FROM ekklesia_core_migrations ORDER BY applied_order"),
         );
 
-      // 5. This release rolls forward: nothing to apply, every check passes, every record sealed,
-      //    and the church's identity exactly as it was set.
+      // 5. This release rolls forward through 0025: nothing to apply, every check passes, every
+      //    record sealed, and the church's identity exactly as it was set. Later migrations (0026,
+      //    Dashboard mail's audit index) are not what this test measures.
       report.rollForward = (
         await applyModuleMigrations({
-          aggregate: current,
+          aggregate: {
+            ...current,
+            migrations: current.migrations.slice(0, index("0025_installation_identity_branding")),
+          },
           database: createPostgresMigrationDatabase(ownerUrlFor(url)),
           operatorRun: { correlationId: "cli-current-forward" },
           privileges: privilegesFor(url),
