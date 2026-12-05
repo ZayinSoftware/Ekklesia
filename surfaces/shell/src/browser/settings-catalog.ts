@@ -35,6 +35,11 @@ export const SETTINGS_SECTION_COPY: Readonly<
     icon: "settingsBranding",
     label: "Branding",
   },
+  email: {
+    description: "How this installation sends email, and a test message to check it.",
+    icon: "settingsEmail",
+    label: "Email",
+  },
   displays: {
     description: "Screens paired with this installation.",
     icon: "settingsDisplays",

@@ -91,6 +91,28 @@ const DEVICES = [
   },
 ];
 
+/** Dashboard mail, saved and sending (ADR 0107). */
+const MAIL_READY = {
+  editable: true,
+  revision: "5f0c6c8e-3c1d-4b7a-9e2f-1a2b3c4d5e6f",
+  settings: {
+    fromAddress: "office@example.org",
+    host: "smtp.example.org",
+    passwordSet: true,
+    port: 587,
+    security: "starttls",
+    username: "office",
+  },
+  source: "dashboard",
+  status: "ready",
+};
+
+/** The platform owner: every section the build ships, Email included (ADR 0107 §1). */
+const OWNER: DashboardSettings = {
+  ...ADMINISTRATOR,
+  sections: ["general", "branding", "email", "displays", "discover", "system"],
+};
+
 const LIFECYCLE = [
   {
     configured: { enabled: true, explicit: false },
@@ -133,6 +155,8 @@ async function render(
     readonly collapsed?: boolean;
     readonly history?: MemoryHostHistory;
     readonly devices?: unknown[];
+    /** What `GET /api/v1/installation/mail` answers someone it admits. */
+    readonly mail?: Record<string, unknown>;
   } = {},
 ): Promise<Rendered> {
   const history = options.history ?? createMemoryHostHistory(path);
@@ -185,6 +209,12 @@ async function render(
     if (url.endsWith("/api/v1/module-lifecycle")) {
       return sections.includes("discover")
         ? Response.json({ modules: LIFECYCLE })
+        : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
+    }
+    // Settings → Email (ADR 0107): the owner's alone, as the platform-owner gate decides.
+    if (url.endsWith("/api/v1/installation/mail")) {
+      return sections.includes("email")
+        ? Response.json(options.mail ?? MAIL_READY)
         : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
     }
     return Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
@@ -486,6 +516,7 @@ describe("module settings", () => {
       sections: [
         "general",
         "branding",
+        "email",
         "accounts",
         "access",
         "displays",
@@ -559,6 +590,89 @@ describe("module settings", () => {
       await render(path);
       expect(query("host-not-found"), path).not.toBeNull();
     }
+  });
+});
+
+describe("Settings → Email (ADR 0107, slice S5c)", () => {
+  it("is listed after Branding for the owner, with a landing card that says whether email is sent", async () => {
+    const { calls } = await render("/settings", { settings: OWNER });
+    await settle();
+
+    const items = [...container.querySelectorAll('[data-testid^="select-settings-"]')]
+      .map((item) => item.getAttribute("data-testid"))
+      .filter((id) => id !== "select-settings-disclosure");
+    expect(items.slice(0, 3)).toEqual([
+      "select-settings-general",
+      "select-settings-branding",
+      "select-settings-email",
+    ]);
+    expect(required("settings-summary-email-status").textContent).toBe("Sending email");
+    expect(required("settings-home-email").getAttribute("href")).toBe("/settings/email");
+    // The card reads the state once, and never the relay or the sender.
+    expect(calls.filter((path) => path === "/api/v1/installation/mail")).toHaveLength(1);
+    expect(required("settings-summary-email").textContent).not.toContain("smtp.example.org");
+    expect(required("settings-summary-email").textContent).not.toContain("office@example.org");
+  });
+
+  it("says on the landing card when email is off, set up on the server, or not available", async () => {
+    for (const [mail, line] of [
+      [
+        { ...MAIL_READY, revision: null, settings: null, status: "not-configured" },
+        "Not set up yet",
+      ],
+      [{ ...MAIL_READY, status: "unconfirmed" }, "Off: needs a look"],
+      [
+        { ...MAIL_READY, editable: false, revision: null, source: "host" },
+        "Sending email, set up on the server",
+      ],
+      [
+        {
+          editable: false,
+          revision: null,
+          settings: null,
+          source: "none",
+          status: "unavailable",
+        },
+        "Not available on this server",
+      ],
+    ] as const) {
+      await act(async () => {
+        root.unmount();
+      });
+      root = createRoot(container);
+      await render("/settings", { mail, settings: OWNER });
+      await settle();
+      expect(required("settings-summary-email-status").textContent).toBe(line);
+    }
+  });
+
+  it("opens its own page at /settings/email, with Back to Settings", async () => {
+    const { titles } = await render("/settings/email", { settings: OWNER });
+    await settle();
+
+    const page = required("settings-section-email");
+    expect(page.querySelector("h1")?.textContent).toBe("Email");
+    expect(page.querySelector(".ek-page-header__back")?.textContent).toContain("Back to Settings");
+    expect(required("mail-form")).toBeTruthy();
+    expect(titles.at(-1)).toContain("Email settings");
+  });
+
+  it("is neither listed, summarised, nor asked for for anyone but the owner", async () => {
+    const { calls } = await render("/settings");
+    await settle();
+
+    expect(query("select-settings-email")).toBeNull();
+    expect(query("settings-summary-email")).toBeNull();
+    expect(calls).not.toContain("/api/v1/installation/mail");
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    await render("/settings/email");
+    await settle();
+    expect(query("settings-no-access")).not.toBeNull();
+    expect(query("settings-section-email")).toBeNull();
   });
 });
 

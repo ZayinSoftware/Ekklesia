@@ -285,6 +285,7 @@ describe("GET /api/v1/dashboard/settings", () => {
       sections: [
         "general",
         "branding",
+        "email",
         "accounts",
         "access",
         "displays",
@@ -339,6 +340,28 @@ describe("GET /api/v1/dashboard/settings", () => {
     });
 
     expect(body?.sections).toEqual(["displays", "discover"]);
+  });
+
+  it("shows Email to the platform owner alone, whatever else a person holds (ADR 0107 §1)", async () => {
+    // Every mail route is behind the platform-owner gate, so the section is shown to exactly the
+    // people those routes admit: never to someone holding every Core management permission.
+    const { body: manager } = await settings({
+      grants: [
+        String(CORE_AUTHORIZATION_ACCESS_INSPECT),
+        String(CORE_AUTHORIZATION_GRANTS_MANAGE),
+        String(CORE_AUTHORIZATION_ROLES_ASSIGN),
+        String(CORE_AUTHORIZATION_ROLES_MANAGE),
+        String(CORE_DASHBOARD_NAVIGATION_MANAGE),
+        String(CORE_DEVICES_MANAGE),
+        String(CORE_MODULES_CONFIGURATION_MANAGE),
+        String(CORE_MODULES_LIFECYCLE_MANAGE),
+      ],
+    });
+    expect(manager?.sections).not.toContain("email");
+
+    const { body: owner } = await settings({ owner: true });
+    // After Branding, as ADR 0107 §1 orders it.
+    expect(owner?.sections.slice(0, 3)).toEqual(["general", "branding", "email"]);
   });
 
   describe("Roles & Access and Accounts (ADR 0097 §9): each view by its route's own check", () => {
