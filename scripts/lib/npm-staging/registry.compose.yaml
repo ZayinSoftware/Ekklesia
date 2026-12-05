@@ -1,0 +1,52 @@
+# A disposable Verdaccio that the npm staging shim (shim.ts) stands in front of (TEST-ONLY; ADR 0108
+# §15). It is offline: no uplink, so nothing is ever fetched from or sent to the real npm registry. It
+# starts empty, keeps everything in the container, and is removed with its volumes when the test ends.
+#
+# Its configuration is given inline rather than mounted, so it also works when the job itself runs in a
+# container beside the Docker daemon. One account may be registered, which the test script does at
+# once, and only the shim holds its token. Verdaccio lets that account change a package, because a
+# deprecation needs it; the shim refuses every unpublication before it reaches Verdaccio.
+configs:
+  verdaccio:
+    content: |
+      storage: /verdaccio/storage/data
+      plugins: /verdaccio/plugins
+      auth:
+        htpasswd:
+          file: /verdaccio/storage/htpasswd
+          max_users: 1
+      packages:
+        '@*/*':
+          access: $$all
+          publish: $$authenticated
+          unpublish: $$authenticated
+        '**':
+          access: $$all
+          publish: $$authenticated
+          unpublish: $$authenticated
+      web:
+        enable: false
+      middlewares:
+        audit:
+          enabled: false
+      max_body_size: 100mb
+      server:
+        keepAliveTimeout: 60
+      log:
+        type: stdout
+        format: json
+        level: warn
+
+services:
+  verdaccio:
+    image: verdaccio/verdaccio:6.11.4@sha256:12aa308710fae79576f9901bdcf5caf06dcb2abee52f6d6a25c2ee98fff32614
+    configs:
+      - source: verdaccio
+        target: /verdaccio/conf/config.yaml
+    ports:
+      - "127.0.0.1:${VERDACCIO_PORT:?VERDACCIO_PORT is required}:4873"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4873/-/ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 60

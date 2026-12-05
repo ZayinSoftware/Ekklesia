@@ -381,6 +381,12 @@ jobs:
       - name: Publish it to a disposable Gitea, and prove the round trip and recovery
         run: bash scripts/test-package-publication.sh --release "$(find package-train -mindepth 1 -maxdepth 1 -type d)"
 
+      # npm's staged and trusted publishing, which replace the Gitea registry (ADR 0108 §15): the real
+      # npm, pinned by its published integrity, against the staging shim and a disposable, offline
+      # Verdaccio (scripts/test-npm-staging.sh). No credential, and never the real registry.
+      - name: Stage, approve and move dist-tags with the real npm against a disposable registry
+        run: bash scripts/test-npm-staging.sh
+
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
         if: always()
