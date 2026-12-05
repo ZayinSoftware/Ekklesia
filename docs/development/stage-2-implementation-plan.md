@@ -2446,7 +2446,7 @@ come early, task 49's ADR amendment, before tasks 9 and 25.
 
 ## 11. Changes to the product documents
 
-**Authority** (the maintainer, review of #269, 2026-11-26). The workspace product documents are
+**Authority** (the maintainer, review of #269, 2026-11-26). The product documents are
 authoritative within their own domains:
 - `PRINCIPLES.md`: the product principles;
 - `DESIGN.md`: the product-wide design standards;
@@ -2456,11 +2456,11 @@ Accepted ADRs govern architectural decisions. This plan governs implementation s
 dependencies, and acceptance criteria. A product-document change never silently supersedes an
 accepted ADR: a conflict between them needs an explicit, reviewed decision.
 
-**Where they are kept.** The product documents are not in any repository. They live in the parent
-development directory, and this repository's `CLAUDE.md` says they are "deliberately not committed
-here" and must not be copied in. No repository in the `Zayin` organization holds them either. They
-have no version history and are not in the documentation mirror. That is a limitation of how they
-are kept, not a reason to discount their authority.
+**Where they are kept.** Since 2026-12-04 (the maintainer's decision), the product documents are in
+this repository, in [`docs/product/`](../product/README.md), and change through reviewed pull
+requests like any other file. Before then they were kept outside every repository, in the parent
+development directory, with no version history; that was a limitation of how they were kept, never a
+reason to discount their authority.
 
 **This table** lists each product-document change this plan depends on, beside the
 version-controlled record of the decision behind it, so that the decision, its history, and its
