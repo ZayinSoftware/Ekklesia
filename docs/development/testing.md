@@ -1860,6 +1860,18 @@ These need Docker and build images locally; nothing is pushed or published.
   duration and its number of installer runs, and the parts' runs add up to one full run's.
 
   It prints the services' memory peaks under their limits.
+- `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-encryption`, a required check:
+  `CI / storage-encryption (pull_request)` in `main`'s branch protection) proves the
+  storage-encryption check, `deploy/scripts/storage-encryption.sh` (ADR 0102 §16, slice S10), on a
+  real kernel. It runs as root and changes the machine's mounts and swap, so it runs only on a
+  disposable machine. It compares the check's view of the machine with `lsblk` and
+  `systemd-detect-virt`, without expecting any particular result for the machine's own disks. Then it
+  builds storage on loop devices (dm-crypt, a null cipher, a device-mapper device with no UUID,
+  nested, bind and overlapping mounts, a symlink, a loop file inside an encrypted filesystem,
+  two-device and degraded btrfs, memory and swap) and judges each. It also proves that a location's
+  identity survives a move to another loop device and changes with a new filesystem. The fixture
+  tests in `tests/storage-encryption.test.ts` (part of `pnpm verify`) cover what one machine can't
+  build: virtual machines, containers, every disk bus, RAID, ZFS, and missing identifiers.
 
 ## The upgrade path
 
