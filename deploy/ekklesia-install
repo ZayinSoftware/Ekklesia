@@ -2020,6 +2020,35 @@ ensure_directory() {
   [[ -d "$3" ]] || install -d -m "$1" -o "${2%:*}" -g "${2#*:}" -- "$3"
 }
 
+# prepare_mail_directory <path>: Dashboard mail's directory (ADR 0107, D8), owned by the image's user,
+# mode 700. Created when missing; an empty one (as Compose creates it on an upgrade that skipped this
+# step) is given that owner and mode. One that holds anything is never changed: it may hold
+# credentials, so a wrong owner or mode stops the installer instead. Nothing on its path may be a
+# symbolic link, so the directory the API trusts is the one named here.
+prepare_mail_directory() {
+  local directory="$1" resolved entry
+  resolved="$(realpath -m -- "$directory")"
+  [[ "$resolved" == "$directory" ]] ||
+    die "${directory}: its path goes through a symbolic link or is not normalized; Dashboard mail's directory must be named directly."
+  if [[ -L "$directory" ]]; then
+    die "${directory} is a symbolic link; Dashboard mail's directory must be a real directory."
+  fi
+  if [[ ! -e "$directory" ]]; then
+    install -d -m 700 -o 1000 -g 1000 -- "$directory"
+    return 0
+  fi
+  [[ -d "$directory" ]] || die "${directory} exists and is not a directory."
+  [[ "$(stat -c '%u %a' -- "$directory")" == "1000 700" ]] && return 0
+  [[ -r "$directory" && -x "$directory" ]] || die "${directory} cannot be read; the installer will not change it."
+  for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
+    if [[ -e "$entry" || -L "$entry" ]]; then
+      die "${directory} holds files but is not owned by uid 1000 with mode 700. It may hold mail credentials, so the installer will not change it: check what is in it, then give it that owner and mode yourself (deploy/README.md, \"Dashboard mail's directory\")."
+    fi
+  done
+  chown 1000:1000 -- "$directory"
+  chmod 700 -- "$directory"
+}
+
 act_directories() {
   ensure_owned_directory "$etc_root" "$etc_directory"
   ensure_owned_directory "$state_root" "$state_directory"
@@ -2032,12 +2061,15 @@ act_directories() {
   ensure_directory 755 root:root "$state_directory/modules"
   # The audit directory belongs to the image's user: the worker writes the checkpoint file there.
   ensure_directory 755 1000:1000 "$state_directory/audit"
+  prepare_mail_directory "$state_directory/mail"
 }
 
 verify_directories() {
   owned_directory "$etc_directory" && owned_directory "$state_directory" &&
     [[ -d "$state_directory/steps" && -d "$state_directory/modules" && -d "$etc_directory/audit-key" ]] &&
     [[ "$(stat -c '%u %a' -- "$state_directory/audit")" == "1000 755" ]] &&
+    [[ -d "$state_directory/mail" && ! -L "$state_directory/mail" ]] &&
+    [[ "$(stat -c '%u %a' -- "$state_directory/mail")" == "1000 700" ]] &&
     [[ "$(stat -c '%U %a' -- "$etc_directory")" == "root 700" ]]
 }
 
@@ -3046,6 +3078,7 @@ EKKLESIA_TLS_DIR=${etc_directory}/tls
 EKKLESIA_AUDIT_KEY_HOST_DIR=${etc_directory}/audit-key
 EKKLESIA_MODULES_HOST_DIR=${state_directory}/modules
 EKKLESIA_AUDIT_HOST_DIR=${state_directory}/audit
+EKKLESIA_MAIL_HOST_DIR=${state_directory}/mail
 EOF
 }
 

@@ -57,6 +57,21 @@ x-ekklesia-audit-directory: &ekklesia-audit-directory
   bind:
     create_host_path: false
 
+# Dashboard mail's settings (ADR 0107): the relay, its credentials, and the sender the owner chose in
+# Settings → Email, beside the change being carried out. Never part of the image, the database, or a
+# database backup. `api` writes it; `migrate` reads it for Doctor; nothing else mounts it.
+#
+# The one host directory Compose may create (ADR 0107, D8): an upgrade that skipped the installer gets
+# an empty, root-owned directory, which the API treats as uninitialized and starts with Dashboard mail
+# off. Neither Compose nor the API ever changes an existing directory's owner or mode; the installer
+# prepares it (owned by the image's user, mode 700) only while it is missing or empty.
+x-ekklesia-mail-directory: &ekklesia-mail-directory
+  type: bind
+  source: ${EKKLESIA_MAIL_HOST_DIR:-/var/lib/ekklesia/mail}
+  target: /var/lib/ekklesia/mail
+  bind:
+    create_host_path: true
+
 x-ekklesia-app: &ekklesia-app
   <<: *ekklesia-hardening
   image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required, for example registry.example.org/ekklesia:0.1.0}
@@ -83,6 +98,15 @@ services:
   api:
     <<: *ekklesia-app
     restart: unless-stopped
+    environment:
+      NODE_EXTRA_CA_CERTS: /run/ekklesia/tls/ca.crt
+      EKKLESIA_MODULES_DIR: /var/lib/ekklesia/modules
+      # Dashboard mail's directory, written only by the API (ADR 0107).
+      EKKLESIA_MAIL_DIR: /var/lib/ekklesia/mail
+    volumes:
+      - ${EKKLESIA_TLS_DIR:-/etc/ekklesia/tls}/ca.crt:/run/ekklesia/tls/ca.crt:ro
+      - *ekklesia-modules
+      - *ekklesia-mail-directory
     # The image's own HEALTHCHECK (GET /api/v1/health/ready) applies unchanged.
     depends_on:
       postgres:
@@ -109,10 +133,14 @@ services:
       # The private key's directory is never mounted here: this service loads module code.
       EKKLESIA_AUDIT_DIR: /var/lib/ekklesia/audit
       EKKLESIA_AUDIT_PUBLIC_KEY_FILE: /var/lib/ekklesia/audit/signing-key.pub
+      # Dashboard mail's directory, read-only: Doctor reports on it and never changes it.
+      EKKLESIA_MAIL_DIR: /var/lib/ekklesia/mail
     volumes:
       - ${EKKLESIA_TLS_DIR:-/etc/ekklesia/tls}/ca.crt:/run/ekklesia/tls/ca.crt:ro
       - *ekklesia-modules
       - <<: *ekklesia-audit-directory
+        read_only: true
+      - <<: *ekklesia-mail-directory
         read_only: true
     depends_on:
       postgres:
