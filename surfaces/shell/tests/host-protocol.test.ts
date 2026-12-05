@@ -482,6 +482,7 @@ describe("host protocol — bootstrap", () => {
         sections: [
           "general",
           "branding",
+          "email",
           "accounts",
           "access",
           "displays",
@@ -497,6 +498,7 @@ describe("host protocol — bootstrap", () => {
       sections: [
         "general",
         "branding",
+        "email",
         "accounts",
         "access",
         "displays",

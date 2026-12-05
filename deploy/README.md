@@ -909,6 +909,16 @@ slice S4a).** It adds two tables for the church's name and branding, each with o
 - **From then on** the verification and reset emails use neutral wording, and name the church once a
   name is set.
 
+**Upgrading to the release with Settings → Email's page (ADR 0107 §1, slice S5c).** It adds no
+migration and no permission.
+- **`email` is now a reserved module id,** for Settings → Email. A module installed with that id is
+  refused (`MODULE_ID_RESERVED`) and stops the API from starting: step 3's `validate-modules.js` on
+  the new image names it. Remove or rename it before upgrading.
+- **A Dashboard tab open across the upgrade** may show Settings as unavailable until it is reloaded,
+  as the platform owner's Settings now lists Email.
+- **Rolling back** to the release before it removes the page and nothing else: the mail settings stay
+  as saved, and a module named `email` that this release refused starts again.
+
 **Upgrading to the release with the administrative Account reads (ADR 0097, Stage 2 task 19a).** It
 adds no migration and no permission.
 - **`accounts` and `access` are now reserved module ids,** for the Settings sections that follow. A

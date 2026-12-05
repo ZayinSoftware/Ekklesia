@@ -128,6 +128,7 @@ describe("Settings routes (ADR 0061)", () => {
     expect(SETTINGS_SECTIONS).toEqual([
       "general",
       "branding",
+      "email",
       "accounts",
       "access",
       "displays",
@@ -145,7 +146,7 @@ describe("Settings routes (ADR 0061)", () => {
   });
 
   it("reads each platform section, and nothing else, as a platform section", () => {
-    for (const section of ["general", "branding", "displays", "system"] as const) {
+    for (const section of ["general", "branding", "email", "displays", "system"] as const) {
       expect(parseDashboardPath(`/settings/${section}`), section).toEqual({
         kind: "settings-section",
         section,

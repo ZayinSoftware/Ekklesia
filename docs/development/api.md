@@ -1129,8 +1129,11 @@ API gives can confirm that, and only the owner finding the message can.
 - `not-sent`: nothing reached a relay: no connection was made, or the settings changed first.
 - `unknown`: a connection was made and then failed, so the relay may have accepted it.
 
-Settings → Email (S5c) shows `accepted` as accepted by the mail server, with a prompt to check the
-inbox, and never as delivered or received.
+Settings → Email (`surfaces/shell/src/browser/EmailSettingsPage.tsx`, through the shell's typed
+client `surfaces/shell/src/mail-protocol.ts`, which parses every answer strictly and refuses one that
+carries a password) shows `accepted` as accepted by the mail server, with a prompt to check the
+inbox, and never as delivered or received. The Settings response lists `email` for the platform
+owner alone, the people these routes admit.
 
 `apps/api/tests/installation-mail-routes.test.ts` covers each answer with fakes;
 `apps/api/tests/installation-mail.integration.ts` runs the real store against two STARTTLS relays.
@@ -1614,8 +1617,9 @@ and stays disabled until the wait is over, and a failure's Details show the requ
 malformed header falls back gracefully: Find says "try again later" without a time, and Details omit
 the id. A looked-up address travels only in the lookup's body.
 
-`accounts` and `access` are reserved Settings names (`RESERVED_SETTINGS_NAMES`,
-`core/src/modules/reserved-ids.ts`): no module may use either as its id. See
+`accounts`, `access` and `email` (ADR 0107 §1) are reserved Settings names
+(`RESERVED_SETTINGS_NAMES`, `core/src/modules/reserved-ids.ts`): no module may use any of them as its
+id. See
 [Deployment](../../deploy/README.md) for what that means on upgrade.
 
 ## Module UI inventory

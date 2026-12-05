@@ -148,6 +148,10 @@ win; the two are never merged (`resolveMailSource`, `core/src/mail/source.ts`).
 - **The owner's controls** are Settings → Email's routes
   ([api.md](api.md#settings--email-adr-0107)): read, save, remove, discard an unresolved change, and
   send a test message. The password is write-only: no answer says more than whether one is set.
+  The Dashboard page (`surfaces/shell/src/browser/EmailSettingsPage.tsx`) is listed for the platform
+  owner only, after Branding. It shows the server's settings read-only, offers the form only when
+  nothing is pending and the directory is ready, keeps the saved password unless a new one is typed
+  or *Remove the saved password* is ticked, and saves against the revision it read.
 - **The test message** (`core/src/mail/test-message.ts`) is fixed text, sent through whichever source
   is in use to the owner's own verified sign-in address, at most 3 an hour. Its attempt is recorded
   durably before the relay is reached (`settings.mail.test`), through the same durable append as a

@@ -5,13 +5,28 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Settings → Email (ADR 0107, slice S5c)
+
+**For operators: check that no installed module is named `email`.** `email` is now a reserved
+module id, and a module with it stops the API from starting (`MODULE_ID_RESERVED`); remove or rename
+it before upgrading. The platform owner now finds **Settings → Email** after Branding: set up the
+mail server, port, security, username and password (never shown again once saved) and the sender,
+remove them with a confirmation, and send a test message to their own address, which reports whether
+the mail server **accepted** it, not whether it arrived. Settings the server sets (`EKKLESIA_SMTP_*`)
+are shown read-only. A change that couldn't be finished, or settings restored without their record,
+keep email off until the owner discards or confirms them on that page. The Settings landing page says
+whether email is being sent.
+
+No migration, permission or audit action changes. The module contract changes only by the reserved
+id.
+
 ## Settings → Email's API (ADR 0107, slice S5b)
 
 **For operators:** nothing to do. The API adds the platform owner's routes for Dashboard mail
 (`/api/v1/installation/mail`, with `test` and `discard`): save, change and remove the relay without a
 restart, and send a fixed test message to the owner's own verified address, at most 3 an hour. A
 test reports whether the mail server **accepted** the message, not whether it reached the inbox. The
-Dashboard page that uses them follows separately. Host-configured mail (`EKKLESIA_SMTP_*`) still takes
+Dashboard page that uses them is S5c's, above. Host-configured mail (`EKKLESIA_SMTP_*`) still takes
 precedence and is shown read-only. When the owner sets no sender name, Dashboard mail sends as the
 church's name once one is set, and with the address alone otherwise.
 
