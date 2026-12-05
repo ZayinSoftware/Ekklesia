@@ -91,10 +91,10 @@ export type HostProtocolErrorCode =
   | "DISPLAY_ACCESS_DENIED";
 
 const errorMessages: Readonly<Record<HostProtocolErrorCode, string>> = Object.freeze({
-  HOST_ACCESS_DENIED: "You do not have access to the Ekklesia Dashboard.",
-  HOST_REQUEST_FAILED: "Ekklesia could not be reached.",
-  HOST_RESPONSE_INVALID: "Ekklesia returned a response this host does not understand.",
-  HOST_UNAUTHENTICATED: "You need to sign in to Ekklesia to use this page.",
+  HOST_ACCESS_DENIED: "You do not have access to this Dashboard.",
+  HOST_REQUEST_FAILED: "The server could not be reached.",
+  HOST_RESPONSE_INVALID: "The server returned a response this page does not understand.",
+  HOST_UNAUTHENTICATED: "You need to sign in to use this page.",
   MODULE_API_PATH_INVALID: "A module asked for a path outside its own API.",
   MODULE_REALTIME_CHANNEL_INVALID: "A module asked for an invalid live channel.",
   DISPLAY_ACCESS_DENIED: "You do not have access to this display.",

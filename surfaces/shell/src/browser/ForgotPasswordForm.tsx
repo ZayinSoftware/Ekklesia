@@ -30,8 +30,8 @@ export function ForgotPasswordForm(props: ForgotPasswordFormProps): ReactElement
         testId="host-forgot-password-sent"
       >
         <p style={authStyles.introduction}>
-          If an Ekklesia account exists for that address, a message with a link to choose a new
-          password is on its way. The link expires in one hour.
+          If an account exists for that address, a message with a link to choose a new password is
+          on its way. The link expires in one hour.
         </p>
         <button
           data-testid="forgot-return-to-sign-in"
@@ -52,8 +52,7 @@ export function ForgotPasswordForm(props: ForgotPasswordFormProps): ReactElement
       testId="host-forgot-password"
     >
       <p style={authStyles.introduction}>
-        Enter the email address for your Ekklesia account and we will send a link to choose a new
-        password.
+        Enter the email address for your account and we will send a link to choose a new password.
       </p>
       <form
         aria-busy={pending}
