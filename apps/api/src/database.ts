@@ -32,6 +32,10 @@ import {
 import { createDeviceDrizzleView, type DeviceDrizzleDatabase } from "@ekklesia/core/devices";
 import { createIdentityDrizzleView, type IdentityDrizzleDatabase } from "@ekklesia/core/identity";
 import {
+  createInstallationDrizzleView,
+  type InstallationDrizzleDatabase,
+} from "@ekklesia/core/installation";
+import {
   type AccountEventSubscription,
   createAccountStatusLookup,
   createModuleConfigurationView,
@@ -53,6 +57,8 @@ export interface ApiDatabaseHandle {
   readonly devices: DeviceDrizzleDatabase;
   readonly dashboard: DashboardDrizzleDatabase;
   readonly identity: IdentityDrizzleDatabase;
+  /** The church's name and branding (ADR 0102 §9). */
+  readonly installation: InstallationDrizzleDatabase;
   readonly module: ModuleDatabase;
   /** Builds one ABI-v1 executor attributed to exactly one module, over this handle's shared pool. */
   readonly moduleExecutor: (moduleId: ModuleId) => ModuleDatabaseExecutor;
@@ -186,6 +192,7 @@ export function createApiDatabase(
     devices: createDeviceDrizzleView(pool),
     dashboard: createDashboardDrizzleView(pool),
     identity: createIdentityDrizzleView(pool),
+    installation: createInstallationDrizzleView(pool),
     module: createModuleDatabaseView(pool),
     moduleExecutor: (moduleId: ModuleId) => createModuleDatabaseExecutor(pool, { moduleId }),
     moduleConfiguration: createModuleConfigurationView(pool),
