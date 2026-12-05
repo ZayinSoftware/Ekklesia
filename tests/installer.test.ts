@@ -66,6 +66,8 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
         "issue-routing-certificate.sh",
         "provision-database.sh",
         "remove-superuser-password.sh",
+        "storage-encryption-report.sh",
+        "storage-encryption.sh",
       ].sort(),
     );
   });
@@ -213,7 +215,9 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     expect(code).toContain('command docker "$@" {lock_fd}>&-');
     for (const line of code.split("\n")) {
       if (/(?:^|\s)(?:sh|bash) "\$scripts_directory\//u.test(line)) {
-        expect(line).toMatch(/without_lock (?:sh|bash) "\$scripts_directory\/|\{lock_fd\}>&-/u);
+        expect(line).toMatch(
+          /without_lock (?:timeout "\$[A-Z_]+" )?(?:sh|bash) "\$scripts_directory\/|\{lock_fd\}>&-/u,
+        );
       }
     }
   });
@@ -666,6 +670,35 @@ describe("searching command output in the installer test (#352)", () => {
   });
 });
 
+/**
+ * A compatibility fixture's golden.txt as this installer prints it: since S10c, `migrate` mounts the
+ * installation report read-only (ADR 0102 §16, D4), in resources.yaml and so in the compose step's
+ * inputs. That is the one difference a fixture allows. The next run rewrites resources.yaml; `migrate`
+ * never runs as a service, so no container is recreated (scripts/test-installer.sh, "an installation
+ * from before the report"). `count` is how many `migrate` definitions the fixture prints.
+ */
+function withReportMount(golden: string, count: number): string {
+  const migrate =
+    /^( {2}migrate:\n {4}labels:\n {6}org\.ekklesia\.install\.id: "[^"\n]+"\n {6}org\.ekklesia\.install\.instance: "([^"\n]+)"\n {4}deploy:\n {6}resources:\n {8}limits:\n {10}cpus: "1\.0"\n {10}memory: 768M\n)/gmu;
+  expect(golden.match(migrate)).toHaveLength(count);
+  return golden.replaceAll(
+    migrate,
+    (_, definition: string, instance: string) =>
+      `${definition}${[
+        "    environment:",
+        "      EKKLESIA_INSTALLATION_REPORT_FILE: /run/ekklesia/report/installation-report.json",
+        "    volumes:",
+        "      - type: bind",
+        `        source: <work>/state/${instance}/report`,
+        "        target: /run/ekklesia/report",
+        "        read_only: true",
+        "        bind:",
+        "          create_host_path: false",
+        "",
+      ].join("\n")}`,
+  );
+}
+
 describe("an installation made before S3a, re-run by this installer (ADR 0102 S3)", () => {
   it("computes every same-origin setting, input and Compose argument as main's installer did before S3a", async () => {
     const fixture = path.join(repositoryRoot, "tests", "fixtures", "installer-same-origin");
@@ -680,7 +713,10 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
     // golden.txt is what the installer on main before S3a (5dc516a) printed from the same inputs. A
     // difference means an installation made before S3a would have its settings, its steps' inputs, or
     // its Compose project changed by the next run, with no networking answer given.
-    expect(stdout).toBe(await readFile(path.join(fixture, "golden.txt"), "utf8"));
+    //
+    // One difference is intended, and is the only one allowed: `migrate`'s report mount (withReportMount).
+    const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
+    expect(stdout).toBe(withReportMount(golden, 2));
   });
 });
 
@@ -698,8 +734,10 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
     // golden.txt is what the installer on main at 569ba12 (S3a part 1) printed from the same inputs and
     // the `network` file it recorded. A difference means an installation made with PROXY=existing would
     // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
-    // by the next run.
-    expect(stdout).toBe(await readFile(path.join(fixture, "golden.txt"), "utf8"));
+    // by the next run. The one difference allowed is `migrate`'s report mount (withReportMount), once
+    // for each instance.
+    const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
+    expect(stdout).toBe(withReportMount(golden, 2));
   });
 });
 
@@ -1031,24 +1069,33 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
   });
 
   it("needs a Docker daemon on this host, with this host's ids, shown through a bind mount", async () => {
-    const run = (seen: string) =>
+    const run = (seen: string, kernel = "") =>
       withInstaller(
         [
           `checkout=${JSON.stringify(repositoryRoot)}; etc_root="$WORK"; instance=main; routing_gid=4242`,
           "chgrp() { :; }",
-          // The daemon's view of the probe: its owner and group, then its content.
-          `docker() { local a mount=""; for a in "$@"; do [[ "$a" != *:/probe:ro ]] || mount="\${a%%:*}"; done; printf '%s\\n' ${JSON.stringify(seen)}; cat "$mount/nonce"; }`,
+          // The daemon's kernel, from a container without the probe; with it, the daemon's view of the
+          // probe: its owner and group, then its content.
+          `docker() { printf '%s\\n' "$*" >>"$WORK/runs"; local a mount=""; for a in "$@"; do [[ "$a" != type=bind,source=*,target=/probe,readonly ]] || { mount="\${a#type=bind,source=}"; mount="\${mount%,target=*}"; }; done; if [[ -z "$mount" ]]; then ${kernel ? `printf '%s\\n' ${JSON.stringify(kernel)}` : "cat /proc/sys/kernel/random/boot_id"}; else printf '%s\\n' ${JSON.stringify(seen)}; cat "$mount/nonce"; fi; }`,
           "require_local_docker && echo local",
           'ls -A "$WORK" | grep -c docker-probe || true',
+          'grep -c -- "--pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges --label org.ekklesia.install.instance=main " "$WORK/runs"',
         ].join("\n"),
       );
-    expect(await run("0:4242")).toEqual({ code: 0, output: "local\n0\n" });
+    // Both probe containers: the kernel's, then the file's, each pulling the pinned image if missing.
+    expect(await run("0:4242")).toEqual({ code: 0, output: "local\n0\n2\n" });
     // Another group across the boundary, or another owner (ids remapped): refused, and the probe removed.
     for (const seen of ["0:0", "100000:4242"]) {
       const refused = await run(seen);
       expect(refused.code, seen).toBe(1);
-      expect(refused.output).toContain("PROXY=other needs the Docker daemon on this host");
+      expect(refused.output).toContain(
+        "PROXY=other needs the Docker daemon on this host, with this host's user and group ids: a file this run wrote did not read back the same",
+      );
     }
+    // Another kernel: refused before any file is written for it.
+    const remote = await run("0:4242", "0b5e1c4a-3f2d-4e6b-9a8c-7d6e5f4a3b2c");
+    expect(remote.code).toBe(1);
+    expect(remote.output).toContain("it runs on another kernel (a remote daemon)");
   });
 
   it("refuses, in private mode, a proxy on this host listening on a public address: TCP or UDP, on 80, 443 or PROXY_PORTS", async () => {
