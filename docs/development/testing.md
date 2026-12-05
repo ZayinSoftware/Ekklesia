@@ -1675,11 +1675,15 @@ versions, manifest inspection, release directory, manifest bytes, the pack hook)
 [Releases and the public package train](releases.md).
 
 `pnpm test:package-publication` (the CI `package-publication` job, given the `package-release` job's
-artifact) publishes a release train to a disposable Gitea 1.27.2 with Docker, never the real
-registry, and proves the publication tool: byte-identical round trips, anonymous reads, refused
-unauthorized publishing, partial-train recovery, the hard stop on a burned version, and dist-tag
-convergence (`tests/package-publication.integration.ts`). The tool's own rules are unit-tested in
-`tests/package-publication.test.ts`, part of `pnpm verify`.
+artifact) runs the publication tool's phases with the real npm 11.21.3 through the npm staging shim
+and a disposable, offline Verdaccio 6.11.4 (Docker), never the real registry: the first publication
+with the stage-only token, an interrupted run resumed from its evidence, a partial approval, the
+placeholders' deprecation, trusted publishing, `latest` moving forward only and never to a
+pre-release, the hard stop on a spent version, a submission the run did not record, and the release
+workflow's own invocation (`tests/package-publication.integration.ts`). The tool's own rules are
+unit-tested with a stand-in npm and registry in `tests/package-publication.test.ts`, part of
+`pnpm verify`. Both scripts share `scripts/lib/npm-staging/registry.sh`, which fetches the pinned npm
+and starts Verdaccio.
 
 `pnpm test:npm-staging` (a step of the same CI job) proves the npm registry the GitHub-native release
 tooling will publish to ([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)

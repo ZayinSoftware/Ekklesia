@@ -40,8 +40,9 @@ name: Release Ekklesia
 #                    left unable to run on this release; empty refuses such a release (#153).
 #
 # Credentials (see docs/development/releases.md):
-#   EKKLESIA_PACKAGES_PUBLISH_TOKEN  required: the publisher account's write:package token. Only the
-#                                    "Publish the packages" step receives it.
+#   NPM_STAGE_TOKEN                  the first publication only (ADR 0108 §7): the one-day, stage-only
+#                                    npm token. Only the "Publish the packages" step receives it. Every
+#                                    later release uses npm trusted publishing, with no token at all.
 #   EKKLESIA_RELEASE_TOKEN           optional: a token with write:repository for pushing the release
 #                                    branch and tag and managing the release, used instead of the job
 #                                    token when the job token cannot. It is never given push access to
@@ -198,6 +199,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      # npm trusted publishing and Sigstore provenance both sign with the job's own ID token.
+      id-token: write
     steps:
       # Trusted scripts from main. The release commit differs from main only by the version edit,
       # which `record` verifies again before it pushes anything.
@@ -225,25 +228,45 @@ jobs:
           RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
         run: node scripts/release.ts record
 
-      # The tool validates the whole train against its manifest, that manifest against the gate's,
-      # its version against the request, and its revision against the release commit, before it
-      # sends anything; then publishes, verifies every package byte for byte, and moves `latest` last.
-      # A rerun publishes only what is missing and never replaces a package.
+      # Staged publishing (ADR 0108 §5 to §9). The tool validates the whole train against its manifest,
+      # that manifest against the gate's, its version against the request, and its revision against
+      # the release commit, before it sends anything. It stages every package with provenance and
+      # waits while the maintainer approves them on npmjs.com with two-factor authentication; nothing
+      # is public before that. It then verifies every package byte for byte, anonymously, and moves
+      # `latest` forward only, never to a pre-release. A rerun stages only what is neither published
+      # nor already staged, and never replaces a package. Until the staging evidence is kept in the
+      # draft release, a rerun after an interrupted stage stops at the submission it cannot see
+      # (exit 4); a run still waiting for approval ends with exit 75 and resumes when run again.
       - name: Publish the packages
         env:
-          EKKLESIA_PACKAGES_PUBLISH_TOKEN: ${{ secrets.EKKLESIA_PACKAGES_PUBLISH_TOKEN }}
+          NPM_STAGE_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
           MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
           TRAIN_VERSION: ${{ needs.prepare.outputs.version }}
           TRAIN_REVISION: ${{ needs.prepare.outputs.commit }}
+          CLASSIFICATION: ${{ inputs.prerelease && 'prerelease' || 'release' }}
         run: |
-          node scripts/publish-package-train.ts \
-            --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)" \
-            --registry "$EKKLESIA_PACKAGES_REGISTRY" \
-            --version "$TRAIN_VERSION" \
-            --revision "$TRAIN_REVISION" \
-            --manifest-sha256 "$MANIFEST_SHA256" \
-            --record publication-record.json \
-            --require-public-read
+          train=(
+            --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)"
+            --registry "$EKKLESIA_PACKAGES_REGISTRY"
+            --version "$TRAIN_VERSION"
+            --revision "$TRAIN_REVISION"
+            --manifest-sha256 "$MANIFEST_SHA256"
+          )
+          # The first publication holds the stage-only token; every later one uses trusted publishing.
+          if [ -n "$NPM_STAGE_TOKEN" ]; then
+            auth=(--auth token)
+            placeholders=(--deprecate-placeholders)
+          else
+            auth=(--auth oidc)
+            placeholders=()
+          fi
+          node scripts/publish-package-train.ts stage "${train[@]}" "${auth[@]}" \
+            --out staging-evidence.json
+          node scripts/publish-package-train.ts await "${train[@]}" \
+            --evidence staging-evidence.json --out staging-evidence.json --timeout-seconds 900
+          node scripts/publish-package-train.ts verify "${train[@]}" --out publication-record.json
+          node scripts/publish-package-train.ts promote "${train[@]}" "${auth[@]}" \
+            --classification "$CLASSIFICATION" "${placeholders[@]}" --out promotion-record.json
 
       # Verifies every package and artifact again, tags the verified commit, publishes the release,
       # and reports success only when every required output is in place.
@@ -259,6 +282,7 @@ jobs:
           path: |
             release-prepared/release-report.json
             publication-record.json
+            promotion-record.json
           if-no-files-found: error
           retention-days: 90
 

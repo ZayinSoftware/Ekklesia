@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# The package train publication proof (ADR 0053), against a disposable Gitea of the same version as
-# the real registry, never the real one: the publication tool publishes one exact release train,
-# and the suite proves the round trip, partial-train recovery, the hard stop on a burned version,
-# dist-tag convergence, and that the registry's public owner serves packages anonymously while only
-# the publisher team may publish.
+# The package train publication proof (ADR 0053, ADR 0108 §5 to §9), never against the real
+# registry: the publication tool stages, waits for approval, verifies and promotes release trains
+# with the real npm CLI, pinned by its published sha512, through the npm staging shim in front of a
+# disposable, offline Verdaccio. The suite proves the first publication with the stage-only token,
+# resuming an interrupted run, a partial approval, the placeholders' deprecation, trusted
+# publishing, `latest` moving forward only, the hard stop on a spent version, a submission the run
+# did not record, and the release workflow's own invocation of every phase.
 #
 #   bash scripts/test-package-publication.sh [--release <release directory>]
 #
-# With --release, it publishes that release (CI hands it the package-release job's artifact).
-# Without, it builds one from a worktree of HEAD, so local changes to the tool are tested against a
-# release of the committed packages.
+# With --release, the workflow invocation stages that release (CI hands it the package-release
+# job's artifact). Without, it builds one from a worktree of HEAD, so local changes to the tool are
+# tested against a release of the committed packages.
 set -Eeuo pipefail
 
 repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,6 +23,8 @@ source "$repository_root/scripts/lib/compose-job-network.sh"
 source "$repository_root/scripts/lib/compose-diagnostics.sh"
 # shellcheck source=scripts/lib/ci-project.sh
 source "$repository_root/scripts/lib/ci-project.sh"
+# shellcheck source=scripts/lib/npm-staging/registry.sh
+source "$repository_root/scripts/lib/npm-staging/registry.sh"
 
 fail() {
   echo "package publication proof failed: $*" >&2
@@ -42,23 +46,16 @@ command -v docker >/dev/null || fail "Docker is required"
 docker compose version >/dev/null 2>&1 || fail "Docker Compose is required"
 compose_job_network_initialize || fail "the current Docker job container could not be identified"
 
-project="$(ci_project_name package-registry)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/ekklesia-package-publication-XXXXXX")"
 worktree="$work/release-checkout"
-
-if [[ "$COMPOSE_JOB_NETWORK_RUNNING_IN_CONTAINER" == "true" ]]; then
-  export GITEA_PORT="0" GITEA_ROOT_URL="http://gitea:3000/"
-else
-  GITEA_PORT="$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')"
-  export GITEA_PORT GITEA_ROOT_URL="http://127.0.0.1:$GITEA_PORT/"
-fi
-compose=(docker compose --project-name "$project" --file scripts/lib/package-registry.compose.yaml)
+project="$(ci_project_name package-publication)"
+npm_staging_compose=(docker compose --project-name "$project" --file "$NPM_STAGING_COMPOSE_FILE")
+npm_staging_prepare
 
 cleanup() {
   local exit_status=$?
   trap - EXIT INT TERM
-  compose_job_network_disconnect || exit_status=1
-  "${compose[@]}" down --volumes --remove-orphans --timeout 10 >/dev/null 2>&1 || exit_status=1
+  npm_staging_stop || exit_status=1
   if [[ -d "$worktree" ]]; then
     git -C "$repository_root" worktree remove --force "$worktree" >/dev/null 2>&1 || true
   fi
@@ -70,7 +67,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [[ -z "$release" ]]; then
-  echo "==> Building a release of HEAD to publish"
+  echo "==> Building a release of HEAD to stage"
   store="$(dirname "$(pnpm store path)")"
   git worktree add --detach --quiet "$worktree" HEAD
   (cd "$worktree" && pnpm install --offline --frozen-lockfile --store-dir "$store" --reporter=silent)
@@ -79,58 +76,17 @@ if [[ -z "$release" ]]; then
 fi
 release="$(cd "$release" && pwd)"
 
-# Masked in any Compose diagnostics below.
-COMPOSE_DIAGNOSTICS_SECRETS=()
+echo "==> Fetching npm $NPM_STAGING_NPM_VERSION and checking it against its published integrity"
+npm_staging_fetch_npm "$work"
 
-echo "==> Starting a disposable Gitea 1.27.2"
-"${compose[@]}" config --quiet || fail "the disposable registry's configuration is invalid"
-if ! up_output="$("${compose[@]}" up --detach --wait --wait-timeout 180 gitea 2>&1)"; then
-  compose_report_not_ready "$up_output" "${compose[@]}"
-  fail "the disposable Gitea did not become ready"
-fi
-if [[ "$COMPOSE_JOB_NETWORK_RUNNING_IN_CONTAINER" == "true" ]]; then
-  compose_job_network_connect gitea "${compose[@]}" || fail "the job could not join the registry's network"
-fi
-origin="${GITEA_ROOT_URL%/}"
+echo "==> Starting a disposable, offline Verdaccio 6.11.4 with its one publishing account"
+npm_staging_start
 
-admin_password="admin-$RANDOM$RANDOM$RANDOM-$RANDOM"
-publisher_password="publisher-$RANDOM$RANDOM$RANDOM-$RANDOM"
-outsider_password="outsider-$RANDOM$RANDOM$RANDOM-$RANDOM"
-"${compose[@]}" exec -T -u git gitea gitea admin user create --admin --username ekklesia-admin \
-  --password "$admin_password" --email admin@example.invalid --must-change-password=false >/dev/null
-
-api() {
-  local method="$1" path="$2" body="${3:-}" auth="${4:-ekklesia-admin:$admin_password}"
-  curl -fsS -X "$method" -u "$auth" -H "Content-Type: application/json" \
-    ${body:+--data "$body"} "$origin/api/v1$path"
-}
-
-echo "==> Creating public package owners, the publisher team, and an outsider"
-for user in publisher outsider; do
-  password_variable="${user}_password"
-  api POST /admin/users "{\"username\":\"$user\",\"password\":\"${!password_variable}\",\"email\":\"$user@example.invalid\",\"must_change_password\":false}" >/dev/null
-done
-owners=(Zayin ekklesia-burned-version ekklesia-tag-retry ekklesia-artifact-layout)
-for owner in "${owners[@]}"; do
-  api POST /orgs "{\"username\":\"$owner\",\"visibility\":\"public\"}" >/dev/null
-  team="$(api POST "/orgs/$owner/teams" '{"name":"package-publishers","includes_all_repositories":false,"can_create_org_repo":false,"units":["repo.packages"],"units_map":{"repo.packages":"write"}}' |
-    node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0, "utf8")).id))')"
-  api PUT "/teams/$team/members/publisher" >/dev/null
-done
-token_for() {
-  local user="$1" password="$2"
-  api POST "/users/$user/tokens" "{\"name\":\"publish-$RANDOM\",\"scopes\":[\"write:package\"]}" "$user:$password" |
-    node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).sha1)'
-}
-publish_token="$(token_for publisher "$publisher_password")"
-outsider_token="$(token_for outsider "$outsider_password")"
-
-echo "==> Publishing the release train to it"
-EKKLESIA_TEST_REGISTRY_ORIGIN="$origin" \
+echo "==> Staging, approving, verifying and promoting release trains through the staging shim"
+EKKLESIA_TEST_VERDACCIO_ORIGIN="$npm_staging_origin" \
+EKKLESIA_TEST_VERDACCIO_TOKEN="$npm_staging_token" \
+EKKLESIA_TEST_NPM_CLI="$npm_staging_npm_cli" \
 EKKLESIA_TEST_RELEASE="$release" \
-EKKLESIA_TEST_PUBLISH_TOKEN="$publish_token" \
-EKKLESIA_TEST_OUTSIDER_TOKEN="$outsider_token" \
-EKKLESIA_TEST_OWNERS="${owners[*]}" \
   pnpm exec vitest run --config vitest.packages.integration.config.ts
 
 echo "Package publication proof passed."
