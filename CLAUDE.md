@@ -31,15 +31,16 @@ These boundaries are enforced by `pnpm boundaries` (`scripts/check-boundaries.ts
 documented. Read `docs/architecture/repository-boundaries.md` and
 `docs/architecture/platform-architecture.md` before proposing any change that crosses a layer.
 
-## Product direction lives beside this repository
+## Product direction lives in `docs/product/`
 
-The current roadmap and product/interface design contract are `ROADMAP.md` and `DESIGN.md` in the
-parent development directory (`../ROADMAP.md` and `../DESIGN.md` from a checkout in the standard
-`~/development/ekklesia/` layout). They are deliberately **not** committed here; do not copy them into
-this repository to make them available. They are authoritative for product direction: read the
-relevant stages and sections before designing a change. If this repository's documentation disagrees
-with them, flag the conflict, correct the repository-local documentation where appropriate, and never
-silently follow the stale text. Architectural decisions still change only through ADRs (below).
+The product documents are in `docs/product/`: `PRINCIPLES.md` (the product principles), `DESIGN.md`
+(the product-wide design and interface standards), and `ROADMAP.md` (the product's direction, stages,
+and intended functionality). Each is authoritative within its domain: read the relevant stages and
+sections before designing a change. If this repository's other documentation disagrees with them,
+flag the conflict, correct the repository-local documentation where appropriate, and never silently
+follow the stale text. Architectural decisions still change only through ADRs (below), and a
+product-document change never silently supersedes an accepted ADR. They change only in reviewed pull
+requests. A citation such as `DESIGN.md §4` or `ROADMAP §23`, in an ADR or in code, means these files.
 
 Rules from those documents that every change here must respect:
 
@@ -77,7 +78,8 @@ At minimum, read the current versions of:
 - `docs/architecture/decisions/README.md` and every ADR relevant to your change
 - `docs/architecture/platform-architecture.md` and `docs/architecture/repository-boundaries.md`
 - `README.md` (current platform status — what is and is not implemented)
-- `../ROADMAP.md` and `../DESIGN.md` (current product direction; see above)
+- `docs/product/ROADMAP.md`, `docs/product/DESIGN.md`, and `docs/product/PRINCIPLES.md` (current
+  product direction; see above)
 - `docs/development/repository-workflow.md` and `docs/development/testing.md`
 - `CONTRIBUTING.md`
 
@@ -93,15 +95,20 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   `git fetch --prune --tags` and branch from `origin/main`, never from whatever is checked out.
   Publishing is disabled until GitHub-native publishing is ready (ADR 0105 §3).
 - One branch per PR, off an up-to-date `origin/main`. Never commit or push directly to `main`, never
-  merge your own PR, and never change branch-protection settings.
+  merge a PR, and never change branch-protection settings. `main` merges only through its merge
+  queue (ADR 0110). Add a PR to the queue only as ADR 0110 §4 allows: the maintainer has approved its
+  latest commit, every required check passed on it, nobody asked to hold it, and its overlap review is
+  done. GitHub performs the merge. Never use a bypass and never move a PR to the front of the queue.
 - Independent tasks may run concurrently; dependencies decide the order, not a limit on open PRs
   (ADR 0106). Work each PR in **its own Git worktree and branch**, never one another thread is
   using. Before changing shared files, contracts, migrations, deployment infrastructure, or CI
   workflows, coordinate with any other thread that changes them; a shared interface has one owner
-  and one implementation. Before a PR merges, fetch `main`, bring it into the branch when it has
-  advanced, resolve and review every overlap, and get the complete required CI suite passing on the
-  resulting commit (ADR 0106 rule 5). How many tasks run at once follows CI, resource, and review
-  capacity. This governs scheduling only: it authorizes no work (Stage 2.6's module implementation
+  and one implementation. Before a PR enters the merge queue, fetch `main` and review its
+  overlaps with everything merged since the branch last took `main` and with every PR ahead of it in
+  the queue; where they overlap, wait for the other to merge, bring `main` into the branch, and
+  resolve and review them. The queue then runs the complete required CI suite on the resulting
+  commit (ADR 0106 rule 5, as ADR 0110 §3 meets it). How many tasks run at once follows CI, resource,
+  and review capacity. This governs scheduling only: it authorizes no work (Stage 2.6's module implementation
   still waits for Stage 2.5a to be complete and released), and every security, review,
   verification, and release requirement here still applies.
 - Never create or push a release tag, and never start the `Release Ekklesia` workflow. A release is

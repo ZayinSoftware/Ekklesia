@@ -95,7 +95,7 @@
   The interactive prompts are verified in S11's attended exit proof. #348 (listing module storage
   NUL-separated) is non-blocking hardening. **S3, proxy and TLS, is in progress**
   ([ADR 0104](../architecture/decisions/0104-installer-networking-proxy-paths-and-exposure.md),
-  Proposed):
+  Accepted 2026-12-05; S3 is not complete):
   - S3a part 1 (PR #359, on the former host) gave the installer `PROXY=none` and `PROXY=existing`,
     same and split origins, host names of their own, and explicit public exposure;
   - part 2a adds the installation's own routing service and `PROXY=other`, a proxy on the host
@@ -126,9 +126,10 @@
 
   S0 gates no remaining slice. Encryption, backup verification, audit integrity and 2.5b's activation
   requirements are unchanged.
-- **Parallel development tracks, decided 2026-12-01** (the workspace ROADMAP's §23; #303). Once Stage
-  2.5a is complete and released:
-  - **Track A, this plan:** M4–M9, then Stage 2.5b, then the 0.3.0 gates, then Stage 3;
+- **Parallel development tracks, decided 2026-12-01** ([ROADMAP §23](../product/ROADMAP.md);
+  #303). Once Stage 2.5a is complete and released:
+  - **Track A, this plan:** M4–M9, then Stage 2.5b, then Stage 1's completion milestone (the
+    Dashboard module installer, ROADMAP §5; decided 2026-12-05), then the 0.3.0 gates, then Stage 3;
   - **Track B, outside this plan:** operational modules and supporting infrastructure, built against
     the latest published compatible Core release. In priority order: Signage; the Site Node and Fleet
     Agent; Production; People; Roster; Calendar; Announcements. People comes before Roster.
@@ -308,8 +309,8 @@ M9  Stage 2 exit verification (58)  ─►  Stage 2.5b: keys, kit, inventory, dr
 
 ### The planned interruption after M3
 
-Approved on #303 (2026-11-29). Parallel tracks were decided on 2026-12-01 (the workspace ROADMAP's
-§23). The execution order is now:
+Approved on #303 (2026-11-29). Parallel tracks were decided on 2026-12-01 ([ROADMAP
+§23](../product/ROADMAP.md)). The execution order is now:
 
 ```text
 M0–M3 (complete)
@@ -318,6 +319,7 @@ M0–M3 (complete)
   ─► then, in parallel:
        Track A (this plan): M4 resumes at task 20 ─► M5–M9 as above
                             ─► Stage 2.5b: governance establishment and protected-data activation
+                            ─► Stage 1's completion milestone: the Dashboard module installer
                             ─► the 0.3.0 gates (task 59, #153) ─► Stage 3
        Track B (outside this plan): Signage ─► Site Node and Fleet Agent ─► Production
                             ─► People ─► Roster ─► Calendar ─► Announcements,
@@ -1853,7 +1855,7 @@ in 2.5b. Nothing that was in Stage 2.5 is dropped.
 | Audit | Store, sealing, signing, local checkpoint file, reading, alerts | **Off-host anchors**, the signing-key fingerprint in the kit, digest setup | **Both.** 2.5a: off-host anchors, kept apart from database backups, and the signing key's own attended backup (ADR 0102 §11, §14; decided 2026-11-30). 2.5b: the fingerprint in the kit, and digest setup |
 | Encryption | Every primitive, built and tested, **dormant** | **Root-key generation, the recovery kit with two recorded copies, the key directory, the key-set backup**, then **activation** | **2.5b** |
 | Destroyed-key ledger | Chain, copies, reconciliation, crash safety (task 51) | Replication to the key-set backup destination | **2.5b** |
-| Backups | — | Backup tooling, the **backup inventory**, external-backup declarations, erasure verification against it | **Both.** 2.5a: operational backups of the database (under the roles, in `database-trust-boundaries.md` §10.3's order) and of object storage, designed so 2.5b adds the inventory without replacing them; **encrypted before they leave the machine** (key kept off the box) and **stored off the control server on the church NAS**, which copies them offsite to Google Drive (owner, #303). The storage's own protections (deletion protection, redundancy, offsite retention, capacity, monitoring) are the installation operator's, reported by Doctor as verified, operator-confirmed, known absent or unverified (ADR 0103). 2.5b: the inventory, external-backup declarations, erasure verification |
+| Backups | — | Backup tooling, the **backup inventory**, external-backup declarations, erasure verification against it | **Both.** 2.5a: operational backups of the database (under the roles, in `database-trust-boundaries.md` §10.3's order) and of object storage, designed so 2.5b adds the inventory without replacing them; **encrypted before they leave the machine** (key kept off the box) and **stored off the control server, on operator-managed off-host backup storage**, with an independently retained offsite copy (owner, #303). The storage's own protections (deletion protection, redundancy, offsite retention, capacity, monitoring) are the installation operator's, reported by Doctor as verified, operator-confirmed, known absent or unverified (ADR 0103). 2.5b: the inventory, external-backup declarations, erasure verification |
 | Restore and drills | Restore detection in the audit (task 12) and event log (task 10) | The restore procedure and drill command (ADR 0081 slice 7) | **Both.** 2.5a: a verified restore procedure for operational data, **proven onto a different machine** from the one backed up (owner, #303). 2.5b: the drill command, and restores of protected data with and without the kit |
 | Database roles | Owner and runtime roles in development, CI, and the reference deployment (ADR 0084 P1a and P1b, merged); the audit's strict form and its worker process under the sealer role (P2 and P4, implemented) | The installer provisions them, and activation refuses a superuser runtime (ADR 0084 P5) | **Both.** 2.5a: the installer provisions the owner, runtime, sealer, and backup roles (P5's §10.4 scope). 2.5b: activation records prerequisite 5. **P3 is complete** (PR #321, 2026-12-01), before the installer (ADR 0102) |
 | Storage encryption | — | The installer's check, reported as *confirmed* or *cannot be confirmed* | **Both.** 2.5a: the check is reported. 2.5b: its result is recorded for activation |
@@ -2467,7 +2469,7 @@ come early, task 49's ADR amendment, before tasks 9 and 25.
 
 ## 11. Changes to the product documents
 
-**Authority** (the maintainer, review of #269, 2026-11-26). The workspace product documents are
+**Authority** (the maintainer, review of #269, 2026-11-26). The product documents are
 authoritative within their own domains:
 - `PRINCIPLES.md`: the product principles;
 - `DESIGN.md`: the product-wide design standards;
@@ -2477,11 +2479,11 @@ Accepted ADRs govern architectural decisions. This plan governs implementation s
 dependencies, and acceptance criteria. A product-document change never silently supersedes an
 accepted ADR: a conflict between them needs an explicit, reviewed decision.
 
-**Where they are kept.** The product documents are not in any repository. They live in the parent
-development directory, and this repository's `CLAUDE.md` says they are "deliberately not committed
-here" and must not be copied in. No repository in the `Zayin` organization holds them either. They
-have no version history and are not in the documentation mirror. That is a limitation of how they
-are kept, not a reason to discount their authority.
+**Where they are kept.** Since 2026-12-04 (the maintainer's decision), the product documents are in
+this repository, in [`docs/product/`](../product/README.md), and change through reviewed pull
+requests like any other file. Before then they were kept outside every repository, in the parent
+development directory, with no version history; that was a limitation of how they were kept, never a
+reason to discount their authority.
 
 **This table** lists each product-document change this plan depends on, beside the
 version-controlled record of the decision behind it, so that the decision, its history, and its

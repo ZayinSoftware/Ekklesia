@@ -117,21 +117,27 @@ export function requirePermission(
       return sanitizedDenial(c, 403, "AUTHORIZATION_DENIED");
     }
 
-    c.set(PRINCIPAL_CONTEXT_KEY, principal);
+    setAuthorizedPrincipal(c, principal);
     await next();
     return;
   };
 }
 
-/** Reads the principal a preceding `requirePermission` middleware already resolved and verified.
- * Throws (a route-wiring bug, not a runtime condition) if called on a route this middleware never
- * protected. */
+/** Reads the principal a preceding `requirePermission` (or `requirePlatformOwner`) middleware
+ * already resolved and verified. Throws (a route-wiring bug, not a runtime condition) if called on a
+ * route neither protected. */
 export function getAuthorizedPrincipal(c: Context): EkklesiaPrincipal {
   const principal = c.get(PRINCIPAL_CONTEXT_KEY) as EkklesiaPrincipal | undefined;
   if (!principal) {
-    throw new Error("getAuthorizedPrincipal called outside a requirePermission-protected route.");
+    throw new Error("getAuthorizedPrincipal called outside an authorization-protected route.");
   }
   return principal;
+}
+
+/** Stores the principal a gate has just authorized, for `getAuthorizedPrincipal`. Only the API's own
+ * authorization middleware calls it, after its check passed. */
+export function setAuthorizedPrincipal(c: Context, principal: EkklesiaPrincipal): void {
+  c.set(PRINCIPAL_CONTEXT_KEY, principal);
 }
 
 /**

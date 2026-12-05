@@ -155,6 +155,7 @@ async function applyCoreMigrations(database: RestrictedDatabase): Promise<void> 
       "core:0023_relationship_grants",
       "core:0024_account_identifier_alignment",
       "core:0025_installation_identity_branding",
+      "core:0026_security_audit_mail_applied",
     ]);
     await applyModuleMigrations({
       aggregate,
@@ -245,6 +246,22 @@ describe.sequential("live Core account store", () => {
 
   it("answers undefined for a person who does not exist", async () => {
     expect(await store.readAccount(nobody)).toBeUndefined();
+  });
+
+  it("reads a person's sign-in address for the test message only while it is verified", async () => {
+    // ADR 0107 §5: Settings → Email's test goes to the owner's own verified address, read here.
+    expect(await store.readVerifiedEmail(ada)).toBe("ada@example.test");
+    await safeQuery(admin, "update ekklesia_core_user set email_verified = false where id = $1", [
+      ada,
+    ]);
+    try {
+      expect(await store.readVerifiedEmail(ada)).toBeUndefined();
+    } finally {
+      await safeQuery(admin, "update ekklesia_core_user set email_verified = true where id = $1", [
+        ada,
+      ]);
+    }
+    expect(await store.readVerifiedEmail(nobody)).toBeUndefined();
   });
 
   it.each([

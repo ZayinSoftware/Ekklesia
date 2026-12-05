@@ -218,6 +218,24 @@ describe("Core's action schemas", () => {
       ),
     ).toEqual({
       "account.created": ["how:enum"],
+      "settings.mail.update": [
+        "changeId:identifier",
+        "fromRevision:identifier",
+        "kind:enum",
+        "password:enum",
+        "relayChanged:boolean",
+        "portChanged:boolean",
+        "securityChanged:boolean",
+        "usernameChanged:boolean",
+        "senderChanged:boolean",
+        "senderNameChanged:boolean",
+        "greetingChanged:boolean",
+      ],
+      "settings.mail.update.result": ["changeId:identifier", "kind:enum"],
+      // ADR 0107 §5: the test message's attempt and result, linked by a random id. Never the
+      // recipient, the relay, or anything else from the settings.
+      "settings.mail.test": ["attemptId:identifier", "source:enum", "revision:identifier"],
+      "settings.mail.test.result": ["attemptId:identifier", "result:enum", "code:enum"],
       "access.inspect": ["view:enum"],
       "account.deactivated": [],
       "account.reactivated": [],

@@ -562,6 +562,7 @@ EKKLESIA_TUNNEL_ADDRESS=${tunnel_address}
 EKKLESIA_MODULES_HOST_DIR=${daemon_work}/modules
 EKKLESIA_AUDIT_KEY_HOST_DIR=${daemon_work}/audit-key
 EKKLESIA_AUDIT_HOST_DIR=${daemon_work}/audit
+EKKLESIA_MAIL_HOST_DIR=${daemon_work}/mail
 EOF
 
 step "Creating the audit directory and the audit signing key (ADR 0080 §6, ADR 0084 §6, #197)"
@@ -765,6 +766,14 @@ client() {
     -v "$daemon_work/client-ca.pem:/smoke/client-ca.pem:ro" \
     --entrypoint node "$image" /smoke/client.mjs "$mode"
 }
+
+# Dashboard mail's directory is deliberately not prepared here, as on an upgrade that skipped the
+# installer (ADR 0107, D8): Compose created it empty and root-owned, and the API started anyway.
+mail_directory_state="$(docker run --rm --network none --entrypoint sh -v "$daemon_work:/w:ro" "$postgres_image" -ec \
+  'stat -c "%u %a" /w/mail; ls -A /w/mail | wc -l')" || fail "Dashboard mail's directory could not be inspected."
+[[ "$mail_directory_state" == $'0 755\n0' ]] ||
+  fail "Compose did not create Dashboard mail's directory empty and root-owned (got: ${mail_directory_state//$'\n'/, })."
+echo "ok   the API started with Dashboard mail's directory uninitialized, as Compose creates it"
 
 step "Checking the API, Dashboard, storage delivery, and client-address chain through the proxy"
 client edge || fail "edge checks failed."
@@ -1654,6 +1663,21 @@ for value in "$postgres_password" "$db_runtime_password" "$db_owner_password" "$
   fi
 done
 echo "ok   Doctor: READY, verify-full with the private CA, storage reachable, audit protections in place, the API's client-address mode, roles separated, privileges exact, the audit worker separated and holding its claims, no secret printed"
+
+# Dashboard mail (ADR 0107, D8): the uninitialized directory is named, never reported as ready; once
+# prepared as the installer prepares it, Doctor reports mail simply not configured.
+grep -qF '! Dashboard mail not set up' <<<"$doctor_output" ||
+  fail "Doctor did not name Dashboard mail's uninitialized directory."
+if grep -qF 'Outbound email reachable' <<<"$doctor_output"; then
+  fail "Doctor reported outbound email ready with an uninitialized directory."
+fi
+docker run --rm --network none --entrypoint sh -v "$daemon_work:/w" "$postgres_image" -ec \
+  'chown 1000:1000 /w/mail && chmod 700 /w/mail' || fail "Dashboard mail's directory could not be prepared."
+mail_doctor_output="$("${compose[@]}" run --rm --no-deps migrate node core/dist/cli/doctor.js 2>&1)" ||
+  fail "Doctor reported the installation not ready once Dashboard mail's directory was prepared."
+grep -qF '○ Outbound email not configured' <<<"$mail_doctor_output" ||
+  fail "Doctor did not report outbound email as not configured once the directory was prepared."
+echo "ok   Doctor names Dashboard mail's uninitialized directory, then reports mail not configured once it is prepared"
 
 # Recovery mode is never ordinary readiness: the converted installation, connected as the superuser
 # by hand, fails Doctor (ADR 0084 §7). Nothing is changed; the override lives only in this run.

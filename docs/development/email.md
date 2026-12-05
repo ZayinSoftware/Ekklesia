@@ -115,6 +115,58 @@ exposed the generic issue described in
 The same variables address Microsoft 365, a transactional provider's SMTP endpoint, a local Postfix,
 or anything else that speaks the protocol. Switching between them is configuration, not code.
 
+## Dashboard mail (Settings → Email)
+
+Where `EKKLESIA_SMTP_HOST` is unset and the deployment names Dashboard mail's directory
+(`EKKLESIA_MAIL_DIR`), the owner configures the relay in **Settings → Email**
+([ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)). The server's settings always
+win; the two are never merged (`resolveMailSource`, `core/src/mail/source.ts`).
+
+- **The settings live in one file,** `mail.json`, with the password, never in PostgreSQL. The
+  directory's rules, and what an operator does with it, are in
+  [deploy/README.md](../../deploy/README.md#dashboard-mails-directory).
+- **A change is a transition** (`core/src/mail/transitions.ts`): staged in `mail.json.pending`, its
+  intent recorded (`settings.mail.update`), applied, its result recorded
+  (`settings.mail.update.result`), then resolved. Every message passes the gate afresh: no pending
+  change, a valid `mail.json`, and the newest applied result naming that file's revision, with its
+  intent recorded. Nothing is cached, so a restore, a replaced database or a discarded change takes
+  effect on the next message. Reconciliation settles an interrupted change from the records alone;
+  PostgreSQL's transaction status only ever proves an abort, and only for the database that issued
+  the id. An outcome it can't prove keeps Dashboard mail off until the owner discards the change.
+- **Outbound rules** (`core/src/mail/outbound.ts`). Core resolves the relay (5 s), refuses the name
+  if any address is unspecified, loopback, link-local, multicast, reserved, site-local,
+  IPv4-compatible, or on one of the installation's internal networks (derived from `DATABASE_URL`'s
+  host and `S3_ENDPOINT`'s host, and the interface subnets holding them), connects to the checked
+  address itself, and hands Nodemailer the connected socket, so nothing resolves the name again. TLS
+  still verifies the configured name. Private LAN relays, `100.64.0.0/10`, the egress gateway and any
+  port stay allowed. These are application-level restrictions, not network isolation. Host-configured
+  mail has no address rules: the operator chose it.
+- **One deadline** of 45 s for each exchange, host or Dashboard, destroys the socket when it fires,
+  so a timed-out send never continues in the background.
+- **The sender name** is the owner's, or, when they set none, the installation's name when it is a
+  valid display name; otherwise the address alone. A name never fails a send.
+- **The owner's controls** are Settings → Email's routes
+  ([api.md](api.md#settings--email-adr-0107)): read, save, remove, discard an unresolved change, and
+  send a test message. The password is write-only: no answer says more than whether one is set.
+  The Dashboard page (`surfaces/shell/src/browser/EmailSettingsPage.tsx`) is listed for the platform
+  owner only, after Branding. It shows the server's settings read-only, offers the form only when
+  nothing is pending and the directory is ready, keeps the saved password unless a new one is typed
+  or *Remove the saved password* is ticked, and saves against the revision it read. Only the
+  server's own refusal, with its code, says that nothing changed. A save, removal or discard whose
+  answer is lost, unreadable, a server error or a proxy's page may have been made: the page says it
+  isn't known, and offers nothing to change until it has read the settings again. A test message's
+  result is shown only beside the settings revision it was sent with: a change of revision clears it,
+  and an answer that arrives after one, that a fresh read shows came from other settings, or whose
+  settings can't be read again to confirm them, is not shown.
+- **The test message** (`core/src/mail/test-message.ts`) is fixed text, sent through whichever source
+  is in use to the owner's own verified sign-in address, at most 3 an hour. Its attempt is recorded
+  durably before the relay is reached (`settings.mail.test`), through the same durable append as a
+  settings change and refused when PostgreSQL runs with `fsync` off, and its result after
+  (`settings.mail.test.result`: `accepted`, `rejected`, `not-sent` or `unknown`, with a fixed code).
+  A Dashboard test is sent with exactly the settings revision its attempt names, or not at all
+  (`MAIL_SETTINGS_CHANGED`). `accepted` means the relay took the message, **not** that it reached an
+  inbox; nothing the platform reports can confirm delivery.
+
 ## The sender is host-owned
 
 There is deliberately **no way for feature code to choose a sender.** A message has no `from` field
@@ -178,6 +230,13 @@ proves message delivery, the host-owned sender on the wire, authentication and i
 rejected mailbox, a refused connection, a silent server hitting its deadline, and a `starttls`
 transport refusing to continue when the upgrade is not offered.
 
+`apps/api/tests/installation-mail.integration.ts` runs Settings → Email against two in-process relays
+that demand STARTTLS with a certificate from a test CA, listening on an address Dashboard mail's own
+rules allow: save relay A and the test message reaches it; save relay B, keeping the password, and a
+password-reset email reaches it; remove the settings and the next send is `MAIL_NOT_CONFIGURED`. One
+canary password is searched for in every response, everything the process printed, every audit
+record, every message a relay received, and Doctor's text and JSON, and found only in `mail.json`.
+
 **No test sends real email and no live credential exists in this repository or in CI.**
 
 ## What the platform actually sends
@@ -186,13 +245,17 @@ transport refusing to continue when the upgrade is not offered.
 | --- | --- | --- |
 | Verify your email address (for *the church*) | a new account signs in unverified, or asks for a resend | one link, an expiry sentence, and ignore-if-unexpected wording |
 | Reset your password (for *the church*) | someone asks to recover an account | one link, an expiry sentence, and a note that the current password still works |
+| Test message | the owner presses **Send test message** in Settings → Email | fixed text saying email works; nothing from the request or the settings |
 
-Both are plain text and HTML, with no logo and no marketing content, and both are built in
+The account emails are plain text and HTML, with no logo and no marketing content, and both are built in
 `core/src/identity/notifications.ts` — which knows a recipient, a subject, and two bodies, and
 nothing about SMTP. Neither names the product (ADR 0046): with no church name set they use the
 neutral wording above, and once the owner sets one (ADR 0102 §9) they name the church, escaped in
 the HTML body and encoded by the transport in the subject. A name that can't be read leaves the
 wording neutral; it never stops a message.
+
+The test message is different: fixed plain text from `core/src/mail/test-message.ts`, naming
+neither the product nor the church, and sent only to the owner's own verified address.
 
 Links are rebuilt from validated configuration rather than taken from the request that triggered
 them, so no caller can steer where a recipient lands. They point at

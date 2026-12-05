@@ -196,4 +196,23 @@ describe("host configuration parity between startApi and Doctor", () => {
       expect.objectContaining({ code: "PUBLIC_SIGNUP_ENABLED_INVALID" }),
     );
   });
+
+  it("hands the API Dashboard mail's directory from the environment, validated (ADR 0107)", () => {
+    expect(apiView(environment()).mailDirectory).toBeUndefined();
+    expect(
+      apiView(environment({ EKKLESIA_MAIL_DIR: "/var/lib/ekklesia/mail" })).mailDirectory,
+    ).toBe("/var/lib/ekklesia/mail");
+    expect(loadHostConfiguration(environment({ EKKLESIA_MAIL_DIR: "/m" })).mailDirectory).toBe(
+      "/m",
+    );
+    expect(() => apiView(environment({ EKKLESIA_MAIL_DIR: "mail" }))).toThrow(
+      /EKKLESIA_MAIL_DIR must be an absolute/u,
+    );
+    // The server's settings stay in force beside it (D4): both reach the API.
+    const both = apiView(
+      environment({ ...configuredInfrastructure, EKKLESIA_MAIL_DIR: "/var/lib/ekklesia/mail" }),
+    );
+    expect(both.mail?.host).toBe("smtp.example.org");
+    expect(both.mailDirectory).toBe("/var/lib/ekklesia/mail");
+  });
 });

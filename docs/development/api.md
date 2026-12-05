@@ -92,6 +92,9 @@ No real values are shown here — configure per environment and never commit the
 | `POST /api/v1/accounts/display-names` | Ekklesia | Up to 100 Accounts' display names, through Core's resolver, for `core.accounts.display-names.read` (ADR 0097 §4). See [Administrative Account reads](#administrative-account-reads-adr-0097). |
 | `GET /api/v1/permissions`, `GET /api/v1/scope-choices` | Ekklesia | The permission catalog, and the scopes a manager may choose for one management permission (ADR 0097 §7–§8). Metadata and choices, never authority. See [Authorization](authorization.md#the-permission-catalog-and-scope-choices-adr-0097). |
 | `GET /api/v1/dashboard/settings` | Ekklesia | The Settings sections the viewer may open, and the access flags (ADR 0061, ADR 0097 §9). Presentation hints only. See [Settings sections](#settings-sections). |
+| `GET\|PUT\|DELETE /api/v1/installation/mail`, `POST /api/v1/installation/mail/{test,discard}` | Ekklesia | Settings → Email (ADR 0107, ADR 0102 §10): the installation's outbound email, read, saved, removed and tested without a restart. The platform owner only. The password is write-only; the test message is fixed text to the owner's own verified address, at most 3 an hour. See [Settings → Email](#settings--email-adr-0107). |
+| `GET /api/v1/installation/presentation`, `GET /api/v1/installation/logo/<digest>` | Ekklesia | The church's name, the sidebar's choice, and the current logo (ADR 0102 §9), public because sign-in shows them. The presentation is `no-cache` with a strong `ETag`; the logo is served only as an image, `immutable`, and an old digest is the ordinary `404`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
+| `GET /api/v1/installation/settings`, `PUT /api/v1/installation/settings/{name,sidebar,logo}`, `DELETE /api/v1/installation/settings/logo` | Ekklesia | Settings → General and Branding (ADR 0102 §9): each field read and changed against its own revision, without a restart, and each change audited. The platform owner only; a change also needs a trusted `Origin`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
 | `GET\|POST\|PATCH\|PUT\|DELETE /api/v1/roles*`, `/api/v1/role-assignments*` | Ekklesia | Role and assignment administration, gated by `core.authorization.roles.manage` (roles) or `core.authorization.roles.assign` (assignments, held unscoped or at a scope, ADR 0095; either reads roles), and each change by ADR 0076 §6 (ADR 0091). A scoped assigner's listing answers `503 {"code":"SCOPE_COVERAGE_UNAVAILABLE"}` when their coverage cannot all be known from their own scopes. Nothing new is given while a permission it involves is suspended (`409 ROLE_PERMISSION_NOT_ACTIVE`, ADR 0091 §5). See [Authorization](authorization.md#role-and-assignment-http-api). |
 | `/api/v1/modules/<module-id>/*` | Installed modules | Every route an installed module registered during its `register` hook, gated by that route's own declared permission. See [Module HTTP routes](#module-http-routes). |
 | `GET /api/v1/module-realtime/<module-id>/<channel>` | Installed modules | Snapshot-first Server-Sent Events for one registered module-local channel, gated by that channel's declared permission. See [Module realtime](#module-realtime). |
@@ -561,7 +564,8 @@ platform's own limiter (`apps/api/src/body-limits.ts`):
 | Surface | Limit |
 | --- | --- |
 | `/api/auth/*` (every Better Auth route) | 8 KiB |
-| `POST /api/v1/grants`, `POST /api/v1/grants/:grantId/revoke`, `PUT /api/v1/grants/:grantId/expiry`, every role and assignment mutation, and `POST /api/v1/accounts/{directory,lookup,display-names}` | 16 KiB |
+| `POST /api/v1/grants`, `POST /api/v1/grants/:grantId/revoke`, `PUT /api/v1/grants/:grantId/expiry`, every role and assignment mutation, `POST /api/v1/accounts/{directory,lookup,display-names}`, and every installation settings change but the logo's upload | 16 KiB |
+| `PUT /api/v1/installation/settings/logo` (the church's logo, ADR 0102 §9), counted `streamed` | 256 KiB (`INSTALLATION_LOGO_MAX_BODY_BYTES`, Core's `INSTALLATION_LOGO_MAX_BYTES`) |
 | A module route declaring `bodyMode: "buffered"` (the default) | Up to 1 MiB (`MODULE_ROUTE_MAX_BODY_BYTES_CEILING`, `@ekklesia/contracts`) |
 | A module route declaring `bodyMode: "streamed"` | Up to 32 MiB (`MODULE_ROUTE_STREAMED_MAX_BODY_BYTES_CEILING`), which is also `MODULE_ROUTE_ABSOLUTE_MAX_BODY_BYTES` |
 
@@ -1064,19 +1068,134 @@ instead, which now carries `viewer: {kind: "authenticated", userId} | {kind: "de
 `SameSite=Strict`, a display must be served from the same origin as the API — which the platform's
 own `/display/setup` and `/display/<module-id>` routes are.
 
+## Church identity and branding (ADR 0102 §9)
+
+The church's name, its logo, and how the sidebar shows them are stored in Core (migration 0025,
+`@ekklesia/core/installation`) and delivered at run time: a change in Settings appears without a
+restart, and the Dashboard page's own bytes and `ETag` never change with it
+([ADR 0046](../architecture/decisions/0046-installation-owned-branding.md) as revised).
+
+**Public, for every screen** (`apps/api/src/installation-routes.ts`). Neither route reads a session.
+
+| Route | Answers |
+| --- | --- |
+| `GET /api/v1/installation/presentation` | `{name, sidebar, logo}`: the name or `null` (the shell then uses neutral wording), the sidebar's choice (`name`, `logo`, `both` or `hidden`), and `{url, mediaType}` for the logo or `null`. `url` is root-relative, resolved against the API's origin as a module UI's is. `hidden` hides both in the sidebar only, so the name and the logo are still given. `Cache-Control: no-cache` with a strong `ETag` over the exact bytes sent: an unchanged presentation answers `If-None-Match` with `304`. A failed read is `503 INSTALLATION_READ_FAILED`, `no-store`. |
+| `GET /api/v1/installation/logo/<digest>` | The current logo's bytes, when `<digest>` (the lowercase hex SHA-256 of its bytes) is the current one's and the bytes pass their check again: `Content-Type` `image/png` or `image/svg+xml`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=31536000, immutable`, and `ETag: "<digest>"` (`304` on a match, with the same headers). Any other digest, an old logo's included, is the ordinary `404 {"code":"NOT_FOUND"}`, `no-store`. The shell shows it only as an image, never inline. |
+
+In the split-origin topology a trusted Dashboard origin reads the presentation through the platform's
+CORS policy ([Origin, CORS, and cookies](#origin-cors-and-cookies)), and loads the logo as an
+ordinary cross-origin image.
+
+**Settings → General and Branding** (`apps/api/src/installation-settings-routes.ts`). Every route is
+the **platform owner's alone**, through the one owner gate (`403 AUTHORIZATION_DENIED` for anyone else,
+a sanitized `503` when the principal or ownership can't be determined), behind the cross-site
+refusal. A change also needs a trusted `Origin`. Every answer is `no-store`, `Vary: Origin, Cookie`,
+and every success is the settings as they now are.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/installation/settings` | `{name, nameRevision, logo, logoRevision, sidebar, sidebarRevision}`. |
+| `PUT /api/v1/installation/settings/name` | `{revision, name}`: sets the name, or clears it with `null`. Core's rules trim it and refuse what they must; an empty string is refused, never taken as `null`. |
+| `PUT /api/v1/installation/settings/sidebar` | `{revision, sidebar}`: one of the four choices. |
+| `PUT /api/v1/installation/settings/logo?revision=N` | The file itself is the body, typed `image/png` or `image/svg+xml` (parameters ignored). At most 256 KiB, counted as it is read, so only the handler, after the owner gate, reads it (beyond the one piece the limiter may hold, [#111](https://github.com/ZayinSoftware/Ekklesia/issues/111)). |
+| `DELETE /api/v1/installation/settings/logo` | `{revision}`: removes the logo. Its URL stops working. |
+
+Each field changes alone, against the revision the owner read: a stale one is
+`409 INSTALLATION_CHANGED`, and a change to one field never refuses or overwrites another. Core's
+store checks the value, commits it with its `settings.identity.update` audit record in one
+transaction, and records nothing when the value is already stored. The record names the field and
+whether it was set or cleared, the owner's Account and session, and the request's `X-Request-Id`,
+never a value.
+
+The other refusals are fixed codes, made before anything is written: `400 INVALID_REQUEST` for a body
+or query of the wrong shape; `400 INSTALLATION_NAME_INVALID`, `INSTALLATION_LOGO_INVALID` or
+`INSTALLATION_SIDEBAR_INVALID` for a value Core refuses, the first two with Core's `refusal` code
+(such as `INSTALLATION_LOGO_UNSAFE`), never the value; `415` with `refusal`
+`INSTALLATION_LOGO_UNSUPPORTED_TYPE` for another type, or a file that isn't the type it was declared
+as; and the platform's `413 REQUEST_BODY_TOO_LARGE`. A `503` (`INSTALLATION_READ_FAILED`,
+`INSTALLATION_WRITE_FAILED`) or a `500` doesn't say whether a change was saved, because a commit can
+fail after PostgreSQL applied it: the Dashboard reads the settings again before offering another
+change.
+
+`apps/api/tests/installation-routes.test.ts` covers each answer with a fake store and, composed
+into the whole app, CORS across origins; `apps/api/tests/installation-http.integration.ts` runs the
+real store, a real owner and a real member against one running API.
+
 ## Outbound email
 
-There is **no HTTP API for it**, deliberately
+There is **no HTTP API for sending**, deliberately
 ([ADR 0037](../architecture/decisions/0037-host-provided-outbound-email.md)). Email is a runtime
 capability trusted server-side features call, not a resource the platform exposes: an authenticated
-send endpoint is an open relay with extra steps, so no route exists and no route file imports the
-mail module. A test asserts both.
+send endpoint is an open relay with extra steps. The one route file that reaches the mail module is
+Settings → Email's (below), and its only send is Core's fixed test message to the owner's own
+address. `core/tests/mail-boundaries.test.ts` asserts both.
 
 Host configuration is `EKKLESIA_SMTP_HOST`, `EKKLESIA_SMTP_PORT`, `EKKLESIA_SMTP_SECURITY`,
 `EKKLESIA_SMTP_USERNAME`/`EKKLESIA_SMTP_PASSWORD` (optional as a pair), `EKKLESIA_SMTP_FROM_ADDRESS`,
 and `EKKLESIA_SMTP_FROM_NAME`. Absent `EKKLESIA_SMTP_HOST` means this installation sends no email,
 which is a complete deployment. None of these values ever reaches a module, a browser bundle, a
 diagnostic, or an API response. See [Outbound email](email.md).
+
+### Settings → Email (ADR 0107)
+
+`apps/api/src/installation-mail-routes.ts` is the owner's control over Dashboard mail
+([email.md](email.md#dashboard-mail-settings--email)). Every route is the **platform owner's alone**,
+through the one owner gate (`apps/api/src/platform-owner-gate.ts`: `403 AUTHORIZATION_DENIED` for
+anyone else, a sanitized `503` when the principal or ownership can't be determined), behind the
+cross-site refusal. A mutation also needs a trusted `Origin` and fits the platform body limit. Every
+answer is `no-store`.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/installation/mail` | `{source, editable, status, revision, settings, fault?, pending?}`. `source` is `host` (the server's `EKKLESIA_SMTP_*`, which win: shown read-only), `dashboard`, or `none` (no mail directory). `settings` never has the password, only `passwordSet`. |
+| `PUT /api/v1/installation/mail` | Saves the settings against the `revision` the owner read (`null` for none): `host`, `port`, `security`, `username`, `password`, `fromAddress`, `fromName`, `heloName`. An omitted `password` keeps the saved one, `null` clears it, and a string sets it. Answers the new view. |
+| `DELETE /api/v1/installation/mail` | Removes the settings, against `{revision}`. Answers the new view. |
+| `POST /api/v1/installation/mail/discard` | Discards an **unresolved** change (`{changeId}`): recorded `discarded`, which never authorizes anything. Anything else pending is `409 MAIL_CHANGE_NOT_UNRESOLVED`. |
+| `POST /api/v1/installation/mail/test` | Sends Core's fixed test message to the owner's own verified sign-in address, through whichever source is in use. The body must be empty. Answers `200 {attempt, result, code?}`, `result` being `accepted`, `rejected`, `not-sent` or `unknown` (below). |
+
+A save or removal goes through Core's one store and its recorded transition; nothing restarts. Its
+refusals are fixed codes: `400` for a setting Core refuses (its `MailConfigError` code) or
+`MAIL_PASSWORD_MISSING`; `409` for `MAIL_REVISION_STALE`, `MAIL_CHANGE_PENDING`,
+`MAIL_DIRECTORY_NOT_READY`, `MAIL_NOTHING_TO_CLEAR`, `MAIL_CHANGE_ABANDONED`,
+`MAIL_MANAGED_ON_SERVER` (host source) and `MAIL_DASHBOARD_UNAVAILABLE` (no directory); `503` when
+the change could not be recorded or written. No answer, error or record carries the password or a
+value Core refused.
+
+**The test message** is checked in this order, and nothing is attempted, counted or recorded until the
+last step:
+1. No usable mail (`none`, or Dashboard mail whose gate refuses): `409 MAIL_NOT_CONFIGURED`.
+2. The owner's sign-in address isn't verified: `409 MAIL_TEST_RECIPIENT_UNVERIFIED`.
+3. The installation's limit, 3 an hour in this process: `429 MAIL_TEST_RATE_LIMITED` with
+   `Retry-After`, before anything connects.
+4. The attempt is recorded (`settings.mail.test`), durably, before the relay is reached, through the
+   same durable append as a settings change: `synchronous_commit = on`, refused when PostgreSQL runs
+   with `fsync` off (`503 MAIL_AUDIT_NOT_DURABLE`); any other failure is `503 MAIL_AUDIT_UNAVAILABLE`.
+   Either way nothing is sent. Its result follows (`settings.mail.test.result`).
+
+For Dashboard mail, the attempt names the settings `revision` the gate authorized in step 1, and the
+message is sent with exactly that revision or not at all. If the settings change, are removed, or are
+blocked between the recorded attempt and the send, nothing reaches a relay: the answer is `not-sent`
+with `MAIL_SETTINGS_CHANGED` (another revision is now in use) or `MAIL_NOT_CONFIGURED` (none is). The
+gate is never asked to pick a newer revision on the attempt's behalf.
+
+**What `result` means.** It reports the relay's answer, **never delivery to an inbox**: no answer the
+API gives can confirm that, and only the owner finding the message can.
+- `accepted`: the relay accepted the message for onward delivery. It may still bounce or be filtered.
+- `rejected`: the relay refused it (`MAIL_REJECTED`, `MAIL_RECIPIENT_INVALID`).
+- `not-sent`: nothing reached a relay: no connection was made, or the settings changed first.
+- `unknown`: a connection was made and then failed, so the relay may have accepted it.
+
+Settings → Email (`surfaces/shell/src/browser/EmailSettingsPage.tsx`, through the shell's typed
+client `surfaces/shell/src/mail-protocol.ts`, which parses every answer strictly and refuses one that
+carries a password) shows `accepted` as accepted by the mail server, with a prompt to check the
+inbox, and never as delivered or received. A failure the client reports carries only the status,
+the server's code and `Retry-After`, never a caught cause. The page treats a change as possibly made
+unless the server's own refusal says otherwise (no answer, a malformed `2xx`, a `5xx` or a proxy's
+page), and reads the settings again before offering another change. The Settings response lists
+`email` for the platform owner alone, the people these routes admit.
+
+`apps/api/tests/installation-mail-routes.test.ts` covers each answer with fakes;
+`apps/api/tests/installation-mail.integration.ts` runs the real store against two STARTTLS relays.
 
 ## Module HTTP routes
 
@@ -1557,8 +1676,9 @@ and stays disabled until the wait is over, and a failure's Details show the requ
 malformed header falls back gracefully: Find says "try again later" without a time, and Details omit
 the id. A looked-up address travels only in the lookup's body.
 
-`accounts` and `access` are reserved Settings names (`RESERVED_SETTINGS_NAMES`,
-`core/src/modules/reserved-ids.ts`): no module may use either as its id. See
+`accounts`, `access` and `email` (ADR 0107 §1) are reserved Settings names
+(`RESERVED_SETTINGS_NAMES`, `core/src/modules/reserved-ids.ts`): no module may use any of them as its
+id. See
 [Deployment](../../deploy/README.md) for what that means on upgrade.
 
 ## Module UI inventory

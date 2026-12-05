@@ -88,6 +88,7 @@ const suites: Readonly<Record<string, Classification>> = {
   "core/tests/installation-store.integration.ts": runtime,
   "core/tests/module-lifecycle-store.integration.ts": runtime,
   "core/tests/module-configuration-store.integration.ts": runtime,
+  "core/tests/mail-transitions.integration.ts": runtime,
   "core/tests/module-storage.integration.ts": {
     kind: "no-database",
     reason: "Object storage only.",
@@ -113,6 +114,8 @@ const suites: Readonly<Record<string, Classification>> = {
   "apps/api/tests/initial-owner.integration.ts": runtime,
   "apps/api/tests/device-pairing.integration.ts": runtime,
   "apps/api/tests/email-verification.integration.ts": runtime,
+  "apps/api/tests/installation-mail.integration.ts": runtime,
+  "apps/api/tests/installation-http.integration.ts": runtime,
   "apps/api/tests/auth-audit.integration.ts": runtime,
   "apps/api/tests/password-policy.integration.ts": runtime,
   "apps/api/tests/identity-upgrade-compatibility.integration.ts": runtime,

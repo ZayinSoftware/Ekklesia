@@ -1193,8 +1193,8 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
   // Installation settings (ADR 0102 §9, §10). The installation's own settings, changed by its
   // platform owner. Each is the service record of the store's own transaction, so the change and its
   // record commit together, and an unchanged save records nothing. Never a value: not the church's
-  // name, not a logo's bytes, digest, or type (ADR 0080 §4). The mail settings' actions (S5) join
-  // this heading under the same conventions.
+  // name, not a logo's bytes, digest, or type (ADR 0080 §4). The mail settings' actions (S5) follow,
+  // under the same rule of never a value but recorded by their own transition protocol (below).
   "settings.identity.update": action({
     action: "settings.identity.update",
     category: "administration",
@@ -1208,6 +1208,97 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     metadata: {
       field: { kind: "enum", values: ["name", "logo", "sidebar"] },
       change: { kind: "enum", values: ["set", "cleared"] },
+    },
+  }),
+  // Dashboard mail's transition protocol (ADR 0107, D3; ADR 0102 §10). The intent is committed
+  // before a change can be used, and the result after it was applied or abandoned. Each names its
+  // change by a random id, which is also its idempotency key, so a change has at most one of each.
+  // Neither carries a host, port, address, username, password, or anything derived from them; the
+  // revisions are random ids, never computed from the document.
+  "settings.mail.update": action({
+    action: "settings.mail.update",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      changeId: { kind: "identifier" },
+      fromRevision: { kind: "identifier" },
+      kind: { kind: "enum", values: ["configure", "update", "clear", "confirm"] },
+      password: { kind: "enum", values: ["set", "cleared", "unchanged"] },
+      relayChanged: { kind: "boolean" },
+      portChanged: { kind: "boolean" },
+      securityChanged: { kind: "boolean" },
+      usernameChanged: { kind: "boolean" },
+      senderChanged: { kind: "boolean" },
+      senderNameChanged: { kind: "boolean" },
+      greetingChanged: { kind: "boolean" },
+    },
+  }),
+  // Succeeded: applied. Failed with `intent-not-committed` or `discarded`: abandoned, and that change
+  // can never authorize a configuration.
+  "settings.mail.update.result": action({
+    action: "settings.mail.update.result",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      changeId: { kind: "identifier" },
+      kind: { kind: "enum", values: ["configure", "update", "clear", "confirm"] },
+    },
+  }),
+  // The owner's test message (ADR 0107 §5, D6). The attempt is recorded before anything connects and
+  // the result once the one attempt is over, linked by a random attempt id that is also each record's
+  // idempotency key. Neither names the recipient, the relay, or anything else from the settings. An
+  // attempt with no result was interrupted: its outcome is unknown, and nothing retries it.
+  "settings.mail.test": action({
+    action: "settings.mail.test",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      attemptId: { kind: "identifier" },
+      source: { kind: "enum", values: ["host", "dashboard"] },
+      // Dashboard mail's revision, or `none` for host-configured mail.
+      revision: { kind: "identifier" },
+    },
+  }),
+  // Succeeded: accepted by the relay, which is not a delivery to the inbox. Failed, with the result as
+  // its reason: rejected, not-sent (nothing reached a relay: no connection, or the settings changed
+  // after the attempt was recorded) or unknown (connected, then failed or timed out, so the relay may
+  // have accepted it).
+  "settings.mail.test.result": action({
+    action: "settings.mail.test.result",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      attemptId: { kind: "identifier" },
+      result: { kind: "enum", values: ["accepted", "rejected", "not-sent", "unknown"] },
+      code: {
+        kind: "enum",
+        values: [
+          "none",
+          "MAIL_MESSAGE_INVALID",
+          "MAIL_NOT_CONFIGURED",
+          "MAIL_PROVIDER_UNAVAILABLE",
+          "MAIL_RECIPIENT_INVALID",
+          "MAIL_REJECTED",
+          "MAIL_SEND_FAILED",
+          "MAIL_SETTINGS_CHANGED",
+        ],
+      },
     },
   }),
 } satisfies Record<string, SecurityAuditActionDefinition>);

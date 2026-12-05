@@ -346,6 +346,68 @@ describe("split-origin reference proxy", () => {
   });
 });
 
+describe("Dashboard mail's directory (ADR 0107, D8)", () => {
+  const mailTarget = "/var/lib/ekklesia/mail";
+  const mount = (service: ComposeService | undefined) =>
+    (service?.volumes ?? []).find(
+      (volume): volume is ComposeVolume =>
+        typeof volume === "object" && volume.target === mailTarget,
+    );
+
+  it("lets the API alone write it, migrate read it, and Compose create only an empty directory", async () => {
+    const services = (await compose("compose.yaml")).services ?? {};
+    const expected = {
+      type: "bind",
+      source: "${EKKLESIA_MAIL_HOST_DIR:-/var/lib/ekklesia/mail}",
+      target: mailTarget,
+      // The one host directory Compose may create: empty and root-owned, which the API treats as
+      // uninitialized and starts with Dashboard mail off.
+      bind: { create_host_path: true },
+    };
+    expect(mount(services.api)).toEqual(expected);
+    expect(mount(services.migrate)).toEqual({ ...expected, read_only: true });
+    for (const name of ["api", "migrate"]) {
+      expect(services[name]?.environment?.EKKLESIA_MAIL_DIR, name).toBe(mailTarget);
+      // The rest of the API's environment and mounts are the shared ones, unchanged.
+      expect(services[name]?.environment?.EKKLESIA_MODULES_DIR, name).toBe(
+        "/var/lib/ekklesia/modules",
+      );
+      expect(services[name]?.read_only, name).toBe(true);
+    }
+    for (const [name, service] of Object.entries(services)) {
+      if (name !== "api" && name !== "migrate") {
+        expect(mount(service), name).toBeUndefined();
+        expect(JSON.stringify(service), name).not.toMatch(/MAIL_DIR|ekklesia\/mail/u);
+      }
+    }
+    for (const overlay of ["compose.proxy.yaml", "compose.tunnel.yaml"]) {
+      expect(JSON.stringify(await compose(overlay)), overlay).not.toMatch(
+        /MAIL_DIR|ekklesia\/mail/u,
+      );
+    }
+  });
+
+  it("is the API's one writable host path besides /tmp (ADR 0102 §10)", async () => {
+    const services = (await compose("compose.yaml")).services ?? {};
+    for (const name of ["api", "migrate"]) {
+      const writable = (services[name]?.volumes ?? []).filter((volume) =>
+        typeof volume === "string" ? !volume.endsWith(":ro") : volume.read_only !== true,
+      );
+      expect(writable, name).toEqual(name === "api" ? [mount(services.api)] : []);
+    }
+  });
+
+  it("names the host directory with its own variable, and never the API's", async () => {
+    const composeEnvironment = await text("env/compose.env.example");
+    expect(composeEnvironment).toMatch(/^# ?EKKLESIA_MAIL_HOST_DIR=\/var\/lib\/ekklesia\/mail$/mu);
+    expect(composeEnvironment).not.toMatch(/^#? ?EKKLESIA_MAIL_DIR=/mu);
+    // The API's env file never moves the directory away from the mount.
+    expect(envAssignments(await text("env/ekklesia.env.example")).has("EKKLESIA_MAIL_DIR")).toBe(
+      false,
+    );
+  });
+});
+
 describe("the audit worker and its signing key (ADR 0080 §6, ADR 0084 §6, #197)", () => {
   const keyTarget = "/run/ekklesia/audit-key";
   const auditTarget = "/var/lib/ekklesia/audit";

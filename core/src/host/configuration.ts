@@ -76,6 +76,12 @@ export interface HostConfiguration {
   readonly installationReportFile: string | undefined;
   readonly mail: MailProviderConfigInput;
   /**
+   * `EKKLESIA_MAIL_DIR`, raw and unvalidated: where Dashboard mail's settings live (ADR 0107).
+   * `undefined` when unset, which means Dashboard mail is not offered. Every executable passes it to
+   * `resolveMailDirectorySetting`, the one place it is interpreted.
+   */
+  readonly mailDirectory: string | undefined;
+  /**
    * Whether `EKKLESIA_MIGRATION_DATABASE_URL`, the owner role's credential, is set (ADR 0084 §6).
    * Only whether: the value is never carried here. The API refuses to start with it, and Doctor
    * fails, because both load module code and nothing that does may hold the owner's credential.
@@ -212,6 +218,7 @@ export function loadHostConfiguration(environment: HostEnvironment): HostConfigu
       security: environment.EKKLESIA_SMTP_SECURITY,
       username: environment.EKKLESIA_SMTP_USERNAME,
     },
+    mailDirectory: environment.EKKLESIA_MAIL_DIR,
     moduleSecrets: createEnvironmentModuleSecretSource(environment),
     modulesDirectory: environment.EKKLESIA_MODULES_DIR,
     passwordBreachCheck: environment.EKKLESIA_PASSWORD_BREACH_CHECK,
