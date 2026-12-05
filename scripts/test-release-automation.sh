@@ -134,10 +134,10 @@ fi
 main_sha="$(git -C "$seed" rev-parse HEAD)"
 
 echo "==> Protecting main the way the real one is: no direct pushes, required checks, and one approval"
-contexts='["CI / verify (pull_request)","CI / infrastructure-smoke (pull_request)","CI / migration-smoke (pull_request)","CI / image-build (pull_request)","CI / deploy-smoke (same-origin) (pull_request)","CI / deploy-smoke-split (restarts) (pull_request)","CI / deploy-smoke-split (lifecycle) (pull_request)","CI / release-automation (pull_request)","CI / package-release (pull_request)","CI / package-publication (pull_request)","CI / installer (pull_request)"]'
+contexts='["CI / verify (pull_request)","CI / infrastructure-smoke (pull_request)","CI / migration-smoke (pull_request)","CI / image-build (pull_request)","CI / deploy-smoke (same-origin) (pull_request)","CI / deploy-smoke-split (restarts) (pull_request)","CI / deploy-smoke-split (lifecycle) (pull_request)","CI / release-automation (pull_request)","CI / package-release (pull_request)","CI / package-publication (pull_request)","CI / installer (pull_request)","CI / storage-encryption (pull_request)"]'
 api POST /repos/Zayin/Ekklesia/branch_protections \
   "{\"rule_name\":\"main\",\"branch_name\":\"main\",\"enable_push\":false,\"enable_status_check\":true,\"status_check_contexts\":$contexts,\"required_approvals\":1,\"apply_to_admins\":true}" >/dev/null
-for context in "CI / verify" "CI / infrastructure-smoke" "CI / migration-smoke" "CI / image-build" "CI / deploy-smoke (same-origin)" "CI / deploy-smoke-split (restarts)" "CI / deploy-smoke-split (lifecycle)" "CI / release-automation" "CI / package-release" "CI / package-publication" "CI / installer"; do
+for context in "CI / verify" "CI / infrastructure-smoke" "CI / migration-smoke" "CI / image-build" "CI / deploy-smoke (same-origin)" "CI / deploy-smoke-split (restarts)" "CI / deploy-smoke-split (lifecycle)" "CI / release-automation" "CI / package-release" "CI / package-publication" "CI / installer" "CI / storage-encryption"; do
   api POST "/repos/Zayin/Ekklesia/statuses/$main_sha" "{\"state\":\"success\",\"context\":\"$context (push)\"}" >/dev/null
 done
 
