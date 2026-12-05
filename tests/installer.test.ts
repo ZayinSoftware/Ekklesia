@@ -63,6 +63,7 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
         "gen-secrets.sh",
         "init-tls.sh",
         "isolate-cluster.sh",
+        "issue-routing-certificate.sh",
         "provision-database.sh",
         "remove-superuser-password.sh",
       ].sort(),
@@ -683,6 +684,25 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
   });
 });
 
+describe("an installation made with an existing proxy by S3a part 1, re-run by this installer (ADR 0102 S3)", () => {
+  it("keeps its recorded networking, ingress overlay, proxy routes and step inputs, same and split origins", async () => {
+    const fixture = path.join(repositoryRoot, "tests", "fixtures", "installer-existing-proxy");
+    const { stdout } = await execFileAsync(
+      "bash",
+      [path.join(fixture, "probe.sh"), installerPath],
+      {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    );
+    // golden.txt is what the installer on main at 569ba12 (S3a part 1) printed from the same inputs and
+    // the `network` file it recorded. A difference means an installation made with PROXY=existing would
+    // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
+    // by the next run.
+    expect(stdout).toBe(await readFile(path.join(fixture, "golden.txt"), "utf8"));
+  });
+});
+
 describe("the installer's networking checks, with Docker and the host stubbed (ADR 0104)", () => {
   /** Runs a script with the installer's functions loaded (its final `main "$@"` dropped). */
   async function withInstaller(script: string): Promise<{ code: number; output: string }> {
@@ -822,5 +842,263 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
     );
     // .220 is a network, .221 a route, .222 holds a local address: the first free /24 is .223.
     expect(result).toEqual({ code: 0, output: "10.249.223.0/24\n" });
+  });
+
+  // --- PROXY=other: the routing service and its Unix socket (ADR 0104 §12, S3a part 2a) ---------------
+
+  /** The answers of an installation with PROXY=other, under $WORK, for the functions that read them. */
+  const otherSetup = (origins: "same" | "split") =>
+    [
+      `checkout=${JSON.stringify(repositoryRoot)}; instance=main; project=ekklesia-main; install_id=id-1; source_revision=rev`,
+      'etc_root="$WORK/etc"; state_root="$WORK/state"; etc_directory="$etc_root/main"; state_directory="$state_root/main"',
+      "answers[PROXY]=other; answers[PRIVATE]=yes; answers[HOSTNAME]=ekklesia.example.org",
+      "answers[STORAGE_HOSTNAME]=storage.example.org; routing_gid=4242",
+      `answers[ORIGINS]=${origins}`,
+      origins === "split" ? "answers[DASHBOARD_HOSTNAME]=dashboard.example.org" : "",
+    ].join("\n");
+
+  it("serves every site of the routes on the group-only socket, with the routing certificate, and nothing else", async () => {
+    for (const origins of ["same", "split"] as const) {
+      const result = await withInstaller(`${otherSetup(origins)}\nrouting_caddyfile_content`);
+      expect(result.code, result.output).toBe(0);
+      const config = result.output;
+      const sites = [...config.matchAll(/^(\S+) \{$/gmu)].map((match) => match[1]);
+      const expected =
+        origins === "split"
+          ? ["dashboard.example.org", "ekklesia.example.org", "storage.example.org"]
+          : ["ekklesia.example.org", "storage.example.org"];
+      // The health listener, the snippet, and exactly the installation's host names.
+      expect(sites).toEqual(["http://127.0.0.1:2020", "(ekklesia_forwarding)", ...expected]);
+      for (const site of expected) {
+        const block = config.slice(config.indexOf(`${site} {\n`));
+        expect(block).toMatch(
+          new RegExp(
+            `^${site.replaceAll(".", "\\.")} \\{\\n\\tbind unix//run/ekklesia-routing/routing\\.sock\\|0220\\n\\ttls /etc/caddy/routing/routing\\.crt /etc/caddy/routing/routing\\.key\\n`,
+            "u",
+          ),
+        );
+      }
+      // Never world-writable, no ACME, no administration endpoint, and client addresses from the socket.
+      expect(config).not.toContain("|0222");
+      expect(config).toContain("\tauto_https off\n");
+      expect(config).toContain("\tadmin off\n");
+      expect(config).toContain("\t\ttrusted_proxies_unix\n");
+      expect(config).not.toMatch(/trusted_proxies static/u);
+      expect(config).not.toContain("{$");
+      expect(config).not.toContain("acme");
+      // The routes are the example's: the forwarding rules, and object storage verified by the CA.
+      expect(config).toContain("header_up X-Forwarded-For {client_ip}");
+      expect(config).toContain("tls_trust_pool file /etc/caddy/ekklesia-ca.crt");
+    }
+  });
+
+  it("records the group only for PROXY=other, and resolves PROXY_GROUP to its number", async () => {
+    const network = await withInstaller(
+      [
+        otherSetup("same"),
+        'mkdir -p "$etc_directory"',
+        "write_if_changed() { printf '%s\\n' \"$4\"; }",
+        "write_network 10.249.225.0/24",
+        "answers[PROXY]=existing; write_network 10.249.225.0/24",
+      ].join("\n"),
+    );
+    expect(network.code, network.output).toBe(0);
+    const [other, existing] = network.output.split("proxy=").slice(1);
+    expect(other).toContain("ingress-subnet=10.249.225.0/24\nproxy-group=4242\n");
+    expect(existing).not.toContain("proxy-group");
+
+    const groups = await withInstaller(
+      [
+        "getent() { [[ \"$1 $2\" == 'group www-data' ]] && echo 'www-data:x:33:'; }",
+        "group_id www-data; group_id 0042; group_id nobody-here || echo none",
+      ].join("\n"),
+    );
+    expect(groups).toEqual({ code: 0, output: "33\n42\nnone\n" });
+  });
+
+  it("refuses root's group, another recorded group, and a socket path too long for a Unix socket", async () => {
+    const base = [
+      otherSetup("same"),
+      'mkdir -p "$etc_directory"',
+      "getent() { case \"$2\" in www-data) echo 'www-data:x:33:' ;; root) echo 'root:x:0:' ;; esac; }",
+      "operator_input=0",
+    ].join("\n");
+    const root = await withInstaller(`${base}\nanswers[PROXY_GROUP]=root; resolve_routing_group`);
+    expect(root.code).toBe(1);
+    expect(root.output).toContain("PROXY_GROUP cannot be root's group");
+    const changed = await withInstaller(
+      `${base}\nprintf 'proxy-group=44\\n' >"$etc_directory/network"\nanswers[PROXY_GROUP]=www-data; resolve_routing_group`,
+    );
+    expect(changed.code).toBe(1);
+    expect(changed.output).toContain(
+      "PROXY_GROUP differs from what instance main was installed with (group 44)",
+    );
+    const recorded = await withInstaller(
+      `${base}\nprintf 'proxy-group=44\\n' >"$etc_directory/network"\nresolve_routing_group; echo "$routing_gid"`,
+    );
+    expect(recorded).toEqual({ code: 0, output: "44\n" });
+    const long = await withInstaller(
+      [
+        base,
+        `state_root="/${"s".repeat(80)}"`,
+        "answers[PROXY_GROUP]=www-data; answers[ORIGINS]=same; answers[PRIVATE]=yes",
+        "resolve_network_answers",
+      ].join("\n"),
+    );
+    expect(long.code).toBe(1);
+    expect(long.output).toContain("more than a Unix socket's path may hold");
+  });
+
+  /** A `stat` stand-in: everything root's, mode 755, but for the names in FOREIGN (uid 1000) and LOOSE (777). */
+  const statStub = [
+    "stat() {",
+    '  [[ "$1" == -c ]] || { command stat "$@"; return; }',
+    '  local format="$2" path="${@: -1}" owner=0 mode=755 name',
+    '  name="${path##*/}"; [[ -n "$name" ]] || name=/',
+    '  [[ " ${FOREIGN:-} " != *" ${name} "* ]] || owner=1000',
+    '  [[ " ${LOOSE:-} " != *" ${name} "* ]] || mode=777',
+    '  [[ " ${STICKY:-} " != *" ${name} "* ]] || mode=1777',
+    '  case "$format" in',
+    "    '%u') echo \"$owner\" ;;",
+    "    '%u %a') echo \"$owner $mode\" ;;",
+    '    *) command stat "$@" ;;',
+    "  esac",
+    "}",
+  ].join("\n");
+
+  it("refuses an endpoint holding anything but root's marker, CA and socket, or under a directory others can write", async () => {
+    const check = (extra: string) =>
+      withInstaller(
+        [
+          statStub,
+          'directory="$WORK/endpoint"; mkdir -p "$directory"',
+          'touch "$directory/$MARKER_NAME" "$directory/ca.crt"',
+          extra,
+          'routing_endpoint_foreign "$directory"; routing_endpoint_entries_allowed "$directory" && echo allowed || echo refused',
+        ].join("\n"),
+      );
+    expect((await check("")).output).toBe("allowed\n");
+    expect((await check('touch "$directory/notes.txt"')).output).toMatch(
+      /notes\.txt is not the installation's\nrefused\n$/u,
+    );
+    expect((await check('ln -s /etc/passwd "$directory/routing.sock"')).output).toMatch(
+      /refused\n$/u,
+    );
+    expect(
+      (await check('rm "$directory/ca.crt"; ln -s /etc/hosts "$directory/ca.crt"')).output,
+    ).toMatch(/refused\n$/u);
+    // A regular file where the socket goes is not a socket.
+    expect((await check('touch "$directory/routing.sock"')).output).toMatch(/refused\n$/u);
+    // Another owner's entry is foreign, and so is the directory itself, or one above it others can write.
+    expect((await check("FOREIGN=ca.crt")).output).toMatch(
+      /ca\.crt is not a file of root's\nrefused\n$/u,
+    );
+    expect((await check("FOREIGN=endpoint")).output).toMatch(/endpoint is not root's\nrefused\n$/u);
+    const loose = await check('LOOSE="${WORK##*/}"');
+    expect(loose.output).toMatch(
+      /a directory above .* is not root's alone, or is a link\nrefused\n$/u,
+    );
+    // A directory with the sticky bit (as /tmp) is safe above it: no one else can replace root's entries.
+    expect((await check('STICKY="${WORK##*/}"')).output).toBe("allowed\n");
+  });
+
+  it("fences the routing service before refusing an unsafe directory above the endpoint", async () => {
+    const run = (setup: string) =>
+      withInstaller(
+        [
+          statStub,
+          'state_root="$WORK/state"; instance=main; mkdir -p "$state_root/.routing/main"',
+          "fence_routing_service() { echo fenced; }",
+          setup,
+          'ensure_routing_endpoint; echo "not refused"',
+        ].join("\n"),
+      );
+    // `.routing` writable by others: fenced first, then refused, with nothing changed.
+    const loose = await run("LOOSE=.routing");
+    expect(loose.code).toBe(1);
+    expect(loose.output).toMatch(
+      /^fenced\n.*\.routing, or a directory above it, is not root's alone/u,
+    );
+    expect(loose.output).toContain("the routing service is stopped");
+    // The state root itself another user's: the same.
+    const foreign = await run("FOREIGN=state");
+    expect(foreign.code).toBe(1);
+    expect(foreign.output).toMatch(/^fenced\n/u);
+    // A missing `.routing` under an unsafe directory: fenced too, and nothing made.
+    const missing = await run('rm -r "$state_root/.routing"; LOOSE=state');
+    expect(missing.code).toBe(1);
+    expect(missing.output).toMatch(/^fenced\n.*a directory above .*\.routing is not root's alone/u);
+  });
+
+  it("needs a Docker daemon on this host, with this host's ids, shown through a bind mount", async () => {
+    const run = (seen: string) =>
+      withInstaller(
+        [
+          `checkout=${JSON.stringify(repositoryRoot)}; etc_root="$WORK"; instance=main; routing_gid=4242`,
+          "chgrp() { :; }",
+          // The daemon's view of the probe: its owner and group, then its content.
+          `docker() { local a mount=""; for a in "$@"; do [[ "$a" != *:/probe:ro ]] || mount="\${a%%:*}"; done; printf '%s\\n' ${JSON.stringify(seen)}; cat "$mount/nonce"; }`,
+          "require_local_docker && echo local",
+          'ls -A "$WORK" | grep -c docker-probe || true',
+        ].join("\n"),
+      );
+    expect(await run("0:4242")).toEqual({ code: 0, output: "local\n0\n" });
+    // Another group across the boundary, or another owner (ids remapped): refused, and the probe removed.
+    for (const seen of ["0:0", "100000:4242"]) {
+      const refused = await run(seen);
+      expect(refused.code, seen).toBe(1);
+      expect(refused.output).toContain("PROXY=other needs the Docker daemon on this host");
+    }
+  });
+
+  it("refuses, in private mode, a proxy on this host listening on a public address: TCP or UDP, on 80, 443 or PROXY_PORTS", async () => {
+    const lines = (listeners: string) =>
+      listeners
+        .split(",")
+        .filter(Boolean)
+        .map((l) => JSON.stringify(`UNCONN 0 4096 ${l} 0.0.0.0:*`))
+        .join(" ");
+    const run = (tcp: string, udp: string, addresses: string, ports = "") =>
+      withInstaller(
+        [
+          `ss() { case "$1" in -Hltn) printf '%s\\n' ${lines(tcp)} ;; -Hlun) printf '%s\\n' ${lines(udp)} ;; esac; }`,
+          `ip() { printf '%s\\n' ${addresses
+            .split(" ")
+            .map((a, i) => JSON.stringify(`${i + 1}: eth${i} inet ${a}/24 scope global`))
+            .join(" ")}; }`,
+          `proxy_ports=${JSON.stringify(ports)}`,
+          "refuse_public_host_listeners && echo private",
+        ].join("\n"),
+      );
+    expect(await run("127.0.0.1:443,192.168.1.5:80", "192.168.1.5:443", "203.0.113.5")).toEqual({
+      code: 0,
+      output: "private\n",
+    });
+    // A port neither 80, 443 nor named is not inspected (the run says so).
+    expect(await run("203.0.113.5:8443", "", "203.0.113.5")).toEqual({
+      code: 0,
+      output: "private\n",
+    });
+    const tcp = await run("203.0.113.5:443", "", "203.0.113.5 192.168.1.5");
+    expect(tcp.code).toBe(1);
+    expect(tcp.output).toContain(
+      "PRIVATE=yes, but this host listens on a public address: 203.0.113.5:443 (TCP or UDP, on 80, 443 or PROXY_PORTS).",
+    );
+    // HTTP/3: UDP 443.
+    const udp = await run("", "203.0.113.5:443", "203.0.113.5 192.168.1.5");
+    expect(udp.code).toBe(1);
+    expect(udp.output).toContain("public address: 203.0.113.5:443");
+    // A port the operator named.
+    const named = await run("[2001:db8::5]:8443", "", "192.168.1.5", "8443");
+    expect(named.code).toBe(1);
+    expect(named.output).toContain("public address: 2001:db8::5:8443");
+    // Bound to every address: private only when every address of the host is.
+    expect(await run("0.0.0.0:443,[::]:443", "*:443", "127.0.0.1 192.168.1.10")).toEqual({
+      code: 0,
+      output: "private\n",
+    });
+    const wildcard = await run("*:80", "", "192.168.1.10 203.0.113.5");
+    expect(wildcard.code).toBe(1);
+    expect(wildcard.output).toContain("on a public address: 203.0.113.5 (");
   });
 });
