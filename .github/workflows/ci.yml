@@ -27,10 +27,13 @@ concurrency:
 # runs: the run cannot merge, and its runner time is not spent.
 #
 # After `verify`, the jobs are independent and become eligible at once; the runner takes them in
-# file order, a few at a time, so the longest are listed first. The only other `needs:` is genuine:
-# `package-publication` downloads `package-release`'s artifact. Every job reports its own result, and
-# every one is a required check, eleven in all: the split smoke's two halves are required
-# individually, so neither needs an aggregate to block a merge.
+# file order, a few at a time, so the longest are listed first. The other `needs:` are genuine:
+# `package-publication` downloads `package-release`'s artifact, and `installer` judges the
+# `installer-part` jobs. Every job reports its own result. Eleven are required checks: the split
+# smoke's two halves individually, so neither needs an aggregate to block a merge, and `installer`,
+# which stands for the installer suite's parts, so the ruleset names one check however many parts
+# the suite runs in. The exception, for now, is `storage-encryption`: it is new, and joins the
+# required checks once it has passed.
 
 jobs:
   verify:
@@ -100,19 +103,34 @@ jobs:
 
   # The installer, deploy/ekklesia-install (ADR 0102 slice S1), on this runner's Docker: refusals,
   # an instance killed at every step and re-run until Doctor passes, a re-run that changes nothing, a
-  # second instance beside it, credentials and limits, and discard. It builds the image from the
-  # commit itself and runs in a harness container that sees the daemon's paths
-  # (scripts/test-installer.sh). A required check: the whole acceptance suite runs on every pull
-  # request, the migration-lock refusal and the uninterrupted comparison install included.
-  installer:
+  # second instance beside it, credentials and limits, discard, the image builder, release
+  # composition, first modules and first use, and networking. It builds the image from the commit
+  # itself and runs in a harness container that sees the daemon's paths (scripts/test-installer.sh).
+  # The whole acceptance suite runs on every pull request, the migration-lock refusal and the
+  # uninterrupted comparison install included. As one job it took 23 to 37 minutes and alone set how
+  # long CI took, so it runs as three parts at once, each on its own runner, each making every
+  # instance it uses. `installer`, below, is the required check that stands for all three.
+  installer-part:
+    name: installer-part (${{ matrix.part }})
     needs: verify
     runs-on: ubuntu-24.04
-    # 60, not 45 (#345): with S2a and S2b the suite takes 23 to 38 minutes on the shared runner, its
-    # three cold image builds most of all. The limit is raised rather than any coverage reduced.
-    timeout-minutes: 60
+    # Each part took 9 to 12 minutes when timed; this leaves room for a slow runner.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: releases
+            key: inst-r
+          - part: lifecycle
+            key: inst-l
+          - part: builder
+            key: inst-b
     env:
-      # Names this job's stacks, so its final step removes exactly these (scripts/lib/ci-project.sh).
-      EKKLESIA_CI_JOB_KEY: installer
+      # Names this leg's stacks, so its final step removes exactly these (scripts/lib/ci-project.sh).
+      # Kept short: the suite's builder names contain it and may be at most 63 characters.
+      EKKLESIA_CI_JOB_KEY: ${{ matrix.key }}
+      EKKLESIA_INSTALLER_PART: ${{ matrix.part }}
       DOCKER_BUILDKIT: "1"
     steps:
       - name: Check out repository
@@ -120,24 +138,42 @@ jobs:
         with:
           persist-credentials: false
 
-      # The installer refuses to build with less than 8 GiB free in Docker's storage, and this suite
-      # builds three instances. A hosted runner's disk is mostly preinstalled toolchains this job never
-      # uses; removing them frees the space without changing anything the suite proves.
-      - name: Free disk space on the hosted runner
+      # The installer refuses to build with less than 8 GiB free in Docker's storage. Hosted runners
+      # have had far more; on one with less than 20 GiB free, preinstalled toolchains this job never
+      # uses are removed first, which changes nothing the suite proves.
+      - name: Free disk space on the hosted runner, if it is short
         run: |
           df -h / | tail -n 1
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
-          docker image prune --all --force >/dev/null
-          df -h / | tail -n 1
+          if (($(df --output=avail -k / | tail -n 1) < 20 * 1024 * 1024)); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+              /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
+            docker image prune --all --force >/dev/null
+            df -h / | tail -n 1
+          fi
 
-      - name: Install, interrupt, re-run, and discard disposable instances with the installer
+      - name: Install, interrupt, re-run, and discard disposable instances with the installer (${{ matrix.part }})
         run: bash scripts/test-installer.sh
 
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
         if: always()
         run: bash scripts/ci-sweep.sh --job
+
+  # The installer suite's required check: it passes only when every part has. `always()`, not
+  # `!cancelled()`: a required check that is skipped counts as passing, so this job must run, and
+  # fail, whether a part failed, was cancelled, or never started because `verify` failed.
+  installer:
+    needs: installer-part
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part of the installer suite passed
+        env:
+          PARTS: ${{ needs.installer-part.result }}
+        run: |
+          echo "installer-part: ${PARTS}"
+          [[ "$PARTS" == success ]]
 
   # The release automation (ADR 0070) against a disposable Gitea whose main is protected like the real
   # one: every phase of scripts/release.ts, every refusal, failure, interruption, partial publication,
@@ -455,3 +491,28 @@ jobs:
       - name: Remove this job's CI stacks
         if: always()
         run: bash scripts/ci-sweep.sh --job
+
+  # The storage-encryption check (ADR 0102 §16, slice S10a), proved on a real kernel: real dm-crypt,
+  # a null cipher, btrfs over several devices, bind mounts, mounts nested and mounted over, a loop file
+  # inside an encrypted filesystem, memory, and swap, all built on loop devices, plus this runner's own
+  # disk compared with what lsblk and systemd-detect-virt say about it. The fixture suite in `verify`
+  # (tests/storage-encryption.test.ts) covers the rules; this covers what only a kernel can show. It
+  # needs root and changes the runner's mounts and swap, which a fresh hosted runner allows. It starts
+  # no Docker stack, so it has no stack to sweep. Short, so it is listed last.
+  storage-encryption:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install the tools that build the test storage
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs
+
+      - name: Judge real encrypted, plain, layered and memory storage, and swap
+        run: sudo bash scripts/test-storage-encryption-host.sh

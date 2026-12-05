@@ -413,7 +413,7 @@ describe("the runtime role (ADR 0084 §1, §5.5)", () => {
         await client.query("DELETE FROM video_clips WHERE title = 'b'");
         expect(
           (await client.query("SELECT count(*)::int AS n FROM ekklesia_core_migrations")).rows,
-        ).toEqual([{ n: 26 }]); // Core's 25 (0024 is 273e's identifier alignment) and the module's one
+        ).toEqual([{ n: 27 }]); // Core's 26 (0025 is S4a's church name and branding) and the module's one
         expect(
           (await client.query("SELECT count(*)::int AS n FROM ekklesia_core_installation")).rows,
         ).toEqual([{ n: 1 }]);

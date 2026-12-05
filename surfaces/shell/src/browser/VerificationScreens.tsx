@@ -35,8 +35,8 @@ export function VerificationNotice(props: VerificationNoticeProps): ReactElement
       </p>
       {sent ? (
         <p data-testid="verification-resent" style={authStyles.introduction}>
-          If an unverified Ekklesia account exists for that address, a new verification link is on
-          its way. It expires in one hour.
+          If an unverified account exists for that address, a new verification link is on its way.
+          It expires in one hour.
         </p>
       ) : (
         <form
@@ -115,9 +115,7 @@ export function VerificationResult(props: VerificationResultProps): ReactElement
         headingId="ekklesia-verified-heading"
         testId="host-verification-succeeded"
       >
-        <p style={authStyles.introduction}>
-          This address is confirmed. Sign in to Ekklesia to continue.
-        </p>
+        <p style={authStyles.introduction}>This address is confirmed. Sign in to continue.</p>
         <button
           data-testid="verified-continue"
           onClick={props.onReturnToSignIn}
@@ -137,8 +135,8 @@ export function VerificationResult(props: VerificationResultProps): ReactElement
     >
       <p style={authStyles.introduction}>
         {props.outcome.expired
-          ? "Verification links last one hour. Sign in with your password and Ekklesia will send a new one."
-          : "This verification link could not be used. Sign in with your password and Ekklesia will send a new one."}
+          ? "Verification links last one hour. Sign in with your password and we will send a new one."
+          : "This verification link could not be used. Sign in with your password and we will send a new one."}
       </p>
       <button
         data-testid="verification-failed-continue"

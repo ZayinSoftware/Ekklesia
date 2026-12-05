@@ -3,7 +3,13 @@ import {
   createIdentityNotifications,
   type IdentityNotificationFailure,
 } from "../src/identity/notifications.js";
-import { MailError, type MailProvider, type ValidatedMailMessage } from "../src/mail/index.js";
+import type { InstallationNameSource } from "../src/installation/index.js";
+import {
+  MAIL_MAX_SUBJECT_LENGTH,
+  MailError,
+  type MailProvider,
+  type ValidatedMailMessage,
+} from "../src/mail/index.js";
 
 /**
  * The identity feature's two outbound messages (ADR 0038).
@@ -24,7 +30,11 @@ interface Harness {
 }
 
 function harness(
-  options: { readonly mail?: MailProvider | undefined; readonly configured?: boolean } = {},
+  options: {
+    readonly mail?: MailProvider | undefined;
+    readonly configured?: boolean;
+    readonly readChurchName?: () => Promise<InstallationNameSource>;
+  } = {},
 ): Harness {
   const sent: ValidatedMailMessage[] = [];
   const failures: IdentityNotificationFailure[] = [];
@@ -43,6 +53,7 @@ function harness(
       dashboardOrigin,
       mail: options.configured === false ? undefined : provider,
       report: (failure) => failures.push(failure),
+      ...(options.readChurchName === undefined ? {} : { readChurchName: options.readChurchName }),
     }),
     sent,
   };
@@ -69,7 +80,7 @@ describe("identity verification email", () => {
 
     const message = only(test.sent);
     expect(message.to).toEqual(["person@example.org"]);
-    expect(message.subject).toBe("Verify your Ekklesia email address");
+    expect(message.subject).toBe("Verify your email address");
     expect(message.text).toContain("Hello Sam,");
     expect(message.html).toContain("<p>Hello Sam,</p>");
     expect(bodies(message)).toContain("This link expires in one hour.");
@@ -119,7 +130,7 @@ describe("identity password-reset email", () => {
 
     const message = only(test.sent);
     expect(message.to).toEqual(["person@example.org"]);
-    expect(message.subject).toBe("Reset your Ekklesia password");
+    expect(message.subject).toBe("Reset your password");
     const link = (message.text ?? "").split("\n").find((line) => line.startsWith("https://")) ?? "";
     const url = new URL(link);
     expect(url.origin).toBe(authBaseUrl);
@@ -267,5 +278,82 @@ describe("identity notification message safety", () => {
     expect(test.failures).toEqual([
       { kind: "email-verification", reason: "MAIL_RECIPIENT_INVALID" },
     ]);
+  });
+});
+
+describe("what the messages call the church (ADR 0102 §9, ADR 0046)", () => {
+  const present = (value: string) => async (): Promise<InstallationNameSource> => ({
+    state: "present",
+    value,
+  });
+
+  async function both(test: Harness): Promise<readonly ValidatedMailMessage[]> {
+    await test.notifications.sendVerificationEmail({ token, user: { email: "p@example.org" } });
+    await test.notifications.sendResetPassword({ token, user: { email: "p@example.org" } });
+    expect(test.sent).toHaveLength(2);
+    return test.sent;
+  }
+
+  it("never names the product, with or without a church name", async () => {
+    for (const readChurchName of [undefined, present("Grace Fellowship")]) {
+      for (const message of await both(harness(readChurchName ? { readChurchName } : {}))) {
+        // The link's `ekklesia_auth` parameter is part of its address, not its wording.
+        expect(`${message.subject}\n${bodies(message)}`).not.toMatch(/\bEkklesia\b/iu);
+      }
+    }
+  });
+
+  it("uses neutral wording when no name is set", async () => {
+    const [verify, reset] = await both(
+      harness({ readChurchName: async () => ({ state: "not-configured" }) }),
+    );
+    expect(verify?.subject).toBe("Verify your email address");
+    expect(verify?.text).toContain("Confirm this email address so it can be used to sign in:");
+    expect(reset?.subject).toBe("Reset your password");
+    expect(reset?.text).toContain("Someone asked to reset the password for this account.");
+  });
+
+  it("names the church in the subject and both bodies once a name is set", async () => {
+    const [verify, reset] = await both(harness({ readChurchName: present("Iglesia Bíblica") }));
+    expect(verify?.subject).toBe("Verify your email address for Iglesia Bíblica");
+    expect(verify?.text).toContain("sign in to Iglesia Bíblica:");
+    expect(verify?.html).toContain("sign in to Iglesia Bíblica.");
+    expect(reset?.subject).toBe("Reset your password for Iglesia Bíblica");
+    expect(bodies(reset as ValidatedMailMessage)).toContain("your account at Iglesia Bíblica");
+  });
+
+  it("escapes the name in the HTML body, and keeps it as written in the subject and text", async () => {
+    const name = `St. Mary's & "Grace" <b>Church</b>`;
+    const [verify] = await both(harness({ readChurchName: present(name) }));
+    expect(verify?.subject).toBe(`Verify your email address for ${name}`);
+    expect(verify?.text).toContain(name);
+    expect(verify?.html).toContain(
+      "St. Mary&#39;s &amp; &quot;Grace&quot; &lt;b&gt;Church&lt;/b&gt;",
+    );
+    expect(verify?.html).not.toContain("<b>");
+  });
+
+  it("uses the neutral subject when the name would make it longer than a subject may be", async () => {
+    // 120 code points outside the Basic Multilingual Plane are 240 UTF-16 units.
+    const name = "\u{1D50A}".repeat(120);
+    const [verify, reset] = await both(harness({ readChurchName: present(name) }));
+    expect(verify?.subject).toBe("Verify your email address");
+    expect(reset?.subject).toBe("Reset your password");
+    expect((verify?.subject.length ?? 0) <= MAIL_MAX_SUBJECT_LENGTH).toBe(true);
+    // The body still names the church.
+    expect(verify?.text).toContain(name);
+  });
+
+  it("uses neutral wording, and still sends, when the name can't be read", async () => {
+    const test = harness({
+      readChurchName: async () => {
+        throw new Error("connection refused at 10.0.0.1");
+      },
+    });
+    const [verify, reset] = await both(test);
+    expect(verify?.subject).toBe("Verify your email address");
+    expect(reset?.subject).toBe("Reset your password");
+    expect(test.failures).toEqual([]);
+    expect(JSON.stringify(test.sent)).not.toContain("10.0.0.1");
   });
 });
