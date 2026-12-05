@@ -296,7 +296,7 @@ describe("unverified sign-in", () => {
     expect(resend?.body).toBe(JSON.stringify({ email: "member@example.org" }));
     expect(query("verification-resent")).not.toBeNull();
     // The wording is a conditional, not a confirmation that an account exists.
-    expect(text()).toContain("If an unverified Ekklesia account exists");
+    expect(text()).toContain("If an unverified account exists");
   });
 
   it("keeps the password out of every request but the sign-in itself", async () => {
@@ -337,7 +337,7 @@ describe("forgot password", () => {
     await submit("host-forgot-password");
 
     expect(query("host-forgot-password-sent")).not.toBeNull();
-    expect(text()).toContain("If an Ekklesia account exists for that address");
+    expect(text()).toContain("If an account exists for that address");
     // Nothing on the screen distinguishes an address with an account from one without.
     expect(text()).not.toContain("stranger@example.org");
     expect(text()).not.toContain("No account");
@@ -410,9 +410,7 @@ describe("reset password", () => {
       token: "reset-token-abc",
     });
     expect(query("host-reset-password-complete")).not.toBeNull();
-    expect(text()).toContain(
-      "every existing Ekklesia session for this account has been signed out",
-    );
+    expect(text()).toContain("every existing session for this account has been signed out");
 
     await click("reset-return-to-sign-in");
     expect(query("host-login")).not.toBeNull();
@@ -620,7 +618,7 @@ describe("verification landing", () => {
 
     expect(query("host-verification-failed")).not.toBeNull();
     expect(text()).toContain("This link has expired");
-    expect(text()).toContain("Ekklesia will send a new one");
+    expect(text()).toContain("we will send a new one");
   });
 
   it("says an unusable link is invalid rather than guessing that it expired", async () => {

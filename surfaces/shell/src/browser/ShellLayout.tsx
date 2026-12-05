@@ -116,7 +116,7 @@ function Sidebar(props: {
       style={{ width: SIDEBAR_WIDTH[props.mode] }}
     >
       <div className="ek-shell-sidebar__top">
-        <ShellBrand collapsed={presentation.collapsed} />
+        <ShellBrand />
         <SidebarToggle mode={props.mode} onToggle={props.onToggle} />
       </div>
       <div className="ek-shell-sidebar__scroll">
@@ -216,7 +216,7 @@ function NavigationDrawer(props: {
         role="dialog"
       >
         <div className="ek-shell-sidebar__top">
-          <ShellBrand collapsed={false} />
+          <ShellBrand />
           <button
             aria-label="Close navigation"
             className="ek-button ek-focusable ek-button--quiet ek-icon-button"

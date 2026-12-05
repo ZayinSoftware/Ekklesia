@@ -89,6 +89,8 @@ describe("the installer suite's parts", () => {
     expect(partOf("Release composition: verified")).toBe("releases");
     expect(partOf("First modules:")).toBe("releases");
     expect(partOf("Networking:")).toBe("releases");
+    // Its own two installations, in the part with the fewest minutes (ADR 0104 §12, S3a part 2a).
+    expect(partOf("A proxy on this host (PROXY=other)")).toBe("builder");
   });
 
   it("are the parts the workflow runs, one leg each, every leg to completion", async () => {
