@@ -15,6 +15,7 @@ import {
   listHostModuleLifecycle,
   loadNavigationLayout,
 } from "../host-protocol.js";
+import { type InstallationMail, readInstallationMail } from "../mail-protocol.js";
 import { DashboardLink } from "./DashboardLink.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { lastSeenPhrase } from "./display-time.js";
@@ -330,6 +331,51 @@ function NavigationSummary(props: {
   );
 }
 
+/** Email's line: whether this installation sends email, and if not, that it needs a look. Never the
+ * relay or the sender: the page shows those. */
+function emailLine(mail: InstallationMail): string {
+  if (mail.source === "none") {
+    return "Not available on this server";
+  }
+  if (mail.status === "ready") {
+    return mail.source === "host" ? "Sending email, set up on the server" : "Sending email";
+  }
+  return mail.status === "not-configured" ? "Not set up yet" : "Off: needs a look";
+}
+
+function EmailSummary(props: {
+  readonly config: EkklesiaHostConfig;
+  readonly history: HostHistory;
+}): ReactElement {
+  const { config } = props;
+  const load = useCallback((signal: AbortSignal) => readInstallationMail(config, signal), [config]);
+  const mail = useSummary(true, load);
+  return (
+    <SummaryCard
+      compact
+      history={props.history}
+      icon={SETTINGS_SECTION_COPY.email.icon}
+      links={[
+        {
+          key: "email",
+          label: `Open ${SETTINGS_SECTION_COPY.email.label}`,
+          testId: "settings-home-email",
+          to: settingsSectionDestination("email"),
+        },
+      ]}
+      status={
+        mail.kind === "loading"
+          ? "Checking…"
+          : mail.kind === "failed"
+            ? "Couldn't check email"
+            : emailLine(mail.value)
+      }
+      testId="settings-summary-email"
+      title={SETTINGS_SECTION_COPY.email.label}
+    />
+  );
+}
+
 /** What General, Branding, and System can honestly say today: each is not built yet, so its card is
  * one restrained line rather than a "Not available yet" box (ADR 0064). */
 const SECTION_STATE: Readonly<Record<"general" | "branding" | "system", string>> = Object.freeze({
@@ -342,9 +388,10 @@ const SECTION_STATE: Readonly<Record<"general" | "branding" | "system", string>>
  * `/settings`: a real landing page, never a redirect to the first section (ADR 0061) — and, since
  * the sidebar already lists every section, not a second copy of that list either (ADR 0064). It
  * answers "what state is this installation in?": how many displays are paired, which modules are
- * installed and running, and a line for each other area this person may open, each with the one
- * link that changes it. It reads only what already exists — the device list and module lifecycle —
- * and only when this person may see that area.
+ * installed and running, whether email is being sent, and a line for each other area this person
+ * may open, each with the one link that changes it. It reads only what already exists — the device
+ * list, module lifecycle, and the email settings' state — and only when this person may see that
+ * area.
  */
 export function SettingsHomePage(props: {
   readonly config: EkklesiaHostConfig;
@@ -359,7 +406,7 @@ export function SettingsHomePage(props: {
   const modules = navigableModuleSettings(settings);
   const empty = settings.sections.length === 0 && modules.length === 0;
   const visible = (section: SettingsSection) => settings.sections.includes(section);
-  const others = (["general", "branding", "system"] as const).filter(visible);
+  const others = (["general", "branding", "email", "system"] as const).filter(visible);
   const showModules = visible("discover") || modules.length > 0;
   return (
     <div data-testid="settings-home" style={{ display: "grid", gap: designToken("spacing.xl") }}>
@@ -444,36 +491,41 @@ export function SettingsHomePage(props: {
       ) : undefined}
       {others.length > 0 ? (
         <div className="ek-shell-overview ek-shell-overview--compact">
-          {others.map((section) => (
-            <SummaryCard
-              compact
-              history={props.history}
-              icon={SETTINGS_SECTION_COPY[section].icon}
-              key={section}
-              links={[
-                {
-                  key: section,
-                  label: `Open ${SETTINGS_SECTION_COPY[section].label}`,
-                  testId: `settings-home-${section}`,
-                  to: settingsSectionDestination(section),
-                },
-              ]}
-              status={SECTION_STATE[section]}
-              testId={`settings-summary-${section}`}
-              title={SETTINGS_SECTION_COPY[section].label}
-            />
-          ))}
+          {others.map((section) =>
+            section === "email" ? (
+              <EmailSummary config={props.config} history={props.history} key={section} />
+            ) : (
+              <SummaryCard
+                compact
+                history={props.history}
+                icon={SETTINGS_SECTION_COPY[section].icon}
+                key={section}
+                links={[
+                  {
+                    key: section,
+                    label: `Open ${SETTINGS_SECTION_COPY[section].label}`,
+                    testId: `settings-home-${section}`,
+                    to: settingsSectionDestination(section),
+                  },
+                ]}
+                status={SECTION_STATE[section]}
+                testId={`settings-summary-${section}`}
+                title={SETTINGS_SECTION_COPY[section].label}
+              />
+            ),
+          )}
         </div>
       ) : undefined}
     </div>
   );
 }
 
-/** The sections that are still placeholders. Displays (`DisplaysSettingsPage`), Navigation
- * (`NavigationSettingsPage`, ADR 0067), Accounts, and Roles & Access (ADR 0097) are real pages. */
+/** The sections that are still placeholders. Displays (`DisplaysSettingsPage`), Email
+ * (`EmailSettingsPage`, ADR 0107), Navigation (`NavigationSettingsPage`, ADR 0067), Accounts, and
+ * Roles & Access (ADR 0097) are real pages. */
 export type PlaceholderSettingsSection = Exclude<
   SettingsPageSection,
-  "displays" | "navigation" | "accounts" | "access"
+  "displays" | "email" | "navigation" | "accounts" | "access"
 >;
 
 const SECTION_NOT_YET: Readonly<Record<PlaceholderSettingsSection, string>> = Object.freeze({

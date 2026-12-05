@@ -716,8 +716,8 @@ async function upgradeChecks() {
 
   // The owner path: every Settings section, and each account sees everything 0.2.8 showed it,
   // unchanged. ADR 0097 §9 only adds: the Accounts and Roles & Access sections (each by its own
-  // route's check) and the `access` views object.
-  const addedSections = new Set(["accounts", "access"]);
+  // route's check) and the `access` views object. ADR 0107 §1 adds Email, the platform owner's alone.
+  const addedSections = new Set(["accounts", "access", "email"]);
   for (const key of Object.keys(fixture.sessions)) {
     const settings = await get("/api/v1/dashboard/settings", sessionCookie(key));
     const before = fixture.settings[key];

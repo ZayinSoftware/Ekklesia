@@ -61,6 +61,7 @@ import {
   createDetachedAppearancePreference,
 } from "./appearance-preference.js";
 import { DisplaysSettingsPage } from "./DisplaysSettingsPage.js";
+import { EmailSettingsPage } from "./EmailSettingsPage.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { ForgotPasswordForm } from "./ForgotPasswordForm.js";
 import { ModuleUnavailablePage, NotFoundPage, OverviewPage } from "./HostPages.js";
@@ -396,6 +397,8 @@ function SettingsPageView(props: {
           config={config}
           moduleName={returnTo.moduleName}
         />
+      ) : page.section === "email" ? (
+        <EmailSettingsPage back={settingsBack(history, returnTo)} config={config} />
       ) : page.section === "navigation" ? (
         <NavigationSettingsPage
           back={settingsBack(history, returnTo)}

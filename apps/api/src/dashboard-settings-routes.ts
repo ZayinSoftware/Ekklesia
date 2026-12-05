@@ -74,7 +74,10 @@ export interface DashboardSettingsResponse {
  * A section whose administration already has a Core permission uses it, so it is delegable today.
  * General, Branding, and System have no permission yet — nothing in them exists to authorize — so
  * they are shown only to the **platform owner**, the one principal who already holds every
- * permission; each gains its own delegable permission in the work that builds it.
+ * permission; each gains its own delegable permission in the work that builds it. Email is the
+ * owner's by decision, not for want of a permission (ADR 0107 §1): every mail route is behind the
+ * platform-owner gate (`platform-owner-gate.ts`), so the section is shown to exactly the people
+ * those routes admit.
  */
 /** Accounts and Roles & Access are decided by their own routes' checks (above), not here. */
 const SECTION_ACCESS: Readonly<
@@ -84,6 +87,7 @@ const SECTION_ACCESS: Readonly<
   // Finding, installing, turning on and off, and updating modules: deciding which modules run.
   discover: CORE_MODULES_LIFECYCLE_MANAGE,
   displays: CORE_DEVICES_MANAGE,
+  email: "platform-owner",
   general: "platform-owner",
   // How modules are organized in everyone's Dashboard (ADR 0067): the permission ADR 0027
   // created for exactly that, never a module's.
