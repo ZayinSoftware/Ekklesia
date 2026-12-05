@@ -44,7 +44,7 @@ import {
   PasswordBreachCheckSettingError,
   passwordListStatus,
 } from "@ekklesia/core/identity";
-import { readInstallationName } from "@ekklesia/core/installation";
+import { createInstallationStore, readInstallationName } from "@ekklesia/core/installation";
 import {
   createDashboardMailStore,
   type DashboardMailStore,
@@ -940,6 +940,8 @@ export async function startApi(
       dashboard: createDashboardStore(databaseHandle.dashboard),
       // The same pool again: a person's own account summary and preferences (ADR 0062).
       account: createAccountStore(databaseHandle.account),
+      // The church's name and branding (ADR 0102 §9), read and changed at run time.
+      installation: createInstallationStore(databaseHandle.installation),
       // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
       // read-only, Dashboard mail's store, and the provider for the owner's test message.
       installationMail: {

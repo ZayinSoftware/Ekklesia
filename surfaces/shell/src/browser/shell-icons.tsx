@@ -17,6 +17,7 @@ import {
   LayoutDashboard,
   LogOut,
   type LucideIcon,
+  Mail,
   Menu,
   MonitorSmartphone,
   Palette,
@@ -83,6 +84,8 @@ export const SHELL_ICONS = Object.freeze({
   settingsBranding: Palette,
   settingsDisplays: MonitorSmartphone,
   settingsDiscover: Compass,
+  /** Email, how the installation sends it (ADR 0107). */
+  settingsEmail: Mail,
   settingsGeneral: SlidersHorizontal,
   settingsNavigation: FolderTree,
   settingsSystem: Server,

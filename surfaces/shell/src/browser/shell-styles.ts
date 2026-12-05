@@ -1915,6 +1915,55 @@ html:has(.ek-shell-mobile-bar) {
   }
 }
 
+/* Settings → Email (ADR 0107): one column of fields, with security and port side by side where
+   there is room, and the saved settings as a list of facts. */
+.ek-shell-mail-page {
+  display: grid;
+  gap: ${designToken("spacing.xl")};
+  min-width: 0;
+}
+
+.ek-shell-mail-form {
+  display: grid;
+  gap: ${designToken("spacing.lg")};
+  max-width: 36rem;
+  min-width: 0;
+}
+
+.ek-shell-mail-form__pair {
+  display: grid;
+  gap: ${designToken("spacing.lg")};
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+.ek-shell-mail-section,
+.ek-shell-mail-actions {
+  display: grid;
+  gap: ${designToken("spacing.md")};
+  min-width: 0;
+}
+
+.ek-shell-mail-section p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ek-shell-mail-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 47.999em) {
+  .ek-shell-mail-form__pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ek-shell-mail-actions > button {
+    flex: 1 1 100%;
+  }
+}
+
 /* Phones: Find's button and the Can I…? fields stack, and a dialog is a full-height sheet. */
 @media (max-width: 47.999em) {
   .ek-shell-access-find,
