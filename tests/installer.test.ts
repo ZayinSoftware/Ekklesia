@@ -711,7 +711,18 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
     // the `network` file it recorded. A difference means an installation made with PROXY=existing would
     // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
     // by the next run.
-    expect(stdout).toBe(await readFile(path.join(fixture, "golden.txt"), "utf8"));
+    const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
+    // One intended transition since, applied here rather than by editing golden.txt, as for the
+    // installation made before S3a above: Dashboard mail's host directory joins each instance's
+    // compose.env (ADR 0107, D8). Nothing else may differ.
+    const auditDirectory = /^EKKLESIA_AUDIT_HOST_DIR=<work>\/state\/([a-z]+)\/audit\n/gmu;
+    expect([...golden.matchAll(auditDirectory)].map((match) => match[1])).toEqual(["x", "m"]);
+    expect(stdout).toBe(
+      golden.replaceAll(
+        auditDirectory,
+        (line, instance: string) => `${line}EKKLESIA_MAIL_HOST_DIR=<work>/state/${instance}/mail\n`,
+      ),
+    );
   });
 });
 
