@@ -6,6 +6,7 @@
 #   sudo deploy/ekklesia-install install [--answers FILE] [--instance NAME]
 #   sudo deploy/ekklesia-install status  [--answers FILE] [--instance NAME]
 #   sudo deploy/ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
+#   sudo deploy/ekklesia-install confirm storage-encryption [--instance NAME] --location ID --by NAME --how TEXT
 #
 # It installs one of two compositions (ADR 0102 §4), chosen by COMPOSITION:
 #   - release: a published release, from a clean checkout of its commit. Before anything is made, the
@@ -23,15 +24,18 @@
 #   - the reference deployment's scripts: init-tls.sh, gen-secrets.sh, create-audit-key.sh,
 #     provision-database.sh, and three that act through the postgres container's socket on the
 #     clusters this installer creates (isolate-cluster.sh, remove-superuser-password.sh, and the
-#     read-only database-state.sh);
+#     read-only database-state.sh), and two that read and report the host's storage encryption
+#     (storage-encryption.sh, read-only, and storage-encryption-report.sh, which builds the report);
 #   - the image's own commands, through Compose (migrations, Doctor);
 #   - Compose itself, on a copy of this checkout's compose.yaml and pg_hba.conf;
 #   - for a release, `git ls-remote` against the release server, and scripts/release-metadata.mjs in
 #     the Node image deploy/Dockerfile pins, which reads the release and its manifest;
-#   - writing its own files: the instance's env files, Compose settings and record.
+#   - writing its own files: the instance's env files, Compose settings, record and installation
+#     report.
 #
 # Runs as root, on the Docker host: the paths it writes are the paths it hands the Docker daemon.
-# Needs Docker with Compose 2.24 or later and buildx, OpenSSL, git, tar, timeout and flock.
+# Needs Docker with Compose 2.24 or later and buildx, OpenSSL, git, tar, timeout and flock; with a
+# proxy (PROXY=existing or other), iproute2 too (ip, and ss for PROXY=other with PRIVATE=yes).
 #
 # Every step is check, act, verify. A step already done is verified again, never skipped on its
 # marker alone. A lock stops two runs of one instance at once, and no child process inherits it, so
@@ -105,6 +109,10 @@ builder_lock_fd=""
 operator_input=""
 owner_pending=0
 current_step=""
+# PROXY=other: the numeric id of the group whose members may reach the routing endpoint, and the ports
+# its proxy listens on besides 80 and 443.
+routing_gid=""
+proxy_ports=""
 fence_pid=""
 fence_input=""
 fence_output=""
@@ -124,6 +132,9 @@ Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install configure [--answers FILE] [--instance NAME] --password-breach-check VALUE
+       ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID
+                        --by NAME --how TEXT [--replace]
+       ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID --revoke
 
 An install that leaves the installation healthy but its initial owner pending (no password was
 given) exits 3; a later run resumes it.
@@ -243,7 +254,7 @@ answer_known() {
   COMPOSITION | RELEASE | PRERELEASE | RELEASE_REPOSITORY | RELEASE_CA_FILE) return 0 ;;
   BUILDER | BUILD_CPUS | BUILD_MEMORY) return 0 ;;
   OWNER_EMAIL | PASSWORD_BREACH_CHECK | MODULE_CA_FILE) return 0 ;;
-  PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE) return 0 ;;
+  PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
   MODULE_[1-9]) return 0 ;;
   esac
   local entry service
@@ -340,6 +351,18 @@ valid_answer() {
   PROXY)
     [[ "$value" =~ ^(none|existing|caddy|tunnel|other)$ ]] || {
       echo "PROXY must be none, existing, caddy, tunnel or other."
+      return 1
+    }
+    ;;
+  PROXY_PORTS)
+    [[ "$value" =~ ^([0-9]{1,5}( [0-9]{1,5}){0,15})?$ ]] || {
+      echo "PROXY_PORTS must be up to 16 port numbers, separated by spaces: the ports your proxy listens on besides 80 and 443."
+      return 1
+    }
+    ;;
+  PROXY_GROUP)
+    [[ "$value" =~ ^([a-z_][a-z0-9_-]{0,31}|[0-9]{1,10})$ ]] || {
+      echo "PROXY_GROUP must be the name or number of a group on this host: your proxy's group, such as www-data."
       return 1
     }
     ;;
@@ -503,17 +526,30 @@ network_answer() {
   fi
 }
 
-# add_ingress_overlay: an installation with PROXY=existing has its ingress overlay in every Compose
-# command, so no command (install, configure, status, discard) runs the API without its ingress network
-# and the proxy it trusts. Outside install, only once the overlay has been written.
+# add_ingress_overlay: an installation with PROXY=existing or PROXY=other has its overlay in every
+# Compose command, so no command (install, configure, status, discard) runs the API without its ingress
+# network and the proxy it trusts. Outside install, only once the overlay has been written.
 add_ingress_overlay() {
-  local argument
-  [[ "${answers[PROXY]:-}" == existing ]] ||
-    { [[ "$(recorded_network proxy)" == existing && -f "$etc_directory/ingress.yaml" ]]; } || return 0
+  local argument proxy="${answers[PROXY]:-}" overlay
+  if [[ "$proxy" != existing && "$proxy" != other ]]; then
+    proxy="$(recorded_network proxy)"
+    [[ "$proxy" == existing || "$proxy" == other ]] || return 0
+    [[ -f "$(overlay_file "$proxy")" ]] || return 0
+  fi
+  overlay="$(overlay_file "$proxy")"
   for argument in "${compose_args[@]}"; do
-    [[ "$argument" != "$etc_directory/ingress.yaml" ]] || return 0
+    [[ "$argument" != "$overlay" ]] || return 0
   done
-  compose_args+=(--file "$etc_directory/ingress.yaml")
+  compose_args+=(--file "$overlay")
+}
+
+# overlay_file <proxy>: the Compose overlay of PROXY=existing (its ingress network) or of PROXY=other
+# (the ingress network and the routing service).
+overlay_file() {
+  case "$1" in
+  existing) printf '%s/ingress.yaml' "$etc_directory" ;;
+  other) printf '%s/routing.yaml' "$etc_directory" ;;
+  esac
 }
 
 # installation_hostnames: every host name this installation answers on, sorted, one per line.
@@ -531,9 +567,9 @@ resolve_network_answers() {
   local recorded_hostnames given
   network_answer PROXY proxy none
   case "${answers[PROXY]}" in
-  none | existing) ;;
-  caddy) die "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer (ADR 0102 S3b). Choose none or existing; nothing was changed." ;;
-  tunnel | other) die "PROXY=${answers[PROXY]} comes with a later part of the installer (ADR 0102 S3a). Choose none or existing; nothing was changed." ;;
+  none | existing | other) ;;
+  caddy) die "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer (ADR 0102 S3b). Choose none, existing or other; nothing was changed." ;;
+  tunnel) die "PROXY=tunnel comes with a later part of the installer (ADR 0102 S3a). Choose none, existing or other; nothing was changed." ;;
   esac
   network_answer ORIGINS origins same
   if [[ "${answers[ORIGINS]}" == split ]]; then
@@ -570,6 +606,77 @@ resolve_network_answers() {
   else
     [[ -z "${answers[PROXY_CA_FILE]+set}" ]] || die "PROXY_CA_FILE is only for PROXY=existing."
   fi
+  if [[ "${answers[PROXY]}" == other ]]; then
+    resolve_routing_group
+    given="$(routing_socket)"
+    ((${#given} <= ROUTING_SOCKET_PATH_MAX)) ||
+      die "the routing endpoint's path, $(routing_socket), is longer than ${ROUTING_SOCKET_PATH_MAX} bytes, more than a Unix socket's path may hold. Choose a shorter STATE_ROOT or instance name; nothing was changed."
+    resolve_proxy_ports
+    require_local_docker
+    add_ingress_overlay
+  else
+    [[ -z "${answers[PROXY_GROUP]+set}" ]] || die "PROXY_GROUP is only for PROXY=other."
+    [[ -z "${answers[PROXY_PORTS]+set}" ]] || die "PROXY_PORTS is only for PROXY=other."
+  fi
+}
+
+# require_local_docker: PROXY=other hands the routing service a directory of this host, and checks the
+# socket it makes there by its numeric owner and group. That holds only when the Docker daemon runs on
+# this host, with the host's own user and group ids. Shown, not assumed (probe_docker_locality): the
+# daemon's kernel is this one, and a file this run writes, with PROXY_GROUP's id as its group, reads
+# back through a bind mount with the same content, owner and group. A remote daemon, or one remapping
+# ids, is refused before anything is made.
+require_local_docker() {
+  local why
+  pinned_postgres_image >/dev/null || die "compose.yaml names no single pinned PostgreSQL image."
+  probe_docker_locality missing "$routing_gid"
+  case "${docker_kernel}/${docker_view}" in
+  this-host/same) return 0 ;;
+  elsewhere/*) why="it runs on another kernel (a remote daemon)" ;;
+  this-host/other) why="a file this run wrote did not read back the same through a bind mount (a daemon remapping ids, or seeing other files)" ;;
+  *) why="that could not be shown (the probe could not be written, or its container did not run)" ;;
+  esac
+  die "PROXY=other needs the Docker daemon on this host, with this host's user and group ids: ${why}. Nothing was changed."
+}
+
+# resolve_proxy_ports: PROXY_PORTS, the ports the operator's proxy listens on besides 80 and 443, for
+# private mode's check. It describes the proxy, not how the installation is reached, so a run that gives
+# it replaces the recorded list; one that omits it uses the recorded one.
+resolve_proxy_ports() {
+  local port
+  if [[ -n "${answers[PROXY_PORTS]+set}" ]]; then
+    answer PROXY_PORTS ""
+    proxy_ports="${answers[PROXY_PORTS]}"
+  else
+    proxy_ports="$(recorded_network proxy-ports)"
+  fi
+  for port in $proxy_ports; do
+    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && ((port <= 65535)) ||
+      die "PROXY_PORTS must be port numbers, separated by spaces. Nothing was changed."
+  done
+}
+
+# resolve_routing_group: PROXY_GROUP's numeric id, recorded at the first install. A later run that
+# omits it uses the recorded one; one that names another group is refused, as every networking answer
+# is. Root's group is refused: the endpoint is for the operator's proxy alone.
+resolve_routing_group() {
+  local recorded
+  recorded="$(recorded_network proxy-group)"
+  if [[ -n "${answers[PROXY_GROUP]+set}" ]]; then
+    answer PROXY_GROUP ""
+    routing_gid="$(group_id "${answers[PROXY_GROUP]}")" ||
+      die "PROXY_GROUP names no group on this host (${answers[PROXY_GROUP]}). Nothing was changed."
+    [[ -z "$recorded" || "$recorded" == "$routing_gid" ]] ||
+      die "PROXY_GROUP differs from what instance ${instance} was installed with (group ${recorded}); an install run never changes how it is reached. Nothing was changed."
+  elif [[ -n "$recorded" ]]; then
+    routing_gid="$recorded"
+  else
+    answer PROXY_GROUP "The group whose members may reach the installation's routing endpoint: your proxy's group (for example: www-data)"
+    routing_gid="$(group_id "${answers[PROXY_GROUP]}")" ||
+      die "PROXY_GROUP names no group on this host (${answers[PROXY_GROUP]}). Nothing was changed."
+  fi
+  [[ "$routing_gid" != 0 ]] ||
+    die "PROXY_GROUP cannot be root's group: the routing endpoint is for your proxy's group alone. Nothing was changed."
 }
 
 # --- The host name registry (#138) ---------------------------------------------------------------
@@ -683,9 +790,13 @@ refuse_used_hostnames() {
 
 # write_network [<ingress subnet>]: the networking answers and host names, as this installation's own.
 write_network() {
-  write_if_changed "$(network_file)" 600 root:root "$(printf 'proxy=%s\norigins=%s\ndashboard-hostname=%s\nprivate=%s\nhostnames=%s\ningress-subnet=%s' \
+  local content
+  content="$(printf 'proxy=%s\norigins=%s\ndashboard-hostname=%s\nprivate=%s\nhostnames=%s\ningress-subnet=%s' \
     "${answers[PROXY]}" "${answers[ORIGINS]}" "${answers[DASHBOARD_HOSTNAME]:-}" "${answers[PRIVATE]}" \
     "$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')" "${1-}")"
+  # Only an installation with PROXY=other has a group to record: the others' files stay as they were.
+  [[ "${answers[PROXY]}" != other ]] || content+=$'\n'"proxy-group=${routing_gid}"$'\n'"proxy-ports=${proxy_ports}"
+  write_if_changed "$(network_file)" 600 root:root "$content"
 }
 
 # claim_hostnames: right after the directories step, under the root's host name lock (taken before
@@ -695,7 +806,7 @@ claim_hostnames() {
   local subnet
   refuse_used_hostnames
   subnet="$(recorded_network ingress-subnet)"
-  if [[ "${answers[PROXY]}" == existing && -z "$subnet" ]]; then
+  if [[ "${answers[PROXY]}" == existing || "${answers[PROXY]}" == other ]] && [[ -z "$subnet" ]]; then
     subnet="$(choose_ingress_subnet)" || exit 1
   fi
   write_network "$subnet"
@@ -740,7 +851,7 @@ cidrs_overlap() {
 used_ipv4_ranges() {
   local ids id subnets routes
   command -v ip >/dev/null 2>&1 || {
-    echo "ip (iproute2) is required on this host for PROXY=existing." >&2
+    echo "ip (iproute2) is required on this host for PROXY=existing and PROXY=other." >&2
     return 1
   }
   ids="$(docker network ls --quiet --no-trunc)" || return 1
@@ -818,6 +929,418 @@ networks:
 YAML
 }
 
+# --- PROXY=other: the installation's own routing service (ADR 0104 §12, slice S3a part 2a) --------
+# A proxy the operator runs outside the installation's Docker project (on the host itself) reaches the
+# installation only through the routing service: Caddy, pinned as compose.proxy.yaml pins it, without
+# ACME. It serves HTTPS with a certificate the installation CA issues for exactly the installation's
+# host names, on a Unix socket only root and the members of PROXY_GROUP can open: the socket is root's
+# and that group's, mode 220, in a directory of the same owner and group, mode 2750 (the set-group-ID
+# bit gives the socket the directory's group when the service creates it). No port is published, so
+# the file system is the whole access control, whatever Docker version runs, and no other user of the
+# host can connect. Membership in PROXY_GROUP is trusted-proxy authority: the routing service takes
+# the client address its peer on the socket names (X-Forwarded-For), and passes it on with
+# ekklesia_forwarding's rules. The routes are the Caddyfile examples', so this, existing proxies and
+# (later) the managed proxy and tunnels share one definition of the routes (D2).
+
+readonly ROUTING_SOCKET_NAME=routing.sock
+# A Unix socket's path holds at most 107 bytes; this leaves room to spare.
+readonly ROUTING_SOCKET_PATH_MAX=100
+# Inside the routing container.
+readonly ROUTING_CONTAINER_ENDPOINT=/run/ekklesia-routing
+
+routing_directory() { printf '%s/routing' "$etc_directory"; }
+# The socket's directory: under the state root, beside the instance's own directory, which only root
+# may enter. The operator's proxy must reach the socket by its host path.
+routing_endpoint_directory() { printf '%s/.routing/%s' "$state_root" "$instance"; }
+routing_socket() { printf '%s/%s' "$(routing_endpoint_directory)" "$ROUTING_SOCKET_NAME"; }
+
+# routing_image: the Caddy image compose.proxy.yaml pins, by digest: one pin for every Caddy.
+routing_image() {
+  sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]@]*@sha256:[0-9a-f]\{64\}\)$/\1/p' "$checkout/deploy/compose.proxy.yaml" | head -n 1
+}
+
+# group_id <name or number>: the group's numeric id on this host, or a failure.
+group_id() {
+  local entry
+  if [[ "$1" =~ ^[0-9]{1,10}$ ]]; then
+    printf '%s\n' "$((10#$1))"
+    return 0
+  fi
+  entry="$(getent group "$1" 2>/dev/null)" || return 1
+  entry="$(cut -d: -f3 <<<"$entry")"
+  [[ "$entry" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$entry"
+}
+
+# caddyfile_sites <example> <api> <object storage> <CA path>: a Caddyfile example's routes, without
+# the managed proxy's global options or comments, with this installation's host names, the given names
+# for its services, and the path of the installation CA its routes to object storage verify against.
+caddyfile_sites() {
+  HOST="${answers[HOSTNAME]}" STORAGE="${answers[STORAGE_HOSTNAME]}" DASHBOARD="${answers[DASHBOARD_HOSTNAME]:-}" \
+    API="$2" STORE="$3" CA="$4" awk '
+    BEGIN { global = 0; started = 0 }
+    # The managed proxy global options block, the first top-level block, is the operator proxy own.
+    !started && /^\{$/ { global = 1; started = 1; next }
+    global { if ($0 ~ /^\}$/) global = 0; next }
+    /^[[:space:]]*#/ { next }
+    {
+      gsub(/\{\$EKKLESIA_HOSTNAME\}/, ENVIRON["HOST"])
+      gsub(/\{\$EKKLESIA_STORAGE_HOSTNAME\}/, ENVIRON["STORAGE"])
+      gsub(/\{\$EKKLESIA_DASHBOARD_HOSTNAME\}/, ENVIRON["DASHBOARD"])
+      gsub(/https:\/\/object-storage:8443/, "https://" ENVIRON["STORE"] ":8443")
+      gsub(/[[:space:]]api:3000/, " " ENVIRON["API"] ":3000")
+      gsub(/\/etc\/caddy\/ekklesia-ca\.crt/, ENVIRON["CA"])
+      print
+    }' "$1" | cat -s
+}
+
+routing_example() {
+  if [[ "${answers[ORIGINS]}" == split ]]; then
+    printf '%s/deploy/Caddyfile.split.example' "$checkout"
+  else
+    printf '%s/deploy/Caddyfile.example' "$checkout"
+  fi
+}
+
+# routing_caddyfile_content: the routing service's whole configuration. Its own global options, a
+# health listener inside its container, and the example's routes, each site served on the socket with
+# the routing certificate.
+routing_caddyfile_content() {
+  local example
+  example="$(routing_example)"
+  printf '# Written by ekklesia-install for instance %s, from deploy/%s at %s.\n' "$instance" "${example##*/}" "$source_revision"
+  printf '# Regenerated on every run; do not edit. The routing service of PROXY=other (ADR 0104 §12).\n'
+  cat <<'GLOBAL'
+{
+	# No administration endpoint, no automatic HTTPS and no ACME: the certificate is the installation
+	# CA's, and the configuration is this file alone.
+	admin off
+	auto_https off
+	persist_config off
+
+	servers {
+		# A client-address header is honored only from the socket, which only the operator's proxy
+		# can open. From any other peer the client address is the peer itself.
+		trusted_proxies_unix
+		client_ip_headers X-Forwarded-For
+		trusted_proxies_strict
+	}
+}
+
+# The container's health check, on its own loopback only.
+http://127.0.0.1:2020 {
+	bind 127.0.0.1
+	respond "ok" 200
+}
+
+GLOBAL
+  caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt |
+    SOCKET="unix/${ROUTING_CONTAINER_ENDPOINT}/${ROUTING_SOCKET_NAME}|0220" awk '
+    # Every site block (not the snippet) is served on the socket, with the routing certificate.
+    /^[^[:space:](#][^[:space:]]* \{$/ {
+      print
+      print "\tbind " ENVIRON["SOCKET"]
+      print "\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key"
+      next
+    }
+    { print }'
+}
+
+# routing_digest: what the routing service runs with. Its container carries it as a label, so a new
+# certificate or configuration recreates the container rather than leaving the old one serving.
+routing_digest() {
+  {
+    routing_caddyfile_content
+    cat -- "$(routing_directory)/routing.crt" 2>/dev/null || true
+  } | digest_of
+}
+
+# routing_content: the Compose overlay of PROXY=other. The installation's internal ingress network,
+# as PROXY=existing has it, with the routing service at the one address the API trusts to name
+# clients, in place of an operator's proxy.
+routing_content() {
+  local subnet address image endpoint
+  subnet="$(recorded_network ingress-subnet)"
+  address="$(ingress_address)"
+  image="$(routing_image)"
+  endpoint="$(routing_endpoint_directory)"
+  cat <<YAML
+# Written by ekklesia-install for instance ${instance}. Regenerated on every run; do not edit.
+# PROXY=other (ADR 0104 §12, slice S3a part 2a): the installation's own routing service is the only way
+# in. It serves HTTPS on ${endpoint}/${ROUTING_SOCKET_NAME}, which only root and group
+# ${routing_gid} can open, and nothing is published. It reaches api and object-storage on the
+# installation's internal ingress network, at ${address}, the one address the API trusts to name
+# clients.
+x-ekklesia-client-address: &ekklesia-client-address
+  EKKLESIA_CLIENT_ADDRESS_MODE: trusted-proxy
+  EKKLESIA_CLIENT_ADDRESS_HEADER: x-forwarded-for
+  EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: ${address}/32
+services:
+  api:
+    networks:
+      ingress:
+        aliases:
+          - api.${project}
+    environment: *ekklesia-client-address
+  migrate:
+    environment: *ekklesia-client-address
+  object-storage:
+    networks:
+      ingress:
+        aliases:
+          - object-storage.${project}
+  routing:
+    image: ${image}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data
+      - /config
+    cap_drop:
+      - ALL
+    # The image's caddy binary carries this file capability; without it in the bounding set the
+    # binary cannot start under no-new-privileges. It binds no privileged port.
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      ${ID_LABEL}: "${install_id}"
+      ${INSTANCE_LABEL}: "${instance}"
+      org.ekklesia.install.routing: "$(routing_digest)"
+    volumes:
+      - $(routing_directory)/Caddyfile:/etc/caddy/Caddyfile:ro
+      - $(routing_directory)/routing.crt:/etc/caddy/routing/routing.crt:ro
+      - $(routing_directory)/routing.key:/etc/caddy/routing/routing.key:ro
+      - ${etc_directory}/tls/ca.crt:/etc/caddy/ekklesia-ca.crt:ro
+      - ${endpoint}:${ROUTING_CONTAINER_ENDPOINT}
+    networks:
+      ingress:
+        ipv4_address: ${address}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2020/"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    depends_on:
+      api:
+        condition: service_healthy
+      object-storage:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+networks:
+  ingress:
+    internal: true
+    labels:
+      ${ID_LABEL}: "${install_id}"
+      ${INSTANCE_LABEL}: "${instance}"
+    ipam:
+      config:
+        - subnet: ${subnet}
+          ip_range: ${subnet%.0/24}.0/25
+YAML
+}
+
+# The routing endpoint's directory: root's and PROXY_GROUP's, mode 2750, holding exactly this
+# installation's marker (root's, 600), a copy of the installation CA for the operator's proxy (root's,
+# 644), and the socket the routing service makes (root's and the group's, 220). Every directory above
+# it is root's and writable by root alone, or carries the sticky bit (as /tmp does).
+#
+# What is found otherwise is one of two kinds:
+#   - foreign: an entry or directory not root's, a link, an unexpected name, or an unsafe directory
+#     above. It is never trusted or changed: the routing service is fenced (stopped) and the run stops;
+#   - drifted: root's, but with another group or mode. The routing service is fenced first, then the
+#     group and mode are set back, and the services step starts it again over a socket it makes anew.
+
+# routing_path_safe <path>: the path and every directory above it are root's, and none is writable by
+# anyone else unless it has the sticky bit, which keeps others from renaming or removing root's entries.
+routing_path_safe() {
+  local path="$1" owner mode
+  while :; do
+    [[ -e "$path" && ! -L "$path" ]] || return 1
+    read -r owner mode <<<"$(stat -c '%u %a' -- "$path" 2>/dev/null)" || return 1
+    [[ "$owner" == 0 && "$mode" =~ ^[0-7]+$ ]] || return 1
+    if (((8#$mode & 8#022) != 0 && (8#$mode & 8#1000) == 0)); then
+      return 1
+    fi
+    [[ "$path" != / ]] || return 0
+    path="$(dirname -- "$path")"
+  done
+}
+
+# routing_endpoint_foreign <directory>: says what in it is foreign, if anything (see above).
+routing_endpoint_foreign() {
+  local directory="$1" entry name owner
+  [[ -d "$directory" && ! -L "$directory" ]] || {
+    echo "${directory} is not a directory"
+    return 0
+  }
+  routing_path_safe "${directory%/*}" || {
+    echo "a directory above ${directory} is not root's alone, or is a link"
+    return 0
+  }
+  [[ "$(stat -c '%u' -- "$directory")" == 0 ]] || {
+    echo "${directory} is not root's"
+    return 0
+  }
+  for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    name="${entry##*/}"
+    owner="$(stat -c '%u' -- "$entry" 2>/dev/null || echo unknown)"
+    case "$name" in
+    "$MARKER_NAME" | ca.crt) [[ -f "$entry" && ! -L "$entry" && "$owner" == 0 ]] || echo "${entry} is not a file of root's" ;;
+    "$ROUTING_SOCKET_NAME") [[ -S "$entry" && ! -L "$entry" && "$owner" == 0 ]] || echo "${entry} is not a socket of root's" ;;
+    *) echo "${entry} is not the installation's" ;;
+    esac
+  done
+}
+
+# routing_endpoint_entries_allowed <directory>: nothing in it is foreign.
+routing_endpoint_entries_allowed() { [[ -z "$(routing_endpoint_foreign "$1")" ]]; }
+
+routing_endpoint_ready() {
+  local directory
+  directory="$(routing_endpoint_directory)"
+  routing_endpoint_entries_allowed "$directory" && owned_directory "$directory" &&
+    [[ "$(stat -c '%u:%g %a' -- "$directory")" == "0:${routing_gid} 2750" ]] &&
+    [[ "$(stat -c '%u:%g %a' -- "$directory/$MARKER_NAME")" == "0:0 600" ]] &&
+    cmp -s -- "$etc_directory/tls/ca.crt" "$directory/ca.crt" &&
+    [[ "$(stat -c '%u %a' -- "$directory/ca.crt")" == "0 644" ]] &&
+    { [[ ! -e "$directory/$ROUTING_SOCKET_NAME" ]] || routing_socket_ready; }
+}
+
+# routing_socket_ready: the socket the routing service made, as the host sees it. Owned by root and
+# PROXY_GROUP's numeric id, mode 220, so no one else can open it. A container whose root is not the
+# host's root (user-namespace remapping) would make it with another owner, and is refused here.
+routing_socket_ready() {
+  local socket
+  socket="$(routing_socket)"
+  [[ -S "$socket" && ! -L "$socket" ]] && [[ "$(stat -c '%u:%g %a' -- "$socket")" == "0:${routing_gid} 220" ]]
+}
+
+# fence_routing_service: stops the installation's routing service, so no one reaches the installation
+# through an endpoint that is not as it must be. A stopped container stays stopped, through Docker
+# restarts too, until the services step starts it again.
+fence_routing_service() {
+  local ids id
+  ids="$(docker ps --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=routing")" ||
+    die "Docker could not list the routing service, so it could not be fenced. Stop it by hand: docker compose ${compose_args[*]} stop routing"
+  for id in $ids; do
+    docker stop "$id" >/dev/null ||
+      die "the routing service could not be stopped. Stop it by hand: docker compose ${compose_args[*]} stop routing"
+  done
+  [[ -z "$ids" ]] || note "the routing service is stopped until its endpoint is as it must be."
+}
+
+ensure_routing_endpoint() {
+  local directory parent temporary foreign
+  directory="$(routing_endpoint_directory)"
+  parent="${directory%/*}"
+  temporary="${parent}/.${instance}.installing"
+  # An unsafe directory above the endpoint fences the routing service before the run stops: whoever can
+  # change one could replace the endpoint the operator's proxy opens.
+  if [[ ! -e "$parent" && ! -L "$parent" ]]; then
+    routing_path_safe "${parent%/*}" || {
+      fence_routing_service
+      die "a directory above ${parent} is not root's alone; the routing endpoint is never placed where another user could change it. Nothing was changed."
+    }
+    install -d -m 755 -o root -g root -- "$parent"
+  fi
+  routing_path_safe "$parent" || {
+    fence_routing_service
+    die "${parent}, or a directory above it, is not root's alone; the routing endpoint is never placed where another user could change it. Nothing in it was changed; the routing service is stopped."
+  }
+  if [[ -e "$directory" || -L "$directory" ]]; then
+    foreign="$(routing_endpoint_foreign "$directory")"
+    if [[ -n "$foreign" ]] || ! owned_directory "$directory"; then
+      fence_routing_service
+      [[ -n "$foreign" ]] || foreign="${directory} was not created by this installation"
+      die "the routing endpoint holds what is not this installation's, and nothing in it was changed: ${foreign//$'\n'/; }. The routing service is stopped."
+    fi
+    if ! routing_endpoint_ready; then
+      # Root's, with another group or mode: fenced first, then set back.
+      fence_routing_service
+      [[ ! -e "$directory/$ROUTING_SOCKET_NAME" ]] || routing_socket_ready || rm -f -- "${directory:?}/${ROUTING_SOCKET_NAME}"
+    fi
+  else
+    # Made under a temporary name and renamed, so a run killed half-way leaves nothing to adopt.
+    if [[ -e "$temporary" || -L "$temporary" ]]; then
+      [[ -d "$temporary" && ! -L "$temporary" ]] &&
+        { [[ ! -e "$temporary/$MARKER_NAME" ]] || owned_directory "$temporary"; } ||
+        die "${temporary} is not a directory this installation was creating."
+      rm -rf -- "$temporary"
+    fi
+    install -d -m 700 -o root -g root -- "$temporary"
+    printf 'instance=%s\nid=%s\n' "$instance" "$install_id" | write_file "$temporary/$MARKER_NAME" 600 root:root
+    mv -T -- "$temporary" "$directory"
+    sync -- "$parent"
+  fi
+  chmod 600 -- "$directory/$MARKER_NAME"
+  copy_if_changed "$etc_directory/tls/ca.crt" "$directory/ca.crt" 644 root:root
+  # Applied whenever the step acts, and checked on every run (routing_endpoint_ready).
+  chown "root:${routing_gid}" -- "$directory"
+  chmod 2750 -- "$directory"
+}
+
+# verify_routing_certificate: present, for exactly the installation's host names, issued by the
+# installation CA for this key, and with more than 30 days left.
+verify_routing_certificate() {
+  local directory wanted current
+  directory="$(routing_directory)"
+  [[ -f "$directory/routing.crt" && -f "$directory/routing.key" ]] || return 1
+  [[ "$(stat -c '%u %a' -- "$directory/routing.key")" == "0 600" ]] || return 1
+  wanted="$(installation_hostnames | sed 's/^/DNS:/' | paste -sd, -)"
+  current="$(openssl x509 -noout -ext subjectAltName -in "$directory/routing.crt" 2>/dev/null |
+    tr ',' '\n' | sed -n 's/^[[:space:]]*\(DNS:[^[:space:]]*\)[[:space:]]*$/\1/p' | sort -u | paste -sd, -)"
+  [[ -n "$current" && "$current" == "$wanted" ]] &&
+    openssl verify -CAfile "$etc_directory/tls/ca.crt" "$directory/routing.crt" >/dev/null 2>&1 &&
+    openssl x509 -noout -checkend 2592000 -in "$directory/routing.crt" >/dev/null 2>&1 &&
+    [[ "$(openssl x509 -noout -pubkey -in "$directory/routing.crt" 2>/dev/null)" == "$(openssl pkey -pubout -in "$directory/routing.key" 2>/dev/null)" ]]
+}
+
+# refuse_public_host_listeners: PROXY=other with PRIVATE=yes, so the operator's proxy runs on this
+# host, and its listeners are this host's. Every TCP and UDP listener on 80, 443 (UDP 443 for HTTP/3)
+# and PROXY_PORTS must be on a private address; one bound to every address passes only when every
+# address of this host is private. This is all it verifies: other ports, and exposure beyond this host
+# (a firewall, NAT, port forwarding), are the operator's, and the run says so.
+refuse_public_host_listeners() {
+  local listeners local_address address port wildcard=0 public="" host_addresses wanted=" 80 443 ${proxy_ports} "
+  command -v ss >/dev/null 2>&1 ||
+    die "ss (iproute2) is required on this host to verify PRIVATE=yes with PROXY=other; the installation itself is unchanged."
+  listeners="$(ss -Hltn 2>/dev/null && ss -Hlun 2>/dev/null)" ||
+    die "this host's listeners could not be read; PRIVATE=yes cannot be verified. The installation itself is unchanged."
+  while read -r _ _ _ local_address _; do
+    [[ -n "$local_address" ]] || continue
+    port="${local_address##*:}"
+    [[ "$wanted" == *" ${port} "* ]] || continue
+    address="${local_address%:*}"
+    address="${address#[}"
+    address="${address%]}"
+    address="${address%%%*}"
+    case "$address" in
+    "*" | 0.0.0.0 | :: | "") wildcard=1 ;;
+    *) private_address "$address" || public+=" ${address}:${port}" ;;
+    esac
+  done <<<"$listeners"
+  if ((wildcard)); then
+    host_addresses="$(ip -o addr show 2>/dev/null | awk '{ split($4, a, "/"); print a[1] }')" ||
+      die "this host's addresses could not be read; PRIVATE=yes cannot be verified."
+    [[ -n "$host_addresses" ]] || die "this host's addresses could not be read; PRIVATE=yes cannot be verified."
+    for address in $host_addresses; do
+      private_address "$address" || public+=" ${address}"
+    done
+  fi
+  [[ -z "$public" ]] ||
+    die "PRIVATE=yes, but this host listens on a public address:${public} (TCP or UDP, on 80, 443 or PROXY_PORTS). Bind your proxy to private addresses only, or install with PRIVATE=no and PUBLIC_HOSTNAMES. The installation itself is unchanged."
+}
+
 # --- Step: ingress ---------------------------------------------------------------------------------
 # For every path: nothing of the installation publishes a port or uses the host's network (ADR 0102
 # §7; a database or infrastructure endpoint is never published). For PROXY=existing: the proxy's
@@ -829,6 +1352,8 @@ routes_directory() { printf '%s/routes' "$etc_directory"; }
 ingress_description() {
   if [[ "${answers[PROXY]}" == existing ]]; then
     printf "your proxy's routes (%s), and nothing published" "$(routes_directory)/Caddyfile"
+  elif [[ "${answers[PROXY]}" == other ]]; then
+    printf "the routing endpoint (%s), for group %s alone, and nothing published" "$(routing_socket)" "$routing_gid"
   else
     printf 'nothing published (PROXY=none)'
   fi
@@ -844,22 +1369,7 @@ routes_content() {
   printf '# Regenerated on every run; do not edit. Import it into your Caddy configuration, with %s/ca.crt\n' "$(routes_directory)"
   printf '# readable at /etc/caddy/%s-ca.crt; another proxy must do what it does (deploy/README.md,\n' "$project"
   printf '# "Behind an existing reverse proxy"). Your proxy connects to %s at %s.\n' "$(ingress_network)" "$(ingress_address)"
-  HOST="${answers[HOSTNAME]}" STORAGE="${answers[STORAGE_HOSTNAME]}" DASHBOARD="${answers[DASHBOARD_HOSTNAME]:-}" \
-    API="api.${project}" STORE="object-storage.${project}" CA="/etc/caddy/${project}-ca.crt" awk '
-    BEGIN { global = 0; started = 0 }
-    # The managed proxy global options block, the first top-level block, is the operator proxy own.
-    !started && /^\{$/ { global = 1; started = 1; next }
-    global { if ($0 ~ /^\}$/) global = 0; next }
-    /^[[:space:]]*#/ { next }
-    {
-      gsub(/\{\$EKKLESIA_HOSTNAME\}/, ENVIRON["HOST"])
-      gsub(/\{\$EKKLESIA_STORAGE_HOSTNAME\}/, ENVIRON["STORAGE"])
-      gsub(/\{\$EKKLESIA_DASHBOARD_HOSTNAME\}/, ENVIRON["DASHBOARD"])
-      gsub(/https:\/\/object-storage:8443/, "https://" ENVIRON["STORE"] ":8443")
-      gsub(/[[:space:]]api:3000/, " " ENVIRON["API"] ":3000")
-      gsub(/\/etc\/caddy\/ekklesia-ca\.crt/, ENVIRON["CA"])
-      print
-    }' "$example" | cat -s
+  caddyfile_sites "$example" "api.${project}" "object-storage.${project}" "/etc/caddy/${project}-ca.crt"
 }
 
 # publication_problems: one line for each container of the project, stopped ones too, that publishes
@@ -899,6 +1409,9 @@ inputs_ingress() {
       elif [[ -f "$(proxy_ca_copy)" ]]; then
         file_digest "$(proxy_ca_copy)"
       fi
+    elif [[ "${answers[PROXY]}" == other ]]; then
+      recorded_network ingress-subnet
+      printf 'endpoint %s %s\n' "$(routing_socket)" "$routing_gid"
     fi
   } | digest_of
 }
@@ -912,6 +1425,10 @@ act_ingress() {
       [[ -f "${answers[PROXY_CA_FILE]}" && -r "${answers[PROXY_CA_FILE]}" ]] || die "PROXY_CA_FILE cannot be read."
       copy_if_changed "${answers[PROXY_CA_FILE]}" "$(proxy_ca_copy)" 644 root:root
     fi
+  elif [[ "${answers[PROXY]}" == other ]]; then
+    # The directory's owner, group and mode, set again. The socket is the routing service's own: it
+    # makes it when it starts, and the services step waited for that.
+    ensure_routing_endpoint
   fi
 }
 
@@ -923,6 +1440,17 @@ verify_ingress() {
     note "PROXY=${answers[PROXY]} publishes no port, and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
     return 1
   fi
+  if [[ "${answers[PROXY]}" == other ]]; then
+    routing_endpoint_ready || {
+      note "$(routing_endpoint_directory) must be root's and group ${routing_gid}'s, mode 2750, holding only this installation's marker, its CA and its socket."
+      return 1
+    }
+    routing_socket_ready || {
+      note "$(routing_socket) must be a socket owned by root and group ${routing_gid}, mode 220. Is the routing service running, as the host's root?"
+      return 1
+    }
+    return 0
+  fi
   [[ "${answers[PROXY]}" != existing ]] && return 0
   [[ "$(cat -- "$(routes_directory)/Caddyfile" 2>/dev/null)" == "$(routes_content)" ]] &&
     cmp -s -- "$etc_directory/tls/ca.crt" "$(routes_directory)/ca.crt" &&
@@ -930,6 +1458,34 @@ verify_ingress() {
 }
 
 # --- Readiness: local, and externally verified (ADR 0102 §7) --------------------------------------
+# report_routing_readiness: PROXY=other. Local readiness is checked through the routing endpoint
+# itself; external verification, from this host by the installation's host names, goes through the
+# operator's proxy, wherever DNS sends it.
+report_routing_readiness() {
+  local output
+  say "Your proxy reaches the installation at $(routing_socket), over HTTPS: verify it against $(routing_endpoint_directory)/ca.crt,"
+  say "and send each request's host name (deploy/README.md, \"Behind a proxy on this host\"). Only root and group ${routing_gid}"
+  say "can open it, and every member of that group is trusted to name the client (X-Forwarded-For)."
+  if [[ "${answers[PRIVATE]}" == yes ]]; then
+    refuse_public_host_listeners
+    say "Private mode, verified on this host: no TCP or UDP listener on ports 80, 443${proxy_ports:+ or ${proxy_ports// /, }} is on a public"
+    say "address. Not verified: your proxy's other ports, and anything beyond this host (firewalls, NAT, port"
+    say "forwarding), which are yours to keep private."
+  fi
+  if output="$(ingress_check socket)"; then
+    say "Local readiness: verified through the routing endpoint."
+  else
+    say "Local readiness: NOT verified through the routing endpoint:"
+  fi
+  sed 's/^/  /' <<<"$output"
+  if output="$(ingress_check host)"; then
+    say "Externally verified, from this host by the installation's host names."
+  else
+    say "Not verified externally: from this host, by the installation's host names. DNS and your proxy are yours to manage:"
+  fi
+  sed 's/^/  /' <<<"$output"
+}
+
 # Local readiness is checked through the operator's proxy at its address on the ingress network:
 # HTTPS with the certificate verified, and the application's own answers. External verification
 # uses this host's DNS and public trust, as a visitor would; when the host names do not resolve here
@@ -945,20 +1501,31 @@ proxy_container() {
 
 proxy_ca_copy() { printf '%s/proxy-ca.crt' "$(routes_directory)"; }
 
-# ingress_check <network> [<address>]: the readiness check, from the installation's own image.
+# ingress_check <network> [<address>]: the readiness check, from the installation's own image. With
+# the network `socket`, it goes through the routing endpoint instead (PROXY=other): as root, the
+# socket's owner, with no network, the installation CA trusted, and the host itself named as the
+# client, as a proxy on the socket would name its client.
 ingress_check() {
-  local network="$1" address="${2-}" dashboard="https://${answers[HOSTNAME]}" mounts ca=""
+  local network="$1" address="${2-}" dashboard="https://${answers[HOSTNAME]}" mounts ca="" socket="" forwarded="" user=()
   [[ "${answers[ORIGINS]}" != split ]] || dashboard="https://${answers[DASHBOARD_HOSTNAME]}"
   mounts=(-v "$scripts_directory/ingress-check.mjs:/check/ingress-check.mjs:ro")
-  if [[ -f "$(proxy_ca_copy)" ]]; then
+  if [[ "$network" == socket ]]; then
+    network=none
+    mounts+=(-v "$(routing_endpoint_directory):/check/endpoint:ro")
+    ca=/check/endpoint/ca.crt
+    socket="/check/endpoint/${ROUTING_SOCKET_NAME}"
+    forwarded=127.0.0.1
+    user=(--user 0:0)
+  elif [[ -f "$(proxy_ca_copy)" ]]; then
     mounts+=(-v "$(proxy_ca_copy):/check/proxy-ca.crt:ro")
     ca=/check/proxy-ca.crt
   fi
   docker run --rm --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" \
     -e "CHECK_API_ORIGIN=https://${answers[HOSTNAME]}" -e "CHECK_DASHBOARD_ORIGIN=${dashboard}" \
-    -e "CHECK_ADDRESS=${address}" -e "CHECK_CA_FILE=${ca}" \
-    --entrypoint node "$image_tag" /check/ingress-check.mjs 2>/dev/null
+    -e "CHECK_ADDRESS=${address}" -e "CHECK_CA_FILE=${ca}" -e "CHECK_SOCKET=${socket}" \
+    -e "CHECK_FORWARDED_FOR=${forwarded}" \
+    "${user[@]}" --entrypoint node "$image_tag" /check/ingress-check.mjs 2>/dev/null
 }
 
 # private_address <address>: loopback, private (RFC 1918), shared (RFC 6598), link-local, or an IPv6
@@ -1008,6 +1575,10 @@ report_readiness() {
   local proxy output
   if [[ "${answers[PROXY]}" == none ]]; then
     say "It publishes no port (PROXY=none): a proxy can be connected later (deploy/README.md, \"Networking\")."
+    return 0
+  fi
+  if [[ "${answers[PROXY]}" == other ]]; then
+    report_routing_readiness
     return 0
   fi
   say "Your proxy's routes: $(routes_directory)/Caddyfile, with the installation's CA at $(routes_directory)/ca.crt."
@@ -1156,12 +1727,13 @@ unmarked_installing_directory() {
 
 refuse_foreign_directories() {
   local directory
-  for directory in "$etc_directory" "$state_directory"; do
+  for directory in "$etc_directory" "$state_directory" "$(routing_endpoint_directory)"; do
     if [[ -e "$directory" || -L "$directory" ]] && ! owned_directory "$directory"; then
       die "${directory} exists and was not created by this installation; the installer never adopts a directory. Choose another instance name or roots."
     fi
   done
-  for directory in "${etc_root}/.${instance}.installing" "${state_root}/.${instance}.installing"; do
+  for directory in "${etc_root}/.${instance}.installing" "${state_root}/.${instance}.installing" \
+    "${state_root}/.routing/.${instance}.installing"; do
     if [[ -e "$directory" || -L "$directory" ]]; then
       [[ -d "$directory" && ! -L "$directory" ]] || die "${directory} is not a directory this installer made."
       if [[ -e "$directory/$MARKER_NAME" ]]; then
@@ -1193,7 +1765,7 @@ write_record() {
 # The installation record (ADR 0102 §3): for people and later slices. The installer never reads it
 # back; it works from its step markers and its labels. It holds no secret.
 record_content() {
-  local step state inputs first=1 entry service cpus memory image_id dependency history_line
+  local step state inputs first=1 entry service cpus memory image_id dependency history_line storage_section
   image_id="$(docker image inspect --format '{{.Id}}' "$image_tag" 2>/dev/null || true)"
   {
     printf '{\n  "format": %s,\n' "$RECORD_FORMAT"
@@ -1221,7 +1793,10 @@ record_content() {
       ((first)) || printf ','
       printf '\n      %s' "$(json_string "$dependency")"
       first=0
-    done < <(sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")
+    done < <(
+      sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml"
+      [[ "${answers[PROXY]:-none}" != other ]] || routing_image
+    )
     printf '\n    ]\n  },\n  "limits": {'
     first=1
     for entry in "${DEFAULT_LIMITS[@]}"; do
@@ -1234,6 +1809,10 @@ record_content() {
     done
     printf '\n  },\n  "firstUse": { "passwordBreachCheck": %s },' \
       "$(json_string "$(recorded_first_use password-breach-check || true)")"
+    # The last recorded inspection, as the report holds it, and every recorded verification's state;
+    # the report builder writes it as JSON. Null before the first inspection.
+    storage_section="$(rendered_value record "$(storage_encryption_rendered || true)" || true)"
+    printf '\n  "storageEncryption": %s,' "${storage_section:-null}"
     printf '\n  "steps": ['
     first=1
     for step in "${STEPS[@]}"; do
@@ -1290,14 +1869,82 @@ compose_version_supported() {
   ((10#$major > 2 || (10#$major == 2 && 10#$minor >= 24)))
 }
 
+# The checkout's own pinned PostgreSQL image, which the installation pulls anyway; status 1 unless
+# compose.yaml names exactly one.
+pinned_postgres_image() {
+  local image
+  image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")"
+  [[ "$image" == postgres:*@sha256:* && "$image" != *$'\n'* ]] || return 1
+  printf '%s' "$image"
+}
+
+# probe_container <pull policy> [docker run options...] <image> [arguments...]: a container that reads
+# what it is given and nothing else: no network, no capability, a read-only root, labelled as this
+# instance's, and removed. The policy is `missing` where the run may pull the pinned image (by its
+# digest), `never` where it must not.
+probe_container() {
+  local pull="$1"
+  shift
+  docker run --rm --pull "$pull" --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --label "${INSTANCE_LABEL}=${instance}" "$@" 2>/dev/null
+}
+
+# probe_docker_locality <pull policy> <group id, or -> [directory...]: whether the Docker daemon runs on
+# this host and sees this host's files. DOCKER_HOST and DOCKER_CONTEXT may name a daemon anywhere, so
+# it is shown by probe containers, never assumed, and the one way the installer finds it out:
+#   - the kernel: its boot id is the same in every container on one kernel, and another kernel has
+#     its own;
+#   - on this kernel, a container that mounts, read-only, each directory given, and, with a group, a
+#     file this run writes with that group. Each directory must have the same device and inode there
+#     as here, and the file the same content, owner (root) and group: the same files, with this host's
+#     ids.
+# Never fatal, and nothing is pulled unless the policy lets it. Sets docker_kernel (this-host,
+# elsewhere, or unknown when it could not be found out) and docker_view (same; other, when the daemon
+# saw something else; or unknown, when it could not look).
+probe_docker_locality() {
+  local pull="$1" group="$2" image here daemon directory probe="" nonce="" expected="" seen index=0 mounts=()
+  shift 2
+  docker_kernel=unknown
+  docker_view=unknown
+  image="$(pinned_postgres_image)" || return 0
+  here="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" || return 0
+  daemon="$(probe_container "$pull" --entrypoint cat "$image" /proc/sys/kernel/random/boot_id)" || return 0
+  [[ "$here" =~ ^[0-9a-f-]{36}$ && "$daemon" =~ ^[0-9a-f-]{36}$ ]] || return 0
+  if [[ "$daemon" != "$here" ]]; then
+    docker_kernel=elsewhere
+    return 0
+  fi
+  docker_kernel=this-host
+  for directory in "$@"; do
+    index=$((index + 1))
+    mounts+=(--mount "type=bind,source=${directory},target=/directory-${index},readonly")
+    expected+="$(stat -L -c '%d:%i' -- "$directory" 2>/dev/null)"$'\n' || return 0
+  done
+  if [[ "$group" != - ]]; then
+    probe="$(mktemp -d "${etc_root}/.docker-probe.XXXXXXXX" 2>/dev/null)" || return 0
+    nonce="$(openssl rand -hex 16)"
+    if ! { printf '%s\n' "$nonce" >"$probe/nonce" && chgrp "$group" -- "$probe/nonce" && chmod 640 -- "$probe/nonce"; }; then
+      rm -rf -- "$probe"
+      return 0
+    fi
+    mounts+=(--mount "type=bind,source=${probe},target=/probe,readonly")
+    expected+="0:${group}"$'\n'"${nonce}"$'\n'
+  fi
+  # A mount the daemon cannot make (a path it does not have) fails the container: not seen.
+  seen="$(probe_container "$pull" "${mounts[@]}" --entrypoint sh "$image" -c \
+    'i=0; while [ "$i" -lt "$1" ]; do i=$((i + 1)); stat -c %d:%i "/directory-$i" || exit 1; done
+    [ "$2" = - ] || { stat -c %u:%g /probe/nonce && cat /probe/nonce; }' probe "$index" "$group")" || seen=""
+  [[ -z "$probe" ]] || rm -rf -- "$probe"
+  [[ -n "$seen" ]] || return 0
+  if [[ "$seen"$'\n' == "$expected" ]]; then docker_view=same; else docker_view=other; fi
+}
+
 # Docker's own storage holds the image, the build cache, the database and object storage. It is
 # measured where the daemon keeps it, through a container, which works wherever the daemon runs. A
 # first install builds the image and needs room for it; later runs need room to keep working.
 docker_storage_check() {
   local root free required=8 image
-  # The checkout's own pinned PostgreSQL image, which the installation pulls anyway.
-  image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")"
-  [[ "$image" == postgres:*@sha256:* && "$image" != *$'\n'* ]] || die "compose.yaml names no single pinned PostgreSQL image."
+  image="$(pinned_postgres_image)" || die "compose.yaml names no single pinned PostgreSQL image."
   [[ -z "$(step_recorded_inputs image 2>/dev/null || true)" ]] || required=2
   root="$(docker info --format '{{.DockerRootDir}}')" && [[ "$root" == /* ]] ||
     die "the Docker daemon did not say where it keeps its data."
@@ -2180,20 +2827,46 @@ verify_modules() {
 
 # --- Step: tls -----------------------------------------------------------------------------------
 
-inputs_tls() { file_digest "$scripts_directory/init-tls.sh"; }
+# With PROXY=other the step also issues the routing service's certificate (issue-routing-certificate.sh).
+# For every other installation its inputs are what they always were.
+inputs_tls() {
+  if [[ "${answers[PROXY]:-none}" == other ]]; then
+    {
+      file_digest "$scripts_directory/init-tls.sh"
+      file_digest "$scripts_directory/issue-routing-certificate.sh"
+      installation_hostnames
+    } | digest_of
+  else
+    file_digest "$scripts_directory/init-tls.sh"
+  fi
+}
 
 act_tls() {
-  # Once recorded, the CA and keys exist and are in use: missing ones are never made again.
-  if [[ -n "$(step_recorded_inputs tls)" ]] && ! verify_tls; then
+  # Once recorded, the CA and keys exist and are in use: missing ones are never made again. The routing
+  # certificate is not among them: it is issued again whenever it no longer verifies, and renewed.
+  if [[ -n "$(step_recorded_inputs tls)" ]] && ! verify_tls_material; then
     die "this installation's TLS material in ${etc_directory}/tls is missing or damaged. It is never made again: a new CA would no longer match the one its settings and services trust. Restore it, or discard this instance and install again."
   fi
   without_lock sh "$scripts_directory/init-tls.sh" "$etc_directory/tls" >"$state_directory/logs/tls.log" 2>&1 || {
     tail -n 5 -- "$state_directory/logs/tls.log" >&2
     die "init-tls.sh failed."
   }
+  if [[ "${answers[PROXY]}" == other ]]; then
+    ensure_directory 700 root:root "$(routing_directory)"
+    # shellcheck disable=SC2046 # one argument per host name
+    without_lock sh "$scripts_directory/issue-routing-certificate.sh" "$etc_directory/tls" "$(routing_directory)" \
+      $(installation_hostnames) >>"$state_directory/logs/tls.log" 2>&1 || {
+      tail -n 3 -- "$state_directory/logs/tls.log" >&2
+      die "the routing service's certificate could not be issued (issue-routing-certificate.sh)."
+    }
+  fi
 }
 
 verify_tls() {
+  verify_tls_material && { [[ "${answers[PROXY]}" != other ]] || verify_routing_certificate; }
+}
+
+verify_tls_material() {
   local directory="$etc_directory/tls"
   [[ -f "$directory/ca.crt" && -f "$directory/postgres.key" && -f "$directory/object-storage.key" ]] &&
     openssl verify -CAfile "$directory/ca.crt" "$directory/postgres.crt" "$directory/object-storage.crt" >/dev/null 2>&1 &&
@@ -2421,6 +3094,7 @@ resources_content() {
     printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
     printf '    deploy:\n      resources:\n        limits:\n          cpus: "%s"\n          memory: %s\n' \
       "${answers[$(limit_key "$service" cpus)]}" "${answers[$(limit_key "$service" memory)]}"
+    [[ "$service" != migrate ]] || report_mount_content
   done
   printf 'volumes:\n'
   for service in postgres-data object-storage-data; do
@@ -2437,6 +3111,7 @@ inputs_compose() {
     compose_env_content
     resources_content
     [[ "${answers[PROXY]:-none}" != existing ]] || ingress_content
+    [[ "${answers[PROXY]:-none}" != other ]] || { routing_content; routing_caddyfile_content; printf 'endpoint %s %s\n' "$(routing_endpoint_directory)" "$routing_gid"; }
     cat -- "$checkout/deploy/compose.yaml" "$checkout/deploy/postgres/pg_hba.conf"
   } | digest_of
 }
@@ -2448,6 +3123,15 @@ act_compose() {
   # Before resources.yaml: an install run asks Compose anything only once compose.yaml and
   # resources.yaml exist, and by then the overlay does too.
   [[ "${answers[PROXY]}" != existing ]] || write_if_changed "$etc_directory/ingress.yaml" 600 root:root "$(ingress_content)"
+  if [[ "${answers[PROXY]}" == other ]]; then
+    # Its configuration and endpoint first: the overlay that starts it comes after.
+    write_if_changed "$(routing_directory)/Caddyfile" 644 root:root "$(routing_caddyfile_content)"
+    ensure_routing_endpoint
+    write_if_changed "$(overlay_file other)" 600 root:root "$(routing_content)"
+  fi
+  # Before resources.yaml too: Compose never creates the report's directory, and refuses to start
+  # `migrate` without it.
+  ensure_installation_report
   write_if_changed "$etc_directory/resources.yaml" 600 root:root "$(resources_content)"
 }
 
@@ -2455,8 +3139,14 @@ verify_compose() {
   [[ "$(cat -- "$etc_directory/compose.env" 2>/dev/null)" == "$(compose_env_content)" ]] &&
     [[ "$(cat -- "$etc_directory/resources.yaml" 2>/dev/null)" == "$(resources_content)" ]] &&
     { [[ "${answers[PROXY]}" != existing ]] || [[ "$(cat -- "$etc_directory/ingress.yaml" 2>/dev/null)" == "$(ingress_content)" ]]; } &&
+    { [[ "${answers[PROXY]}" != other ]] || {
+      [[ "$(cat -- "$(overlay_file other)" 2>/dev/null)" == "$(routing_content)" ]] &&
+        [[ "$(cat -- "$(routing_directory)/Caddyfile" 2>/dev/null)" == "$(routing_caddyfile_content)" ]] &&
+        routing_endpoint_ready
+    }; } &&
     cmp -s -- "$etc_directory/compose/compose.yaml" "$checkout/deploy/compose.yaml" &&
     cmp -s -- "$etc_directory/compose/postgres/pg_hba.conf" "$checkout/deploy/postgres/pg_hba.conf" &&
+    [[ -f "$(report_directory)/$REPORT_NAME" ]] &&
     docker compose "${compose_args[@]}" --profile ops config --quiet >/dev/null 2>&1
 }
 
@@ -2648,7 +3338,368 @@ inputs_services() { { inputs_compose; inputs_image; } | digest_of; }
 
 act_services() { compose_up services || die "the services did not become healthy."; }
 
-verify_services() { healthy api audit postgres object-storage; }
+verify_services() {
+  healthy api audit postgres object-storage &&
+    { [[ "${answers[PROXY]}" != other ]] || healthy routing; }
+}
+
+# --- Storage encryption (ADR 0102 §16, slice S10c; ADR 0103 §3) ----------------------------------
+# Reported, never required. Every install run inspects, on this host, the storage under each location
+# that holds the installation's data (storage-encryption.sh), just before Doctor, and keeps what it
+# found with when it looked. Nothing about it ever stops an install: a failure or a timeout leaves
+# those locations unjudged, which is reported as cannot be confirmed.
+#
+# Only this host's storage is judged. DOCKER_HOST and DOCKER_CONTEXT may name a daemon on another
+# host, whose paths mean nothing here, however alike they look. A container proves first that the
+# daemon runs on this host's kernel; when it does not, or that cannot be found out, no location is
+# inspected. Docker's own storage is judged only when both volumes are kept by the local driver with no
+# options (which would mount other storage there: NFS, a device, memory), each where Docker's data
+# root says, and a container sees exactly the directories this host does, by device and inode.
+# Otherwise that location is excluded, and reported as unjudged.
+#
+# The installation report (ADR 0102 §3) is rebuilt from that inspection and the independent
+# verifications the operator recorded (`confirm storage-encryption`), by storage-encryption-report.sh,
+# and replaced in one rename. It is mounted read-only into `migrate` alone, through resources.yaml,
+# where Doctor reads it (`storage.encryption`, the last recorded inspection). It holds no path, device
+# or storage identifier, and no secret.
+#
+# A verification is the operator's attestation, bound to this installation, this host (by its
+# machine-id) and the identity of the storage it was recorded against. Once an inspection finds another
+# installation, another host, or other storage, it is void for good, and kept void: it never applies
+# again, even when the earlier storage returns. Only the operator's new attestation (`--replace`)
+# does. A reboot changes none of these. A restore or a recovery voids every one
+# (void_storage_attestations).
+#
+# Every change to what the report says is a transition. From its first write to its last, the report
+# holds no storage-encryption section, and <STATE>/storage-encryption.pending exists, so status and the
+# record say a change is under way. However a transition is interrupted, the report says nothing of
+# storage encryption, which Doctor reports as such, rather than an earlier result; the next one
+# completes it.
+
+readonly STORAGE_ENCRYPTION_LOCATIONS=(docker configuration data audit-key swap)
+readonly STORAGE_VOLUMES=(postgres-data object-storage-data)
+readonly STORAGE_INSPECTION_SECONDS=120
+readonly REPORT_TARGET=/run/ekklesia/report
+readonly REPORT_NAME=installation-report.json
+readonly EMPTY_REPORT='{"format":"ekklesia-installation-report","version":1}'
+# What Doctor's report reader accepts for an operator's own words (installation-report.ts).
+readonly CONFIRMATION_BY_MAX=120
+readonly CONFIRMATION_HOW_MAX=500
+
+storage_inspection_file() { printf '%s/storage-encryption.inspection' "$state_directory"; }
+storage_verifications_file() { printf '%s/storage-encryption.verifications' "$etc_directory"; }
+storage_pending_file() { printf '%s/storage-encryption.pending' "$state_directory"; }
+# Holds the report and nothing else: the directory is what `migrate` mounts, so a replaced report is
+# always seen whole.
+report_directory() { printf '%s/report' "$state_directory"; }
+
+# Doctor's view of the report, in `migrate` alone: it loads module code, so it is given this file and
+# no other part of the installer's state. `migrate` never runs as a service; nothing restarts for it.
+report_mount_content() {
+  printf '    environment:\n      EKKLESIA_INSTALLATION_REPORT_FILE: %s/%s\n' "$REPORT_TARGET" "$REPORT_NAME"
+  printf '    volumes:\n      - type: bind\n        source: %s\n        target: %s\n' "$(report_directory)" "$REPORT_TARGET"
+  printf '        read_only: true\n        bind:\n          create_host_path: false\n'
+}
+
+# valid_operator_text <text> <maximum>: one line of printable ASCII, without spaces at either end.
+valid_operator_text() {
+  ((${#1} >= 1 && ${#1} <= $2)) && [[ "$1" =~ ^[\ -~]+$ && "$1" != " "* && "$1" != *" " ]]
+}
+
+# rendered_value <kind> <lines>: the rest of the first line of that kind.
+rendered_value() {
+  local line
+  while IFS= read -r line; do
+    if [[ "$line" == "$1"$'\t'* ]]; then
+      printf '%s' "${line#*$'\t'}"
+      return 0
+    fi
+  done <<<"$2"
+  return 1
+}
+
+# storage_rendered: the report builder's lines for the last inspection and the recorded verifications,
+# whatever state a transition is in; status 1 when there is no inspection, or it cannot be read.
+storage_rendered() {
+  [[ -f "$(storage_inspection_file)" ]] || return 1
+  without_lock bash "$scripts_directory/storage-encryption-report.sh" "$(storage_inspection_file)" \
+    "$(storage_verifications_file)" 2>/dev/null
+}
+
+# storage_encryption_rendered: the same, as status and the record show it: status 1 too while a
+# transition is under way, or was interrupted.
+storage_encryption_rendered() {
+  [[ ! -e "$(storage_pending_file)" ]] || return 1
+  storage_rendered
+}
+
+# host_identity: this host, as a verification is bound to it: a digest of its machine-id
+# (machine-id(5)), which a reboot keeps and a new system replaces. `unstable` without one. The
+# machine-id itself is never kept.
+host_identity() {
+  local id
+  id="$(cat /etc/machine-id 2>/dev/null)" || id=""
+  if [[ "$id" =~ ^[0-9a-f]{32}$ ]]; then
+    printf 'machine-id:%s' "$id" | digest_of
+  else
+    printf 'unstable'
+  fi
+}
+
+# probe_docker_storage: whether Docker's daemon runs on this host, and where it keeps the
+# installation's storage, proved by what containers see. Sets docker_daemon (this-host, elsewhere or
+# unknown), docker_exclusion (empty when Docker's storage may be judged here; otherwise unsupported, or
+# detection-failed when it could not be found out) and docker_paths (its data root and both volumes,
+# when it may). A daemon on this kernel that sees other storage at the installation's own directories
+# keeps the installation elsewhere too: nothing here is evidence of it.
+probe_docker_storage() {
+  local image root name volume line driver options mountpoint expected seen index=0 mounts=() paths=()
+  docker_daemon=unknown
+  docker_exclusion=detection-failed
+  docker_paths=()
+  image="$(pinned_postgres_image)" || return 0
+  probe_docker_locality never - "$etc_directory" "$state_directory"
+  case "${docker_kernel}/${docker_view}" in
+  this-host/same) ;;
+  elsewhere/* | this-host/other)
+    docker_daemon=elsewhere
+    docker_exclusion=unsupported
+    return 0
+    ;;
+  *) return 0 ;;
+  esac
+  docker_daemon=this-host
+  root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)" && [[ "$root" == /* ]] || return 0
+  for name in "${STORAGE_VOLUMES[@]}"; do
+    volume="${project}_${name}"
+    line="$(docker volume inspect --format $'{{.Driver}}\t{{json .Options}}\t{{.Mountpoint}}' "$volume" 2>/dev/null)" ||
+      return 0
+    IFS=$'\t' read -r driver options mountpoint <<<"$line"
+    if [[ "$driver" != local || ("$options" != null && "$options" != "{}") ||
+      "$mountpoint" != "$root/volumes/$volume/_data" ]]; then
+      docker_exclusion=unsupported
+      return 0
+    fi
+    index=$((index + 1))
+    mounts+=(--mount "type=volume,source=${volume},target=/volume-${index},readonly,volume-nocopy")
+    paths+=("$mountpoint")
+  done
+  seen="$(probe_container never -v "${root}:/docker-root:ro" "${mounts[@]}" --entrypoint stat "$image" \
+    -c '%d:%i' /docker-root /volume-1 /volume-2)" || return 0
+  # A directory here that only shares the daemon's path is other storage: on one kernel, the same
+  # directory has the same device and inode wherever it is seen from.
+  expected="$(stat -c '%d:%i' -- "$root" "${paths[@]}" 2>/dev/null)" || expected=""
+  if [[ -z "$expected" || "$seen" != "$expected" ]]; then
+    docker_exclusion=unsupported
+    return 0
+  fi
+  docker_paths=("$root" "${paths[@]}")
+  docker_exclusion=""
+}
+
+# inspect_storage_encryption: inspects this host's storage under each location, and keeps the header
+# storage-encryption-report.sh reads (when it began, the installation, this host, and each location
+# not inspected, with why) and what storage-encryption.sh printed: nothing more when it did not run or
+# failed.
+inspect_storage_encryption() {
+  local at host output="" id path excluded="" arguments=()
+  at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  host="$(host_identity)"
+  probe_docker_storage
+  if [[ "$docker_daemon" == this-host ]]; then
+    if [[ -n "$docker_exclusion" ]]; then
+      excluded+="excluded"$'\t'"docker"$'\t'"${docker_exclusion}"$'\n'
+    else
+      for path in "${docker_paths[@]}"; do arguments+=(--location docker "$path"); done
+    fi
+    arguments+=(--location configuration "$etc_directory" --location data "$state_directory"
+      --location audit-key "$etc_directory/audit-key")
+    output="$(without_lock timeout "$STORAGE_INSPECTION_SECONDS" bash "$scripts_directory/storage-encryption.sh" "${arguments[@]}" 2>/dev/null)" ||
+      output=""
+  else
+    # The installation's storage is the daemon's host's, not necessarily this one's: nothing here is
+    # evidence of it.
+    for id in "${STORAGE_ENCRYPTION_LOCATIONS[@]}"; do
+      excluded+="excluded"$'\t'"${id}"$'\t'"${docker_exclusion}"$'\n'
+    done
+  fi
+  {
+    printf 'inspected %s\ninstallation %s\nhost %s\n' "$at" "$install_id" "$host"
+    printf '%s' "$excluded"
+    [[ -z "$output" ]] || printf '%s\n' "$output"
+  } | write_file "$(storage_inspection_file)" 600 root:root
+  fault_point storage-encryption inspected
+}
+
+# write_storage_verifications <lines>: the recorded verifications are exactly these; with none, the file
+# is removed.
+write_storage_verifications() {
+  if [[ -n "$1" ]]; then
+    printf '%s' "$1" | write_file "$(storage_verifications_file)" 600 root:root
+  else
+    rm -f -- "$(storage_verifications_file)"
+    sync -- "$etc_directory"
+  fi
+}
+
+# keep_storage_voids [rendered]: the recorded verifications, as the last inspection says they must now
+# be kept: every void it found kept for good, everything else as it was.
+keep_storage_voids() {
+  local rendered line kept=""
+  if (($#)); then rendered="$1"; else rendered="$(storage_rendered)" || return 0; fi
+  while IFS= read -r line; do
+    [[ "$line" != verification$'\t'* ]] || kept+="${line#verification$'\t'}"$'\n'
+  done <<<"$rendered"
+  [[ -n "$kept" ]] || return 0
+  [[ "$(cat -- "$(storage_verifications_file)" 2>/dev/null)"$'\n' != "$kept" ]] || return 0
+  write_storage_verifications "$kept"
+}
+
+# storage_transition_begin: from here until storage_transition_commit, the report says nothing of
+# storage encryption. It is emptied before anything else changes, so no interruption can leave an
+# earlier result in it. The voids an interrupted transition's inspection found are kept first.
+storage_transition_begin() {
+  ensure_directory 755 root:root "$(report_directory)"
+  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$EMPTY_REPORT"
+  printf 'since %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(storage_pending_file)" 600 root:root
+  refresh_record_storage_encryption
+  keep_storage_voids
+}
+
+# storage_transition_commit: completes a transition from the last inspection and the recorded
+# verifications: keeps the voids the inspection found, writes the report from them, then ends. With no
+# usable inspection the report holds no storage-encryption section, which Doctor reports as such.
+storage_transition_commit() {
+  local rendered report=""
+  keep_storage_voids
+  fault_point storage-encryption verified
+  if rendered="$(storage_rendered)"; then report="$(rendered_value report "$rendered")" || report=""; fi
+  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "${report:-$EMPTY_REPORT}"
+  fault_point storage-encryption reported
+  rm -f -- "$(storage_pending_file)"
+  sync -- "$state_directory"
+  refresh_record_storage_encryption
+}
+
+# inspect_and_report_storage_encryption: an install run's inspection, as one transition.
+inspect_and_report_storage_encryption() {
+  storage_transition_begin
+  inspect_storage_encryption
+  storage_transition_commit
+}
+
+# void_storage_attestations <restore|recovery>: voids every recorded verification for good, as one
+# transition. A restore (ADR 0102 S8) or a recovery (S12) calls it once the installation's
+# configuration is back: what was attested of the storage before cannot be known to hold after, so
+# only the operator's new attestation applies again.
+void_storage_attestations() {
+  local reason="$1" line tabs rest kept=""
+  [[ "$reason" == restore || "$reason" == recovery ]] || die "void_storage_attestations: restore or recovery."
+  [[ -f "$(storage_verifications_file)" ]] || return 0
+  storage_transition_begin
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    tabs="${line//[^$'\t']/}"
+    rest="${line#*$'\t'}"
+    if ((${#tabs} == 7)) && [[ "${rest%%$'\t'*}" == recorded ]]; then
+      line="${line%%$'\t'*}"$'\t'"void-${reason}"$'\t'"${rest#*$'\t'}"
+    fi
+    kept+="${line}"$'\n'
+  done <"$(storage_verifications_file)"
+  write_storage_verifications "$kept"
+  storage_transition_commit
+}
+
+# ensure_installation_report: the report's directory, with a report in it, for Compose to mount. Only
+# a transition writes what it says; until the first, it says nothing of storage encryption.
+ensure_installation_report() {
+  ensure_directory 755 root:root "$(report_directory)"
+  [[ -f "$(report_directory)/$REPORT_NAME" ]] ||
+    write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$EMPTY_REPORT"
+}
+
+# refresh_record_storage_encryption: the record's storage-encryption line, rebuilt in place, for a
+# command that resolves nothing else the record holds (`confirm`), and around every transition. The
+# rest is as the last install run wrote it. A record without that line, written before it existed, is
+# left for the next install run.
+refresh_record_storage_encryption() {
+  local record="$state_directory/installation.json" section line content="" found=0
+  [[ -f "$record" ]] || return 0
+  section="$(rendered_value record "$(storage_encryption_rendered || true)" || true)"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == '  "storageEncryption": '* ]]; then
+      line="  \"storageEncryption\": ${section:-null},"
+      found=1
+    fi
+    content+="${line}"$'\n'
+  done <"$record"
+  ((found)) || return 0
+  [[ "$(cat -- "$record")"$'\n' != "$content" ]] || return 0
+  printf '%s' "$content" | write_file "$record" 600 root:root
+}
+
+# What each word the report builder prints means, for status.
+storage_result_words() {
+  case "$1" in
+  detected) printf 'verified, detected' ;;
+  independently-verified) printf 'operator-confirmed' ;;
+  not-encrypted) printf 'not encrypted' ;;
+  *) printf 'cannot be confirmed' ;;
+  esac
+}
+verification_state_words() {
+  case "$1" in
+  applies) printf 'applies: the location is operator-confirmed' ;;
+  void-storage) printf 'void: the storage under it changed, or could not be identified, after it was recorded' ;;
+  void-host) printf 'void: it was recorded on another host' ;;
+  void-installation) printf 'void: it was recorded for another installation' ;;
+  void-restore) printf 'void: the installation was restored after it was recorded' ;;
+  void-recovery) printf 'void: the installation was recovered after it was recorded' ;;
+  inspection-failed) printf 'not applied: the last inspection could not judge the location or this host, or was made before it' ;;
+  not-needed) printf 'not needed: encryption is detected there' ;;
+  *) printf 'a recorded line that is not valid; never applied' ;;
+  esac
+}
+
+# storage_encryption_status: the last recorded inspection, as status shows it.
+storage_encryption_status() {
+  local rendered line kind id result detail identity state at by summary inspected
+  if [[ -e "$(storage_pending_file)" ]]; then
+    say "Storage encryption: a change to what is reported was interrupted, so nothing of it is reported until the next install run, or confirm, completes one (reported, never required)."
+    return 0
+  fi
+  if [[ ! -f "$(storage_inspection_file)" ]]; then
+    say "Storage encryption: not inspected yet; every install run inspects it (reported, never required)."
+    return 0
+  fi
+  if ! rendered="$(storage_encryption_rendered)"; then
+    say "Storage encryption: the last inspection could not be read, so nothing of it is reported; the next install run inspects again."
+    return 0
+  fi
+  inspected="$(head -n 1 -- "$(storage_inspection_file)")"
+  summary="$(rendered_value summary "$rendered" || true)"
+  say "Storage encryption: ${summary//-/ }, as last inspected on ${inspected#inspected } (reported, never required)"
+  while IFS= read -r line; do
+    case "$line" in
+    location$'\t'*)
+      IFS=$'\t' read -r kind id result detail identity <<<"$line"
+      if [[ "$identity" == - && "$detail" == unsupported ]]; then
+        say "  $(printf '%-14s' "$id") $(storage_result_words "$result") (not proven to be this host's storage)"
+      else
+        say "  $(printf '%-14s' "$id") $(storage_result_words "$result") (${detail})"
+      fi
+      ;;
+    confirmation$'\t-\t'*) say "  A recorded verification: $(verification_state_words invalid)" ;;
+    confirmation$'\t'*)
+      IFS=$'\t' read -r kind id state at by _ <<<"$line"
+      say "  Verification of ${id} by ${by}, recorded ${at}: $(verification_state_words "$state")"
+      ;;
+    esac
+  done <<<"$rendered"
+  if [[ "$rendered" == *$'\tvoid-'* ]]; then
+    say "  A void verification never applies again; only a new one replaces it (confirm storage-encryption --replace)."
+  fi
+}
 
 # --- Step: doctor --------------------------------------------------------------------------------
 # Always run: Doctor is how every earlier step is verified once more.
@@ -2828,7 +3879,7 @@ command_install() {
     say "Instance ${instance} (installation ${install_id}): checking every step, and finishing any that is not done."
   fi
   step_number=0
-  local step first_install=0
+  local step first_install=0 storage_summary
   [[ -n "$(step_recorded_inputs doctor 2>/dev/null || true)" ]] || first_install=1
   # Held from here to just after the directories step, where the host names are recorded.
   take_hostnames_lock
@@ -2852,7 +3903,16 @@ command_install() {
     superuser-password) run_step "$step" "removing the superuser's network password (remove-superuser-password.sh)" ;;
     services) run_step "$step" "starting every service" ;;
     ingress) run_step "$step" "$(ingress_description)" ;;
-    doctor) run_step "$step" "Doctor" ;;
+    doctor)
+      # Not a step: reported, never required, and never recorded as done.
+      current_step=""
+      say "==> storage encryption: inspecting the storage under each location (reported, never required)"
+      inspect_and_report_storage_encryption
+      write_record
+      storage_summary="$(rendered_value summary "$(storage_encryption_rendered || true)" || true)"
+      say "    Storage encryption: ${storage_summary//-/ }, as inspected at $(head -n 1 -- "$(storage_inspection_file)" | cut -d ' ' -f 2). Doctor shows each location."
+      run_step "$step" "Doctor"
+      ;;
     owner) run_step "$step" "the initial owner (create-initial-owner.js), once Doctor's required checks have passed" ;;
     esac
   done
@@ -2900,6 +3960,8 @@ command_status() {
   say "Steps to do:  ${pending_steps:- none}"
   say "Breach check:  $(recorded_first_use password-breach-check || true) (change it with: ekklesia-install configure --password-breach-check <value>)"
   say "Compose:       docker compose ${compose_args[*]}"
+  say ""
+  storage_encryption_status
   say ""
   compose ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Health}}' 2>/dev/null || true
   if [[ -z "$pending_steps" ]]; then
@@ -3064,7 +4126,8 @@ command_discard() {
   resources="$(list_project_resources)"
   remaining="$(printf '%s\n' "$resources" | grep -v -e '^image ' -e '^$' || true)"
   [[ -z "$remaining" ]] || die "some of project ${project}'s Docker resources could not be removed; run discard again."
-  for directory in "$state_directory" "${state_root}/.${instance}.installing" \
+  for directory in "$(routing_endpoint_directory)" "${state_root}/.routing/.${instance}.installing" \
+    "$state_directory" "${state_root}/.${instance}.installing" \
     "${etc_root}/.${instance}.installing" "$etc_directory"; do
     [[ -e "$directory" ]] || continue
     owned_directory "$directory" || { [[ "$directory" == *.installing ]] && unmarked_installing_directory "$directory"; } ||
@@ -3074,6 +4137,116 @@ command_discard() {
   # The lock file stays: removing it while holding its lock would let a run that opened it before the
   # removal and one that creates it again afterwards both believe they hold the instance's lock.
   say "Discarded. The image ${image_tag} is kept; remove it with \`docker image rm ${image_tag}\` when nothing uses it."
+}
+
+# confirm storage-encryption: records, replaces or revokes the operator's independent verification of
+# one location's encryption (ADR 0102 §16, ADR 0103 §3; deploy/README.md, "Storage encryption"), such
+# as encryption at rest a hypervisor or a self-encrypting drive provides, which the host cannot see.
+# Attended: only this command, run by a person with their own name and words, records or removes one;
+# nothing replays it, and nothing but a new one (`--replace`) takes the place of a void one. It
+# inspects the host first and binds the verification to this installation, this host and the identity
+# of the storage it finds, so a later change of any voids it. Only a location this host judged and
+# could not confirm (or saw a local disk with no layer on) takes one, and only when its identity and
+# the host's are stable. Each change is one transition (storage_transition_begin).
+command_confirm() {
+  local location="$confirm_location" by="$confirm_by" how="$confirm_how" file rendered line kind id
+  local result detail identity inspected host kept="" existing=0 recorded state
+  [[ "$confirm_subject" == storage-encryption && -n "$location" ]] || usage
+  if ((confirm_revoke)); then
+    [[ -z "$by" && -z "$how" && "$confirm_replace" == 0 ]] || usage
+  else
+    [[ -n "$by" && -n "$how" ]] || usage
+  fi
+  require_root
+  case " ${STORAGE_ENCRYPTION_LOCATIONS[*]} " in
+  *" $location "*) ;;
+  *) die "--location is one of: ${STORAGE_ENCRYPTION_LOCATIONS[*]}. The backup share is never inspected from this host." ;;
+  esac
+  if ((!confirm_revoke)); then
+    valid_operator_text "$by" "$CONFIRMATION_BY_MAX" ||
+      die "--by is one line of printable ASCII, at most ${CONFIRMATION_BY_MAX} characters, with no space at either end."
+    valid_operator_text "$how" "$CONFIRMATION_HOW_MAX" ||
+      die "--how is one line of printable ASCII, at most ${CONFIRMATION_HOW_MAX} characters, with no space at either end."
+  fi
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  file="$(storage_verifications_file)"
+  if [[ -f "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" != "$location"$'\t'* ]] || existing=1
+    done <"$file"
+  fi
+
+  if ((confirm_revoke)); then
+    ((existing)) || die "no independent verification of ${location} is recorded; nothing was changed."
+    storage_transition_begin
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ -z "$line" || "$line" == "$location"$'\t'* ]] || kept+="${line}"$'\n'
+    done <"$file"
+    write_storage_verifications "$kept"
+    storage_transition_commit
+    say "The independent verification of ${location} is revoked. Doctor reports the location as the last inspection found it."
+    return 0
+  fi
+  ((existing == 0 || confirm_replace)) ||
+    die "an independent verification of ${location} is already recorded, void or not. Replace it with --replace, or remove it with --revoke; nothing was changed."
+
+  say "Inspecting the storage under each location on this host."
+  storage_transition_begin
+  inspect_storage_encryption
+  # Whatever follows, the transition completes with this inspection, and the voids it finds.
+  rendered="$(storage_rendered)" || refuse_confirmation "the inspection could not be read"
+  keep_storage_voids "$rendered"
+  inspected="$(sed -n 1p -- "$(storage_inspection_file)")"
+  inspected="${inspected#inspected }"
+  host="$(sed -n 3p -- "$(storage_inspection_file)")"
+  host="${host#host }"
+  while IFS=$'\t' read -r kind id result detail identity; do
+    [[ "$kind" == location && "$id" == "$location" ]] && break
+  done <<<"$rendered"
+  [[ "$kind" == location && "$id" == "$location" ]] || refuse_confirmation "the inspection did not report ${location}"
+  case "$detail" in
+  dm-crypt | zfs-native | memory-only | swap-off | several)
+    refuse_confirmation "encryption is detected under ${location} (${detail}); there is nothing to verify independently"
+    ;;
+  esac
+  if [[ "$identity" == - && "$detail" == unsupported ]]; then
+    refuse_confirmation "the storage under ${location} could not be proved to be this host's (Docker's daemon runs elsewhere, or a volume is kept by another driver, or with options), so a verification cannot be bound to it"
+  fi
+  [[ "$identity" != - ]] ||
+    refuse_confirmation "the storage under ${location} could not be inspected from here (${detail}), so a verification cannot be bound to it"
+  [[ "$identity" == sha256:* ]] ||
+    refuse_confirmation "the storage under ${location} has no stable identity (deploy/README.md, \"Storage encryption\"): a verification bound to it could not tell when the storage changes"
+  [[ "$host" == sha256:* ]] ||
+    refuse_confirmation "this host has no stable identity (/etc/machine-id), so a verification could not tell when the installation is on another host"
+
+  kept=""
+  while IFS= read -r line; do
+    [[ "$line" != verification$'\t'* || "$line" == verification$'\t'"$location"$'\t'* ]] ||
+      kept+="${line#verification$'\t'}"$'\n'
+  done <<<"$rendered"
+  write_storage_verifications "${kept}${location}"$'\t'"recorded"$'\t'"${install_id}"$'\t'"${host}"$'\t'"${identity}"$'\t'"${inspected}"$'\t'"${by}"$'\t'"${how}"$'\n'
+  storage_transition_commit
+  recorded="$(storage_encryption_rendered)" || die "the recorded verification could not be read back."
+  state=""
+  while IFS=$'\t' read -r kind id result _; do
+    [[ "$kind" == confirmation && "$id" == "$location" ]] && state="$result"
+  done <<<"$recorded"
+  [[ "$state" == applies ]] ||
+    die "the verification of ${location} was recorded, but does not apply ($(verification_state_words "${state:-invalid}")). Revoke it with --revoke."
+  say "Recorded: ${location} is independently verified by ${by}, as of ${inspected}. How: ${how}"
+  say "This is your attestation; Ekklesia has not checked it. Doctor shows the location as operator-confirmed while"
+  say "the storage under it, this host and this installation stay as they were inspected now: a change of any"
+  say "voids it for good, and a reboot does not."
+}
+
+# refuse_confirmation <why>: completes the transition confirm began, with its fresh inspection, and
+# records nothing.
+refuse_confirmation() {
+  storage_transition_commit
+  die "$1; nothing was recorded."
 }
 
 # --- Main ----------------------------------------------------------------------------------------
@@ -3147,6 +4320,10 @@ main() {
   shift
   case "$command" in
   install | status | discard | configure) ;;
+  confirm)
+    [[ "${1-}" == storage-encryption ]] || usage
+    shift
+    ;;
   upgrade | rollback | backup | restore | fence | rotate | keys)
     printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
     exit 64
@@ -3156,6 +4333,13 @@ main() {
   esac
   confirm_name=""
   configure_breach_check=""
+  confirm_subject=""
+  confirm_location=""
+  confirm_by=""
+  confirm_how=""
+  confirm_replace=0
+  confirm_revoke=0
+  [[ "$command" != confirm ]] || confirm_subject=storage-encryption
   while (($# > 0)); do
     option="$1"
     case "$option" in
@@ -3179,6 +4363,23 @@ main() {
       configure_breach_check="$2"
       shift
       ;;
+    --location | --by | --how)
+      [[ "$command" == confirm && $# -ge 2 ]] || usage
+      case "$option" in
+      --location) confirm_location="$2" ;;
+      --by) confirm_by="$2" ;;
+      --how) confirm_how="$2" ;;
+      esac
+      shift
+      ;;
+    --replace)
+      [[ "$command" == confirm ]] || usage
+      confirm_replace=1
+      ;;
+    --revoke)
+      [[ "$command" == confirm ]] || usage
+      confirm_revoke=1
+      ;;
     *) usage ;;
     esac
     shift
@@ -3196,6 +4397,7 @@ main() {
   status) command_status ;;
   discard) command_discard ;;
   configure) command_configure ;;
+  confirm) command_confirm ;;
   esac
 }
 

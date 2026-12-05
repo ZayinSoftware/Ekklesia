@@ -13,9 +13,13 @@
 # it must be judged exactly as that disk is. A location's identity is proved on storage built on
 # memory, so it never depends on the identifiers this machine's disks happen to report; and a
 # device-mapper device with no UUID, and btrfs with a device missing, prove that an identity is never
-# made up and a filesystem never judged by the devices that happen to be present.
+# made up and a filesystem never judged by the devices that happen to be present. Last, the
+# installer's own probe of Docker (ADR 0102 §16, slice S10c) is run against this runner's Docker: it
+# judges Docker's storage only when a container sees this host's very directories, never a directory
+# here that merely has the daemon's path, nor a volume kept with options.
 #
-# Needs: cryptsetup, dmsetup, losetup, blockdev, mkfs.ext4, mkfs.btrfs, mkswap, lsblk, findmnt.
+# Needs: cryptsetup, dmsetup, losetup, blockdev, mkfs.ext4, mkfs.btrfs, mkswap, lsblk, findmnt, unshare,
+# and Docker (it creates two volumes and removes them).
 
 set -Eeuo pipefail
 export LC_ALL=C
@@ -27,7 +31,7 @@ check="$repository_root/deploy/scripts/storage-encryption.sh"
   echo "test-storage-encryption-host: run as root, on a disposable machine." >&2
   exit 1
 }
-for command in cryptsetup dmsetup losetup blockdev mkfs.ext4 mkfs.btrfs mkswap swapon swapoff lsblk findmnt; do
+for command in cryptsetup dmsetup losetup blockdev mkfs.ext4 mkfs.btrfs mkswap swapon swapoff lsblk findmnt unshare docker; do
   command -v "$command" >/dev/null 2>&1 || {
     echo "test-storage-encryption-host: ${command} is required." >&2
     exit 1
@@ -39,6 +43,7 @@ mounts=()
 mappings=()
 loops=()
 swaps=()
+volumes=()
 
 cleanup() {
   local index
@@ -47,6 +52,7 @@ cleanup() {
   for ((index = ${#mounts[@]} - 1; index >= 0; index--)); do umount -l "${mounts[$index]}" 2>/dev/null; done
   for ((index = ${#mappings[@]} - 1; index >= 0; index--)); do dmsetup remove --retry "${mappings[$index]}" 2>/dev/null; done
   for ((index = ${#loops[@]} - 1; index >= 0; index--)); do losetup -d "${loops[$index]}" 2>/dev/null; done
+  for ((index = ${#volumes[@]} - 1; index >= 0; index--)); do docker volume rm --force "${volumes[$index]}" >/dev/null 2>&1; done
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -355,6 +361,96 @@ swapon "$work/swapfile"
 swaps+=("$work/swapfile")
 run_check
 expect_result swap "$base_result" "a swap file on this disk beside encrypted swap takes the weakest"
+
+echo "==> Docker's storage, as the installer proves it this host's"
+# The installer's functions, without its final `main "$@"`, as tests/installer.test.ts loads them.
+[[ "$(tail -n 1 -- "$repository_root/deploy/ekklesia-install")" == 'main "$@"' ]] || {
+  echo "test-storage-encryption-host: the installer does not end with main \"\$@\"" >&2
+  exit 1
+}
+sed '$d' -- "$repository_root/deploy/ekklesia-install" >"$work/installer.sh"
+probe_project="storage-encryption-proof"
+# The installation's own directories, which the daemon must see as this host has them.
+mkdir -p "$work/installation/etc" "$work/installation/state"
+# installation: the variables the installer's functions read, for probe_project.
+installation() {
+  checkout="$repository_root"
+  project="$probe_project"
+  instance="$probe_project"
+  etc_root="$work/installation"
+  etc_directory="$work/installation/etc"
+  state_directory="$work/installation/state"
+  operator_input=0
+}
+# probe: what probe_docker_storage finds for probe_project, as daemon|exclusion|paths.
+probe() {
+  (
+    # shellcheck source=/dev/null
+    source "$work/installer.sh"
+    installation
+    probe_docker_storage
+    printf '%s|%s|%s\n' "$docker_daemon" "$docker_exclusion" "${docker_paths[*]}"
+  )
+}
+image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$repository_root/deploy/compose.yaml")"
+docker pull --quiet "$image" >/dev/null
+root="$(docker info --format '{{.DockerRootDir}}')"
+for name in postgres-data object-storage-data; do
+  docker volume create "${probe_project}_${name}" >/dev/null
+  volumes+=("${probe_project}_${name}")
+done
+plain="this-host||${root} ${root}/volumes/${probe_project}_postgres-data/_data ${root}/volumes/${probe_project}_object-storage-data/_data"
+[[ "$(probe)" == "$plain" ]] && pass "Docker's data root and both volumes, seen by a container as here, are judged" ||
+  fail "Docker's storage was not judged as this host's: $(probe)"
+# Docker's data root covered, here alone, by other storage with the same paths: what a coincidental
+# path on another host, or in another mount namespace, looks like.
+other="$(unshare --mount --propagation private bash -c '
+  mount -t tmpfs tmpfs "$1" &&
+    mkdir -p "$1/volumes/$2_postgres-data/_data" "$1/volumes/$2_object-storage-data/_data" &&
+    source "$3" && eval "$4" && installation && probe_docker_storage &&
+    printf "%s|%s|%s\n" "$docker_daemon" "$docker_exclusion" "${docker_paths[*]}"
+' probe "$root" "$probe_project" "$work/installer.sh" "$(declare -p work repository_root probe_project; declare -f installation)")"
+[[ "$other" == "this-host|unsupported|" ]] &&
+  pass "a directory here that only has the daemon's paths is never judged as Docker's storage" ||
+  fail "a directory with the daemon's paths was judged as Docker's storage: ${other}"
+# The installation's configuration covered, here alone, the same way: the daemon keeps the
+# installation's files elsewhere, so nothing on this host is judged.
+other="$(unshare --mount --propagation private bash -c '
+  mount -t tmpfs tmpfs "$1" && source "$2" && eval "$3" && installation && probe_docker_storage &&
+    printf "%s|%s|%s\n" "$docker_daemon" "$docker_exclusion" "${docker_paths[*]}"
+' probe "$work/installation/etc" "$work/installer.sh" "$(declare -p work repository_root probe_project; declare -f installation)")"
+[[ "$other" == "elsewhere|unsupported|" ]] &&
+  pass "a daemon seeing other storage at the installation's own directories leaves this host unjudged" ||
+  fail "the installation's directories were judged though the daemon sees others: ${other}"
+# PROXY=other's check (require_local_docker) is the same probe, with a file this run writes read back.
+local_docker() {
+  (
+    # shellcheck source=/dev/null
+    source "$work/installer.sh"
+    installation
+    routing_gid=4242
+    require_local_docker && echo local
+  ) 2>&1
+}
+[[ "$(local_docker)" == local ]] && pass "PROXY=other's check finds this host's daemon" ||
+  fail "PROXY=other's check refused this host's daemon: $(local_docker)"
+other="$(unshare --mount --propagation private bash -c '
+  mount -t tmpfs tmpfs "$1" && source "$2" && eval "$3" && installation && routing_gid=4242 &&
+    require_local_docker && echo local
+' probe "$work/installation" "$work/installer.sh" "$(declare -p work repository_root probe_project; declare -f installation)" 2>&1)" ||
+  true
+# The daemon has no such directory to mount, so the container never runs.
+[[ "$other" == *"PROXY=other needs the Docker daemon on this host"*"that could not be shown"* ]] &&
+  pass "PROXY=other's check refuses a daemon that does not see the file this run wrote" ||
+  fail "PROXY=other's check took a daemon that does not see this run's file: ${other}"
+docker volume rm "${probe_project}_object-storage-data" >/dev/null
+docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=1m \
+  "${probe_project}_object-storage-data" >/dev/null
+[[ "$(probe)" == "this-host|unsupported|" ]] && pass "a volume kept with the local driver's options is never judged" ||
+  fail "a volume with options was judged: $(probe)"
+docker volume rm "${probe_project}_object-storage-data" >/dev/null
+[[ "$(probe)" == "this-host|detection-failed|" ]] && pass "a volume Docker cannot find leaves Docker's storage unjudged" ||
+  fail "a missing volume was judged: $(probe)"
 
 if ((failures)); then
   echo "${failures} check(s) failed."

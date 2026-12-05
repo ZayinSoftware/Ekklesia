@@ -228,6 +228,8 @@ sudo deploy/ekklesia-install install --answers answers.env               # asks 
 printf '%s' "$PASSWORD" | sudo deploy/ekklesia-install install --answers answers.env  # unattended
 sudo deploy/ekklesia-install status --instance main
 sudo deploy/ekklesia-install configure --instance main --password-breach-check off
+sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
+  --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
 ```
 
@@ -238,7 +240,9 @@ It runs as root on the Docker host, and needs:
 - Docker, with Compose 2.24 or later and the buildx plugin;
 - OpenSSL;
 - git;
-- tar, timeout and flock.
+- tar, timeout and flock;
+- with a proxy (`PROXY=existing` or `PROXY=other`), iproute2: `ip`, and `ss` for `PROXY=other` with
+  `PRIVATE=yes`.
 
 Run it from a clean git checkout. A checkout with uncommitted changes is refused.
 
@@ -292,12 +296,14 @@ secret.
 | --- | --- | --- |
 | `INSTANCE` | The instance's name: its Compose project is `ekklesia-<name>`, its directories `<ETC_ROOT>/<name>` and `<STATE_ROOT>/<name>` | asked |
 | `HOSTNAME`, `STORAGE_HOSTNAME` | The installation's host name, which is the API's and, unless `ORIGINS=split`, the Dashboard's; and object storage's own. Each must be this installation's alone under the root. An install run never changes them | asked |
-| `PROXY` | How browsers reach it: `none`, nothing published; or `existing`, a reverse proxy you already run ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). `other`, `tunnel` and `caddy` come with later parts of the installer. Recorded | `none` |
+| `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; or `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). `tunnel` and `caddy` come with later parts of the installer. Recorded | `none` |
 | `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
 | `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
 | `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. Recorded | `yes` |
 | `PUBLIC_HOSTNAMES` | For a public path only: exactly the installation's host names, separated by spaces. Checked on every run | none |
 | `PROXY_CA_FILE` | With `PROXY=existing`: a PEM file of the CA your proxy's certificate chains to, only if that is a private CA, for the readiness check. Verification stays on | the system's CAs |
+| `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
+| `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
 | `ETC_ROOT`, `STATE_ROOT` | Where the instances' directories go | `/etc/ekklesia`, `/var/lib/ekklesia` |
 | `CONFIRM_MIGRATIONS` | `yes` applies the migration plan it has just shown; `no` stops there. Without it, it asks. | asked |
 | `COMPOSITION` | `release` or `development`. An existing installation keeps its own; it never changes kind. | asked for a new installation |
@@ -331,7 +337,8 @@ secret.
 | `migrations` | Plans, shows the plan, asks, applies | First boot 7 |
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
-| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/` | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 
@@ -409,14 +416,112 @@ use, with
   compose/                    the copy of compose.yaml and postgres/pg_hba.conf
   compose.env  resources.yaml Compose's settings, and the limits and labels
   composition                 the commit it is a development build of
+  storage-encryption.verifications   recorded independent verifications, root, 600, when any
 <STATE_ROOT>/<instance>/      root, 700
   .ekklesia-installation
-  installation.json           the record: paths, composition, limits, steps, history; no secret
+  installation.json           the record: paths, composition, limits, storage encryption, steps,
+                              history; no secret
+  storage-encryption.inspection      the last inspection, and when, root, 600
+  storage-encryption.pending         only while the report is being changed, root, 600
+  report/installation-report.json    what Doctor reads, root, 644; mounted read-only into migrate
   steps/  logs/               what is done, and each step's output
   modules/  audit/            module storage, and the audit directory
 ```
 
 `status` prints the Compose command for running anything by hand: always pass all of its arguments.
+
+#### Storage encryption
+
+Every install run checks, on this host, whether the storage under each location that holds the
+installation's data is encrypted (ADR 0102 §16). It runs just before Doctor. **It is reported, never
+required:** nothing about it stops an install, and no installation is required to have it. (The
+maintainer's own deployment does require it, as that deployment's gate, checked from a fresh report
+at its exit proof: 0102 decision C1.)
+
+| Location | What it covers |
+| --- | --- |
+| `docker` | Docker's data root, and the database's and object storage's volumes wherever they are |
+| `configuration` | `<ETC_ROOT>/<instance>`: every secret, and the TLS keys |
+| `data` | `<STATE_ROOT>/<instance>`: module storage, the audit directory, and later backup staging |
+| `audit-key` | The audit signing key's directory |
+| `swap` | All swap. Swap that is off counts as encrypted |
+| `backup-share` | Never inspected from this host. It holds only restic's ciphertext; until backups exist, it is reported as not configured |
+
+Each location gets one result:
+- **detected:** the host sees encryption under every path, all the way down to every disk. That
+  means dm-crypt with a real cipher, ZFS native encryption with its key loaded, or memory;
+- **not encrypted:** a local disk with no encryption layer, on a host with no sign of a hypervisor;
+- **cannot be confirmed:** anything else. This covers a disk inside a virtual machine (the hypervisor
+  may encrypt beneath it), network storage, and anything unreadable or not understood. It also covers
+  a check run inside a container, which can't see the host's storage.
+
+A child is never taken to be encrypted because its parent is, and partial evidence is never
+*detected*: a filesystem with a device missing is not judged by the devices that are there. The
+summary is the weakest local result.
+
+**Only this host's storage.** `DOCKER_HOST` or `DOCKER_CONTEXT` may name a Docker daemon on another
+machine, whose paths mean nothing on this one, however alike they look. So before it inspects
+anything, the installer starts short containers, with no network, no capabilities and nothing
+writable, to check that the daemon runs on this host's kernel and sees the installation's
+configuration and data directories as this host does. This is the same check `PROXY=other` makes
+before it trusts the daemon (below), without the file that one writes. If it doesn't, or that can't
+be found out, no location is inspected: each is reported as *cannot be confirmed*. Docker's own
+storage is inspected only when both volumes use Docker's `local` driver with no options (options
+would mount other storage there, such as NFS or a device), each lies under Docker's data root, and
+a container sees exactly the directories this host does. Otherwise `docker` is reported as *cannot
+be confirmed* and *not proven to be this host's storage*.
+
+**Where it goes.** The installer keeps the inspection in
+`<STATE_ROOT>/<instance>/storage-encryption.inspection`, with its time, the installation and this
+host. It puts the results and that time in the record, and writes the installation report. The
+report is a credential-free file holding results only: no path, device or storage identifier. It is
+replaced whole on every run. While the installer changes what it says, the report says nothing of
+storage encryption, and Doctor says so. If that change is interrupted, it stays that way, and
+`status` says so, until the next install run, or `confirm`, completes one: an earlier result never
+stands in for it. Only `migrate` mounts
+it, read-only, through `resources.yaml`, so Doctor's `storage.encryption` lists each location. Doctor
+never looks at the host itself: it says it is showing the last recorded inspection, and when that
+was. It passes only when every local location is confirmed; otherwise it shows a warning, never a
+failure. `status` shows each location too. A manual deployment has no report, so Doctor skips the
+check there. To see the result on such a host, run `sudo bash deploy/scripts/storage-encryption.sh
+--location data /var/lib/ekklesia`, with a `--location` for each path.
+
+**Recording an independent verification.** Some encryption can't be seen from the host: a
+hypervisor's encryption at rest, or a self-encrypting drive. Once you've verified it outside the
+machine, record it:
+
+```sh
+sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
+  --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
+sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
+  --by "A. Operator" --how "Checked again after the move" --replace
+sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data --revoke
+```
+
+- **It is your attestation; Ekklesia has not checked it.** Doctor shows the location as
+  *operator-confirmed*, with who verified it, how and when.
+- **Only this command records or removes one.** Nothing replays it, and an existing one is replaced
+  only with `--replace`. `--by` and `--how` are one line of printable ASCII each, at most 120 and
+  500 characters.
+- **It first inspects the host again.** A verification is accepted only for a location the host
+  judged and couldn't confirm, or found on a local disk with no layer. A location where encryption is
+  detected doesn't need one. A location the host couldn't judge, for example from inside a container,
+  or storage not proven to be this host's, can't take one.
+- **It is bound to this installation, this host and the storage it was recorded against.** Each
+  inspection identifies a location's storage by identifiers the storage itself carries: a
+  filesystem's UUID, a device-mapper device's or RAID array's UUID, a partition's PARTUUID, a ZFS
+  pool's GUID, a disk's WWID or serial. It never uses a kernel device name. It identifies the host by
+  a digest of its machine-id (`/etc/machine-id`), never the machine-id itself. These survive a
+  reboot. Moving the location, a new filesystem or disk under it, another host (a copied
+  configuration, or a move), or another installation changes them, and the verification is then
+  **void**. A location whose storage lacks any of those identifiers, or a host without a machine-id,
+  can't take a verification.
+- **A void verification is void for good.** It is kept as void, and never applies again, even when
+  the earlier storage or host returns: only a new verification, recorded in person with
+  `--replace`, does. A restore or a recovery voids every verification in the same way. Nor is one
+  applied over an inspection that failed. It stays recorded, and `status` says why it doesn't
+  apply, until you replace or revoke it. Verifications are kept in
+  `<ETC_ROOT>/<instance>/storage-encryption.verifications`.
 
 #### Discard
 
@@ -599,6 +704,11 @@ them; one that omits them uses the recorded ones.
     ([Behind an existing reverse proxy](#behind-an-existing-reverse-proxy));
   - its subnet is a /24 of `10.249.220.0`–`10.249.249.0`, chosen clear of every network and route
     on the host, and recorded.
+- **`PROXY=other`: a reverse proxy on this host** (nginx, Caddy, HAProxy, Apache), outside Docker.
+  Your proxy never reaches the API or object storage directly. The installation runs a routing
+  service of its own, and your proxy reaches that over a Unix socket, which only members of
+  `PROXY_GROUP` can open. Nothing is published
+  ([Behind a proxy on this host](#behind-a-proxy-on-this-host)).
 - **`ORIGINS=split`** serves the Dashboard on `DASHBOARD_HOSTNAME` and the API on `HOSTNAME`
   ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). The installer sets the
   identity settings ADR 0045 asks for.
@@ -616,14 +726,18 @@ installations started at once cannot both take one, and discarding an installati
   that nothing of the installation publishes a port or uses the host's network. With
   `PROXY=existing` it also checks the proxy connected at its address: it must listen only on private
   addresses. A port bound to every address passes only when every address of the host is private.
-  Otherwise the run stops and says which address is public.
+  With `PROXY=other` it checks this host's TCP and UDP listeners on ports 80, 443 and `PROXY_PORTS`
+  the same way (UDP 443 is HTTP/3). That is all it verifies: your proxy's other ports, and anything
+  beyond this host (a firewall, NAT, port forwarding), are yours, and the run says so. Otherwise the
+  run stops and says which address is public.
 - **`PRIVATE=no`** makes a proxy path public, which needs `PUBLIC_HOSTNAMES` naming exactly the
   installation's host names. It is checked on every run, and refused when nothing is public.
 - A database port, or an infrastructure or administrative endpoint, is never published, in any mode.
 
 **Readiness, reported at the end of every install run:**
-- **Local readiness:** through your proxy at its ingress address, over HTTPS with the certificate
-  verified (`PROXY_CA_FILE` for a private CA). The Dashboard must name the API's origin, and the API
+- **Local readiness:** through your proxy at its ingress address (`PROXY=existing`), or through the
+  routing socket itself (`PROXY=other`), over HTTPS with the certificate verified (`PROXY_CA_FILE`
+  for a private CA). The Dashboard must name the API's origin, and the API
   must report itself ready, with its database. A proxy not yet connected is reported with the command
   that connects it.
 - **Externally verified:** from the host, by the installation's host names, with public trust. When
@@ -1510,6 +1624,119 @@ The proxy reaches storage over **HTTP/1.1 only**. Over HTTP/2, SeaweedFS answers
 request with a `304` that declares a `Content-Length` it never sends. The proxy then resets the
 browser's stream, and every reload of a cached image fails with `ERR_HTTP2_PROTOCOL_ERROR`.
 Browsers still reach the proxy itself over HTTP/2 and HTTP/3.
+
+### Behind a proxy on this host
+
+With `PROXY=other` (ADR 0104 §12), a reverse proxy you run on the host itself serves the
+installation's host names to browsers. It reaches the installation only through the installation's
+own **routing service**, never the API or object storage directly. Use `PROXY=existing` instead for
+a proxy that runs in Docker.
+
+**What the installation runs.**
+- **The routing service:** the Caddy that `compose.proxy.yaml` pins, without ACME. It serves the
+  routes of `Caddyfile.example` (or `Caddyfile.split.example`), so the storage CORS rules, the
+  forwarding-header rules and the split topology's paths are the same as with every other proxy.
+- **Its certificate:** issued by the installation CA for exactly the installation's host names
+  (`deploy/scripts/issue-routing-certificate.sh`). Installation runs renew it when fewer than 30
+  days remain, so keep the installation CA's `ca.key` in `<ETC_ROOT>/<instance>/tls/`. Without it,
+  the run says so and stops.
+- **Its socket:** `<STATE_ROOT>/.routing/<instance>/routing.sock`. The directory holds only the
+  socket, `ca.crt` (the installation CA, for your proxy) and the installer's marker. The installer
+  checks on every run:
+  - the directory is root's and the group's, mode 2750 (set-group-ID), and every directory above it
+    is root's and writable by root alone, or has the sticky bit (as `/tmp`);
+  - the marker and `ca.crt` are root's, and the socket is root's and the group's, mode 220, so it is
+    never writable by anyone outside the group;
+  - anything else in the directory, a link, or an entry of another owner is never trusted or changed:
+    the run stops the routing service (fences it) and stops itself, saying what it found;
+  - a group or mode of root's that drifted is fenced first, then set back, and the routing service
+    starts again.
+- **Nothing published:** no port, so the Docker version and the host's firewall play no part. The
+  routing service sits on the installation's internal ingress network, at the one address the API
+  trusts.
+
+**The Docker daemon must run on this host.** The routing service's directory is bound into its
+container, and the socket it makes there is checked by numeric owner and group. So the installer
+proves, before anything is made, that the daemon sees this host's files with this host's ids: the
+daemon's kernel must be this host's, and a file it writes, with the group's id, must read back the
+same through a bind mount. A remote daemon (`DOCKER_HOST` elsewhere), or one remapping ids, is
+refused. The storage-encryption check uses the same probe ([Storage encryption](#storage-encryption)).
+
+**`PROXY_GROUP` is trusted-proxy authority.**
+- Every process that runs as a member of the group can open the socket, and is believed when it
+  names the client in `X-Forwarded-For`. The API's sign-in limits and records use that address.
+- **Put only your proxy's user in the group.** Make a group for the purpose, for example
+  `sudo groupadd ekklesia-proxy`, then add the proxy's user to it, for example
+  `sudo usermod -aG ekklesia-proxy www-data`, and restart the proxy.
+- Root's group is refused. The group is recorded by its number: renumbering it, or naming another,
+  is refused by the next run.
+
+**What your proxy must do**, whatever it is:
+- terminate TLS for the installation's host names with a publicly trusted certificate;
+- forward each request to the socket over HTTPS, keeping its `Host`;
+- send the request's host name as the TLS server name, and verify the routing service's certificate
+  against `<STATE_ROOT>/.routing/<instance>/ca.crt`, never with verification off;
+- send the client's address as the last entry of `X-Forwarded-For`. The routing service takes the
+  rightmost entry, and rewrites the header before it reaches the API.
+
+**Caddy** (proven by the installer suite). Run it as a member of the group:
+
+```caddyfile
+ekklesia.example.org, storage.ekklesia.example.org {
+	reverse_proxy unix//var/lib/ekklesia/.routing/main/routing.sock {
+		header_up Host {http.request.host}
+		transport http {
+			tls
+			tls_trust_pool file /var/lib/ekklesia/.routing/main/ca.crt
+			tls_server_name {http.request.host}
+		}
+	}
+}
+```
+
+With split origins, add the Dashboard's host name to the site addresses.
+
+**nginx** (the installer suite checks the Dashboard and the API's readiness through it). Its worker
+processes' user must be in the group:
+
+```nginx
+upstream ekklesia_main {
+  server unix:/var/lib/ekklesia/.routing/main/routing.sock;
+}
+server {
+  listen 443 ssl;
+  server_name ekklesia.example.org storage.ekklesia.example.org;
+  # ssl_certificate and ssl_certificate_key: your publicly trusted certificate.
+  # The API enforces its own body limits, up to 32 MiB for a streamed module route.
+  client_max_body_size 32m;
+  location / {
+    proxy_pass https://ekklesia_main;
+    proxy_http_version 1.1;
+    # Module realtime is Server-Sent Events: pass each event on as it comes.
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_ssl_server_name on;
+    proxy_ssl_name $host;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /var/lib/ekklesia/.routing/main/ca.crt;
+  }
+}
+```
+
+**Other proxies.** HAProxy (`server ... /var/lib/ekklesia/.routing/main/routing.sock ssl verify required
+ca-file ... sni req.hdr(host)`) and Apache (`ProxyPass "unix:/…/routing.sock|https://ekklesia.example.org/"`
+with `SSLProxyVerify require`) can do the same. They are not tested here, so check the list above
+against your configuration.
+
+**Readiness.** Every install run checks the application through the socket itself: the Dashboard
+names the API's origin, and the API reports itself ready. It then checks from the host by the
+installation's host names, which goes through your proxy if this host resolves them to it. Anything
+it cannot reach from here is reported as *not verified externally*.
+
+**Discard** removes the routing service, the ingress network and the socket's directory with the
+rest of the instance.
 
 ### Behind an existing reverse proxy
 
