@@ -149,10 +149,11 @@ ever disagree:
 - `pnpm test:package-release` — builds the public `@ekklesia/*` package train, proves it
   reproducible, and proves a standalone module consumes exactly those tarballs. Publishes nothing.
   Run it for any change to the public packages or their release tooling.
-- `pnpm test:package-publication` — publishes a release train to a disposable Gitea (Docker) and
-  proves the publication tool. Never the real registry. The real publication is the `Release
-  Ekklesia` workflow only; never run `scripts/publish-package-train.ts` or `scripts/release.ts`
-  against the real registry or repository without the user's explicit intent.
+- `pnpm test:package-publication` — stages, approves, verifies and promotes release trains with the
+  real npm through a disposable npm staging registry (Docker) and proves the publication tool. Never
+  the real registry. The real publication is the `Release Ekklesia` workflow only; never run
+  `scripts/publish-package-train.ts` or `scripts/release.ts` against the real registry or repository
+  without the user's explicit intent.
 - `pnpm test:release-automation` — runs every phase of the release automation against a disposable
   Gitea whose `main` is protected like the real one (Docker). Run it for any change to
   `scripts/release*.ts`, `.github/workflows/release.yml`, or the version files they edit.

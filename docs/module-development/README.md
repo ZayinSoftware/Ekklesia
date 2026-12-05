@@ -132,17 +132,17 @@ import it yourself, because what it exports is the platform's, not a supported a
     "build": "tsc --project tsconfig.build.json && ekklesia-build-module-ui"
   },
   "dependencies": {
-    "@ekklesia/module-database": "^0.2.0",
-    "@ekklesia/module-sdk": "^0.2.0",
-    "@ekklesia/module-ui-sdk": "^0.2.0",
-    "@ekklesia/ui": "^0.2.0",
+    "@ekklesia/module-database": "^0.2.11",
+    "@ekklesia/module-sdk": "^0.2.11",
+    "@ekklesia/module-ui-sdk": "^0.2.11",
+    "@ekklesia/ui": "^0.2.11",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@ekklesia/module-pack": "0.2.0",
-    "@ekklesia/module-ui-build": "^0.2.0",
-    "@ekklesia/typescript-config": "^0.2.0",
+    "@ekklesia/module-pack": "0.2.11",
+    "@ekklesia/module-ui-build": "^0.2.11",
+    "@ekklesia/typescript-config": "^0.2.11",
     "typescript": "7.0.2"
   }
 }
@@ -171,12 +171,46 @@ import it yourself, because what it exports is the platform's, not a supported a
   allowBuilds:
     esbuild: true
   ```
-- **Lockfiles name the registry.** pnpm records Gitea's tarball URLs in your lockfile. If the
-  packages ever move to another registry, change `@ekklesia:registry` and regenerate the lockfile;
-  nothing else changes, and the integrity of every package stays the same.
+- **Lockfiles name the registry.** pnpm records the registry's tarball URLs in your lockfile. If
+  the packages ever move to another registry, change `@ekklesia:registry` and regenerate the
+  lockfile; nothing else changes, and the integrity of every package stays the same.
 - **TypeScript.** Extend the shared configurations by package name, for example
   `"extends": "@ekklesia/typescript-config/node.json"` for the backend and
   `@ekklesia/typescript-config/browser-react.json` for the UI.
+
+#### Choosing a version
+
+Every Ekklesia release publishes all of these packages with one version. Name that version, or a
+range, when you add them; never add them without one.
+
+- **An exact version** installs exactly that release:
+
+  ```bash
+  pnpm add @ekklesia/module-sdk@0.2.11
+  npm install --save-exact @ekklesia/module-sdk@0.2.11
+  ```
+
+  Pin `@ekklesia/module-pack` this way.
+- **`next`** is the newest pre-release. pnpm and npm write the version it resolved to into your
+  `package.json`, as `^0.2.11`:
+
+  ```bash
+  pnpm add @ekklesia/module-sdk@next
+  ```
+- **A range** such as `^0.2.11` or `>=0.2.11 <0.3.0` selects the newest release inside it,
+  pre-releases included, whatever `latest` names. Ekklesia's pre-releases have ordinary numeric
+  versions such as `0.2.11`, not semver pre-release suffixes such as `-rc.1`, so a range matches
+  them like any other version.
+- **`latest`** is the newest full release. Until the first one exists, it names `0.0.0-stage`. That
+  is an empty placeholder npm made when the packages were first staged. It is deprecated, and it is
+  never a release. Without a version, pnpm installs that placeholder, and npm skips it for the
+  newest version that isn't deprecated. Name a version or a range instead.
+
+Every release before 1.0 is a pre-release unless the maintainer releases it otherwise (ADR 0070).
+GitHub and the release's signed manifest say which a release is. npm has no such flag, so the
+`next` tag carries it, and a pre-release never holds `latest`
+([ADR 0108 §7](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)).
+`pnpm test:package-publication` installs a pre-release each of these ways, with npm and with pnpm.
 
 Packaging and verification work exactly as for a module in this repository
 ([Packaging your module](#packaging-your-module)). The packager recognizes Ekklesia's packages by

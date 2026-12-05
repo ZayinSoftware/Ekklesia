@@ -109,20 +109,19 @@ describe("credentials", () => {
 
   it("asks for write access in the publish job alone", async () => {
     const { jobs } = await workflow();
-    expect(jobs.publish?.permissions).toEqual({ contents: "write" });
+    // id-token: npm trusted publishing and Sigstore provenance sign with the job's own ID token.
+    expect(jobs.publish?.permissions).toEqual({ contents: "write", "id-token": "write" });
     expect(Object.keys(jobs)).toEqual(["prepare", "publish"]);
   });
 
-  it("gives the publish token to the publishing step and nothing else", async () => {
+  it("gives the stage-only npm token to the publishing step and nothing else", async () => {
     const publish = (await workflow()).jobs.publish as Job;
     const holders = publish.steps.filter((step) =>
-      JSON.stringify(step).includes("EKKLESIA_PACKAGES_PUBLISH_TOKEN"),
+      JSON.stringify(step).includes("NPM_STAGE_TOKEN"),
     );
     expect(holders).toHaveLength(1);
     expect(holders[0]?.name).toBe("Publish the packages");
-    expect(holders[0]?.env?.EKKLESIA_PACKAGES_PUBLISH_TOKEN).toBe(
-      "${{ secrets.EKKLESIA_PACKAGES_PUBLISH_TOKEN }}",
-    );
+    expect(holders[0]?.env?.NPM_STAGE_TOKEN).toBe("${{ secrets.NPM_STAGE_TOKEN }}");
     expect(holders[0]?.run).not.toMatch(/release\.ts/u);
   });
 
@@ -242,8 +241,8 @@ describe("the order that keeps a release consistent", () => {
     for (const option of [
       "--revision",
       "--manifest-sha256",
-      "--require-public-read",
-      "--record",
+      "--classification",
+      "--out publication-record.json",
       "--version",
     ]) {
       expect(step.run).toContain(option);
