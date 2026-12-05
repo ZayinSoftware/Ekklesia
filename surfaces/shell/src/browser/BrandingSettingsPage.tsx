@@ -166,7 +166,8 @@ function SidebarForm(props: {
       <ChoiceGroup
         description="What the top of the sidebar shows, for everyone."
         disabled={props.busy !== undefined}
-        legend="Sidebar"
+        legend="What the sidebar shows"
+        legendHidden
         name="branding-sidebar"
         onChange={setChoice}
         options={SIDEBAR_OPTIONS}

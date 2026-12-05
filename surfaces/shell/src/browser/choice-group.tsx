@@ -24,6 +24,9 @@ export function ChoiceGroup<Value extends string>(props: {
   /** The group's test id; each option's is this, a hyphen, and its value. */
   readonly testId: string;
   readonly disabled?: boolean;
+  /** The legend names the group for assistive technology alone, where a heading above already says
+   * it on screen. */
+  readonly legendHidden?: boolean;
 }): ReactElement {
   const descriptionId = useId();
   return (
@@ -33,7 +36,15 @@ export function ChoiceGroup<Value extends string>(props: {
       data-testid={props.testId}
       disabled={props.disabled}
     >
-      <legend className="ek-shell-choice-group__legend">{props.legend}</legend>
+      <legend
+        className={
+          props.legendHidden === true
+            ? "ek-shell-choice-group__legend ek-shell-visually-hidden"
+            : "ek-shell-choice-group__legend"
+        }
+      >
+        {props.legend}
+      </legend>
       <p className="ek-shell-choice-group__description" id={descriptionId}>
         {props.description}
       </p>
