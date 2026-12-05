@@ -1,0 +1,11 @@
+# Versions resolved without being finished (ADR 0108 §20): one a line,
+#   <version> abandoned|withdrawn <YYYY-MM-DD> <reason>
+# "abandoned" only when no package of the version is public; "withdrawn" once each public package
+# is deprecated and no dist-tag but ekklesia-staging names it. A version listed here is spent, and
+# no longer stops other releases. The release workflow checks every line against npm on every run.
+# An authorized version whose release is gone is recorded instead as
+#   <version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>
+# with its authorization bundle as .github/release-authorizations/v<version>.sigstore.json. That
+# record needs the release authorization verifier, so until the release tooling has one it is refused.
+# Changed only in a reviewed pull request, by the attended recovery in docs/development/releases.md.
+# Never a finished release. A reason cannot contain "#".

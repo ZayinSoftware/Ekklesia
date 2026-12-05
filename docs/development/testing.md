@@ -1695,6 +1695,7 @@ and the refusals (`tests/npm-staging.integration.ts`). The shim's rules are unit
 `tests/npm-staging.test.ts`, part of `pnpm verify`.
 
 The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-releases.md),
+[ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md),
 [Releasing a version](releases.md#releasing-a-version)) is proven at three levels:
 
 - `tests/release-version.test.ts` (part of `pnpm verify`) holds the version rules: a plain
@@ -1702,23 +1703,39 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   minor line without its reviewed change. It also holds the version edit against this repository's
   real files: exactly the sixteen files the manual pull request changed, internal ranges consistent,
   the lockfile untouched, and every drift refused before anything is written.
-- `tests/release.test.ts` and `tests/release-workflow.test.ts` (part of `pnpm verify`) run the release
-  phases against a fake server and a real bare Git repository: who may release and from where, CI on
-  the commit, the state a version is in (fresh, resumable, or refused), the release commit being
-  exactly the version edit (and refused when it carries anything else, has a stranger's parent, or is
-  a merge), generated and human notes, the credential never printed, and the workflow's own
-  guarantees (manual start only, no secret before the publish job, the publish token in one step,
-  inputs never in shell text, the order that keeps tag, source, and packages one release).
-- `pnpm test:release-automation` (the CI `release-automation` job) runs every phase as real processes
-  against a disposable Gitea 1.27.2 whose `main` is protected like the real one, with real Git over
-  HTTP, releases, assets, tags, and an npm registry (`tests/release.integration.ts`). It proves a
-  direct push to `main` is refused, a dry run changes nothing, a credential that cannot write leaves
-  nothing behind, publishing interrupted part way and a lost job are finished by running again (the
-  rebuild is byte-identical), a draft written by hand is used and a stray asset is never replaced, a
-  version someone published outside the workflow is never overwritten, and a minor release whose
-  version a reviewed change already set is tagged on `main`'s own commit. It runs the real server's
-  behaviour, not a model of it: it is how the registry answering `401` to a repository-scoped token
-  was found.
+- `tests/release-github.test.ts` (part of `pnpm verify`) holds the release tooling's GitHub transport,
+  against stubbed and loopback servers: a write (and Git) never follows a redirect, so its method,
+  body and credential reach only the URL it named; a read follows one only to its own origin or an
+  approved HTTPS download origin (GitHub's release storage, fixed in the code); and the credential
+  never crosses to another origin.
+- `tests/release.test.ts`, `tests/release-module-ranges.test.ts` and `tests/release-workflow.test.ts`
+  (part of `pnpm verify`) run the release phases against the in-process fake GitHub
+  (`scripts/lib/fake-github/`), with the real repository's rulesets and a release App, and a stand-in
+  registry: who may release (both actors) and from where, the releases made before the move to
+  GitHub, CI checked by the identity of the app and workflow that reported it (and ADR 0071's
+  pull-request evidence), one release at a time decided by durable state and the maintainer's record
+  of unfinished releases (never a draft), the state a version is in (fresh, resumable, recorded, or
+  refused), the release commit being exactly the version edit, the sealed release
+  manifest, recording the draft, branch and tag before npm (concurrently, and with a ruleset that
+  would stop it), the staging evidence kept in the draft, finalizing to an immutable release, the
+  module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
+  command the workflow runs, whatever its variables), an `unavailable` record refused until the
+  tooling can verify authorizations, no credential sent off GitHub's API hosts, and the workflow's
+  own guarantees (manual start only, read-only `prepare`, the npm token in
+  the staging and promoting steps only, the classification from the sealed manifest, inputs never in
+  shell text, the order that records before staging and publishes the release last).
+- `pnpm test:release-automation` (the CI `release-automation` job) runs every phase as real processes,
+  in a checkout of the committed tree, against the fake GitHub and the npm staging shim in front of a
+  disposable Verdaccio, with the real npm 11.21.3 (`tests/release.integration.ts`). It proves that
+  a push to `main` is refused, every refusal and a dry run change nothing, a credential that cannot
+  write leaves nothing behind, the first publication with the stage-only token survives an
+  interrupted stage and a new job (resuming from the evidence in the draft), the release is published
+  immutable only after the maintainer's approval, a lost run is finished by a new one from the
+  recorded commit with trusted publishing and the notes a maintainer wrote, an unresolved version
+  stops every other one (a deleted draft changes nothing) until the maintainer's record on `main`
+  resolves it, an abandoned version is spent, a version someone published by hand is never
+  overwritten and is withdrawn only once deprecated, and a minor line is released from its reviewed
+  change.
 
 ## The generic platform image and the reference deployment
 

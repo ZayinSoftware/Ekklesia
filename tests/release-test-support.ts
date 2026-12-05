@@ -5,7 +5,8 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
+import { GITHUB_ACTIONS_APP } from "../scripts/lib/fake-github/model.ts";
+import { FakeGitHub, type Origins } from "../scripts/lib/fake-github/server.ts";
 import type { ReleaseEnvironment } from "../scripts/release.ts";
 
 const execFileAsync = promisify(execFile);
@@ -34,7 +35,7 @@ export async function runGit(
  * The version every seeded test repository's main states, whatever the checkout running the tests
  * states: main develops the 0.2 line (ADR 0082). The release workflow runs these tests on the release
  * commit itself, whose files say the version being released, so the fixture never takes the live
- * version. Tags v0.2.6 and v0.2.7 exist, so the next release is 0.2.8.
+ * version. Its earlier releases end at 0.2.10, so the next release is 0.2.11.
  */
 export const BASE_VERSION = "0.2.0-development";
 
@@ -94,25 +95,268 @@ async function copyVersionedFilesAsIs(destination: string, source: string): Prom
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// A fake GitHub and a stand-in registry, as the release runs against them
+// ---------------------------------------------------------------------------------------------
+
+export const OWNER = "Zayin";
+export const REPOSITORY = `${OWNER}/Ekklesia`;
+export const MAINTAINER = "Zayin_Admin";
+/** Releases made before the seeded repository "moved to GitHub": the next release is 0.2.11. */
+export const EARLIER_RELEASES = ["0.2.9", "0.2.10"];
+/** The checks main's ruleset requires: the CI jobs' names, as GitHub reports them. */
+export const CI_CHECKS = [
+  "verify",
+  "infrastructure-smoke",
+  "migration-smoke",
+  "image-build",
+  "deploy-smoke (same-origin)",
+  "deploy-smoke-split (restarts)",
+  "deploy-smoke-split (lifecycle)",
+  "release-automation",
+  "package-release",
+  "package-publication",
+  "installer",
+  "storage-encryption",
+];
+export const PINNED_IMAGE =
+  "postgres:18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
+
+/** npm's public registry, reduced to what the release reads: packuments, anonymously. */
+export class StandInRegistry {
+  readonly packages = new Map<
+    string,
+    {
+      versions: Record<string, string>;
+      distTags: Record<string, string>;
+      /** Deprecation messages by version. */
+      deprecated?: Record<string, string>;
+    }
+  >();
+  readonly requests: string[] = [];
+  /** Answer requests whose path starts with a key with that status. */
+  failPaths: Record<string, number> = {};
+  #server: Server | undefined;
+  url = "";
+
+  async start(): Promise<void> {
+    this.#server = createServer((request: IncomingMessage, response: ServerResponse) => {
+      const pathname = new URL(request.url ?? "/", "http://registry").pathname;
+      this.requests.push(`${request.method} ${pathname}`);
+      const send = (status: number, body: unknown) => {
+        response.writeHead(status, { "Content-Type": "application/json" });
+        response.end(JSON.stringify(body));
+      };
+      for (const [prefix, status] of Object.entries(this.failPaths)) {
+        if (pathname.startsWith(prefix)) return send(status, { error: "injected" });
+      }
+      // A credential has no business here: the release reads the public registry anonymously.
+      if (request.headers.authorization !== undefined) return send(401, { error: "credential" });
+      const found = this.packages.get(decodeURIComponent(pathname.slice(1)));
+      if (found === undefined || Object.keys(found.versions).length === 0) {
+        return send(404, { error: "not found" });
+      }
+      return send(200, {
+        "dist-tags": found.distTags,
+        versions: Object.fromEntries(
+          Object.entries(found.versions).map(([version, integrity]) => [
+            version,
+            {
+              dist: { integrity },
+              ...(found.deprecated?.[version] === undefined
+                ? {}
+                : { deprecated: found.deprecated[version] }),
+            },
+          ]),
+        ),
+      });
+    });
+    await new Promise<void>((resolve) => (this.#server as Server).listen(0, "127.0.0.1", resolve));
+    this.url = `http://127.0.0.1:${((this.#server as Server).address() as AddressInfo).port}/`;
+  }
+
+  async stop(): Promise<void> {
+    await new Promise<void>((resolve) =>
+      this.#server ? this.#server.close(() => resolve()) : resolve(),
+    );
+  }
+
+  /** Publishes `version` of `name` with `integrity`, setting the dist-tags it is given. */
+  publish(
+    name: string,
+    version: string,
+    integrity: string,
+    tags: Readonly<Record<string, string>> = {},
+  ): void {
+    const entry = this.packages.get(name) ?? { distTags: {}, versions: {} };
+    entry.versions[version] = integrity;
+    Object.assign(entry.distTags, tags);
+    this.packages.set(name, entry);
+  }
+
+  reset(): void {
+    this.packages.clear();
+    this.requests.length = 0;
+    this.failPaths = {};
+  }
+}
+
+export interface Bench {
+  readonly github: FakeGitHub;
+  readonly origins: Origins;
+  readonly registry: StandInRegistry;
+  /** An organization owner: seeds the repository and plays the reviewers who merge. */
+  readonly admin: string;
+  /** The release App, the only bypass actor for `v*` tags and `release/v*` branches. */
+  readonly app: { readonly id: number; readonly slug: string };
+  /** The App's installation token: `contents: write` on the repository only. */
+  readonly appToken: string;
+  /** A job's `GITHUB_TOKEN` with `contents: read`, as `prepare` holds. */
+  readonly readToken: string;
+  close(): Promise<void>;
+}
+
+export async function startBench(): Promise<Bench> {
+  const github = new FakeGitHub();
+  const origins = await github.start();
+  const registry = new StandInRegistry();
+  await registry.start();
+  const admin = github.addUser("org-owner", { orgAdmin: true }).token;
+  github.addUser(MAINTAINER);
+  github.createRepository({ immutableReleases: true, name: "Ekklesia", owner: OWNER });
+  github.setCollaborator(REPOSITORY, MAINTAINER, "admin");
+  const app = github.addApp("ekklesia-release");
+  const appToken = github.issueAppToken(app.slug, {
+    contents: "write",
+    repositories: [REPOSITORY],
+  });
+  const readToken = github.issueJobCredentials({ contents: "read", repository: REPOSITORY }).token;
+  return {
+    admin,
+    app,
+    appToken,
+    close: async () => {
+      await registry.stop();
+      await github.stop();
+    },
+    github,
+    origins,
+    readToken,
+    registry,
+  };
+}
+
+/** The rulesets the real repository has (ADR 0108 §4, the configuration checklist). */
+export function protect(bench: Pick<Bench, "github" | "app">): void {
+  const { github, app } = bench;
+  github.addRuleset(REPOSITORY, {
+    bypassActors: [{ actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" }],
+    include: ["~DEFAULT_BRANCH"],
+    name: "main",
+    rules: [
+      { type: "deletion" },
+      { type: "non_fast_forward" },
+      { parameters: { required_approving_review_count: 1 }, type: "pull_request" },
+      {
+        parameters: {
+          required_status_checks: CI_CHECKS.map((context) => ({
+            context,
+            integration_id: GITHUB_ACTIONS_APP.id,
+          })),
+        },
+        type: "required_status_checks",
+      },
+    ],
+    target: "branch",
+  });
+  for (const [name, target, include] of [
+    ["release tags", "tag", "refs/tags/v*"],
+    ["release branches", "branch", "refs/heads/release/v*"],
+  ] as const) {
+    // Created only by the release App; never updated or deleted, by anyone.
+    github.addRuleset(REPOSITORY, {
+      bypassActors: [{ actor_id: app.id, actor_type: "Integration", bypass_mode: "always" }],
+      include: [include],
+      name: `${name}: created by the release App`,
+      rules: [{ type: "creation" }],
+      target,
+    });
+    github.addRuleset(REPOSITORY, {
+      include: [include],
+      name: `${name}: never moved`,
+      rules: [{ type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }],
+      target,
+    });
+  }
+  // Every other tag is for administrators only; it must exclude v*, or the App could not tag.
+  github.addRuleset(REPOSITORY, {
+    bypassActors: [{ actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" }],
+    exclude: ["refs/tags/v*"],
+    include: ["~ALL"],
+    name: "other tags",
+    rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }],
+    target: "tag",
+  });
+}
+
+export interface CheckOptions {
+  readonly event?: "push" | "pull_request";
+  readonly branch?: string;
+  readonly path?: string;
+  /** Conclusions that differ from success, by check name; null is still running. */
+  readonly conclusions?: Readonly<Record<string, string | null>>;
+  readonly omit?: readonly string[];
+  readonly app?: { readonly id: number; readonly slug: string };
+  readonly checks?: readonly string[];
+}
+
+/** CI's result on `sha`: one workflow run of ci.yml and a check run per required check in it. */
+export function ci(bench: Pick<Bench, "github">, sha: string, options: CheckOptions = {}): void {
+  const event = options.event ?? "push";
+  const run = bench.github.addWorkflowRun(REPOSITORY, {
+    conclusion: "success",
+    event,
+    headBranch: options.branch ?? (event === "push" ? "main" : "feature"),
+    headSha: sha,
+    name: "CI",
+    path: options.path ?? ".github/workflows/ci.yml",
+  });
+  for (const name of options.checks ?? CI_CHECKS) {
+    if (options.omit?.includes(name)) continue;
+    const conclusion = options.conclusions?.[name];
+    bench.github.addCheckRun(REPOSITORY, {
+      checkSuiteId: run.check_suite_id,
+      conclusion: conclusion === undefined ? "success" : conclusion,
+      headSha: sha,
+      name,
+      status: conclusion === null ? "in_progress" : "completed",
+      ...(options.app === undefined ? {} : { app: options.app }),
+    });
+  }
+}
+
 export interface SeededRepository {
-  /** A bare repository standing in for the server's. */
-  readonly origin: string;
+  /** The repository's Git URL with the organization owner's credential: what "the reviewers" push. */
+  readonly adminRemote: string;
   /** A clone of it, where the release runs. */
   readonly checkout: string;
   readonly main: string;
-  readonly tags: Readonly<Record<string, string>>;
+  /** Commits of the seeded history by pull request number. */
+  readonly pulls: Readonly<Record<number, string>>;
 }
 
 /**
- * A history shaped like this repository's: first-parent merge commits named as Gitea names them,
- * tags v0.2.6 and v0.2.7, and a main whose package files are the real ones at BASE_VERSION.
+ * A history shaped like this repository's on GitHub: a merge commit, a squash merge and a merge
+ * commit again, on a main whose package files are the real ones at BASE_VERSION, with the earlier
+ * releases listed and no `v*` tag yet. Pushed to the fake by the organization owner, after which the
+ * real rulesets apply.
  */
 export async function seedRepository(
+  bench: Bench,
   root: string,
-  options: { source?: string } = {},
+  options: { source?: string; protect?: boolean } = {},
 ): Promise<SeededRepository> {
   const seed = path.join(root, "seed");
-  const origin = path.join(root, "origin.git");
   const checkout = path.join(root, "checkout");
   await mkdir(seed, { recursive: true });
   await runGit(seed, ["init", "--quiet", "--initial-branch=main"]);
@@ -124,189 +368,67 @@ export async function seedRepository(
   await mkdir(path.join(seed, ".github"), { recursive: true });
   await writeFile(
     path.join(seed, ".github/release-maintainers.txt"),
-    "# maintainers\nZayin_Admin\n",
+    `# maintainers\n${MAINTAINER}\n`,
+  );
+  await writeFile(
+    path.join(seed, ".github/earlier-releases.txt"),
+    `# releases from the previous host\n${EARLIER_RELEASES.join("\n")}\n`,
+  );
+  await writeFile(
+    path.join(seed, "deploy/compose.yaml"),
+    `services:\n  postgres:\n    image: ${PINNED_IMAGE}\n  app:\n    image: \${EKKLESIA_IMAGE}\n`,
   );
   await runGit(seed, ["add", "--all"]);
   await runGit(seed, ["commit", "--quiet", "-m", "Initial import"]);
-  const commits: Record<string, string> = {};
-  const merge = async (title: string, number: number, file: string) => {
-    await writeFile(path.join(seed, file), `${title}\n`);
-    await runGit(seed, ["add", file]);
+  const pulls: Record<number, string> = {};
+  const branchWith = async (number: number) => {
+    await runGit(seed, ["checkout", "--quiet", "-b", `feature-${number}`, "main"]);
+    await writeFile(path.join(seed, `notes-${number}.txt`), `${number}\n`);
+    await runGit(seed, ["add", "--all"]);
+    await runGit(seed, ["commit", "--quiet", "-m", `Work for #${number}`]);
+    await runGit(seed, ["checkout", "--quiet", "main"]);
+  };
+  const mergeCommit = async (number: number, title: string) => {
+    await branchWith(number);
     await runGit(seed, [
-      "commit",
+      "merge",
       "--quiet",
+      "--no-ff",
       "-m",
-      `Merge pull request '${title}' (#${number}) from feature/${number} into main`,
+      `Merge pull request #${number} from ${OWNER}/feature-${number}\n\n${title}`,
+      `feature-${number}`,
     ]);
-    return runGit(seed, ["rev-parse", "HEAD"]);
+    pulls[number] = await runGit(seed, ["rev-parse", "HEAD"]);
   };
-  commits.v026 = await merge("Prepare 0.2.6", 1, "notes-1.txt");
-  await runGit(seed, ["tag", "v0.2.6"]);
-  commits.pr2 = await merge("Smarter module navigation", 2, "notes-2.txt");
-  await runGit(seed, ["tag", "v0.2.7"]);
-  commits.main = await merge("Release automation", 3, "notes-3.txt");
-  await runGit(root, ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
-  await runGit(seed, ["push", "--quiet", origin, "main", "--tags"]);
-  await runGit(root, ["clone", "--quiet", origin, checkout]);
-  return {
-    checkout,
-    main: commits.main as string,
-    origin,
-    tags: { "v0.2.6": commits.v026 as string, "v0.2.7": commits.pr2 as string },
-  };
-}
-
-// ---------------------------------------------------------------------------------------------
-// A stand-in for the server's API and npm registry
-// ---------------------------------------------------------------------------------------------
-
-export interface FakeRelease {
-  id: number;
-  tag_name: string;
-  name: string;
-  body: string;
-  draft: boolean;
-  prerelease: boolean;
-  assets: { id: number; name: string; size: number; browser_download_url: string }[];
-}
-
-export interface FakeServerState {
-  /** Contexts main requires, as the pull request reports them. */
-  requiredContexts: string[];
-  /** Status contexts and states per commit. */
-  statuses: Record<string, Record<string, string>>;
-  releases: FakeRelease[];
-  /** Versions served per package name (`@ekklesia/contracts`). */
-  registry: Record<string, string[]>;
-  /** Make the next request to a path prefix fail with this status. */
-  failPaths: Record<string, number>;
-  requests: string[];
-  /** Files served verbatim, by path (release assets). */
-  files: Record<string, string>;
-}
-
-/** The checks main's branch protection requires, without their event suffix: kept equal to it. */
-export const CI_CONTEXTS = [
-  "CI / verify",
-  "CI / infrastructure-smoke",
-  "CI / migration-smoke",
-  "CI / image-build",
-  "CI / deploy-smoke (same-origin)",
-  "CI / deploy-smoke-split (restarts)",
-  "CI / deploy-smoke-split (lifecycle)",
-  "CI / release-automation",
-  "CI / package-release",
-  "CI / package-publication",
-  "CI / installer",
-  "CI / storage-encryption",
-];
-
-export function greenStatuses(): Record<string, string> {
-  return Object.fromEntries(CI_CONTEXTS.map((context) => [`${context} (push)`, "success"]));
-}
-
-export interface FakeServer {
-  readonly state: FakeServerState;
-  readonly url: string;
-  close(): Promise<void>;
-}
-
-export async function startFakeServer(): Promise<FakeServer> {
-  const state: FakeServerState = {
-    failPaths: {},
-    files: {},
-    registry: {},
-    releases: [],
-    requests: [],
-    requiredContexts: CI_CONTEXTS.map((context) => `${context} (pull_request)`),
-    statuses: {},
-  };
-  for (const entry of PUBLIC_PACKAGES) state.registry[entry.name] = ["0.2.0", "0.2.5", "0.2.6"];
-  const json = (response: ServerResponse, status: number, body: unknown) => {
-    response.writeHead(status, { "Content-Type": "application/json" });
-    response.end(JSON.stringify(body));
-  };
-  const handler = (request: IncomingMessage, response: ServerResponse) => {
-    const url = new URL(request.url ?? "/", "http://fake");
-    state.requests.push(`${request.method} ${url.pathname}${url.search}`);
-    for (const [prefix, status] of Object.entries(state.failPaths)) {
-      if (url.pathname.startsWith(prefix)) return json(response, status, { message: "boom" });
-    }
-    const served = state.files[url.pathname];
-    if (served !== undefined) {
-      response.writeHead(200, { "Content-Type": "application/octet-stream" });
-      return response.end(served);
-    }
-    const repo = "/api/v1/repos/Zayin/Ekklesia";
-    if (url.pathname === `${repo}/branches/main`) {
-      return json(response, 200, { name: "main", status_check_contexts: state.requiredContexts });
-    }
-    const status = /^\/api\/v1\/repos\/Zayin\/Ekklesia\/commits\/([0-9a-f]+)\/status$/u.exec(
-      url.pathname,
-    );
-    if (status !== null) {
-      const contexts = state.statuses[status[1] as string] ?? {};
-      return json(response, 200, {
-        statuses: Object.entries(contexts).map(([context, value]) => ({ context, status: value })),
-      });
-    }
-    const byTag = /^\/api\/v1\/repos\/Zayin\/Ekklesia\/releases\/tags\/(.+)$/u.exec(url.pathname);
-    if (byTag !== null) {
-      const found = state.releases.find(
-        (release) => release.tag_name === decodeURIComponent(byTag[1] as string) && !release.draft,
-      );
-      return found === undefined
-        ? json(response, 404, { message: "not found" })
-        : json(response, 200, found);
-    }
-    if (url.pathname === `${repo}/releases`) {
-      const drafts = url.searchParams.get("draft") === "true";
-      return json(
-        response,
-        200,
-        state.releases.filter((release) => release.draft === drafts),
-      );
-    }
-    const registry = /^\/registry\/(.+)$/u.exec(url.pathname);
-    if (registry !== null) {
-      // As Gitea does: a token scoped only to the repository is refused at the (public) registry.
-      if (request.headers.authorization !== undefined)
-        return json(response, 401, { message: "scope" });
-      const name = decodeURIComponent(registry[1] as string);
-      const versions = state.registry[name];
-      if (versions === undefined || versions.length === 0)
-        return json(response, 404, { error: "not found" });
-      return json(response, 200, {
-        "dist-tags": { latest: versions.at(-1) },
-        versions: Object.fromEntries(
-          versions.map((version) => [version, { dist: { integrity: `sha512-${version}` } }]),
-        ),
-      });
-    }
-    return json(response, 404, { message: "no such route" });
-  };
-  const server: Server = createServer(handler);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  return {
-    close: () => new Promise((resolve) => server.close(() => resolve())),
-    state,
-    url: `http://127.0.0.1:${port}`,
-  };
+  await mergeCommit(1, "Prepare the release tooling");
+  await writeFile(path.join(seed, "notes-2.txt"), "2\n");
+  await runGit(seed, ["add", "--all"]);
+  await runGit(seed, ["commit", "--quiet", "-m", "Smarter module navigation (#2)"]);
+  pulls[2] = await runGit(seed, ["rev-parse", "HEAD"]);
+  await mergeCommit(3, "Release automation");
+  const main = pulls[3] as string;
+  const host = bench.origins.web.replace(/^http:\/\//u, "");
+  const adminRemote = `http://x-access-token:${bench.admin}@${host}/${REPOSITORY}.git`;
+  await runGit(seed, ["push", "--quiet", adminRemote, "main"]);
+  if (options.protect !== false) protect(bench);
+  await runGit(root, ["clone", "--quiet", adminRemote, checkout]);
+  return { adminRemote, checkout, main, pulls };
 }
 
 export function environmentFor(
-  server: FakeServer,
-  repository: SeededRepository,
+  bench: Bench,
+  repository: Pick<SeededRepository, "checkout">,
   overrides: Partial<ReleaseEnvironment> = {},
 ): ReleaseEnvironment {
   return {
+    apiUrl: bench.origins.api,
+    downloadOrigins: [bench.origins.objects],
     fetch,
-    gitRemote: repository.origin,
-    registry: `${server.url}/registry/`,
-    repository: "Zayin/Ekklesia",
-    serverUrl: server.url,
-    token: "test-token-never-printed",
+    registry: bench.registry.url,
+    repository: REPOSITORY,
+    serverUrl: bench.origins.web,
+    token: bench.readToken,
+    uploadsUrl: bench.origins.uploads,
     workdir: repository.checkout,
     ...overrides,
   };

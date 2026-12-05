@@ -5,8 +5,9 @@ import { parse } from "yaml";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
- * What the privileged Release Ekklesia workflow (ADR 0070) may and may not do, read from the file
- * itself: these are the properties that keep a release safe, so they are tested, not just written.
+ * What the privileged Release Ekklesia workflow (ADR 0070, ADR 0108) may and may not do, read from
+ * the file itself: these are the properties that keep a release safe, so they are tested, not just
+ * written.
  */
 
 interface Step {
@@ -20,6 +21,7 @@ interface Step {
 }
 interface Job {
   needs?: string | string[];
+  env?: Record<string, string>;
   if?: string;
   permissions?: Record<string, string>;
   outputs?: Record<string, string>;
@@ -49,7 +51,7 @@ describe("who can start a release, and from where", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
   });
 
-  it("takes the version (required) and optional title, notes, pre-release, dry-run, and module-override inputs", async () => {
+  it("takes the version (required) and optional title, notes, pre-release, dry-run and abandon inputs", async () => {
     const inputs = (await workflow()).on.workflow_dispatch?.inputs ?? {};
     expect(Object.keys(inputs)).toEqual([
       "version",
@@ -57,11 +59,10 @@ describe("who can start a release, and from where", () => {
       "notes",
       "prerelease",
       "dry_run",
-      "allow_incompatible_modules",
+      "abandon",
     ]);
-    // Empty refuses any release a first-party module excludes (#153): an override is always explicit.
-    expect(inputs.allow_incompatible_modules?.required).toBe(false);
-    expect(inputs.allow_incompatible_modules?.default).toBeUndefined();
+    // Abandoning is never the default: a version is given up only when someone ticks it.
+    expect(inputs.abandon?.default).toBe(false);
     expect(inputs.version?.required).toBe(true);
     expect(inputs.prerelease?.default).toBe(true);
     // A release is a release unless someone ticks Dry run.
@@ -73,6 +74,40 @@ describe("who can start a release, and from where", () => {
     expect(jobs.publish?.if).toContain("github.ref == 'refs/heads/main'");
     expect(jobs.publish?.if).toContain("needs.prepare.outputs.mode == 'release'");
     expect(jobs.publish?.needs).toBe("prepare");
+  });
+
+  it("abandons only from main, and then runs nothing else", async () => {
+    const { jobs } = await workflow();
+    expect(jobs.abandon?.if).toContain("inputs.abandon");
+    expect(jobs.abandon?.if).toContain("github.ref == 'refs/heads/main'");
+    expect(jobs.abandon?.needs).toBeUndefined();
+    expect(jobs.prepare?.if).toBe("${{ !inputs.abandon }}");
+  });
+
+  it("checks both the actor and the user who triggered the attempt, before any credential is used", async () => {
+    const { jobs } = await workflow();
+    const plan = jobs.prepare?.steps.find((step) => step.id === "plan") as Step;
+    expect(plan.env?.RELEASE_ACTOR).toBe("${{ github.actor }}");
+    expect(plan.env?.RELEASE_TRIGGERING_ACTOR).toBe("${{ github.triggering_actor }}");
+    const publish = jobs.publish as Job;
+    const check = publish.steps.findIndex((step) => step.name === "Check who started this attempt");
+    expect(publish.steps[check]?.run).toBe("node scripts/release.ts actors");
+    const firstCredential = publish.steps.findIndex((step) =>
+      /secrets\.|github\.token/u.test(JSON.stringify(step)),
+    );
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(firstCredential);
+    // Every step that writes to the repository checks them again itself.
+    for (const job of [jobs.publish, jobs.abandon] as Job[]) {
+      for (const step of job.steps.filter((entry) =>
+        /release\.ts (?:record|finalize|abandon)/u.test(entry.run ?? ""),
+      )) {
+        expect(step.env?.RELEASE_ACTOR, step.name).toBe("${{ github.actor }}");
+        expect(step.env?.RELEASE_TRIGGERING_ACTOR, step.name).toBe(
+          "${{ github.triggering_actor }}",
+        );
+      }
+    }
   });
 
   it("never runs two releases at once, and never cancels one part way", async () => {
@@ -99,46 +134,65 @@ describe("who can start a release, and from where", () => {
 });
 
 describe("credentials", () => {
-  it("gives the prepare job a read-only token and no secret at all", async () => {
+  it("grants nothing by default, and the prepare job only read access and no secret at all", async () => {
     const release = await workflow();
-    expect(release.permissions).toEqual({ contents: "read" });
+    expect(release.permissions).toEqual({});
     const prepare = release.jobs.prepare as Job;
-    expect(prepare.permissions).toBeUndefined();
+    // checks, actions and pull-requests: CI evidence is checked by identity (ADR 0108 §3).
+    expect(prepare.permissions).toEqual({
+      actions: "read",
+      checks: "read",
+      contents: "read",
+      "pull-requests": "read",
+    });
     expect(JSON.stringify(prepare)).not.toContain("secrets.");
+    expect(prepare.permissions).not.toHaveProperty("id-token");
   });
 
-  it("asks for write access in the publish job alone", async () => {
+  it("asks for write access only in the jobs that write, and an ID token only where npm needs one", async () => {
     const { jobs } = await workflow();
-    // id-token: npm trusted publishing and Sigstore provenance sign with the job's own ID token.
+    expect(Object.keys(jobs)).toEqual(["prepare", "publish", "abandon"]);
+    // id-token: npm trusted publishing signs in with the job's own ID token.
     expect(jobs.publish?.permissions).toEqual({ contents: "write", "id-token": "write" });
-    expect(Object.keys(jobs)).toEqual(["prepare", "publish"]);
+    expect(jobs.abandon?.permissions).toEqual({ contents: "write" });
+    // Nothing signs a release authorization yet (ADR 0108 §19 lands with the attestations).
+    expect(await workflowText()).not.toMatch(/attestations:/u);
   });
 
-  it("gives the stage-only npm token to the publishing step and nothing else", async () => {
-    const publish = (await workflow()).jobs.publish as Job;
-    const holders = publish.steps.filter((step) =>
-      JSON.stringify(step).includes("NPM_STAGE_TOKEN"),
-    );
-    expect(holders).toHaveLength(1);
-    expect(holders[0]?.name).toBe("Publish the packages");
-    expect(holders[0]?.env?.NPM_STAGE_TOKEN).toBe("${{ secrets.NPM_STAGE_TOKEN }}");
-    expect(holders[0]?.run).not.toMatch(/release\.ts/u);
-  });
-
-  it("gives the release token only to the two steps that write to the repository", async () => {
-    const publish = (await workflow()).jobs.publish as Job;
-    const holders = publish.steps
-      .filter((step) => JSON.stringify(step).includes("EKKLESIA_RELEASE_TOKEN"))
-      .map((step) => step.name);
-    expect(holders).toEqual([
-      "Record the release commit and prepare the draft release",
-      "Tag, publish the release, and verify it",
+  it("gives the stage-only npm token to the staging and promoting steps and nothing else", async () => {
+    const { jobs } = await workflow();
+    const holders = Object.values(jobs)
+      .flatMap((job) => job.steps)
+      .filter((step) => JSON.stringify(step).includes("NPM_STAGE_TOKEN"));
+    expect(holders.map((step) => step.name)).toEqual([
+      "Stage the packages",
+      "Verify and promote the packages",
     ]);
-    for (const step of publish.steps.filter((entry) =>
-      entry.env?.RELEASE_TOKEN?.includes("secrets."),
-    )) {
+    for (const step of holders) {
+      expect(step.env?.NPM_STAGE_TOKEN).toBe("${{ secrets.NPM_STAGE_TOKEN }}");
+      expect(step.env?.RELEASE_TOKEN).toBeUndefined();
+      expect(step.run).not.toMatch(/release\.ts/u);
+    }
+  });
+
+  it("gives the release token only to the steps of the release tool that write to the repository", async () => {
+    const { jobs } = await workflow();
+    const holders = Object.values(jobs)
+      .flatMap((job) => job.steps)
+      .filter((step) => JSON.stringify(step).includes("EKKLESIA_RELEASE_TOKEN"));
+    expect(holders.map((step) => step.name)).toEqual([
+      "Record the release on GitHub",
+      "Restore the staging evidence",
+      "Keep the staging evidence",
+      "Keep the staging evidence after approval",
+      "Publish the release and verify it",
+      "Abandon the version",
+    ]);
+    for (const step of holders) {
       // Always with the job token as the fallback, never alone.
       expect(step.env?.RELEASE_TOKEN).toBe("${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}");
+      expect(step.run).toMatch(/^node scripts\/release\.ts (?:record|evidence|finalize|abandon)/u);
+      expect(step.env?.NPM_STAGE_TOKEN).toBeUndefined();
     }
   });
 
@@ -178,7 +232,7 @@ describe("inputs are data, never shell text", () => {
 });
 
 describe("the order that keeps a release consistent", () => {
-  const names = async (job: "prepare" | "publish") =>
+  const names = async (job: "prepare" | "publish" | "abandon") =>
     ((await workflow()).jobs[job] as Job).steps.map((step) => step.name);
 
   it("plans, makes the commit, then checks it out and proves it before sealing anything", async () => {
@@ -208,10 +262,26 @@ describe("the order that keeps a release consistent", () => {
       (entry) => entry.name === "Check every first-party module admits the version",
     ) as Step;
     expect(step.run).toContain("node scripts/release.ts module-ranges");
-    expect(step.env).toEqual({
-      RELEASE_ALLOW_INCOMPATIBLE_MODULES: "${{ inputs.allow_incompatible_modules }}",
-      RELEASE_VERSION: "${{ inputs.version }}",
-    });
+    expect(step.env).toEqual({ RELEASE_VERSION: "${{ inputs.version }}" });
+  });
+
+  it("offers no way to override the module-ranges gate (ADR 0108 §12)", async () => {
+    const text = await readFile(path.join(repositoryRoot, ".github/workflows/release.yml"), "utf8");
+    // Every line that is not a comment: no input, variable or argument names an override.
+    const code = text
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("#"))
+      .join("\n");
+    expect(code).not.toMatch(/incompatible|override|allow_/iu);
+    const release = await workflow();
+    for (const job of Object.values(release.jobs) as Job[]) {
+      expect(JSON.stringify(job.env ?? {})).not.toMatch(/INCOMPATIBLE/u);
+      for (const step of job.steps) {
+        expect(JSON.stringify(step.env ?? {})).not.toMatch(/INCOMPATIBLE/u);
+      }
+    }
+    const tool = await readFile(path.join(repositoryRoot, "scripts/release.ts"), "utf8");
+    expect(tool).not.toMatch(/INCOMPATIBLE/u);
   });
 
   it("installs with a frozen lockfile and runs the same gate CI runs, from the release commit", async () => {
@@ -223,40 +293,93 @@ describe("the order that keeps a release consistent", () => {
     expect(runs).toContain('git checkout --quiet --detach "$RELEASE_COMMIT"');
   });
 
-  it("records (reversibly) before it publishes, and tags only after publishing", async () => {
+  it("records the draft, the branch and the tag before anything reaches npm, and publishes the release last", async () => {
     const order = await names("publish");
-    const at = (name: string) => order.indexOf(name);
-    expect(at("Record the release commit and prepare the draft release")).toBeLessThan(
-      at("Publish the packages"),
+    expect(order).toEqual([
+      "Check out repository",
+      "Set up Node.js",
+      "Check who started this attempt",
+      "Receive the release the gate proved",
+      "Record the release on GitHub",
+      "Restore the staging evidence",
+      "Stage the packages",
+      "Keep the staging evidence",
+      "Wait for the maintainer's approval on npm",
+      "Keep the staging evidence after approval",
+      "Verify and promote the packages",
+      "Publish the release and verify it",
+      "Keep the release report",
+      "Say how to finish a failed release",
+    ]);
+    const publish = (await workflow()).jobs.publish as Job;
+    const record = publish.steps.find((step) => step.name === "Record the release on GitHub");
+    expect(record?.run).toBe("node scripts/release.ts record");
+    const finalize = publish.steps.find(
+      (step) => step.name === "Publish the release and verify it",
     );
-    expect(at("Publish the packages")).toBeLessThan(at("Tag, publish the release, and verify it"));
-    expect(at("Tag, publish the release, and verify it")).toBeLessThan(
-      at("Keep the release report"),
-    );
+    expect(finalize?.run).toContain("--publication-record publication-record.json");
+    expect(finalize?.run).toContain("--promotion-record promotion-record.json");
   });
 
-  it("publishes the exact train the gate proved, against the release commit and its manifest hash", async () => {
+  it("keeps the staging evidence in the draft whatever staging or waiting did, never after a cancel", async () => {
     const publish = (await workflow()).jobs.publish as Job;
-    const step = publish.steps.find((entry) => entry.name === "Publish the packages") as Step;
-    for (const option of [
-      "--revision",
-      "--manifest-sha256",
-      "--classification",
-      "--out publication-record.json",
-      "--version",
-    ]) {
-      expect(step.run).toContain(option);
+    for (const name of ["Keep the staging evidence", "Keep the staging evidence after approval"]) {
+      const step = publish.steps.find((entry) => entry.name === name) as Step;
+      expect(step.if).toBe("(success() || failure()) && hashFiles('staging-evidence.json') != ''");
+      expect(step.run).toBe("node scripts/release.ts evidence push --file staging-evidence.json");
     }
-    expect(step.run).not.toContain("--allow-http");
-    expect(step.env?.TRAIN_REVISION).toBe("${{ needs.prepare.outputs.commit }}");
-    expect(step.env?.MANIFEST_SHA256).toBe("${{ needs.prepare.outputs.manifest_sha256 }}");
+    const stage = publish.steps.find((entry) => entry.name === "Stage the packages") as Step;
+    expect(stage.run).toContain("--evidence staging-evidence.json");
   });
 
-  it("never builds or installs in the privileged job", async () => {
+  it("stages and promotes the exact train the gate proved, classified as the release manifest sealed it", async () => {
     const publish = (await workflow()).jobs.publish as Job;
-    const runs = publish.steps.map((step) => step.run ?? "").join("\n");
-    expect(runs).not.toMatch(/pnpm|npm (?:install|ci|run|pack)|package-release\.ts/u);
-    expect(stepsOf(publish).join("\n")).not.toContain("setup-pnpm");
+    expect(publish.env).toEqual({
+      CLASSIFICATION:
+        "${{ needs.prepare.outputs.prerelease == 'true' && 'prerelease' || 'release' }}",
+      MANIFEST_SHA256: "${{ needs.prepare.outputs.manifest_sha256 }}",
+      TRAIN_REVISION: "${{ needs.prepare.outputs.commit }}",
+      TRAIN_VERSION: "${{ needs.prepare.outputs.version }}",
+    });
+    // Never the input, which a later edit or rerun could change: the sealed classification.
+    expect(JSON.stringify(publish)).not.toContain("inputs.prerelease");
+    for (const name of [
+      "Stage the packages",
+      "Wait for the maintainer's approval on npm",
+      "Verify and promote the packages",
+    ]) {
+      const step = publish.steps.find((entry) => entry.name === name) as Step;
+      for (const option of ["--revision", "--manifest-sha256", "--version"]) {
+        expect(step.run, name).toContain(option);
+      }
+      expect(step.run, name).not.toContain("--allow-http");
+    }
+    const promote = publish.steps.find((entry) => entry.name === "Verify and promote the packages");
+    expect(promote?.run).toContain('--classification "$CLASSIFICATION"');
+    expect(promote?.run).toContain("--out publication-record.json");
+    expect(promote?.run).toContain("--out promotion-record.json");
+  });
+
+  it("checks every later job's artifact against the release manifest prepare sealed", async () => {
+    const { jobs } = await workflow();
+    expect(jobs.prepare?.outputs?.release_manifest_sha256).toBe(
+      "${{ steps.seal.outputs.release_manifest_sha256 }}",
+    );
+    for (const name of ["Record the release on GitHub", "Publish the release and verify it"]) {
+      const step = jobs.publish?.steps.find((entry) => entry.name === name) as Step;
+      expect(step.env?.RELEASE_MANIFEST_SHA256, name).toBe(
+        "${{ needs.prepare.outputs.release_manifest_sha256 }}",
+      );
+    }
+  });
+
+  it("never builds or installs in a privileged job", async () => {
+    const { jobs } = await workflow();
+    for (const job of [jobs.publish, jobs.abandon] as Job[]) {
+      const runs = job.steps.map((step) => step.run ?? "").join("\n");
+      expect(runs).not.toMatch(/pnpm|npm (?:install|ci|run|pack)|package-release\.ts/u);
+      expect(stepsOf(job).join("\n")).not.toContain("setup-pnpm");
+    }
   });
 
   it("does nothing but report when it is a dry run", async () => {
@@ -307,10 +430,13 @@ describe("who may release", () => {
 });
 
 describe("while publishing is not enabled on GitHub", () => {
-  it("refuses every run in the first step of prepare, before anything is checked out", async () => {
-    const release = await workflow();
-    const first = release.jobs.prepare?.steps[0];
-    expect(first?.name).toBe("Publishing is not enabled on GitHub yet");
-    expect(first?.run).toContain("exit 1");
+  it("refuses every run in the first step of every job that starts one, before anything is checked out", async () => {
+    const { jobs } = await workflow();
+    const starting = Object.entries(jobs).filter(([, job]) => job.needs === undefined);
+    expect(starting.map(([name]) => name)).toEqual(["prepare", "abandon"]);
+    for (const [name, job] of starting) {
+      expect(job.steps[0]?.name, name).toBe("Publishing is not enabled on GitHub yet");
+      expect(job.steps[0]?.run, name).toContain("exit 1");
+    }
   });
 });
