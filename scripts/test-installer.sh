@@ -85,7 +85,10 @@ m="${base}-m"
 r="${base}-r"
 x="${base}-x"
 y="${base}-y"
-instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$m" "$r" "$x" "$y")
+# PROXY=other's two installations, on two groups (ADR 0104 §12).
+h="${base}-h"
+k="${base}-k"
+instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$r" "$x" "$y")
 # The builders the installer creates (named, so a CI sweep finds them by this run's prefix): the shared
 # one, one too small to build with, and one a test plants without the installer's mark.
 builder="${project}-b"
@@ -104,6 +107,11 @@ release_project="${project}-releases"
 release_dir="${stage}/release-server"
 etc_root="${stage}/etc"
 state_root="${stage}/state"
+# PROXY=other's state root. Short, as an operator's would be: the routing socket's path must fit in a
+# Unix socket's 107 bytes, and the stage's path, with a CI run's long project name, would not. The
+# harness sees it at the same path, as it sees the stage.
+short_root="/tmp/eki-$(printf '%s' "$project" | sha256sum | cut -c1-10)"
+short_state_root="${short_root}/s"
 started="$(date +%s)"
 runs=0
 harness_built=0
@@ -145,7 +153,9 @@ cleanup() {
       --file scripts/lib/release-server.compose.yaml down --volumes --remove-orphans --timeout 10 >/dev/null 2>&1 || status=1
   fi
   docker run --rm --network none "${label[@]}" -v /tmp:/host-tmp --entrypoint rm "$postgres_image" \
-    -rf "/host-tmp/${project}" >/dev/null 2>&1 || status=1
+    -rf "/host-tmp/${project}" "/host-tmp/${short_root#/tmp/}" >/dev/null 2>&1 || status=1
+  docker network ls --quiet --filter "label=${EKKLESIA_CI_LABEL}=${project}" |
+    xargs -r docker network rm >/dev/null 2>&1 || true
   if ((harness_built)); then
     docker image rm --force "$harness_image" >/dev/null 2>&1 || true
   fi
@@ -164,7 +174,7 @@ harness_network=host
 harness_checkout="${stage}/src"
 hrun() {
   docker run --rm -i --network "$harness_network" "${label[@]}" \
-    -v "${socket}:/var/run/docker.sock" -v "${stage}:${stage}" -w "$harness_checkout" \
+    -v "${socket}:/var/run/docker.sock" -v "${stage}:${stage}" -v "${short_root}:${short_root}" -w "$harness_checkout" \
     -e EKKLESIA_INSTALL_FAULT="${fault:-}" -e EKKLESIA_CI_LABEL="$EKKLESIA_CI_LABEL" \
     -e EKKLESIA_TEST_PROJECT="$project" -e RUN_LOG="${run_log:-/dev/null}" \
     "${caller_environment[@]}" "$harness_image" "$@"
@@ -224,11 +234,11 @@ answers_for() { # answers_for <instance> [extra lines]
   printf '%s' "${2:-}"
 }
 
-# The facts a re-run must leave exactly as they were.
+# The facts a re-run must leave exactly as they were. [state root]: one other than the stage's.
 instance_state() {
   local instance="$1" id
   host tree "${etc_root}/${instance}"
-  host tree "${state_root}/${instance}"
+  host tree "${2:-$state_root}/${instance}"
   for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}"); do
     docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}}' "$id"
   done | sort
@@ -316,7 +326,9 @@ network_refusal() {
 }
 network_refusal caddy "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer" PROXY=caddy
 network_refusal tunnel "PROXY=tunnel comes with a later part of the installer" PROXY=tunnel
-network_refusal other "PROXY=other comes with a later part of the installer" PROXY=other
+network_refusal other-group-elsewhere "PROXY_GROUP is only for PROXY=other" PROXY=existing PROXY_GROUP=4242
+network_refusal other-root-group "PROXY_GROUP cannot be root's group" PROXY=other PROXY_GROUP=0
+network_refusal other-no-group "PROXY_GROUP is required" PROXY=other
 network_refusal dashboard-same "DASHBOARD_HOSTNAME is only for ORIGINS=split" "DASHBOARD_HOSTNAME=dashboard.${d}.installer.test"
 network_refusal dashboard-taken "DASHBOARD_HOSTNAME must differ from HOSTNAME and STORAGE_HOSTNAME" ORIGINS=split \
   "DASHBOARD_HOSTNAME=${d}.installer.test"
@@ -326,7 +338,7 @@ network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this inst
   PROXY=existing PRIVATE=no "PUBLIC_HOSTNAMES=${d}.installer.test"
 network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
-pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, and a public path not authorized by exactly its host names"
+pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, and a routing group that is root's, missing, or for another path"
 installer upgrade 64 upgrade --answers "${stage}/answers/d.env"
 expect_output "upgrade" "'upgrade' is not in this release"
 pass "a command from a later slice says it is not in this release"
@@ -494,6 +506,281 @@ host builder-lock-spans-build "${stage}/answers/f.env" "$etc_root" "$builder" "$
 host builder "$builder" 4294967296 200000 "$etc_root"
 installer f-discard 0 discard --answers "${stage}/answers/f.env" --confirm "$f"
 installer g-discard 0 discard --answers "${stage}/answers/g-interrupt.env" --confirm "$g"
+
+fi # builder
+if runs_part builder; then
+
+# --- Networking: a proxy on this host (PROXY=other) ----------------------------------------------
+
+step "A proxy on this host (PROXY=other): the installation's own routing service, on a group-only socket"
+caddy_image="$(sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]]*\)$/\1/p' deploy/compose.proxy.yaml)"
+[[ "$caddy_image" == caddy:*@sha256:* ]] || fail "compose.proxy.yaml's pinned Caddy image was not found."
+# TEST-ONLY: a second kind of operator proxy, pinned here alone. The README's nginx example is this one.
+nginx_image="nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236"
+h_group=4242
+k_group=4343
+host_proxies="${project}-host-proxies"
+# Two networks for the stand-ins: the deploy smoke's sign-in check needs a client address of its own,
+# because its edge checks exhaust the sign-in limiter for theirs on purpose.
+docker network create "${label[@]}" "$host_proxies" >/dev/null || fail "the stand-ins' network could not be made."
+docker network create "${label[@]}" "${host_proxies}-s" >/dev/null || fail "the stand-ins' second network could not be made."
+
+# other_answers <instance> <group> [extra lines]: PROXY=other, on the short state root.
+other_answers() {
+  answers_for "$1" "PROXY=other"$'\n'"PROXY_GROUP=$2"$'\n'"${3:-}" | sed "s#^STATE_ROOT=.*#STATE_ROOT=${short_state_root}#"
+}
+endpoint_of() { printf '%s/.routing/%s' "$short_state_root" "$1"; }
+image_of() {
+  docker image ls --filter "label=org.ekklesia.install.instance=$1" --format '{{.Repository}}:{{.Tag}}' | head -n 1
+}
+
+# socket_get <instance> <user:group> <path>: one HTTPS request through instance's routing socket,
+# from a container running as that user and group, the installation CA trusted: the HTTP status,
+# or the error code when it could not connect.
+socket_get() {
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges "${label[@]}" \
+    --user "$2" -v "$(endpoint_of "$1"):/endpoint:ro" --entrypoint node "$(image_of "$1")" -e '
+      const https = require("node:https");
+      const fs = require("node:fs");
+      const host = process.argv[1];
+      let ca;
+      try { ca = fs.readFileSync("/endpoint/ca.crt", "utf8"); } catch (error) { console.log(error.code ?? "error"); process.exit(0); }
+      const request = https.request({ socketPath: "/endpoint/routing.sock", host, servername: host,
+        path: process.argv[2], ca, timeout: 10000,
+        headers: { "x-forwarded-for": "198.51.100.7" } }, (response) => { console.log(response.statusCode); response.resume(); });
+      request.on("error", (error) => console.log(error.code ?? "error"));
+      request.end();' "$1.installer.test" "$3"
+}
+
+# H: with its initial owner, on group 4242. K: owner pending, on group 4343. Both on this host.
+h_password="$(openssl rand -hex 24)"
+other_answers "$h" "$h_group" | put "${stage}/answers/h.env"
+other_answers "$k" "$k_group" | put "${stage}/answers/k.env"
+installer_with_password h-install 0 "$h_password" install --answers "${stage}/answers/h.env"
+expect_output "H" "ingress: the routing endpoint ($(endpoint_of "$h")/routing.sock), for group ${h_group} alone, and nothing published"
+expect_output "H" "Local readiness: verified through the routing endpoint."
+expect_output "H" "ok     the Dashboard at https://${h}.installer.test, naming the API's origin"
+expect_output "H" "ok     the API's readiness at https://${h}.installer.test, with its database"
+expect_output "H" "Not verified externally: from this host, by the installation's host names."
+installer k-install 3 install --answers "${stage}/answers/k.env"
+expect_output "K" "Local readiness: verified through the routing endpoint."
+for pair in "${h}:${h_group}" "${k}:${k_group}"; do
+  instance="${pair%%:*}" group="${pair##*:}"
+  endpoint="$(endpoint_of "$instance")"
+  [[ "$(hrun stat -c '%u:%g %a %F' "$endpoint" "${endpoint}/routing.sock" "${endpoint}/ca.crt" | tr '\n' '|')" == \
+    "0:${group} 2750 directory|0:${group} 220 socket|0:0 644 regular file|" ]] ||
+    fail "${instance}'s routing endpoint is not root's and group ${group}'s, mode 2750, with a socket of mode 220 and the CA."
+  hrun cmp -s "${etc_root}/${instance}/tls/ca.crt" "${endpoint}/ca.crt" || fail "${instance}'s endpoint holds another CA."
+  members="$(docker network inspect --format '{{range .Containers}}{{.Name}}{{println}}{{end}}' "ekklesia-${instance}_ingress")" ||
+    fail "${instance}'s ingress network could not be inspected."
+  [[ "$(sort <<<"$members" | sed '/^$/d' | tr '\n' ' ')" == "ekklesia-${instance}-api-1 ekklesia-${instance}-object-storage-1 ekklesia-${instance}-routing-1 " ]] ||
+    fail "${instance}'s ingress network holds '${members//$'\n'/ }', not exactly its API, object storage and routing service."
+  [[ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{json .HostConfig.PortBindings}}' "ekklesia-${instance}-routing-1")" == \
+    'true [ALL] [no-new-privileges:true] {}' ]] ||
+    fail "${instance}'s routing service is not read-only, without capabilities and new privileges, and unpublished."
+done
+pass "each installation runs its own routing service on its internal ingress network, publishing nothing, and serves it on a socket of its own: root's and its group's, mode 220, in a set-group-ID directory with the installation CA"
+
+# Who may open the socket: a member of its group, and no one else. Each installation's group reaches
+# its own socket alone.
+[[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "a member of group ${h_group} could not reach H."
+[[ "$(socket_get "$h" "1000:1000" /api/v1/health/ready)" == EACCES ]] || fail "a user outside group ${h_group} reached H."
+[[ "$(socket_get "$h" "1000:${k_group}" /api/v1/health/ready)" == EACCES ]] || fail "a member of K's group reached H."
+[[ "$(socket_get "$k" "1000:${k_group}" /api/v1/health/ready)" == 200 ]] || fail "a member of group ${k_group} could not reach K."
+[[ "$(socket_get "$k" "1000:${h_group}" /api/v1/health/ready)" == EACCES ]] || fail "a member of H's group reached K."
+pass "only members of an installation's group open its socket: another user, and the other installation's group, are refused"
+
+# The operator's proxy on this host, as a member of the group: Caddy, with the README's routes and
+# TEST-ONLY its internal CA for its own sites, on a network of its own. Never on the ingress network.
+{
+  printf '{\n\tlocal_certs\n\tskip_install_trust\n}\n'
+  printf '%s.installer.test, storage.%s.installer.test {\n' "$h" "$h"
+  printf '\treverse_proxy unix//run/ekklesia/routing.sock {\n\t\theader_up Host {http.request.host}\n'
+  printf '\t\ttransport http {\n\t\t\ttls\n\t\t\ttls_trust_pool file /run/ekklesia/ca.crt\n\t\t\ttls_server_name {http.request.host}\n\t\t}\n\t}\n}\n'
+} | hrun sh -c 'cat >"$1" && chmod 644 "$1"' put "${stage}/host-caddy.Caddyfile"
+docker run --detach --name "${project}-caddy-h" "${label[@]}" --network "$host_proxies" \
+  --user 1000:1000 --group-add "$h_group" --tmpfs /data:uid=1000 --tmpfs /config:uid=1000 \
+  -v "${stage}/host-caddy.Caddyfile:/etc/caddy/Caddyfile:ro" -v "$(endpoint_of "$h"):/run/ekklesia:ro" \
+  "$caddy_image" >/dev/null || fail "the stand-in Caddy did not start."
+for _ in $(seq 1 60); do
+  docker exec "${project}-caddy-h" test -s /data/caddy/pki/authorities/local/root.crt 2>/dev/null && break
+  sleep 1
+done
+docker exec "${project}-caddy-h" cat /data/caddy/pki/authorities/local/root.crt |
+  hrun sh -c 'cat - "$2" >"$1" && chmod 644 "$1"' put "${stage}/host-caddy-client-ca.pem" "${etc_root}/${h}/tls/ca.crt" ||
+  fail "the stand-in Caddy made no CA."
+docker network connect "${host_proxies}-s" "${project}-caddy-h" || fail "the stand-in Caddy could not join the second network."
+
+# The deploy smoke's own client: through the stand-in by host name, on the stand-ins' network, and on
+# H's ingress network for the storage check, which writes to object storage as the API does.
+host_proxy_client() {
+  local mode="$1" client="${project}-client-h-$1" storage_address network="$host_proxies" caddy_address
+  [[ "$mode" != session ]] || network="${host_proxies}-s"
+  caddy_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${network}\").IPAddress}}" "${project}-caddy-h")" ||
+    fail "the stand-in Caddy's address could not be read."
+  storage_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${h}_ingress\").IPAddress}}" \
+    "ekklesia-${h}-object-storage-1")" || fail "H's object storage could not be inspected."
+  S3_ACCESS_KEY="$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/${h}/env/ekklesia.env")" \
+    S3_SECRET_KEY="$(hrun sed -n 's/^S3_SECRET_KEY=//p' "${etc_root}/${h}/env/ekklesia.env")" \
+    SMOKE_OWNER_PASSWORD="$h_password" \
+    docker create --name "$client" --read-only --cap-drop ALL --security-opt no-new-privileges "${label[@]}" \
+    -e S3_ACCESS_KEY -e S3_SECRET_KEY -e SMOKE_OWNER_PASSWORD --network "$network" \
+    --add-host "${h}.installer.test:${caddy_address}" --add-host "storage.${h}.installer.test:${caddy_address}" \
+    --add-host "object-storage:${storage_address}" \
+    -e NODE_EXTRA_CA_CERTS=/smoke/ca.pem -e "SMOKE_HOSTNAME=${h}.installer.test" \
+    -e "SMOKE_STORAGE_HOSTNAME=storage.${h}.installer.test" -e "SMOKE_OWNER_EMAIL=owner@${h}.installer.test" \
+    -v "${repository_root}/scripts/lib/deploy-smoke-client.mjs:/smoke/client.mjs:ro" \
+    -v "${stage}/host-caddy-client-ca.pem:/smoke/ca.pem:ro" \
+    --entrypoint node "$(image_of "$h")" /smoke/client.mjs "$mode" >/dev/null || return 1
+  docker network connect "ekklesia-${h}_ingress" "$client" || return 1
+  docker start --attach "$client"
+  local status=$?
+  docker rm --force "$client" >/dev/null 2>&1
+  return "$status"
+}
+for check in edge session; do
+  client_output="$(host_proxy_client "$check" 2>&1)" || {
+    tail -n 30 <<<"$client_output" >&2
+    fail "the deploy smoke's ${check} checks failed through the Caddy on this host."
+  }
+done
+pass "through Caddy on this host, as a member of the group, over the socket and verified HTTPS: the deploy smoke's edge and sign-in checks pass"
+
+# nginx, as the README's example has it: its workers' user in the group, through /etc/group.
+docker run --rm --entrypoint cat "$nginx_image" /etc/group |
+  { cat; printf 'ekklesia-proxy:x:%s:nginx\n' "$h_group"; } | hrun sh -c 'cat >"$1" && chmod 644 "$1"' put "${stage}/nginx.group" ||
+  fail "the nginx stand-in's groups could not be made."
+hrun sh -c 'cd "$1" && openssl req -x509 -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -days 2 \
+  -subj "/CN=TEST-ONLY nginx stand-in" -addext "subjectAltName=DNS:$2,DNS:storage.$2" -keyout nginx.key -out nginx.crt 2>/dev/null &&
+  chmod 644 nginx.key nginx.crt' tls "$stage" "${h}.installer.test" || fail "the nginx stand-in's TEST-ONLY certificate could not be made."
+{
+  printf 'user nginx;\nworker_processes 1;\nevents {}\nhttp {\n'
+  printf '  upstream ekklesia {\n    server unix:/run/ekklesia/routing.sock;\n  }\n'
+  printf '  server {\n    listen 443 ssl;\n    server_name %s.installer.test storage.%s.installer.test;\n' "$h" "$h"
+  printf '    ssl_certificate /etc/nginx/test.crt;\n    ssl_certificate_key /etc/nginx/test.key;\n'
+  printf '    client_max_body_size 32m;\n'
+  printf '    location / {\n      proxy_pass https://ekklesia;\n      proxy_http_version 1.1;\n'
+  printf '      proxy_buffering off;\n      proxy_read_timeout 1h;\n'
+  printf '      proxy_set_header Host $host;\n      proxy_set_header X-Forwarded-For $remote_addr;\n'
+  printf '      proxy_ssl_server_name on;\n      proxy_ssl_name $host;\n      proxy_ssl_verify on;\n'
+  printf '      proxy_ssl_trusted_certificate /run/ekklesia/ca.crt;\n    }\n  }\n}\n'
+} | hrun sh -c 'cat >"$1" && chmod 644 "$1"' put "${stage}/nginx.conf"
+docker run --detach --name "${project}-nginx-h" "${label[@]}" --network "$host_proxies" \
+  -v "${stage}/nginx.conf:/etc/nginx/nginx.conf:ro" -v "${stage}/nginx.group:/etc/group:ro" \
+  -v "${stage}/nginx.crt:/etc/nginx/test.crt:ro" -v "${stage}/nginx.key:/etc/nginx/test.key:ro" \
+  -v "$(endpoint_of "$h"):/run/ekklesia:ro" "$nginx_image" >/dev/null || fail "the stand-in nginx did not start."
+nginx_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${host_proxies}\").IPAddress}}" "${project}-nginx-h")" ||
+  fail "the stand-in nginx's address could not be read."
+sleep 2
+nginx_output="$(docker run --rm --network "$host_proxies" --read-only --cap-drop ALL "${label[@]}" \
+  -v "${stage}/src/deploy/scripts/ingress-check.mjs:/check/ingress-check.mjs:ro" -v "${stage}/nginx.crt:/check/ca.crt:ro" \
+  -e "CHECK_API_ORIGIN=https://${h}.installer.test" -e "CHECK_DASHBOARD_ORIGIN=https://${h}.installer.test" \
+  -e "CHECK_ADDRESS=${nginx_address}" -e CHECK_CA_FILE=/check/ca.crt \
+  --entrypoint node "$(image_of "$h")" /check/ingress-check.mjs 2>&1)" || {
+  printf '%s\n' "$nginx_output" >&2
+  docker logs --tail 20 "${project}-nginx-h" >&2
+  fail "the readiness checks failed through nginx on this host."
+}
+docker rm --force "${project}-nginx-h" >/dev/null
+pass "through nginx on this host, its workers in the group: the Dashboard names the API's origin and the API is ready, over verified HTTPS on the socket"
+
+# Restarts: when its process dies, Docker restarts the routing service (unless-stopped) over its stale
+# socket, which it makes again with the same owner, group and mode; the next run finds nothing to do.
+# The process is killed from the host's process namespace, as a crash is: `docker kill` would count as
+# stopping it by hand, which no restart policy undoes.
+routing_restarts="$(docker inspect --format '{{.RestartCount}}' "ekklesia-${h}-routing-1")"
+routing_pid="$(docker inspect --format '{{.State.Pid}}' "ekklesia-${h}-routing-1")"
+docker run --rm --pid host --network none --cap-drop ALL --cap-add KILL "${label[@]}" \
+  --entrypoint kill "$caddy_image" -KILL "$routing_pid" || fail "H's routing service could not be made to crash."
+for _ in $(seq 1 90); do
+  [[ "$(docker inspect --format '{{.RestartCount}} {{.State.Health.Status}}' "ekklesia-${h}-routing-1" 2>/dev/null)" == "$((routing_restarts + 1)) healthy" ]] && break
+  sleep 1
+done
+[[ "$(docker inspect --format '{{.RestartCount}}' "ekklesia-${h}-routing-1")" == "$((routing_restarts + 1))" ]] ||
+  fail "Docker did not restart H's routing service after it crashed."
+[[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer after its routing service was killed."
+[[ "$(hrun stat -c '%u:%g %a' "$(endpoint_of "$h")/routing.sock")" == "0:${h_group} 220" ]] ||
+  fail "H's socket, made again, is not root's and group ${h_group}'s, mode 220."
+docker restart "ekklesia-${h}-routing-1" >/dev/null
+[[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer after its routing service restarted."
+h_before="$(instance_state "$h" "$short_state_root")"
+installer h-again 0 install --answers "${stage}/answers/h.env"
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress owner; do
+  expect_output "H, again" "${step}: done, and verified again"
+done
+expect_output "H, again" "Local readiness: verified through the routing endpoint."
+[[ "$(instance_state "$h" "$short_state_root")" == "$h_before" ]] || fail "a re-run of H changed its files or containers."
+pass "killed or restarted, the routing service serves the socket again, as it was; a re-run then changes nothing"
+
+# As a run interrupted in its ingress step leaves it: the next run acts again, and finishes.
+hrun rm "${short_state_root}/${h}/steps/ingress"
+fault=ingress:after
+installer h-fault-ingress 137 install --answers "${stage}/answers/h.env"
+expect_output "H, killed in its ingress step" "fault injected at ingress:after"
+fault=""
+installer h-after-fault-ingress 0 install --answers "${stage}/answers/h.env"
+expect_output "H, after an interrupted ingress step" "Local readiness: verified through the routing endpoint."
+pass "killed in its ingress step, the next run finishes it"
+
+# The endpoint is never adopted or repaired around something foreign: the routing service is fenced
+# (stopped, so no one reaches H through it) and the run stops, changing nothing in it. Something of
+# root's that drifted is fenced first, then set back, and the routing service starts again.
+routing_running() { [[ "$(docker inspect --format '{{.State.Running}}' "ekklesia-${h}-routing-1" 2>/dev/null)" == true ]]; }
+hrun touch "$(endpoint_of "$h")/stray"
+installer h-stray 1 install --answers "${stage}/answers/h.env"
+expect_output "a stray file in the endpoint" "the routing endpoint holds what is not this installation's, and nothing in it was changed"
+expect_output "a stray file in the endpoint" "stray is not the installation's"
+! routing_running || fail "the routing service still ran after a stray file was found in its endpoint."
+hrun rm "$(endpoint_of "$h")/stray"
+hrun chown 1000 "$(endpoint_of "$h")/ca.crt"
+installer h-foreign-ca 1 install --answers "${stage}/answers/h.env"
+expect_output "another owner's CA copy" "ca.crt is not a file of root's"
+[[ "$(hrun stat -c '%u' "$(endpoint_of "$h")/ca.crt")" == 1000 ]] || fail "the installer changed an entry of another owner's."
+! routing_running || fail "the routing service ran with another owner's entry in its endpoint."
+hrun chown 0 "$(endpoint_of "$h")/ca.crt"
+installer h-after-foreign 0 install --answers "${stage}/answers/h.env"
+routing_running || fail "the routing service did not start again once its endpoint was as it must be."
+[[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer once its endpoint was safe again."
+routing_started="$(docker inspect --format '{{.State.StartedAt}}' "ekklesia-${h}-routing-1")"
+hrun chmod 2777 "$(endpoint_of "$h")"
+installer h-loosened 0 install --answers "${stage}/answers/h.env"
+expect_output "a loosened endpoint" "the routing service is stopped until its endpoint is as it must be."
+[[ "$(hrun stat -c '%a' "$(endpoint_of "$h")")" == 2750 ]] || fail "a loosened endpoint directory was not set back to 2750."
+[[ "$(docker inspect --format '{{.State.StartedAt}}' "ekklesia-${h}-routing-1")" != "$routing_started" ]] && routing_running ||
+  fail "the routing service was not fenced and started again around the loosened endpoint."
+[[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer after its endpoint was set back."
+pass "something foreign in the endpoint, or another owner's entry, fences the routing service and is never changed; a loosened mode is fenced, then set back"
+# A directory above the endpoint that others can write fences the routing service before the run
+# stops, and is never changed.
+hrun chmod 0777 "${short_state_root}/.routing"
+installer h-unsafe-parent 1 install --answers "${stage}/answers/h.env"
+expect_output "an unsafe directory above the endpoint" "is not root's alone; the routing endpoint is never placed where another user could change it"
+! routing_running || fail "the routing service still ran under a directory others can write."
+[[ "$(hrun stat -c '%a' "${short_state_root}/.routing")" == 777 ]] || fail "the installer changed the unsafe directory above the endpoint."
+hrun chmod 0755 "${short_state_root}/.routing"
+installer h-safe-parent 0 install --answers "${stage}/answers/h.env"
+routing_running || fail "the routing service did not start again once the directory above it was safe."
+pass "a directory above the endpoint that others can write fences the routing service and is left as it is"
+
+# The group is the installation's own: an install run never changes it, and omitted, the recorded one is used.
+other_answers "$h" "$k_group" | put "${stage}/answers/h-regroup.env"
+installer h-regroup 1 install --answers "${stage}/answers/h-regroup.env"
+expect_output "a changed group" "PROXY_GROUP differs from what instance ${h} was installed with (group ${h_group})"
+answers_for "$h" | sed "s#^STATE_ROOT=.*#STATE_ROOT=${short_state_root}#" | put "${stage}/answers/h-omitted.env"
+installer h-omitted 0 install --answers "${stage}/answers/h-omitted.env"
+expect_output "omitted networking" "Local readiness: verified through the routing endpoint."
+pass "an install run never changes an installation's routing group; omitted, its recorded one is used"
+
+# Discard (K: its owner is pending): its routing service, ingress network and endpoint go with it.
+installer k-discard 0 discard --answers "${stage}/answers/k.env" --confirm "$k"
+[[ -z "$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${k}")" &&
+  -z "$(docker network ls --quiet --filter "label=com.docker.compose.project=ekklesia-${k}")" ]] ||
+  fail "K's discard left containers or networks behind."
+hrun test ! -e "$(endpoint_of "$k")" -a ! -e "${short_state_root}/${k}" -a ! -e "${etc_root}/${k}" ||
+  fail "K's discard left its endpoint, state or configuration."
+[[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "discarding K disturbed H."
+docker rm --force "${project}-caddy-h" >/dev/null
+pass "discarding an installation behind a proxy on this host removes its routing service, ingress network and endpoint, and leaves the other installation as it was"
 
 fi # builder
 if runs_part lifecycle; then

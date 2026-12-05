@@ -31,7 +31,8 @@
 #   - writing its own files: the instance's env files, Compose settings and record.
 #
 # Runs as root, on the Docker host: the paths it writes are the paths it hands the Docker daemon.
-# Needs Docker with Compose 2.24 or later and buildx, OpenSSL, git, tar, timeout and flock.
+# Needs Docker with Compose 2.24 or later and buildx, OpenSSL, git, tar, timeout and flock; with a
+# proxy (PROXY=existing or other), iproute2 too (ip, and ss for PROXY=other with PRIVATE=yes).
 #
 # Every step is check, act, verify. A step already done is verified again, never skipped on its
 # marker alone. A lock stops two runs of one instance at once, and no child process inherits it, so
@@ -105,6 +106,10 @@ builder_lock_fd=""
 operator_input=""
 owner_pending=0
 current_step=""
+# PROXY=other: the numeric id of the group whose members may reach the routing endpoint, and the ports
+# its proxy listens on besides 80 and 443.
+routing_gid=""
+proxy_ports=""
 fence_pid=""
 fence_input=""
 fence_output=""
@@ -243,7 +248,7 @@ answer_known() {
   COMPOSITION | RELEASE | PRERELEASE | RELEASE_REPOSITORY | RELEASE_CA_FILE) return 0 ;;
   BUILDER | BUILD_CPUS | BUILD_MEMORY) return 0 ;;
   OWNER_EMAIL | PASSWORD_BREACH_CHECK | MODULE_CA_FILE) return 0 ;;
-  PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE) return 0 ;;
+  PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
   MODULE_[1-9]) return 0 ;;
   esac
   local entry service
@@ -340,6 +345,18 @@ valid_answer() {
   PROXY)
     [[ "$value" =~ ^(none|existing|caddy|tunnel|other)$ ]] || {
       echo "PROXY must be none, existing, caddy, tunnel or other."
+      return 1
+    }
+    ;;
+  PROXY_PORTS)
+    [[ "$value" =~ ^([0-9]{1,5}( [0-9]{1,5}){0,15})?$ ]] || {
+      echo "PROXY_PORTS must be up to 16 port numbers, separated by spaces: the ports your proxy listens on besides 80 and 443."
+      return 1
+    }
+    ;;
+  PROXY_GROUP)
+    [[ "$value" =~ ^([a-z_][a-z0-9_-]{0,31}|[0-9]{1,10})$ ]] || {
+      echo "PROXY_GROUP must be the name or number of a group on this host: your proxy's group, such as www-data."
       return 1
     }
     ;;
@@ -503,17 +520,30 @@ network_answer() {
   fi
 }
 
-# add_ingress_overlay: an installation with PROXY=existing has its ingress overlay in every Compose
-# command, so no command (install, configure, status, discard) runs the API without its ingress network
-# and the proxy it trusts. Outside install, only once the overlay has been written.
+# add_ingress_overlay: an installation with PROXY=existing or PROXY=other has its overlay in every
+# Compose command, so no command (install, configure, status, discard) runs the API without its ingress
+# network and the proxy it trusts. Outside install, only once the overlay has been written.
 add_ingress_overlay() {
-  local argument
-  [[ "${answers[PROXY]:-}" == existing ]] ||
-    { [[ "$(recorded_network proxy)" == existing && -f "$etc_directory/ingress.yaml" ]]; } || return 0
+  local argument proxy="${answers[PROXY]:-}" overlay
+  if [[ "$proxy" != existing && "$proxy" != other ]]; then
+    proxy="$(recorded_network proxy)"
+    [[ "$proxy" == existing || "$proxy" == other ]] || return 0
+    [[ -f "$(overlay_file "$proxy")" ]] || return 0
+  fi
+  overlay="$(overlay_file "$proxy")"
   for argument in "${compose_args[@]}"; do
-    [[ "$argument" != "$etc_directory/ingress.yaml" ]] || return 0
+    [[ "$argument" != "$overlay" ]] || return 0
   done
-  compose_args+=(--file "$etc_directory/ingress.yaml")
+  compose_args+=(--file "$overlay")
+}
+
+# overlay_file <proxy>: the Compose overlay of PROXY=existing (its ingress network) or of PROXY=other
+# (the ingress network and the routing service).
+overlay_file() {
+  case "$1" in
+  existing) printf '%s/ingress.yaml' "$etc_directory" ;;
+  other) printf '%s/routing.yaml' "$etc_directory" ;;
+  esac
 }
 
 # installation_hostnames: every host name this installation answers on, sorted, one per line.
@@ -531,9 +561,9 @@ resolve_network_answers() {
   local recorded_hostnames given
   network_answer PROXY proxy none
   case "${answers[PROXY]}" in
-  none | existing) ;;
-  caddy) die "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer (ADR 0102 S3b). Choose none or existing; nothing was changed." ;;
-  tunnel | other) die "PROXY=${answers[PROXY]} comes with a later part of the installer (ADR 0102 S3a). Choose none or existing; nothing was changed." ;;
+  none | existing | other) ;;
+  caddy) die "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer (ADR 0102 S3b). Choose none, existing or other; nothing was changed." ;;
+  tunnel) die "PROXY=tunnel comes with a later part of the installer (ADR 0102 S3a). Choose none, existing or other; nothing was changed." ;;
   esac
   network_answer ORIGINS origins same
   if [[ "${answers[ORIGINS]}" == split ]]; then
@@ -570,6 +600,82 @@ resolve_network_answers() {
   else
     [[ -z "${answers[PROXY_CA_FILE]+set}" ]] || die "PROXY_CA_FILE is only for PROXY=existing."
   fi
+  if [[ "${answers[PROXY]}" == other ]]; then
+    resolve_routing_group
+    given="$(routing_socket)"
+    ((${#given} <= ROUTING_SOCKET_PATH_MAX)) ||
+      die "the routing endpoint's path, $(routing_socket), is longer than ${ROUTING_SOCKET_PATH_MAX} bytes, more than a Unix socket's path may hold. Choose a shorter STATE_ROOT or instance name; nothing was changed."
+    resolve_proxy_ports
+    require_local_docker
+    add_ingress_overlay
+  else
+    [[ -z "${answers[PROXY_GROUP]+set}" ]] || die "PROXY_GROUP is only for PROXY=other."
+    [[ -z "${answers[PROXY_PORTS]+set}" ]] || die "PROXY_PORTS is only for PROXY=other."
+  fi
+}
+
+# require_local_docker: PROXY=other hands the routing service a directory of this host, and checks the
+# socket it makes there by its numeric owner and group. That holds only when the Docker daemon runs on
+# this host, with the host's own user and group ids. Shown, not assumed: a file this run writes, with
+# PROXY_GROUP's id as its group, must read back through a bind mount with the same content, owner and
+# group. A remote daemon, or one remapping ids, is refused before anything is made.
+require_local_docker() {
+  local probe image nonce seen
+  image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")"
+  [[ "$image" == postgres:*@sha256:* && "$image" != *$'\n'* ]] || die "compose.yaml names no single pinned PostgreSQL image."
+  probe="$(mktemp -d "${etc_root}/.docker-probe.XXXXXXXX")" || die "the configuration root could not hold the Docker daemon's probe."
+  nonce="$(openssl rand -hex 16)"
+  printf '%s\n' "$nonce" >"$probe/nonce"
+  chgrp "$routing_gid" -- "$probe/nonce" && chmod 640 -- "$probe/nonce" || {
+    rm -rf -- "$probe"
+    die "the Docker daemon's probe could not be given group ${routing_gid}."
+  }
+  seen="$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --label "${INSTANCE_LABEL}=${instance}" -v "${probe}:/probe:ro" --entrypoint sh "$image" \
+    -c 'stat -c "%u:%g" /probe/nonce && cat /probe/nonce' 2>/dev/null)" || seen=""
+  rm -rf -- "$probe"
+  [[ "$seen" == "0:${routing_gid}"$'\n'"${nonce}" ]] ||
+    die "PROXY=other needs the Docker daemon on this host, with this host's user and group ids: a file this run wrote did not read back the same through a bind mount (a remote daemon, or one remapping ids). Nothing was changed."
+}
+
+# resolve_proxy_ports: PROXY_PORTS, the ports the operator's proxy listens on besides 80 and 443, for
+# private mode's check. It describes the proxy, not how the installation is reached, so a run that gives
+# it replaces the recorded list; one that omits it uses the recorded one.
+resolve_proxy_ports() {
+  local port
+  if [[ -n "${answers[PROXY_PORTS]+set}" ]]; then
+    answer PROXY_PORTS ""
+    proxy_ports="${answers[PROXY_PORTS]}"
+  else
+    proxy_ports="$(recorded_network proxy-ports)"
+  fi
+  for port in $proxy_ports; do
+    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && ((port <= 65535)) ||
+      die "PROXY_PORTS must be port numbers, separated by spaces. Nothing was changed."
+  done
+}
+
+# resolve_routing_group: PROXY_GROUP's numeric id, recorded at the first install. A later run that
+# omits it uses the recorded one; one that names another group is refused, as every networking answer
+# is. Root's group is refused: the endpoint is for the operator's proxy alone.
+resolve_routing_group() {
+  local recorded
+  recorded="$(recorded_network proxy-group)"
+  if [[ -n "${answers[PROXY_GROUP]+set}" ]]; then
+    answer PROXY_GROUP ""
+    routing_gid="$(group_id "${answers[PROXY_GROUP]}")" ||
+      die "PROXY_GROUP names no group on this host (${answers[PROXY_GROUP]}). Nothing was changed."
+    [[ -z "$recorded" || "$recorded" == "$routing_gid" ]] ||
+      die "PROXY_GROUP differs from what instance ${instance} was installed with (group ${recorded}); an install run never changes how it is reached. Nothing was changed."
+  elif [[ -n "$recorded" ]]; then
+    routing_gid="$recorded"
+  else
+    answer PROXY_GROUP "The group whose members may reach the installation's routing endpoint: your proxy's group (for example: www-data)"
+    routing_gid="$(group_id "${answers[PROXY_GROUP]}")" ||
+      die "PROXY_GROUP names no group on this host (${answers[PROXY_GROUP]}). Nothing was changed."
+  fi
+  [[ "$routing_gid" != 0 ]] ||
+    die "PROXY_GROUP cannot be root's group: the routing endpoint is for your proxy's group alone. Nothing was changed."
 }
 
 # --- The host name registry (#138) ---------------------------------------------------------------
@@ -683,9 +789,13 @@ refuse_used_hostnames() {
 
 # write_network [<ingress subnet>]: the networking answers and host names, as this installation's own.
 write_network() {
-  write_if_changed "$(network_file)" 600 root:root "$(printf 'proxy=%s\norigins=%s\ndashboard-hostname=%s\nprivate=%s\nhostnames=%s\ningress-subnet=%s' \
+  local content
+  content="$(printf 'proxy=%s\norigins=%s\ndashboard-hostname=%s\nprivate=%s\nhostnames=%s\ningress-subnet=%s' \
     "${answers[PROXY]}" "${answers[ORIGINS]}" "${answers[DASHBOARD_HOSTNAME]:-}" "${answers[PRIVATE]}" \
     "$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')" "${1-}")"
+  # Only an installation with PROXY=other has a group to record: the others' files stay as they were.
+  [[ "${answers[PROXY]}" != other ]] || content+=$'\n'"proxy-group=${routing_gid}"$'\n'"proxy-ports=${proxy_ports}"
+  write_if_changed "$(network_file)" 600 root:root "$content"
 }
 
 # claim_hostnames: right after the directories step, under the root's host name lock (taken before
@@ -695,7 +805,7 @@ claim_hostnames() {
   local subnet
   refuse_used_hostnames
   subnet="$(recorded_network ingress-subnet)"
-  if [[ "${answers[PROXY]}" == existing && -z "$subnet" ]]; then
+  if [[ "${answers[PROXY]}" == existing || "${answers[PROXY]}" == other ]] && [[ -z "$subnet" ]]; then
     subnet="$(choose_ingress_subnet)" || exit 1
   fi
   write_network "$subnet"
@@ -740,7 +850,7 @@ cidrs_overlap() {
 used_ipv4_ranges() {
   local ids id subnets routes
   command -v ip >/dev/null 2>&1 || {
-    echo "ip (iproute2) is required on this host for PROXY=existing." >&2
+    echo "ip (iproute2) is required on this host for PROXY=existing and PROXY=other." >&2
     return 1
   }
   ids="$(docker network ls --quiet --no-trunc)" || return 1
@@ -818,6 +928,418 @@ networks:
 YAML
 }
 
+# --- PROXY=other: the installation's own routing service (ADR 0104 §12, slice S3a part 2a) --------
+# A proxy the operator runs outside the installation's Docker project (on the host itself) reaches the
+# installation only through the routing service: Caddy, pinned as compose.proxy.yaml pins it, without
+# ACME. It serves HTTPS with a certificate the installation CA issues for exactly the installation's
+# host names, on a Unix socket only root and the members of PROXY_GROUP can open: the socket is root's
+# and that group's, mode 220, in a directory of the same owner and group, mode 2750 (the set-group-ID
+# bit gives the socket the directory's group when the service creates it). No port is published, so
+# the file system is the whole access control, whatever Docker version runs, and no other user of the
+# host can connect. Membership in PROXY_GROUP is trusted-proxy authority: the routing service takes
+# the client address its peer on the socket names (X-Forwarded-For), and passes it on with
+# ekklesia_forwarding's rules. The routes are the Caddyfile examples', so this, existing proxies and
+# (later) the managed proxy and tunnels share one definition of the routes (D2).
+
+readonly ROUTING_SOCKET_NAME=routing.sock
+# A Unix socket's path holds at most 107 bytes; this leaves room to spare.
+readonly ROUTING_SOCKET_PATH_MAX=100
+# Inside the routing container.
+readonly ROUTING_CONTAINER_ENDPOINT=/run/ekklesia-routing
+
+routing_directory() { printf '%s/routing' "$etc_directory"; }
+# The socket's directory: under the state root, beside the instance's own directory, which only root
+# may enter. The operator's proxy must reach the socket by its host path.
+routing_endpoint_directory() { printf '%s/.routing/%s' "$state_root" "$instance"; }
+routing_socket() { printf '%s/%s' "$(routing_endpoint_directory)" "$ROUTING_SOCKET_NAME"; }
+
+# routing_image: the Caddy image compose.proxy.yaml pins, by digest: one pin for every Caddy.
+routing_image() {
+  sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]@]*@sha256:[0-9a-f]\{64\}\)$/\1/p' "$checkout/deploy/compose.proxy.yaml" | head -n 1
+}
+
+# group_id <name or number>: the group's numeric id on this host, or a failure.
+group_id() {
+  local entry
+  if [[ "$1" =~ ^[0-9]{1,10}$ ]]; then
+    printf '%s\n' "$((10#$1))"
+    return 0
+  fi
+  entry="$(getent group "$1" 2>/dev/null)" || return 1
+  entry="$(cut -d: -f3 <<<"$entry")"
+  [[ "$entry" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$entry"
+}
+
+# caddyfile_sites <example> <api> <object storage> <CA path>: a Caddyfile example's routes, without
+# the managed proxy's global options or comments, with this installation's host names, the given names
+# for its services, and the path of the installation CA its routes to object storage verify against.
+caddyfile_sites() {
+  HOST="${answers[HOSTNAME]}" STORAGE="${answers[STORAGE_HOSTNAME]}" DASHBOARD="${answers[DASHBOARD_HOSTNAME]:-}" \
+    API="$2" STORE="$3" CA="$4" awk '
+    BEGIN { global = 0; started = 0 }
+    # The managed proxy global options block, the first top-level block, is the operator proxy own.
+    !started && /^\{$/ { global = 1; started = 1; next }
+    global { if ($0 ~ /^\}$/) global = 0; next }
+    /^[[:space:]]*#/ { next }
+    {
+      gsub(/\{\$EKKLESIA_HOSTNAME\}/, ENVIRON["HOST"])
+      gsub(/\{\$EKKLESIA_STORAGE_HOSTNAME\}/, ENVIRON["STORAGE"])
+      gsub(/\{\$EKKLESIA_DASHBOARD_HOSTNAME\}/, ENVIRON["DASHBOARD"])
+      gsub(/https:\/\/object-storage:8443/, "https://" ENVIRON["STORE"] ":8443")
+      gsub(/[[:space:]]api:3000/, " " ENVIRON["API"] ":3000")
+      gsub(/\/etc\/caddy\/ekklesia-ca\.crt/, ENVIRON["CA"])
+      print
+    }' "$1" | cat -s
+}
+
+routing_example() {
+  if [[ "${answers[ORIGINS]}" == split ]]; then
+    printf '%s/deploy/Caddyfile.split.example' "$checkout"
+  else
+    printf '%s/deploy/Caddyfile.example' "$checkout"
+  fi
+}
+
+# routing_caddyfile_content: the routing service's whole configuration. Its own global options, a
+# health listener inside its container, and the example's routes, each site served on the socket with
+# the routing certificate.
+routing_caddyfile_content() {
+  local example
+  example="$(routing_example)"
+  printf '# Written by ekklesia-install for instance %s, from deploy/%s at %s.\n' "$instance" "${example##*/}" "$source_revision"
+  printf '# Regenerated on every run; do not edit. The routing service of PROXY=other (ADR 0104 §12).\n'
+  cat <<'GLOBAL'
+{
+	# No administration endpoint, no automatic HTTPS and no ACME: the certificate is the installation
+	# CA's, and the configuration is this file alone.
+	admin off
+	auto_https off
+	persist_config off
+
+	servers {
+		# A client-address header is honored only from the socket, which only the operator's proxy
+		# can open. From any other peer the client address is the peer itself.
+		trusted_proxies_unix
+		client_ip_headers X-Forwarded-For
+		trusted_proxies_strict
+	}
+}
+
+# The container's health check, on its own loopback only.
+http://127.0.0.1:2020 {
+	bind 127.0.0.1
+	respond "ok" 200
+}
+
+GLOBAL
+  caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt |
+    SOCKET="unix/${ROUTING_CONTAINER_ENDPOINT}/${ROUTING_SOCKET_NAME}|0220" awk '
+    # Every site block (not the snippet) is served on the socket, with the routing certificate.
+    /^[^[:space:](#][^[:space:]]* \{$/ {
+      print
+      print "\tbind " ENVIRON["SOCKET"]
+      print "\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key"
+      next
+    }
+    { print }'
+}
+
+# routing_digest: what the routing service runs with. Its container carries it as a label, so a new
+# certificate or configuration recreates the container rather than leaving the old one serving.
+routing_digest() {
+  {
+    routing_caddyfile_content
+    cat -- "$(routing_directory)/routing.crt" 2>/dev/null || true
+  } | digest_of
+}
+
+# routing_content: the Compose overlay of PROXY=other. The installation's internal ingress network,
+# as PROXY=existing has it, with the routing service at the one address the API trusts to name
+# clients, in place of an operator's proxy.
+routing_content() {
+  local subnet address image endpoint
+  subnet="$(recorded_network ingress-subnet)"
+  address="$(ingress_address)"
+  image="$(routing_image)"
+  endpoint="$(routing_endpoint_directory)"
+  cat <<YAML
+# Written by ekklesia-install for instance ${instance}. Regenerated on every run; do not edit.
+# PROXY=other (ADR 0104 §12, slice S3a part 2a): the installation's own routing service is the only way
+# in. It serves HTTPS on ${endpoint}/${ROUTING_SOCKET_NAME}, which only root and group
+# ${routing_gid} can open, and nothing is published. It reaches api and object-storage on the
+# installation's internal ingress network, at ${address}, the one address the API trusts to name
+# clients.
+x-ekklesia-client-address: &ekklesia-client-address
+  EKKLESIA_CLIENT_ADDRESS_MODE: trusted-proxy
+  EKKLESIA_CLIENT_ADDRESS_HEADER: x-forwarded-for
+  EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: ${address}/32
+services:
+  api:
+    networks:
+      ingress:
+        aliases:
+          - api.${project}
+    environment: *ekklesia-client-address
+  migrate:
+    environment: *ekklesia-client-address
+  object-storage:
+    networks:
+      ingress:
+        aliases:
+          - object-storage.${project}
+  routing:
+    image: ${image}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data
+      - /config
+    cap_drop:
+      - ALL
+    # The image's caddy binary carries this file capability; without it in the bounding set the
+    # binary cannot start under no-new-privileges. It binds no privileged port.
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      ${ID_LABEL}: "${install_id}"
+      ${INSTANCE_LABEL}: "${instance}"
+      org.ekklesia.install.routing: "$(routing_digest)"
+    volumes:
+      - $(routing_directory)/Caddyfile:/etc/caddy/Caddyfile:ro
+      - $(routing_directory)/routing.crt:/etc/caddy/routing/routing.crt:ro
+      - $(routing_directory)/routing.key:/etc/caddy/routing/routing.key:ro
+      - ${etc_directory}/tls/ca.crt:/etc/caddy/ekklesia-ca.crt:ro
+      - ${endpoint}:${ROUTING_CONTAINER_ENDPOINT}
+    networks:
+      ingress:
+        ipv4_address: ${address}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2020/"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    depends_on:
+      api:
+        condition: service_healthy
+      object-storage:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+networks:
+  ingress:
+    internal: true
+    labels:
+      ${ID_LABEL}: "${install_id}"
+      ${INSTANCE_LABEL}: "${instance}"
+    ipam:
+      config:
+        - subnet: ${subnet}
+          ip_range: ${subnet%.0/24}.0/25
+YAML
+}
+
+# The routing endpoint's directory: root's and PROXY_GROUP's, mode 2750, holding exactly this
+# installation's marker (root's, 600), a copy of the installation CA for the operator's proxy (root's,
+# 644), and the socket the routing service makes (root's and the group's, 220). Every directory above
+# it is root's and writable by root alone, or carries the sticky bit (as /tmp does).
+#
+# What is found otherwise is one of two kinds:
+#   - foreign: an entry or directory not root's, a link, an unexpected name, or an unsafe directory
+#     above. It is never trusted or changed: the routing service is fenced (stopped) and the run stops;
+#   - drifted: root's, but with another group or mode. The routing service is fenced first, then the
+#     group and mode are set back, and the services step starts it again over a socket it makes anew.
+
+# routing_path_safe <path>: the path and every directory above it are root's, and none is writable by
+# anyone else unless it has the sticky bit, which keeps others from renaming or removing root's entries.
+routing_path_safe() {
+  local path="$1" owner mode
+  while :; do
+    [[ -e "$path" && ! -L "$path" ]] || return 1
+    read -r owner mode <<<"$(stat -c '%u %a' -- "$path" 2>/dev/null)" || return 1
+    [[ "$owner" == 0 && "$mode" =~ ^[0-7]+$ ]] || return 1
+    if (((8#$mode & 8#022) != 0 && (8#$mode & 8#1000) == 0)); then
+      return 1
+    fi
+    [[ "$path" != / ]] || return 0
+    path="$(dirname -- "$path")"
+  done
+}
+
+# routing_endpoint_foreign <directory>: says what in it is foreign, if anything (see above).
+routing_endpoint_foreign() {
+  local directory="$1" entry name owner
+  [[ -d "$directory" && ! -L "$directory" ]] || {
+    echo "${directory} is not a directory"
+    return 0
+  }
+  routing_path_safe "${directory%/*}" || {
+    echo "a directory above ${directory} is not root's alone, or is a link"
+    return 0
+  }
+  [[ "$(stat -c '%u' -- "$directory")" == 0 ]] || {
+    echo "${directory} is not root's"
+    return 0
+  }
+  for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    name="${entry##*/}"
+    owner="$(stat -c '%u' -- "$entry" 2>/dev/null || echo unknown)"
+    case "$name" in
+    "$MARKER_NAME" | ca.crt) [[ -f "$entry" && ! -L "$entry" && "$owner" == 0 ]] || echo "${entry} is not a file of root's" ;;
+    "$ROUTING_SOCKET_NAME") [[ -S "$entry" && ! -L "$entry" && "$owner" == 0 ]] || echo "${entry} is not a socket of root's" ;;
+    *) echo "${entry} is not the installation's" ;;
+    esac
+  done
+}
+
+# routing_endpoint_entries_allowed <directory>: nothing in it is foreign.
+routing_endpoint_entries_allowed() { [[ -z "$(routing_endpoint_foreign "$1")" ]]; }
+
+routing_endpoint_ready() {
+  local directory
+  directory="$(routing_endpoint_directory)"
+  routing_endpoint_entries_allowed "$directory" && owned_directory "$directory" &&
+    [[ "$(stat -c '%u:%g %a' -- "$directory")" == "0:${routing_gid} 2750" ]] &&
+    [[ "$(stat -c '%u:%g %a' -- "$directory/$MARKER_NAME")" == "0:0 600" ]] &&
+    cmp -s -- "$etc_directory/tls/ca.crt" "$directory/ca.crt" &&
+    [[ "$(stat -c '%u %a' -- "$directory/ca.crt")" == "0 644" ]] &&
+    { [[ ! -e "$directory/$ROUTING_SOCKET_NAME" ]] || routing_socket_ready; }
+}
+
+# routing_socket_ready: the socket the routing service made, as the host sees it. Owned by root and
+# PROXY_GROUP's numeric id, mode 220, so no one else can open it. A container whose root is not the
+# host's root (user-namespace remapping) would make it with another owner, and is refused here.
+routing_socket_ready() {
+  local socket
+  socket="$(routing_socket)"
+  [[ -S "$socket" && ! -L "$socket" ]] && [[ "$(stat -c '%u:%g %a' -- "$socket")" == "0:${routing_gid} 220" ]]
+}
+
+# fence_routing_service: stops the installation's routing service, so no one reaches the installation
+# through an endpoint that is not as it must be. A stopped container stays stopped, through Docker
+# restarts too, until the services step starts it again.
+fence_routing_service() {
+  local ids id
+  ids="$(docker ps --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=routing")" ||
+    die "Docker could not list the routing service, so it could not be fenced. Stop it by hand: docker compose ${compose_args[*]} stop routing"
+  for id in $ids; do
+    docker stop "$id" >/dev/null ||
+      die "the routing service could not be stopped. Stop it by hand: docker compose ${compose_args[*]} stop routing"
+  done
+  [[ -z "$ids" ]] || note "the routing service is stopped until its endpoint is as it must be."
+}
+
+ensure_routing_endpoint() {
+  local directory parent temporary foreign
+  directory="$(routing_endpoint_directory)"
+  parent="${directory%/*}"
+  temporary="${parent}/.${instance}.installing"
+  # An unsafe directory above the endpoint fences the routing service before the run stops: whoever can
+  # change one could replace the endpoint the operator's proxy opens.
+  if [[ ! -e "$parent" && ! -L "$parent" ]]; then
+    routing_path_safe "${parent%/*}" || {
+      fence_routing_service
+      die "a directory above ${parent} is not root's alone; the routing endpoint is never placed where another user could change it. Nothing was changed."
+    }
+    install -d -m 755 -o root -g root -- "$parent"
+  fi
+  routing_path_safe "$parent" || {
+    fence_routing_service
+    die "${parent}, or a directory above it, is not root's alone; the routing endpoint is never placed where another user could change it. Nothing in it was changed; the routing service is stopped."
+  }
+  if [[ -e "$directory" || -L "$directory" ]]; then
+    foreign="$(routing_endpoint_foreign "$directory")"
+    if [[ -n "$foreign" ]] || ! owned_directory "$directory"; then
+      fence_routing_service
+      [[ -n "$foreign" ]] || foreign="${directory} was not created by this installation"
+      die "the routing endpoint holds what is not this installation's, and nothing in it was changed: ${foreign//$'\n'/; }. The routing service is stopped."
+    fi
+    if ! routing_endpoint_ready; then
+      # Root's, with another group or mode: fenced first, then set back.
+      fence_routing_service
+      [[ ! -e "$directory/$ROUTING_SOCKET_NAME" ]] || routing_socket_ready || rm -f -- "${directory:?}/${ROUTING_SOCKET_NAME}"
+    fi
+  else
+    # Made under a temporary name and renamed, so a run killed half-way leaves nothing to adopt.
+    if [[ -e "$temporary" || -L "$temporary" ]]; then
+      [[ -d "$temporary" && ! -L "$temporary" ]] &&
+        { [[ ! -e "$temporary/$MARKER_NAME" ]] || owned_directory "$temporary"; } ||
+        die "${temporary} is not a directory this installation was creating."
+      rm -rf -- "$temporary"
+    fi
+    install -d -m 700 -o root -g root -- "$temporary"
+    printf 'instance=%s\nid=%s\n' "$instance" "$install_id" | write_file "$temporary/$MARKER_NAME" 600 root:root
+    mv -T -- "$temporary" "$directory"
+    sync -- "$parent"
+  fi
+  chmod 600 -- "$directory/$MARKER_NAME"
+  copy_if_changed "$etc_directory/tls/ca.crt" "$directory/ca.crt" 644 root:root
+  # Applied whenever the step acts, and checked on every run (routing_endpoint_ready).
+  chown "root:${routing_gid}" -- "$directory"
+  chmod 2750 -- "$directory"
+}
+
+# verify_routing_certificate: present, for exactly the installation's host names, issued by the
+# installation CA for this key, and with more than 30 days left.
+verify_routing_certificate() {
+  local directory wanted current
+  directory="$(routing_directory)"
+  [[ -f "$directory/routing.crt" && -f "$directory/routing.key" ]] || return 1
+  [[ "$(stat -c '%u %a' -- "$directory/routing.key")" == "0 600" ]] || return 1
+  wanted="$(installation_hostnames | sed 's/^/DNS:/' | paste -sd, -)"
+  current="$(openssl x509 -noout -ext subjectAltName -in "$directory/routing.crt" 2>/dev/null |
+    tr ',' '\n' | sed -n 's/^[[:space:]]*\(DNS:[^[:space:]]*\)[[:space:]]*$/\1/p' | sort -u | paste -sd, -)"
+  [[ -n "$current" && "$current" == "$wanted" ]] &&
+    openssl verify -CAfile "$etc_directory/tls/ca.crt" "$directory/routing.crt" >/dev/null 2>&1 &&
+    openssl x509 -noout -checkend 2592000 -in "$directory/routing.crt" >/dev/null 2>&1 &&
+    [[ "$(openssl x509 -noout -pubkey -in "$directory/routing.crt" 2>/dev/null)" == "$(openssl pkey -pubout -in "$directory/routing.key" 2>/dev/null)" ]]
+}
+
+# refuse_public_host_listeners: PROXY=other with PRIVATE=yes, so the operator's proxy runs on this
+# host, and its listeners are this host's. Every TCP and UDP listener on 80, 443 (UDP 443 for HTTP/3)
+# and PROXY_PORTS must be on a private address; one bound to every address passes only when every
+# address of this host is private. This is all it verifies: other ports, and exposure beyond this host
+# (a firewall, NAT, port forwarding), are the operator's, and the run says so.
+refuse_public_host_listeners() {
+  local listeners local_address address port wildcard=0 public="" host_addresses wanted=" 80 443 ${proxy_ports} "
+  command -v ss >/dev/null 2>&1 ||
+    die "ss (iproute2) is required on this host to verify PRIVATE=yes with PROXY=other; the installation itself is unchanged."
+  listeners="$(ss -Hltn 2>/dev/null && ss -Hlun 2>/dev/null)" ||
+    die "this host's listeners could not be read; PRIVATE=yes cannot be verified. The installation itself is unchanged."
+  while read -r _ _ _ local_address _; do
+    [[ -n "$local_address" ]] || continue
+    port="${local_address##*:}"
+    [[ "$wanted" == *" ${port} "* ]] || continue
+    address="${local_address%:*}"
+    address="${address#[}"
+    address="${address%]}"
+    address="${address%%%*}"
+    case "$address" in
+    "*" | 0.0.0.0 | :: | "") wildcard=1 ;;
+    *) private_address "$address" || public+=" ${address}:${port}" ;;
+    esac
+  done <<<"$listeners"
+  if ((wildcard)); then
+    host_addresses="$(ip -o addr show 2>/dev/null | awk '{ split($4, a, "/"); print a[1] }')" ||
+      die "this host's addresses could not be read; PRIVATE=yes cannot be verified."
+    [[ -n "$host_addresses" ]] || die "this host's addresses could not be read; PRIVATE=yes cannot be verified."
+    for address in $host_addresses; do
+      private_address "$address" || public+=" ${address}"
+    done
+  fi
+  [[ -z "$public" ]] ||
+    die "PRIVATE=yes, but this host listens on a public address:${public} (TCP or UDP, on 80, 443 or PROXY_PORTS). Bind your proxy to private addresses only, or install with PRIVATE=no and PUBLIC_HOSTNAMES. The installation itself is unchanged."
+}
+
 # --- Step: ingress ---------------------------------------------------------------------------------
 # For every path: nothing of the installation publishes a port or uses the host's network (ADR 0102
 # §7; a database or infrastructure endpoint is never published). For PROXY=existing: the proxy's
@@ -829,6 +1351,8 @@ routes_directory() { printf '%s/routes' "$etc_directory"; }
 ingress_description() {
   if [[ "${answers[PROXY]}" == existing ]]; then
     printf "your proxy's routes (%s), and nothing published" "$(routes_directory)/Caddyfile"
+  elif [[ "${answers[PROXY]}" == other ]]; then
+    printf "the routing endpoint (%s), for group %s alone, and nothing published" "$(routing_socket)" "$routing_gid"
   else
     printf 'nothing published (PROXY=none)'
   fi
@@ -844,22 +1368,7 @@ routes_content() {
   printf '# Regenerated on every run; do not edit. Import it into your Caddy configuration, with %s/ca.crt\n' "$(routes_directory)"
   printf '# readable at /etc/caddy/%s-ca.crt; another proxy must do what it does (deploy/README.md,\n' "$project"
   printf '# "Behind an existing reverse proxy"). Your proxy connects to %s at %s.\n' "$(ingress_network)" "$(ingress_address)"
-  HOST="${answers[HOSTNAME]}" STORAGE="${answers[STORAGE_HOSTNAME]}" DASHBOARD="${answers[DASHBOARD_HOSTNAME]:-}" \
-    API="api.${project}" STORE="object-storage.${project}" CA="/etc/caddy/${project}-ca.crt" awk '
-    BEGIN { global = 0; started = 0 }
-    # The managed proxy global options block, the first top-level block, is the operator proxy own.
-    !started && /^\{$/ { global = 1; started = 1; next }
-    global { if ($0 ~ /^\}$/) global = 0; next }
-    /^[[:space:]]*#/ { next }
-    {
-      gsub(/\{\$EKKLESIA_HOSTNAME\}/, ENVIRON["HOST"])
-      gsub(/\{\$EKKLESIA_STORAGE_HOSTNAME\}/, ENVIRON["STORAGE"])
-      gsub(/\{\$EKKLESIA_DASHBOARD_HOSTNAME\}/, ENVIRON["DASHBOARD"])
-      gsub(/https:\/\/object-storage:8443/, "https://" ENVIRON["STORE"] ":8443")
-      gsub(/[[:space:]]api:3000/, " " ENVIRON["API"] ":3000")
-      gsub(/\/etc\/caddy\/ekklesia-ca\.crt/, ENVIRON["CA"])
-      print
-    }' "$example" | cat -s
+  caddyfile_sites "$example" "api.${project}" "object-storage.${project}" "/etc/caddy/${project}-ca.crt"
 }
 
 # publication_problems: one line for each container of the project, stopped ones too, that publishes
@@ -899,6 +1408,9 @@ inputs_ingress() {
       elif [[ -f "$(proxy_ca_copy)" ]]; then
         file_digest "$(proxy_ca_copy)"
       fi
+    elif [[ "${answers[PROXY]}" == other ]]; then
+      recorded_network ingress-subnet
+      printf 'endpoint %s %s\n' "$(routing_socket)" "$routing_gid"
     fi
   } | digest_of
 }
@@ -912,6 +1424,10 @@ act_ingress() {
       [[ -f "${answers[PROXY_CA_FILE]}" && -r "${answers[PROXY_CA_FILE]}" ]] || die "PROXY_CA_FILE cannot be read."
       copy_if_changed "${answers[PROXY_CA_FILE]}" "$(proxy_ca_copy)" 644 root:root
     fi
+  elif [[ "${answers[PROXY]}" == other ]]; then
+    # The directory's owner, group and mode, set again. The socket is the routing service's own: it
+    # makes it when it starts, and the services step waited for that.
+    ensure_routing_endpoint
   fi
 }
 
@@ -923,6 +1439,17 @@ verify_ingress() {
     note "PROXY=${answers[PROXY]} publishes no port, and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
     return 1
   fi
+  if [[ "${answers[PROXY]}" == other ]]; then
+    routing_endpoint_ready || {
+      note "$(routing_endpoint_directory) must be root's and group ${routing_gid}'s, mode 2750, holding only this installation's marker, its CA and its socket."
+      return 1
+    }
+    routing_socket_ready || {
+      note "$(routing_socket) must be a socket owned by root and group ${routing_gid}, mode 220. Is the routing service running, as the host's root?"
+      return 1
+    }
+    return 0
+  fi
   [[ "${answers[PROXY]}" != existing ]] && return 0
   [[ "$(cat -- "$(routes_directory)/Caddyfile" 2>/dev/null)" == "$(routes_content)" ]] &&
     cmp -s -- "$etc_directory/tls/ca.crt" "$(routes_directory)/ca.crt" &&
@@ -930,6 +1457,34 @@ verify_ingress() {
 }
 
 # --- Readiness: local, and externally verified (ADR 0102 §7) --------------------------------------
+# report_routing_readiness: PROXY=other. Local readiness is checked through the routing endpoint
+# itself; external verification, from this host by the installation's host names, goes through the
+# operator's proxy, wherever DNS sends it.
+report_routing_readiness() {
+  local output
+  say "Your proxy reaches the installation at $(routing_socket), over HTTPS: verify it against $(routing_endpoint_directory)/ca.crt,"
+  say "and send each request's host name (deploy/README.md, \"Behind a proxy on this host\"). Only root and group ${routing_gid}"
+  say "can open it, and every member of that group is trusted to name the client (X-Forwarded-For)."
+  if [[ "${answers[PRIVATE]}" == yes ]]; then
+    refuse_public_host_listeners
+    say "Private mode, verified on this host: no TCP or UDP listener on ports 80, 443${proxy_ports:+ or ${proxy_ports// /, }} is on a public"
+    say "address. Not verified: your proxy's other ports, and anything beyond this host (firewalls, NAT, port"
+    say "forwarding), which are yours to keep private."
+  fi
+  if output="$(ingress_check socket)"; then
+    say "Local readiness: verified through the routing endpoint."
+  else
+    say "Local readiness: NOT verified through the routing endpoint:"
+  fi
+  sed 's/^/  /' <<<"$output"
+  if output="$(ingress_check host)"; then
+    say "Externally verified, from this host by the installation's host names."
+  else
+    say "Not verified externally: from this host, by the installation's host names. DNS and your proxy are yours to manage:"
+  fi
+  sed 's/^/  /' <<<"$output"
+}
+
 # Local readiness is checked through the operator's proxy at its address on the ingress network:
 # HTTPS with the certificate verified, and the application's own answers. External verification
 # uses this host's DNS and public trust, as a visitor would; when the host names do not resolve here
@@ -945,20 +1500,31 @@ proxy_container() {
 
 proxy_ca_copy() { printf '%s/proxy-ca.crt' "$(routes_directory)"; }
 
-# ingress_check <network> [<address>]: the readiness check, from the installation's own image.
+# ingress_check <network> [<address>]: the readiness check, from the installation's own image. With
+# the network `socket`, it goes through the routing endpoint instead (PROXY=other): as root, the
+# socket's owner, with no network, the installation CA trusted, and the host itself named as the
+# client, as a proxy on the socket would name its client.
 ingress_check() {
-  local network="$1" address="${2-}" dashboard="https://${answers[HOSTNAME]}" mounts ca=""
+  local network="$1" address="${2-}" dashboard="https://${answers[HOSTNAME]}" mounts ca="" socket="" forwarded="" user=()
   [[ "${answers[ORIGINS]}" != split ]] || dashboard="https://${answers[DASHBOARD_HOSTNAME]}"
   mounts=(-v "$scripts_directory/ingress-check.mjs:/check/ingress-check.mjs:ro")
-  if [[ -f "$(proxy_ca_copy)" ]]; then
+  if [[ "$network" == socket ]]; then
+    network=none
+    mounts+=(-v "$(routing_endpoint_directory):/check/endpoint:ro")
+    ca=/check/endpoint/ca.crt
+    socket="/check/endpoint/${ROUTING_SOCKET_NAME}"
+    forwarded=127.0.0.1
+    user=(--user 0:0)
+  elif [[ -f "$(proxy_ca_copy)" ]]; then
     mounts+=(-v "$(proxy_ca_copy):/check/proxy-ca.crt:ro")
     ca=/check/proxy-ca.crt
   fi
   docker run --rm --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" \
     -e "CHECK_API_ORIGIN=https://${answers[HOSTNAME]}" -e "CHECK_DASHBOARD_ORIGIN=${dashboard}" \
-    -e "CHECK_ADDRESS=${address}" -e "CHECK_CA_FILE=${ca}" \
-    --entrypoint node "$image_tag" /check/ingress-check.mjs 2>/dev/null
+    -e "CHECK_ADDRESS=${address}" -e "CHECK_CA_FILE=${ca}" -e "CHECK_SOCKET=${socket}" \
+    -e "CHECK_FORWARDED_FOR=${forwarded}" \
+    "${user[@]}" --entrypoint node "$image_tag" /check/ingress-check.mjs 2>/dev/null
 }
 
 # private_address <address>: loopback, private (RFC 1918), shared (RFC 6598), link-local, or an IPv6
@@ -1008,6 +1574,10 @@ report_readiness() {
   local proxy output
   if [[ "${answers[PROXY]}" == none ]]; then
     say "It publishes no port (PROXY=none): a proxy can be connected later (deploy/README.md, \"Networking\")."
+    return 0
+  fi
+  if [[ "${answers[PROXY]}" == other ]]; then
+    report_routing_readiness
     return 0
   fi
   say "Your proxy's routes: $(routes_directory)/Caddyfile, with the installation's CA at $(routes_directory)/ca.crt."
@@ -1156,12 +1726,13 @@ unmarked_installing_directory() {
 
 refuse_foreign_directories() {
   local directory
-  for directory in "$etc_directory" "$state_directory"; do
+  for directory in "$etc_directory" "$state_directory" "$(routing_endpoint_directory)"; do
     if [[ -e "$directory" || -L "$directory" ]] && ! owned_directory "$directory"; then
       die "${directory} exists and was not created by this installation; the installer never adopts a directory. Choose another instance name or roots."
     fi
   done
-  for directory in "${etc_root}/.${instance}.installing" "${state_root}/.${instance}.installing"; do
+  for directory in "${etc_root}/.${instance}.installing" "${state_root}/.${instance}.installing" \
+    "${state_root}/.routing/.${instance}.installing"; do
     if [[ -e "$directory" || -L "$directory" ]]; then
       [[ -d "$directory" && ! -L "$directory" ]] || die "${directory} is not a directory this installer made."
       if [[ -e "$directory/$MARKER_NAME" ]]; then
@@ -1221,7 +1792,10 @@ record_content() {
       ((first)) || printf ','
       printf '\n      %s' "$(json_string "$dependency")"
       first=0
-    done < <(sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")
+    done < <(
+      sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml"
+      [[ "${answers[PROXY]:-none}" != other ]] || routing_image
+    )
     printf '\n    ]\n  },\n  "limits": {'
     first=1
     for entry in "${DEFAULT_LIMITS[@]}"; do
@@ -2180,20 +2754,46 @@ verify_modules() {
 
 # --- Step: tls -----------------------------------------------------------------------------------
 
-inputs_tls() { file_digest "$scripts_directory/init-tls.sh"; }
+# With PROXY=other the step also issues the routing service's certificate (issue-routing-certificate.sh).
+# For every other installation its inputs are what they always were.
+inputs_tls() {
+  if [[ "${answers[PROXY]:-none}" == other ]]; then
+    {
+      file_digest "$scripts_directory/init-tls.sh"
+      file_digest "$scripts_directory/issue-routing-certificate.sh"
+      installation_hostnames
+    } | digest_of
+  else
+    file_digest "$scripts_directory/init-tls.sh"
+  fi
+}
 
 act_tls() {
-  # Once recorded, the CA and keys exist and are in use: missing ones are never made again.
-  if [[ -n "$(step_recorded_inputs tls)" ]] && ! verify_tls; then
+  # Once recorded, the CA and keys exist and are in use: missing ones are never made again. The routing
+  # certificate is not among them: it is issued again whenever it no longer verifies, and renewed.
+  if [[ -n "$(step_recorded_inputs tls)" ]] && ! verify_tls_material; then
     die "this installation's TLS material in ${etc_directory}/tls is missing or damaged. It is never made again: a new CA would no longer match the one its settings and services trust. Restore it, or discard this instance and install again."
   fi
   without_lock sh "$scripts_directory/init-tls.sh" "$etc_directory/tls" >"$state_directory/logs/tls.log" 2>&1 || {
     tail -n 5 -- "$state_directory/logs/tls.log" >&2
     die "init-tls.sh failed."
   }
+  if [[ "${answers[PROXY]}" == other ]]; then
+    ensure_directory 700 root:root "$(routing_directory)"
+    # shellcheck disable=SC2046 # one argument per host name
+    without_lock sh "$scripts_directory/issue-routing-certificate.sh" "$etc_directory/tls" "$(routing_directory)" \
+      $(installation_hostnames) >>"$state_directory/logs/tls.log" 2>&1 || {
+      tail -n 3 -- "$state_directory/logs/tls.log" >&2
+      die "the routing service's certificate could not be issued (issue-routing-certificate.sh)."
+    }
+  fi
 }
 
 verify_tls() {
+  verify_tls_material && { [[ "${answers[PROXY]}" != other ]] || verify_routing_certificate; }
+}
+
+verify_tls_material() {
   local directory="$etc_directory/tls"
   [[ -f "$directory/ca.crt" && -f "$directory/postgres.key" && -f "$directory/object-storage.key" ]] &&
     openssl verify -CAfile "$directory/ca.crt" "$directory/postgres.crt" "$directory/object-storage.crt" >/dev/null 2>&1 &&
@@ -2437,6 +3037,7 @@ inputs_compose() {
     compose_env_content
     resources_content
     [[ "${answers[PROXY]:-none}" != existing ]] || ingress_content
+    [[ "${answers[PROXY]:-none}" != other ]] || { routing_content; routing_caddyfile_content; printf 'endpoint %s %s\n' "$(routing_endpoint_directory)" "$routing_gid"; }
     cat -- "$checkout/deploy/compose.yaml" "$checkout/deploy/postgres/pg_hba.conf"
   } | digest_of
 }
@@ -2448,6 +3049,12 @@ act_compose() {
   # Before resources.yaml: an install run asks Compose anything only once compose.yaml and
   # resources.yaml exist, and by then the overlay does too.
   [[ "${answers[PROXY]}" != existing ]] || write_if_changed "$etc_directory/ingress.yaml" 600 root:root "$(ingress_content)"
+  if [[ "${answers[PROXY]}" == other ]]; then
+    # Its configuration and endpoint first: the overlay that starts it comes after.
+    write_if_changed "$(routing_directory)/Caddyfile" 644 root:root "$(routing_caddyfile_content)"
+    ensure_routing_endpoint
+    write_if_changed "$(overlay_file other)" 600 root:root "$(routing_content)"
+  fi
   write_if_changed "$etc_directory/resources.yaml" 600 root:root "$(resources_content)"
 }
 
@@ -2455,6 +3062,11 @@ verify_compose() {
   [[ "$(cat -- "$etc_directory/compose.env" 2>/dev/null)" == "$(compose_env_content)" ]] &&
     [[ "$(cat -- "$etc_directory/resources.yaml" 2>/dev/null)" == "$(resources_content)" ]] &&
     { [[ "${answers[PROXY]}" != existing ]] || [[ "$(cat -- "$etc_directory/ingress.yaml" 2>/dev/null)" == "$(ingress_content)" ]]; } &&
+    { [[ "${answers[PROXY]}" != other ]] || {
+      [[ "$(cat -- "$(overlay_file other)" 2>/dev/null)" == "$(routing_content)" ]] &&
+        [[ "$(cat -- "$(routing_directory)/Caddyfile" 2>/dev/null)" == "$(routing_caddyfile_content)" ]] &&
+        routing_endpoint_ready
+    }; } &&
     cmp -s -- "$etc_directory/compose/compose.yaml" "$checkout/deploy/compose.yaml" &&
     cmp -s -- "$etc_directory/compose/postgres/pg_hba.conf" "$checkout/deploy/postgres/pg_hba.conf" &&
     docker compose "${compose_args[@]}" --profile ops config --quiet >/dev/null 2>&1
@@ -2648,7 +3260,10 @@ inputs_services() { { inputs_compose; inputs_image; } | digest_of; }
 
 act_services() { compose_up services || die "the services did not become healthy."; }
 
-verify_services() { healthy api audit postgres object-storage; }
+verify_services() {
+  healthy api audit postgres object-storage &&
+    { [[ "${answers[PROXY]}" != other ]] || healthy routing; }
+}
 
 # --- Step: doctor --------------------------------------------------------------------------------
 # Always run: Doctor is how every earlier step is verified once more.
@@ -3064,7 +3679,8 @@ command_discard() {
   resources="$(list_project_resources)"
   remaining="$(printf '%s\n' "$resources" | grep -v -e '^image ' -e '^$' || true)"
   [[ -z "$remaining" ]] || die "some of project ${project}'s Docker resources could not be removed; run discard again."
-  for directory in "$state_directory" "${state_root}/.${instance}.installing" \
+  for directory in "$(routing_endpoint_directory)" "${state_root}/.routing/.${instance}.installing" \
+    "$state_directory" "${state_root}/.${instance}.installing" \
     "${etc_root}/.${instance}.installing" "$etc_directory"; do
     [[ -e "$directory" ]] || continue
     owned_directory "$directory" || { [[ "$directory" == *.installing ]] && unmarked_installing_directory "$directory"; } ||

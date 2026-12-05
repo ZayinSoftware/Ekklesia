@@ -1,0 +1,2 @@
+# A fixed stand-in for deploy/compose.yaml: only its bytes reach the probe.
+services: {}
