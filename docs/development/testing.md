@@ -1795,7 +1795,30 @@ These need Docker and build images locally; nothing is pushed or published.
     acted, and once by its own process id while Compose starts the services. It is re-run each time,
     and converges on Doctor passing the five checks ADR 0102 §6 requires. The lock is free straight
     after the kill;
-  - a re-run changes no file, mode, owner, digest or container;
+  - a re-run changes no file, mode, owner, digest or container. The storage-encryption inspection,
+    which every run makes again, and the report and record built from it, change only in its time;
+  - **storage encryption (S10c), reported and never required:** inside the harness's container every
+    location is inspected as cannot be confirmed, and every install still succeeds. The record,
+    `status` and Doctor show each location and the inspection's time. The report is root's, holds no
+    path or storage identity, and reaches `migrate` alone, read-only. `confirm storage-encryption`
+    refuses words out of bounds, the backup share, a location this host could not judge, and a second
+    verification without `--replace`, void or not. A verification another installation recorded is
+    voided by the next inspection, kept void, never applied, and removed only by `--revoke`. A
+    `confirm` killed part way leaves the report with no storage-encryption section, and `status` and
+    the record say a change was interrupted, until `--revoke` completes one. An installation from
+    before the report gains it on the next run, with no container recreated. That a verification
+    applies only over the installation, host and storage it was recorded against, and stays void once
+    void, is proved by `tests/storage-encryption-report.test.ts`. The installer's own handling, with
+    Docker, the host and the check stubbed, is proved by `tests/installer-storage-encryption.test.ts`:
+    a daemon on another kernel, one that sees other directories at the installation's configuration
+    path, or one that can't be reached or can't mount them, leaves every location uninspected; a
+    volume kept by another driver, with options, or outside the data root, or a data root a container
+    sees as other directories, leaves `docker` uninspected; a void survives the earlier storage, host
+    or installation coming back, and an interrupted inspection's void is kept by the next; a restore or
+    recovery voids every verification; and a kill at each fault point (`storage-encryption:inspected`,
+    `:verified`, `:reported`) of an install run, `confirm` and `--revoke` never leaves an earlier
+    result in the report. Doctor's reader accepts what the report builder writes
+    (`core/tests/installation-report.test.ts`);
   - an uninterrupted second instance beside it ends in the same state;
   - the superuser has no network password; the backup role can `pg_dump` and reach no other
     database; no container running Ekklesia's code holds the backup credential; every service runs

@@ -6,6 +6,7 @@
 #   sudo deploy/ekklesia-install install [--answers FILE] [--instance NAME]
 #   sudo deploy/ekklesia-install status  [--answers FILE] [--instance NAME]
 #   sudo deploy/ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
+#   sudo deploy/ekklesia-install confirm storage-encryption [--instance NAME] --location ID --by NAME --how TEXT
 #
 # It installs one of two compositions (ADR 0102 §4), chosen by COMPOSITION:
 #   - release: a published release, from a clean checkout of its commit. Before anything is made, the
@@ -23,12 +24,14 @@
 #   - the reference deployment's scripts: init-tls.sh, gen-secrets.sh, create-audit-key.sh,
 #     provision-database.sh, and three that act through the postgres container's socket on the
 #     clusters this installer creates (isolate-cluster.sh, remove-superuser-password.sh, and the
-#     read-only database-state.sh);
+#     read-only database-state.sh), and two that read and report the host's storage encryption
+#     (storage-encryption.sh, read-only, and storage-encryption-report.sh, which builds the report);
 #   - the image's own commands, through Compose (migrations, Doctor);
 #   - Compose itself, on a copy of this checkout's compose.yaml and pg_hba.conf;
 #   - for a release, `git ls-remote` against the release server, and scripts/release-metadata.mjs in
 #     the Node image deploy/Dockerfile pins, which reads the release and its manifest;
-#   - writing its own files: the instance's env files, Compose settings and record.
+#   - writing its own files: the instance's env files, Compose settings, record and installation
+#     report.
 #
 # Runs as root, on the Docker host: the paths it writes are the paths it hands the Docker daemon.
 # Needs Docker with Compose 2.24 or later and buildx, OpenSSL, git, tar, timeout and flock; with a
@@ -129,6 +132,9 @@ Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install configure [--answers FILE] [--instance NAME] --password-breach-check VALUE
+       ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID
+                        --by NAME --how TEXT [--replace]
+       ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID --revoke
 
 An install that leaves the installation healthy but its initial owner pending (no password was
 given) exits 3; a later run resumes it.
@@ -616,26 +622,21 @@ resolve_network_answers() {
 
 # require_local_docker: PROXY=other hands the routing service a directory of this host, and checks the
 # socket it makes there by its numeric owner and group. That holds only when the Docker daemon runs on
-# this host, with the host's own user and group ids. Shown, not assumed: a file this run writes, with
-# PROXY_GROUP's id as its group, must read back through a bind mount with the same content, owner and
-# group. A remote daemon, or one remapping ids, is refused before anything is made.
+# this host, with the host's own user and group ids. Shown, not assumed (probe_docker_locality): the
+# daemon's kernel is this one, and a file this run writes, with PROXY_GROUP's id as its group, reads
+# back through a bind mount with the same content, owner and group. A remote daemon, or one remapping
+# ids, is refused before anything is made.
 require_local_docker() {
-  local probe image nonce seen
-  image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")"
-  [[ "$image" == postgres:*@sha256:* && "$image" != *$'\n'* ]] || die "compose.yaml names no single pinned PostgreSQL image."
-  probe="$(mktemp -d "${etc_root}/.docker-probe.XXXXXXXX")" || die "the configuration root could not hold the Docker daemon's probe."
-  nonce="$(openssl rand -hex 16)"
-  printf '%s\n' "$nonce" >"$probe/nonce"
-  chgrp "$routing_gid" -- "$probe/nonce" && chmod 640 -- "$probe/nonce" || {
-    rm -rf -- "$probe"
-    die "the Docker daemon's probe could not be given group ${routing_gid}."
-  }
-  seen="$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --label "${INSTANCE_LABEL}=${instance}" -v "${probe}:/probe:ro" --entrypoint sh "$image" \
-    -c 'stat -c "%u:%g" /probe/nonce && cat /probe/nonce' 2>/dev/null)" || seen=""
-  rm -rf -- "$probe"
-  [[ "$seen" == "0:${routing_gid}"$'\n'"${nonce}" ]] ||
-    die "PROXY=other needs the Docker daemon on this host, with this host's user and group ids: a file this run wrote did not read back the same through a bind mount (a remote daemon, or one remapping ids). Nothing was changed."
+  local why
+  pinned_postgres_image >/dev/null || die "compose.yaml names no single pinned PostgreSQL image."
+  probe_docker_locality missing "$routing_gid"
+  case "${docker_kernel}/${docker_view}" in
+  this-host/same) return 0 ;;
+  elsewhere/*) why="it runs on another kernel (a remote daemon)" ;;
+  this-host/other) why="a file this run wrote did not read back the same through a bind mount (a daemon remapping ids, or seeing other files)" ;;
+  *) why="that could not be shown (the probe could not be written, or its container did not run)" ;;
+  esac
+  die "PROXY=other needs the Docker daemon on this host, with this host's user and group ids: ${why}. Nothing was changed."
 }
 
 # resolve_proxy_ports: PROXY_PORTS, the ports the operator's proxy listens on besides 80 and 443, for
@@ -1764,7 +1765,7 @@ write_record() {
 # The installation record (ADR 0102 §3): for people and later slices. The installer never reads it
 # back; it works from its step markers and its labels. It holds no secret.
 record_content() {
-  local step state inputs first=1 entry service cpus memory image_id dependency history_line
+  local step state inputs first=1 entry service cpus memory image_id dependency history_line storage_section
   image_id="$(docker image inspect --format '{{.Id}}' "$image_tag" 2>/dev/null || true)"
   {
     printf '{\n  "format": %s,\n' "$RECORD_FORMAT"
@@ -1808,6 +1809,10 @@ record_content() {
     done
     printf '\n  },\n  "firstUse": { "passwordBreachCheck": %s },' \
       "$(json_string "$(recorded_first_use password-breach-check || true)")"
+    # The last recorded inspection, as the report holds it, and every recorded verification's state;
+    # the report builder writes it as JSON. Null before the first inspection.
+    storage_section="$(rendered_value record "$(storage_encryption_rendered || true)" || true)"
+    printf '\n  "storageEncryption": %s,' "${storage_section:-null}"
     printf '\n  "steps": ['
     first=1
     for step in "${STEPS[@]}"; do
@@ -1864,14 +1869,82 @@ compose_version_supported() {
   ((10#$major > 2 || (10#$major == 2 && 10#$minor >= 24)))
 }
 
+# The checkout's own pinned PostgreSQL image, which the installation pulls anyway; status 1 unless
+# compose.yaml names exactly one.
+pinned_postgres_image() {
+  local image
+  image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")"
+  [[ "$image" == postgres:*@sha256:* && "$image" != *$'\n'* ]] || return 1
+  printf '%s' "$image"
+}
+
+# probe_container <pull policy> [docker run options...] <image> [arguments...]: a container that reads
+# what it is given and nothing else: no network, no capability, a read-only root, labelled as this
+# instance's, and removed. The policy is `missing` where the run may pull the pinned image (by its
+# digest), `never` where it must not.
+probe_container() {
+  local pull="$1"
+  shift
+  docker run --rm --pull "$pull" --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --label "${INSTANCE_LABEL}=${instance}" "$@" 2>/dev/null
+}
+
+# probe_docker_locality <pull policy> <group id, or -> [directory...]: whether the Docker daemon runs on
+# this host and sees this host's files. DOCKER_HOST and DOCKER_CONTEXT may name a daemon anywhere, so
+# it is shown by probe containers, never assumed, and the one way the installer finds it out:
+#   - the kernel: its boot id is the same in every container on one kernel, and another kernel has
+#     its own;
+#   - on this kernel, a container that mounts, read-only, each directory given, and, with a group, a
+#     file this run writes with that group. Each directory must have the same device and inode there
+#     as here, and the file the same content, owner (root) and group: the same files, with this host's
+#     ids.
+# Never fatal, and nothing is pulled unless the policy lets it. Sets docker_kernel (this-host,
+# elsewhere, or unknown when it could not be found out) and docker_view (same; other, when the daemon
+# saw something else; or unknown, when it could not look).
+probe_docker_locality() {
+  local pull="$1" group="$2" image here daemon directory probe="" nonce="" expected="" seen index=0 mounts=()
+  shift 2
+  docker_kernel=unknown
+  docker_view=unknown
+  image="$(pinned_postgres_image)" || return 0
+  here="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" || return 0
+  daemon="$(probe_container "$pull" --entrypoint cat "$image" /proc/sys/kernel/random/boot_id)" || return 0
+  [[ "$here" =~ ^[0-9a-f-]{36}$ && "$daemon" =~ ^[0-9a-f-]{36}$ ]] || return 0
+  if [[ "$daemon" != "$here" ]]; then
+    docker_kernel=elsewhere
+    return 0
+  fi
+  docker_kernel=this-host
+  for directory in "$@"; do
+    index=$((index + 1))
+    mounts+=(--mount "type=bind,source=${directory},target=/directory-${index},readonly")
+    expected+="$(stat -L -c '%d:%i' -- "$directory" 2>/dev/null)"$'\n' || return 0
+  done
+  if [[ "$group" != - ]]; then
+    probe="$(mktemp -d "${etc_root}/.docker-probe.XXXXXXXX" 2>/dev/null)" || return 0
+    nonce="$(openssl rand -hex 16)"
+    if ! { printf '%s\n' "$nonce" >"$probe/nonce" && chgrp "$group" -- "$probe/nonce" && chmod 640 -- "$probe/nonce"; }; then
+      rm -rf -- "$probe"
+      return 0
+    fi
+    mounts+=(--mount "type=bind,source=${probe},target=/probe,readonly")
+    expected+="0:${group}"$'\n'"${nonce}"$'\n'
+  fi
+  # A mount the daemon cannot make (a path it does not have) fails the container: not seen.
+  seen="$(probe_container "$pull" "${mounts[@]}" --entrypoint sh "$image" -c \
+    'i=0; while [ "$i" -lt "$1" ]; do i=$((i + 1)); stat -c %d:%i "/directory-$i" || exit 1; done
+    [ "$2" = - ] || { stat -c %u:%g /probe/nonce && cat /probe/nonce; }' probe "$index" "$group")" || seen=""
+  [[ -z "$probe" ]] || rm -rf -- "$probe"
+  [[ -n "$seen" ]] || return 0
+  if [[ "$seen"$'\n' == "$expected" ]]; then docker_view=same; else docker_view=other; fi
+}
+
 # Docker's own storage holds the image, the build cache, the database and object storage. It is
 # measured where the daemon keeps it, through a container, which works wherever the daemon runs. A
 # first install builds the image and needs room for it; later runs need room to keep working.
 docker_storage_check() {
   local root free required=8 image
-  # The checkout's own pinned PostgreSQL image, which the installation pulls anyway.
-  image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")"
-  [[ "$image" == postgres:*@sha256:* && "$image" != *$'\n'* ]] || die "compose.yaml names no single pinned PostgreSQL image."
+  image="$(pinned_postgres_image)" || die "compose.yaml names no single pinned PostgreSQL image."
   [[ -z "$(step_recorded_inputs image 2>/dev/null || true)" ]] || required=2
   root="$(docker info --format '{{.DockerRootDir}}')" && [[ "$root" == /* ]] ||
     die "the Docker daemon did not say where it keeps its data."
@@ -2988,6 +3061,7 @@ resources_content() {
     printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
     printf '    deploy:\n      resources:\n        limits:\n          cpus: "%s"\n          memory: %s\n' \
       "${answers[$(limit_key "$service" cpus)]}" "${answers[$(limit_key "$service" memory)]}"
+    [[ "$service" != migrate ]] || report_mount_content
   done
   printf 'volumes:\n'
   for service in postgres-data object-storage-data; do
@@ -3022,6 +3096,9 @@ act_compose() {
     ensure_routing_endpoint
     write_if_changed "$(overlay_file other)" 600 root:root "$(routing_content)"
   fi
+  # Before resources.yaml too: Compose never creates the report's directory, and refuses to start
+  # `migrate` without it.
+  ensure_installation_report
   write_if_changed "$etc_directory/resources.yaml" 600 root:root "$(resources_content)"
 }
 
@@ -3036,6 +3113,7 @@ verify_compose() {
     }; } &&
     cmp -s -- "$etc_directory/compose/compose.yaml" "$checkout/deploy/compose.yaml" &&
     cmp -s -- "$etc_directory/compose/postgres/pg_hba.conf" "$checkout/deploy/postgres/pg_hba.conf" &&
+    [[ -f "$(report_directory)/$REPORT_NAME" ]] &&
     docker compose "${compose_args[@]}" --profile ops config --quiet >/dev/null 2>&1
 }
 
@@ -3232,6 +3310,364 @@ verify_services() {
     { [[ "${answers[PROXY]}" != other ]] || healthy routing; }
 }
 
+# --- Storage encryption (ADR 0102 §16, slice S10c; ADR 0103 §3) ----------------------------------
+# Reported, never required. Every install run inspects, on this host, the storage under each location
+# that holds the installation's data (storage-encryption.sh), just before Doctor, and keeps what it
+# found with when it looked. Nothing about it ever stops an install: a failure or a timeout leaves
+# those locations unjudged, which is reported as cannot be confirmed.
+#
+# Only this host's storage is judged. DOCKER_HOST and DOCKER_CONTEXT may name a daemon on another
+# host, whose paths mean nothing here, however alike they look. A container proves first that the
+# daemon runs on this host's kernel; when it does not, or that cannot be found out, no location is
+# inspected. Docker's own storage is judged only when both volumes are kept by the local driver with no
+# options (which would mount other storage there: NFS, a device, memory), each where Docker's data
+# root says, and a container sees exactly the directories this host does, by device and inode.
+# Otherwise that location is excluded, and reported as unjudged.
+#
+# The installation report (ADR 0102 §3) is rebuilt from that inspection and the independent
+# verifications the operator recorded (`confirm storage-encryption`), by storage-encryption-report.sh,
+# and replaced in one rename. It is mounted read-only into `migrate` alone, through resources.yaml,
+# where Doctor reads it (`storage.encryption`, the last recorded inspection). It holds no path, device
+# or storage identifier, and no secret.
+#
+# A verification is the operator's attestation, bound to this installation, this host (by its
+# machine-id) and the identity of the storage it was recorded against. Once an inspection finds another
+# installation, another host, or other storage, it is void for good, and kept void: it never applies
+# again, even when the earlier storage returns. Only the operator's new attestation (`--replace`)
+# does. A reboot changes none of these. A restore or a recovery voids every one
+# (void_storage_attestations).
+#
+# Every change to what the report says is a transition. From its first write to its last, the report
+# holds no storage-encryption section, and <STATE>/storage-encryption.pending exists, so status and the
+# record say a change is under way. However a transition is interrupted, the report says nothing of
+# storage encryption, which Doctor reports as such, rather than an earlier result; the next one
+# completes it.
+
+readonly STORAGE_ENCRYPTION_LOCATIONS=(docker configuration data audit-key swap)
+readonly STORAGE_VOLUMES=(postgres-data object-storage-data)
+readonly STORAGE_INSPECTION_SECONDS=120
+readonly REPORT_TARGET=/run/ekklesia/report
+readonly REPORT_NAME=installation-report.json
+readonly EMPTY_REPORT='{"format":"ekklesia-installation-report","version":1}'
+# What Doctor's report reader accepts for an operator's own words (installation-report.ts).
+readonly CONFIRMATION_BY_MAX=120
+readonly CONFIRMATION_HOW_MAX=500
+
+storage_inspection_file() { printf '%s/storage-encryption.inspection' "$state_directory"; }
+storage_verifications_file() { printf '%s/storage-encryption.verifications' "$etc_directory"; }
+storage_pending_file() { printf '%s/storage-encryption.pending' "$state_directory"; }
+# Holds the report and nothing else: the directory is what `migrate` mounts, so a replaced report is
+# always seen whole.
+report_directory() { printf '%s/report' "$state_directory"; }
+
+# Doctor's view of the report, in `migrate` alone: it loads module code, so it is given this file and
+# no other part of the installer's state. `migrate` never runs as a service; nothing restarts for it.
+report_mount_content() {
+  printf '    environment:\n      EKKLESIA_INSTALLATION_REPORT_FILE: %s/%s\n' "$REPORT_TARGET" "$REPORT_NAME"
+  printf '    volumes:\n      - type: bind\n        source: %s\n        target: %s\n' "$(report_directory)" "$REPORT_TARGET"
+  printf '        read_only: true\n        bind:\n          create_host_path: false\n'
+}
+
+# valid_operator_text <text> <maximum>: one line of printable ASCII, without spaces at either end.
+valid_operator_text() {
+  ((${#1} >= 1 && ${#1} <= $2)) && [[ "$1" =~ ^[\ -~]+$ && "$1" != " "* && "$1" != *" " ]]
+}
+
+# rendered_value <kind> <lines>: the rest of the first line of that kind.
+rendered_value() {
+  local line
+  while IFS= read -r line; do
+    if [[ "$line" == "$1"$'\t'* ]]; then
+      printf '%s' "${line#*$'\t'}"
+      return 0
+    fi
+  done <<<"$2"
+  return 1
+}
+
+# storage_rendered: the report builder's lines for the last inspection and the recorded verifications,
+# whatever state a transition is in; status 1 when there is no inspection, or it cannot be read.
+storage_rendered() {
+  [[ -f "$(storage_inspection_file)" ]] || return 1
+  without_lock bash "$scripts_directory/storage-encryption-report.sh" "$(storage_inspection_file)" \
+    "$(storage_verifications_file)" 2>/dev/null
+}
+
+# storage_encryption_rendered: the same, as status and the record show it: status 1 too while a
+# transition is under way, or was interrupted.
+storage_encryption_rendered() {
+  [[ ! -e "$(storage_pending_file)" ]] || return 1
+  storage_rendered
+}
+
+# host_identity: this host, as a verification is bound to it: a digest of its machine-id
+# (machine-id(5)), which a reboot keeps and a new system replaces. `unstable` without one. The
+# machine-id itself is never kept.
+host_identity() {
+  local id
+  id="$(cat /etc/machine-id 2>/dev/null)" || id=""
+  if [[ "$id" =~ ^[0-9a-f]{32}$ ]]; then
+    printf 'machine-id:%s' "$id" | digest_of
+  else
+    printf 'unstable'
+  fi
+}
+
+# probe_docker_storage: whether Docker's daemon runs on this host, and where it keeps the
+# installation's storage, proved by what containers see. Sets docker_daemon (this-host, elsewhere or
+# unknown), docker_exclusion (empty when Docker's storage may be judged here; otherwise unsupported, or
+# detection-failed when it could not be found out) and docker_paths (its data root and both volumes,
+# when it may). A daemon on this kernel that sees other storage at the installation's own directories
+# keeps the installation elsewhere too: nothing here is evidence of it.
+probe_docker_storage() {
+  local image root name volume line driver options mountpoint expected seen index=0 mounts=() paths=()
+  docker_daemon=unknown
+  docker_exclusion=detection-failed
+  docker_paths=()
+  image="$(pinned_postgres_image)" || return 0
+  probe_docker_locality never - "$etc_directory" "$state_directory"
+  case "${docker_kernel}/${docker_view}" in
+  this-host/same) ;;
+  elsewhere/* | this-host/other)
+    docker_daemon=elsewhere
+    docker_exclusion=unsupported
+    return 0
+    ;;
+  *) return 0 ;;
+  esac
+  docker_daemon=this-host
+  root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)" && [[ "$root" == /* ]] || return 0
+  for name in "${STORAGE_VOLUMES[@]}"; do
+    volume="${project}_${name}"
+    line="$(docker volume inspect --format $'{{.Driver}}\t{{json .Options}}\t{{.Mountpoint}}' "$volume" 2>/dev/null)" ||
+      return 0
+    IFS=$'\t' read -r driver options mountpoint <<<"$line"
+    if [[ "$driver" != local || ("$options" != null && "$options" != "{}") ||
+      "$mountpoint" != "$root/volumes/$volume/_data" ]]; then
+      docker_exclusion=unsupported
+      return 0
+    fi
+    index=$((index + 1))
+    mounts+=(--mount "type=volume,source=${volume},target=/volume-${index},readonly,volume-nocopy")
+    paths+=("$mountpoint")
+  done
+  seen="$(probe_container never -v "${root}:/docker-root:ro" "${mounts[@]}" --entrypoint stat "$image" \
+    -c '%d:%i' /docker-root /volume-1 /volume-2)" || return 0
+  # A directory here that only shares the daemon's path is other storage: on one kernel, the same
+  # directory has the same device and inode wherever it is seen from.
+  expected="$(stat -c '%d:%i' -- "$root" "${paths[@]}" 2>/dev/null)" || expected=""
+  if [[ -z "$expected" || "$seen" != "$expected" ]]; then
+    docker_exclusion=unsupported
+    return 0
+  fi
+  docker_paths=("$root" "${paths[@]}")
+  docker_exclusion=""
+}
+
+# inspect_storage_encryption: inspects this host's storage under each location, and keeps the header
+# storage-encryption-report.sh reads (when it began, the installation, this host, and each location
+# not inspected, with why) and what storage-encryption.sh printed: nothing more when it did not run or
+# failed.
+inspect_storage_encryption() {
+  local at host output="" id path excluded="" arguments=()
+  at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  host="$(host_identity)"
+  probe_docker_storage
+  if [[ "$docker_daemon" == this-host ]]; then
+    if [[ -n "$docker_exclusion" ]]; then
+      excluded+="excluded"$'\t'"docker"$'\t'"${docker_exclusion}"$'\n'
+    else
+      for path in "${docker_paths[@]}"; do arguments+=(--location docker "$path"); done
+    fi
+    arguments+=(--location configuration "$etc_directory" --location data "$state_directory"
+      --location audit-key "$etc_directory/audit-key")
+    output="$(without_lock timeout "$STORAGE_INSPECTION_SECONDS" bash "$scripts_directory/storage-encryption.sh" "${arguments[@]}" 2>/dev/null)" ||
+      output=""
+  else
+    # The installation's storage is the daemon's host's, not necessarily this one's: nothing here is
+    # evidence of it.
+    for id in "${STORAGE_ENCRYPTION_LOCATIONS[@]}"; do
+      excluded+="excluded"$'\t'"${id}"$'\t'"${docker_exclusion}"$'\n'
+    done
+  fi
+  {
+    printf 'inspected %s\ninstallation %s\nhost %s\n' "$at" "$install_id" "$host"
+    printf '%s' "$excluded"
+    [[ -z "$output" ]] || printf '%s\n' "$output"
+  } | write_file "$(storage_inspection_file)" 600 root:root
+  fault_point storage-encryption inspected
+}
+
+# write_storage_verifications <lines>: the recorded verifications are exactly these; with none, the file
+# is removed.
+write_storage_verifications() {
+  if [[ -n "$1" ]]; then
+    printf '%s' "$1" | write_file "$(storage_verifications_file)" 600 root:root
+  else
+    rm -f -- "$(storage_verifications_file)"
+    sync -- "$etc_directory"
+  fi
+}
+
+# keep_storage_voids [rendered]: the recorded verifications, as the last inspection says they must now
+# be kept: every void it found kept for good, everything else as it was.
+keep_storage_voids() {
+  local rendered line kept=""
+  if (($#)); then rendered="$1"; else rendered="$(storage_rendered)" || return 0; fi
+  while IFS= read -r line; do
+    [[ "$line" != verification$'\t'* ]] || kept+="${line#verification$'\t'}"$'\n'
+  done <<<"$rendered"
+  [[ -n "$kept" ]] || return 0
+  [[ "$(cat -- "$(storage_verifications_file)" 2>/dev/null)"$'\n' != "$kept" ]] || return 0
+  write_storage_verifications "$kept"
+}
+
+# storage_transition_begin: from here until storage_transition_commit, the report says nothing of
+# storage encryption. It is emptied before anything else changes, so no interruption can leave an
+# earlier result in it. The voids an interrupted transition's inspection found are kept first.
+storage_transition_begin() {
+  ensure_directory 755 root:root "$(report_directory)"
+  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$EMPTY_REPORT"
+  printf 'since %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(storage_pending_file)" 600 root:root
+  refresh_record_storage_encryption
+  keep_storage_voids
+}
+
+# storage_transition_commit: completes a transition from the last inspection and the recorded
+# verifications: keeps the voids the inspection found, writes the report from them, then ends. With no
+# usable inspection the report holds no storage-encryption section, which Doctor reports as such.
+storage_transition_commit() {
+  local rendered report=""
+  keep_storage_voids
+  fault_point storage-encryption verified
+  if rendered="$(storage_rendered)"; then report="$(rendered_value report "$rendered")" || report=""; fi
+  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "${report:-$EMPTY_REPORT}"
+  fault_point storage-encryption reported
+  rm -f -- "$(storage_pending_file)"
+  sync -- "$state_directory"
+  refresh_record_storage_encryption
+}
+
+# inspect_and_report_storage_encryption: an install run's inspection, as one transition.
+inspect_and_report_storage_encryption() {
+  storage_transition_begin
+  inspect_storage_encryption
+  storage_transition_commit
+}
+
+# void_storage_attestations <restore|recovery>: voids every recorded verification for good, as one
+# transition. A restore (ADR 0102 S8) or a recovery (S12) calls it once the installation's
+# configuration is back: what was attested of the storage before cannot be known to hold after, so
+# only the operator's new attestation applies again.
+void_storage_attestations() {
+  local reason="$1" line tabs rest kept=""
+  [[ "$reason" == restore || "$reason" == recovery ]] || die "void_storage_attestations: restore or recovery."
+  [[ -f "$(storage_verifications_file)" ]] || return 0
+  storage_transition_begin
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    tabs="${line//[^$'\t']/}"
+    rest="${line#*$'\t'}"
+    if ((${#tabs} == 7)) && [[ "${rest%%$'\t'*}" == recorded ]]; then
+      line="${line%%$'\t'*}"$'\t'"void-${reason}"$'\t'"${rest#*$'\t'}"
+    fi
+    kept+="${line}"$'\n'
+  done <"$(storage_verifications_file)"
+  write_storage_verifications "$kept"
+  storage_transition_commit
+}
+
+# ensure_installation_report: the report's directory, with a report in it, for Compose to mount. Only
+# a transition writes what it says; until the first, it says nothing of storage encryption.
+ensure_installation_report() {
+  ensure_directory 755 root:root "$(report_directory)"
+  [[ -f "$(report_directory)/$REPORT_NAME" ]] ||
+    write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$EMPTY_REPORT"
+}
+
+# refresh_record_storage_encryption: the record's storage-encryption line, rebuilt in place, for a
+# command that resolves nothing else the record holds (`confirm`), and around every transition. The
+# rest is as the last install run wrote it. A record without that line, written before it existed, is
+# left for the next install run.
+refresh_record_storage_encryption() {
+  local record="$state_directory/installation.json" section line content="" found=0
+  [[ -f "$record" ]] || return 0
+  section="$(rendered_value record "$(storage_encryption_rendered || true)" || true)"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == '  "storageEncryption": '* ]]; then
+      line="  \"storageEncryption\": ${section:-null},"
+      found=1
+    fi
+    content+="${line}"$'\n'
+  done <"$record"
+  ((found)) || return 0
+  [[ "$(cat -- "$record")"$'\n' != "$content" ]] || return 0
+  printf '%s' "$content" | write_file "$record" 600 root:root
+}
+
+# What each word the report builder prints means, for status.
+storage_result_words() {
+  case "$1" in
+  detected) printf 'verified, detected' ;;
+  independently-verified) printf 'operator-confirmed' ;;
+  not-encrypted) printf 'not encrypted' ;;
+  *) printf 'cannot be confirmed' ;;
+  esac
+}
+verification_state_words() {
+  case "$1" in
+  applies) printf 'applies: the location is operator-confirmed' ;;
+  void-storage) printf 'void: the storage under it changed, or could not be identified, after it was recorded' ;;
+  void-host) printf 'void: it was recorded on another host' ;;
+  void-installation) printf 'void: it was recorded for another installation' ;;
+  void-restore) printf 'void: the installation was restored after it was recorded' ;;
+  void-recovery) printf 'void: the installation was recovered after it was recorded' ;;
+  inspection-failed) printf 'not applied: the last inspection could not judge the location or this host, or was made before it' ;;
+  not-needed) printf 'not needed: encryption is detected there' ;;
+  *) printf 'a recorded line that is not valid; never applied' ;;
+  esac
+}
+
+# storage_encryption_status: the last recorded inspection, as status shows it.
+storage_encryption_status() {
+  local rendered line kind id result detail identity state at by summary inspected
+  if [[ -e "$(storage_pending_file)" ]]; then
+    say "Storage encryption: a change to what is reported was interrupted, so nothing of it is reported until the next install run, or confirm, completes one (reported, never required)."
+    return 0
+  fi
+  if [[ ! -f "$(storage_inspection_file)" ]]; then
+    say "Storage encryption: not inspected yet; every install run inspects it (reported, never required)."
+    return 0
+  fi
+  if ! rendered="$(storage_encryption_rendered)"; then
+    say "Storage encryption: the last inspection could not be read, so nothing of it is reported; the next install run inspects again."
+    return 0
+  fi
+  inspected="$(head -n 1 -- "$(storage_inspection_file)")"
+  summary="$(rendered_value summary "$rendered" || true)"
+  say "Storage encryption: ${summary//-/ }, as last inspected on ${inspected#inspected } (reported, never required)"
+  while IFS= read -r line; do
+    case "$line" in
+    location$'\t'*)
+      IFS=$'\t' read -r kind id result detail identity <<<"$line"
+      if [[ "$identity" == - && "$detail" == unsupported ]]; then
+        say "  $(printf '%-14s' "$id") $(storage_result_words "$result") (not proven to be this host's storage)"
+      else
+        say "  $(printf '%-14s' "$id") $(storage_result_words "$result") (${detail})"
+      fi
+      ;;
+    confirmation$'\t-\t'*) say "  A recorded verification: $(verification_state_words invalid)" ;;
+    confirmation$'\t'*)
+      IFS=$'\t' read -r kind id state at by _ <<<"$line"
+      say "  Verification of ${id} by ${by}, recorded ${at}: $(verification_state_words "$state")"
+      ;;
+    esac
+  done <<<"$rendered"
+  if [[ "$rendered" == *$'\tvoid-'* ]]; then
+    say "  A void verification never applies again; only a new one replaces it (confirm storage-encryption --replace)."
+  fi
+}
+
 # --- Step: doctor --------------------------------------------------------------------------------
 # Always run: Doctor is how every earlier step is verified once more.
 
@@ -3410,7 +3846,7 @@ command_install() {
     say "Instance ${instance} (installation ${install_id}): checking every step, and finishing any that is not done."
   fi
   step_number=0
-  local step first_install=0
+  local step first_install=0 storage_summary
   [[ -n "$(step_recorded_inputs doctor 2>/dev/null || true)" ]] || first_install=1
   # Held from here to just after the directories step, where the host names are recorded.
   take_hostnames_lock
@@ -3434,7 +3870,16 @@ command_install() {
     superuser-password) run_step "$step" "removing the superuser's network password (remove-superuser-password.sh)" ;;
     services) run_step "$step" "starting every service" ;;
     ingress) run_step "$step" "$(ingress_description)" ;;
-    doctor) run_step "$step" "Doctor" ;;
+    doctor)
+      # Not a step: reported, never required, and never recorded as done.
+      current_step=""
+      say "==> storage encryption: inspecting the storage under each location (reported, never required)"
+      inspect_and_report_storage_encryption
+      write_record
+      storage_summary="$(rendered_value summary "$(storage_encryption_rendered || true)" || true)"
+      say "    Storage encryption: ${storage_summary//-/ }, as inspected at $(head -n 1 -- "$(storage_inspection_file)" | cut -d ' ' -f 2). Doctor shows each location."
+      run_step "$step" "Doctor"
+      ;;
     owner) run_step "$step" "the initial owner (create-initial-owner.js), once Doctor's required checks have passed" ;;
     esac
   done
@@ -3482,6 +3927,8 @@ command_status() {
   say "Steps to do:  ${pending_steps:- none}"
   say "Breach check:  $(recorded_first_use password-breach-check || true) (change it with: ekklesia-install configure --password-breach-check <value>)"
   say "Compose:       docker compose ${compose_args[*]}"
+  say ""
+  storage_encryption_status
   say ""
   compose ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Health}}' 2>/dev/null || true
   if [[ -z "$pending_steps" ]]; then
@@ -3659,6 +4106,116 @@ command_discard() {
   say "Discarded. The image ${image_tag} is kept; remove it with \`docker image rm ${image_tag}\` when nothing uses it."
 }
 
+# confirm storage-encryption: records, replaces or revokes the operator's independent verification of
+# one location's encryption (ADR 0102 §16, ADR 0103 §3; deploy/README.md, "Storage encryption"), such
+# as encryption at rest a hypervisor or a self-encrypting drive provides, which the host cannot see.
+# Attended: only this command, run by a person with their own name and words, records or removes one;
+# nothing replays it, and nothing but a new one (`--replace`) takes the place of a void one. It
+# inspects the host first and binds the verification to this installation, this host and the identity
+# of the storage it finds, so a later change of any voids it. Only a location this host judged and
+# could not confirm (or saw a local disk with no layer on) takes one, and only when its identity and
+# the host's are stable. Each change is one transition (storage_transition_begin).
+command_confirm() {
+  local location="$confirm_location" by="$confirm_by" how="$confirm_how" file rendered line kind id
+  local result detail identity inspected host kept="" existing=0 recorded state
+  [[ "$confirm_subject" == storage-encryption && -n "$location" ]] || usage
+  if ((confirm_revoke)); then
+    [[ -z "$by" && -z "$how" && "$confirm_replace" == 0 ]] || usage
+  else
+    [[ -n "$by" && -n "$how" ]] || usage
+  fi
+  require_root
+  case " ${STORAGE_ENCRYPTION_LOCATIONS[*]} " in
+  *" $location "*) ;;
+  *) die "--location is one of: ${STORAGE_ENCRYPTION_LOCATIONS[*]}. The backup share is never inspected from this host." ;;
+  esac
+  if ((!confirm_revoke)); then
+    valid_operator_text "$by" "$CONFIRMATION_BY_MAX" ||
+      die "--by is one line of printable ASCII, at most ${CONFIRMATION_BY_MAX} characters, with no space at either end."
+    valid_operator_text "$how" "$CONFIRMATION_HOW_MAX" ||
+      die "--how is one line of printable ASCII, at most ${CONFIRMATION_HOW_MAX} characters, with no space at either end."
+  fi
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  file="$(storage_verifications_file)"
+  if [[ -f "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" != "$location"$'\t'* ]] || existing=1
+    done <"$file"
+  fi
+
+  if ((confirm_revoke)); then
+    ((existing)) || die "no independent verification of ${location} is recorded; nothing was changed."
+    storage_transition_begin
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ -z "$line" || "$line" == "$location"$'\t'* ]] || kept+="${line}"$'\n'
+    done <"$file"
+    write_storage_verifications "$kept"
+    storage_transition_commit
+    say "The independent verification of ${location} is revoked. Doctor reports the location as the last inspection found it."
+    return 0
+  fi
+  ((existing == 0 || confirm_replace)) ||
+    die "an independent verification of ${location} is already recorded, void or not. Replace it with --replace, or remove it with --revoke; nothing was changed."
+
+  say "Inspecting the storage under each location on this host."
+  storage_transition_begin
+  inspect_storage_encryption
+  # Whatever follows, the transition completes with this inspection, and the voids it finds.
+  rendered="$(storage_rendered)" || refuse_confirmation "the inspection could not be read"
+  keep_storage_voids "$rendered"
+  inspected="$(sed -n 1p -- "$(storage_inspection_file)")"
+  inspected="${inspected#inspected }"
+  host="$(sed -n 3p -- "$(storage_inspection_file)")"
+  host="${host#host }"
+  while IFS=$'\t' read -r kind id result detail identity; do
+    [[ "$kind" == location && "$id" == "$location" ]] && break
+  done <<<"$rendered"
+  [[ "$kind" == location && "$id" == "$location" ]] || refuse_confirmation "the inspection did not report ${location}"
+  case "$detail" in
+  dm-crypt | zfs-native | memory-only | swap-off | several)
+    refuse_confirmation "encryption is detected under ${location} (${detail}); there is nothing to verify independently"
+    ;;
+  esac
+  if [[ "$identity" == - && "$detail" == unsupported ]]; then
+    refuse_confirmation "the storage under ${location} could not be proved to be this host's (Docker's daemon runs elsewhere, or a volume is kept by another driver, or with options), so a verification cannot be bound to it"
+  fi
+  [[ "$identity" != - ]] ||
+    refuse_confirmation "the storage under ${location} could not be inspected from here (${detail}), so a verification cannot be bound to it"
+  [[ "$identity" == sha256:* ]] ||
+    refuse_confirmation "the storage under ${location} has no stable identity (deploy/README.md, \"Storage encryption\"): a verification bound to it could not tell when the storage changes"
+  [[ "$host" == sha256:* ]] ||
+    refuse_confirmation "this host has no stable identity (/etc/machine-id), so a verification could not tell when the installation is on another host"
+
+  kept=""
+  while IFS= read -r line; do
+    [[ "$line" != verification$'\t'* || "$line" == verification$'\t'"$location"$'\t'* ]] ||
+      kept+="${line#verification$'\t'}"$'\n'
+  done <<<"$rendered"
+  write_storage_verifications "${kept}${location}"$'\t'"recorded"$'\t'"${install_id}"$'\t'"${host}"$'\t'"${identity}"$'\t'"${inspected}"$'\t'"${by}"$'\t'"${how}"$'\n'
+  storage_transition_commit
+  recorded="$(storage_encryption_rendered)" || die "the recorded verification could not be read back."
+  state=""
+  while IFS=$'\t' read -r kind id result _; do
+    [[ "$kind" == confirmation && "$id" == "$location" ]] && state="$result"
+  done <<<"$recorded"
+  [[ "$state" == applies ]] ||
+    die "the verification of ${location} was recorded, but does not apply ($(verification_state_words "${state:-invalid}")). Revoke it with --revoke."
+  say "Recorded: ${location} is independently verified by ${by}, as of ${inspected}. How: ${how}"
+  say "This is your attestation; Ekklesia has not checked it. Doctor shows the location as operator-confirmed while"
+  say "the storage under it, this host and this installation stay as they were inspected now: a change of any"
+  say "voids it for good, and a reboot does not."
+}
+
+# refuse_confirmation <why>: completes the transition confirm began, with its fresh inspection, and
+# records nothing.
+refuse_confirmation() {
+  storage_transition_commit
+  die "$1; nothing was recorded."
+}
+
 # --- Main ----------------------------------------------------------------------------------------
 
 # configure --password-breach-check <value>: the one explicit way to change the breach check
@@ -3730,6 +4287,10 @@ main() {
   shift
   case "$command" in
   install | status | discard | configure) ;;
+  confirm)
+    [[ "${1-}" == storage-encryption ]] || usage
+    shift
+    ;;
   upgrade | rollback | backup | restore | fence | rotate | keys)
     printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
     exit 64
@@ -3739,6 +4300,13 @@ main() {
   esac
   confirm_name=""
   configure_breach_check=""
+  confirm_subject=""
+  confirm_location=""
+  confirm_by=""
+  confirm_how=""
+  confirm_replace=0
+  confirm_revoke=0
+  [[ "$command" != confirm ]] || confirm_subject=storage-encryption
   while (($# > 0)); do
     option="$1"
     case "$option" in
@@ -3762,6 +4330,23 @@ main() {
       configure_breach_check="$2"
       shift
       ;;
+    --location | --by | --how)
+      [[ "$command" == confirm && $# -ge 2 ]] || usage
+      case "$option" in
+      --location) confirm_location="$2" ;;
+      --by) confirm_by="$2" ;;
+      --how) confirm_how="$2" ;;
+      esac
+      shift
+      ;;
+    --replace)
+      [[ "$command" == confirm ]] || usage
+      confirm_replace=1
+      ;;
+    --revoke)
+      [[ "$command" == confirm ]] || usage
+      confirm_revoke=1
+      ;;
     *) usage ;;
     esac
     shift
@@ -3779,6 +4364,7 @@ main() {
   status) command_status ;;
   discard) command_discard ;;
   configure) command_configure ;;
+  confirm) command_confirm ;;
   esac
 }
 

@@ -192,6 +192,8 @@ sudo deploy/ekklesia-install install --answers answers.env               # asks 
 printf '%s' "$PASSWORD" | sudo deploy/ekklesia-install install --answers answers.env  # unattended
 sudo deploy/ekklesia-install status --instance main
 sudo deploy/ekklesia-install configure --instance main --password-breach-check off
+sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
+  --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
 ```
 
@@ -300,6 +302,7 @@ secret.
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
 | `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 
@@ -377,14 +380,112 @@ use, with
   compose/                    the copy of compose.yaml and postgres/pg_hba.conf
   compose.env  resources.yaml Compose's settings, and the limits and labels
   composition                 the commit it is a development build of
+  storage-encryption.verifications   recorded independent verifications, root, 600, when any
 <STATE_ROOT>/<instance>/      root, 700
   .ekklesia-installation
-  installation.json           the record: paths, composition, limits, steps, history; no secret
+  installation.json           the record: paths, composition, limits, storage encryption, steps,
+                              history; no secret
+  storage-encryption.inspection      the last inspection, and when, root, 600
+  storage-encryption.pending         only while the report is being changed, root, 600
+  report/installation-report.json    what Doctor reads, root, 644; mounted read-only into migrate
   steps/  logs/               what is done, and each step's output
   modules/  audit/            module storage, and the audit directory
 ```
 
 `status` prints the Compose command for running anything by hand: always pass all of its arguments.
+
+#### Storage encryption
+
+Every install run checks, on this host, whether the storage under each location that holds the
+installation's data is encrypted (ADR 0102 §16). It runs just before Doctor. **It is reported, never
+required:** nothing about it stops an install, and no installation is required to have it. (The
+maintainer's own deployment does require it, as that deployment's gate, checked from a fresh report
+at its exit proof: 0102 decision C1.)
+
+| Location | What it covers |
+| --- | --- |
+| `docker` | Docker's data root, and the database's and object storage's volumes wherever they are |
+| `configuration` | `<ETC_ROOT>/<instance>`: every secret, and the TLS keys |
+| `data` | `<STATE_ROOT>/<instance>`: module storage, the audit directory, and later backup staging |
+| `audit-key` | The audit signing key's directory |
+| `swap` | All swap. Swap that is off counts as encrypted |
+| `backup-share` | Never inspected from this host. It holds only restic's ciphertext; until backups exist, it is reported as not configured |
+
+Each location gets one result:
+- **detected:** the host sees encryption under every path, all the way down to every disk. That
+  means dm-crypt with a real cipher, ZFS native encryption with its key loaded, or memory;
+- **not encrypted:** a local disk with no encryption layer, on a host with no sign of a hypervisor;
+- **cannot be confirmed:** anything else. This covers a disk inside a virtual machine (the hypervisor
+  may encrypt beneath it), network storage, and anything unreadable or not understood. It also covers
+  a check run inside a container, which can't see the host's storage.
+
+A child is never taken to be encrypted because its parent is, and partial evidence is never
+*detected*: a filesystem with a device missing is not judged by the devices that are there. The
+summary is the weakest local result.
+
+**Only this host's storage.** `DOCKER_HOST` or `DOCKER_CONTEXT` may name a Docker daemon on another
+machine, whose paths mean nothing on this one, however alike they look. So before it inspects
+anything, the installer starts short containers, with no network, no capabilities and nothing
+writable, to check that the daemon runs on this host's kernel and sees the installation's
+configuration and data directories as this host does. This is the same check `PROXY=other` makes
+before it trusts the daemon (below), without the file that one writes. If it doesn't, or that can't
+be found out, no location is inspected: each is reported as *cannot be confirmed*. Docker's own
+storage is inspected only when both volumes use Docker's `local` driver with no options (options
+would mount other storage there, such as NFS or a device), each lies under Docker's data root, and
+a container sees exactly the directories this host does. Otherwise `docker` is reported as *cannot
+be confirmed* and *not proven to be this host's storage*.
+
+**Where it goes.** The installer keeps the inspection in
+`<STATE_ROOT>/<instance>/storage-encryption.inspection`, with its time, the installation and this
+host. It puts the results and that time in the record, and writes the installation report. The
+report is a credential-free file holding results only: no path, device or storage identifier. It is
+replaced whole on every run. While the installer changes what it says, the report says nothing of
+storage encryption, and Doctor says so. If that change is interrupted, it stays that way, and
+`status` says so, until the next install run, or `confirm`, completes one: an earlier result never
+stands in for it. Only `migrate` mounts
+it, read-only, through `resources.yaml`, so Doctor's `storage.encryption` lists each location. Doctor
+never looks at the host itself: it says it is showing the last recorded inspection, and when that
+was. It passes only when every local location is confirmed; otherwise it shows a warning, never a
+failure. `status` shows each location too. A manual deployment has no report, so Doctor skips the
+check there. To see the result on such a host, run `sudo bash deploy/scripts/storage-encryption.sh
+--location data /var/lib/ekklesia`, with a `--location` for each path.
+
+**Recording an independent verification.** Some encryption can't be seen from the host: a
+hypervisor's encryption at rest, or a self-encrypting drive. Once you've verified it outside the
+machine, record it:
+
+```sh
+sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
+  --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
+sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
+  --by "A. Operator" --how "Checked again after the move" --replace
+sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data --revoke
+```
+
+- **It is your attestation; Ekklesia has not checked it.** Doctor shows the location as
+  *operator-confirmed*, with who verified it, how and when.
+- **Only this command records or removes one.** Nothing replays it, and an existing one is replaced
+  only with `--replace`. `--by` and `--how` are one line of printable ASCII each, at most 120 and
+  500 characters.
+- **It first inspects the host again.** A verification is accepted only for a location the host
+  judged and couldn't confirm, or found on a local disk with no layer. A location where encryption is
+  detected doesn't need one. A location the host couldn't judge, for example from inside a container,
+  or storage not proven to be this host's, can't take one.
+- **It is bound to this installation, this host and the storage it was recorded against.** Each
+  inspection identifies a location's storage by identifiers the storage itself carries: a
+  filesystem's UUID, a device-mapper device's or RAID array's UUID, a partition's PARTUUID, a ZFS
+  pool's GUID, a disk's WWID or serial. It never uses a kernel device name. It identifies the host by
+  a digest of its machine-id (`/etc/machine-id`), never the machine-id itself. These survive a
+  reboot. Moving the location, a new filesystem or disk under it, another host (a copied
+  configuration, or a move), or another installation changes them, and the verification is then
+  **void**. A location whose storage lacks any of those identifiers, or a host without a machine-id,
+  can't take a verification.
+- **A void verification is void for good.** It is kept as void, and never applies again, even when
+  the earlier storage or host returns: only a new verification, recorded in person with
+  `--replace`, does. A restore or a recovery voids every verification in the same way. Nor is one
+  applied over an inspection that failed. It stays recorded, and `status` says why it doesn't
+  apply, until you replace or revoke it. Verifications are kept in
+  `<ETC_ROOT>/<instance>/storage-encryption.verifications`.
 
 #### Discard
 
@@ -1513,9 +1614,10 @@ a proxy that runs in Docker.
 
 **The Docker daemon must run on this host.** The routing service's directory is bound into its
 container, and the socket it makes there is checked by numeric owner and group. So the installer
-proves, before anything is made, that the daemon sees this host's files with this host's ids: a file
-it writes, with the group's id, must read back the same through a bind mount. A remote daemon
-(`DOCKER_HOST` elsewhere), or one remapping ids, is refused.
+proves, before anything is made, that the daemon sees this host's files with this host's ids: the
+daemon's kernel must be this host's, and a file it writes, with the group's id, must read back the
+same through a bind mount. A remote daemon (`DOCKER_HOST` elsewhere), or one remapping ids, is
+refused. The storage-encryption check uses the same probe ([Storage encryption](#storage-encryption)).
 
 **`PROXY_GROUP` is trusted-proxy authority.**
 - Every process that runs as a member of the group can open the socket, and is believed when it
