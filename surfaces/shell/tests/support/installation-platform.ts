@@ -33,7 +33,8 @@ export interface CannedAnswer {
   readonly body?: unknown;
   /** Apply the change first, then answer with this: a commit the client never hears about. */
   readonly afterChange?: boolean;
-  /** Never answer: a lost connection, as far as the page can tell. */
+  /** Never answer: a lost connection, as far as the page can tell. With `afterChange`, the change is
+   * made first, and only its answer is lost. */
   readonly reject?: boolean;
   /** Held until the test releases it; with no `body`, then answered as the fake would. */
   readonly hold?: Promise<void>;
@@ -153,7 +154,7 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
         if (answer?.hold !== undefined) {
           await answer.hold;
         }
-        if (answer?.reject) {
+        if (answer?.reject && !answer.afterChange) {
           throw new TypeError("network down");
         }
         // Held with no answer of its own: once released, the fake's own answer.
@@ -162,6 +163,9 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
           return Response.json(answer.body ?? {}, { status: answer.status });
         }
         const result = respond(method, parsed, body, headers.get("content-type"));
+        if (answer?.afterChange && answer.reject) {
+          throw new TypeError("network down");
+        }
         if (answer?.afterChange) {
           return answer.body === undefined
             ? new Response("<html>Bad gateway</html>", { status: answer.status })

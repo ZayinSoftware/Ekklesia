@@ -18,6 +18,7 @@ import {
   actionFailure,
   type FailureCopy,
   failureOf,
+  type SharedIdentity,
   useIdentitySettings,
 } from "./identity-settings.js";
 import { SETTINGS_SECTION_COPY } from "./settings-catalog.js";
@@ -46,8 +47,10 @@ const NAME_REFUSAL: Readonly<Record<string, string>> = Object.freeze({
 export interface GeneralSettingsPageProps {
   readonly config: EkklesiaHostConfig;
   readonly back: PageHeaderBack;
-  /** Every settings the page reads or saves: the shell shows the newer name at once. */
-  readonly onSettingsSeen: (settings: InstallationSettings) => void;
+  /** The shell's identity: every settings the page reads or saves goes to it, so it shows the newer
+   * name at once, and it reads the settings after a save whose outcome isn't known, even once the
+   * owner has left this page. */
+  readonly identity: SharedIdentity;
 }
 
 /** What the page last told the owner, after an action of theirs. A saved name is shown only while the
@@ -167,7 +170,7 @@ function NameForm(props: {
 
 export function GeneralSettingsPage(props: GeneralSettingsPageProps): ReactElement {
   const { config } = props;
-  const { adopt, reload, state } = useIdentitySettings(config, props.onSettingsSeen);
+  const { adopt, recover, retry, state } = useIdentitySettings(config, props.identity);
   const [outcome, setOutcome] = useState<Outcome | undefined>(undefined);
   const outcomeRef = useRef<HTMLDivElement>(null);
   const focusOutcome = useRef(false);
@@ -184,11 +187,11 @@ export function GeneralSettingsPage(props: GeneralSettingsPageProps): ReactEleme
     setOutcome(next);
   };
 
+  // Also called once the page is gone, for a save answered after the owner left: nothing shows
+  // here then, but an outcome that isn't known is still read for, by the shell.
   const failed = (copy: ActionFailure): void => {
     show(copy.uncertain ? { copy, kind: "uncertain" } : { copy, kind: "failed" });
-    if (copy.reload) {
-      reload();
-    }
+    recover(copy);
   };
 
   const view = state.kind === "ready" ? state.view : undefined;
@@ -241,7 +244,7 @@ export function GeneralSettingsPage(props: GeneralSettingsPageProps): ReactEleme
       {state.kind === "failed" ? (
         <ErrorState
           actions={
-            <Button data-testid="general-retry" onClick={reload}>
+            <Button data-testid="general-retry" onClick={retry}>
               Retry
             </Button>
           }

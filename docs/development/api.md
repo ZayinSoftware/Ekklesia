@@ -1139,9 +1139,13 @@ failure the client reports carries only the status, the server's code and its re
 caught cause, and the pages put each refusal in words. Only an explicit list of status and code pairs
 (`identity-settings.ts`), each a refusal the routes above make before writing anything, says that
 nothing changed. Anything else, a `4xx` with a code not on the list included, as well as no answer,
-an unreadable `2xx`, a `5xx`, or a proxy's page, is reported as possibly made: the page shows nothing
-that could change anything, reads the settings again, and offers only Retry if that read fails. A
-notice that a change was saved is shown only while the page shows the revision it was about.
+an unreadable `2xx`, a `5xx`, or a proxy's page, is reported as possibly made, and the shell, not
+the page, reads the settings again (`useSharedIdentity`). That read outlives the page, so it happens
+even when the owner has left the page before the answer was lost: until it answers, whichever of
+General and Branding shows, or is opened next, shows nothing that could change anything, and offers
+only Retry if it fails; its settings reach the sidebar and the tab title wherever the owner is. The
+page that made the change is never brought back. A notice that a change was saved is shown only
+while the page shows the revision it was about.
 
 `apps/api/tests/installation-routes.test.ts` covers each answer with a fake store and, composed
 into the whole app, CORS across origins; `apps/api/tests/installation-http.integration.ts` runs the

@@ -29,6 +29,7 @@ import {
   actionFailure,
   type FailureCopy,
   failureOf,
+  type SharedIdentity,
   useIdentitySettings,
 } from "./identity-settings.js";
 import { SETTINGS_SECTION_COPY, settingsSectionDestination } from "./settings-catalog.js";
@@ -87,8 +88,10 @@ export interface BrandingSettingsPageProps {
   readonly config: EkklesiaHostConfig;
   readonly back: PageHeaderBack;
   readonly history: HostHistory;
-  /** Every settings the page reads or saves: the shell shows the newer logo and sidebar choice at once. */
-  readonly onSettingsSeen: (settings: InstallationSettings) => void;
+  /** The shell's identity: every settings the page reads or saves goes to it, so it shows the newer
+   * logo and sidebar choice at once, and it reads the settings after a change whose outcome isn't
+   * known, even once the owner has left this page. */
+  readonly identity: SharedIdentity;
 }
 
 type Busy = "upload" | "remove" | "sidebar";
@@ -189,7 +192,7 @@ function SidebarForm(props: {
 
 export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactElement {
   const { config } = props;
-  const { adopt, reload, state } = useIdentitySettings(config, props.onSettingsSeen);
+  const { adopt, recover, retry, state } = useIdentitySettings(config, props.identity);
   const [outcome, setOutcome] = useState<Outcome | undefined>(undefined);
   const [busy, setBusy] = useState<Busy | undefined>(undefined);
   const [logoError, setLogoError] = useState<string | undefined>(undefined);
@@ -238,16 +241,20 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
       }
     } catch (caught) {
       const failure = failureOf(caught);
-      if (mounted.current && !refused(failure)) {
-        const copy: ActionFailure = actionFailure(
-          failure,
-          action === "remove" ? "remove-logo" : action,
-        );
-        show(copy.uncertain ? { copy, kind: "uncertain" } : { copy, kind: "failed" });
-        if (copy.reload) {
-          reload();
-        }
+      // A refusal of the file is named on the file, while the page shows it.
+      if (mounted.current && refused(failure)) {
+        return;
       }
+      const copy: ActionFailure = actionFailure(
+        failure,
+        action === "remove" ? "remove-logo" : action,
+      );
+      if (mounted.current) {
+        show(copy.uncertain ? { copy, kind: "uncertain" } : { copy, kind: "failed" });
+      }
+      // Even once the page is gone: an outcome that isn't known is read for by the shell, and
+      // whichever page shows by then waits for that read.
+      recover(copy);
     } finally {
       if (mounted.current) {
         setBusy(undefined);
@@ -366,7 +373,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
       {state.kind === "failed" ? (
         <ErrorState
           actions={
-            <Button data-testid="branding-retry" onClick={reload}>
+            <Button data-testid="branding-retry" onClick={retry}>
               Retry
             </Button>
           }

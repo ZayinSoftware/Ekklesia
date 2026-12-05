@@ -78,6 +78,7 @@ import { GeneralSettingsPage } from "./GeneralSettingsPage.js";
 import { ModuleUnavailablePage, NotFoundPage, OverviewPage } from "./HostPages.js";
 import type { HostHistory } from "./host-history.js";
 import { createBrowserHostViewport, type HostViewport } from "./host-viewport.js";
+import { type SharedIdentity, useSharedIdentity } from "./identity-settings.js";
 import { LoginForm } from "./LoginForm.js";
 import { ModuleUiFrame } from "./ModuleUiFrame.js";
 import { createModuleUiNavigation } from "./module-ui-navigation.js";
@@ -269,8 +270,9 @@ function SettingsPageView(props: {
   readonly history: HostHistory;
   readonly onRetry: () => void;
   readonly onNavigationChanged: () => void;
-  /** General or Branding read or saved the church's identity: the shell shows what is newer at once. */
-  readonly onSettingsSeen: (settings: InstallationSettings) => void;
+  /** What General and Branding share with the shell: what they read or save, and the shell's own
+   * read after a change whose outcome isn't known. */
+  readonly identity: SharedIdentity;
   readonly returnTo: SettingsReturn;
   readonly access: (settings: DashboardSettings) => AccessEnvironment;
   readonly settings: DashboardSettings | undefined;
@@ -416,14 +418,14 @@ function SettingsPageView(props: {
         <GeneralSettingsPage
           back={settingsBack(history, returnTo)}
           config={config}
-          onSettingsSeen={props.onSettingsSeen}
+          identity={props.identity}
         />
       ) : page.section === "branding" ? (
         <BrandingSettingsPage
           back={settingsBack(history, returnTo)}
           config={config}
           history={history}
-          onSettingsSeen={props.onSettingsSeen}
+          identity={props.identity}
         />
       ) : page.section === "navigation" ? (
         <NavigationSettingsPage
@@ -605,6 +607,10 @@ export function HostApp(props: HostAppProps): ReactElement {
   const seeSettings = useCallback((settings: InstallationSettings): void => {
     setIdentityShown((shown) => reconcileIdentity(shown, settings));
   }, []);
+  // After a change whose outcome isn't known, the shell reads the settings itself, so leaving the
+  // page that made it can't leave the sidebar, the tab title, or the other page showing older ones.
+  const sharedIdentity = useSharedIdentity(props.config, seeSettings);
+  const { clear: clearIdentityCheck } = sharedIdentity;
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const activeTransitionRef = useRef<AbortController | undefined>(undefined);
   const revalidationRef = useRef<AbortController | undefined>(undefined);
@@ -819,6 +825,8 @@ export function HostApp(props: HostAppProps): ReactElement {
 
   const signOut = useCallback(async (): Promise<void> => {
     const { controller, generation } = beginTransition();
+    // A read of the church's settings for a change whose outcome wasn't known ends with the session.
+    clearIdentityCheck();
     // The authenticated subtree disappears before the request starts. That synchronously schedules
     // ModuleUiFrame cleanup, which invokes the module's unmount and closes its realtime subscriptions.
     setState({ status: "signing-out" });
@@ -848,7 +856,7 @@ export function HostApp(props: HostAppProps): ReactElement {
         activeTransitionRef.current = undefined;
       }
     }
-  }, [appearance, beginTransition, config, isCurrent]);
+  }, [appearance, beginTransition, clearIdentityCheck, config, isCurrent]);
 
   const onAuthorizationResponse = useCallback(
     (status: 401 | 403): void => {
@@ -1130,7 +1138,7 @@ export function HostApp(props: HostAppProps): ReactElement {
             history={history}
             settings={bootstrap.settings === "unavailable" ? undefined : bootstrap.settings}
             onNavigationChanged={refreshNavigation}
-            onSettingsSeen={seeSettings}
+            identity={sharedIdentity}
             onRetry={retryBootstrap}
             page={settingsPage}
             returnTo={{

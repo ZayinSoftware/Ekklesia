@@ -799,3 +799,190 @@ describe("the Settings landing page", () => {
     expect(platform.calls.filter((call) => call.path.endsWith("/settings"))).toHaveLength(0);
   });
 });
+
+describe("a change whose answer is lost after the owner left its page", () => {
+  /** A promise the test settles, to let something held reach the page. */
+  function later(): { readonly promise: Promise<void>; readonly release: () => Promise<void> } {
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((settled) => {
+      resolve = settled;
+    });
+    return {
+      promise,
+      release: () =>
+        act(async () => {
+          resolve();
+          await settle();
+        }),
+    };
+  }
+
+  /** The buttons on a page, by their words. */
+  function buttons(page: string): (string | null)[] {
+    return [...required(page).querySelectorAll("button")].map((button) => button.textContent);
+  }
+
+  function settingsReads(platform: InstallationPlatform): number {
+    return platform.calls.filter((call) => call.path === "/api/v1/installation/settings").length;
+  }
+
+  /**
+   * Saves a name on General that the server makes only once `commit` is released, and whose answer
+   * is then lost; and goes to Branding while it is on its way.
+   */
+  async function saveNameThenOpenBranding(platform: InstallationPlatform) {
+    const commit = later();
+    platform.answerNext("PUT /api/v1/installation/settings/name", {
+      afterChange: true,
+      hold: commit.promise,
+      reject: true,
+      status: 0,
+    });
+    await typeName(NAME);
+    await saveName();
+    expect(required("general-name-save").textContent).toBe("Saving…");
+
+    await click("select-settings-branding");
+    // Branding read the settings before the name was made: no name yet, and every control.
+    expect(required("branding-no-name")).not.toBeNull();
+    expect(query("branding-sidebar-save")).not.toBeNull();
+    expect(sidebarCard()).toBeUndefined();
+    return commit;
+  }
+
+  it("General's name: Branding offers no change until a new read, and then shows it, as the shell does", async () => {
+    const { platform, titles } = await render("/settings/general", { sidebar: "name" });
+    const commit = await saveNameThenOpenBranding(platform);
+    const read = later();
+    platform.answerNext("GET /api/v1/installation/settings", { hold: read.promise, status: 200 });
+
+    await commit.release();
+
+    expect(platform.state().name).toBe(NAME);
+    // The outcome isn't known: Branding hides every control until the settings are read again.
+    expect(query("branding-sidebar")).toBeNull();
+    expect(query("branding-logo-choose")).toBeNull();
+    expect(buttons("settings-section-branding")).toEqual([]);
+    // General isn't brought back to say so.
+    expect(query("settings-section-general")).toBeNull();
+    expect(query("general-action-uncertain")).toBeNull();
+
+    await read.release();
+
+    expect(query("branding-no-name")).toBeNull();
+    expect(query("branding-sidebar-save")).not.toBeNull();
+    expect(sidebarCard()).toEqual({ name: NAME });
+    expect(titles.at(-1)).toBe(`Branding settings · ${NAME}`);
+    // General's read, Branding's, and the one after the lost answer.
+    expect(settingsReads(platform)).toBe(3);
+    expect(writes(platform)).toHaveLength(1);
+  });
+
+  it("General's name: when that read fails, Branding offers only Retry, which shows the name", async () => {
+    const { platform, titles } = await render("/settings/general", { sidebar: "name" });
+    const commit = await saveNameThenOpenBranding(platform);
+    platform.answerNext("GET /api/v1/installation/settings", {
+      body: { code: "INSTALLATION_READ_FAILED" },
+      status: 503,
+    });
+
+    await commit.release();
+
+    expect(required("settings-section-branding").textContent).toContain(
+      "Branding could not be loaded",
+    );
+    expect(buttons("settings-section-branding")).toEqual(["Retry"]);
+    expect(sidebarCard()).toBeUndefined();
+
+    await click("branding-retry");
+
+    expect(query("branding-no-name")).toBeNull();
+    expect(query("branding-sidebar-save")).not.toBeNull();
+    expect(sidebarCard()).toEqual({ name: NAME });
+    expect(titles.at(-1)).toBe(`Branding settings · ${NAME}`);
+  });
+
+  it("Branding's sidebar choice: General offers no change until a new read, and the shell then hides the card", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const commit = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      afterChange: true,
+      hold: commit.promise,
+      reject: true,
+      status: 0,
+    });
+    await chooseSidebar("hidden");
+    await click("branding-sidebar-save");
+    expect(required("branding-sidebar-save").textContent).toBe("Saving…");
+
+    await click("select-settings-general");
+    expect(query("general-name-form")).not.toBeNull();
+    expect(sidebarCard()).toEqual({ name: NAME });
+    const read = later();
+    platform.answerNext("GET /api/v1/installation/settings", { hold: read.promise, status: 200 });
+
+    await commit.release();
+
+    expect(platform.state().sidebar).toBe("hidden");
+    expect(query("general-name-form")).toBeNull();
+    expect(buttons("settings-section-general")).toEqual([]);
+    expect(query("settings-section-branding")).toBeNull();
+
+    await read.release();
+
+    expect(query("general-name-form")).not.toBeNull();
+    expect(sidebarCard()).toBeUndefined();
+    expect(query("shell-brand")).toBeNull();
+  });
+
+  it("the shell still reads for it once the owner has left Settings, and the sidebar shows the name", async () => {
+    const { platform, titles } = await render("/settings/general", { sidebar: "name" });
+    const commit = later();
+    platform.answerNext("PUT /api/v1/installation/settings/name", {
+      afterChange: true,
+      hold: commit.promise,
+      reject: true,
+      status: 0,
+    });
+    await typeName(NAME);
+    await saveName();
+    await click("select-overview");
+    expect(sidebarCard()).toBeUndefined();
+
+    await commit.release();
+
+    expect(sidebarCard()).toEqual({ name: NAME });
+    expect(titles.at(-1)).toMatch(new RegExp(` · ${NAME}$`, "u"));
+    expect(settingsReads(platform)).toBe(2);
+  });
+
+  it("a page opened after that read failed reads again before it offers a change", async () => {
+    const { history, platform } = await render("/settings/general", { sidebar: "name" });
+    const commit = later();
+    platform.answerNext("PUT /api/v1/installation/settings/name", {
+      afterChange: true,
+      hold: commit.promise,
+      reject: true,
+      status: 0,
+    });
+    platform.answerNext("GET /api/v1/installation/settings", {
+      body: { code: "INSTALLATION_READ_FAILED" },
+      status: 503,
+    });
+    await typeName(NAME);
+    await saveName();
+    await click("select-overview");
+
+    await commit.release();
+    expect(sidebarCard()).toBeUndefined();
+
+    await act(async () => {
+      history.push("/settings/branding");
+      await settle();
+    });
+
+    expect(query("branding-no-name")).toBeNull();
+    expect(query("branding-sidebar-save")).not.toBeNull();
+    expect(sidebarCard()).toEqual({ name: NAME });
+  });
+});

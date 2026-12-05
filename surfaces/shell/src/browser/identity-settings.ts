@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
   HostInstallationError,
@@ -17,6 +17,10 @@ import {
  * this shell doesn't know can follow a change the server already committed, so the page says it
  * isn't known, shows nothing that could change anything, and reads the settings again before
  * offering another change. If that read fails, it offers only Retry.
+ *
+ * That read is the shell's (`useSharedIdentity`), not the page's: the owner may have left the page
+ * before the answer was lost, and whichever of the two pages shows by then, or is opened next, waits
+ * for it before offering a change. The page that made the change is never brought back.
  */
 
 export type IdentitySettingsState =
@@ -131,13 +135,130 @@ export function actionFailure(failure: InstallationFailure, action: IdentityActi
   };
 }
 
+/** Why the settings couldn't be read: not this person's to read, or anything else. */
+function unreadable(error: unknown): IdentitySettingsState {
+  const failure = failureOf(error);
+  return failure.status === 403 && failure.code === "AUTHORIZATION_DENIED"
+    ? { kind: "denied" }
+    : { kind: "failed" };
+}
+
+/**
+ * The newer of each field of two settings, by its revision. Each field keeps its own revision, so a
+ * change made from what this shows still names the revision of the value it shows, and an older
+ * answer never puts back an older value.
+ */
+export function newestSettings(
+  mine: InstallationSettings,
+  theirs: InstallationSettings,
+): InstallationSettings {
+  const name = theirs.nameRevision >= mine.nameRevision ? theirs : mine;
+  const logo = theirs.logoRevision >= mine.logoRevision ? theirs : mine;
+  const sidebar = theirs.sidebarRevision >= mine.sidebarRevision ? theirs : mine;
+  return {
+    logo: logo.logo,
+    logoRevision: logo.logoRevision,
+    name: name.name,
+    nameRevision: name.nameRevision,
+    sidebar: sidebar.sidebar,
+    sidebarRevision: sidebar.sidebarRevision,
+  };
+}
+
+/**
+ * The shell's own read of the settings after a change whose outcome isn't known. `state` is
+ * `undefined` until there has been one, and while it is under way or has failed, neither page offers
+ * a change.
+ */
+export interface IdentityCheck {
+  /** Counts the reads; each is newer than the last. */
+  readonly id: number;
+  readonly state: IdentitySettingsState | undefined;
+}
+
+/** What the shell shares with Settings → General and Branding, whichever of them is showing. */
+export interface SharedIdentity {
+  /** Every settings a page read or a change answered with: the shell shows what is newer, field by
+   * field (`reconcileIdentity`). */
+  readonly seen: (settings: InstallationSettings) => void;
+  readonly check: IdentityCheck;
+  /** Reads the settings for the shell, replacing any such read still on its way: after a change
+   * whose outcome isn't known, and for Retry once that read failed. */
+  readonly reconcile: () => void;
+}
+
+/**
+ * The shell's side of `SharedIdentity`. It lives as long as the signed-in shell, not as long as a
+ * page, so a change answered after its page was left is still read for, and its settings still reach
+ * the sidebar, the tab title, and whichever page shows. `clear` ends it, on signing out.
+ */
+export function useSharedIdentity(
+  config: EkklesiaHostConfig,
+  seen: (settings: InstallationSettings) => void,
+): SharedIdentity & { readonly clear: () => void } {
+  const [check, setCheck] = useState<IdentityCheck>({ id: 0, state: undefined });
+  const reads = useRef(0);
+  const current = useRef<AbortController | undefined>(undefined);
+
+  const reconcile = useCallback((): void => {
+    current.current?.abort();
+    const controller = new AbortController();
+    current.current = controller;
+    const id = ++reads.current;
+    setCheck({ id, state: { kind: "loading" } });
+    const settled = (): boolean => {
+      if (controller.signal.aborted || current.current !== controller) {
+        return false;
+      }
+      current.current = undefined;
+      return true;
+    };
+    readInstallationSettings(config, controller.signal).then(
+      (view) => {
+        if (settled()) {
+          seen(view);
+          setCheck({ id, state: { kind: "ready", view } });
+        }
+      },
+      (error: unknown) => {
+        if (settled()) {
+          setCheck({ id, state: unreadable(error) });
+        }
+      },
+    );
+  }, [config, seen]);
+
+  const clear = useCallback((): void => {
+    current.current?.abort();
+    current.current = undefined;
+    setCheck({ id: reads.current, state: undefined });
+  }, []);
+
+  useEffect(() => () => current.current?.abort(), []);
+
+  return useMemo(() => ({ check, clear, reconcile, seen }), [check, clear, reconcile, seen]);
+}
+
+/** Whether the shell's read after an unknown outcome hasn't yet given the settings. */
+function unresolved(check: IdentityCheck): boolean {
+  return check.state !== undefined && check.state.kind !== "ready";
+}
+
 export interface IdentitySettings {
+  /** What the page shows: its own settings, the newer of each field once the shell's read has them
+   * too, and nothing that could change anything while that read is under way or has failed. */
   readonly state: IdentitySettingsState;
   /** Shows the settings an answer carried, and passes them to the shell, which shows what is newer.
    * Once the page is gone, only the shell is told: it never takes an older field. */
   readonly adopt: (view: InstallationSettings) => void;
-  /** Shows nothing that could change anything, and reads the settings again. */
-  readonly reload: () => void;
+  /** Retry, after a read failed: the shell's, when that is the read the page waits for. */
+  readonly retry: () => void;
+  /**
+   * What a failed change leads to. When its outcome isn't known, the shell reads the settings, and
+   * every page waits for that read; when someone else changed them, this page reads them again. Safe
+   * once the page is gone: the shell's read still happens, for whichever page shows then.
+   */
+  readonly recover: (failure: ActionFailure) => void;
 }
 
 /**
@@ -147,15 +268,21 @@ export interface IdentitySettings {
  * field by field by revision (`reconcileIdentity`), so the sidebar and the tab title match the
  * newest settings any page has seen, and a page left mid-change can't put back older ones. Once the
  * page is gone, it starts no read of its own.
+ *
+ * After a change whose outcome isn't known, from this page or one the owner has since left, the page
+ * waits for the shell's read (`SharedIdentity.check`), and offers only Retry if it fails. Opening a
+ * page while that read has failed tries it again.
  */
 export function useIdentitySettings(
   config: EkklesiaHostConfig,
-  onSettingsSeen: (settings: InstallationSettings) => void,
+  identity: SharedIdentity,
 ): IdentitySettings {
+  const { check, reconcile, seen } = identity;
   const [state, setState] = useState<IdentitySettingsState>({ kind: "loading" });
   const generation = useRef(0);
   const reads = useRef(new Set<AbortController>());
   const alive = useRef(true);
+  const opening = useRef(check.state?.kind);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (!alive.current) {
@@ -168,24 +295,27 @@ export function useIdentitySettings(
       const view = await readInstallationSettings(config, controller.signal);
       if (mine === generation.current) {
         setState({ kind: "ready", view });
-        onSettingsSeen(view);
+        seen(view);
       }
     } catch (error) {
       if (mine === generation.current && !controller.signal.aborted) {
-        const failure = failureOf(error);
-        setState({
-          kind:
-            failure.status === 403 && failure.code === "AUTHORIZATION_DENIED" ? "denied" : "failed",
-        });
+        setState(unreadable(error));
       }
     } finally {
       reads.current.delete(controller);
     }
-  }, [config, onSettingsSeen]);
+  }, [config, seen]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Opened while the shell's read after an unknown outcome has failed: opening tries it again.
+  useEffect(() => {
+    if (opening.current === "failed" || opening.current === "denied") {
+      reconcile();
+    }
+  }, [reconcile]);
 
   useEffect(() => {
     const pending = reads.current;
@@ -201,13 +331,13 @@ export function useIdentitySettings(
 
   const adopt = useCallback(
     (view: InstallationSettings): void => {
-      onSettingsSeen(view);
+      seen(view);
       if (alive.current) {
         generation.current += 1;
         setState({ kind: "ready", view });
       }
     },
-    [onSettingsSeen],
+    [seen],
   );
 
   const reload = useCallback((): void => {
@@ -219,5 +349,26 @@ export function useIdentitySettings(
     void refresh();
   }, [refresh]);
 
-  return { adopt, reload, state };
+  const recover = useCallback(
+    (failure: ActionFailure): void => {
+      if (failure.uncertain) {
+        reconcile();
+      } else if (failure.reload) {
+        reload();
+      }
+    },
+    [reconcile, reload],
+  );
+
+  const theirs = check.state;
+  const shown: IdentitySettingsState =
+    theirs === undefined
+      ? state
+      : theirs.kind !== "ready"
+        ? theirs
+        : state.kind === "ready"
+          ? { kind: "ready", view: newestSettings(state.view, theirs.view) }
+          : state;
+
+  return { adopt, recover, retry: unresolved(check) ? reconcile : reload, state: shown };
 }

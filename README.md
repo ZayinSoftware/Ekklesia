@@ -1062,7 +1062,8 @@ for it. That choice is the sidebar's alone: sign-in, recovery, and verification 
 logo whenever they are set, the browser tab names the church after the page, and a display's pairing
 screen shows the name. Each change names the version it was read at, so one person never overwrites
 another's change unseen; removing the logo asks first. A change the server didn't answer clearly is
-reported as possibly made, and the page reads the settings again before offering another.
+reported as possibly made, and the settings are read again before either page offers another, even
+when the owner has moved on before the answer was lost.
 **Settings → Roles & Access** ([ADR 0097](docs/architecture/decisions/0097-settings-accounts-and-access.md))
 finds an Account by the exact address it signs in with: each search is recorded and limited, and the
 address stays in the page's memory, never in an address bar, history, or storage. An Account's page

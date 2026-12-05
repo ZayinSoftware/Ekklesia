@@ -2088,8 +2088,12 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
     logo uploaded and removed, with each refusal in words; a stale revision; a change with an
     unknown outcome, which shows no control until the settings are read again and offers only Retry
     if that read fails; the explicit list of refusals that say nothing changed, for each change, with
-    every other answer, an unknown `4xx` code included, an unknown outcome; and a save answered after
-    the owner moved between General and Branding, which never puts back an older name or choice.
+    every other answer, an unknown `4xx` code included, an unknown outcome; a save answered after
+    the owner moved between General and Branding, which never puts back an older name or choice;
+    and a change the server made whose answer is lost after the owner left its page, for the other
+    page (which shows no control until the shell's own read of the settings answers, then the
+    change, and only Retry if that read fails), for a page outside Settings (the sidebar still shows
+    it), and for a page opened after that read failed (which reads again first).
 
 ### Account identifiers in the database (migration 0024)
 

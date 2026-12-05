@@ -9,6 +9,7 @@ import { ForgotPasswordForm } from "../src/browser/ForgotPasswordForm.js";
 import { GeneralSettingsPage } from "../src/browser/GeneralSettingsPage.js";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory } from "../src/browser/host-history.js";
+import type { SharedIdentity } from "../src/browser/identity-settings.js";
 import { LoginForm } from "../src/browser/LoginForm.js";
 import { ResetPasswordForm } from "../src/browser/ResetPasswordForm.js";
 import { ShellBrand } from "../src/browser/ShellNavigation.js";
@@ -235,6 +236,12 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
 
   const nothing = (): void => undefined;
   const resolved = async (): Promise<void> => undefined;
+  /** A page shown on its own: no shell around it, and so no change whose outcome is unknown. */
+  const standalone: SharedIdentity = {
+    check: { id: 0, state: undefined },
+    reconcile: nothing,
+    seen: nothing,
+  };
 
   it("the sign-in screen says Sign in", async () => {
     const text = await show(
@@ -328,7 +335,7 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
     const back = { href: "/settings", label: "Back to Settings", onBack: nothing };
     const history = createMemoryHostHistory("/settings/branding");
 
-    await show(<GeneralSettingsPage back={back} config={config} onSettingsSeen={nothing} />);
+    await show(<GeneralSettingsPage back={back} config={config} identity={standalone} />);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -336,12 +343,7 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
     expectNeutral(container.textContent ?? "");
 
     await show(
-      <BrandingSettingsPage
-        back={back}
-        config={config}
-        history={history}
-        onSettingsSeen={nothing}
-      />,
+      <BrandingSettingsPage back={back} config={config} history={history} identity={standalone} />,
     );
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
