@@ -1004,10 +1004,11 @@ status bar, and the same navigation opens in a modal drawer with focus trapped i
 the backdrop closing it, and focus returned to the menu button
 ([ADR 0064](docs/architecture/decisions/0064-stage-1-shell-review-corrections.md)). The sidebar is
 navigation only. Lucide is Ekklesia's icon vocabulary; until modules can
-declare their own icon (manifest v9), every module shows one generic icon. Church branding in the
-sidebar's identity slot is still to come. Until then no screen names the product (ADR 0046): the
-sign-in, recovery and verification screens use neutral wording, the page's title before the shell
-starts is "Dashboard", and `surfaces/shell/tests/product-name.test.tsx` keeps it that way.
+declare their own icon (manifest v9), every module shows one generic icon. The top of the sidebar
+shows the church's own name and logo, as Settings → Branding says (below). No screen names the
+product (ADR 0046): with no name or logo set, the sign-in, recovery and verification screens use
+neutral wording, the page's title before the shell starts is "Dashboard", and
+`surfaces/shell/tests/product-name.test.tsx` keeps it that way.
 
 `@ekklesia/ui` now carries the interactions every later screen shares
 ([ADR 0059](docs/architecture/decisions/0059-shared-interaction-primitives.md)): a product-owned
@@ -1053,6 +1054,15 @@ read-only. A change that couldn't be finished, or settings restored without thei
 off until the owner discards or confirms them. **Send test message** sends a fixed message to the
 owner's own address, at most 3 an hour, and says whether the mail server **accepted** it, never that
 it arrived.
+**Settings → General** and **Branding** ([ADR 0102](docs/architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)),
+the platform owner's alone, set the church's name and logo without a restart. Branding takes a PNG
+or an SVG of at most 256 KiB, which the server checks and only ever serves as an image, and chooses
+what the top of the sidebar shows: the name, the logo, both, or nothing at all, with no space kept
+for it. That choice is the sidebar's alone: sign-in, recovery, and verification show the name and the
+logo whenever they are set, the browser tab names the church after the page, and a display's pairing
+screen shows the name. Each change names the version it was read at, so one person never overwrites
+another's change unseen; removing the logo asks first. A change the server didn't answer clearly is
+reported as possibly made, and the page reads the settings again before offering another.
 **Settings → Roles & Access** ([ADR 0097](docs/architecture/decisions/0097-settings-accounts-and-access.md))
 finds an Account by the exact address it signs in with: each search is recorded and limited, and the
 address stays in the page's memory, never in an address bar, history, or storage. An Account's page
@@ -1073,7 +1083,7 @@ page explains what deactivating or reactivating it would do, links to its access
 and gives the exact host command to copy: only the host operator changes an Account's status, on the
 server, and no Dashboard control does.
 A person sees only what the server says they may administer, and no Settings link at all when that is
-nothing. General, Branding, System, Installed, and Updates are placeholders until each is built.
+nothing. System, Installed, and Updates are placeholders until each is built.
 
 **Modules are first-class parts of the Dashboard**
 ([ADR 0063](docs/architecture/decisions/0063-module-navigation-contract-manifest-v9.md)). A module

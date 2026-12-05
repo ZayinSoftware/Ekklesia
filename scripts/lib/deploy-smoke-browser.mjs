@@ -776,6 +776,157 @@ check(
   "Settings → Email says email can't be set up until the server's mail folder is prepared",
 );
 
+// --- Settings → General and Branding (ADR 0102 §9, slice S4c): the owner sets the church's name and
+// logo through the pages, across origins in this topology, and the sidebar and the tab show them at
+// once, the logo an image from the API's origin. The sidebar's choice is the sidebar's alone: with it
+// Hidden, sign-in in a browser with no session still names the church and shows its logo. Everything
+// is put back as it was, so the rest of the run sees an installation with no name and no logo -----
+{
+  const churchName = "Smoke Church";
+  // A 64×64 PNG: small enough to carry here, and real enough for the server's own check.
+  const logoPng =
+    "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAwklEQVR42u3byQ3CUAxAwXRER7RA/yeoAJGEv3gZSxTw5hQS+ziMWTaP1/N95tcuuBTIqOh0GLPDw0KsDg8FsTt+G0KU8C0QUeOXIESPn4qQJX4KQrb4oQhZ44chtAbIHv8XQpX42witAarFX0ZoDVA1/jQCgM4A1eN/IgAA0BigS/xXBAAAAAAAAAAAAE+D/gsAAOCtkHeCAPoC+DIEwMdRABYkrMgAsCZnUdKqrGVp6/IOJpzMOJpyNudw0umsKT0f8BbiAPExwjgAAAAASUVORK5CYII=";
+  const brand = selector("shell-brand");
+  const loaded = (image) =>
+    `(() => { const image = ${image}; return Boolean(image?.complete && image.naturalWidth > 0); })()`;
+  const setName = (value) =>
+    evaluate(`(() => {
+      const input = ${selector("general-name")};
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+  const chooseSidebar = async (choice, shown, description) => {
+    await evaluate(
+      `document.querySelector('[data-testid="branding-sidebar-${choice}"] input').click()`,
+    );
+    await waitFor(`!${selector("branding-sidebar-save")}?.disabled`, `Save for "${choice}"`);
+    await evaluate(`${selector("branding-sidebar-save")}.click()`);
+    return waitFor(`${selector("branding-sidebar-saved")} && ${shown}`, description);
+  };
+
+  await evaluate(`${selector("select-settings-general")}.click()`);
+  await waitFor(
+    `location.pathname === "/settings/general" && ${selector("general-name")}?.disabled === false`,
+    "Settings → General",
+  );
+  await setName(churchName);
+  await waitFor(`${selector("general-name-save")}?.disabled === false`, "Save for the name");
+  await evaluate(`${selector("general-name-save")}.click()`);
+  check(
+    await waitFor(
+      `${selector("general-name-saved")} && ${selector("shell-brand-name")}?.textContent === ${JSON.stringify(churchName)} && document.title.endsWith(${JSON.stringify(` · ${churchName}`)})`,
+      "the saved name in the sidebar and the tab",
+    ),
+    "Settings → General saves the church's name, and the sidebar and the tab show it at once",
+  );
+
+  await evaluate(`${selector("select-settings-branding")}.click()`);
+  await waitFor(
+    `location.pathname === "/settings/branding" && ${selector("branding-logo-file")}?.disabled === false`,
+    "Settings → Branding",
+  );
+  await evaluate(`(() => {
+    const bytes = Uint8Array.from(atob(${JSON.stringify(logoPng)}), (character) => character.charCodeAt(0));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([bytes], "logo.png", { type: "image/png" }));
+    const input = ${selector("branding-logo-file")};
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  check(
+    await waitFor(
+      `${selector("branding-logo-saved")} && ${loaded(selector("branding-logo-preview"))}`,
+      "the uploaded logo's preview",
+    ),
+    "Settings → Branding uploads a PNG across origins, and shows it as an image",
+  );
+  check(
+    await chooseSidebar(
+      "both",
+      `${brand}?.dataset.brand === "both" && ${loaded(selector("shell-brand-logo"))} && ${selector("shell-brand-name")}?.textContent === ${JSON.stringify(churchName)}`,
+      "the name and the logo in the sidebar",
+    ),
+    "with Name and logo, the sidebar shows both at once",
+  );
+  check(
+    responses.some(
+      (response) =>
+        response.status === 200 &&
+        response.type === "Image" &&
+        response.url.startsWith(`${apiOrigin}/api/v1/installation/logo/`),
+    ),
+    "the logo is loaded as an image from the API's origin",
+  );
+  check(
+    await chooseSidebar("hidden", `!${brand}`, "no identity card in the sidebar"),
+    "with Hidden, the sidebar shows no identity card at all",
+  );
+
+  // Sign-in, in a second browser context that holds no session, while the sidebar is Hidden.
+  const { browserContextId } = await cdp.send("Target.createBrowserContext");
+  const guest = await cdp.send("Target.createTarget", { browserContextId, url: "about:blank" });
+  const { sessionId: guestSession } = await cdp.send("Target.attachToTarget", {
+    flatten: true,
+    targetId: guest.targetId,
+  });
+  await cdp.send("Page.navigate", { url: `${dashboardOrigin}/` }, guestSession);
+  const signIn = `${selector("login-email")} && document.querySelector("h1")?.textContent === ${JSON.stringify(`Sign in to ${churchName}`)} && ${loaded(selector("auth-identity-logo"))} && document.title === ${JSON.stringify(`Sign in · ${churchName}`)}`;
+  let signInShown = false;
+  for (const deadline = Date.now() + timeoutMs; !signInShown && Date.now() < deadline; ) {
+    const result = await cdp
+      .send(
+        "Runtime.evaluate",
+        { expression: `Boolean(${signIn})`, returnByValue: true },
+        guestSession,
+      )
+      .catch(() => undefined);
+    signInShown = result?.result?.value === true;
+    if (!signInShown) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+  check(
+    signInShown,
+    'with the sidebar Hidden, sign-in still says "Sign in to" the church, with its logo, and the tab names it',
+  );
+  await cdp.send("Target.closeTarget", { targetId: guest.targetId });
+  await cdp.send("Target.disposeBrowserContext", { browserContextId });
+
+  // Back as it was: the sidebar's first choice, no logo, and no name.
+  check(
+    await chooseSidebar(
+      "name",
+      `${brand}?.dataset.brand === "name" && !${selector("shell-brand-logo")}`,
+      "the name alone in the sidebar",
+    ),
+    "with Name only, the sidebar shows the name and not the logo",
+  );
+  await evaluate(`${selector("branding-logo-remove")}.click()`);
+  await waitFor(selector("branding-remove-dialog"), "the confirmation to remove the logo");
+  await evaluate(
+    `[...${selector("branding-remove-dialog")}.querySelectorAll("button")].find((button) => button.textContent.trim() === "Remove logo").click()`,
+  );
+  check(
+    await waitFor(
+      `${selector("branding-logo-removed")} && ${selector("branding-logo-none")}`,
+      "the logo removed",
+    ),
+    "removing the logo asks first, in the page, then removes it",
+  );
+  await evaluate(`${selector("select-settings-general")}.click()`);
+  await waitFor(`${selector("general-name")}?.disabled === false`, "Settings → General again");
+  await setName("");
+  await waitFor(`${selector("general-name-save")}?.disabled === false`, "Save for no name");
+  await evaluate(`${selector("general-name-save")}.click()`);
+  check(
+    await waitFor(
+      `${selector("general-name-cleared")} && !${brand} && !document.title.includes(" · ")`,
+      "no name anywhere",
+    ),
+    "clearing the name leaves the sidebar with no card and the tab with no name",
+  );
+}
+
 // --- Settings → Navigation (ADR 0067): the Move menu at the very bottom of the page opens over it,
 // inside the window, and never makes the page any larger ------------------------------------------
 {

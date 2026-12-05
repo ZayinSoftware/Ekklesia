@@ -5,6 +5,28 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Settings → General and Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c)
+
+**For operators:** nothing to do beyond applying S4a's migration `0025` (below). The platform owner
+now finds **Settings → General**, which sets the church's name, and **Settings → Branding**, which
+uploads a logo (a PNG or an SVG of at most 256 KiB, checked by the server and only ever served as an
+image) and chooses what the top of the sidebar shows: the name, the logo, both, or nothing. Each
+change takes effect without a restart, is saved against the version it was read at, and writes one
+`settings.identity.update` record; removing the logo asks first.
+- **Where the church's identity appears.** Sign-in, password recovery, and verification show the
+  name and the logo whenever they are set, whatever the sidebar's choice; the sidebar follows the
+  choice; the browser tab names the church after the page; and a display's pairing screen shows the
+  name. With nothing set, every screen keeps its neutral wording.
+- **The API** adds two public routes, which sign-in reads: `/api/v1/installation/presentation` and
+  the logo at `/api/v1/installation/logo/<digest>`, served with a `sandbox` Content-Security-Policy
+  and cached for good, since a new logo has a new address. The owner's routes are under
+  `/api/v1/installation/settings`. A reverse proxy in front of the API needs no change unless it
+  limits request bodies below 256 KiB.
+- **Another tab or a display** shows a change on its next load; the tab that made it shows it at
+  once.
+
+No migration beyond `0025`, and no permission or module contract changes.
+
 ## Settings → Email (ADR 0107, slice S5c)
 
 **For operators: check that no installed module is named `email`.** `email` is now a reserved
@@ -59,8 +81,8 @@ permission or module contract changes.
 migrations:apply`** (the reference deployment's `migrations` service), as every migration is. It adds
 two tables, each with one row: the church's name, which starts empty, and its branding, which starts
 with no logo and the name in the sidebar. Nothing existing changes, and nothing is migrated.
-- **Nothing sets them yet.** Settings → Branding, where the owner sets them, comes with a later
-  release. Until then they stay empty, and everything below behaves as if no name were set.
+- **The owner sets them** in Settings → General and Branding (slices S4b and S4c, above). Until
+  then they stay empty, and everything below behaves as if no name were set.
 - **Emails no longer name the product.** Verifying an address and resetting a password say "Verify
   your email address" and "Reset your password". Once a name is set, they name the church.
 - **The password policy uses the name** (ADR 0101 §10): once a name is set, a password made from it

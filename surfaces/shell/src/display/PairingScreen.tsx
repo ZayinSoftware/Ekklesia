@@ -5,6 +5,7 @@ import {
   pollDevicePairing,
   requestDevicePairing,
 } from "../host-protocol.js";
+import { readInstallationPresentation } from "../installation-protocol.js";
 
 /**
  * What an unpaired screen shows: a short code, and nothing else of consequence.
@@ -25,6 +26,14 @@ const pairingStyles = {
     margin: 0,
   },
   hint: { color: "#78716c", margin: 0, maxWidth: "40ch" },
+  name: {
+    fontFamily: "system-ui, sans-serif",
+    fontSize: "clamp(1.5rem, 4vw, 2.5rem)",
+    fontWeight: 600,
+    margin: 0,
+    maxWidth: "40ch",
+    overflowWrap: "anywhere",
+  },
   root: {
     alignItems: "center",
     background: "#0c0a09",
@@ -84,9 +93,33 @@ export function DisplayNotice(props: {
   );
 }
 
+/**
+ * The church's name, as a heading above the code, when one is set (ADR 0102 §9): read from the
+ * public presentation, so whoever is setting the screen up can see whose it is. Nothing is shown
+ * until it arrives, and nothing at all when it can't be read: the screen is neutral, never the
+ * product's name (ADR 0046).
+ */
+function useInstallationName(config: EkklesiaHostConfig): string | null {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => {
+    const abort = new AbortController();
+    readInstallationPresentation(config, abort.signal).then(
+      (presentation) => {
+        if (!abort.signal.aborted) {
+          setName(presentation.name);
+        }
+      },
+      () => undefined,
+    );
+    return () => abort.abort();
+  }, [config]);
+  return name;
+}
+
 export function PairingScreen(props: PairingScreenProps): ReactElement {
   const { config, moduleId, onRetry } = props;
   const [state, setState] = useState<PairingState>({ status: "requesting" });
+  const name = useInstallationName(config);
   const pairedRef = useRef(onRetry);
   pairedRef.current = onRetry;
 
@@ -160,6 +193,11 @@ export function PairingScreen(props: PairingScreenProps): ReactElement {
 
   return (
     <div data-testid="display-pairing" style={pairingStyles.root}>
+      {name === null ? undefined : (
+        <h1 data-testid="display-pairing-name" style={pairingStyles.name}>
+          {name}
+        </h1>
+      )}
       {state.status === "waiting" ? (
         <>
           <p style={pairingStyles.title}>Pair this display</p>

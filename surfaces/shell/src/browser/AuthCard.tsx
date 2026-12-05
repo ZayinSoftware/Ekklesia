@@ -36,7 +36,11 @@ export const authStyles = {
   error: { color: designToken("text.danger"), margin: 0 },
   field: { display: "grid", gap: designToken("spacing.xs") },
   form: { display: "grid", gap: designToken("spacing.lg") },
-  heading: { fontSize: designToken("typography.size-heading-2"), margin: 0 },
+  heading: {
+    fontSize: designToken("typography.size-heading-2"),
+    margin: 0,
+    overflowWrap: "anywhere",
+  },
   host: {
     alignItems: "center",
     background: designToken("background.page"),
@@ -58,8 +62,23 @@ export const authStyles = {
     padding: `${designToken("spacing.sm")} ${designToken("control.padding-inline")}`,
     width: "100%",
   },
+  identity: { display: "grid", gap: designToken("spacing.sm"), justifyItems: "start" },
+  identityName: {
+    color: designToken("text.secondary"),
+    fontWeight: designToken("typography.weight-medium"),
+    margin: 0,
+    overflowWrap: "anywhere",
+  },
   introduction: { color: designToken("text.secondary"), margin: 0 },
   label: { fontWeight: designToken("typography.weight-bold") },
+  logo: {
+    display: "block",
+    height: "3rem",
+    maxWidth: "100%",
+    objectFit: "contain",
+    objectPosition: "left center",
+    width: "auto",
+  },
   secondaryAction: {
     background: "transparent",
     border: "none",
@@ -73,11 +92,60 @@ export const authStyles = {
   },
 } as const;
 
+/**
+ * The church's name and logo on these cards (ADR 0102 §9), each `null` when none is set. They show
+ * whenever they are set, whatever the sidebar's choice: that choice is the sidebar's alone (the
+ * maintainer's decision, 2026-12-05). With neither, a card shows neutral wording and nothing else.
+ */
+export interface AuthIdentity {
+  readonly name: string | null;
+  readonly logoUrl: string | null;
+}
+
 export interface AuthCardProps {
   readonly headingId: string;
   readonly heading: string;
   readonly testId: string;
   readonly children: React.ReactNode;
+  readonly identity?: AuthIdentity | undefined;
+  /** The heading already says the name ("Sign in to …"), so the card shows only the logo above it. */
+  readonly nameInHeading?: boolean;
+}
+
+/**
+ * The logo, and the name unless the heading says it, above the heading. The logo is only ever an
+ * image (ADR 0102 §9); one that fails to load is left out rather than shown broken.
+ */
+function AuthIdentityHeader(props: {
+  readonly identity: AuthIdentity | undefined;
+  readonly nameInHeading: boolean;
+}): ReactElement | null {
+  const [brokenLogo, setBrokenLogo] = useState<string | undefined>(undefined);
+  const logoUrl = props.identity?.logoUrl !== brokenLogo ? (props.identity?.logoUrl ?? null) : null;
+  const name = props.nameInHeading ? null : (props.identity?.name ?? null);
+  if (logoUrl === null && name === null) {
+    return null;
+  }
+  return (
+    <div data-testid="auth-identity" style={authStyles.identity}>
+      {logoUrl === null ? undefined : (
+        <img
+          // The name is in the heading or beside it; the logo adds no words of its own.
+          alt=""
+          data-testid="auth-identity-logo"
+          decoding="async"
+          onError={() => setBrokenLogo(logoUrl)}
+          src={logoUrl}
+          style={authStyles.logo}
+        />
+      )}
+      {name === null ? undefined : (
+        <p data-testid="auth-identity-name" style={authStyles.identityName}>
+          {name}
+        </p>
+      )}
+    </div>
+  );
 }
 
 /** One centred card on the sign-in background, with a labelled region for assistive technology. */
@@ -85,6 +153,10 @@ export function AuthCard(props: AuthCardProps): ReactElement {
   return (
     <main data-testid={props.testId} style={authStyles.host}>
       <section aria-labelledby={props.headingId} style={authStyles.card}>
+        <AuthIdentityHeader
+          identity={props.identity}
+          nameInHeading={props.nameInHeading === true}
+        />
         <h1 id={props.headingId} style={authStyles.heading}>
           {props.heading}
         </h1>

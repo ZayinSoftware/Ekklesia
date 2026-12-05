@@ -317,14 +317,19 @@ describe("Ekklesia shell — browser authentication", () => {
     expect(query("host-loading")).not.toBeNull();
     expect(query("host-login")).toBeNull();
     expect(query("host-logout")).toBeNull();
-    expect(calls).toEqual([`${apiBaseUrl}/api/v1/principal`]);
+    // The church's name and logo are asked for beside the principal, not after it (ADR 0102 §9).
+    const expected = [
+      `${apiBaseUrl}/api/v1/principal`,
+      `${apiBaseUrl}/api/v1/installation/presentation`,
+    ];
+    expect(calls).toEqual(expected);
 
     await act(async () => {
       releasePrincipal?.();
       await principalPending;
     });
     expect(query("host-login")).not.toBeNull();
-    expect(calls).toEqual([`${apiBaseUrl}/api/v1/principal`]);
+    expect(calls).toEqual(expected);
   });
 
   it("renders an accessible semantic email/password form with a real reset action and no signup", async () => {
@@ -479,6 +484,9 @@ describe("Ekklesia shell — browser authentication", () => {
     expect(importer).toHaveBeenCalledOnce();
     expect(platform.calls.map((call) => new URL(call.url).pathname)).toEqual([
       "/api/v1/principal",
+      // The church's name and logo, for the sign-in card (ADR 0102 §9); asked for once, not again
+      // after signing in.
+      "/api/v1/installation/presentation",
       "/api/auth/sign-in/email",
       "/api/v1/principal",
       "/api/v1/dashboard/navigation",

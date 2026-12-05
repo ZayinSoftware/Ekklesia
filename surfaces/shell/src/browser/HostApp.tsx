@@ -42,12 +42,18 @@ import {
   loadHostPrincipal,
   NO_SETTINGS_ACCESS,
 } from "../host-protocol.js";
+import {
+  type InstallationPresentation,
+  NEUTRAL_PRESENTATION,
+  readInstallationPresentation,
+} from "../installation-protocol.js";
 import { resolveModuleRoute } from "../module-navigation.js";
 import { parseReturnTarget } from "../return-target.js";
 import { AccountAccessPage } from "./AccountAccessPage.js";
 import { AccountLinkPage } from "./AccountLinkPage.js";
 import { AccountHomePage, AccountLoadFailedPage, AppearancePage } from "./AccountPages.js";
 import { AccountDetailsPage, AccountsPage } from "./AccountsPages.js";
+import type { AuthIdentity } from "./AuthCard.js";
 import {
   type AccessEnvironment,
   AccessEnvironmentProvider,
@@ -60,10 +66,13 @@ import {
   type AppearancePreference,
   createDetachedAppearancePreference,
 } from "./appearance-preference.js";
+import { BrandingSettingsPage } from "./BrandingSettingsPage.js";
+import { titleWithName } from "./branding.js";
 import { DisplaysSettingsPage } from "./DisplaysSettingsPage.js";
-import { EmailSettingsPage } from "./EmailSettingsPage.js";
 import { dashboardBack } from "./dashboard-back.js";
+import { EmailSettingsPage } from "./EmailSettingsPage.js";
 import { ForgotPasswordForm } from "./ForgotPasswordForm.js";
+import { GeneralSettingsPage } from "./GeneralSettingsPage.js";
 import { ModuleUnavailablePage, NotFoundPage, OverviewPage } from "./HostPages.js";
 import type { HostHistory } from "./host-history.js";
 import { createBrowserHostViewport, type HostViewport } from "./host-viewport.js";
@@ -258,6 +267,8 @@ function SettingsPageView(props: {
   readonly history: HostHistory;
   readonly onRetry: () => void;
   readonly onNavigationChanged: () => void;
+  /** General or Branding read or saved the church's identity: the shell shows it at once. */
+  readonly onPresentationChanged: (presentation: InstallationPresentation) => void;
   readonly returnTo: SettingsReturn;
   readonly access: (settings: DashboardSettings) => AccessEnvironment;
   readonly settings: DashboardSettings | undefined;
@@ -399,6 +410,19 @@ function SettingsPageView(props: {
         />
       ) : page.section === "email" ? (
         <EmailSettingsPage back={settingsBack(history, returnTo)} config={config} />
+      ) : page.section === "general" ? (
+        <GeneralSettingsPage
+          back={settingsBack(history, returnTo)}
+          config={config}
+          onPresentationChanged={props.onPresentationChanged}
+        />
+      ) : page.section === "branding" ? (
+        <BrandingSettingsPage
+          back={settingsBack(history, returnTo)}
+          config={config}
+          history={history}
+          onPresentationChanged={props.onPresentationChanged}
+        />
       ) : page.section === "navigation" ? (
         <NavigationSettingsPage
           back={settingsBack(history, returnTo)}
@@ -569,6 +593,9 @@ async function resolveBootstrapState(
  */
 export function HostApp(props: HostAppProps): ReactElement {
   const [state, setState] = useState<BootstrapState>({ status: "loading" });
+  // The church's name, logo, and sidebar choice (ADR 0102 §9): read with the principal, and neutral
+  // when nothing is set or it can't be read.
+  const [presentation, setPresentation] = useState<InstallationPresentation>(NEUTRAL_PRESENTATION);
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const activeTransitionRef = useRef<AbortController | undefined>(undefined);
   const revalidationRef = useRef<AbortController | undefined>(undefined);
@@ -726,13 +753,19 @@ export function HostApp(props: HostAppProps): ReactElement {
     void bootstrapAttempt;
     const { controller, generation } = beginTransition();
     setState({ status: "loading" });
-    void resolveBootstrapState(config, controller.signal).then((resolved) => {
+    // The church's name and logo are asked for beside the principal, so they add no wait of their
+    // own, and the first screen already shows them. A failure is neutral wording, never an error.
+    void Promise.all([
+      resolveBootstrapState(config, controller.signal),
+      readInstallationPresentation(config, controller.signal).catch(() => NEUTRAL_PRESENTATION),
+    ]).then(([resolved, read]) => {
       if (!isCurrent(controller, generation)) {
         return;
       }
       if (resolved.status === "failed") {
         console.error("[ekklesia] host bootstrap failed");
       }
+      setPresentation(read);
       commitResolvedState(resolved);
       activeTransitionRef.current = undefined;
     });
@@ -913,7 +946,15 @@ export function HostApp(props: HostAppProps): ReactElement {
                   ? "Your access"
                   : "Appearance"
                 : "Page not found";
-  const documentTitle = state.status === "anonymous" ? "Sign in" : pageTitle;
+  const shownTitle = state.status === "anonymous" ? "Sign in" : pageTitle;
+  const documentTitle =
+    shownTitle === undefined ? undefined : titleWithName(shownTitle, presentation);
+  // Sign-in and recovery show the name and the logo whenever they are set, whatever the sidebar's
+  // choice (ADR 0102 §9; the maintainer's decision, 2026-12-05).
+  const identity: AuthIdentity = {
+    logoUrl: presentation.logo?.url ?? null,
+    name: presentation.name,
+  };
 
   useEffect(() => {
     if (documentTitle !== undefined) {
@@ -951,6 +992,7 @@ export function HostApp(props: HostAppProps): ReactElement {
     if (authView.kind === "forgot-password") {
       return (
         <ForgotPasswordForm
+          identity={identity}
           onRequestReset={(email, signal) => requestPasswordReset(config, email, signal)}
           onReturnToSignIn={returnToSignIn}
         />
@@ -960,17 +1002,25 @@ export function HostApp(props: HostAppProps): ReactElement {
       return (
         <VerificationNotice
           email={authView.email}
+          identity={identity}
           onResend={(email, signal) => resendVerificationEmail(config, email, signal)}
           onReturnToSignIn={returnToSignIn}
         />
       );
     }
     if (authView.kind === "verification-result") {
-      return <VerificationResult onReturnToSignIn={returnToSignIn} outcome={authView.outcome} />;
+      return (
+        <VerificationResult
+          identity={identity}
+          onReturnToSignIn={returnToSignIn}
+          outcome={authView.outcome}
+        />
+      );
     }
     if (authView.kind === "reset-password") {
       return (
         <ResetPasswordForm
+          identity={identity}
           onResetPassword={(input, signal) => resetPassword(config, input, signal)}
           onReturnToSignIn={returnToSignIn}
           token={authView.token}
@@ -978,10 +1028,11 @@ export function HostApp(props: HostAppProps): ReactElement {
       );
     }
     if (authView.kind === "reset-link-invalid") {
-      return <ResetLinkInvalid onReturnToSignIn={returnToSignIn} />;
+      return <ResetLinkInvalid identity={identity} onReturnToSignIn={returnToSignIn} />;
     }
     return (
       <LoginForm
+        identity={identity}
         onAuthenticate={authenticate}
         onEmailNotVerified={(email) => setAuthView({ email, kind: "verification-required" })}
         onForgotPassword={() => setAuthView({ kind: "forgot-password" })}
@@ -1053,6 +1104,7 @@ export function HostApp(props: HostAppProps): ReactElement {
       navigationExpansion={navigationExpansion}
       onSignOut={() => void signOut()}
       pageTitle={pageTitle}
+      presentation={presentation}
       returnTarget={usableReturnTarget(returnTargetFromSearch(search), allEntries(bootstrap))}
       route={route}
       settings={bootstrap.settings}
@@ -1067,6 +1119,7 @@ export function HostApp(props: HostAppProps): ReactElement {
             history={history}
             settings={bootstrap.settings === "unavailable" ? undefined : bootstrap.settings}
             onNavigationChanged={refreshNavigation}
+            onPresentationChanged={setPresentation}
             onRetry={retryBootstrap}
             page={settingsPage}
             returnTo={{

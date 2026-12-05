@@ -2070,6 +2070,24 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   record with the owner's session and the request's id, never a value; and a hostile SVG written
   straight into the database is never served. `apps/api/tests/installation-routes.test.ts` covers
   every answer with a fake store, and CORS in the composed app.
+- **The Dashboard's side** (slice S4c) is unit-tested in `surfaces/shell`, against a fake of the
+  installation routes (`tests/support/installation-platform.ts`) that keeps revisions, refuses a
+  stale one, and can answer a change with anything: a refusal, a server error, a proxy's page, or no
+  answer, after or without making the change.
+  - `installation-protocol.test.ts`: every route's request, the strict parsing of both answers, a
+    logo URL that isn't the API's own logo path refused, and failures that carry no cause.
+  - `installation-identity.test.tsx`: each of the four sidebar choices against each combination of
+    a name and a logo, on the full sidebar, the collapsed rail, and the phone drawer, with no card
+    and no space for one when nothing is shown; sign-in, recovery, and verification with the name
+    and the logo for **every** choice, `name` and `hidden` included; neutral wording when nothing is
+    set or the presentation can't be read; the tab title; a logo that fails to load; and the pairing
+    screen.
+  - `identity-settings.test.tsx`: Settings → General and Branding through the real `HostApp`: each
+    of the four choices saved and shown in the sidebar at once; the name saved and cleared, and a
+    logo uploaded and removed, with each refusal in words; a stale revision; and a change with an
+    unknown outcome,
+    which shows no control until the settings are read again and offers only Retry if that read
+    fails.
 
 ### Account identifiers in the database (migration 0024)
 

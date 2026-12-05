@@ -31,7 +31,7 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Accounts",
   },
   branding: {
-    description: "Your church's name, logo, and colours.",
+    description: "Your church's logo, and what the top of the sidebar shows.",
     icon: "settingsBranding",
     label: "Branding",
   },
@@ -46,7 +46,7 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Displays",
   },
   general: {
-    description: "How this installation works for everyone.",
+    description: "Your church's name, wherever this installation shows it.",
     icon: "settingsGeneral",
     label: "General",
   },
