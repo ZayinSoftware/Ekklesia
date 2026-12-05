@@ -978,8 +978,9 @@ Module storage is installation state: back it up with the database and the bucke
 2. **Back up** ([Backups](#backups)).
 3. **Check the installed modules against the new platform:**
    `docker compose run --rm migrate node core/dist/cli/validate-modules.js`. A module whose
-   `compatibility.platform` range excludes the new version fails here, and would stop the API from
-   starting: update it first, or stay on the old image.
+   `compatibility.platform` range excludes the new version, or whose id the new version reserves,
+   fails here, and would stop the API from starting: update it first, or stay on the old image. This
+   check reads only module storage and stops nothing.
    `docker compose run --rm migrate node core/dist/cli/doctor.js` also names each installed module
    that does not support the *next* minor release (`modules.compatibility`), before you get there.
 4. **Plan, review, then apply:** `docker compose run --rm migrations` with the new image, then
@@ -1023,11 +1024,31 @@ slice S4a).** It adds two tables for the church's name and branding, each with o
 - **From then on** the verification and reset emails use neutral wording, and name the church once a
   name is set.
 
+**Upgrading to the release with Settings → Email's page (ADR 0107 §1, slice S5c).** It adds no
+migration and no permission.
+- **`email` is now a reserved module id,** for Settings → Email. A module installed with that id is
+  refused (`MODULE_ID_RESERVED`) and stops the API from starting. Step 3's `validate-modules.js` on
+  the new image names it before anything is stopped or migrated: it reads only module storage, so
+  the installation keeps running on the current image. Stay on that image until step 3 passes.
+- **A module's id is its identity, so changing it does not keep the module's data.** Its tables,
+  migration history, buckets, enablement, configuration, Dashboard placement and grants are all kept
+  under its id. The same module under another id is a different module, which starts without any of
+  that, while the data stays under `email`, unused. Ask the module's author for a supported way
+  forward before upgrading. Removing the module ([Installed modules](#installed-modules)) keeps its
+  data, but nothing uses it.
+- **A Dashboard tab open across the upgrade** may show Settings as unavailable until it is reloaded,
+  as the platform owner's Settings now lists Email.
+- **Rolling back** to the release before it removes the page and nothing else: the mail settings stay
+  as saved, and a module named `email` that this release refused starts again if it is still
+  installed.
+
 **Upgrading to the release with the administrative Account reads (ADR 0097, Stage 2 task 19a).** It
 adds no migration and no permission.
 - **`accounts` and `access` are now reserved module ids,** for the Settings sections that follow. A
   module installed with either id is refused (`MODULE_ID_RESERVED`), and stops the API from starting:
-  step 3's `validate-modules.js` on the new image names it. Remove or rename it before upgrading.
+  step 3's `validate-modules.js` on the new image names it, before anything is stopped. Changing a
+  module's id does not keep its data, as for `email` above: ask its author for a supported way
+  forward, or remove it, which keeps its data unused.
 - **The platform owner can read every Account's name, email, and status** (Accounts directory), and
   role, grant, and inspection administrators can find one Account by its exact sign-in email. Each
   read is recorded in the security audit before it is answered, and limited per Account. The limits

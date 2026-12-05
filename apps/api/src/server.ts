@@ -44,7 +44,7 @@ import {
   PasswordBreachCheckSettingError,
   passwordListStatus,
 } from "@ekklesia/core/identity";
-import { readInstallationName } from "@ekklesia/core/installation";
+import { createInstallationStore, readInstallationName } from "@ekklesia/core/installation";
 import {
   createDashboardMailStore,
   type DashboardMailStore,
@@ -52,6 +52,7 @@ import {
   type MailProvider,
   type MailSource,
   mailInternalHosts,
+  type ResolvedMailSource,
   resolveMailSource,
 } from "@ekklesia/core/mail";
 import {
@@ -194,6 +195,7 @@ export interface StartApiOptions {
   /**
    * The installation's name, read when a Dashboard mail message is sent and the owner set no sender
    * name. Used only when it is a valid display name; a failure to read it never fails a send.
+   * Defaults to the church's name from Core's installation store (`readInstallationName`).
    */
   readonly mailSenderName?: () => Promise<string | undefined>;
   /** Test-only escape hatch: never set by the executable entry point. See
@@ -543,6 +545,8 @@ export async function startApi(
   // still opens. A pending change is reconciled here, before the first request.
   let mailStore: DashboardMailStore | undefined;
   let mail: { readonly source: MailSource; readonly provider: MailProvider | undefined };
+  // The source as resolved, unwrapped: Settings → Email's test message sends through it.
+  let resolvedMail: ResolvedMailSource;
   try {
     mailStore =
       config.mailDirectory === undefined
@@ -562,12 +566,19 @@ export async function startApi(
                 storageEndpoint: config.storage?.endpoint,
               }),
               store: mailStore,
-              ...(options.mailSenderName === undefined
-                ? {}
-                : { senderName: options.mailSenderName }),
+              // The church's name (ADR 0102 §9) when the owner set no sender name, read for each
+              // message as the identity emails read it. The provider uses it only when it is a valid
+              // display name; no name, or a failure to read one, sends with the address alone.
+              senderName:
+                options.mailSenderName ??
+                (async () => {
+                  const name = await readInstallationName(databaseHandle.identity);
+                  return name.state === "present" ? name.value : undefined;
+                }),
             },
       host: config.mail,
     });
+    resolvedMail = resolved;
     mail = { provider: withMailStoreStop(resolved.provider, mailStore), source: resolved.source };
   } catch (error) {
     mailStore?.stop();
@@ -929,6 +940,16 @@ export async function startApi(
       dashboard: createDashboardStore(databaseHandle.dashboard),
       // The same pool again: a person's own account summary and preferences (ADR 0062).
       account: createAccountStore(databaseHandle.account),
+      // The church's name and branding (ADR 0102 §9), read and changed at run time.
+      installation: createInstallationStore(databaseHandle.installation),
+      // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
+      // read-only, Dashboard mail's store, and the provider for the owner's test message.
+      installationMail: {
+        ...resolvedMail,
+        host: config.mail,
+        pool: databaseHandle.mailTransitions,
+        store: mailStore,
+      },
       dashboardHostAssets,
       // The app is only composed after `startDiscoveredModuleRuntime` resolved, so module startup
       // has completed whenever it can answer; it stops counting as complete once shutdown begins.

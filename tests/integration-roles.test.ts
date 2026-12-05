@@ -114,6 +114,8 @@ const suites: Readonly<Record<string, Classification>> = {
   "apps/api/tests/initial-owner.integration.ts": runtime,
   "apps/api/tests/device-pairing.integration.ts": runtime,
   "apps/api/tests/email-verification.integration.ts": runtime,
+  "apps/api/tests/installation-mail.integration.ts": runtime,
+  "apps/api/tests/installation-http.integration.ts": runtime,
   "apps/api/tests/auth-audit.integration.ts": runtime,
   "apps/api/tests/password-policy.integration.ts": runtime,
   "apps/api/tests/identity-upgrade-compatibility.integration.ts": runtime,

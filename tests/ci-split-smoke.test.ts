@@ -144,3 +144,59 @@ describe("the two halves of the split smoke do every step the single run did", (
     expect(script).toContain("EKKLESIA_SMOKE_DISPLAY_DEVICE runs the whole lifecycle");
   });
 });
+
+/**
+ * `main` merges through a merge queue (ADR 0110). The queue merges a pull request only when every
+ * check `main` requires has passed on the commit it would put on `main`, and every one of those checks
+ * comes from this workflow. So the workflow must run when the queue asks for checks, and run there
+ * exactly what it runs for a pull request: a required check that is never reported for a merge group
+ * leaves the queue waiting until it times out, and a job that skipped itself there would count as
+ * passing.
+ */
+describe("the merge queue gets every check branch protection requires", () => {
+  interface Step {
+    if?: string;
+  }
+  interface QueueJob {
+    if?: string;
+    steps: Step[];
+  }
+  interface Workflow {
+    on: Record<string, { types?: string[]; branches?: string[] } | null>;
+    concurrency?: { group?: string };
+    jobs: Record<string, QueueJob>;
+  }
+  const whole = async () => parse(await read(".github/workflows/ci.yml")) as Workflow;
+
+  it("runs when the merge queue asks for checks, as well as for pull requests and for main", async () => {
+    const { on } = await whole();
+    expect(Object.keys(on).sort()).toEqual(["merge_group", "pull_request", "push"]);
+    expect(on.merge_group?.types).toEqual(["checks_requested"]);
+    // main's own push run stays: a release counts it as CI evidence (ADR 0108 §3).
+    expect(on.push?.branches).toEqual(["main"]);
+  });
+
+  it("decides nothing by event, so a merge group runs every job and step a pull request runs", async () => {
+    const { jobs } = await whole();
+    const conditions = Object.entries(jobs).flatMap(([id, job]) =>
+      [job.if, ...job.steps.map((step) => step.if)]
+        .filter((condition): condition is string => condition !== undefined)
+        .map((condition) => [id, condition] as const),
+    );
+    expect(conditions.length).toBeGreaterThan(0);
+    for (const [id, condition] of conditions) {
+      expect(condition, id).not.toMatch(
+        /github\.(?:event|event_name|ref|ref_name|head_ref|base_ref)\b/u,
+      );
+    }
+    // Nor does anything read a pull request's own details, which a merge group does not have.
+    expect(await read(".github/workflows/ci.yml")).not.toMatch(
+      /github\.(?:event\.pull_request|head_ref|base_ref)\b/u,
+    );
+  });
+
+  it("keeps each merge group's run apart from every other run: its concurrency group names the ref", async () => {
+    // A merge group's ref is new for every group, so one queue run never cancels another's.
+    expect((await whole()).concurrency?.group).toMatch(/\$\{\{ github\.ref \}\}/u);
+  });
+});
