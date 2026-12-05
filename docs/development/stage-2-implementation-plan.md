@@ -95,7 +95,7 @@
   The interactive prompts are verified in S11's attended exit proof. #348 (listing module storage
   NUL-separated) is non-blocking hardening. **S3, proxy and TLS, is in progress**
   ([ADR 0104](../architecture/decisions/0104-installer-networking-proxy-paths-and-exposure.md),
-  Proposed):
+  Accepted 2026-12-05; S3 is not complete):
   - S3a part 1 (PR #359, on the former host) gave the installer `PROXY=none` and `PROXY=existing`,
     same and split origins, host names of their own, and explicit public exposure;
   - part 2a adds the installation's own routing service and `PROXY=other`, a proxy on the host
