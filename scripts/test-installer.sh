@@ -562,6 +562,25 @@ expect_output "an installation from before the report" "Storage encryption: 5 of
 host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
 pass "the next run writes the mount and the report, and every container keeps running as it was"
 
+# Dashboard mail's directory (ADR 0107, D8): prepared by the directories step, owned by the image's
+# user with mode 700; re-prepared while it is empty (as Compose creates it on an upgrade that skipped
+# the installer); never changed once it holds anything.
+mail_directory="${state_root}/${a}/mail"
+[[ "$(hrun stat -c '%u %a' "$mail_directory")" == "1000 700" ]] || fail "A's Dashboard mail directory was not prepared."
+hrun chown 0:0 "$mail_directory"
+hrun chmod 755 "$mail_directory"
+installer a-mail-empty 3 install --answers "${stage}/answers/a.env"
+[[ "$(hrun stat -c '%u %a' "$mail_directory")" == "1000 700" ]] ||
+  fail "the installer did not prepare an empty, root-owned Dashboard mail directory."
+hrun chown 0:0 "$mail_directory"
+hrun sh -c 'umask 077; : >"$1"' put "${mail_directory}/mail.json"
+installer a-mail-held 1 install --answers "${stage}/answers/a.env"
+expect_output "a held mail directory" "holds files but is not owned by uid 1000 with mode 700"
+[[ "$(hrun stat -c '%u %a' "$mail_directory")" == "0 700" ]] ||
+  fail "the installer changed a Dashboard mail directory that holds a file."
+hrun rm -- "${mail_directory}/mail.json"
+hrun chown 1000:1000 "$mail_directory"
+pass "Dashboard mail's directory: prepared, re-prepared while empty, never changed once it holds a file"
 fi # lifecycle
 if runs_part builder; then
 

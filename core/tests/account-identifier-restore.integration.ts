@@ -565,6 +565,7 @@ describe.sequential("migration 0024 through the supported full backup and restor
     expect((await migrate(source)).applied.map((m) => m.identity)).toEqual([
       "core:0024_account_identifier_alignment",
       "core:0025_installation_identity_branding",
+      "core:0026_security_audit_mail_applied",
     ]);
     await seal(source);
     expectReleasedObjects(await objects(source));
@@ -623,6 +624,7 @@ describe.sequential("migration 0024 through the supported full backup and restor
       expect((await migrate(target)).applied.map((m) => m.identity)).toEqual([
         "core:0024_account_identifier_alignment",
         "core:0025_installation_identity_branding",
+        "core:0026_security_audit_mail_applied",
       ]);
       expectReleasedObjects(await objects(target));
       await seal(target);

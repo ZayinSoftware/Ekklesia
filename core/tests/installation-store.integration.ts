@@ -53,7 +53,10 @@ async function migrate(database: RestrictedDatabase): Promise<void> {
         platformVersion: "0.1.0",
       },
     });
-    expect(aggregate.migrations.at(-1)?.identity).toBe("core:0025_installation_identity_branding");
+    // The store's tables come with 0025; later migrations (0026, Dashboard mail's audit index) apply too.
+    expect(aggregate.migrations.map((migration) => migration.identity)).toContain(
+      "core:0025_installation_identity_branding",
+    );
     await applyModuleMigrations({
       aggregate,
       database: createPostgresMigrationDatabase(database.ownerUrl),
