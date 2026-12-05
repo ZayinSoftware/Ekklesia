@@ -114,9 +114,10 @@
 
   S0 gates no remaining slice. Encryption, backup verification, audit integrity and 2.5b's activation
   requirements are unchanged.
-- **Parallel development tracks, decided 2026-12-01** (the workspace ROADMAP's §23; #303). Once Stage
-  2.5a is complete and released:
-  - **Track A, this plan:** M4–M9, then Stage 2.5b, then the 0.3.0 gates, then Stage 3;
+- **Parallel development tracks, decided 2026-12-01** ([ROADMAP §23](../product/ROADMAP.md);
+  #303). Once Stage 2.5a is complete and released:
+  - **Track A, this plan:** M4–M9, then Stage 2.5b, then Stage 1's completion milestone (the
+    Dashboard module installer, ROADMAP §5; decided 2026-12-05), then the 0.3.0 gates, then Stage 3;
   - **Track B, outside this plan:** operational modules and supporting infrastructure, built against
     the latest published compatible Core release. In priority order: Signage; the Site Node and Fleet
     Agent; Production; People; Roster; Calendar; Announcements. People comes before Roster.
@@ -296,8 +297,8 @@ M9  Stage 2 exit verification (58)  ─►  Stage 2.5b: keys, kit, inventory, dr
 
 ### The planned interruption after M3
 
-Approved on #303 (2026-11-29). Parallel tracks were decided on 2026-12-01 (the workspace ROADMAP's
-§23). The execution order is now:
+Approved on #303 (2026-11-29). Parallel tracks were decided on 2026-12-01 ([ROADMAP
+§23](../product/ROADMAP.md)). The execution order is now:
 
 ```text
 M0–M3 (complete)
@@ -306,6 +307,7 @@ M0–M3 (complete)
   ─► then, in parallel:
        Track A (this plan): M4 resumes at task 20 ─► M5–M9 as above
                             ─► Stage 2.5b: governance establishment and protected-data activation
+                            ─► Stage 1's completion milestone: the Dashboard module installer
                             ─► the 0.3.0 gates (task 59, #153) ─► Stage 3
        Track B (outside this plan): Signage ─► Site Node and Fleet Agent ─► Production
                             ─► People ─► Roster ─► Calendar ─► Announcements,
