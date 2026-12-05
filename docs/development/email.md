@@ -156,8 +156,8 @@ win; the two are never merged (`resolveMailSource`, `core/src/mail/source.ts`).
   answer is lost, unreadable, a server error or a proxy's page may have been made: the page says it
   isn't known, and offers nothing to change until it has read the settings again. A test message's
   result is shown only beside the settings revision it was sent with: a change of revision clears it,
-  and an answer that arrives after one, or that a fresh read shows came from other settings, is not
-  shown.
+  and an answer that arrives after one, that a fresh read shows came from other settings, or whose
+  settings can't be read again to confirm them, is not shown.
 - **The test message** (`core/src/mail/test-message.ts`) is fixed text, sent through whichever source
   is in use to the owner's own verified sign-in address, at most 3 an hour. Its attempt is recorded
   durably before the relay is reached (`settings.mail.test`), through the same durable append as a

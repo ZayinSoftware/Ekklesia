@@ -697,7 +697,16 @@ type TestState =
   | { readonly kind: "idle" }
   | { readonly kind: "sending" }
   | { readonly kind: "sent"; readonly outcome: MailTestOutcome }
-  | { readonly kind: "refused"; readonly copy: FailureCopy };
+  | { readonly kind: "refused"; readonly copy: FailureCopy }
+  /** An answer came, but the settings couldn't be read again to confirm it was about these. */
+  | { readonly kind: "unconfirmed" };
+
+/**
+ * What reading the settings again after a test's answer found: the same revision, so the answer is
+ * about the settings shown; another, so the page has moved on; or nothing it could read, so the
+ * answer can't be tied to any settings and isn't shown.
+ */
+type Reconfirmation = "same" | "changed" | "unconfirmed";
 
 /** Which settings the page shows: where they come from and their revision, which never recurs. */
 function settingsBinding(view: InstallationMail): string {
@@ -709,13 +718,13 @@ function settingsBinding(view: InstallationMail): string {
  * for. The page mounts it afresh for each settings revision it shows (its `key`), so a change of
  * settings clears the last result and abandons a send still on its way: an answer about earlier
  * settings is never shown beside later ones. An answer is shown only once the page has read the
- * settings again and found them still the ones it was sent for.
+ * settings again and found them still the ones it was sent for; when they can't be read, it isn't.
  */
 function MailTestPanel(props: {
   readonly config: EkklesiaHostConfig;
   readonly binding: string;
-  /** Reads the settings again: false when they are no longer `binding`, and the page moves on. */
-  readonly stillCurrent: (binding: string, signal: AbortSignal) => Promise<boolean>;
+  /** Reads the settings again; on `changed` the page has already moved on to the new ones. */
+  readonly reconfirm: (binding: string, signal: AbortSignal) => Promise<Reconfirmation>;
 }): ReactElement {
   const [state, setState] = useState<TestState>({ kind: "idle" });
   const inFlight = useRef<AbortController | undefined>(undefined);
@@ -738,12 +747,14 @@ function MailTestPanel(props: {
       }
       answer = { copy: testFailureCopy(failureOf(error)), kind: "refused" };
     }
-    if (controller.signal.aborted || !(await props.stillCurrent(binding, controller.signal))) {
+    if (controller.signal.aborted) {
       return;
     }
-    if (!controller.signal.aborted) {
-      setState(answer);
+    const found = await props.reconfirm(binding, controller.signal);
+    if (controller.signal.aborted || found === "changed") {
+      return;
     }
+    setState(found === "same" ? answer : { kind: "unconfirmed" });
   };
   const sentCopy = state.kind === "sent" ? testOutcomeCopy(state.outcome) : undefined;
   return (
@@ -772,6 +783,15 @@ function MailTestPanel(props: {
           {state.kind === "refused" ? (
             <InlineNotice title={state.copy.title} tone="warning">
               <span data-testid="mail-test-refused">{state.copy.text}</span>
+            </InlineNotice>
+          ) : undefined}
+          {state.kind === "unconfirmed" ? (
+            <InlineNotice title="The test message's result can't be shown" tone="warning">
+              <span data-testid="mail-test-unconfirmed">
+                The settings couldn't be read again to confirm it was about the ones shown here. If
+                a message was sent, it may still arrive. Reload the page, and check your inbox
+                before sending another.
+              </span>
             </InlineNotice>
           ) : undefined}
         </div>
@@ -899,24 +919,24 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
   };
 
   // A test's answer stands only for the settings it was sent with. Revisions never recur, so the
-  // same one read again after the answer means the test was sent with it.
-  const stillCurrent = async (binding: string, signal: AbortSignal): Promise<boolean> => {
+  // same one read again after the answer means the test was sent with it. A read that fails proves
+  // nothing either way, so the answer is tied to no settings.
+  const reconfirm = async (binding: string, signal: AbortSignal): Promise<Reconfirmation> => {
     let current: InstallationMail;
     try {
       current = await readInstallationMail(config, signal);
     } catch {
-      // Nothing says they changed: the settings the page shows stand.
-      return !signal.aborted;
+      return "unconfirmed";
     }
     if (signal.aborted) {
-      return false;
+      return "unconfirmed";
     }
     if (settingsBinding(current) === binding) {
-      return true;
+      return "same";
     }
     adopt(current);
     show({ kind: "test-superseded" });
-    return false;
+    return "changed";
   };
 
   const remove = async (): Promise<void> => {
@@ -1140,7 +1160,7 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
           binding={settingsBinding(view)}
           config={config}
           key={settingsBinding(view)}
-          stillCurrent={stillCurrent}
+          reconfirm={reconfirm}
         />
       ) : undefined}
 

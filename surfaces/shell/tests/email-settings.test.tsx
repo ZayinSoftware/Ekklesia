@@ -109,6 +109,7 @@ function server(options: ServerOptions = {}) {
   let reads = 0;
   let held: Promise<void> | undefined;
   let readsFail = false;
+  let readsLost = false;
   const requests: { method: string; path: string; body: string | undefined }[] = [];
 
   const view = () => ({
@@ -144,6 +145,7 @@ function server(options: ServerOptions = {}) {
     if (path === "/api/v1/installation/mail" && method === "GET") {
       if (held) await held;
       if (readsFail) return json({ code: "INTERNAL_ERROR" }, 500);
+      if (readsLost) throw new TypeError("Failed to fetch");
       if (options.read) return options.read();
       reads += 1;
       if (pending?.state === "in-progress" && reads > (options.settlesAfter ?? 2)) {
@@ -210,7 +212,7 @@ function server(options: ServerOptions = {}) {
     },
     /** Holds every read until the returned function is called. */
     holdReads(): () => void {
-      let release = () => undefined as void;
+      let release: () => void = () => undefined;
       held = new Promise<void>((resolve) => {
         release = () => {
           held = undefined;
@@ -222,6 +224,10 @@ function server(options: ServerOptions = {}) {
     /** Makes every read fail (a server error) until called with `false`. */
     failReads(fail: boolean) {
       readsFail = fail;
+    },
+    /** Makes every read's answer lost on the way (the request fails) until called with `false`. */
+    loseReads(lose: boolean) {
+      readsLost = lose;
     },
     writes: () => requests.filter((request) => request.method !== "GET"),
   };
@@ -919,6 +925,34 @@ describe("Settings → Email: a test message's result belongs to the settings it
     expect(required("mail-test-outcome").textContent).toBe("");
     // The page now shows the settings as they are.
     expect(input("host").value).toBe("relay.example.net");
+  });
+
+  it("doesn't show an answer it can't tie to the settings, when they can't be read again", async () => {
+    for (const reread of ["server-error", "lost"] as const) {
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      let platform: ReturnType<typeof server> | undefined;
+      platform = await renderPage({
+        stored: SAVED,
+        test: () => {
+          // The page's read right after the answer fails, one way or the other.
+          if (reread === "server-error") platform?.failReads(true);
+          else platform?.loseReads(true);
+          return json({ attempt: CHANGE, result: "accepted" });
+        },
+      });
+
+      await click("mail-test-send");
+      await eventually(() => query("mail-test-unconfirmed") !== null);
+      expect(required("mail-test-unconfirmed").textContent, reread).toContain(
+        "couldn't be read again",
+      );
+      expect(query("mail-test-accepted")).toBeNull();
+      expect(container.textContent).not.toContain("accepted the test message");
+      expect(query("mail-test-send")).not.toBeNull();
+      const test = platform.requests.findIndex((request) => request.method === "POST");
+      expect(platform.requests.slice(test + 1).map((request) => request.method)).toEqual(["GET"]);
+    }
   });
 
   it("shows an answer once the settings, read again, are still the ones it was sent with", async () => {
