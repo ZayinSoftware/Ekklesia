@@ -145,6 +145,17 @@ win; the two are never merged (`resolveMailSource`, `core/src/mail/source.ts`).
   so a timed-out send never continues in the background.
 - **The sender name** is the owner's, or, when they set none, the installation's name when it is a
   valid display name; otherwise the address alone. A name never fails a send.
+- **The owner's controls** are Settings → Email's routes
+  ([api.md](api.md#settings--email-adr-0107)): read, save, remove, discard an unresolved change, and
+  send a test message. The password is write-only: no answer says more than whether one is set.
+- **The test message** (`core/src/mail/test-message.ts`) is fixed text, sent through whichever source
+  is in use to the owner's own verified sign-in address, at most 3 an hour. Its attempt is recorded
+  durably before the relay is reached (`settings.mail.test`), through the same durable append as a
+  settings change and refused when PostgreSQL runs with `fsync` off, and its result after
+  (`settings.mail.test.result`: `accepted`, `rejected`, `not-sent` or `unknown`, with a fixed code).
+  A Dashboard test is sent with exactly the settings revision its attempt names, or not at all
+  (`MAIL_SETTINGS_CHANGED`). `accepted` means the relay took the message, **not** that it reached an
+  inbox; nothing the platform reports can confirm delivery.
 
 ## The sender is host-owned
 
@@ -209,6 +220,13 @@ proves message delivery, the host-owned sender on the wire, authentication and i
 rejected mailbox, a refused connection, a silent server hitting its deadline, and a `starttls`
 transport refusing to continue when the upgrade is not offered.
 
+`apps/api/tests/installation-mail.integration.ts` runs Settings → Email against two in-process relays
+that demand STARTTLS with a certificate from a test CA, listening on an address Dashboard mail's own
+rules allow: save relay A and the test message reaches it; save relay B, keeping the password, and a
+password-reset email reaches it; remove the settings and the next send is `MAIL_NOT_CONFIGURED`. One
+canary password is searched for in every response, everything the process printed, every audit
+record, every message a relay received, and Doctor's text and JSON, and found only in `mail.json`.
+
 **No test sends real email and no live credential exists in this repository or in CI.**
 
 ## What the platform actually sends
@@ -217,13 +235,17 @@ transport refusing to continue when the upgrade is not offered.
 | --- | --- | --- |
 | Verify your email address (for *the church*) | a new account signs in unverified, or asks for a resend | one link, an expiry sentence, and ignore-if-unexpected wording |
 | Reset your password (for *the church*) | someone asks to recover an account | one link, an expiry sentence, and a note that the current password still works |
+| Test message | the owner presses **Send test message** in Settings → Email | fixed text saying email works; nothing from the request or the settings |
 
-Both are plain text and HTML, with no logo and no marketing content, and both are built in
+The account emails are plain text and HTML, with no logo and no marketing content, and both are built in
 `core/src/identity/notifications.ts` — which knows a recipient, a subject, and two bodies, and
 nothing about SMTP. Neither names the product (ADR 0046): with no church name set they use the
 neutral wording above, and once the owner sets one (ADR 0102 §9) they name the church, escaped in
 the HTML body and encoded by the transport in the subject. A name that can't be read leaves the
 wording neutral; it never stops a message.
+
+The test message is different: fixed plain text from `core/src/mail/test-message.ts`, naming
+neither the product nor the church, and sent only to the owner's own verified address.
 
 Links are rebuilt from validated configuration rather than taken from the request that triggered
 them, so no caller can steer where a recipient lands. They point at

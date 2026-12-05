@@ -114,10 +114,14 @@ describe("outbound email stays server-only", () => {
 
   it("exposes no HTTP route that could send mail", async () => {
     // An authenticated relay endpoint is an open relay with extra steps. Nothing in the transport
-    // layer may reference the mail provider at all.
+    // layer may reference the mail provider at all, except Settings → Email's one route file
+    // (ADR 0107): its only send is the fixed test message, to the owner's own verified address.
     for (const file of await readTextFiles("apps/api/src")) {
       if (file.path.endsWith("server.ts") || file.path.endsWith("config.ts")) {
         // The composition root legitimately constructs and closes the provider.
+        continue;
+      }
+      if (file.path.endsWith(`${path.sep}installation-mail-routes.ts`)) {
         continue;
       }
       expect(file.text, file.path).not.toContain("@ekklesia/core/mail");
@@ -128,6 +132,27 @@ describe("outbound email stays server-only", () => {
       expect(file.text, file.path).not.toMatch(/["'`][^"'`]*send-email[^"'`]*["'`]/u);
       expect(file.text, file.path).not.toMatch(/["'`][^"'`]*\/api\/v1\/mail[^"'`]*["'`]/u);
     }
+  });
+
+  it("lets exactly one route file reach the mail module, and its only send is the test message", async () => {
+    // ADR 0107 §5: the allow-list grows by exactly Settings → Email's routes, and nothing in that file
+    // hands the provider a message of its own: it calls Core's fixed test message and nothing else.
+    const reaching = (await readTextFiles("apps/api/src"))
+      .filter((file) => file.text.includes("@ekklesia/core/mail"))
+      .map((file) => path.relative(repositoryRoot, file.path).split(path.sep).join("/"))
+      .sort();
+    expect(reaching).toEqual([
+      "apps/api/src/config.ts",
+      "apps/api/src/installation-mail-routes.ts",
+      "apps/api/src/server.ts",
+    ]);
+    const routes = await readFile(
+      path.join(repositoryRoot, "apps/api/src/installation-mail-routes.ts"),
+      "utf8",
+    );
+    expect(routes).not.toMatch(/\.send\(/u);
+    expect(routes).not.toMatch(/validateMailMessage|createSmtpMailProvider|nodemailer/u);
+    expect(routes.match(/sendMailTestMessage\(/gu)).toHaveLength(1);
   });
 
   it("maps SMTP environment in exactly one place, and never inside the mail provider", async () => {
@@ -204,6 +229,34 @@ describe("outbound email stays server-only", () => {
     for (const file of await readTextFiles("core/src/mail")) {
       expect(file.text, file.path).not.toContain("rejectUnauthorized");
       expect(file.text, file.path).not.toContain("NODE_TLS_REJECT_UNAUTHORIZED");
+    }
+  });
+
+  it("keeps Dashboard mail's settings out of the database: only the audit writer is reached", async () => {
+    // ADR 0107 R2: the settings live in the mail directory and nowhere else. Nothing in the mail module
+    // reaches a schema, an ORM, or a driver of its own; the only way out to the database is the audit
+    // writer, and only the change transitions and the test message use it, to record what happened.
+    const allowed: Readonly<Record<string, readonly string[]>> = {
+      "smtp-provider.ts": ["nodemailer", "nodemailer/lib/smtp-transport/index.js"],
+      "test-message.ts": ["../audit/writer.js"],
+      "transitions.ts": ["../audit/writer.js"],
+    };
+    const specifier = /(?:\bfrom\s*|\bimport\s*\(?\s*)"([^"]+)"/gu;
+    for (const file of await readTextFiles("core/src/mail")) {
+      const name = path.basename(file.path);
+      const leaving = [...file.text.matchAll(specifier)]
+        .map((match) => match[1] as string)
+        .filter((target) => !target.startsWith("./") && !target.startsWith("node:"));
+      for (const target of leaving) {
+        expect(allowed[name] ?? [], `${name} imports ${target}`).toContain(target);
+      }
+      // The only table it names is the audit log it reads back; it writes no row of its own.
+      for (const match of file.text.matchAll(/\b(?:FROM|JOIN|INTO)\s+(ekklesia_[a-z0-9_]+)/giu)) {
+        expect(match[1], name).toBe("ekklesia_core_security_audit");
+      }
+      expect(file.text, name).not.toMatch(
+        /\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b/iu,
+      );
     }
   });
 });

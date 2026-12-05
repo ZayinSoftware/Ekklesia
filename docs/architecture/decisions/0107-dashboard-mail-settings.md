@@ -197,10 +197,17 @@ Dashboard-configured mail only.
 - Owner only, to the owner's own verified address, with a fixed subject and body.
 - At most 3 an hour, checked before any connection. The limit is per process and resets when the API
   restarts.
-- An attempt and its result are two audit records linked by a random attempt id. The result is
-  `delivered`, `rejected`, `not-sent` (no connection was made) or `unknown` (connected, then failed or
-  timed out). An interrupted send stays an attempt with no result: an unknown outcome, never
-  invented as a failure, and never retried.
+- An attempt and its result are two audit records linked by a random attempt id, each appended
+  through the settings' own durable append (§3), so a test message is refused, with nothing sent,
+  when PostgreSQL can't make its record durable. The result is `accepted` (the mail server took the
+  message), `rejected`, `not-sent` (no connection was made) or `unknown` (connected, then failed or
+  timed out). `accepted` is not delivery: the mail server can still bounce, filter or drop the
+  message, so the API and the Dashboard say it was accepted and ask the owner to check the inbox,
+  never that it arrived. An interrupted send stays an attempt with no result: an unknown outcome,
+  never invented as a failure, and never retried.
+- A Dashboard test is bound to the settings revision the gate authorized before the attempt was
+  recorded; the attempt names it, and the send uses exactly that revision or nothing. If the
+  settings changed in between, the result is `not-sent` with `MAIL_SETTINGS_CHANGED`.
 
 ### 6. Backups, restores and storage encryption
 
