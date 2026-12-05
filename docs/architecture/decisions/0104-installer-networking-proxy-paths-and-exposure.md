@@ -389,26 +389,39 @@ on every start, and never through one process alone.
   - Each **directory** is mounted read-only into `routing-remote`, never the file. A file mount would
     keep showing the inode it was made with after a rename. A directory mount shows each replacement
     the moment the rename is made.
-- **The guard,** the container's entrypoint, from the installation's source, mounted read-only:
-  - starts Caddy only while `state` says `open` with the digest it computes from `remote/`;
-  - re-reads both every second, and stops Caddy as soon as `state` says `closed`, or names another
-    digest: `TERM`, then `KILL` two seconds later if Caddy is still running;
-  - writes a heartbeat (a counter, in the container's memory-only `/run`) on every pass;
-  - while closed, stays up without listening, so Docker's restart policy keeps no listener alive.
-- **The watchdog, for a guard that hangs:** the container's Docker health check, which the Docker
-  daemon itself runs in the container every two seconds, with a one-second timeout, outside the
-  guard's process. It:
-  - compares `state` and `remote/` exactly as the guard does, and if Caddy runs when it must not,
-    kills it at once (`KILL`, no grace);
-  - kills the guard too if its heartbeat has not moved for three seconds. The container then exits,
-    Docker restarts it, and a fresh guard starts closed until it has read the record;
-  - reports the container unhealthy while either is wrong, so `status` and Doctor see it.
-- **The bound, stated.** After `closed` is written, nothing accepts on the listener and every
-  established connection is closed within **3 seconds**, by whichever mechanism acts first:
-  - **the guard:** at most 1 second to its next pass, plus Caddy's 2-second grace before `KILL`;
-  - **the watchdog,** if the guard hangs: at most 2 seconds to its next run, plus its 1-second
-    timeout, then `KILL` with no grace;
-  - Caddy's own shutdown grace (`grace_period`) is set to 1 second, inside that bound.
+- **Three processes, from the installation's source, mounted read-only.** None of the enforcement
+  depends on the Docker daemon after the container starts. A Docker health check never counts as
+  enforcement: it only reports (maintainer: fourth review of #100).
+- **The enforcer is the container's init process (PID 1).** It starts the guard and, when the guard
+  allows it, Caddy, both as its children. It does one thing, every half second: it reads a lease the
+  guard renews in the container's memory-only `/run`, against the kernel's monotonic clock
+  (`/proc/uptime`).
+  - **If the lease is more than 2 seconds old, it kills Caddy (`KILL`, no grace).** That happens
+    whatever the guard is doing: hung, stopped, blocked reading a mount, or dead.
+  - It never reads the mounted directories, so a stalled mount cannot hold it up.
+  - **If the enforcer itself dies, the kernel ends every process in the container's PID namespace,**
+    Caddy included, because it is that namespace's init. Docker then restarts the container, and a
+    fresh enforcer starts with no lease, so nothing listens until the guard renews one.
+- **The guard** reads `state` and `remote/` every second, and on each pass:
+  - **While `state` says `open`** with the digest it computes from `remote/`, it renews the lease, and
+    asks the enforcer to start Caddy if Caddy is not running.
+  - **Otherwise,** it stops renewing, and stops Caddy itself: `TERM`, then `KILL` two seconds later.
+  - **A read that does not complete within half a second** counts as "not open": no renewal.
+  - So every failure of the guard, or of the mount it reads, ends in a stale lease. A stale lease ends
+    in the enforcer's `KILL`.
+- **The health check reports, nothing more.** Docker runs it on its own schedule, and its timeout
+  ends only the check, not Caddy. It shows the container unhealthy, to `status` and Doctor, when the
+  lease is stale while Caddy runs, or when the guard has not passed for 3 seconds.
+- **The bound, stated, without Docker's scheduling.** After `closed` is written:
+  - **With a working guard:** within 1 second to its next pass, then 2 seconds of grace before
+    `KILL`, so 3 seconds. Caddy's own `grace_period` is 1 second, inside that.
+  - **Whatever the guard does:** its last renewal was at most 1 second before the write. The lease is
+    2 seconds stale at most 2 seconds after the write, and the enforcer's next half-second check kills
+    Caddy, so 2.5 seconds.
+  - **So: at most 3 seconds,** after which nothing accepts on the listener and every established
+    connection is closed. Killing Caddy closes its sockets at once.
+  - **The one stated exception** is a stopped init process, which only the host's root can cause. It
+    is outside this bound, and the health check reports it.
 - **Closing is one write.** Writing `closed` is the commit point, within the bound above, whether or
   not the installer goes on.
 - **Opening is one write, after everything else.** The published container may already exist, but
@@ -420,12 +433,20 @@ on every start, and never through one process alone.
 - **The installer checks the bound.** After writing `closed`, `revoke` waits up to 10 seconds for
   nothing to accept on `PROXY_LISTEN`. If anything still accepts, it reports the gate as not
   enforced, leaves the record closed, and stops.
-- **Tests:**
+- **Tests, the failure paths included:**
   - both windows: an interruption right after `closed` is written, and one before `open` is written;
-  - a hung guard (stopped with `SIGSTOP`): the watchdog kills Caddy and the guard within the bound,
-    and the container comes back closed;
-  - a replacement by rename, seen through the directory mount: the guard and the watchdog act on it;
-  - the measured time from `closed` to the last connection's end, against the 3-second bound.
+  - a hung guard (stopped with `SIGSTOP`), while connections are open: the enforcer kills Caddy, and
+    the last connection ends within the bound, as measured;
+  - a guard blocked reading a mount (a stalled read, simulated): the lease goes stale, and Caddy is
+    killed within the bound;
+  - the guard killed: the same;
+  - the enforcer killed: every process in the container ends at once, and the container returns with
+    nothing listening until the guard renews a lease;
+  - the health check timing out: the container shows unhealthy, and no step treats that as the
+    listener being closed;
+  - a replacement by rename, seen through the directory mount: the guard acts on it;
+  - the measured time from `closed` to the last connection's end, with a working guard and with a
+    hung one, against the 3-second bound.
 
 **Revocation:** `proxy-client revoke --name <proxy> [--serial <serial>]` (maintainer: approved in
 principle, 2026-12-04; reviews of #100).
@@ -540,8 +561,9 @@ External verification stays as §5 says.
   before;
 - that the guard, as the container's entrypoint, ends every established connection when it stops
   Caddy;
-- that the health check runs on schedule while the entrypoint process is stopped, and that its
-  minimum interval and timeout allow the 3-second bound;
+- that killing the container's init process ends Caddy at once, in the pinned image and the host's
+  Docker;
+- that the enforcer's half-second loop holds on the target hosts under load;
 - that `grace_period` bounds Caddy's own shutdown in the pinned version;
 - the TCP listener's own `trusted_proxies`, now in a container of its own;
 - closing a connection from an unlisted address before any route runs;
