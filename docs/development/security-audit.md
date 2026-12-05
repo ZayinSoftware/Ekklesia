@@ -255,6 +255,19 @@ Refusals are boundary records ([below](#boundary-records-what-commits-nothing)).
 a read failure, and an authentication refusal write nothing. No email or search text is ever in a
 record's context or in a log.
 
+### Dashboard mail (ADR 0107)
+
+Settings → Email writes **service records**, version 1, category `administration`, retention
+`administrative`, with the installation as target. None names a host, a port, a username, an
+address, a sender, the password, or anything else from the settings, and none names a recipient.
+
+| Action | Written for | What it holds |
+| --- | --- | --- |
+| `settings.mail.update` | each change's intent, committed durably before the file changes | `changeId`, `fromRevision`, `kind` (`configure`, `update`, `clear` or `confirm`), `password` (`set`, `cleared` or `unchanged`), and which fields changed, as booleans. The key `settings.mail.update:<changeId>` holds one intent per change. |
+| `settings.mail.update.result` | each change's result, by the owner's request or by reconciliation (`system`) | `changeId` and `kind`. `succeeded` when applied; `failed` with a reason code when abandoned or discarded. The gate authorizes a file only when the newest applied result names its revision. |
+| `settings.mail.test` | each test message, committed durably before the relay is reached (refused when PostgreSQL runs with `fsync` off) | `attemptId`, `source` (`host` or `dashboard`), and the Dashboard settings' `revision` (`none` for host mail): the one revision the message may be sent with. A test whose attempt can't be recorded is not sent. |
+| `settings.mail.test.result` | each test message's outcome | `attemptId`, `result` (`accepted` by the relay, which is not delivery to an inbox; `rejected`; `not-sent`; or `unknown`), and a fixed mail error `code` (`none` when accepted; `MAIL_SETTINGS_CHANGED` when the settings changed after the attempt was recorded). `failed`, with the result as its reason code, unless accepted. Durable like the attempt, but best effort: the message may already have gone. |
+
 ## Table records: the capture triggers
 
 Better Auth writes its own tables, and its statements carry no context, so what it changes is

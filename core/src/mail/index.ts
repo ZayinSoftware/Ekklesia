@@ -7,3 +7,4 @@ export * from "./document.js";
 export * from "./outbound.js";
 export * from "./source.js";
 export * from "./transitions.js";
+export * from "./test-message.js";

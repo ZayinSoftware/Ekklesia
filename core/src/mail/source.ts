@@ -102,6 +102,20 @@ export function dashboardMailBlockOf(error: unknown): DashboardMailBlock | undef
   return error instanceof MailError ? blockedMailErrors.get(error) : undefined;
 }
 
+/** Dashboard mail's provider, with the one send the owner's test message uses. */
+export interface DashboardMailProvider extends MailProvider {
+  /**
+   * Sends only with the settings at `revision`, the revision the attempt was recorded with. The gate
+   * is passed afresh as for every send; if it authorizes any other revision (a change, a confirm, a
+   * restore) the message is not sent, `MAIL_SETTINGS_CHANGED`, and a clear or block is
+   * `MAIL_NOT_CONFIGURED` as for any send. Reauthorization never moves to a newer revision.
+   */
+  sendAtRevision(
+    message: Parameters<MailProvider["send"]>[0],
+    revision: string,
+  ): Promise<MailSendResult>;
+}
+
 function blocked(reason: DashboardMailBlock): MailError {
   const error = new MailError("MAIL_NOT_CONFIGURED");
   blockedMailErrors.set(error, reason);
@@ -129,13 +143,18 @@ async function fallbackSenderName(
  * next message. Each one is its own bounded exchange on its own connection, held to the outbound
  * address rules.
  */
-export function createDashboardMailProvider(options: DashboardMailProviderOptions): MailProvider {
+export function createDashboardMailProvider(
+  options: DashboardMailProviderOptions,
+): DashboardMailProvider {
   const addressRules = createDashboardMailAddressRules(options);
 
-  async function providerFor(): Promise<MailProvider> {
+  async function providerFor(revision?: string): Promise<MailProvider> {
     const authorization = await options.store.authorize();
     if (!authorization.usable) {
       throw blocked(authorization.reason);
+    }
+    if (revision !== undefined && authorization.revision !== revision) {
+      throw new MailError("MAIL_SETTINGS_CHANGED");
     }
     let config: MailProviderConfig = authorization.config;
     if (config.fromName === undefined) {
@@ -162,6 +181,17 @@ export function createDashboardMailProvider(options: DashboardMailProviderOption
         await provider.close();
       }
     },
+    async sendAtRevision(
+      message: Parameters<MailProvider["send"]>[0],
+      revision: string,
+    ): Promise<MailSendResult> {
+      const provider = await providerFor(revision);
+      try {
+        return await provider.send(message);
+      } finally {
+        await provider.close();
+      }
+    },
     async verify(): Promise<void> {
       const provider = await providerFor();
       try {
@@ -173,11 +203,10 @@ export function createDashboardMailProvider(options: DashboardMailProviderOption
   });
 }
 
-export interface ResolvedMailSource {
-  readonly source: MailSource;
-  /** `undefined` exactly when `source` is `none`. */
-  readonly provider: MailProvider | undefined;
-}
+export type ResolvedMailSource =
+  | { readonly source: "host"; readonly provider: MailProvider }
+  | { readonly source: "dashboard"; readonly provider: DashboardMailProvider }
+  | { readonly source: "none"; readonly provider: undefined };
 
 /**
  * The one place the source is chosen. Host configuration wins whenever it is present (D4); otherwise

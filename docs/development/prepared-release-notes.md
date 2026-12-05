@@ -5,6 +5,19 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Settings → Email's API (ADR 0107, slice S5b)
+
+**For operators:** nothing to do. The API adds the platform owner's routes for Dashboard mail
+(`/api/v1/installation/mail`, with `test` and `discard`): save, change and remove the relay without a
+restart, and send a fixed test message to the owner's own verified address, at most 3 an hour. A
+test reports whether the mail server **accepted** the message, not whether it reached the inbox. The
+Dashboard page that uses them follows separately. Host-configured mail (`EKKLESIA_SMTP_*`) still takes
+precedence and is shown read-only. When the owner sets no sender name, Dashboard mail sends as the
+church's name once one is set, and with the address alone otherwise.
+
+The security audit gains `settings.mail.test` and `settings.mail.test.result`. No migration, and no
+permission or module contract changes.
+
 ## Dashboard mail's directory (ADR 0107, slice S5a)
 
 **For operators:** this release adds Dashboard mail's directory, where the settings the owner will
