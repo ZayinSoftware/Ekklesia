@@ -64,8 +64,8 @@ export function ResetPasswordForm(props: ResetPasswordFormProps): ReactElement {
         testId="host-reset-password-complete"
       >
         <p style={authStyles.introduction}>
-          Your password has been changed and every existing Ekklesia session for this account has
-          been signed out. Sign in with the new password.
+          Your password has been changed and every existing session for this account has been signed
+          out. Sign in with the new password.
         </p>
         <button
           data-testid="reset-return-to-sign-in"
