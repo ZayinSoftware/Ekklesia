@@ -1681,6 +1681,15 @@ unauthorized publishing, partial-train recovery, the hard stop on a burned versi
 convergence (`tests/package-publication.integration.ts`). The tool's own rules are unit-tested in
 `tests/package-publication.test.ts`, part of `pnpm verify`.
 
+`pnpm test:npm-staging` (a step of the same CI job) proves the npm registry the GitHub-native release
+tooling will publish to ([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)
+§15). The real npm 11.21.3, checked against its published integrity, stages, approves and moves
+dist-tags through the staging shim in `scripts/lib/npm-staging/`, in front of a disposable, offline
+Verdaccio 6.11.4 (Docker): the one-day stage-only token of the first publication, a maintainer's
+approval with a one-time password, trusted publishing with an Actions ID token from the fake GitHub,
+and the refusals (`tests/npm-staging.integration.ts`). The shim's rules are unit-tested in
+`tests/npm-staging.test.ts`, part of `pnpm verify`.
+
 The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-releases.md),
 [Releasing a version](releases.md#releasing-a-version)) is proven at three levels:
 

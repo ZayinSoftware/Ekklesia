@@ -68,6 +68,7 @@
     "test:package-release": "bash scripts/test-package-release.sh",
     "test:corresponding-source": "bash scripts/test-corresponding-source.sh",
     "test:package-publication": "bash scripts/test-package-publication.sh",
+    "test:npm-staging": "bash scripts/test-npm-staging.sh",
     "test:release-automation": "bash scripts/test-release-automation.sh",
     "test:postgres-readiness": "bash scripts/test-postgres-readiness.sh",
     "test:installer": "bash scripts/test-installer.sh",
