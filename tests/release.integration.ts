@@ -922,7 +922,7 @@ describe("release 0.3.0: a minor line a reviewed pull request started on main (A
       "GET",
       "/branch_protections/main",
     );
-    expect(protection?.status_check_contexts).toHaveLength(11);
+    expect(protection?.status_check_contexts).toHaveLength(12);
     await api("DELETE", "/branch_protections/main");
     const scratchClone = await mkdtemp(path.join(work, "reviewed-"));
     scratch.push(scratchClone);

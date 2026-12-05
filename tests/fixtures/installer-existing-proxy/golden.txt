@@ -1,0 +1,610 @@
+=== instance x (PROXY=existing, ORIGINS=same)
+== compose arguments
+--project-name
+ekklesia-x
+--project-directory
+<work>/etc/x/compose
+--env-file
+<work>/etc/x/compose.env
+--file
+<work>/etc/x/compose/compose.yaml
+--file
+<work>/etc/x/resources.yaml
+--file
+<work>/etc/x/ingress.yaml
+== the network file a re-run writes
+proxy=existing
+origins=same
+dashboard-hostname=
+private=yes
+hostnames=storage.x.example.org x.example.org
+ingress-subnet=10.249.220.0/24
+== inputs_secrets
+sha256:a7a85cb156f06b90d4d92455a7ca2ec3a5e57d045c6d7976dc38620c079bd324
+== expected_settings
+ekklesia	EKKLESIA_DATABASE_CA	"-----BEGIN CERTIFICATE-----\nMIIBgoldenFixtureNotARealCertificateOnlyItsBytesMatter\n-----END CERTIFICATE-----\n"
+ekklesia	EKKLESIA_IDENTITY_BASE_URL	https://x.example.org
+ekklesia	EKKLESIA_IDENTITY_TRUSTED_ORIGINS	https://x.example.org
+ekklesia	S3_DELIVERY_ENDPOINT	https://storage.x.example.org
+ekklesia	EKKLESIA_PASSWORD_BREACH_CHECK	off
+audit	EKKLESIA_DATABASE_CA	"-----BEGIN CERTIFICATE-----\nMIIBgoldenFixtureNotARealCertificateOnlyItsBytesMatter\n-----END CERTIFICATE-----\n"
+migrations	EKKLESIA_DATABASE_CA	"-----BEGIN CERTIFICATE-----\nMIIBgoldenFixtureNotARealCertificateOnlyItsBytesMatter\n-----END CERTIFICATE-----\n"
+== ingress_content
+# Written by ekklesia-install for instance x. Regenerated on every run; do not edit.
+# PROXY=existing (ADR 0102 §7, slice S3a): this installation's own ingress network. Only api and
+# object-storage are on it, under names of their own, and the operator connects only their proxy,
+# at 10.249.220.254:
+#   docker network connect --ip 10.249.220.254 ekklesia-x_ingress <the proxy's container>
+# The API trusts that address alone to say who the client is.
+x-ekklesia-client-address: &ekklesia-client-address
+  EKKLESIA_CLIENT_ADDRESS_MODE: trusted-proxy
+  EKKLESIA_CLIENT_ADDRESS_HEADER: x-forwarded-for
+  EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: 10.249.220.254/32
+services:
+  api:
+    networks:
+      ingress:
+        aliases:
+          - api.ekklesia-x
+    environment: *ekklesia-client-address
+  migrate:
+    environment: *ekklesia-client-address
+  object-storage:
+    networks:
+      ingress:
+        aliases:
+          - object-storage.ekklesia-x
+networks:
+  ingress:
+    internal: true
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+    ipam:
+      config:
+        - subnet: 10.249.220.0/24
+          ip_range: 10.249.220.0/25
+== routes_content
+# Written by ekklesia-install for instance x, from deploy/Caddyfile.example at golden-revision.
+# Regenerated on every run; do not edit. Import it into your Caddy configuration, with <work>/etc/x/routes/ca.crt
+# readable at /etc/caddy/ekklesia-x-ca.crt; another proxy must do what it does (deploy/README.md,
+# "Behind an existing reverse proxy"). Your proxy connects to ekklesia-x_ingress at 10.249.220.254.
+
+(ekklesia_forwarding) {
+	header_up X-Forwarded-For {client_ip}
+	header_up -CF-Connecting-IP
+	header_up -X-Real-IP
+	header_up -Forwarded
+	header_up -True-Client-IP
+}
+
+x.example.org {
+	@ekklesia path / /api/* /display/* /assets/*
+
+	@dashboardPage path_regexp dashboardPage ^/[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:/.*)?$
+
+	@realtime path /api/v1/module-realtime/*
+
+	handle @realtime {
+		reverse_proxy api.ekklesia-x:3000 {
+			import ekklesia_forwarding
+			flush_interval -1
+		}
+	}
+
+	handle @ekklesia {
+		reverse_proxy api.ekklesia-x:3000 {
+			import ekklesia_forwarding
+		}
+	}
+
+	handle @dashboardPage {
+		reverse_proxy api.ekklesia-x:3000 {
+			import ekklesia_forwarding
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}
+
+storage.x.example.org {
+	@cors_origin header Origin https://x.example.org
+
+	@preflight method OPTIONS
+	handle @preflight {
+		header @cors_origin {
+			Access-Control-Allow-Origin {http.request.header.Origin}
+			Access-Control-Allow-Methods "GET, HEAD"
+			Access-Control-Max-Age 600
+		}
+		header Vary Origin
+		respond 204
+	}
+
+	handle {
+		header @cors_origin >Access-Control-Allow-Origin {http.request.header.Origin}
+		header >Vary Origin
+
+		reverse_proxy https://object-storage.ekklesia-x:8443 {
+			header_up Host {host}
+			header_up -CF-Connecting-IP
+			header_up -X-Real-IP
+			header_up -Forwarded
+			header_up -True-Client-IP
+			header_down -Access-Control-Allow-Origin
+			header_down -Access-Control-Allow-Methods
+			header_down -Access-Control-Allow-Headers
+			header_down -Access-Control-Expose-Headers
+			header_down -Access-Control-Allow-Credentials
+			header_down -Access-Control-Max-Age
+			header_down -Vary
+			transport http {
+				tls_trust_pool file /etc/caddy/ekklesia-x-ca.crt
+				tls_server_name object-storage
+				versions 1.1
+			}
+		}
+	}
+}
+== ingress_description
+your proxy's routes (<work>/etc/x/routes/Caddyfile), and nothing published
+== inputs_ingress (what it hashes)
+existing same yes
+storage.x.example.org
+x.example.org
+10.249.220.0/24
+sha256:46b17fea38ead84742315d31a0c9868d05a865cd2e5a4ed55c82bf7c1636e384
+sha256:c5d883a20ec5c303b50ca014a918af9656db3303510de52bb155e73a2c12dafe
+== inputs_compose (what it hashes)
+# Written by ekklesia-install for instance x. Regenerated on every run; do not edit.
+EKKLESIA_IMAGE=ekklesia-x:golden
+EKKLESIA_ENV_DIR=<work>/etc/x/env
+EKKLESIA_TLS_DIR=<work>/etc/x/tls
+EKKLESIA_AUDIT_KEY_HOST_DIR=<work>/etc/x/audit-key
+EKKLESIA_MODULES_HOST_DIR=<work>/state/x/modules
+EKKLESIA_AUDIT_HOST_DIR=<work>/state/x/audit
+# Written by ekklesia-install for instance x. Regenerated on every run; do not edit.
+# CPU and memory limits for every service (ADR 0102 §3, owner decision B5), and labels that
+# name this installation on everything Compose creates for it.
+services:
+  api:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+  audit:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+  postgres:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+  object-storage:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+  migrate:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+  migrations:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+  provision:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+volumes:
+  postgres-data:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+  object-storage-data:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+networks:
+  data:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+  storage:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+  egress:
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+# Written by ekklesia-install for instance x. Regenerated on every run; do not edit.
+# PROXY=existing (ADR 0102 §7, slice S3a): this installation's own ingress network. Only api and
+# object-storage are on it, under names of their own, and the operator connects only their proxy,
+# at 10.249.220.254:
+#   docker network connect --ip 10.249.220.254 ekklesia-x_ingress <the proxy's container>
+# The API trusts that address alone to say who the client is.
+x-ekklesia-client-address: &ekklesia-client-address
+  EKKLESIA_CLIENT_ADDRESS_MODE: trusted-proxy
+  EKKLESIA_CLIENT_ADDRESS_HEADER: x-forwarded-for
+  EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: 10.249.220.254/32
+services:
+  api:
+    networks:
+      ingress:
+        aliases:
+          - api.ekklesia-x
+    environment: *ekklesia-client-address
+  migrate:
+    environment: *ekklesia-client-address
+  object-storage:
+    networks:
+      ingress:
+        aliases:
+          - object-storage.ekklesia-x
+networks:
+  ingress:
+    internal: true
+    labels:
+      org.ekklesia.install.id: "golden-x"
+      org.ekklesia.install.instance: "x"
+    ipam:
+      config:
+        - subnet: 10.249.220.0/24
+          ip_range: 10.249.220.0/25
+# A fixed stand-in for deploy/compose.yaml: only its bytes reach the probe.
+services: {}
+# A fixed stand-in for deploy/postgres/pg_hba.conf.
+hostssl all all all scram-sha-256
+=== instance m (PROXY=existing, ORIGINS=split)
+== compose arguments
+--project-name
+ekklesia-m
+--project-directory
+<work>/etc/m/compose
+--env-file
+<work>/etc/m/compose.env
+--file
+<work>/etc/m/compose/compose.yaml
+--file
+<work>/etc/m/resources.yaml
+--file
+<work>/etc/m/ingress.yaml
+== the network file a re-run writes
+proxy=existing
+origins=split
+dashboard-hostname=dashboard.m.example.org
+private=yes
+hostnames=dashboard.m.example.org m.example.org storage.m.example.org
+ingress-subnet=10.249.221.0/24
+== inputs_secrets
+sha256:8184a3add36c41754126e2d9884f5193ccf2dd6b634de0f1e5938bac86280aa8
+== expected_settings
+ekklesia	EKKLESIA_DASHBOARD_ORIGIN	https://dashboard.m.example.org
+ekklesia	EKKLESIA_DATABASE_CA	"-----BEGIN CERTIFICATE-----\nMIIBgoldenFixtureNotARealCertificateOnlyItsBytesMatter\n-----END CERTIFICATE-----\n"
+ekklesia	EKKLESIA_IDENTITY_BASE_URL	https://m.example.org
+ekklesia	EKKLESIA_IDENTITY_TRUSTED_ORIGINS	https://dashboard.m.example.org
+ekklesia	S3_DELIVERY_ENDPOINT	https://storage.m.example.org
+ekklesia	EKKLESIA_PASSWORD_BREACH_CHECK	off
+audit	EKKLESIA_DATABASE_CA	"-----BEGIN CERTIFICATE-----\nMIIBgoldenFixtureNotARealCertificateOnlyItsBytesMatter\n-----END CERTIFICATE-----\n"
+migrations	EKKLESIA_DATABASE_CA	"-----BEGIN CERTIFICATE-----\nMIIBgoldenFixtureNotARealCertificateOnlyItsBytesMatter\n-----END CERTIFICATE-----\n"
+== ingress_content
+# Written by ekklesia-install for instance m. Regenerated on every run; do not edit.
+# PROXY=existing (ADR 0102 §7, slice S3a): this installation's own ingress network. Only api and
+# object-storage are on it, under names of their own, and the operator connects only their proxy,
+# at 10.249.221.254:
+#   docker network connect --ip 10.249.221.254 ekklesia-m_ingress <the proxy's container>
+# The API trusts that address alone to say who the client is.
+x-ekklesia-client-address: &ekklesia-client-address
+  EKKLESIA_CLIENT_ADDRESS_MODE: trusted-proxy
+  EKKLESIA_CLIENT_ADDRESS_HEADER: x-forwarded-for
+  EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: 10.249.221.254/32
+services:
+  api:
+    networks:
+      ingress:
+        aliases:
+          - api.ekklesia-m
+    environment: *ekklesia-client-address
+  migrate:
+    environment: *ekklesia-client-address
+  object-storage:
+    networks:
+      ingress:
+        aliases:
+          - object-storage.ekklesia-m
+networks:
+  ingress:
+    internal: true
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+    ipam:
+      config:
+        - subnet: 10.249.221.0/24
+          ip_range: 10.249.221.0/25
+== routes_content
+# Written by ekklesia-install for instance m, from deploy/Caddyfile.split.example at golden-revision.
+# Regenerated on every run; do not edit. Import it into your Caddy configuration, with <work>/etc/m/routes/ca.crt
+# readable at /etc/caddy/ekklesia-m-ca.crt; another proxy must do what it does (deploy/README.md,
+# "Behind an existing reverse proxy"). Your proxy connects to ekklesia-m_ingress at 10.249.221.254.
+
+(ekklesia_forwarding) {
+	header_up X-Forwarded-For {client_ip}
+	header_up -CF-Connecting-IP
+	header_up -X-Real-IP
+	header_up -Forwarded
+	header_up -True-Client-IP
+}
+
+dashboard.m.example.org {
+	@dashboard path / /assets/ekklesia-dashboard/*
+
+	@dashboardPage {
+		path_regexp dashboardPage ^/[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:/.*)?$
+		not path /api /api/* /display /display/* /assets /assets/*
+	}
+
+	handle @dashboard {
+		reverse_proxy api.ekklesia-m:3000 {
+			import ekklesia_forwarding
+		}
+	}
+
+	handle @dashboardPage {
+		reverse_proxy api.ekklesia-m:3000 {
+			import ekklesia_forwarding
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}
+
+m.example.org {
+	@api path /api/* /display/* /assets/ekklesia-display/*
+
+	@realtime path /api/v1/module-realtime/*
+
+	handle @realtime {
+		reverse_proxy api.ekklesia-m:3000 {
+			import ekklesia_forwarding
+			flush_interval -1
+		}
+	}
+
+	handle @api {
+		reverse_proxy api.ekklesia-m:3000 {
+			import ekklesia_forwarding
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}
+
+storage.m.example.org {
+	@cors_origin {
+		header Origin https://m.example.org
+		header Origin https://dashboard.m.example.org
+	}
+
+	@preflight method OPTIONS
+	handle @preflight {
+		header @cors_origin {
+			Access-Control-Allow-Origin {http.request.header.Origin}
+			Access-Control-Allow-Methods "GET, HEAD"
+			Access-Control-Max-Age 600
+		}
+		header Vary Origin
+		respond 204
+	}
+
+	handle {
+		header @cors_origin >Access-Control-Allow-Origin {http.request.header.Origin}
+		header >Vary Origin
+
+		reverse_proxy https://object-storage.ekklesia-m:8443 {
+			header_up Host {host}
+			header_up -CF-Connecting-IP
+			header_up -X-Real-IP
+			header_up -Forwarded
+			header_up -True-Client-IP
+			header_down -Access-Control-Allow-Origin
+			header_down -Access-Control-Allow-Methods
+			header_down -Access-Control-Allow-Headers
+			header_down -Access-Control-Expose-Headers
+			header_down -Access-Control-Allow-Credentials
+			header_down -Access-Control-Max-Age
+			header_down -Vary
+			transport http {
+				tls_trust_pool file /etc/caddy/ekklesia-m-ca.crt
+				tls_server_name object-storage
+				versions 1.1
+			}
+		}
+	}
+}
+== ingress_description
+your proxy's routes (<work>/etc/m/routes/Caddyfile), and nothing published
+== inputs_ingress (what it hashes)
+existing split yes
+dashboard.m.example.org
+m.example.org
+storage.m.example.org
+10.249.221.0/24
+sha256:46b17fea38ead84742315d31a0c9868d05a865cd2e5a4ed55c82bf7c1636e384
+sha256:c5d883a20ec5c303b50ca014a918af9656db3303510de52bb155e73a2c12dafe
+== inputs_compose (what it hashes)
+# Written by ekklesia-install for instance m. Regenerated on every run; do not edit.
+EKKLESIA_IMAGE=ekklesia-m:golden
+EKKLESIA_ENV_DIR=<work>/etc/m/env
+EKKLESIA_TLS_DIR=<work>/etc/m/tls
+EKKLESIA_AUDIT_KEY_HOST_DIR=<work>/etc/m/audit-key
+EKKLESIA_MODULES_HOST_DIR=<work>/state/m/modules
+EKKLESIA_AUDIT_HOST_DIR=<work>/state/m/audit
+# Written by ekklesia-install for instance m. Regenerated on every run; do not edit.
+# CPU and memory limits for every service (ADR 0102 §3, owner decision B5), and labels that
+# name this installation on everything Compose creates for it.
+services:
+  api:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+  audit:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+  postgres:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+  object-storage:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+  migrate:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+  migrations:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+  provision:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+volumes:
+  postgres-data:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+  object-storage-data:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+networks:
+  data:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+  storage:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+  egress:
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+# Written by ekklesia-install for instance m. Regenerated on every run; do not edit.
+# PROXY=existing (ADR 0102 §7, slice S3a): this installation's own ingress network. Only api and
+# object-storage are on it, under names of their own, and the operator connects only their proxy,
+# at 10.249.221.254:
+#   docker network connect --ip 10.249.221.254 ekklesia-m_ingress <the proxy's container>
+# The API trusts that address alone to say who the client is.
+x-ekklesia-client-address: &ekklesia-client-address
+  EKKLESIA_CLIENT_ADDRESS_MODE: trusted-proxy
+  EKKLESIA_CLIENT_ADDRESS_HEADER: x-forwarded-for
+  EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: 10.249.221.254/32
+services:
+  api:
+    networks:
+      ingress:
+        aliases:
+          - api.ekklesia-m
+    environment: *ekklesia-client-address
+  migrate:
+    environment: *ekklesia-client-address
+  object-storage:
+    networks:
+      ingress:
+        aliases:
+          - object-storage.ekklesia-m
+networks:
+  ingress:
+    internal: true
+    labels:
+      org.ekklesia.install.id: "golden-m"
+      org.ekklesia.install.instance: "m"
+    ipam:
+      config:
+        - subnet: 10.249.221.0/24
+          ip_range: 10.249.221.0/25
+# A fixed stand-in for deploy/compose.yaml: only its bytes reach the probe.
+services: {}
+# A fixed stand-in for deploy/postgres/pg_hba.conf.
+hostssl all all all scram-sha-256

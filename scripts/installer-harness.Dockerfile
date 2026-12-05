@@ -6,7 +6,7 @@
 #
 # Test-only: no installation runs the installer in a container.
 FROM docker:28-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d
-RUN apk add --no-cache bash coreutils curl diffutils findutils jq openssl tar
+RUN apk add --no-cache bash coreutils curl diffutils findutils iproute2 jq openssl tar
 # The base image's entrypoint runs any argument that names a docker subcommand (`rm`, `cp`) through
 # docker; the tests run plain commands.
 ENTRYPOINT []

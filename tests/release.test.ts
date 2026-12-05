@@ -1219,6 +1219,6 @@ describe("CI evidence for the commit being released", () => {
 describe("hashing", () => {
   it("is SHA-256 of the bytes", () => {
     expect(sha256("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    expect(CI_CONTEXTS).toHaveLength(11);
+    expect(CI_CONTEXTS).toHaveLength(12);
   });
 });
