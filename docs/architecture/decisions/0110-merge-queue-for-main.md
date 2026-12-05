@@ -1,9 +1,12 @@
 # 0110: `main` merges through a merge queue, and an agent may queue only a pull request the maintainer approved
 
-- Status: **Proposed** (2026-12-05). It records the maintainer's request of 2026-12-05: approved pull
-  requests merge one after another, each tested on top of the last, without anyone watching CI. §4,
-  which lets an agent add an approved pull request to the queue, takes effect only when the
-  maintainer accepts its wording. Until then only the maintainer adds pull requests to the queue.
+- Status: **Accepted** (2026-12-05). It records the maintainer's request of 2026-12-05: approved pull
+  requests merge one after another, each tested on top of the last, without anyone watching CI.
+  - **The maintainer accepted the wording of §4 on 2026-12-05,** which lets an agent add a pull
+    request the maintainer approved to the queue.
+  - **Agents start queueing only once the settings are in place:** *Require merge queue* is active on
+    `main` (§1), and the automation account is on `main`'s push list (§4). Until then only the
+    maintainer adds pull requests to the queue.
 - Date: 2026-12-05
 - Amends [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 5 and its
   *Consequences*: how the pre-merge procedure is carried out (§3). Every guarantee of rule 5 stays.
@@ -138,7 +141,7 @@ Write, a place on the push list, or a bypass.
   batch would need a review per merge.
 - **Let agents merge directly once approved.** Rejected: it needs push access without the queue, and
   `main` could advance between the last validation and the merge.
-- **Only the maintainer queues.** Kept as the default until §4 is accepted, and always allowed. It
+- **Only the maintainer queues.** Always allowed, and the only way until §4's settings are in place. It
   still needs the maintainer present once per pull request, on the website if the app does not offer
   *Merge when ready*.
 - **Larger merge groups** to save runs. Rejected for now: a failing group must be split to find the
