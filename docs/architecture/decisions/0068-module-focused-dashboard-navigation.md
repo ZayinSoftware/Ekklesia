@@ -234,7 +234,9 @@ and the sidebar then shows the same context the drawer had.
   name, and that the landing view should remain a useful page of its own — it is the only
   navigation a v8 module has.
 - **Design documentation.** DESIGN.md §4.2, §4.3, and §4.4 describe the pages beneath the module in
-  one sidebar; they need a follow-up in the product documents (outside this repository) recording
+  one sidebar; they need a follow-up in the product documents (outside this repository; moved into
+  [`docs/product/`](../../product/README.md) by
+  [#102](https://github.com/ZayinSoftware/Ekklesia/pull/102)) recording
   the two contexts.
 
 ## Deferred
