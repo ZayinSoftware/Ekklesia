@@ -1069,24 +1069,33 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
   });
 
   it("needs a Docker daemon on this host, with this host's ids, shown through a bind mount", async () => {
-    const run = (seen: string) =>
+    const run = (seen: string, kernel = "") =>
       withInstaller(
         [
           `checkout=${JSON.stringify(repositoryRoot)}; etc_root="$WORK"; instance=main; routing_gid=4242`,
           "chgrp() { :; }",
-          // The daemon's view of the probe: its owner and group, then its content.
-          `docker() { local a mount=""; for a in "$@"; do [[ "$a" != *:/probe:ro ]] || mount="\${a%%:*}"; done; printf '%s\\n' ${JSON.stringify(seen)}; cat "$mount/nonce"; }`,
+          // The daemon's kernel, from a container without the probe; with it, the daemon's view of the
+          // probe: its owner and group, then its content.
+          `docker() { printf '%s\\n' "$*" >>"$WORK/runs"; local a mount=""; for a in "$@"; do [[ "$a" != type=bind,source=*,target=/probe,readonly ]] || { mount="\${a#type=bind,source=}"; mount="\${mount%,target=*}"; }; done; if [[ -z "$mount" ]]; then ${kernel ? `printf '%s\\n' ${JSON.stringify(kernel)}` : "cat /proc/sys/kernel/random/boot_id"}; else printf '%s\\n' ${JSON.stringify(seen)}; cat "$mount/nonce"; fi; }`,
           "require_local_docker && echo local",
           'ls -A "$WORK" | grep -c docker-probe || true',
+          'grep -c -- "--pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges --label org.ekklesia.install.instance=main " "$WORK/runs"',
         ].join("\n"),
       );
-    expect(await run("0:4242")).toEqual({ code: 0, output: "local\n0\n" });
+    // Both probe containers: the kernel's, then the file's, each pulling the pinned image if missing.
+    expect(await run("0:4242")).toEqual({ code: 0, output: "local\n0\n2\n" });
     // Another group across the boundary, or another owner (ids remapped): refused, and the probe removed.
     for (const seen of ["0:0", "100000:4242"]) {
       const refused = await run(seen);
       expect(refused.code, seen).toBe(1);
-      expect(refused.output).toContain("PROXY=other needs the Docker daemon on this host");
+      expect(refused.output).toContain(
+        "PROXY=other needs the Docker daemon on this host, with this host's user and group ids: a file this run wrote did not read back the same",
+      );
     }
+    // Another kernel: refused before any file is written for it.
+    const remote = await run("0:4242", "0b5e1c4a-3f2d-4e6b-9a8c-7d6e5f4a3b2c");
+    expect(remote.code).toBe(1);
+    expect(remote.output).toContain("it runs on another kernel (a remote daemon)");
   });
 
   it("refuses, in private mode, a proxy on this host listening on a public address: TCP or UDP, on 80, 443 or PROXY_PORTS", async () => {

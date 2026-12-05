@@ -1780,7 +1780,8 @@ These need Docker and build images locally; nothing is pushed or published.
     applies only over the installation, host and storage it was recorded against, and stays void once
     void, is proved by `tests/storage-encryption-report.test.ts`. The installer's own handling, with
     Docker, the host and the check stubbed, is proved by `tests/installer-storage-encryption.test.ts`:
-    a daemon on another kernel, or one that can't be reached, leaves every location uninspected; a
+    a daemon on another kernel, one that sees other directories at the installation's configuration
+    path, or one that can't be reached or can't mount them, leaves every location uninspected; a
     volume kept by another driver, with options, or outside the data root, or a data root a container
     sees as other directories, leaves `docker` uninspected; a void survives the earlier storage, host
     or installation coming back, and an interrupted inspection's void is kept by the next; a restore or

@@ -498,8 +498,9 @@ jobs:
   # disk compared with what lsblk and systemd-detect-virt say about it. The fixture suite in `verify`
   # (tests/storage-encryption.test.ts) covers the rules; this covers what only a kernel can show. It
   # needs root and changes the runner's mounts and swap, which a fresh hosted runner allows. Last, it
-  # runs the installer's probe of Docker (slice S10c) against the runner's own Docker: two volumes and
-  # a few short containers, which it removes itself; it starts no stack, so it has no stack to sweep.
+  # runs the installer's probe of Docker (slice S10c, and PROXY=other's check, which shares it) against
+  # the runner's own Docker: two volumes and a few short containers, which it removes itself; it starts
+  # no stack, so it has no stack to sweep.
   # Short, so it is listed last.
   storage-encryption:
     needs: verify

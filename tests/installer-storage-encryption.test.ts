@@ -123,7 +123,9 @@ class Installation {
     return installation;
   }
 
-  /** Sets what a stub answers: `boot-id` (the daemon's kernel; this one's when absent), `root`
+  /** Sets what a stub answers: `boot-id` (the daemon's kernel; this one's when absent), `daemon-etc`
+   * (the directory a container sees at the configuration's path), `bind-fails` (a directory the daemon
+   * cannot mount), `root`
    * (Docker's data root, as the daemon says), `daemon-root` (the directory a container sees there),
    * `driver`, `options`, `mountpoint` (when not where the data root says), `volume-missing` (a volume
    * Docker cannot find), `run-fails`, `stat-fails`,
@@ -164,8 +166,19 @@ class Installation {
       "  run)",
       '    [[ ! -e "$WORK/fake/run-fails" ]] || return 125',
       '    case " $* " in',
-      '    *" cat "*) if [[ -e "$WORK/fake/boot-id" ]]; then fake boot-id; else cat /proc/sys/kernel/random/boot_id; fi ;;',
-      '    *" stat "*)',
+      '    *" --entrypoint cat "*) if [[ -e "$WORK/fake/boot-id" ]]; then fake boot-id; else cat /proc/sys/kernel/random/boot_id; fi ;;',
+      // The installation's own directories, as the daemon sees them: each bind mount's source, or
+      // what `daemon-etc` names in place of the configuration's.
+      '    *" --entrypoint sh "*)',
+      '      [[ ! -e "$WORK/fake/bind-fails" ]] || return 125',
+      "      local a source",
+      '      for a in "$@"; do',
+      '        [[ "$a" == type=bind,source=*,target=/directory-*,readonly ]] || continue',
+      '        source="${a#type=bind,source=}"; source="${source%,target=*}"',
+      '        [[ ! -e "$WORK/fake/daemon-etc" || "$source" != "$WORK/etc" ]] || source="$(fake daemon-etc)"',
+      "        stat -L -c '%d:%i' \"$source\" || return 1",
+      "      done ;;",
+      '    *" --entrypoint stat "*)',
       '      [[ ! -e "$WORK/fake/stat-fails" ]] || return 1',
       `      stat -c '%d:%i' "$(fake daemon-root)" "$(fake daemon-root)/volumes/${VOLUMES[0]}/_data" "$(fake daemon-root)/volumes/${VOLUMES[1]}/_data" ;;`,
       "    *) return 125 ;;",
@@ -276,16 +289,24 @@ describe("which storage the installer judges as this host's", () => {
     const runs = ((await installation.read("docker-calls")) ?? "")
       .split("\n")
       .filter((line) => line.startsWith("run "));
-    expect(runs).toHaveLength(2);
+    // The kernel, the installation's own directories (probe_docker_locality, shared with PROXY=other's
+    // check), then Docker's storage.
+    expect(runs).toHaveLength(3);
     for (const run of runs) {
       expect(run).toMatch(
-        /^run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges /u,
+        /^run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --label org\.ekklesia\.install\.instance=main /u,
       );
       expect(run).toContain(POSTGRES_IMAGE);
     }
-    expect(runs[1]).toContain(`-v ${root}:/docker-root:ro`);
+    expect(runs[0]).toContain("--entrypoint cat");
+    expect(runs[1]).toContain(
+      `--mount type=bind,source=${installation.work}/etc,target=/directory-1,readonly --mount type=bind,source=${installation.work}/state,target=/directory-2,readonly --entrypoint sh`,
+    );
+    // Only directories are looked at: no file is written for this probe.
+    expect(runs[1]).not.toContain("/probe");
+    expect(runs[2]).toContain(`-v ${root}:/docker-root:ro`);
     for (const [index, volume] of VOLUMES.entries()) {
-      expect(runs[1]).toContain(
+      expect(runs[2]).toContain(
         `--mount type=volume,source=${volume},target=/volume-${index + 1},readonly,volume-nocopy`,
       );
     }
@@ -307,19 +328,26 @@ describe("which storage the installer judges as this host's", () => {
     expect((await installation.results()).docker).toBe("cannot-be-confirmed");
   });
 
-  it("inspects nothing when Docker's daemon runs on another kernel, or where it runs cannot be found out", async () => {
-    for (const [setting, exclusion] of [
-      ["boot-id", "unsupported"],
-      ["run-fails", "detection-failed"],
+  it("inspects nothing when Docker's daemon runs on another kernel, sees other directories at the installation's paths, or where it runs cannot be found out", async () => {
+    for (const [setting, daemon, exclusion] of [
+      ["boot-id", "elsewhere", "unsupported"],
+      // This kernel, but other storage at the configuration's path: the installation's files are not
+      // what this host has there.
+      ["daemon-etc", "elsewhere", "unsupported"],
+      ["run-fails", "unknown", "detection-failed"],
+      ["bind-fails", "unknown", "detection-failed"],
     ] as const) {
       const installation = await Installation.create();
-      await installation.fake(setting, "0b5e1c4a-3f2d-4e6b-9a8c-7d6e5f4a3b2c");
+      await installation.fake(
+        setting,
+        setting === "daemon-etc"
+          ? path.join(installation.work, "elsewhere")
+          : "0b5e1c4a-3f2d-4e6b-9a8c-7d6e5f4a3b2c",
+      );
       const probe = await installation.run(
         'probe_docker_storage; printf "%s|%s|%s\\n" "$docker_daemon" "$docker_exclusion" "${docker_paths[*]}"',
       );
-      expect(probe.output, setting).toBe(
-        `${setting === "boot-id" ? "elsewhere" : "unknown"}|${exclusion}|\n`,
-      );
+      expect(probe.output, setting).toBe(`${daemon}|${exclusion}|\n`);
       expect((await installation.run(INSPECT)).code, setting).toBe(0);
       // This host's directories, however alike, are never reported as the daemon's storage.
       expect(await installation.exists("check-runs"), setting).toBe(false);

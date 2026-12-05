@@ -370,14 +370,24 @@ echo "==> Docker's storage, as the installer proves it this host's"
 }
 sed '$d' -- "$repository_root/deploy/ekklesia-install" >"$work/installer.sh"
 probe_project="storage-encryption-proof"
+# The installation's own directories, which the daemon must see as this host has them.
+mkdir -p "$work/installation/etc" "$work/installation/state"
+# installation: the variables the installer's functions read, for probe_project.
+installation() {
+  checkout="$repository_root"
+  project="$probe_project"
+  instance="$probe_project"
+  etc_root="$work/installation"
+  etc_directory="$work/installation/etc"
+  state_directory="$work/installation/state"
+  operator_input=0
+}
 # probe: what probe_docker_storage finds for probe_project, as daemon|exclusion|paths.
 probe() {
   (
     # shellcheck source=/dev/null
     source "$work/installer.sh"
-    checkout="$repository_root"
-    project="$probe_project"
-    operator_input=0
+    installation
     probe_docker_storage
     printf '%s|%s|%s\n' "$docker_daemon" "$docker_exclusion" "${docker_paths[*]}"
   )
@@ -397,12 +407,42 @@ plain="this-host||${root} ${root}/volumes/${probe_project}_postgres-data/_data $
 other="$(unshare --mount --propagation private bash -c '
   mount -t tmpfs tmpfs "$1" &&
     mkdir -p "$1/volumes/$2_postgres-data/_data" "$1/volumes/$2_object-storage-data/_data" &&
-    source "$3" && checkout="$4" && project="$2" && operator_input=0 && probe_docker_storage &&
+    source "$3" && eval "$4" && installation && probe_docker_storage &&
     printf "%s|%s|%s\n" "$docker_daemon" "$docker_exclusion" "${docker_paths[*]}"
-' probe "$root" "$probe_project" "$work/installer.sh" "$repository_root")"
+' probe "$root" "$probe_project" "$work/installer.sh" "$(declare -p work repository_root probe_project; declare -f installation)")"
 [[ "$other" == "this-host|unsupported|" ]] &&
   pass "a directory here that only has the daemon's paths is never judged as Docker's storage" ||
   fail "a directory with the daemon's paths was judged as Docker's storage: ${other}"
+# The installation's configuration covered, here alone, the same way: the daemon keeps the
+# installation's files elsewhere, so nothing on this host is judged.
+other="$(unshare --mount --propagation private bash -c '
+  mount -t tmpfs tmpfs "$1" && source "$2" && eval "$3" && installation && probe_docker_storage &&
+    printf "%s|%s|%s\n" "$docker_daemon" "$docker_exclusion" "${docker_paths[*]}"
+' probe "$work/installation/etc" "$work/installer.sh" "$(declare -p work repository_root probe_project; declare -f installation)")"
+[[ "$other" == "elsewhere|unsupported|" ]] &&
+  pass "a daemon seeing other storage at the installation's own directories leaves this host unjudged" ||
+  fail "the installation's directories were judged though the daemon sees others: ${other}"
+# PROXY=other's check (require_local_docker) is the same probe, with a file this run writes read back.
+local_docker() {
+  (
+    # shellcheck source=/dev/null
+    source "$work/installer.sh"
+    installation
+    routing_gid=4242
+    require_local_docker && echo local
+  ) 2>&1
+}
+[[ "$(local_docker)" == local ]] && pass "PROXY=other's check finds this host's daemon" ||
+  fail "PROXY=other's check refused this host's daemon: $(local_docker)"
+other="$(unshare --mount --propagation private bash -c '
+  mount -t tmpfs tmpfs "$1" && source "$2" && eval "$3" && installation && routing_gid=4242 &&
+    require_local_docker && echo local
+' probe "$work/installation" "$work/installer.sh" "$(declare -p work repository_root probe_project; declare -f installation)" 2>&1)" ||
+  true
+# The daemon has no such directory to mount, so the container never runs.
+[[ "$other" == *"PROXY=other needs the Docker daemon on this host"*"that could not be shown"* ]] &&
+  pass "PROXY=other's check refuses a daemon that does not see the file this run wrote" ||
+  fail "PROXY=other's check took a daemon that does not see this run's file: ${other}"
 docker volume rm "${probe_project}_object-storage-data" >/dev/null
 docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=1m \
   "${probe_project}_object-storage-data" >/dev/null

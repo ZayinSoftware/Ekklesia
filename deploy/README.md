@@ -425,9 +425,11 @@ summary is the weakest local result.
 
 **Only this host's storage.** `DOCKER_HOST` or `DOCKER_CONTEXT` may name a Docker daemon on another
 machine, whose paths mean nothing on this one, however alike they look. So before it inspects
-anything, the installer starts a short container, with no network, no capabilities and nothing
-writable, to check that the daemon runs on this host's kernel. If it doesn't, or that can't be
-found out, no location is inspected: each is reported as *cannot be confirmed*. Docker's own
+anything, the installer starts short containers, with no network, no capabilities and nothing
+writable, to check that the daemon runs on this host's kernel and sees the installation's
+configuration and data directories as this host does. This is the same check `PROXY=other` makes
+before it trusts the daemon (below), without the file that one writes. If it doesn't, or that can't
+be found out, no location is inspected: each is reported as *cannot be confirmed*. Docker's own
 storage is inspected only when both volumes use Docker's `local` driver with no options (options
 would mount other storage there, such as NFS or a device), each lies under Docker's data root, and
 a container sees exactly the directories this host does. Otherwise `docker` is reported as *cannot
@@ -1612,9 +1614,10 @@ a proxy that runs in Docker.
 
 **The Docker daemon must run on this host.** The routing service's directory is bound into its
 container, and the socket it makes there is checked by numeric owner and group. So the installer
-proves, before anything is made, that the daemon sees this host's files with this host's ids: a file
-it writes, with the group's id, must read back the same through a bind mount. A remote daemon
-(`DOCKER_HOST` elsewhere), or one remapping ids, is refused.
+proves, before anything is made, that the daemon sees this host's files with this host's ids: the
+daemon's kernel must be this host's, and a file it writes, with the group's id, must read back the
+same through a bind mount. A remote daemon (`DOCKER_HOST` elsewhere), or one remapping ids, is
+refused. The storage-encryption check uses the same probe ([Storage encryption](#storage-encryption)).
 
 **`PROXY_GROUP` is trusted-proxy authority.**
 - Every process that runs as a member of the group can open the socket, and is believed when it

@@ -622,26 +622,21 @@ resolve_network_answers() {
 
 # require_local_docker: PROXY=other hands the routing service a directory of this host, and checks the
 # socket it makes there by its numeric owner and group. That holds only when the Docker daemon runs on
-# this host, with the host's own user and group ids. Shown, not assumed: a file this run writes, with
-# PROXY_GROUP's id as its group, must read back through a bind mount with the same content, owner and
-# group. A remote daemon, or one remapping ids, is refused before anything is made.
+# this host, with the host's own user and group ids. Shown, not assumed (probe_docker_locality): the
+# daemon's kernel is this one, and a file this run writes, with PROXY_GROUP's id as its group, reads
+# back through a bind mount with the same content, owner and group. A remote daemon, or one remapping
+# ids, is refused before anything is made.
 require_local_docker() {
-  local probe image nonce seen
-  image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")"
-  [[ "$image" == postgres:*@sha256:* && "$image" != *$'\n'* ]] || die "compose.yaml names no single pinned PostgreSQL image."
-  probe="$(mktemp -d "${etc_root}/.docker-probe.XXXXXXXX")" || die "the configuration root could not hold the Docker daemon's probe."
-  nonce="$(openssl rand -hex 16)"
-  printf '%s\n' "$nonce" >"$probe/nonce"
-  chgrp "$routing_gid" -- "$probe/nonce" && chmod 640 -- "$probe/nonce" || {
-    rm -rf -- "$probe"
-    die "the Docker daemon's probe could not be given group ${routing_gid}."
-  }
-  seen="$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --label "${INSTANCE_LABEL}=${instance}" -v "${probe}:/probe:ro" --entrypoint sh "$image" \
-    -c 'stat -c "%u:%g" /probe/nonce && cat /probe/nonce' 2>/dev/null)" || seen=""
-  rm -rf -- "$probe"
-  [[ "$seen" == "0:${routing_gid}"$'\n'"${nonce}" ]] ||
-    die "PROXY=other needs the Docker daemon on this host, with this host's user and group ids: a file this run wrote did not read back the same through a bind mount (a remote daemon, or one remapping ids). Nothing was changed."
+  local why
+  pinned_postgres_image >/dev/null || die "compose.yaml names no single pinned PostgreSQL image."
+  probe_docker_locality missing "$routing_gid"
+  case "${docker_kernel}/${docker_view}" in
+  this-host/same) return 0 ;;
+  elsewhere/*) why="it runs on another kernel (a remote daemon)" ;;
+  this-host/other) why="a file this run wrote did not read back the same through a bind mount (a daemon remapping ids, or seeing other files)" ;;
+  *) why="that could not be shown (the probe could not be written, or its container did not run)" ;;
+  esac
+  die "PROXY=other needs the Docker daemon on this host, with this host's user and group ids: ${why}. Nothing was changed."
 }
 
 # resolve_proxy_ports: PROXY_PORTS, the ports the operator's proxy listens on besides 80 and 443, for
@@ -1881,6 +1876,67 @@ pinned_postgres_image() {
   image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml")"
   [[ "$image" == postgres:*@sha256:* && "$image" != *$'\n'* ]] || return 1
   printf '%s' "$image"
+}
+
+# probe_container <pull policy> [docker run options...] <image> [arguments...]: a container that reads
+# what it is given and nothing else: no network, no capability, a read-only root, labelled as this
+# instance's, and removed. The policy is `missing` where the run may pull the pinned image (by its
+# digest), `never` where it must not.
+probe_container() {
+  local pull="$1"
+  shift
+  docker run --rm --pull "$pull" --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --label "${INSTANCE_LABEL}=${instance}" "$@" 2>/dev/null
+}
+
+# probe_docker_locality <pull policy> <group id, or -> [directory...]: whether the Docker daemon runs on
+# this host and sees this host's files. DOCKER_HOST and DOCKER_CONTEXT may name a daemon anywhere, so
+# it is shown by probe containers, never assumed, and the one way the installer finds it out:
+#   - the kernel: its boot id is the same in every container on one kernel, and another kernel has
+#     its own;
+#   - on this kernel, a container that mounts, read-only, each directory given, and, with a group, a
+#     file this run writes with that group. Each directory must have the same device and inode there
+#     as here, and the file the same content, owner (root) and group: the same files, with this host's
+#     ids.
+# Never fatal, and nothing is pulled unless the policy lets it. Sets docker_kernel (this-host,
+# elsewhere, or unknown when it could not be found out) and docker_view (same; other, when the daemon
+# saw something else; or unknown, when it could not look).
+probe_docker_locality() {
+  local pull="$1" group="$2" image here daemon directory probe="" nonce="" expected="" seen index=0 mounts=()
+  shift 2
+  docker_kernel=unknown
+  docker_view=unknown
+  image="$(pinned_postgres_image)" || return 0
+  here="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" || return 0
+  daemon="$(probe_container "$pull" --entrypoint cat "$image" /proc/sys/kernel/random/boot_id)" || return 0
+  [[ "$here" =~ ^[0-9a-f-]{36}$ && "$daemon" =~ ^[0-9a-f-]{36}$ ]] || return 0
+  if [[ "$daemon" != "$here" ]]; then
+    docker_kernel=elsewhere
+    return 0
+  fi
+  docker_kernel=this-host
+  for directory in "$@"; do
+    index=$((index + 1))
+    mounts+=(--mount "type=bind,source=${directory},target=/directory-${index},readonly")
+    expected+="$(stat -L -c '%d:%i' -- "$directory" 2>/dev/null)"$'\n' || return 0
+  done
+  if [[ "$group" != - ]]; then
+    probe="$(mktemp -d "${etc_root}/.docker-probe.XXXXXXXX" 2>/dev/null)" || return 0
+    nonce="$(openssl rand -hex 16)"
+    if ! { printf '%s\n' "$nonce" >"$probe/nonce" && chgrp "$group" -- "$probe/nonce" && chmod 640 -- "$probe/nonce"; }; then
+      rm -rf -- "$probe"
+      return 0
+    fi
+    mounts+=(--mount "type=bind,source=${probe},target=/probe,readonly")
+    expected+="0:${group}"$'\n'"${nonce}"$'\n'
+  fi
+  # A mount the daemon cannot make (a path it does not have) fails the container: not seen.
+  seen="$(probe_container "$pull" "${mounts[@]}" --entrypoint sh "$image" -c \
+    'i=0; while [ "$i" -lt "$1" ]; do i=$((i + 1)); stat -c %d:%i "/directory-$i" || exit 1; done
+    [ "$2" = - ] || { stat -c %u:%g /probe/nonce && cat /probe/nonce; }' probe "$index" "$group")" || seen=""
+  [[ -z "$probe" ]] || rm -rf -- "$probe"
+  [[ -n "$seen" ]] || return 0
+  if [[ "$seen"$'\n' == "$expected" ]]; then docker_view=same; else docker_view=other; fi
 }
 
 # Docker's own storage holds the image, the build cache, the database and object storage. It is
@@ -3357,34 +3413,28 @@ host_identity() {
   fi
 }
 
-# probe_container [docker run options...] <image> [arguments...]: a container that reads what it is
-# given and nothing else: no network, no capability, a read-only root, never pulled, and removed.
-probe_container() {
-  docker run --rm --pull never --network none --read-only --cap-drop ALL \
-    --security-opt no-new-privileges "$@" 2>/dev/null
-}
-
 # probe_docker_storage: whether Docker's daemon runs on this host, and where it keeps the
-# installation's storage, proved by what a container sees. Sets docker_daemon (this-host, elsewhere or
+# installation's storage, proved by what containers see. Sets docker_daemon (this-host, elsewhere or
 # unknown), docker_exclusion (empty when Docker's storage may be judged here; otherwise unsupported, or
 # detection-failed when it could not be found out) and docker_paths (its data root and both volumes,
-# when it may).
+# when it may). A daemon on this kernel that sees other storage at the installation's own directories
+# keeps the installation elsewhere too: nothing here is evidence of it.
 probe_docker_storage() {
-  local image here daemon root name volume line driver options mountpoint expected seen index=0 mounts=()
-  local paths=()
+  local image root name volume line driver options mountpoint expected seen index=0 mounts=() paths=()
   docker_daemon=unknown
   docker_exclusion=detection-failed
   docker_paths=()
   image="$(pinned_postgres_image)" || return 0
-  # One kernel has one boot id, in every container on it; another kernel has its own.
-  here="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" || return 0
-  daemon="$(probe_container --entrypoint cat "$image" /proc/sys/kernel/random/boot_id)" || return 0
-  [[ "$here" =~ ^[0-9a-f-]{36}$ && "$daemon" =~ ^[0-9a-f-]{36}$ ]] || return 0
-  if [[ "$daemon" != "$here" ]]; then
+  probe_docker_locality never - "$etc_directory" "$state_directory"
+  case "${docker_kernel}/${docker_view}" in
+  this-host/same) ;;
+  elsewhere/* | this-host/other)
     docker_daemon=elsewhere
     docker_exclusion=unsupported
     return 0
-  fi
+    ;;
+  *) return 0 ;;
+  esac
   docker_daemon=this-host
   root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)" && [[ "$root" == /* ]] || return 0
   for name in "${STORAGE_VOLUMES[@]}"; do
@@ -3401,7 +3451,7 @@ probe_docker_storage() {
     mounts+=(--mount "type=volume,source=${volume},target=/volume-${index},readonly,volume-nocopy")
     paths+=("$mountpoint")
   done
-  seen="$(probe_container -v "${root}:/docker-root:ro" "${mounts[@]}" --entrypoint stat "$image" \
+  seen="$(probe_container never -v "${root}:/docker-root:ro" "${mounts[@]}" --entrypoint stat "$image" \
     -c '%d:%i' /docker-root /volume-1 /volume-2)" || return 0
   # A directory here that only shares the daemon's path is other storage: on one kernel, the same
   # directory has the same device and inode wherever it is seen from.
