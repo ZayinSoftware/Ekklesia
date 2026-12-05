@@ -98,7 +98,7 @@ export type DashboardMailStoreErrorCode =
 
 const storeMessages: Readonly<Record<DashboardMailStoreErrorCode, string>> = Object.freeze({
   MAIL_AUDIT_NOT_DURABLE:
-    "The database does not make commits durable (fsync is off), so mail settings can't be changed.",
+    "The database does not make commits durable (fsync is off), so mail settings can't be changed or tested.",
   MAIL_AUDIT_UNAVAILABLE: "The change could not be recorded, so nothing was changed.",
   MAIL_CHANGE_NOT_FOUND: "There is no such pending mail change.",
   MAIL_CHANGE_PENDING: "Another mail change is still pending.",
@@ -414,6 +414,49 @@ type PendingRead =
   | { readonly kind: "invalid" }
   | { readonly kind: "present"; readonly change: MailPendingChange };
 
+/**
+ * Appends one mail record in its own durable transaction (ADR 0107 §3): the one mechanism every mail
+ * record uses, the settings' intents and results and the test message's attempt and result alike.
+ *
+ * - The commit is synchronous whatever the session's default (`SET LOCAL synchronous_commit TO on`).
+ * - PostgreSQL with `fsync` off can't make any commit durable, so it is refused before anything is
+ *   appended: `DashboardMailStoreError("MAIL_AUDIT_NOT_DURABLE")`.
+ * - `beforeCommit` runs after the append and before COMMIT is sent, inside the transaction. Any
+ *   failure at or after COMMIT is unclear; the caller settles it from the records.
+ */
+export async function appendMailRecordDurably(
+  pool: MailTransitionPool,
+  input: Parameters<typeof appendSecurityAuditRecordWith>[1],
+  hooks: {
+    readonly afterInsert?: () => void | Promise<void>;
+    readonly beforeCommit?: (client: MailTransitionClient) => Promise<void>;
+    readonly afterCommit?: () => void | Promise<void>;
+  } = {},
+): Promise<string> {
+  const client = await pool.connect();
+  let destroy = false;
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL synchronous_commit TO on");
+    const { rows } = await client.query("SELECT current_setting('fsync') AS fsync");
+    if (rows[0]?.fsync !== "on") {
+      throw new DashboardMailStoreError("MAIL_AUDIT_NOT_DURABLE");
+    }
+    const id = await appendSecurityAuditRecordWith(client, input);
+    await hooks.afterInsert?.();
+    await hooks.beforeCommit?.(client);
+    await client.query("COMMIT");
+    await hooks.afterCommit?.();
+    return id;
+  } catch (error) {
+    destroy = true;
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release(destroy);
+  }
+}
+
 /** Where reconciliation left a pending change. */
 type Settlement = "resolved" | "applied" | "abandoned" | "waiting" | "unresolved" | "unreadable";
 
@@ -475,11 +518,7 @@ export function createDashboardMailStore(options: DashboardMailStoreOptions): Da
     }
   }
 
-  /**
-   * Appends one record in its own durable transaction. `beforeCommit` runs after the append and before
-   * COMMIT is sent, inside the transaction. Any failure at or after COMMIT is unclear, and the caller
-   * settles it from the records.
-   */
+  /** One of this store's records, through the shared durable append, with the crash-test steps. */
   async function appendDurably(
     input: Parameters<typeof appendSecurityAuditRecordWith>[1],
     steps: {
@@ -488,29 +527,11 @@ export function createDashboardMailStore(options: DashboardMailStoreOptions): Da
       readonly beforeCommit?: (client: MailTransitionClient) => Promise<void>;
     },
   ): Promise<string> {
-    const client = await pool.connect();
-    let destroy = false;
-    try {
-      await client.query("BEGIN");
-      // Durable commits for every mail record, whatever the session default is (ADR 0107).
-      await client.query("SET LOCAL synchronous_commit TO on");
-      const { rows } = await client.query("SELECT current_setting('fsync') AS fsync");
-      if (rows[0]?.fsync !== "on") {
-        throw new DashboardMailStoreError("MAIL_AUDIT_NOT_DURABLE");
-      }
-      const id = await appendSecurityAuditRecordWith(client, input);
-      await at(steps.afterInsert);
-      await steps.beforeCommit?.(client);
-      await client.query("COMMIT");
-      await at(steps.afterCommit);
-      return id;
-    } catch (error) {
-      destroy = true;
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release(destroy);
-    }
+    return await appendMailRecordDurably(pool, input, {
+      afterCommit: () => at(steps.afterCommit),
+      afterInsert: () => at(steps.afterInsert),
+      ...(steps.beforeCommit === undefined ? {} : { beforeCommit: steps.beforeCommit }),
+    });
   }
 
   function intentRecord(

@@ -18,7 +18,10 @@ export type MailErrorCode =
   | "MAIL_PROVIDER_UNAVAILABLE"
   | "MAIL_RECIPIENT_INVALID"
   | "MAIL_REJECTED"
-  | "MAIL_SEND_FAILED";
+  | "MAIL_SEND_FAILED"
+  /** Dashboard mail only: a send pinned to one settings revision found another in force, so nothing
+   * was sent (the owner's test message, ADR 0107 §5). */
+  | "MAIL_SETTINGS_CHANGED";
 
 const mailErrorMessages: Readonly<Record<MailErrorCode, string>> = Object.freeze({
   MAIL_MESSAGE_INVALID: "The message is not one this contract accepts.",
@@ -27,6 +30,8 @@ const mailErrorMessages: Readonly<Record<MailErrorCode, string>> = Object.freeze
   MAIL_RECIPIENT_INVALID: "The recipient address is not a valid email address.",
   MAIL_REJECTED: "The outbound email service refused the message.",
   MAIL_SEND_FAILED: "The message could not be sent.",
+  MAIL_SETTINGS_CHANGED:
+    "The mail settings changed before the message was sent, so it was not sent.",
 });
 
 /**
