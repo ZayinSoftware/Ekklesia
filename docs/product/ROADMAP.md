@@ -3,7 +3,7 @@
 **Status:** Active planning document  
 **Target:** Ekklesia 1.0 / the pilot church's production cutover  
 **Cutover constraint:** Subsplash may remain for Giving after Ekklesia 1.0.  
-**Tracking model:** This file defines the durable roadmap and stage gates. Day-to-day work is tracked in the Gitea organization-level project **Ekklesia 1.0**.
+**Tracking model:** This file defines the durable roadmap and stage gates. Day-to-day work is tracked in GitHub issues and pull requests, organized as §2 describes.
 
 ---
 
@@ -18,7 +18,7 @@ This document answers:
 - What must be true before a stage is considered complete.
 - Which architectural/product rules every module must follow.
 
-The Gitea Project answers:
+The GitHub Project answers:
 
 - What is being worked on right now.
 - Which issue or PR owns each piece of work.
@@ -26,13 +26,15 @@ The Gitea Project answers:
 - What is ready next.
 - What has been completed.
 
-The roadmap should change only when the product direction changes. Individual implementation work belongs in Gitea issues and pull requests.
+The roadmap should change only when the product direction changes. Individual implementation work belongs in GitHub issues and pull requests.
+
+Issue and pull request numbers written before 2026-12-04, such as #297 and #303, are from the earlier Gitea tracker, not GitHub; [GitHub issue #3](https://github.com/ZayinSoftware/Ekklesia/issues/3) maps the issues that moved.
 
 ---
 
-# 2. Gitea project structure
+# 2. GitHub project structure
 
-Create one **organization-level** Gitea Project:
+Create one **organization-level** GitHub Project:
 
 > **Ekklesia 1.0**
 
@@ -49,15 +51,15 @@ Use status for columns rather than roadmap stages:
 5. **Blocked**
 6. **Done**
 
-## Organization-wide stage labels
+## Stage labels
 
-Use one exclusive `stage/` label per issue:
+Use exactly one `stage/` label per issue, with the same label set in every first-party repository:
 
 - `stage/0-signage`
 - `stage/1-ux-platform`
 - `stage/2-data-security`
 - `stage/2.5-installer-bootstrap` (covers both 2.5a and 2.5b)
-- `stage/2.6-operations-production` (proposed with #303; an organization owner creates it)
+- `stage/2.6-operations-production` (proposed with #303)
 - `stage/3-azure`
 - `stage/4-people`
 - `stage/5-scheduling`
@@ -729,7 +731,7 @@ These safeguards are in place before the transitional platform-owner model is re
 
 ## Implementation
 
-The architecture is decided in ADRs 0074–0081. The order of implementation, its milestones, and its release gates are in the Core repository's `docs/development/stage-2-implementation-plan.md`, tracked by the Stage 2 gate issue.
+The architecture is decided in ADRs 0074–0081. The order of implementation, its milestones, and its release gates are in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md), tracked by the Stage 2 gate issue.
 
 ### Planned interruption after M3 (#303, approved 2026-11-29)
 
@@ -767,7 +769,7 @@ Stage 2.5 is carried out in two parts around the Stage 2 interruption:
 - **Stage 2.5a — Installation and operational setup** runs **now**, after Stage 2's M3. It produces a supported, repeatable installation for a single-human operational instance (Stage 2.6).
 - **Stage 2.5b — Governance establishment and protected-data activation** runs **after Stage 2 resumes and completes**, because it depends on M4–M9.
 
-Every requirement below is marked **[2.5a]**, **[2.5b]**, or **[both]** (basic operational form in 2.5a, protected-data or governance form in 2.5b). Nothing in the original Stage 2.5 is removed. The Core repository's Stage 2 implementation plan (§5) records the same assignment against each requirement and its prerequisites.
+Every requirement below is marked **[2.5a]**, **[2.5b]**, or **[both]** (basic operational form in 2.5a, protected-data or governance form in 2.5b). Nothing in the original Stage 2.5 is removed. The [Stage 2 implementation plan](../development/stage-2-implementation-plan.md) (§5) records the same assignment against each requirement and its prerequisites.
 
 | Requirement | 2.5a | 2.5b |
 | --- | --- | --- |
@@ -1818,9 +1820,9 @@ Unless a release-blocking requirement changes:
 
 1. **Stage 0 — Signage production** — complete
 2. **Stage 1 — Dashboard, UX, Settings, and Platform Management Foundation** — current
-3. **Stage 2 — Data, Identity, Authorization, and Security Foundations**
-4. **Stage 2.5 — Installer and Bootstrap** (carried out as 2.5a and 2.5b)
-   - **Stage 2.6 — Operational deployment, Devices and Production** (#303; runs between 2.5a and Stage 2's M4)
+3. **Stage 2 — Data, Identity, Authorization, and Security Foundations** — in progress: M0–M3 complete; resumes at M4 after Stage 2.5a
+4. **Stage 2.5 — Installer and Bootstrap** (carried out as 2.5a and 2.5b) — 2.5a in progress
+   - **Stage 2.6 — Operational deployment, Devices and Production** (#303; runs in Track B once 2.5a is complete and released, in parallel with Stage 2's M4 onward)
 5. **Stage 3 — Azure Production Foundation**
 6. **Stage 4 — People**
 7. **Stage 5 — Roster and Scheduling**
@@ -1830,7 +1832,7 @@ Unless a release-blocking requirement changes:
 11. **Stage 9 — Website and Builder**
 12. **Stage 10 — Notifications and Mobile App Beta**
 13. **Stage 10A — Check-In and Parent Call**
-14. **Stage 11 — R2, On-Site Node, Livestream, and Media Phase 2**
+14. **Stage 11 — R2, On-Site Node, Livestream, and Media Phase 2** (the on-site node's first piece is brought forward into Stage 2.6)
 15. **Stage 12 — Ekklesia 1.0 Cutover**
 
 This order can be changed intentionally, but downstream dependencies must be reviewed whenever a stage moves.
@@ -1840,7 +1842,7 @@ This order can be changed intentionally, but downstream dependencies must be rev
 Stage numbers give **scope**; they no longer give **execution order**. Task numbers and milestone identifiers are unchanged. Work proceeds:
 
 1. Stage 2, M0–M3 — complete.
-2. Stage 2.5a — Installation and operational setup, including task 24a, moved forward (24a complete, 2026-11-30). It is **completed and released** before the tracks below begin.
+2. Stage 2.5a — Installation and operational setup, including task 24a, moved forward (24a complete, 2026-11-30). It is **completed and released** before the tracks below begin. Its current status is in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md).
 3. Then two tracks, in parallel:
    - **Track A — Core.** Stage 2 resumes at M4 and completes M4–M9; then Stage 2.5b (governance establishment and protected-data activation); the existing 0.3.0 release gates; then Stage 3.
    - **Track B — operational modules and supporting infrastructure,** in this priority order:
