@@ -374,31 +374,58 @@ service may then publish one TCP port, under every one of these conditions:
 - Every install run and `status` lists each active certificate's end date, and warns from 30 days
   before it.
 
-**The exposure gate** (maintainer: an independently enforced gate, as ADR 0109 §7's guard is; second
-review of #100). The listener is open only while a persisted gate record says so for exactly the
-configuration on disk, and that is enforced inside `routing-remote` itself, not by the installer's next
-step:
-- **The record.** `<ETC_ROOT>/<instance>/routing/remote-gate`, written atomically and synced. It is
-  either `closed`, or `open <digest>`, where the digest is that of the verified listener
-  configuration and pin set. It is mounted read-only into `routing-remote`, and nothing else is
-  written there.
-- **The guard.** `routing-remote`'s entrypoint is a small guard from the installation's source,
-  mounted read-only, not Caddy itself. The guard:
-  - starts Caddy only while the record says `open` with the digest of the configuration it is given;
-  - re-reads the record every second, and stops Caddy (`TERM`, then `KILL` after two seconds) as soon
-    as the record says `closed`, or names a digest other than the configuration's;
+**The exposure gate** (maintainer: an independently enforced gate, on ADR 0109's principles; second
+and third reviews of #100). The listener is open only while a persisted gate record says so for
+exactly the configuration on disk. Two mechanisms enforce that inside `routing-remote`, each
+independent of the installer's next step and of the other, as ADR 0109 enforces its own: fail closed,
+on every start, and never through one process alone.
+
+- **The record and the configuration, through directory mounts.**
+  - The record lives alone in `<ETC_ROOT>/<instance>/routing/gate/`, as `state`: either `closed`, or
+    `open <digest>`, where the digest is that of the verified listener configuration and pin set.
+  - The configuration and pin set live alone in `<ETC_ROOT>/<instance>/routing/remote/`.
+  - Each is replaced atomically: written to a temporary name in the same directory, synced, renamed
+    over the old one, and the directory synced.
+  - Each **directory** is mounted read-only into `routing-remote`, never the file. A file mount would
+    keep showing the inode it was made with after a rename. A directory mount shows each replacement
+    the moment the rename is made.
+- **The guard,** the container's entrypoint, from the installation's source, mounted read-only:
+  - starts Caddy only while `state` says `open` with the digest it computes from `remote/`;
+  - re-reads both every second, and stops Caddy as soon as `state` says `closed`, or names another
+    digest: `TERM`, then `KILL` two seconds later if Caddy is still running;
+  - writes a heartbeat (a counter, in the container's memory-only `/run`) on every pass;
   - while closed, stays up without listening, so Docker's restart policy keeps no listener alive.
-- **Closing is one write.** Writing `closed` is the commit point. Within a second the listener is gone,
-  with its established connections and its TLS session-ticket keys, whether or not the installer goes
-  on. An interruption after that write leaves the listener closed.
+- **The watchdog, for a guard that hangs:** the container's Docker health check, which the Docker
+  daemon itself runs in the container every two seconds, with a one-second timeout, outside the
+  guard's process. It:
+  - compares `state` and `remote/` exactly as the guard does, and if Caddy runs when it must not,
+    kills it at once (`KILL`, no grace);
+  - kills the guard too if its heartbeat has not moved for three seconds. The container then exits,
+    Docker restarts it, and a fresh guard starts closed until it has read the record;
+  - reports the container unhealthy while either is wrong, so `status` and Doctor see it.
+- **The bound, stated.** After `closed` is written, nothing accepts on the listener and every
+  established connection is closed within **3 seconds**, by whichever mechanism acts first:
+  - **the guard:** at most 1 second to its next pass, plus Caddy's 2-second grace before `KILL`;
+  - **the watchdog,** if the guard hangs: at most 2 seconds to its next run, plus its 1-second
+    timeout, then `KILL` with no grace;
+  - Caddy's own shutdown grace (`grace_period`) is set to 1 second, inside that bound.
+- **Closing is one write.** Writing `closed` is the commit point, within the bound above, whether or
+  not the installer goes on.
 - **Opening is one write, after everything else.** The published container may already exist, but
   nothing listens until `open <digest>` is written. An interruption before that write leaves nothing
   listening. One after it opens exactly the configuration that was verified.
 - **A configuration changed on disk** without a matching record stops the listener too, so no edit,
   partial write or restore can reopen it.
 - **Reboots and restarts** read the same record, so they cannot open what the record keeps closed.
-- **Tests** cover both windows: an interruption right after `closed` is written, and one before `open`
-  is written.
+- **The installer checks the bound.** After writing `closed`, `revoke` waits up to 10 seconds for
+  nothing to accept on `PROXY_LISTEN`. If anything still accepts, it reports the gate as not
+  enforced, leaves the record closed, and stops.
+- **Tests:**
+  - both windows: an interruption right after `closed` is written, and one before `open` is written;
+  - a hung guard (stopped with `SIGSTOP`): the watchdog kills Caddy and the guard within the bound,
+    and the container comes back closed;
+  - a replacement by rename, seen through the directory mount: the guard and the watchdog act on it;
+  - the measured time from `closed` to the last connection's end, against the 3-second bound.
 
 **Revocation:** `proxy-client revoke --name <proxy> [--serial <serial>]` (maintainer: approved in
 principle, 2026-12-04; reviews of #100).
@@ -513,6 +540,9 @@ External verification stays as §5 says.
   before;
 - that the guard, as the container's entrypoint, ends every established connection when it stops
   Caddy;
+- that the health check runs on schedule while the entrypoint process is stopped, and that its
+  minimum interval and timeout allow the 3-second bound;
+- that `grace_period` bounds Caddy's own shutdown in the pinned version;
 - the TCP listener's own `trusted_proxies`, now in a container of its own;
 - closing a connection from an unlisted address before any route runs;
 - reading the running configuration back from inside the container, with the administration endpoint
