@@ -8,6 +8,9 @@
   [0054](0054-public-package-reads-before-launch.md) (where the public packages are read),
   [0055](0055-corresponding-source-artifacts.md) (corresponding source),
   [0070](0070-one-workflow-releases.md) and [0082](0082-versions-come-from-releases-not-main.md) (releases).
+- Detailed by: [0108](0108-github-native-releases-and-npm-staged-publishing.md) (§3: the
+  GitHub-native publishing it requires; §4: the first release made on GitHub is 0.2.11). §5 is
+  superseded by 0108: the tests use a fake GitHub and an npm staging registry instead of Gitea.
 
 ## Context
 
