@@ -45,7 +45,15 @@ import {
   passwordListStatus,
 } from "@ekklesia/core/identity";
 import { readInstallationName } from "@ekklesia/core/installation";
-import { createSmtpMailProvider, type MailProvider } from "@ekklesia/core/mail";
+import {
+  createDashboardMailStore,
+  type DashboardMailStore,
+  MailDirectoryError,
+  type MailProvider,
+  type MailSource,
+  mailInternalHosts,
+  resolveMailSource,
+} from "@ekklesia/core/mail";
 import {
   composeObservedPermissions,
   createModuleConfigurationStore,
@@ -183,6 +191,11 @@ export interface RunningApi {
 }
 
 export interface StartApiOptions {
+  /**
+   * The installation's name, read when a Dashboard mail message is sent and the owner set no sender
+   * name. Used only when it is a valid display name; a failure to read it never fails a send.
+   */
+  readonly mailSenderName?: () => Promise<string | undefined>;
   /** Test-only escape hatch: never set by the executable entry point. See
    * `IdentityRateLimitOverride` for why production must leave this unset. */
   readonly rateLimitOverride?: IdentityRateLimitOverride;
@@ -248,6 +261,24 @@ async function safeCloseDatabase(handle: ApiDatabaseHandle): Promise<void> {
     // Cleanup failures are swallowed here deliberately: they must never mask a startup failure
     // that is already propagating, and there is no raw driver detail safe to surface.
   }
+}
+
+/** The provider, whose `close()` also stops the Dashboard mail store's reconciliation timer. */
+function withMailStoreStop(
+  provider: MailProvider | undefined,
+  store: DashboardMailStore | undefined,
+): MailProvider | undefined {
+  if (provider === undefined || store === undefined) {
+    return provider;
+  }
+  return Object.freeze({
+    close: async () => {
+      store.stop();
+      await provider.close();
+    },
+    send: (message: Parameters<MailProvider["send"]>[0]) => provider.send(message),
+    verify: () => provider.verify(),
+  });
 }
 
 /** Same swallow-on-cleanup-path rule as `safeCloseDatabase`, for the mail provider's transport. */
@@ -505,7 +536,46 @@ export async function startApi(
   // the platform from booting (ADR 0030, ADR 0037). An installation with neither configured gets
   // `undefined` for both, which is a complete, valid deployment.
   const storageProvider = config.storage ? createS3StorageProvider(config.storage) : undefined;
-  const mailProvider = config.mail ? createSmtpMailProvider(config.mail) : undefined;
+
+  // Dashboard mail (ADR 0107): offered whenever the deployment names its directory. The directory is
+  // inspected before anything is served: unsafe files stop startup with a fixed line; an empty,
+  // uninitialized directory or an unresolved change only leaves Dashboard mail off, and Settings
+  // still opens. A pending change is reconciled here, before the first request.
+  let mailStore: DashboardMailStore | undefined;
+  let mail: { readonly source: MailSource; readonly provider: MailProvider | undefined };
+  try {
+    mailStore =
+      config.mailDirectory === undefined
+        ? undefined
+        : createDashboardMailStore({
+            directory: config.mailDirectory,
+            pool: databaseHandle.mailTransitions,
+          });
+    await mailStore?.start();
+    const resolved = resolveMailSource({
+      dashboard:
+        mailStore === undefined
+          ? undefined
+          : {
+              internalHosts: mailInternalHosts({
+                databaseUrl: config.databaseUrl,
+                storageEndpoint: config.storage?.endpoint,
+              }),
+              store: mailStore,
+              ...(options.mailSenderName === undefined
+                ? {}
+                : { senderName: options.mailSenderName }),
+            },
+      host: config.mail,
+    });
+    mail = { provider: withMailStoreStop(resolved.provider, mailStore), source: resolved.source };
+  } catch (error) {
+    mailStore?.stop();
+    await safeCloseStorage(storageProvider);
+    await safeCloseDatabase(databaseHandle);
+    throw error;
+  }
+  const mailProvider = mail.provider;
 
   // The password policy's refusals reach the boundary recorder through this hook (ADR 0101 §7). The
   // recorder is created further down, over the same pool; until then there is nothing to report to,
@@ -1088,6 +1158,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
       host: processEnvironment.EKKLESIA_API_HOST,
       identity: host.identity,
       mail: host.mail,
+      mailDirectory: host.mailDirectory,
       passwordBreachCheck: host.passwordBreachCheck,
       port: processEnvironment.EKKLESIA_API_PORT,
       storage: host.storage,
@@ -1145,6 +1216,12 @@ export function startFailureLines(error: unknown): readonly string[] {
   }
   if (error instanceof PasswordBreachCheckSettingError) {
     return Object.freeze([`[${error.code}] ${error.message}`]);
+  }
+  if (error instanceof MailDirectoryError) {
+    return Object.freeze([
+      `Ekklesia API failed to start: [${error.code}] ${error.message}`,
+      "Dashboard mail's directory holds files the API will not trust. Run pnpm doctor for the check, and see deploy/README.md for how the directory is prepared.",
+    ]);
   }
   if (error instanceof ModuleRuntimeError) {
     const shown = error.issues.slice(0, START_FAILURE_ISSUES_SHOWN);

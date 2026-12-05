@@ -1,4 +1,5 @@
 import { PasswordBreachCheckSettingError } from "@ekklesia/core/identity";
+import { MailDirectoryError } from "@ekklesia/core/mail";
 import { ModuleRuntimeError, type ModuleRuntimeIssue } from "@ekklesia/core/modules";
 import { describe, expect, it } from "vitest";
 import { ApiEnvironmentError, startFailureLines } from "../src/server.js";
@@ -62,5 +63,13 @@ describe("startFailureLines", () => {
     expect(startFailureLines(new Error(`connection to ${secret} refused`))).toEqual([
       "Ekklesia API failed to start.",
     ]);
+  });
+
+  it("names an unsafe Dashboard mail directory by its fixed code, never its path (ADR 0107)", () => {
+    const lines = startFailureLines(new MailDirectoryError("MAIL_FILE_MODE"));
+    expect(lines[0]).toBe(
+      "Ekklesia API failed to start: [MAIL_FILE_MODE] A file in the mail directory does not have mode 600.",
+    );
+    expect(lines.join("\n")).not.toContain("/var/lib/ekklesia/mail");
   });
 });

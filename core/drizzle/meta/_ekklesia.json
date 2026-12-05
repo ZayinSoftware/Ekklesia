@@ -157,6 +157,12 @@
       "destructive": {
         "mode": "none"
       }
+    },
+    {
+      "tag": "0026_security_audit_mail_applied",
+      "destructive": {
+        "mode": "none"
+      }
     }
   ]
 }

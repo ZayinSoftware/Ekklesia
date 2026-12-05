@@ -16,6 +16,7 @@ import {
   createMailProviderConfig,
   type MailProviderConfig,
   type MailProviderConfigInput,
+  resolveMailDirectorySetting,
 } from "@ekklesia/core/mail";
 import {
   createStorageProviderConfig,
@@ -90,6 +91,12 @@ export interface ApiRuntimeConfig {
    */
   readonly mail: MailProviderConfig | undefined;
   /**
+   * Where Dashboard mail's settings live (`EKKLESIA_MAIL_DIR`, ADR 0107), validated: an absolute,
+   * normalized path, or `undefined` when Dashboard mail is not offered. Host configuration (`mail`)
+   * always wins when both are present (D4). Optional so a hand-built config reads as not offered.
+   */
+  readonly mailDirectory?: string | undefined;
+  /**
    * The breach check's validated setting (ADR 0101 §6, decision D): off unless the operator chose
    * Have I Been Pwned or a local range server. Optional so a hand-built config reads as off.
    */
@@ -115,6 +122,8 @@ export interface ApiRuntimeConfigInput {
   readonly storage?: StorageProviderConfigInput;
   /** Optional. Omitted, or with no host, means this installation sends no outbound email. */
   readonly mail?: MailProviderConfigInput;
+  /** Optional. `EKKLESIA_MAIL_DIR`, raw. Omitted means Dashboard mail is not offered. */
+  readonly mailDirectory?: string | undefined;
   /** Optional. `EKKLESIA_PASSWORD_BREACH_CHECK`, raw (ADR 0101 §6). Omitted or empty means off. */
   readonly passwordBreachCheck?: string | undefined;
 }
@@ -201,6 +210,7 @@ export function createApiRuntimeConfig(
   // code — rather than surfacing later as a confusing failure the first time something tries to
   // send a password-reset email.
   const mail = createMailProviderConfig(input.mail, { environment });
+  const mailDirectory = resolveMailDirectorySetting(input.mailDirectory);
 
   // Validated with everything else: a malformed setting stops startup, naming the variable only.
   const passwordBreachCheck = parsePasswordBreachCheckSetting(input.passwordBreachCheck);
@@ -213,6 +223,7 @@ export function createApiRuntimeConfig(
     host,
     identity,
     mail,
+    mailDirectory,
     passwordBreachCheck,
     port,
     storage,

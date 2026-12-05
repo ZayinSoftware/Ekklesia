@@ -2,6 +2,13 @@ import { createTransport, type Transporter } from "nodemailer";
 import type SMTPTransport from "nodemailer/lib/smtp-transport/index.js";
 import type { MailProviderConfig } from "./config.js";
 import { MailError } from "./message.js";
+import {
+  createMailDeadline,
+  type MailAddressRules,
+  type MailHostLookup,
+  MailTransportError,
+  openMailConnection,
+} from "./outbound.js";
 import type { MailProvider, MailSendResult } from "./provider.js";
 
 /**
@@ -33,23 +40,37 @@ import type { MailProvider, MailSendResult } from "./provider.js";
  * structured `MAIL_PROVIDER_UNAVAILABLE` in well under a minute rather than never.
  */
 export interface SmtpTransportBounds {
+  /** Milliseconds allowed to resolve the relay's name (ADR 0107, D7). */
+  readonly dnsTimeoutMs: number;
   /** Milliseconds allowed to establish the TCP connection. */
   readonly connectionTimeoutMs: number;
   /** Milliseconds allowed for the server's opening greeting. */
   readonly greetingTimeoutMs: number;
   /** Milliseconds the socket may sit idle mid-exchange; resets whenever bytes move. */
   readonly socketTimeoutMs: number;
+  /**
+   * Milliseconds the whole send or probe may take, from resolving the name to the last reply: TLS,
+   * authentication and every command included. When it passes, the connection is destroyed, so a
+   * timed-out send can never carry on in the background (ADR 0107, D7).
+   */
+  readonly sendDeadlineMs: number;
 }
 
 const DEFAULT_TRANSPORT_BOUNDS: SmtpTransportBounds = Object.freeze({
   connectionTimeoutMs: 10_000,
+  dnsTimeoutMs: 5_000,
   greetingTimeoutMs: 10_000,
+  sendDeadlineMs: 45_000,
   socketTimeoutMs: 30_000,
 });
 
 export const SMTP_CONNECTION_TIMEOUT_MS = DEFAULT_TRANSPORT_BOUNDS.connectionTimeoutMs;
 export const SMTP_GREETING_TIMEOUT_MS = DEFAULT_TRANSPORT_BOUNDS.greetingTimeoutMs;
 export const SMTP_SOCKET_TIMEOUT_MS = DEFAULT_TRANSPORT_BOUNDS.socketTimeoutMs;
+export const SMTP_DNS_TIMEOUT_MS = DEFAULT_TRANSPORT_BOUNDS.dnsTimeoutMs;
+export const SMTP_SEND_DEADLINE_MS = DEFAULT_TRANSPORT_BOUNDS.sendDeadlineMs;
+/** The oldest TLS version any SMTP connection accepts, for implicit TLS and STARTTLS alike. */
+export const SMTP_TLS_MIN_VERSION = "TLSv1.2";
 
 interface SmtpLikeError {
   readonly code?: unknown;
@@ -76,6 +97,10 @@ function responseCode(error: unknown): number | undefined {
  * account; forwarding any of that verbatim is how a credential or a recipient reaches a log.
  */
 export function translateMailError(error: unknown): MailError {
+  // Already sanitized: the transport's own failures (a refused or unreachable address, the deadline).
+  if (error instanceof MailError) {
+    return error;
+  }
   const code = errorCode(error);
   const status = responseCode(error);
 
@@ -125,6 +150,9 @@ function transportOptions(
     disableFileAccess: true,
     disableUrlAccess: true,
     greetingTimeout: bounds.greetingTimeoutMs,
+    // The configured name, never an address. Core hands Nodemailer an already-connected socket
+    // (`getSocket`, below), so this name is never resolved here: it is what TLS checks the
+    // certificate against, and what SNI announces (ADR 0107, D7).
     host: config.host,
     // The identity this client announces in `EHLO`. Left to Nodemailer when the deployment
     // configures none — it derives one from the machine hostname, falling back to the address
@@ -147,6 +175,8 @@ function transportOptions(
     // mode that has explicitly asked for no TLS at all, which production configuration refuses.
     ...(config.security === "starttls" ? { requireTLS: true } : {}),
     ...(config.security === "plaintext" ? { ignoreTLS: true } : {}),
+    // TLS 1.2 or later, for implicit TLS and for the STARTTLS upgrade.
+    tls: { minVersion: SMTP_TLS_MIN_VERSION },
     // Certificate verification is left at Nodemailer's default, which verifies. There is
     // deliberately no configuration path that could switch it off, and a test asserts this file
     // never names the option: a setting that disables verification is one someone eventually
@@ -157,15 +187,29 @@ function transportOptions(
   };
 }
 
+/** What a provider is held to beyond its configuration. Hosts pass only `addressRules`. */
+export interface SmtpProviderOptions {
+  /**
+   * The address rules for Dashboard-configured mail (ADR 0107, D7). Absent for host-configured mail,
+   * which the operator chose on the server and which therefore has none.
+   */
+  readonly addressRules?: MailAddressRules | undefined;
+  /** Replaces the system resolver. Tests only. */
+  readonly lookup?: MailHostLookup | undefined;
+}
+
 export function createSmtpMailProvider(
   config: MailProviderConfig,
   /** Tightened only by the live provider suite, so it can prove a deadline actually fires without
    * spending the production budget waiting for it. Hosts always take the defaults. */
   bounds: Partial<SmtpTransportBounds> = {},
+  options: SmtpProviderOptions = {},
 ): MailProvider {
-  const transporter: Transporter<SMTPTransport.SentMessageInfo> = createTransport(
-    transportOptions(config, { ...DEFAULT_TRANSPORT_BOUNDS, ...bounds }),
-  );
+  const effective: SmtpTransportBounds = {
+    ...DEFAULT_TRANSPORT_BOUNDS,
+    ...bounds,
+  };
+  const baseOptions = transportOptions(config, effective);
 
   // Built once, from host configuration, and applied to every message. A caller cannot reach it and
   // there is no per-message override, so no feature can send as anyone else.
@@ -174,37 +218,86 @@ export function createSmtpMailProvider(
       ? { address: config.fromAddress, name: "" }
       : { address: config.fromAddress, name: config.fromName };
 
+  /**
+   * One bounded exchange on one fresh connection. Nothing is pooled or kept: each send and each probe
+   * resolves, checks, connects, and closes, under one deadline that destroys the socket if it fires.
+   */
+  async function exchange<T>(
+    operation: (transporter: Transporter<SMTPTransport.SentMessageInfo>) => Promise<T>,
+  ): Promise<T> {
+    let connected = false;
+    const deadline = createMailDeadline(effective.sendDeadlineMs, () => connected);
+    const exchangeOptions: SMTPTransport.Options = {
+      ...baseOptions,
+      // Nodemailer's documented hook for a caller-supplied socket. Given `connection`, it neither
+      // resolves the name nor opens a socket of its own, and has no fallback address to try.
+      getSocket(_options, callback) {
+        openMailConnection({
+          connectTimeoutMs: effective.connectionTimeoutMs,
+          deadline,
+          dnsTimeoutMs: effective.dnsTimeoutMs,
+          host: config.host,
+          port: config.port,
+          rules: options.addressRules,
+          ...(options.lookup === undefined ? {} : { lookup: options.lookup }),
+        }).then(
+          (socket) => {
+            connected = true;
+            callback(null, { connection: socket });
+          },
+          (error: unknown) => {
+            callback(
+              error instanceof Error ? error : new MailError("MAIL_PROVIDER_UNAVAILABLE"),
+              false,
+            );
+          },
+        );
+      },
+    };
+    const transporter: Transporter<SMTPTransport.SentMessageInfo> =
+      createTransport(exchangeOptions);
+    try {
+      return await Promise.race([operation(transporter), deadline.fired]);
+    } catch (error) {
+      if (error instanceof MailTransportError) {
+        throw error;
+      }
+      throw new MailTransportError(translateMailError(error).code, {
+        connected,
+      });
+    } finally {
+      deadline.dispose();
+      transporter.close();
+    }
+  }
+
   const provider: MailProvider = {
     async close(): Promise<void> {
-      transporter.close();
+      // Nothing is held between exchanges.
     },
 
     async send(message): Promise<MailSendResult> {
-      try {
-        const accepted = await transporter.sendMail({
+      const accepted = await exchange((transporter) =>
+        transporter.sendMail({
           from,
           subject: message.subject,
           to: [...message.to],
           ...(message.text === undefined ? {} : { text: message.text }),
           ...(message.html === undefined ? {} : { html: message.html }),
           ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }),
-        });
-        // Exactly one attempt. Nodemailer does not retry a `sendMail` on its own, and nothing here
-        // adds one: a failure after the message data has gone out is ambiguous, and retrying an
-        // ambiguous send is how one password-reset request becomes three emails (ADR 0037).
-        const messageId = (accepted as { messageId?: unknown }).messageId;
-        return Object.freeze(typeof messageId === "string" ? { messageId } : {});
-      } catch (error) {
-        throw translateMailError(error);
-      }
+        }),
+      );
+      // Exactly one attempt. Nodemailer does not retry a `sendMail` on its own, and nothing here
+      // adds one: a failure after the message data has gone out is ambiguous, and retrying an
+      // ambiguous send is how one password-reset request becomes three emails (ADR 0037).
+      const messageId = (accepted as { messageId?: unknown }).messageId;
+      return Object.freeze(typeof messageId === "string" ? { messageId } : {});
     },
 
     async verify(): Promise<void> {
-      try {
+      await exchange(async (transporter) => {
         await transporter.verify();
-      } catch (error) {
-        throw translateMailError(error);
-      }
+      });
     },
   };
   return Object.freeze(provider);

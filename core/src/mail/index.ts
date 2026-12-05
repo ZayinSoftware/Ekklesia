@@ -2,3 +2,8 @@ export * from "./config.js";
 export * from "./message.js";
 export * from "./provider.js";
 export * from "./smtp-provider.js";
+export * from "./directory.js";
+export * from "./document.js";
+export * from "./outbound.js";
+export * from "./source.js";
+export * from "./transitions.js";
