@@ -301,7 +301,7 @@ Pairing and global display identity will move to platform Settings in Stage 1.
 
 # 5. Stage 1 — Dashboard, UX, Settings, and Platform Management Foundation
 
-**Status:** Current
+**Status:** Foundation implemented; remaining acceptance criteria pending (see *Exit criteria*).
 
 ## Goal
 
@@ -572,6 +572,27 @@ Refactor Signage to demonstrate the final module UX rules:
 - Approved modules can be installed without a manual full API shutdown.
 - Signage follows the same UI/installation rules future modules will follow.
 - User-facing product branding is configurable and not hard-coded.
+
+### Progress against the exit criteria
+
+*Recorded 2026-12-05.* The maintainer ruled that Stage 1 is not complete. This table records where
+each criterion stands; it removes or changes no requirement above. Work already in Stage 2.5a stays
+there, and nothing here interrupts it. **Owner** is the repository that implements the remaining work.
+
+| Exit criterion | State | What remains | Owner | Intended stage |
+| --- | --- | --- | --- | --- |
+| A responsive Dashboard design system exists | Met | — | — | — |
+| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)) | Settings → General and Branding | Core | Stage 2.5a, slice S4 ([ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) |
+| | | Settings → Email | Core | Stage 2.5a, slice S5 ([ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)) |
+| | | Settings → System, and Discover's Installed and Updates pages | Core | Not yet scheduled; Installed and Updates come with the module installer below |
+| Displays are globally owned and paired in Settings | Met: Settings → Displays and `/display/setup` ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md), [ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) | — | — | — |
+| Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Displays, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
+| | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Stage 2.5a is complete and released (§23) |
+| A repository URL can be inspected and staged as a module | Not met: modules install from a pinned first-party catalog through the installer, and the Dashboard installer is deferred ([ADR 0102 §8](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) | The repository-based installer (§5.5) | Core | Not yet scheduled |
+| Requested access is understandable to a non-developer administrator | Not met: there is no approval step without the installer | The approval summary (§5.5) and update review (§5.6) | Core | Not yet scheduled; with the installer |
+| Approved modules can be installed without a manual full API shutdown | Not met: changing modules is a controlled restart ([ADR 0048](../architecture/decisions/0048-generic-image-and-installed-module-storage.md)) | Safe activation (§5.7) | Core | Not yet scheduled; with the installer |
+| Signage follows the same UI/installation rules future modules will follow | Partly met: Signage uses the shared UI packages and the module navigation contract, and is responsive | Platform displays (above); installing and updating through the Dashboard installer and module manager | Signage | Track B, Signage, for displays; installation follows the installer |
+| User-facing product branding is configurable and not hard-coded | Partly met: no shell screen names the product, and the church's name is stored in Core (S4a, S4d; [ADR 0046](../architecture/decisions/0046-installation-owned-branding.md)) | Editing the name and logo in Settings | Core | Stage 2.5a, slice S4 |
 
 ---
 
@@ -1819,7 +1840,7 @@ Unless a release-blocking requirement changes:
 # 23. Current canonical stage order
 
 1. **Stage 0 — Signage production** — complete
-2. **Stage 1 — Dashboard, UX, Settings, and Platform Management Foundation** — current
+2. **Stage 1 — Dashboard, UX, Settings, and Platform Management Foundation** — foundation implemented; remaining acceptance criteria pending (§5)
 3. **Stage 2 — Data, Identity, Authorization, and Security Foundations** — in progress: M0–M3 complete; resumes at M4 after Stage 2.5a
 4. **Stage 2.5 — Installer and Bootstrap** (carried out as 2.5a and 2.5b) — 2.5a in progress
    - **Stage 2.6 — Operational deployment, Devices and Production** (#303; runs in Track B once 2.5a is complete and released, in parallel with Stage 2's M4 onward)
