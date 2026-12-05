@@ -1,4 +1,11 @@
-import type { InstallationPresentation, SidebarChoice } from "../installation-protocol.js";
+import type { EkklesiaHostConfig } from "../host-protocol.js";
+import {
+  type InstallationPresentation,
+  type InstallationSettings,
+  NEUTRAL_PRESENTATION,
+  readInstallationPresentation,
+  type SidebarChoice,
+} from "../installation-protocol.js";
 
 /**
  * Where the church's name and logo appear in the shell, and what shows when none is set (ADR 0102
@@ -57,3 +64,84 @@ export const SIDEBAR_CHOICE_LABEL: Readonly<Record<SidebarChoice, string>> = Obj
   logo: "Logo only",
   name: "Name only",
 });
+
+/**
+ * How long the first screen waits for the church's name and logo once it knows who is signed in. Both
+ * are asked for at once, so a healthy API adds no wait at all; a slow or stalled one delays sign-in by
+ * at most this. Past it the read is abandoned, and this page load uses neutral wording, as when the
+ * read fails: the identity is never a condition for signing in. Not shown late, so a sign-in form a
+ * person is already typing in never moves.
+ */
+export const IDENTITY_WAIT_MS = 1000;
+
+/**
+ * Starts reading the presentation, and returns how to wait for it: `within()` settles with the
+ * presentation, or with the neutral one if the read fails, or if it hasn't answered `IDENTITY_WAIT_MS`
+ * after `within()` was called, abandoning the read then. Aborting `signal` abandons it too.
+ */
+export function startPresentationRead(
+  config: EkklesiaHostConfig,
+  signal: AbortSignal,
+): { readonly within: () => Promise<InstallationPresentation> } {
+  const controller = new AbortController();
+  const abandon = (): void => controller.abort();
+  signal.addEventListener("abort", abandon, { once: true });
+  const read = readInstallationPresentation(config, controller.signal).catch(
+    () => NEUTRAL_PRESENTATION,
+  );
+  return {
+    within: () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<InstallationPresentation>((resolve) => {
+        timer = setTimeout(() => {
+          abandon();
+          resolve(NEUTRAL_PRESENTATION);
+        }, IDENTITY_WAIT_MS);
+      });
+      return Promise.race([read, late]).finally(() => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abandon);
+      });
+    },
+  };
+}
+
+/**
+ * The identity the shell shows, with the revision of each field in the settings it came from. The
+ * public presentation carries no revisions, so what it gave counts as older than any settings.
+ */
+export interface ShellIdentity {
+  readonly presentation: InstallationPresentation;
+  readonly nameRevision: number;
+  readonly logoRevision: number;
+  readonly sidebarRevision: number;
+}
+
+export function shellIdentity(presentation: InstallationPresentation): ShellIdentity {
+  return { logoRevision: -1, nameRevision: -1, presentation, sidebarRevision: -1 };
+}
+
+/**
+ * The identity once the shell has seen these settings, from any page's read or change. Each field
+ * takes the settings' value only when its revision is at least the one shown. An answer that arrives
+ * late, such as a save on a page the owner has since left, or a read that began before another
+ * change, never puts back an older name, logo, or sidebar choice; a field it is newer for still shows.
+ */
+export function reconcileIdentity(
+  shown: ShellIdentity,
+  settings: InstallationSettings,
+): ShellIdentity {
+  const name = settings.nameRevision >= shown.nameRevision;
+  const logo = settings.logoRevision >= shown.logoRevision;
+  const sidebar = settings.sidebarRevision >= shown.sidebarRevision;
+  return {
+    logoRevision: logo ? settings.logoRevision : shown.logoRevision,
+    nameRevision: name ? settings.nameRevision : shown.nameRevision,
+    presentation: {
+      logo: logo ? settings.logo : shown.presentation.logo,
+      name: name ? settings.name : shown.presentation.name,
+      sidebar: sidebar ? settings.sidebar : shown.presentation.sidebar,
+    },
+    sidebarRevision: sidebar ? settings.sidebarRevision : shown.sidebarRevision,
+  };
+}

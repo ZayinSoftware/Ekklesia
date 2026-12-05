@@ -37,6 +37,12 @@ export interface CannedAnswer {
   readonly reject?: boolean;
   /** Held until the test releases it; with no `body`, then answered as the fake would. */
   readonly hold?: Promise<void>;
+  /**
+   * Made and answered at once, as the fake would, but the answer reaches the page only once this
+   * settles: a reply that is slow on its way back, carrying the settings as they were when it was
+   * made, after other changes may have followed.
+   */
+  readonly deliver?: Promise<void>;
 }
 
 export interface InstallationPlatform {
@@ -135,6 +141,14 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
       const route = `${method} ${parsed.pathname}`;
       const answer = canned.get(route);
       canned.delete(route);
+      if (answer?.deliver !== undefined) {
+        const made = respond(method, parsed, body, headers.get("content-type"));
+        const delivery = answer.deliver;
+        return (async () => {
+          await delivery;
+          return made;
+        })();
+      }
       return (async () => {
         if (answer?.hold !== undefined) {
           await answer.hold;

@@ -328,7 +328,7 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
     const back = { href: "/settings", label: "Back to Settings", onBack: nothing };
     const history = createMemoryHostHistory("/settings/branding");
 
-    await show(<GeneralSettingsPage back={back} config={config} onPresentationChanged={nothing} />);
+    await show(<GeneralSettingsPage back={back} config={config} onSettingsSeen={nothing} />);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -340,7 +340,7 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
         back={back}
         config={config}
         history={history}
-        onPresentationChanged={nothing}
+        onSettingsSeen={nothing}
       />,
     );
     await act(async () => {

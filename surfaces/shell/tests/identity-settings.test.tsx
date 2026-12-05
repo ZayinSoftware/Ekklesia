@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory, type MemoryHostHistory } from "../src/browser/host-history.js";
 import { createMemoryHostViewport } from "../src/browser/host-viewport.js";
+import {
+  actionFailure,
+  type IdentityAction,
+  isServerRefusal,
+} from "../src/browser/identity-settings.js";
 import { createMemorySidebarPreference } from "../src/browser/sidebar-preference.js";
 import { NO_SETTINGS_ACCESS } from "../src/host-protocol.js";
 import { SIDEBAR_CHOICES } from "../src/installation-protocol.js";
@@ -568,6 +573,211 @@ describe("Settings → Branding", () => {
 
     expect(required("branding-no-name").textContent).toContain("no church name yet");
     expect(required("branding-set-name").getAttribute("href")).toBe("/settings/general");
+  });
+});
+
+describe("which answers say that nothing changed", () => {
+  // Every refusal S4b's routes, and the middleware in front of them, make before writing anything.
+  const BEFORE_ANY_CHANGE = [
+    [403, "CROSS_SITE_REQUEST_REFUSED"],
+    [403, "UNTRUSTED_ORIGIN"],
+    [403, "AUTHORIZATION_DENIED"],
+    [413, "REQUEST_BODY_TOO_LARGE"],
+    [400, "INVALID_REQUEST"],
+    [400, "INSTALLATION_REVISION_INVALID"],
+    [409, "INSTALLATION_CHANGED"],
+  ] as const;
+  const VALUE_REFUSED: Readonly<Record<IdentityAction, readonly (readonly [number, string])[]>> = {
+    name: [[400, "INSTALLATION_NAME_INVALID"]],
+    "remove-logo": [],
+    sidebar: [[400, "INSTALLATION_SIDEBAR_INVALID"]],
+    upload: [
+      [400, "INSTALLATION_LOGO_INVALID"],
+      [415, "INSTALLATION_LOGO_INVALID"],
+    ],
+  };
+  // Anything else: a code the shell doesn't know, a known code with another status or on another
+  // route, a status a client or proxy can make up, or no answer at all.
+  const UNKNOWN = [
+    [400, "INSTALLATION_SOMETHING_NEW"],
+    [401, "AUTHENTICATION_REQUIRED"],
+    [403, "SOMETHING_ELSE"],
+    [404, "NOT_FOUND"],
+    [408, "REQUEST_TIMEOUT"],
+    [409, "CONFLICT"],
+    [422, "INSTALLATION_NAME_INVALID"],
+    [429, "RATE_LIMITED"],
+    [413, "PAYLOAD_TOO_LARGE"],
+    [500, "INTERNAL_ERROR"],
+    [503, "INSTALLATION_WRITE_FAILED"],
+    [0, "HOST_REQUEST_FAILED"],
+    [200, "HOST_RESPONSE_INVALID"],
+  ] as const;
+  const ACTIONS: readonly IdentityAction[] = ["name", "sidebar", "upload", "remove-logo"];
+
+  for (const action of ACTIONS) {
+    it(`${action}: only the listed refusals say nothing changed; anything else is unknown`, () => {
+      for (const [status, code] of [...BEFORE_ANY_CHANGE, ...VALUE_REFUSED[action]]) {
+        const failure = actionFailure({ code, status }, action);
+        expect(isServerRefusal({ code, status }, action), `${status} ${code}`).toBe(true);
+        expect(failure.uncertain, `${status} ${code}`).toBe(false);
+        expect(failure.reload, `${status} ${code}`).toBe(code === "INSTALLATION_CHANGED");
+      }
+      const otherRoutes = ACTIONS.filter((other) => other !== action).flatMap(
+        (other) => VALUE_REFUSED[other],
+      );
+      for (const [status, code] of [...UNKNOWN, ...otherRoutes]) {
+        if (VALUE_REFUSED[action].some(([s, c]) => s === status && c === code)) {
+          continue;
+        }
+        const failure = actionFailure({ code, status }, action);
+        expect(isServerRefusal({ code, status }, action), `${status} ${code}`).toBe(false);
+        expect(failure.uncertain, `${status} ${code}`).toBe(true);
+        expect(failure.reload, `${status} ${code}`).toBe(true);
+        expect(failure.title).toMatch(/^It isn't known whether/u);
+      }
+    });
+  }
+
+  it("treats a 4xx with a code it doesn't know as an unknown outcome on the page, and re-reads", async () => {
+    const { platform } = await render("/settings/general");
+    // A refusal this shell has no record of, after the server had saved the name.
+    platform.answerNext("PUT /api/v1/installation/settings/name", {
+      afterChange: true,
+      body: { code: "INSTALLATION_NAME_SOMETHING_NEW" },
+      status: 400,
+    });
+
+    await typeName(NAME);
+    await saveName();
+
+    expect(required("general-action-uncertain").textContent).toContain("may have been made");
+    expect(query("general-action-failure")).toBeNull();
+    // Read again: the page and the sidebar show the name the server did save.
+    expect(
+      platform.calls.filter((call) => call.path === "/api/v1/installation/settings"),
+    ).toHaveLength(2);
+    expect((required("general-name") as HTMLInputElement).value).toBe(NAME);
+    expect(sidebarCard()).toEqual({ name: NAME });
+  });
+
+  it("does the same for a logo answered with a status the routes never send", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "logo" });
+    platform.answerNext("PUT /api/v1/installation/settings/logo", {
+      afterChange: true,
+      body: { code: "INSTALLATION_LOGO_INVALID", refusal: "INSTALLATION_LOGO_INVALID" },
+      status: 422,
+    });
+
+    await chooseFile(png());
+
+    expect(required("branding-action-uncertain").textContent).toContain("may have been made");
+    expect(query("branding-logo-error")).toBeNull();
+    const logo = `${apiBaseUrl}${platform.logoPath()}`;
+    expect(required("branding-logo-preview").getAttribute("src")).toBe(logo);
+  });
+});
+
+describe("leaving a page while its change is on its way", () => {
+  /** A promise the test settles, to let a slow answer reach the page. */
+  function later(): { readonly promise: Promise<void>; readonly release: () => Promise<void> } {
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((settled) => {
+      resolve = settled;
+    });
+    return {
+      promise,
+      release: () =>
+        act(async () => {
+          resolve();
+          await settle();
+        }),
+    };
+  }
+
+  it("a name saved on General, answered after Branding changed the sidebar, can't put back the old choice", async () => {
+    const { platform, titles } = await render("/settings/general", { name: NAME, sidebar: "name" });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/name", {
+      deliver: answer.promise,
+      status: 200,
+    });
+    await typeName("Grace Fellowship");
+    await saveName();
+    expect(required("general-name-save").textContent).toBe("Saving…");
+
+    // Off to Branding while the answer is on its way. The save was made, so Branding reads it.
+    await click("select-settings-branding");
+    expect(query("settings-section-branding")).not.toBeNull();
+    expect(sidebarCard()).toEqual({ name: "Grace Fellowship" });
+    await chooseSidebar("hidden");
+    await click("branding-sidebar-save");
+    expect(sidebarCard()).toBeUndefined();
+
+    // General's answer arrives now, carrying the sidebar choice from before Branding's change.
+    await answer.release();
+
+    expect(sidebarCard()).toBeUndefined();
+    expect(titles.at(-1)).toBe("Branding settings · Grace Fellowship");
+    expect(
+      (required("branding-sidebar-hidden").querySelector("input") as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(platform.state()).toMatchObject({ name: "Grace Fellowship", sidebar: "hidden" });
+  });
+
+  it("a choice saved on Branding, answered after General changed the name, can't put back the old name", async () => {
+    const { platform, titles } = await render("/settings/branding", {
+      name: NAME,
+      sidebar: "name",
+    });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      deliver: answer.promise,
+      status: 200,
+    });
+    await chooseSidebar("hidden");
+    await click("branding-sidebar-save");
+    expect(required("branding-sidebar-save").textContent).toBe("Saving…");
+
+    // Off to General while the answer is on its way. The choice was made, so General reads it.
+    await click("select-settings-general");
+    expect(query("settings-section-general")).not.toBeNull();
+    expect(sidebarCard()).toBeUndefined();
+    await typeName("Grace Fellowship");
+    await saveName();
+    expect(titles.at(-1)).toBe("General settings · Grace Fellowship");
+
+    // Branding's answer arrives now, carrying the name from before General's change.
+    await answer.release();
+
+    expect(titles.at(-1)).toBe("General settings · Grace Fellowship");
+    expect((required("general-name") as HTMLInputElement).value).toBe("Grace Fellowship");
+    expect(sidebarCard()).toBeUndefined();
+    expect(platform.state()).toMatchObject({ name: "Grace Fellowship", sidebar: "hidden" });
+  });
+
+  it("still shows a change answered after leaving, when nothing newer has been seen", async () => {
+    const { platform, titles } = await render("/settings/general", { name: NAME, sidebar: "name" });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/name", {
+      deliver: answer.promise,
+      status: 200,
+    });
+    await typeName("Grace Fellowship");
+    await saveName();
+
+    await click("select-overview");
+    expect(query("settings-section-general")).toBeNull();
+    expect(sidebarCard()).toEqual({ name: NAME });
+
+    await answer.release();
+
+    expect(sidebarCard()).toEqual({ name: "Grace Fellowship" });
+    expect(titles.at(-1)).toMatch(/ · Grace Fellowship$/u);
+    // A page that is gone reads nothing more of its own.
+    expect(
+      platform.calls.filter((call) => call.path === "/api/v1/installation/settings"),
+    ).toHaveLength(1);
   });
 });
 

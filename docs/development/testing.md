@@ -2080,14 +2080,16 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
     a name and a logo, on the full sidebar, the collapsed rail, and the phone drawer, with no card
     and no space for one when nothing is shown; sign-in, recovery, and verification with the name
     and the logo for **every** choice, `name` and `hidden` included; neutral wording when nothing is
-    set or the presentation can't be read; the tab title; a logo that fails to load; and the pairing
-    screen.
+    set or the presentation can't be read; a presentation request that stalls, which neither keeps
+    sign-in or the Dashboard from starting nor is waited on past its bound, and one that answers
+    late but within it; the tab title; a logo that fails to load; and the pairing screen.
   - `identity-settings.test.tsx`: Settings → General and Branding through the real `HostApp`: each
     of the four choices saved and shown in the sidebar at once; the name saved and cleared, and a
-    logo uploaded and removed, with each refusal in words; a stale revision; and a change with an
-    unknown outcome,
-    which shows no control until the settings are read again and offers only Retry if that read
-    fails.
+    logo uploaded and removed, with each refusal in words; a stale revision; a change with an
+    unknown outcome, which shows no control until the settings are read again and offers only Retry
+    if that read fails; the explicit list of refusals that say nothing changed, for each change, with
+    every other answer, an unknown `4xx` code included, an unknown outcome; and a save answered after
+    the owner moved between General and Branding, which never puts back an older name or choice.
 
 ### Account identifiers in the database (migration 0024)
 

@@ -12,11 +12,7 @@ import {
 } from "@ekklesia/ui";
 import { type FormEvent, type ReactElement, useEffect, useRef, useState } from "react";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
-import {
-  type InstallationPresentation,
-  type InstallationSettings,
-  saveInstallationName,
-} from "../installation-protocol.js";
+import { type InstallationSettings, saveInstallationName } from "../installation-protocol.js";
 import {
   type ActionFailure,
   actionFailure,
@@ -50,8 +46,8 @@ const NAME_REFUSAL: Readonly<Record<string, string>> = Object.freeze({
 export interface GeneralSettingsPageProps {
   readonly config: EkklesiaHostConfig;
   readonly back: PageHeaderBack;
-  /** The shell shows the name the page read or saved, at once. */
-  readonly onPresentationChanged: (presentation: InstallationPresentation) => void;
+  /** Every settings the page reads or saves: the shell shows the newer name at once. */
+  readonly onSettingsSeen: (settings: InstallationSettings) => void;
 }
 
 /** What the page last told the owner, after an action of theirs. A saved name is shown only while the
@@ -171,7 +167,7 @@ function NameForm(props: {
 
 export function GeneralSettingsPage(props: GeneralSettingsPageProps): ReactElement {
   const { config } = props;
-  const { adopt, reload, state } = useIdentitySettings(config, props.onPresentationChanged);
+  const { adopt, reload, state } = useIdentitySettings(config, props.onSettingsSeen);
   const [outcome, setOutcome] = useState<Outcome | undefined>(undefined);
   const outcomeRef = useRef<HTMLDivElement>(null);
   const focusOutcome = useRef(false);

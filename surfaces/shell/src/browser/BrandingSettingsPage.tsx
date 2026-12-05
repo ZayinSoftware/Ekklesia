@@ -14,7 +14,6 @@ import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
   INSTALLATION_LOGO_MAX_BYTES,
   type InstallationLogoMediaType,
-  type InstallationPresentation,
   type InstallationSettings,
   removeInstallationLogo,
   type SidebarChoice,
@@ -88,8 +87,8 @@ export interface BrandingSettingsPageProps {
   readonly config: EkklesiaHostConfig;
   readonly back: PageHeaderBack;
   readonly history: HostHistory;
-  /** The shell shows the logo and the sidebar choice the page read or saved, at once. */
-  readonly onPresentationChanged: (presentation: InstallationPresentation) => void;
+  /** Every settings the page reads or saves: the shell shows the newer logo and sidebar choice at once. */
+  readonly onSettingsSeen: (settings: InstallationSettings) => void;
 }
 
 type Busy = "upload" | "remove" | "sidebar";
@@ -190,7 +189,7 @@ function SidebarForm(props: {
 
 export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactElement {
   const { config } = props;
-  const { adopt, reload, state } = useIdentitySettings(config, props.onPresentationChanged);
+  const { adopt, reload, state } = useIdentitySettings(config, props.onSettingsSeen);
   const [outcome, setOutcome] = useState<Outcome | undefined>(undefined);
   const [busy, setBusy] = useState<Busy | undefined>(undefined);
   const [logoError, setLogoError] = useState<string | undefined>(undefined);

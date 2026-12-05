@@ -42,11 +42,7 @@ import {
   loadHostPrincipal,
   NO_SETTINGS_ACCESS,
 } from "../host-protocol.js";
-import {
-  type InstallationPresentation,
-  NEUTRAL_PRESENTATION,
-  readInstallationPresentation,
-} from "../installation-protocol.js";
+import { type InstallationSettings, NEUTRAL_PRESENTATION } from "../installation-protocol.js";
 import { resolveModuleRoute } from "../module-navigation.js";
 import { parseReturnTarget } from "../return-target.js";
 import { AccountAccessPage } from "./AccountAccessPage.js";
@@ -67,7 +63,13 @@ import {
   createDetachedAppearancePreference,
 } from "./appearance-preference.js";
 import { BrandingSettingsPage } from "./BrandingSettingsPage.js";
-import { titleWithName } from "./branding.js";
+import {
+  reconcileIdentity,
+  type ShellIdentity,
+  shellIdentity,
+  startPresentationRead,
+  titleWithName,
+} from "./branding.js";
 import { DisplaysSettingsPage } from "./DisplaysSettingsPage.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { EmailSettingsPage } from "./EmailSettingsPage.js";
@@ -267,8 +269,8 @@ function SettingsPageView(props: {
   readonly history: HostHistory;
   readonly onRetry: () => void;
   readonly onNavigationChanged: () => void;
-  /** General or Branding read or saved the church's identity: the shell shows it at once. */
-  readonly onPresentationChanged: (presentation: InstallationPresentation) => void;
+  /** General or Branding read or saved the church's identity: the shell shows what is newer at once. */
+  readonly onSettingsSeen: (settings: InstallationSettings) => void;
   readonly returnTo: SettingsReturn;
   readonly access: (settings: DashboardSettings) => AccessEnvironment;
   readonly settings: DashboardSettings | undefined;
@@ -414,14 +416,14 @@ function SettingsPageView(props: {
         <GeneralSettingsPage
           back={settingsBack(history, returnTo)}
           config={config}
-          onPresentationChanged={props.onPresentationChanged}
+          onSettingsSeen={props.onSettingsSeen}
         />
       ) : page.section === "branding" ? (
         <BrandingSettingsPage
           back={settingsBack(history, returnTo)}
           config={config}
           history={history}
-          onPresentationChanged={props.onPresentationChanged}
+          onSettingsSeen={props.onSettingsSeen}
         />
       ) : page.section === "navigation" ? (
         <NavigationSettingsPage
@@ -594,8 +596,15 @@ async function resolveBootstrapState(
 export function HostApp(props: HostAppProps): ReactElement {
   const [state, setState] = useState<BootstrapState>({ status: "loading" });
   // The church's name, logo, and sidebar choice (ADR 0102 §9): read with the principal, and neutral
-  // when nothing is set or it can't be read.
-  const [presentation, setPresentation] = useState<InstallationPresentation>(NEUTRAL_PRESENTATION);
+  // when nothing is set, it can't be read, or it doesn't answer in time. Settings' answers update it,
+  // field by field, only ever to something newer.
+  const [identityShown, setIdentityShown] = useState<ShellIdentity>(() =>
+    shellIdentity(NEUTRAL_PRESENTATION),
+  );
+  const presentation = identityShown.presentation;
+  const seeSettings = useCallback((settings: InstallationSettings): void => {
+    setIdentityShown((shown) => reconcileIdentity(shown, settings));
+  }, []);
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const activeTransitionRef = useRef<AbortController | undefined>(undefined);
   const revalidationRef = useRef<AbortController | undefined>(undefined);
@@ -753,22 +762,24 @@ export function HostApp(props: HostAppProps): ReactElement {
     void bootstrapAttempt;
     const { controller, generation } = beginTransition();
     setState({ status: "loading" });
-    // The church's name and logo are asked for beside the principal, so they add no wait of their
-    // own, and the first screen already shows them. A failure is neutral wording, never an error.
-    void Promise.all([
-      resolveBootstrapState(config, controller.signal),
-      readInstallationPresentation(config, controller.signal).catch(() => NEUTRAL_PRESENTATION),
-    ]).then(([resolved, read]) => {
-      if (!isCurrent(controller, generation)) {
-        return;
-      }
-      if (resolved.status === "failed") {
-        console.error("[ekklesia] host bootstrap failed");
-      }
-      setPresentation(read);
-      commitResolvedState(resolved);
-      activeTransitionRef.current = undefined;
-    });
+    // The church's name and logo are asked for beside the principal, so a healthy API adds no wait,
+    // and the first screen already shows them. Signing in never depends on them: once the principal
+    // is known, they get at most IDENTITY_WAIT_MS more, and a failure or a stall is neutral wording.
+    const principal = resolveBootstrapState(config, controller.signal);
+    const identity = startPresentationRead(config, controller.signal);
+    void principal
+      .then(async (resolved) => ({ read: await identity.within(), resolved }))
+      .then(({ read, resolved }) => {
+        if (!isCurrent(controller, generation)) {
+          return;
+        }
+        if (resolved.status === "failed") {
+          console.error("[ekklesia] host bootstrap failed");
+        }
+        setIdentityShown(shellIdentity(read));
+        commitResolvedState(resolved);
+        activeTransitionRef.current = undefined;
+      });
     return () => {
       if (activeTransitionRef.current === controller) {
         controller.abort();
@@ -1119,7 +1130,7 @@ export function HostApp(props: HostAppProps): ReactElement {
             history={history}
             settings={bootstrap.settings === "unavailable" ? undefined : bootstrap.settings}
             onNavigationChanged={refreshNavigation}
-            onPresentationChanged={setPresentation}
+            onSettingsSeen={seeSettings}
             onRetry={retryBootstrap}
             page={settingsPage}
             returnTo={{

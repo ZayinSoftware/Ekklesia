@@ -1119,7 +1119,10 @@ change.
 
 **In the Dashboard** (slice S4c). The shell asks for the presentation beside the principal, through
 `surfaces/shell/src/installation-protocol.ts`, which parses every answer strictly, takes a logo only
-at its own path on the API, and resolves it there. It shows the identity without a restart:
+at its own path on the API, and resolves it there. Signing in never depends on it: once the
+principal is known, the first screen waits at most `IDENTITY_WAIT_MS` (one second) more, then
+abandons the read and uses neutral wording, as it does when the read fails. It shows the identity
+without a restart:
 - the sidebar's identity card, as the sidebar choice says: no card at all, and no space for one, for
   `hidden` or when nothing it would show is set, and the logo alone on the collapsed rail;
 - sign-in as "Sign in to *name*" with the logo above it, and recovery and verification with both
@@ -1129,12 +1132,16 @@ at its own path on the API, and resolves it there. It shows the identity without
 A presentation that can't be read is neutral wording, as no name is. The logo is only ever an
 `<img>`. Settings → General (`GeneralSettingsPage.tsx`) and Branding (`BrandingSettingsPage.tsx`)
 change them, and the tab that saved a change shows it at once; other tabs and displays see it on
-their next load. A failure the client reports carries only the status, the server's code and its
-refusal code, never a caught cause, and the pages put each refusal in words. A change the server
-didn't refuse with its own code (no answer, an unreadable `2xx`, a `5xx`, or a proxy's page) is
-reported as possibly made: the page shows nothing that could change anything, reads the settings
-again, and offers only Retry if that read fails. A notice that a change was saved is shown only while
-the page shows the revision it was about.
+their next load. Every settings answer either page sees, a read or a change, reaches the shell, which
+takes each field from it only when that field's revision is at least the one shown, so an answer
+that arrives after the owner has left its page never puts back an older name, logo, or choice. A
+failure the client reports carries only the status, the server's code and its refusal code, never a
+caught cause, and the pages put each refusal in words. Only an explicit list of status and code pairs
+(`identity-settings.ts`), each a refusal the routes above make before writing anything, says that
+nothing changed. Anything else, a `4xx` with a code not on the list included, as well as no answer,
+an unreadable `2xx`, a `5xx`, or a proxy's page, is reported as possibly made: the page shows nothing
+that could change anything, reads the settings again, and offers only Retry if that read fails. A
+notice that a change was saved is shown only while the page shows the revision it was about.
 
 `apps/api/tests/installation-routes.test.ts` covers each answer with a fake store and, composed
 into the whole app, CORS across origins; `apps/api/tests/installation-http.integration.ts` runs the

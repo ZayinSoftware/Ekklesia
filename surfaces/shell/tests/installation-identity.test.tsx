@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sidebarBrand, titleWithName } from "../src/browser/branding.js";
+import { IDENTITY_WAIT_MS, sidebarBrand, titleWithName } from "../src/browser/branding.js";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory } from "../src/browser/host-history.js";
 import { createMemoryHostViewport } from "../src/browser/host-viewport.js";
@@ -222,15 +222,42 @@ async function renderHost(
     readonly compact?: boolean;
     readonly collapsed?: boolean;
     readonly path?: string;
+    /** The presentation never answers, or answers only after this many milliseconds. */
+    readonly presentation?: "stalls" | number;
   } = {},
-): Promise<{ readonly titles: string[]; readonly platform: InstallationPlatform }> {
+): Promise<{
+  readonly titles: string[];
+  readonly platform: InstallationPlatform;
+  /** Whether the shell gave up on the presentation request. */
+  readonly presentationAbandoned: () => boolean;
+}> {
   const platform = createInstallationPlatform(identity === "fails" ? {} : identity);
   const titles: string[] = [];
+  let abandoned = false;
   const fetchImplementation = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const path = new URL(url).pathname;
     if (path === "/api/v1/installation/presentation" && identity === "fails") {
       return Response.json({ code: "INSTALLATION_READ_FAILED" }, { status: 503 });
+    }
+    if (path === "/api/v1/installation/presentation" && options.presentation !== undefined) {
+      // A stalled or slow server: nothing until the delay passes, if it ever does, and an abort
+      // ends the request as a browser's fetch would.
+      const delay = options.presentation;
+      await new Promise<void>((resolve, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener(
+          "abort",
+          () => {
+            abandoned = true;
+            reject(new DOMException("aborted", "AbortError"));
+          },
+          { once: true },
+        );
+        if (delay !== "stalls") {
+          setTimeout(resolve, delay);
+        }
+      });
     }
     const handled = platform.handle(url, init);
     if (handled !== undefined) {
@@ -265,7 +292,18 @@ async function renderHost(
     );
   });
   await settle();
-  return { platform, titles };
+  return { platform, presentationAbandoned: () => abandoned, titles };
+}
+
+/** Lets real time pass, in small steps, until `ready` holds or `withinMs` is up. */
+async function waitUntil(ready: () => boolean, withinMs: number): Promise<boolean> {
+  const deadline = Date.now() + withinMs;
+  while (!ready() && Date.now() < deadline) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  }
+  return ready();
 }
 
 describe("the Dashboard's sidebar, for each of the four choices", () => {
@@ -380,6 +418,51 @@ describe("sign-in and recovery show the name and the logo, whatever the sidebar'
       expect(readable()).not.toMatch(/ekklesia/iu);
       expect(titles.at(-1)).toBe("Sign in");
     }
+  });
+});
+
+describe("sign-in never depends on the church's identity answering", () => {
+  it("shows neutral sign-in, ready to use, when the identity read stalls, and abandons the read", async () => {
+    const started = Date.now();
+    const { presentationAbandoned, titles } = await renderHost(
+      { logo: true, name: NAME, sidebar: "hidden" },
+      { presentation: "stalls", signedIn: false },
+    );
+
+    expect(await waitUntil(() => query("host-login") !== null, IDENTITY_WAIT_MS + 1000)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(IDENTITY_WAIT_MS + 1000);
+    expect(required("host-login").querySelector("h1")?.textContent).toBe("Sign in");
+    expect(query("auth-identity")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(titles.at(-1)).toBe("Sign in");
+    expect(presentationAbandoned()).toBe(true);
+    // The form is the ordinary one, and takes an address.
+    const email = required("login-email") as HTMLInputElement;
+    expect(email.disabled).toBe(false);
+    expect((required("login-password") as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it("starts the signed-in Dashboard too, with no identity card, when the identity read stalls", async () => {
+    await renderHost(
+      { logo: true, name: NAME, sidebar: "both" },
+      { presentation: "stalls", signedIn: true },
+    );
+
+    expect(await waitUntil(() => query("host-sidebar") !== null, IDENTITY_WAIT_MS + 1000)).toBe(
+      true,
+    );
+    expect(query("shell-brand")).toBeNull();
+  });
+
+  it("still shows the identity when it answers after the principal, within the wait", async () => {
+    await renderHost(
+      { logo: true, name: NAME, sidebar: "hidden" },
+      { presentation: 150, signedIn: false },
+    );
+
+    expect(await waitUntil(() => query("host-login") !== null, IDENTITY_WAIT_MS)).toBe(true);
+    expect(required("host-login").querySelector("h1")?.textContent).toBe(`Sign in to ${NAME}`);
+    expect(required("auth-identity-logo").getAttribute("src")).toBe(SERVED_LOGO_URL);
   });
 });
 
