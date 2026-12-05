@@ -14,12 +14,12 @@ These documents have complementary responsibilities:
 
 | Document | Responsibility |
 | --- | --- |
-| `ROADMAP.md` (reviewed upload: `ROADMAP(1).md`) | Scope, sequence, dependencies, deferred work, and release/stage gates: what and when. |
-| `DESIGN.md` (reviewed upload: `DESIGN(1).md`) | Product/interface contract, locked decisions, shared patterns, and open design work: how the product behaves and feels. |
+| [`ROADMAP.md`](ROADMAP.md) | Scope, sequence, dependencies, deferred work, and release/stage gates: what and when. |
+| [`DESIGN.md`](DESIGN.md) | Product/interface contract, locked decisions, shared patterns, and open design work: how the product behaves and feels. |
 | `PRINCIPLES.md` | Reasons behind those choices, rules for resolving everyday UX tradeoffs, and reviewable expectations for visual-first interaction. |
-| Applicable ADRs and public contracts | Implementation architecture, integration boundaries, and established technical decisions. |
+| Applicable [ADRs](../architecture/decisions/README.md) and public contracts | Implementation architecture, integration boundaries, and established technical decisions. |
 
-This file complements the existing contracts; it does not replace their locked decisions, change stage order, declare features implemented, or introduce a new release schedule. Existing document names above are logical repository names, not a request to rename the supplied uploads.
+This file complements the existing contracts; it does not replace their locked decisions, change stage order, declare features implemented, or introduce a new release schedule.
 
 **Must** identifies an expectation within the applicable scope. **Should** identifies a strong default with a documented, task-specific reason required for an exception. **May** identifies an option. New interaction detail here expresses the requested product direction, not a claim that it already exists in the software.
 
@@ -315,8 +315,8 @@ When a product decision changes, update the authoritative document deliberately 
 
 ## 21. Source and interpretation notes
 
-This file was prepared against the supplied `ROADMAP(1).md` and `DESIGN(1).md`, especially ROADMAP's product-wide rules, Stage 1, data/security boundaries, release requirements, and deferrals; and DESIGN's core principles, interaction/state rules, module UX contract, locked decisions, open design work, and review checklist.
+This file was prepared against `ROADMAP.md` and `DESIGN.md` as they stood in October 2026, especially ROADMAP's product-wide rules, Stage 1, data/security boundaries, release requirements, and deferrals; and DESIGN's core principles, interaction/state rules, module UX contract, locked decisions, open design work, and review checklist.
 
-The user's Signage discussion in **Create Module Roadmap** supplies the specific direction for file-explorer-like selection, visible folders alongside media, group movement, folder-based timeline composition, visual ordering, contextual provider settings, stable rename, and unambiguous duration controls. Reports of prior fixes provide problem context, not proof of compliance or authority to supersede the supplied contracts.
+The maintainer's direction for Signage supplies the specific expectations for file-explorer-like selection, visible folders alongside media, group movement, folder-based timeline composition, visual ordering, contextual provider settings, stable rename, and unambiguous duration controls. Reports of prior fixes provide problem context, not proof of compliance or authority to supersede the contracts.
 
-The legacy Announcements branch/archive is historical inspiration, not an architectural dependency or a reason to restore obsolete implementation choices. This document does not claim a source-code or screenshot audit of that legacy implementation. The actionable intent is captured from the user's stated workflow expectations.
+The legacy Announcements branch/archive is historical inspiration, not an architectural dependency or a reason to restore obsolete implementation choices. This document does not claim a source-code or screenshot audit of that legacy implementation. The actionable intent is captured from the maintainer's stated workflow expectations.
