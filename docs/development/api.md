@@ -1117,9 +1117,31 @@ as; and the platform's `413 REQUEST_BODY_TOO_LARGE`. A `503` (`INSTALLATION_READ
 fail after PostgreSQL applied it: the Dashboard reads the settings again before offering another
 change.
 
+**In the Dashboard** (slice S4c). The shell asks for the presentation beside the principal, through
+`surfaces/shell/src/installation-protocol.ts`, which parses every answer strictly, takes a logo only
+at its own path on the API, and resolves it there. It shows the identity without a restart:
+- the sidebar's identity card, as the sidebar choice says: no card at all, and no space for one, for
+  `hidden` or when nothing it would show is set, and the logo alone on the collapsed rail;
+- sign-in as "Sign in to *name*" with the logo above it, and recovery and verification with both
+  above their headings, **for every sidebar choice**: the choice is the sidebar's alone;
+- the browser tab as "*page* · *name*", and a display's pairing screen with the name as its heading.
+
+A presentation that can't be read is neutral wording, as no name is. The logo is only ever an
+`<img>`. Settings → General (`GeneralSettingsPage.tsx`) and Branding (`BrandingSettingsPage.tsx`)
+change them, and the tab that saved a change shows it at once; other tabs and displays see it on
+their next load. A failure the client reports carries only the status, the server's code and its
+refusal code, never a caught cause, and the pages put each refusal in words. A change the server
+didn't refuse with its own code (no answer, an unreadable `2xx`, a `5xx`, or a proxy's page) is
+reported as possibly made: the page shows nothing that could change anything, reads the settings
+again, and offers only Retry if that read fails. A notice that a change was saved is shown only while
+the page shows the revision it was about.
+
 `apps/api/tests/installation-routes.test.ts` covers each answer with a fake store and, composed
 into the whole app, CORS across origins; `apps/api/tests/installation-http.integration.ts` runs the
-real store, a real owner and a real member against one running API.
+real store, a real owner and a real member against one running API. The shell's
+`installation-protocol.test.ts`, `installation-identity.test.tsx` (every sidebar choice against every
+combination of a name and a logo, sign-in, the tab and the pairing screen) and
+`identity-settings.test.tsx` (both pages, through the real `HostApp`) cover the Dashboard's side.
 
 ## Outbound email
 
