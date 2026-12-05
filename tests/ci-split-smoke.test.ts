@@ -39,6 +39,7 @@ const REQUIRED_CHECKS = [
   "package-release",
   "package-publication",
   "installer",
+  "storage-encryption",
 ];
 
 /** Retired: the aggregate that stood for both halves until each half was required on its own. */

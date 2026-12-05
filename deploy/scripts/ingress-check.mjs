@@ -12,16 +12,28 @@
 // CHECK_CA_FILE, when set, is trusted besides the public CAs: a proxy whose certificate is issued by a
 // private CA. Verification is never turned off.
 //
+// CHECK_SOCKET, when set, sends every request over that Unix socket instead: the routing endpoint of
+// PROXY=other, whose certificate the installation CA issues for the installation's host names. A proxy
+// on that socket names its client, so CHECK_FORWARDED_FOR (an IP address) is sent as X-Forwarded-For,
+// as such a proxy would send it.
+//
 // One line per check; exit 0 when all pass. Nothing printed carries a response body, a header value,
 // or an address beyond the ones it was given.
 import { readFileSync } from "node:fs";
 import { request } from "node:https";
+import { isIP } from "node:net";
 import { rootCertificates } from "node:tls";
 
 const apiOrigin = required("CHECK_API_ORIGIN");
 const dashboardOrigin = required("CHECK_DASHBOARD_ORIGIN");
 const address = optional("CHECK_ADDRESS");
 const caFile = optional("CHECK_CA_FILE");
+const socketPath = optional("CHECK_SOCKET");
+const forwardedFor = optional("CHECK_FORWARDED_FOR");
+if (forwardedFor !== undefined && !isIP(forwardedFor)) {
+  console.log("failed: CHECK_FORWARDED_FOR must be an IP address");
+  process.exit(2);
+}
 const ca = caFile ? [...rootCertificates, readFileSync(caFile, "utf8")] : undefined;
 const timeoutMs = 10_000;
 
@@ -47,9 +59,14 @@ function get(url) {
       host: target.hostname,
       servername: target.hostname,
       path: target.pathname,
-      headers: { accept: "text/html,application/json", origin: dashboardOrigin },
+      headers: {
+        accept: "text/html,application/json",
+        origin: dashboardOrigin,
+        ...(forwardedFor ? { "x-forwarded-for": forwardedFor } : {}),
+      },
       timeout: timeoutMs,
       ...(ca ? { ca } : {}),
+      ...(socketPath ? { socketPath } : {}),
       ...(address
         ? {
             lookup: (_name, options, callback) =>
@@ -82,8 +99,14 @@ function classify(error) {
   const code = String(error?.code ?? "");
   if (error?.message === "timeout" || code === "ETIMEDOUT") return "no answer in time";
   if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "the host name does not resolve";
-  if (code === "ECONNREFUSED" || code === "EHOSTUNREACH" || code === "ENETUNREACH")
+  if (
+    code === "ECONNREFUSED" ||
+    code === "EHOSTUNREACH" ||
+    code === "ENETUNREACH" ||
+    code === "ENOENT"
+  )
     return "nothing answers at that address";
+  if (code === "EACCES") return "the endpoint refused access";
   if (code.startsWith("ERR_TLS") || code.includes("CERT") || code === "DEPTH_ZERO_SELF_SIGNED_CERT")
     return "the certificate could not be verified";
   return "the connection failed";

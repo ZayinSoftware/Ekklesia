@@ -117,6 +117,7 @@ export const CI_CHECKS = [
   "package-release",
   "package-publication",
   "installer",
+  "storage-encryption",
 ];
 export const PINNED_IMAGE =
   "postgres:18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
