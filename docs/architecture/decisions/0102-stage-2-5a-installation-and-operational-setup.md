@@ -21,6 +21,19 @@
     off by default and changed only through `ekklesia-install configure`. The initial owner, after
     Doctor's required checks, with its password from a terminal or standard input and pending (exit
     status 3) when none is given. **Slice S2, composition and first use, is complete.**
+  - slice **S10**, storage encryption (§16), in three pull requests, each with `main`'s CI passing at
+    its merge:
+    - **S10a**, the check, `deploy/scripts/storage-encryption.sh`, judged on a real kernel by the
+      required check `storage-encryption`: PR #87, merged as `e027e25` ([run 116](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47432654246));
+    - **S10b**, Doctor's check and the one installation report format: PR #88, merged as `b7ee4a0`
+      ([run 106](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47429228887));
+    - **S10c**, the installer: every install run inspects, only storage proved this host's is judged,
+      and `confirm storage-encryption` records the operator's attestation, bound to the installation,
+      the host and the storage and void for good once any of them changes: PR #98, merged as
+      `a85c097` ([run 186](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47466884100)).
+      **Slice S10, storage encryption, is complete.** It is reported, never required. The attended
+      confirmation on a real host stays with S11, and S8 and S12 must void every attestation on a
+      restore or a recovery (#101).
 
   #337 is resolved (PR #340, merged as `aa3410b`). #331 must be resolved before S8. The rest is not
   started.

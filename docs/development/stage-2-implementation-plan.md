@@ -103,6 +103,18 @@
   - part 2b (an existing Cloudflare Tunnel), S3b (the managed proxy, with ACME) and S3c (a tunnel
     provisioned through Cloudflare's API, ADR 0109) follow.
 
+  **Slice S10, storage encryption, is complete,** each part with `main`'s CI passing at its merge:
+  - S10a, the check, judged on a real kernel by the required check `storage-encryption` (PR #87,
+    merged as `e027e25`, [run 116](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47432654246));
+  - S10b, Doctor's check and the one installation report format (PR #88, merged as `b7ee4a0`,
+    [run 106](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47429228887));
+  - S10c, the installer's inspection on every run, the report, and the operator's attestation,
+    bound to the installation, the host and the storage (PR #98, merged as `a85c097`,
+    [run 186](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47466884100)).
+
+  It is reported, never required. Its attended confirmation on a real host is part of S11, and S8 and
+  S12 must void every attestation on a restore or a recovery (#101).
+
   The rest of 2.5a is not started.
 - **The backup responsibility boundary accepted, 2026-12-01.**
   [ADR 0103](../architecture/decisions/0103-backup-responsibility-boundary.md) (PR #323) amends ADR
