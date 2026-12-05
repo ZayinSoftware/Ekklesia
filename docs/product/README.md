@@ -13,3 +13,8 @@ between them needs an explicit, reviewed decision. A citation such as `DESIGN.md
 in an ADR or in code, means these files.
 
 The roadmap calls the church whose production cutover defines Ekklesia 1.0 "the pilot church".
+
+These documents were kept outside every repository, without version history, until
+[#102](https://github.com/ZayinSoftware/Ekklesia/pull/102) moved them here. Issue and pull request
+numbers they cite from before 2026-12-04, such as #297 and #303, are from the earlier Gitea tracker;
+[GitHub issue #3](https://github.com/ZayinSoftware/Ekklesia/issues/3) maps the issues that moved.
