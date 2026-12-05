@@ -357,11 +357,13 @@ describe("desktop sidebar", () => {
 
     expect(container.querySelector('[data-testid="host-shell"] > header')).toBeNull();
     expect(query("mobile-navigation-trigger")).toBeNull();
-    // The neutral identity placeholder sits at the top of the sidebar, and is not a heading: each
-    // page's own title is.
+    // The identity slot sits at the top of the sidebar, and is not a heading: each page's own title
+    // is. With no branding set it is empty: no name, and no mark the platform would have to invent
+    // (ADR 0102 §9, DESIGN.md §4.2).
     const brand = required("shell-brand");
     expect(sidebar().contains(brand)).toBe(true);
     expect(brand.querySelector("h1, h2")).toBeNull();
+    expect(brand.childNodes).toHaveLength(0);
   });
 
   it("orders keyboard focus top to bottom: toggle, Overview, modules, then the account control", async () => {

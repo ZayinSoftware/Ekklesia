@@ -29,11 +29,10 @@ concurrency:
 # After `verify`, the jobs are independent and become eligible at once; the runner takes them in
 # file order, a few at a time, so the longest are listed first. The other `needs:` are genuine:
 # `package-publication` downloads `package-release`'s artifact, and `installer` judges the
-# `installer-part` jobs. Every job reports its own result. Eleven are required checks: the split
-# smoke's two halves individually, so neither needs an aggregate to block a merge, and `installer`,
-# which stands for the installer suite's parts, so the ruleset names one check however many parts
-# the suite runs in. The exception, for now, is `storage-encryption`: it is new, and joins the
-# required checks once it has passed.
+# `installer-part` jobs. Every job reports its own result. Twelve are required checks: every job
+# but the `installer-part` jobs, with the split smoke's two halves counted individually, so neither
+# needs an aggregate to block a merge, and `installer` standing for the installer suite's parts, so
+# the ruleset names one check however many parts the suite runs in.
 
 jobs:
   verify:
