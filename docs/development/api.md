@@ -93,6 +93,8 @@ No real values are shown here — configure per environment and never commit the
 | `GET /api/v1/permissions`, `GET /api/v1/scope-choices` | Ekklesia | The permission catalog, and the scopes a manager may choose for one management permission (ADR 0097 §7–§8). Metadata and choices, never authority. See [Authorization](authorization.md#the-permission-catalog-and-scope-choices-adr-0097). |
 | `GET /api/v1/dashboard/settings` | Ekklesia | The Settings sections the viewer may open, and the access flags (ADR 0061, ADR 0097 §9). Presentation hints only. See [Settings sections](#settings-sections). |
 | `GET\|PUT\|DELETE /api/v1/installation/mail`, `POST /api/v1/installation/mail/{test,discard}` | Ekklesia | Settings → Email (ADR 0107, ADR 0102 §10): the installation's outbound email, read, saved, removed and tested without a restart. The platform owner only. The password is write-only; the test message is fixed text to the owner's own verified address, at most 3 an hour. See [Settings → Email](#settings--email-adr-0107). |
+| `GET /api/v1/installation/presentation`, `GET /api/v1/installation/logo/<digest>` | Ekklesia | The church's name, the sidebar's choice, and the current logo (ADR 0102 §9), public because sign-in shows them. The presentation is `no-cache` with a strong `ETag`; the logo is served only as an image, `immutable`, and an old digest is the ordinary `404`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
+| `GET /api/v1/installation/settings`, `PUT /api/v1/installation/settings/{name,sidebar,logo}`, `DELETE /api/v1/installation/settings/logo` | Ekklesia | Settings → General and Branding (ADR 0102 §9): each field read and changed against its own revision, without a restart, and each change audited. The platform owner only; a change also needs a trusted `Origin`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
 | `GET\|POST\|PATCH\|PUT\|DELETE /api/v1/roles*`, `/api/v1/role-assignments*` | Ekklesia | Role and assignment administration, gated by `core.authorization.roles.manage` (roles) or `core.authorization.roles.assign` (assignments, held unscoped or at a scope, ADR 0095; either reads roles), and each change by ADR 0076 §6 (ADR 0091). A scoped assigner's listing answers `503 {"code":"SCOPE_COVERAGE_UNAVAILABLE"}` when their coverage cannot all be known from their own scopes. Nothing new is given while a permission it involves is suspended (`409 ROLE_PERMISSION_NOT_ACTIVE`, ADR 0091 §5). See [Authorization](authorization.md#role-and-assignment-http-api). |
 | `/api/v1/modules/<module-id>/*` | Installed modules | Every route an installed module registered during its `register` hook, gated by that route's own declared permission. See [Module HTTP routes](#module-http-routes). |
 | `GET /api/v1/module-realtime/<module-id>/<channel>` | Installed modules | Snapshot-first Server-Sent Events for one registered module-local channel, gated by that channel's declared permission. See [Module realtime](#module-realtime). |
@@ -562,7 +564,8 @@ platform's own limiter (`apps/api/src/body-limits.ts`):
 | Surface | Limit |
 | --- | --- |
 | `/api/auth/*` (every Better Auth route) | 8 KiB |
-| `POST /api/v1/grants`, `POST /api/v1/grants/:grantId/revoke`, `PUT /api/v1/grants/:grantId/expiry`, every role and assignment mutation, and `POST /api/v1/accounts/{directory,lookup,display-names}` | 16 KiB |
+| `POST /api/v1/grants`, `POST /api/v1/grants/:grantId/revoke`, `PUT /api/v1/grants/:grantId/expiry`, every role and assignment mutation, `POST /api/v1/accounts/{directory,lookup,display-names}`, and every installation settings change but the logo's upload | 16 KiB |
+| `PUT /api/v1/installation/settings/logo` (the church's logo, ADR 0102 §9), counted `streamed` | 256 KiB (`INSTALLATION_LOGO_MAX_BODY_BYTES`, Core's `INSTALLATION_LOGO_MAX_BYTES`) |
 | A module route declaring `bodyMode: "buffered"` (the default) | Up to 1 MiB (`MODULE_ROUTE_MAX_BODY_BYTES_CEILING`, `@ekklesia/contracts`) |
 | A module route declaring `bodyMode: "streamed"` | Up to 32 MiB (`MODULE_ROUTE_STREAMED_MAX_BODY_BYTES_CEILING`), which is also `MODULE_ROUTE_ABSOLUTE_MAX_BODY_BYTES` |
 
@@ -1064,6 +1067,59 @@ instead, which now carries `viewer: {kind: "authenticated", userId} | {kind: "de
 `Secure` when the identity base URL is https. Deployment note: because it is host-only and
 `SameSite=Strict`, a display must be served from the same origin as the API — which the platform's
 own `/display/setup` and `/display/<module-id>` routes are.
+
+## Church identity and branding (ADR 0102 §9)
+
+The church's name, its logo, and how the sidebar shows them are stored in Core (migration 0025,
+`@ekklesia/core/installation`) and delivered at run time: a change in Settings appears without a
+restart, and the Dashboard page's own bytes and `ETag` never change with it
+([ADR 0046](../architecture/decisions/0046-installation-owned-branding.md) as revised).
+
+**Public, for every screen** (`apps/api/src/installation-routes.ts`). Neither route reads a session.
+
+| Route | Answers |
+| --- | --- |
+| `GET /api/v1/installation/presentation` | `{name, sidebar, logo}`: the name or `null` (the shell then uses neutral wording), the sidebar's choice (`name`, `logo`, `both` or `hidden`), and `{url, mediaType}` for the logo or `null`. `url` is root-relative, resolved against the API's origin as a module UI's is. `hidden` hides both in the sidebar only, so the name and the logo are still given. `Cache-Control: no-cache` with a strong `ETag` over the exact bytes sent: an unchanged presentation answers `If-None-Match` with `304`. A failed read is `503 INSTALLATION_READ_FAILED`, `no-store`. |
+| `GET /api/v1/installation/logo/<digest>` | The current logo's bytes, when `<digest>` (the lowercase hex SHA-256 of its bytes) is the current one's and the bytes pass their check again: `Content-Type` `image/png` or `image/svg+xml`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=31536000, immutable`, and `ETag: "<digest>"` (`304` on a match, with the same headers). Any other digest, an old logo's included, is the ordinary `404 {"code":"NOT_FOUND"}`, `no-store`. The shell shows it only as an image, never inline. |
+
+In the split-origin topology a trusted Dashboard origin reads the presentation through the platform's
+CORS policy ([Origin, CORS, and cookies](#origin-cors-and-cookies)), and loads the logo as an
+ordinary cross-origin image.
+
+**Settings → General and Branding** (`apps/api/src/installation-settings-routes.ts`). Every route is
+the **platform owner's alone**, through the one owner gate (`403 AUTHORIZATION_DENIED` for anyone else,
+a sanitized `503` when the principal or ownership can't be determined), behind the cross-site
+refusal. A change also needs a trusted `Origin`. Every answer is `no-store`, `Vary: Origin, Cookie`,
+and every success is the settings as they now are.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/installation/settings` | `{name, nameRevision, logo, logoRevision, sidebar, sidebarRevision}`. |
+| `PUT /api/v1/installation/settings/name` | `{revision, name}`: sets the name, or clears it with `null`. Core's rules trim it and refuse what they must; an empty string is refused, never taken as `null`. |
+| `PUT /api/v1/installation/settings/sidebar` | `{revision, sidebar}`: one of the four choices. |
+| `PUT /api/v1/installation/settings/logo?revision=N` | The file itself is the body, typed `image/png` or `image/svg+xml` (parameters ignored). At most 256 KiB, counted as it is read, so only the handler, after the owner gate, reads it (beyond the one piece the limiter may hold, [#111](https://github.com/ZayinSoftware/Ekklesia/issues/111)). |
+| `DELETE /api/v1/installation/settings/logo` | `{revision}`: removes the logo. Its URL stops working. |
+
+Each field changes alone, against the revision the owner read: a stale one is
+`409 INSTALLATION_CHANGED`, and a change to one field never refuses or overwrites another. Core's
+store checks the value, commits it with its `settings.identity.update` audit record in one
+transaction, and records nothing when the value is already stored. The record names the field and
+whether it was set or cleared, the owner's Account and session, and the request's `X-Request-Id`,
+never a value.
+
+The other refusals are fixed codes, made before anything is written: `400 INVALID_REQUEST` for a body
+or query of the wrong shape; `400 INSTALLATION_NAME_INVALID`, `INSTALLATION_LOGO_INVALID` or
+`INSTALLATION_SIDEBAR_INVALID` for a value Core refuses, the first two with Core's `refusal` code
+(such as `INSTALLATION_LOGO_UNSAFE`), never the value; `415` with `refusal`
+`INSTALLATION_LOGO_UNSUPPORTED_TYPE` for another type, or a file that isn't the type it was declared
+as; and the platform's `413 REQUEST_BODY_TOO_LARGE`. A `503` (`INSTALLATION_READ_FAILED`,
+`INSTALLATION_WRITE_FAILED`) or a `500` doesn't say whether a change was saved, because a commit can
+fail after PostgreSQL applied it: the Dashboard reads the settings again before offering another
+change.
+
+`apps/api/tests/installation-routes.test.ts` covers each answer with a fake store and, composed
+into the whole app, CORS across origins; `apps/api/tests/installation-http.integration.ts` runs the
+real store, a real owner and a real member against one running API.
 
 ## Outbound email
 

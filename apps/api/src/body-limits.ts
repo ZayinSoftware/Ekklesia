@@ -4,6 +4,7 @@ import {
   MODULE_ROUTE_STREAMED_MAX_BODY_BYTES_CEILING,
   type ModuleRouteBodyMode,
 } from "@ekklesia/contracts";
+import { INSTALLATION_LOGO_MAX_BYTES } from "@ekklesia/core/installation";
 import type { Context, MiddlewareHandler } from "hono";
 
 /**
@@ -22,6 +23,11 @@ import type { Context, MiddlewareHandler } from "hono";
  *   identifier), an optional `scope` (<=256 chars), and an optional ISO `expiresAt` string — every
  *   field individually bounded well under 1 KiB combined; 16 KiB leaves headroom without inviting
  *   abuse.
+ * - `INSTALLATION_LOGO_MAX_BODY_BYTES` (256 KiB): the church's logo upload
+ *   (`PUT /api/v1/installation/settings/logo`), whose body is the file itself. It is exactly Core's
+ *   `INSTALLATION_LOGO_MAX_BYTES` (ADR 0102 §9), so a file the store would refuse for its size never
+ *   reaches it. The route counts it `streamed`, so only its handler, which runs after the platform
+ *   owner is authorized, reads the file (beyond the one piece `streamed` may hold, #111).
  * - `MODULE_ROUTE_MAX_BODY_BYTES_CEILING` (1 MiB, re-exported from `@ekklesia/contracts` — the same
  *   constant a module's own **buffered** route declaration is validated against at registration) is
  *   the ceiling for every body the platform materializes before a handler runs. It has not moved.
@@ -32,6 +38,7 @@ import type { Context, MiddlewareHandler } from "hono";
  */
 export const AUTH_REQUEST_MAX_BODY_BYTES = 8 * 1024;
 export const CORE_MUTATION_MAX_BODY_BYTES = 16 * 1024;
+export const INSTALLATION_LOGO_MAX_BODY_BYTES = INSTALLATION_LOGO_MAX_BYTES;
 export {
   MODULE_ROUTE_ABSOLUTE_MAX_BODY_BYTES,
   MODULE_ROUTE_MAX_BODY_BYTES_CEILING,
