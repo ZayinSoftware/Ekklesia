@@ -15,7 +15,9 @@ import {
   listHostModuleLifecycle,
   loadNavigationLayout,
 } from "../host-protocol.js";
+import { type InstallationSettings, readInstallationSettings } from "../installation-protocol.js";
 import { type InstallationMail, readInstallationMail } from "../mail-protocol.js";
+import { SIDEBAR_CHOICE_LABEL } from "./branding.js";
 import { DashboardLink } from "./DashboardLink.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { lastSeenPhrase } from "./display-time.js";
@@ -33,9 +35,9 @@ import { ShellIcon, type ShellIconName } from "./shell-icons.js";
 /**
  * The Dashboard's Settings pages (ADR 0061).
  *
- * The landing page is an overview of the installation, and Displays is a real page of its own
- * (`DisplaysSettingsPage`). Every other section's controls do not exist yet, so each says so plainly
- * rather than showing fake fields; the work that builds a section replaces its placeholder.
+ * The landing page is an overview of the installation, and Displays, General, Branding, and Email
+ * are real pages of their own. Every other section's controls do not exist yet, so each says so
+ * plainly rather than showing fake fields; the work that builds a section replaces its placeholder.
  */
 
 const BACK_TO_SETTINGS: DashboardDestination = { kind: "settings" };
@@ -376,22 +378,67 @@ function EmailSummary(props: {
   );
 }
 
-/** What General, Branding, and System can honestly say today: each is not built yet, so its card is
- * one restrained line rather than a "Not available yet" box (ADR 0064). */
-const SECTION_STATE: Readonly<Record<"general" | "branding" | "system", string>> = Object.freeze({
-  branding: "Using the default name and colours",
-  general: "Using the defaults",
-  system: "Details aren't shown here yet",
-});
+/** What System can honestly say today: it is not built yet, so its card is one restrained line
+ * rather than a "Not available yet" box (ADR 0064). */
+const SYSTEM_STATE = "Details aren't shown here yet";
+
+/** General's line: the church's name, or that there is none yet. */
+function generalLine(settings: InstallationSettings): string {
+  return settings.name === null ? "No church name yet" : `Church name: ${settings.name}`;
+}
+
+/** Branding's line: whether there is a logo, and what the sidebar shows. */
+function brandingLine(settings: InstallationSettings): string {
+  return `${settings.logo === null ? "No logo yet" : "Logo added"} · Sidebar: ${SIDEBAR_CHOICE_LABEL[
+    settings.sidebar
+  ].toLowerCase()}`;
+}
+
+/** General's or Branding's card. Both read the one settings view the landing page asked for. */
+function IdentitySummary(props: {
+  readonly section: "general" | "branding";
+  readonly settings: Loaded<InstallationSettings>;
+  readonly history: HostHistory;
+}): ReactElement {
+  const { section, settings } = props;
+  return (
+    <SummaryCard
+      compact
+      history={props.history}
+      icon={SETTINGS_SECTION_COPY[section].icon}
+      links={[
+        {
+          key: section,
+          label: `Open ${SETTINGS_SECTION_COPY[section].label}`,
+          testId: `settings-home-${section}`,
+          to: settingsSectionDestination(section),
+        },
+      ]}
+      status={
+        settings.kind === "loading"
+          ? "Checking…"
+          : settings.kind === "failed"
+            ? section === "general"
+              ? "Couldn't check the name"
+              : "Couldn't check branding"
+            : section === "general"
+              ? generalLine(settings.value)
+              : brandingLine(settings.value)
+      }
+      testId={`settings-summary-${section}`}
+      title={SETTINGS_SECTION_COPY[section].label}
+    />
+  );
+}
 
 /**
  * `/settings`: a real landing page, never a redirect to the first section (ADR 0061) — and, since
  * the sidebar already lists every section, not a second copy of that list either (ADR 0064). It
  * answers "what state is this installation in?": how many displays are paired, which modules are
- * installed and running, whether email is being sent, and a line for each other area this person
- * may open, each with the one link that changes it. It reads only what already exists — the device
- * list, module lifecycle, and the email settings' state — and only when this person may see that
- * area.
+ * installed and running, whether email is being sent, the church's name and branding, and a line for
+ * each other area this person may open, each with the one link that changes it. It reads only what
+ * already exists — the device list, module lifecycle, the email settings' state, and the church's
+ * identity — and only when this person may see that area.
  */
 export function SettingsHomePage(props: {
   readonly config: EkklesiaHostConfig;
@@ -408,6 +455,13 @@ export function SettingsHomePage(props: {
   const visible = (section: SettingsSection) => settings.sections.includes(section);
   const others = (["general", "branding", "email", "system"] as const).filter(visible);
   const showModules = visible("discover") || modules.length > 0;
+  const { config } = props;
+  const loadIdentity = useCallback(
+    (signal: AbortSignal) => readInstallationSettings(config, signal),
+    [config],
+  );
+  // One read for both General's and Branding's lines, and only for someone who may open them.
+  const identity = useSummary(visible("general") || visible("branding"), loadIdentity);
   return (
     <div data-testid="settings-home" style={{ display: "grid", gap: designToken("spacing.xl") }}>
       <PageHeader
@@ -494,6 +548,13 @@ export function SettingsHomePage(props: {
           {others.map((section) =>
             section === "email" ? (
               <EmailSummary config={props.config} history={props.history} key={section} />
+            ) : section === "general" || section === "branding" ? (
+              <IdentitySummary
+                history={props.history}
+                key={section}
+                section={section}
+                settings={identity}
+              />
             ) : (
               <SummaryCard
                 compact
@@ -508,7 +569,7 @@ export function SettingsHomePage(props: {
                     to: settingsSectionDestination(section),
                   },
                 ]}
-                status={SECTION_STATE[section]}
+                status={SYSTEM_STATE}
                 testId={`settings-summary-${section}`}
                 title={SETTINGS_SECTION_COPY[section].label}
               />
@@ -520,17 +581,16 @@ export function SettingsHomePage(props: {
   );
 }
 
-/** The sections that are still placeholders. Displays (`DisplaysSettingsPage`), Email
+/** The sections that are still placeholders. Displays (`DisplaysSettingsPage`), General
+ * (`GeneralSettingsPage`) and Branding (`BrandingSettingsPage`, ADR 0102 §9), Email
  * (`EmailSettingsPage`, ADR 0107), Navigation (`NavigationSettingsPage`, ADR 0067), Accounts, and
  * Roles & Access (ADR 0097) are real pages. */
 export type PlaceholderSettingsSection = Exclude<
   SettingsPageSection,
-  "displays" | "email" | "navigation" | "accounts" | "access"
+  "displays" | "email" | "general" | "branding" | "navigation" | "accounts" | "access"
 >;
 
 const SECTION_NOT_YET: Readonly<Record<PlaceholderSettingsSection, string>> = Object.freeze({
-  branding: "Your church's name, logo, and colours will be managed here.",
-  general: "Settings that apply across this installation will be managed here.",
   system: "Version, health, and diagnostics for this installation will appear here.",
 });
 

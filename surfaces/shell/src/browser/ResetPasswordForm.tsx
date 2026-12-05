@@ -6,7 +6,7 @@ import {
   HostAuthError,
   hostPasswordLength,
 } from "../auth-protocol.js";
-import { AuthCard, authStyles, useSingleSubmission } from "./AuthCard.js";
+import { AuthCard, type AuthIdentity, authStyles, useSingleSubmission } from "./AuthCard.js";
 
 const PASSWORD_MISMATCH_MESSAGE = "The two passwords do not match.";
 
@@ -18,6 +18,8 @@ export interface ResetPasswordFormProps {
     signal: AbortSignal,
   ) => Promise<void>;
   readonly onReturnToSignIn: () => void;
+  /** The church's name and logo, shown above the heading whenever set (ADR 0102 §9). */
+  readonly identity?: AuthIdentity | undefined;
 }
 
 /**
@@ -59,6 +61,7 @@ export function ResetPasswordForm(props: ResetPasswordFormProps): ReactElement {
   if (completed) {
     return (
       <AuthCard
+        identity={props.identity}
         heading="Password updated"
         headingId="ekklesia-reset-done-heading"
         testId="host-reset-password-complete"
@@ -81,6 +84,7 @@ export function ResetPasswordForm(props: ResetPasswordFormProps): ReactElement {
 
   return (
     <AuthCard
+      identity={props.identity}
       heading="Choose a new password"
       headingId="ekklesia-reset-heading"
       testId="host-reset-password"

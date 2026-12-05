@@ -211,6 +211,19 @@ async function render(
         ? Response.json({ modules: LIFECYCLE })
         : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
     }
+    // Settings → General and Branding (ADR 0102 §9): the owner's alone. Nothing set yet.
+    if (url.endsWith("/api/v1/installation/settings")) {
+      return sections.includes("general") || sections.includes("branding")
+        ? Response.json({
+            logo: null,
+            logoRevision: 0,
+            name: null,
+            nameRevision: 0,
+            sidebar: "name",
+            sidebarRevision: 0,
+          })
+        : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
+    }
     // Settings → Email (ADR 0107): the owner's alone, as the platform-owner gate decides.
     if (url.endsWith("/api/v1/installation/mail")) {
       return sections.includes("email")
@@ -283,9 +296,12 @@ describe("the Settings landing page", () => {
     );
     expect(required("settings-summary-modules-status").textContent).toBe("2 modules installed");
     expect(required("settings-summary-modules").textContent).toContain("1 turned off");
+    // The church's identity, read once for both General and Branding (ADR 0102 §9).
+    expect(required("settings-summary-general-status").textContent).toBe("No church name yet");
     expect(required("settings-summary-branding-status").textContent).toBe(
-      "Using the default name and colours",
+      "No logo yet · Sidebar: name only",
     );
+    expect(calls.filter((call) => call === "/api/v1/installation/settings")).toHaveLength(1);
     expect(calls).toContain("/api/v1/devices");
     expect(calls).toContain("/api/v1/module-lifecycle");
     // The one link that changes each area, rather than the sidebar's list again.
@@ -349,8 +365,8 @@ describe("the Settings landing page", () => {
 });
 
 describe("the platform sections", () => {
-  it("gives each a page of its own, with Back to Settings and an honest placeholder", async () => {
-    for (const section of ["general", "branding", "system"] as const) {
+  it("gives System a page of its own, with Back to Settings and an honest placeholder", async () => {
+    for (const section of ["system"] as const) {
       await act(async () => {
         root.unmount();
       });

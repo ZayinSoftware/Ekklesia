@@ -12,16 +12,17 @@ import {
 } from "react";
 import { type DashboardRoute, dashboardRouteKey } from "../dashboard-routes.js";
 import type { DashboardNavigation, DashboardSettings, HostAccount } from "../host-protocol.js";
+import type { InstallationPresentation } from "../installation-protocol.js";
 import { AccountMenu } from "./AccountMenu.js";
 import type { HostHistory } from "./host-history.js";
 import type { HostViewport } from "./host-viewport.js";
-import type { NavigationExpansionPreference } from "./navigation-expansion.js";
 import { useNavTooltip } from "./NavTooltip.js";
+import type { NavigationExpansionPreference } from "./navigation-expansion.js";
 import {
   controlHeight,
   focusedModule,
-  type NavigationExpansion,
   type NavigationContext,
+  type NavigationExpansion,
   NavigationList,
   type NavigationPresentation,
   ShellBrand,
@@ -44,6 +45,8 @@ export interface ShellLayoutProps {
   readonly navigation: DashboardNavigation;
   readonly settings: DashboardSettings | "unavailable";
   readonly account: HostAccount | "unavailable";
+  /** The church's name, logo, and sidebar choice (ADR 0102 §9), for the identity card. */
+  readonly presentation: InstallationPresentation;
   readonly route: DashboardRoute;
   readonly viewport: HostViewport;
   readonly sidebarPreference: SidebarPreference;
@@ -71,7 +74,7 @@ function SidebarToggle(props: {
         aria-controls={SIDEBAR_NAV_ID}
         aria-expanded={props.mode === "expanded"}
         aria-label={label}
-        className="ek-button ek-focusable ek-button--quiet ek-icon-button"
+        className="ek-button ek-focusable ek-button--quiet ek-icon-button ek-shell-sidebar__control"
         data-testid="sidebar-toggle"
         onClick={props.onToggle}
         style={{ minHeight: controlHeight({ collapsed: false, compact: false }) }}
@@ -96,6 +99,7 @@ function Sidebar(props: {
   readonly navigation: DashboardNavigation;
   readonly settings: DashboardSettings | "unavailable";
   readonly account: HostAccount | "unavailable";
+  readonly presentation: InstallationPresentation;
   readonly route: DashboardRoute;
   readonly mode: SidebarMode;
   readonly expansion: NavigationExpansion;
@@ -116,7 +120,7 @@ function Sidebar(props: {
       style={{ width: SIDEBAR_WIDTH[props.mode] }}
     >
       <div className="ek-shell-sidebar__top">
-        <ShellBrand />
+        <ShellBrand collapsed={props.mode === "collapsed"} presentation={props.presentation} />
         <SidebarToggle mode={props.mode} onToggle={props.onToggle} />
       </div>
       <div className="ek-shell-sidebar__scroll">
@@ -158,6 +162,7 @@ function NavigationDrawer(props: {
   readonly navigation: DashboardNavigation;
   readonly settings: DashboardSettings | "unavailable";
   readonly account: HostAccount | "unavailable";
+  readonly presentation: InstallationPresentation;
   readonly route: DashboardRoute;
   readonly expansion: NavigationExpansion;
   readonly context: NavigationContext;
@@ -216,10 +221,10 @@ function NavigationDrawer(props: {
         role="dialog"
       >
         <div className="ek-shell-sidebar__top">
-          <ShellBrand />
+          <ShellBrand collapsed={false} presentation={props.presentation} />
           <button
             aria-label="Close navigation"
-            className="ek-button ek-focusable ek-button--quiet ek-icon-button"
+            className="ek-button ek-focusable ek-button--quiet ek-icon-button ek-shell-sidebar__control"
             data-testid="navigation-drawer-close"
             onClick={props.onDismiss}
             ref={closeRef}
@@ -440,6 +445,7 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
       {compact ? undefined : (
         <Sidebar
           account={props.account}
+          presentation={props.presentation}
           context={navigationContext}
           expansion={expansion}
           history={props.history}
@@ -507,6 +513,7 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
       {showDrawer ? (
         <NavigationDrawer
           account={props.account}
+          presentation={props.presentation}
           context={navigationContext}
           expansion={expansion}
           history={props.history}

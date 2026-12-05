@@ -1,5 +1,5 @@
 import { type ReactElement, useState } from "react";
-import { AuthCard, authStyles, useSingleSubmission } from "./AuthCard.js";
+import { AuthCard, type AuthIdentity, authStyles, useSingleSubmission } from "./AuthCard.js";
 
 export interface VerificationNoticeProps {
   /**
@@ -12,6 +12,8 @@ export interface VerificationNoticeProps {
   readonly email?: string;
   readonly onResend: (email: string, signal: AbortSignal) => Promise<void>;
   readonly onReturnToSignIn: () => void;
+  /** The church's name and logo, shown above the heading whenever set (ADR 0102 §9). */
+  readonly identity?: AuthIdentity | undefined;
 }
 
 /** Shown after a correct password on an address that has not been verified. No session exists at
@@ -25,6 +27,7 @@ export function VerificationNotice(props: VerificationNoticeProps): ReactElement
 
   return (
     <AuthCard
+      identity={props.identity}
       heading="Verify your email"
       headingId="ekklesia-verify-heading"
       testId="host-verification-required"
@@ -97,6 +100,8 @@ export interface VerificationResultProps {
     | { readonly kind: "verified" }
     | { readonly kind: "failed"; readonly expired: boolean };
   readonly onReturnToSignIn: () => void;
+  /** The church's name and logo, shown above the heading whenever set (ADR 0102 §9). */
+  readonly identity?: AuthIdentity | undefined;
 }
 
 /**
@@ -111,6 +116,7 @@ export function VerificationResult(props: VerificationResultProps): ReactElement
   if (props.outcome.kind === "verified") {
     return (
       <AuthCard
+        identity={props.identity}
         heading="Email verified"
         headingId="ekklesia-verified-heading"
         testId="host-verification-succeeded"
@@ -129,6 +135,7 @@ export function VerificationResult(props: VerificationResultProps): ReactElement
   }
   return (
     <AuthCard
+      identity={props.identity}
       heading={props.outcome.expired ? "This link has expired" : "This link is not valid"}
       headingId="ekklesia-verify-failed-heading"
       testId="host-verification-failed"
@@ -152,6 +159,8 @@ export function VerificationResult(props: VerificationResultProps): ReactElement
 
 export interface ResetLinkInvalidProps {
   readonly onReturnToSignIn: () => void;
+  /** The church's name and logo, shown above the heading whenever set (ADR 0102 §9). */
+  readonly identity?: AuthIdentity | undefined;
 }
 
 /** Where an expired or malformed password-reset link lands. It offers the recovery form again
@@ -159,6 +168,7 @@ export interface ResetLinkInvalidProps {
 export function ResetLinkInvalid(props: ResetLinkInvalidProps): ReactElement {
   return (
     <AuthCard
+      identity={props.identity}
       heading="This reset link is not valid"
       headingId="ekklesia-reset-invalid-heading"
       testId="host-reset-link-invalid"

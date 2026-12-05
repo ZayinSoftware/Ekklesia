@@ -357,13 +357,11 @@ describe("desktop sidebar", () => {
 
     expect(container.querySelector('[data-testid="host-shell"] > header')).toBeNull();
     expect(query("mobile-navigation-trigger")).toBeNull();
-    // The identity slot sits at the top of the sidebar, and is not a heading: each page's own title
-    // is. With no branding set it is empty: no name, and no mark the platform would have to invent
-    // (ADR 0102 §9, DESIGN.md §4.2).
-    const brand = required("shell-brand");
-    expect(sidebar().contains(brand)).toBe(true);
-    expect(brand.querySelector("h1, h2")).toBeNull();
-    expect(brand.childNodes).toHaveLength(0);
+    // With no branding set there is no identity card at all: no name, and no mark the platform
+    // would have to invent (ADR 0102 §9, DESIGN.md §4.2). The toggle keeps its place.
+    expect(query("shell-brand")).toBeNull();
+    expect(sidebar().querySelector(".ek-shell-sidebar__top")?.children).toHaveLength(1);
+    expect(required("sidebar-toggle").classList.contains("ek-shell-sidebar__control")).toBe(true);
   });
 
   it("orders keyboard focus top to bottom: toggle, Overview, modules, then the account control", async () => {

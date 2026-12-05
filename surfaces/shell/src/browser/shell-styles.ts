@@ -110,20 +110,64 @@ export const SHELL_STYLESHEET = `
   position: relative;
 }
 
+/* The church's identity card (ADR 0102 §9). When there is none — hidden, or nothing set — it isn't
+   rendered at all, and the toggle or close button keeps its place at the end of the row. */
+.ek-shell-sidebar__control {
+  margin-inline-start: auto;
+}
+
+.ek-shell-sidebar[data-sidebar="collapsed"] .ek-shell-sidebar__control {
+  margin-inline-start: 0;
+}
+
 .ek-shell-brand {
   align-items: center;
   color: ${designToken("text.primary")};
   display: flex;
+  flex: 1 1 auto;
   font-size: ${designToken("typography.size-md")};
   font-weight: ${designToken("typography.weight-bold")};
   gap: ${designToken("spacing.sm")};
+  line-height: ${designToken("typography.line-height-tight")};
   min-width: 0;
 }
 
-/* Collapsed, an empty identity slot takes no room above the toggle. Expanded, it stays, so the
-   toggle keeps its place at the end of the row. */
-.ek-shell-sidebar[data-sidebar="collapsed"] .ek-shell-brand:empty {
-  display: none;
+/* Only ever an image (ADR 0102 §9): as tall as a control, as wide as its own shape needs, and never
+   wider than the card. */
+.ek-shell-brand__logo {
+  display: block;
+  flex: 0 1 auto;
+  height: ${designToken("control.height-md")};
+  max-width: 100%;
+  min-width: 0;
+  object-fit: contain;
+  object-position: left center;
+  width: auto;
+}
+
+.ek-shell-brand[data-brand="both"] .ek-shell-brand__logo {
+  max-width: 40%;
+}
+
+/* A long name wraps onto a second line and stops there; the whole name is its tooltip. */
+.ek-shell-brand__name {
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  display: -webkit-box;
+  line-clamp: 2;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.ek-shell-sidebar[data-sidebar="collapsed"] .ek-shell-brand {
+  flex: 0 0 auto;
+  justify-content: center;
+  width: 100%;
+}
+
+.ek-shell-sidebar[data-sidebar="collapsed"] .ek-shell-brand__logo {
+  object-position: center;
 }
 
 .ek-shell-nav,
@@ -1917,6 +1961,68 @@ html:has(.ek-shell-mobile-bar) {
 
 /* Settings → Email (ADR 0107): one column of fields, with security and port side by side where
    there is room, and the saved settings as a list of facts. */
+/* Settings → General and Branding (ADR 0102 §9). */
+.ek-shell-identity-page {
+  display: grid;
+  gap: ${designToken("spacing.xl")};
+  min-width: 0;
+}
+
+.ek-shell-identity-form,
+.ek-shell-identity-section {
+  display: grid;
+  gap: ${designToken("spacing.lg")};
+  max-width: 36rem;
+  min-width: 0;
+}
+
+.ek-shell-identity-section p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ek-shell-identity-hint {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-sm")};
+}
+
+.ek-shell-identity-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: ${designToken("spacing.md")};
+}
+
+/* The current logo, only ever as an image, on the page's own surface so a transparent logo reads as
+   it will in the sidebar. */
+.ek-shell-identity-logo {
+  align-items: center;
+  background: ${designToken("background.page")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.md")};
+  box-sizing: border-box;
+  display: flex;
+  justify-content: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  padding: ${designToken("spacing.md")};
+}
+
+.ek-shell-identity-logo img {
+  display: block;
+  height: 4rem;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: left center;
+  width: auto;
+}
+
+@media (max-width: 47.999em) {
+  .ek-shell-identity-actions > button {
+    flex: 1 1 100%;
+  }
+}
+
 .ek-shell-mail-page {
   display: grid;
   gap: ${designToken("spacing.xl")};
