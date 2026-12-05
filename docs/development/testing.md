@@ -2063,6 +2063,13 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   `installation-logo-png.test.ts`, and `installation-logo-svg.test.ts`. The PNG and SVG suites also
   accept every file in `core/tests/fixtures/installation-logo/`: PNGs written by ImageMagick and
   Pillow, and SVGs in the style of common editors' exports.
+- **`apps/api/tests/installation-http.integration.ts`** (slice S4b): one running API, the real store
+  and real sessions. The owner sets the name and the presentation returns it, uploads a logo and its
+  URL serves it with ADR 0102's delivery headers, hides the sidebar's card, and removes the logo; a
+  member and an anonymous caller are refused every change and change nothing; each change writes one
+  record with the owner's session and the request's id, never a value; and a hostile SVG written
+  straight into the database is never served. `apps/api/tests/installation-routes.test.ts` covers
+  every answer with a fake store, and CORS in the composed app.
 
 ### Account identifiers in the database (migration 0024)
 
