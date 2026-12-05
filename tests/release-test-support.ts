@@ -198,6 +198,7 @@ export const CI_CONTEXTS = [
   "CI / package-release",
   "CI / package-publication",
   "CI / installer",
+  "CI / storage-encryption",
 ];
 
 export function greenStatuses(): Record<string, string> {

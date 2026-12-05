@@ -93,8 +93,17 @@
   - **The installer job's limit** is 60 minutes (PR #346, #345); its coverage is unchanged.
 
   The interactive prompts are verified in S11's attended exit proof. #348 (listing module storage
-  NUL-separated) is non-blocking hardening. **S3, proxy and TLS, is next:** its brief goes to the
-  maintainer for architectural review first. The rest of 2.5a is not started.
+  NUL-separated) is non-blocking hardening. **S3, proxy and TLS, is in progress**
+  ([ADR 0104](../architecture/decisions/0104-installer-networking-proxy-paths-and-exposure.md),
+  Proposed):
+  - S3a part 1 (PR #359, on the former host) gave the installer `PROXY=none` and `PROXY=existing`,
+    same and split origins, host names of their own, and explicit public exposure;
+  - part 2a adds the installation's own routing service and `PROXY=other`, a proxy on the host
+    reaching it over a group-only Unix socket;
+  - part 2b (an existing Cloudflare Tunnel), S3b (the managed proxy, with ACME) and S3c (a tunnel
+    provisioned through Cloudflare's API, ADR 0109) follow.
+
+  The rest of 2.5a is not started.
 - **The backup responsibility boundary accepted, 2026-12-01.**
   [ADR 0103](../architecture/decisions/0103-backup-responsibility-boundary.md) (PR #323) amends ADR
   0102's backups:
@@ -2446,7 +2455,7 @@ come early, task 49's ADR amendment, before tasks 9 and 25.
 
 ## 11. Changes to the product documents
 
-**Authority** (the maintainer, review of #269, 2026-11-26). The workspace product documents are
+**Authority** (the maintainer, review of #269, 2026-11-26). The product documents are
 authoritative within their own domains:
 - `PRINCIPLES.md`: the product principles;
 - `DESIGN.md`: the product-wide design standards;
@@ -2456,11 +2465,11 @@ Accepted ADRs govern architectural decisions. This plan governs implementation s
 dependencies, and acceptance criteria. A product-document change never silently supersedes an
 accepted ADR: a conflict between them needs an explicit, reviewed decision.
 
-**Where they are kept.** The product documents are not in any repository. They live in the parent
-development directory, and this repository's `CLAUDE.md` says they are "deliberately not committed
-here" and must not be copied in. No repository in the `Zayin` organization holds them either. They
-have no version history and are not in the documentation mirror. That is a limitation of how they
-are kept, not a reason to discount their authority.
+**Where they are kept.** Since 2026-12-04 (the maintainer's decision), the product documents are in
+this repository, in [`docs/product/`](../product/README.md), and change through reviewed pull
+requests like any other file. Before then they were kept outside every repository, in the parent
+development directory, with no version history; that was a limitation of how they were kept, never a
+reason to discount their authority.
 
 **This table** lists each product-document change this plan depends on, beside the
 version-controlled record of the decision behind it, so that the decision, its history, and its

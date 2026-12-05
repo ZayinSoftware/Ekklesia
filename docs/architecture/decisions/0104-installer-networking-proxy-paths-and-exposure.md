@@ -1,9 +1,11 @@
 # 0104: The installer's networking: proxy paths, an installation's own ingress network, host names of its own, and explicit public exposure
 
-- Status: **Proposed** (2026-12-03), in the pull request for ADR 0102 slice S3a, part 1.
-  - It records the maintainer's decisions on S3 of 2026-12-03 (§1–§3, §6–§10). It also records the
-    design S3a's first part implements, for review (§4, §5, §11).
-- Date: 2026-12-03
+- Status: **Proposed** (2026-12-03), in the pull request for ADR 0102 slice S3a, part 1, and amended
+  in the pull requests for part 2a and for §13's exception (design only).
+  - It records the maintainer's decisions on S3 of 2026-12-03 (§1–§3, §6–§10), and of 2026-12-04 on
+    `PROXY=other`, the routing service and the tunnel's origin (§12).
+  - It also records the design S3a implements, for review (§4, §5, §11, §12).
+- Date: 2026-12-03; amended 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §7: how its paths are offered,
   checked and reported, and the slicing of S3.
 - Supersedes, in [0044](0044-self-hosted-reference-deployment.md), two statements about Cloudflare
@@ -40,9 +42,10 @@ there.
 - **S3c:** a dedicated Cloudflare Tunnel provisioned through Cloudflare's API (C2). Its detailed design
   is reviewed before it is built.
 
-S3a is built in two parts:
+S3a is built in parts:
 - **Part 1:** the foundation, `PROXY=none` and `PROXY=existing` (§11).
-- **Part 2:** `PROXY=other` and C1. Each waits on a decision named in §11.
+- **Part 2a:** the installation's own routing service, and `PROXY=other` (§12).
+- **Part 2b:** C1, an existing tunnel, whose connector reaches that same routing service (§12).
 
 ### 2. Answers (maintainer: the names)
 
@@ -52,6 +55,8 @@ S3a is built in two parts:
 | `ORIGINS` | `same`, `split` (ADR 0045), with `DASHBOARD_HOSTNAME` for `split` | `same` |
 | `PRIVATE` | `yes`, `no` | `yes`: never public unless chosen |
 | `PUBLIC_HOSTNAMES` | exactly the installation's host names | none; required for a public path (§6) |
+| `PROXY_GROUP` | the group whose members may open the routing socket of `PROXY=other` (§12) | none; required for `other` |
+| `PROXY_PORTS` | the ports the operator's proxy listens on besides 80 and 443, for private mode's check (§12) | none |
 | `CERTIFICATES`, `DNS_PROVIDER` | S3b | — |
 
 - **Recorded.** The answers are kept in the instance's `network` file. An install run never changes
@@ -191,12 +196,379 @@ fewer. A public path is a proxy with `PRIVATE=no`, and starting an existing tunn
 **What part 1 implements:** §2 (`none`, `existing`, `same`, `split`, `PRIVATE`, `PUBLIC_HOSTNAMES`),
 §4, §5, §6, §9 and §11.
 
-**Part 2 waits on two decisions:**
-- **What `PROXY=other` is.** In particular, whether anything is published on the host for a
-  terminator elsewhere. Today nothing is published.
-- **C1's origin hop.** It is likely a routing proxy without ACME, made from the same Caddyfile
-  examples, which overlaps S3b. A hop is needed because storage CORS, the forwarding-header rules and
-  the split topology's per-host-name paths are the proxy's (#357's network boundary applies too).
+**What part 2a implements:** §2's `other` and `PROXY_GROUP`, and §12.
+
+### 12. The installation's own routing service, and `PROXY=other` (maintainer: D1, D2, D2.1; design, for review)
+
+**The maintainer's decisions (2026-12-04):**
+- **D1, `PROXY=other`.** A reverse proxy the operator manages outside the installation reaches it
+  only through a dedicated, restricted routing endpoint, never through published API or object-storage
+  ports.
+  - **A proxy on this host:** a Unix socket (option A), restricted to an explicitly chosen group. No
+    loopback TCP fallback.
+  - **A proxy on another machine:** it needs an explicitly bound listener, with the authorized proxy's
+    access enforced. That is an exception to §9's rule that nothing is published, designed in §13 and
+    reviewed before anything is built.
+  - Nothing binds every interface by default. Verified TLS and the forwarding-header trust boundary
+    are kept.
+- **D2, the routing service.** An Ekklesia-managed Caddy routing service, without ACME, serves C1 and
+  C2 as well. S3a builds it as the reusable routing foundation. S3b extends it with certificate
+  issuance and renewal rather than adding a routing layer of its own. C1 and C2 do not wait for all
+  of S3b.
+- **D2.1, the tunnel's origin.** cloudflared reaches the routing service over verified HTTPS, with
+  the installation CA mounted read-only into the connector. Host-name verification stays on, and
+  `noTLSVerify` is never set. DNS-01 stays independent and optional.
+
+**The routing service** (design, for review):
+- **The image.** The Caddy that `compose.proxy.yaml` pins, by digest: one pin for every Caddy.
+- **Its configuration.** `Caddyfile.example` or `Caddyfile.split.example`, which stay the one
+  definition of the routes. They are used without the managed proxy's global options, and with the
+  installation's host names.
+  - Its own global options: no administration endpoint, no automatic HTTPS, no persisted
+    configuration.
+  - A health listener on the container's own loopback.
+- **Its certificate.** Issued by the installation CA for exactly the installation's host names
+  (`issue-routing-certificate.sh`), and verified on every run: it must be for its key, and chain to
+  the CA. It is renewed when fewer than 30 days remain. The installation CA's key is therefore needed
+  on the host. Without it, the run says so and stops.
+- **Its container.**
+  - Read-only, with every capability dropped except the one its binary carries, and no new
+    privileges.
+  - On the installation's internal ingress network (§4), at the one address the API trusts to name
+    clients, where an operator's proxy sits with `existing`.
+  - A label carries the digest of its configuration and certificate, so a new one recreates the
+    container.
+
+**`PROXY=other`, a proxy on this host:**
+- **The socket.** `<STATE_ROOT>/.routing/<instance>/routing.sock`, owned by root and `PROXY_GROUP`,
+  mode 220: never writable by anyone outside the group.
+  - Its directory is of the same owner and group, mode 2750. The set-group-ID bit gives the socket
+    the group when the routing service makes it.
+  - The directory holds only the socket, a copy of the installation CA, and the installation's
+    marker.
+  - It is made under a temporary name and renamed, so an interrupted run leaves nothing to adopt.
+- **Checked on every run, on the host.**
+  - The directory's, every entry's and the socket's owner, numeric group and mode. A container whose
+    root is not the host's root (user-namespace remapping) would make the socket with another owner,
+    and is refused.
+  - Every directory above it is root's and writable by root alone, or has the sticky bit.
+  - **Foreign** (anything else in the directory, a link, an entry not root's, an unsafe directory
+    above): never trusted or changed. The routing service is fenced (stopped) and the run stops.
+  - **Drifted** (root's, with another group or mode): fenced first, then set back, and the routing
+    service starts again over a socket it makes anew.
+- **A Docker daemon on this host,** shown rather than assumed. Before anything is made, a file the run
+  writes, with `PROXY_GROUP`'s id as its group, must read back the same, owner and group included,
+  through a bind mount. A remote daemon, or one remapping ids, is refused.
+- **The group.** `PROXY_GROUP` is recorded by its number. Root's group is refused, and a run that
+  names another is refused.
+- **Trusted-proxy authority.** Membership in `PROXY_GROUP` is trusted-proxy authority. The routing
+  service trusts `X-Forwarded-For` from the socket alone (`trusted_proxies_unix`, strict), takes its
+  rightmost entry, and passes it to the API by `ekklesia_forwarding`'s rules. Peers on the ingress
+  network are not trusted.
+- **Nothing is published,** so the Docker version and the host's firewall play no part.
+- **Private mode.** The operator's proxy runs on this host, so its listeners are the host's. With
+  `PRIVATE=yes`, every TCP and UDP listener on ports 80 and 443 (UDP 443 is HTTP/3), and on the ports
+  the operator names in `PROXY_PORTS`, must be on a private address. One bound to every address
+  passes only when every address of the host is private.
+  - **The limit, stated, in every run's report:** this verifies the local listeners on those ports
+    alone. The proxy's other ports, and exposure beyond this host (a firewall, NAT, port forwarding),
+    are the operator's. The run never claims more.
+- **Readiness.**
+  - **Local:** checked through the socket itself.
+  - **External:** from the host by the installation's host names, as §5 says.
+- **Discard** removes the routing service, the ingress network and the socket's directory.
+
+**C1 (part 2b)** puts cloudflared on a network it shares with the routing service alone. The
+connector verifies the routing service's certificate with the installation CA (D2.1).
+
+**Tested** by the installer suite, with two installations on two groups:
+- a member of an installation's group reaches it;
+- another user, and the other installation's group, are refused;
+- Caddy and nginx on the host reach it as group members;
+- killed or restarted, the routing service serves a stale socket again;
+- a re-run changes nothing, an interrupted run finishes, and discard leaves the other installation as
+  it was.
+
+### 13. A proxy on another machine: the exception to §9 (maintainer: R1–R5; design, for review)
+
+**Not built.** This is the completed design of the exception D1 asked for, presented for review before
+any of it is implemented (S3a part 2c, after part 2a).
+
+**The maintainer's decisions (2026-12-04).**
+- **R1:** a dedicated client CA, one for each installation.
+- **R2:** an exact pin of each authorized leaf certificate, on top of normal certificate validation.
+- **R3:** 397-day client certificates, renewed explicitly, with the old and new overlapping.
+- **R4:** the names `PROXY_LISTEN`, `PROXY_CLIENTS` and `ekklesia-install proxy-client`.
+- **R5:** the installer never changes the host's firewall.
+
+**The requirements that came with them:**
+- the client CA's private key is never mounted into the routing service;
+- client keys are made on the remote proxy where practical, and issued from a certificate signing
+  request (CSR);
+- revocation also ends established connections and TLS session resumption;
+- only the configured address and port are bound;
+- forwarded headers are trusted only after client authentication;
+- Docker's firewall interactions are documented, for IPv4 and IPv6, with how to verify the
+  restriction from another machine;
+- the private-mode and public-exposure boundaries are kept;
+- a restore never silently authorizes a revoked client again.
+
+**The exception.** §9's "nothing of the installation publishes a port" has one exception. A proxy on
+another machine is added to `PROXY=other` by `PROXY_LISTEN` and `PROXY_CLIENTS`, and the routing
+service may then publish one TCP port, under every one of these conditions:
+
+1. **What publishes it:** the routing service alone. Never the API, object storage, the database, or
+   an administrative endpoint.
+2. **Where:** exactly `PROXY_LISTEN`, one address and one port, as `<IPv4>:<port>` or `[<IPv6>]:<port>`.
+   - Never every address (`0.0.0.0`, `::`), and never a host name.
+   - The address must be one of this host's own when the run starts.
+   - With `PRIVATE=yes`: a private IPv4 address, or an IPv6 unique-local one.
+   - Docker publishes the container's listener there and nowhere else.
+3. **What it serves:** HTTPS only, with the routing service's certificate from the installation CA, to
+   clients that pass every check below. The socket of §12 stays as it is.
+   - **A container of its own, `routing-remote`:** the same pinned Caddy, serving the routes on the
+     TCP listener alone. It is what Docker publishes, and the exposure gate below decides whether it
+     exists at all. Closing the remote listener never touches the socket's routing service.
+4. **How the publication check changes:** its expected set is exactly that one binding. Any other
+   published port, or the same port on another address, still fails the run.
+5. **Public exposure:** with `PRIVATE=no`, `PUBLIC_HOSTNAMES` still authorizes the installation (§6).
+   The listener alone never makes it public.
+
+**The checks on the listener.** Each one is enough to refuse.
+
+| Layer | Check | On failure |
+| --- | --- | --- |
+| TLS | A client certificate is required, and must chain to the installation's client CA (`require_and_verify`, its trust pool holding that CA alone) | The handshake fails |
+| TLS or HTTP, before any route | The leaf's SHA-256 fingerprint must be an active entry of the pin list | The connection is closed |
+| HTTP, before any route | The connection's source address must be in `PROXY_CLIENTS`. A published port keeps a remote client's address | The connection is closed |
+| HTTP | `X-Forwarded-For` is trusted only from `PROXY_CLIENTS` addresses, and only on this listener, so only after the first three checks passed. The rightmost entry is taken | — |
+
+- **An authorized proxy has trusted client-address authority,** as a member of `PROXY_GROUP` has on
+  the socket. The README says so.
+- **The pin is applied at the TLS layer** if the pinned Caddy can pin exact leaves alongside its trust
+  pool. Otherwise it is applied by a matcher on the client certificate's fingerprint, ahead of every
+  route. To be confirmed before implementation.
+
+**The client CA.**
+- Made by the installer the first time `PROXY_LISTEN` is chosen, in
+  `<ETC_ROOT>/<instance>/routing/client-ca/`. The directory and the key are root-only.
+- Its key is used only by `ekklesia-install proxy-client`, on the host. It is never mounted into the
+  routing service, which gets only the CA's certificate and the generated pin list.
+- It is never the installation CA. The routing service's client trust pool holds it alone.
+
+**Issuance:** `ekklesia-install proxy-client issue --name <proxy> --csr <file>`.
+- **The preferred way.** The operator makes the key on the proxy's machine, and brings only the CSR.
+  The installer accepts an EC P-256 or RSA (3072 bits or more) key. It ignores the CSR's subject and
+  extensions, and issues a certificate for client authentication alone, named for the proxy, valid
+  for 397 days.
+- **Where a CSR is not practical,** `--generate-key` makes the key on this host instead. The key is
+  written root-only beside the certificate, to be moved to the proxy's machine and then deleted.
+  Neither is ever printed, nor passed as an argument.
+- The certificate goes to `<ETC_ROOT>/<instance>/routing/clients/<proxy>/<serial>.crt`, and its pin
+  enters the list as active. The command then regenerates the routing service's configuration and
+  restarts it.
+
+**Renewal:** `proxy-client renew --name <proxy> --csr <file>` (or `--generate-key`).
+- It issues a second certificate. Both are active until the old one is revoked, so the proxy is never
+  cut off while it changes.
+- Every install run and `status` lists each active certificate's end date, and warns from 30 days
+  before it.
+
+**The exposure gate** (maintainer: an independently enforced gate, on ADR 0109's principles; second
+and third reviews of #100). The listener is open only while a persisted gate record says so for
+exactly the configuration on disk. Two mechanisms enforce that inside `routing-remote`, each
+independent of the installer's next step and of the other, as ADR 0109 enforces its own: fail closed,
+on every start, and never through one process alone.
+
+- **The record and the configuration, through directory mounts.**
+  - The record lives alone in `<ETC_ROOT>/<instance>/routing/gate/`, as `state`: either `closed`, or
+    `open <digest>`, where the digest is that of the verified listener configuration and pin set.
+  - The configuration and pin set live alone in `<ETC_ROOT>/<instance>/routing/remote/`.
+  - Each is replaced atomically: written to a temporary name in the same directory, synced, renamed
+    over the old one, and the directory synced.
+  - Each **directory** is mounted read-only into `routing-remote`, never the file. A file mount would
+    keep showing the inode it was made with after a rename. A directory mount shows each replacement
+    the moment the rename is made.
+- **Three processes, from the installation's source, mounted read-only.** None of the enforcement
+  depends on the Docker daemon after the container starts. A Docker health check never counts as
+  enforcement: it only reports (maintainer: fourth review of #100).
+- **The enforcer is the container's init process (PID 1).** It starts the guard and, when the guard
+  allows it, Caddy, both as its children. It does one thing, every half second: it reads a lease the
+  guard renews in the container's memory-only `/run`, against the kernel's monotonic clock
+  (`/proc/uptime`).
+  - **If the lease is more than 2 seconds old, it kills Caddy (`KILL`, no grace).** That happens
+    whatever the guard is doing: hung, stopped, blocked reading a mount, or dead.
+  - It never reads the mounted directories, so a stalled mount cannot hold it up.
+  - **If the enforcer itself dies, the kernel ends every process in the container's PID namespace,**
+    Caddy included, because it is that namespace's init. Docker then restarts the container, and a
+    fresh enforcer starts with no lease, so nothing listens until the guard renews one.
+- **The guard** reads `state` and `remote/` every second, and on each pass:
+  - **While `state` says `open`** with the digest it computes from `remote/`, it renews the lease, and
+    asks the enforcer to start Caddy if Caddy is not running.
+  - **Otherwise,** it stops renewing, and stops Caddy itself: `TERM`, then `KILL` two seconds later.
+  - **A read that does not complete within half a second** counts as "not open": no renewal.
+  - So every failure of the guard, or of the mount it reads, ends in a stale lease. A stale lease ends
+    in the enforcer's `KILL`.
+- **The health check reports, nothing more.** Docker runs it on its own schedule, and its timeout
+  ends only the check, not Caddy. It shows the container unhealthy, to `status` and Doctor, when the
+  lease is stale while Caddy runs, or when the guard has not passed for 3 seconds.
+- **The bound, stated, without Docker's scheduling.** After `closed` is written:
+  - **With a working guard:** within 1 second to its next pass, then 2 seconds of grace before
+    `KILL`, so 3 seconds. Caddy's own `grace_period` is 1 second, inside that.
+  - **Whatever the guard does:** its last renewal was at most 1 second before the write. The lease is
+    2 seconds stale at most 2 seconds after the write, and the enforcer's next half-second check kills
+    Caddy, so 2.5 seconds.
+  - **So: at most 3 seconds,** after which nothing accepts on the listener and every established
+    connection is closed. Killing Caddy closes its sockets at once.
+  - **The one stated exception** is a stopped init process, which only the host's root can cause. It
+    is outside this bound, and the health check reports it.
+- **Closing is one write.** Writing `closed` is the commit point, within the bound above, whether or
+  not the installer goes on.
+- **Opening is one write, after everything else.** The published container may already exist, but
+  nothing listens until `open <digest>` is written. An interruption before that write leaves nothing
+  listening. One after it opens exactly the configuration that was verified.
+- **A configuration changed on disk** without a matching record stops the listener too, so no edit,
+  partial write or restore can reopen it.
+- **Reboots and restarts** read the same record, so they cannot open what the record keeps closed.
+- **The installer checks the bound.** After writing `closed`, `revoke` waits up to 10 seconds for
+  nothing to accept on `PROXY_LISTEN`. If anything still accepts, it reports the gate as not
+  enforced, leaves the record closed, and stops.
+- **Tests, the failure paths included:**
+  - both windows: an interruption right after `closed` is written, and one before `open` is written;
+  - a hung guard (stopped with `SIGSTOP`), while connections are open: the enforcer kills Caddy, and
+    the last connection ends within the bound, as measured;
+  - a guard blocked reading a mount (a stalled read, simulated): the lease goes stale, and Caddy is
+    killed within the bound;
+  - the guard killed: the same;
+  - the enforcer killed: every process in the container ends at once, and the container returns with
+    nothing listening until the guard renews a lease;
+  - the health check timing out: the container shows unhealthy, and no step treats that as the
+    listener being closed;
+  - a replacement by rename, seen through the directory mount: the guard acts on it;
+  - the measured time from `closed` to the last connection's end, with a working guard and with a
+    hung one, against the 3-second bound.
+
+**Revocation:** `proxy-client revoke --name <proxy> [--serial <serial>]` (maintainer: approved in
+principle, 2026-12-04; reviews of #100).
+1. **Close:** write `closed`, then wait (bounded) until nothing accepts on `PROXY_LISTEN`. The
+   socket's routing service, and its clients, are not interrupted. Remote proxies are, briefly, and the
+   README says so.
+2. **Persist the revocation:** mark the pin revoked in the pin list, never deleting it, and sync it.
+3. **Regenerate** the listener's configuration and pin set from the persisted list.
+4. **Verify,** in a separate verification container: the same image and configuration, unpublished,
+   on the installation's internal network, never gated and always removed afterwards.
+   - **The effective pin list:** the persisted list's active pins, recomputed, exclude the revoked one.
+   - **The configuration it runs:** read back from inside the container, it equals the regenerated
+     one, holds exactly the active pins, and has the digest the record will name.
+   - **A real refused connection, where a key is at hand:** the test harness always has one. An
+     operator who still has the revoked certificate's key can pass it (`--check-key <file>`). The
+     remote proxy's key is never needed.
+5. **Open:** write `open <digest>`. Then check, from the host, that `PROXY_LISTEN` answers with the
+   routing service's certificate and refuses a connection without a client certificate.
+
+**Fail closed.** If the command is interrupted, or any check fails, the record still says `closed`,
+and the revocation, once written, is never undone. `proxy-client revoke` again, or `proxy-client
+reopen`, finishes the steps from the persisted state. Nothing else opens the listener.
+
+`proxy-client list` shows each certificate's proxy, serial, fingerprint, dates and state.
+
+**The pin list:** `<ETC_ROOT>/<instance>/routing/clients.pins`.
+- One line for each certificate ever issued: proxy name, serial, fingerprint, dates, and state
+  (active, revoked, or probe; see Readiness). It holds no key.
+- Written atomically, root-only. The routing service gets a copy of the active pins and the client
+  CA's certificate, never the list's revoked history and never a key.
+
+**Backup and restore** (coordinated with S6, S8 and S12):
+- The client CA, the certificates and the pin list are installation configuration, backed up with
+  `<ETC_ROOT>/<instance>`.
+- **A restore may bring back a pin list older than a revocation made since.** So after any restore,
+  the gate record is **closed**: a restore writes `closed` over whatever the backup held, and the
+  socket's routing service serves as before (maintainer: approved in principle, 2026-12-04).
+- **It reopens only after an attended review.** `proxy-client confirm` shows every restored pin. The
+  operator removes outdated or revoked certificates (`revoke`) before confirming.
+- **Nothing else reopens it.** Only `proxy-client confirm`, after the review, writes `open <digest>`.
+  An `open` record restored from a backup is overwritten as part of the restore, and could only ever
+  name its own configuration's digest. An ordinary install run, a container restart
+  and a host reboot all keep it closed. A restore never silently authorizes a revoked client.
+- S8 and S12 carry this rule. A recovery that rotates credentials (S12) issues a new client CA, and
+  every proxy is issued a new certificate.
+
+**The firewall** (R5, documented, never changed by the installer):
+- **Docker and the firewall.** A port Docker publishes is reached through Docker's own NAT rules,
+  ahead of the host's usual input rules, so a ufw or firewalld rule on the host does not restrict it.
+  Docker's `DOCKER-USER` chain does, in iptables for IPv4, and in ip6tables for IPv6 when Docker's
+  IPv6 support is enabled. The README shows rules that let only `PROXY_CLIENTS` reach the port in
+  that chain. With nftables, the equivalent goes in Docker's own tables.
+- **Verifying it from another machine.**
+  - From a machine not in `PROXY_CLIENTS`, a connection to the port should be refused or time out
+    (`nc -vz <address> <port>`).
+  - From an authorized machine, without a certificate, the handshake must fail
+    (`openssl s_client -connect <address>:<port>`).
+  - With the proxy's certificate, an application request through the proxy succeeds.
+- **A firewall is defense in depth.** The design relies on the client certificate and its pin, never
+  on the firewall.
+
+**Readiness** checks the application with a test certificate the installer issues to itself. Its
+authority is bounded so that it can never outlive the check:
+- **Never on the live listener.** The probe runs only against the verification container, which pins
+  the probe certificate and is removed when the check ends. Removing it ends every connection the
+  probe made. The published listener's configuration never contains a probe pin.
+- **By its own lifetime.** It is valid for 10 minutes, so TLS validation itself refuses it afterwards.
+- **By the pin list.** Its pin is recorded as `probe`, with that end time, and the generator leaves
+  every probe pin out of the published configuration.
+- **Cleanup.** The check revokes the probe pin and deletes its key when it ends. A run interrupted
+  before then leaves a pin that has already lapsed, and a verification container that the next
+  `proxy-client` command or install run removes, with the leftover key.
+- **The live listener's own check** is the one in step 5 above: its certificate, and its refusal
+  without a client certificate.
+
+External verification stays as §5 says.
+
+**Tests** (the installer suite):
+- the listener on exactly `PROXY_LISTEN`. A wildcard, a host name, or an address not this host's is
+  refused before anything is made, and so is a public address with `PRIVATE=yes`;
+- no certificate, one from another CA, an unpinned one, and a revoked one, each refused;
+- a pinned certificate from an address outside `PROXY_CLIENTS` refused;
+- after revocation, an established connection closed, a resumed session refused, and the revoked
+  certificate refused;
+- the gate's two windows:
+  - interrupted right after `closed` is written, the listener stops within its bound, with nothing
+    more done;
+  - interrupted before `open` is written, nothing listens, though the published container exists;
+- revocation interrupted after the pin list is written, and during verification, and a verification
+  that fails: each leaves the record `closed`, through install runs and a restart of Docker, and
+  `revoke` again finishes it;
+- a configuration edited on disk, or a record naming another digest: the listener stops;
+- verification without the remote proxy's key: the effective pins and the running configuration
+  alone, and with `--check-key`, a real refused connection;
+- the socket's routing service and its clients are uninterrupted by a revocation;
+- the probe certificate never accepted by the live listener; a probe connection ending with its
+  verification container; a check interrupted with that container left: removed, and the probe
+  lapsed, by the next run;
+- renewal's overlap, then the old certificate's revocation;
+- forwarded headers taken only from an authenticated, listed proxy, never a spoofed leftmost entry;
+- the publication check passing for exactly the one binding;
+- a restored installation's listener closed until `proxy-client confirm`, through install runs, a
+  container restart and a restart of Docker;
+- restoring a backup older than a revocation: the listener stays closed, the review shows the
+  revoked certificate as active, and confirming after revoking it again refuses it;
+- the client CA's key never in the routing service's container or configuration;
+- interrupted issuance and revocation finishing on the next run, and discard removing it all.
+
+**To be validated before implementation** (maintainer: required), in the pinned Caddy:
+- exact-leaf pinning beside a trust pool, or the fingerprint matcher instead;
+- that a Caddy process stopped and started again by the guard keeps no session-ticket key of the one
+  before;
+- that the guard, as the container's entrypoint, ends every established connection when it stops
+  Caddy;
+- that killing the container's init process ends Caddy at once, in the pinned image and the host's
+  Docker;
+- that the enforcer's half-second loop holds on the target hosts under load;
+- that `grace_period` bounds Caddy's own shutdown in the pinned version;
+- the TCP listener's own `trusted_proxies`, now in a container of its own;
+- closing a connection from an unlisted address before any route runs;
+- reading the running configuration back from inside the container, with the administration endpoint
+  off.
 
 ## Consequences
 
@@ -208,7 +580,11 @@ fewer. A public path is a proxy with `PRIVATE=no`, and starting an existing tunn
 - The `ingress` step joins the install steps (16 in all). It re-checks publication on every run.
 - The deployment README's "Behind an existing reverse proxy" changes from joining the operator's
   network to connecting the operator's proxy to the installation's (#357).
-- An installation made before S3a is unchanged by S3a's installer until it chooses a proxy.
+- An installation made before S3a is unchanged by S3a's installer until it chooses a proxy. Neither
+  is one made by part 1 with an existing proxy: a second golden-output test holds that.
+- `PROXY=other` adds one answer, `PROXY_GROUP`, and no install step: the routing service's
+  certificate is issued in the `tls` step, its files written in the `compose` step, and its endpoint
+  checked in the `ingress` step.
 
 ## Alternatives considered
 
@@ -220,3 +596,8 @@ fewer. A public path is a proxy with `PRIVATE=no`, and starting an existing tunn
   publication are verified.
 - **Reading readiness from the proxy's process or health endpoint.** Rejected: only the application's
   own answers over verified HTTPS count.
+- **A TCP port on 127.0.0.1 for a proxy on this host.** Rejected by the maintainer:
+  - before Docker 28, hosts on the same network segment can reach a port published to 127.0.0.1;
+  - every local process could connect and name the client.
+- **A world-writable socket in a group-only directory.** Rejected by the maintainer: the socket
+  itself is never writable by anyone outside the group.
