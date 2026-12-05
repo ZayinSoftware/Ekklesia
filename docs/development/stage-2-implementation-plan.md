@@ -93,8 +93,17 @@
   - **The installer job's limit** is 60 minutes (PR #346, #345); its coverage is unchanged.
 
   The interactive prompts are verified in S11's attended exit proof. #348 (listing module storage
-  NUL-separated) is non-blocking hardening. **S3, proxy and TLS, is next:** its brief goes to the
-  maintainer for architectural review first. The rest of 2.5a is not started.
+  NUL-separated) is non-blocking hardening. **S3, proxy and TLS, is in progress**
+  ([ADR 0104](../architecture/decisions/0104-installer-networking-proxy-paths-and-exposure.md),
+  Proposed):
+  - S3a part 1 (PR #359, on the former host) gave the installer `PROXY=none` and `PROXY=existing`,
+    same and split origins, host names of their own, and explicit public exposure;
+  - part 2a adds the installation's own routing service and `PROXY=other`, a proxy on the host
+    reaching it over a group-only Unix socket;
+  - part 2b (an existing Cloudflare Tunnel), S3b (the managed proxy, with ACME) and S3c (a tunnel
+    provisioned through Cloudflare's API, ADR 0109) follow.
+
+  The rest of 2.5a is not started.
 - **The backup responsibility boundary accepted, 2026-12-01.**
   [ADR 0103](../architecture/decisions/0103-backup-responsibility-boundary.md) (PR #323) amends ADR
   0102's backups:
