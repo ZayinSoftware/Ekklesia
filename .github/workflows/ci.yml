@@ -7,8 +7,17 @@ name: CI
 # `persist-credentials: false` below is enforced by the action itself. See
 # docs/development/security.md.
 
+# Three events run the same jobs. A pull request's own run is what the maintainer reviews against. A
+# merge queue asks for checks on the commit it would put on `main` — current `main`, the pull requests
+# ahead in the queue, and this one (ADR 0110) — and merges only when every required check passes
+# there, so the queue's run is the run on the resulting commit that ADR 0106 rule 5 requires. Nothing
+# here decides by event: a merge group runs exactly what a pull request runs. `push` to `main` stays
+# for the release's evidence, which counts main's own push run (ADR 0108 §3).
 on:
   pull_request:
+  merge_group:
+    types:
+      - checks_requested
   push:
     branches:
       - main
@@ -16,6 +25,8 @@ on:
 permissions:
   contents: read
 
+# A merge group's ref (`gh-readonly-queue/main/pr-<number>-<sha>`) is new for every group, so a queue
+# run never cancels another group's run; a new push to a pull request still cancels its older run.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

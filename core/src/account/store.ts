@@ -58,6 +58,12 @@ export interface AccountStore {
   /** The person's summary, or `undefined` when no such person exists. A person who never chose a
    * preference gets the defaults. */
   readAccount(userId: EkklesiaUserId): Promise<AccountSummary | undefined>;
+  /**
+   * The person's sign-in address, only when it is verified; otherwise `undefined`. For the one message
+   * an owner may send themselves, Settings → Email's test (ADR 0107 §5): the recipient is always read
+   * here, never taken from a request.
+   */
+  readVerifiedEmail(userId: EkklesiaUserId): Promise<string | undefined>;
   /** Changes the named preferences and keeps the rest, returning everything now in effect. */
   updatePreferences(
     userId: EkklesiaUserId,
@@ -106,6 +112,23 @@ export function createAccountStore(db: AccountDrizzleDatabase): AccountStore {
           name: row.name,
           preferences: resolveAccountPreferences(row),
         });
+      } catch (error) {
+        rethrowAsStoreError(error, "ACCOUNT_READ_FAILED");
+      }
+    },
+
+    async readVerifiedEmail(userId: EkklesiaUserId): Promise<string | undefined> {
+      try {
+        const rows = await db
+          .select({
+            email: ekklesiaCoreUser.email,
+            emailVerified: ekklesiaCoreUser.emailVerified,
+          })
+          .from(ekklesiaCoreUser)
+          .where(eq(ekklesiaCoreUser.id, userId))
+          .limit(1);
+        const row = rows[0];
+        return row?.emailVerified === true ? row.email : undefined;
       } catch (error) {
         rethrowAsStoreError(error, "ACCOUNT_READ_FAILED");
       }
