@@ -23,6 +23,7 @@ import type {
 import type { DashboardStore } from "@ekklesia/core/dashboard";
 import type { DeviceStore } from "@ekklesia/core/devices";
 import { type EkklesiaIdentityRuntime, IdentityRuntimeError } from "@ekklesia/core/identity";
+import type { InstallationStore } from "@ekklesia/core/installation";
 import type {
   AnyModuleRuntimeServices,
   DiscoveredModule,
@@ -55,6 +56,12 @@ import { createDeviceRoutes, renewDeviceSessionCookie } from "./device-routes.js
 import type { DisplayHostAssets } from "./display-host-assets.js";
 import { createGrantsRoutes } from "./grants-routes.js";
 import { type ApiHealthOptions, createHealthRoutes } from "./health-routes.js";
+import {
+  createInstallationMailRoutes,
+  type InstallationMailOptions,
+} from "./installation-mail-routes.js";
+import { createInstallationRoutes } from "./installation-routes.js";
+import { createInstallationSettingsRoutes } from "./installation-settings-routes.js";
 import { createModuleConfigurationRoutes } from "./module-configuration-routes.js";
 import { mountModuleDisplayRoutes } from "./module-display-routes.js";
 import { canonicalizeVaryHeader, mountModuleHttpRoutes } from "./module-http-routes.js";
@@ -218,6 +225,19 @@ export interface CreateApiAppOptions {
    * Required like `dashboard`: every installation has accounts. Reachable only through routes that
    * take the account from the session, never from the request. */
   readonly account: AccountStore;
+  /**
+   * The installation's outbound email, as `startApi` resolved it (ADR 0107): Settings → Email's
+   * owner-only routes. Optional so a composition without mail builds unchanged; production always
+   * supplies it. See `./installation-mail-routes.js`.
+   */
+  readonly installationMail?: InstallationMailOptions;
+  /**
+   * Core's store for the church's name and branding (ADR 0102 §9): the public presentation and logo
+   * routes, and Settings → General and Branding's owner-only routes. Optional so a composition
+   * without it builds unchanged, as `installationMail` is; production always supplies it. See
+   * `./installation-routes.js` and `./installation-settings-routes.js`.
+   */
+  readonly installation?: InstallationStore;
   /**
    * The built Dashboard's two files, read once by production startup (ADR 0044). Required rather
    * than optional, unlike `displayHostAssets`: every installation has a Dashboard, and a missing
@@ -729,6 +749,36 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
       snapshot: options.moduleLifecycle.snapshot,
     }),
   );
+
+  // Settings → Email (ADR 0102 §10, ADR 0107): the platform owner's mail settings and test message,
+  // the one route file that may reach the mail module. See `./installation-mail-routes.js`.
+  if (options.installationMail !== undefined) {
+    app.route(
+      "/",
+      createInstallationMailRoutes({
+        account: options.account,
+        mail: options.installationMail,
+        platformOwners: options.authorization.store,
+        runtime,
+        trustedOrigins: allowedOrigins,
+      }),
+    );
+  }
+
+  // The church's name and branding (ADR 0102 §9): the public presentation every screen reads at run
+  // time, the current logo, and the platform owner's Settings → General and Branding routes.
+  if (options.installation !== undefined) {
+    app.route("/", createInstallationRoutes({ store: options.installation }));
+    app.route(
+      "/",
+      createInstallationSettingsRoutes({
+        platformOwners: options.authorization.store,
+        runtime,
+        store: options.installation,
+        trustedOrigins: allowedOrigins,
+      }),
+    );
+  }
 
   // The signed-in person's own account and preferences (ADR 0062). Self-only by construction: the
   // account is always the session's, and no request value can name another. See
