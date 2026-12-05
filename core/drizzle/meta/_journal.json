@@ -183,6 +183,13 @@
       "when": 1796354243900,
       "tag": "0025_installation_identity_branding",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796423129755,
+      "tag": "0026_security_audit_mail_applied",
+      "breakpoints": true
     }
   ]
 }

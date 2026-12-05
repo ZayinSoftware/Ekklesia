@@ -52,6 +52,7 @@
   "core/tests/host-commands-exact.integration.ts": 73.6,
   "core/tests/identity-transaction-adapter.integration.ts": 3.0,
   "core/tests/installation-store.integration.ts": 1.0,
+  "core/tests/mail-transitions.integration.ts": 8.0,
   "core/tests/management-recovery-impact.integration.ts": 12.7,
   "core/tests/migration-runner-safety.integration.ts": 60.0,
   "core/tests/module-configuration-store.integration.ts": 1.0,

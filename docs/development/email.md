@@ -115,6 +115,37 @@ exposed the generic issue described in
 The same variables address Microsoft 365, a transactional provider's SMTP endpoint, a local Postfix,
 or anything else that speaks the protocol. Switching between them is configuration, not code.
 
+## Dashboard mail (Settings → Email)
+
+Where `EKKLESIA_SMTP_HOST` is unset and the deployment names Dashboard mail's directory
+(`EKKLESIA_MAIL_DIR`), the owner configures the relay in **Settings → Email**
+([ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)). The server's settings always
+win; the two are never merged (`resolveMailSource`, `core/src/mail/source.ts`).
+
+- **The settings live in one file,** `mail.json`, with the password, never in PostgreSQL. The
+  directory's rules, and what an operator does with it, are in
+  [deploy/README.md](../../deploy/README.md#dashboard-mails-directory).
+- **A change is a transition** (`core/src/mail/transitions.ts`): staged in `mail.json.pending`, its
+  intent recorded (`settings.mail.update`), applied, its result recorded
+  (`settings.mail.update.result`), then resolved. Every message passes the gate afresh: no pending
+  change, a valid `mail.json`, and the newest applied result naming that file's revision, with its
+  intent recorded. Nothing is cached, so a restore, a replaced database or a discarded change takes
+  effect on the next message. Reconciliation settles an interrupted change from the records alone;
+  PostgreSQL's transaction status only ever proves an abort, and only for the database that issued
+  the id. An outcome it can't prove keeps Dashboard mail off until the owner discards the change.
+- **Outbound rules** (`core/src/mail/outbound.ts`). Core resolves the relay (5 s), refuses the name
+  if any address is unspecified, loopback, link-local, multicast, reserved, site-local,
+  IPv4-compatible, or on one of the installation's internal networks (derived from `DATABASE_URL`'s
+  host and `S3_ENDPOINT`'s host, and the interface subnets holding them), connects to the checked
+  address itself, and hands Nodemailer the connected socket, so nothing resolves the name again. TLS
+  still verifies the configured name. Private LAN relays, `100.64.0.0/10`, the egress gateway and any
+  port stay allowed. These are application-level restrictions, not network isolation. Host-configured
+  mail has no address rules: the operator chose it.
+- **One deadline** of 45 s for each exchange, host or Dashboard, destroys the socket when it fires,
+  so a timed-out send never continues in the background.
+- **The sender name** is the owner's, or, when they set none, the installation's name when it is a
+  valid display name; otherwise the address alone. A name never fails a send.
+
 ## The sender is host-owned
 
 There is deliberately **no way for feature code to choose a sender.** A message has no `from` field
