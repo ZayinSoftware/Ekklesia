@@ -35,7 +35,9 @@
   - Chat's MLS design and device-key recovery (Stage 8), which §11 bounds but does not design;
   - giving and tax retention rules (a later giving module), which the retention framework of §8
     expresses;
-  - the Stage 2.5 installer, backup, and restore tooling that §9 requires;
+  - the Stage 2.5 installer, backup, and restore tooling that §9 requires (decided by
+    [0102](0102-stage-2-5a-installation-and-operational-setup.md); its §16 reports whether the host's
+    storage is encrypted, which is separate from this ADR's encryption);
   - a hosted Ekklesia service and bring-your-own-key.
 - Implementation: **not started.** The slices are at the end.
 
