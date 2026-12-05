@@ -31,15 +31,16 @@ These boundaries are enforced by `pnpm boundaries` (`scripts/check-boundaries.ts
 documented. Read `docs/architecture/repository-boundaries.md` and
 `docs/architecture/platform-architecture.md` before proposing any change that crosses a layer.
 
-## Product direction lives beside this repository
+## Product direction lives in `docs/product/`
 
-The current roadmap and product/interface design contract are `ROADMAP.md` and `DESIGN.md` in the
-parent development directory (`../ROADMAP.md` and `../DESIGN.md` from a checkout in the standard
-`~/development/ekklesia/` layout). They are deliberately **not** committed here; do not copy them into
-this repository to make them available. They are authoritative for product direction: read the
-relevant stages and sections before designing a change. If this repository's documentation disagrees
-with them, flag the conflict, correct the repository-local documentation where appropriate, and never
-silently follow the stale text. Architectural decisions still change only through ADRs (below).
+The product documents are in `docs/product/`: `PRINCIPLES.md` (the product principles), `DESIGN.md`
+(the product-wide design and interface standards), and `ROADMAP.md` (the product's direction, stages,
+and intended functionality). Each is authoritative within its domain: read the relevant stages and
+sections before designing a change. If this repository's other documentation disagrees with them,
+flag the conflict, correct the repository-local documentation where appropriate, and never silently
+follow the stale text. Architectural decisions still change only through ADRs (below), and a
+product-document change never silently supersedes an accepted ADR. They change only in reviewed pull
+requests. A citation such as `DESIGN.md §4` or `ROADMAP §23`, in an ADR or in code, means these files.
 
 Rules from those documents that every change here must respect:
 
@@ -77,7 +78,8 @@ At minimum, read the current versions of:
 - `docs/architecture/decisions/README.md` and every ADR relevant to your change
 - `docs/architecture/platform-architecture.md` and `docs/architecture/repository-boundaries.md`
 - `README.md` (current platform status — what is and is not implemented)
-- `../ROADMAP.md` and `../DESIGN.md` (current product direction; see above)
+- `docs/product/ROADMAP.md`, `docs/product/DESIGN.md`, and `docs/product/PRINCIPLES.md` (current
+  product direction; see above)
 - `docs/development/repository-workflow.md` and `docs/development/testing.md`
 - `CONTRIBUTING.md`
 

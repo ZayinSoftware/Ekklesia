@@ -26,6 +26,7 @@ import {
 import {
   createValidatedPostgresClient,
   createValidatedPostgresPool,
+  type PostgresPoolHandle,
   type PostgresPoolOptions,
 } from "@ekklesia/core/database";
 import { createDeviceDrizzleView, type DeviceDrizzleDatabase } from "@ekklesia/core/devices";
@@ -116,6 +117,9 @@ export interface ApiDatabaseHandle {
     readonly subscriptions: readonly AccountEventSubscription[];
     readonly log?: (line: string) => void;
   }) => EventDispatcher;
+  /** Where Dashboard mail's transition records are written and read, each on a dedicated client in
+   * its own durable transaction (ADR 0107): this handle's pool. */
+  readonly mailTransitions: PostgresPoolHandle["pool"];
   /** Closes the one shared pool exactly once, regardless of how many typed views were created
    * over it. Safe to call from both a startup-failure cleanup path and normal shutdown. */
   readonly close: () => Promise<void>;
@@ -187,6 +191,7 @@ export function createApiDatabase(
     moduleConfiguration: createModuleConfigurationView(pool),
     moduleInventory: createModuleInventoryView(pool),
     moduleLifecycle: createModuleLifecycleView(pool),
+    mailTransitions: pool,
     ownsSecurityAudit: async () => {
       try {
         const result = await pool.query<{ owns: boolean }>(

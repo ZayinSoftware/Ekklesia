@@ -169,6 +169,42 @@ It refuses, and changes nothing, when:
 It names what it found; move or remove it, then run the script again. A reporting role can be a
 member of `pg_read_all_data` instead of holding grants.
 
+
+### Dashboard mail's directory
+
+The owner can set outbound email up in **Settings → Email** instead of in `ekklesia.env`
+([ADR 0107](../docs/architecture/decisions/0107-dashboard-mail-settings.md)). Those settings, the
+relay's password included, live in one host directory, never in the database:
+`/var/lib/ekklesia/mail` (move it with `EKKLESIA_MAIL_HOST_DIR` in `deploy/.env`). Compose mounts it
+writable into `api` and read-only into `migrate` (Doctor), and into nothing else. The server's own
+`EKKLESIA_SMTP_*` settings, when `EKKLESIA_SMTP_HOST` is set, always take precedence, and Settings then
+shows mail as managed on the server.
+
+- **Prepare it before the first `up`,** owned by the image's user with mode 700:
+  `sudo install -d -o 1000 -g 1000 -m 700 /var/lib/ekklesia/mail`. The installer does this itself.
+- **On an upgrade that skipped that step,** Compose creates the directory empty and root-owned. The
+  API still starts, with Dashboard mail off, and Doctor reports *Dashboard mail not set up*.
+  Host-configured mail is unaffected. Prepare the directory as above, while it is empty, to offer
+  Settings → Email.
+- **Unsafe files stop the API.** The directory may hold only `mail.json`, `mail.json.pending` and
+  `.mail.json.next`, each a regular file owned by uid 1000 with mode 600 and one link. Anything else,
+  a link, or a wrong owner or mode on the directory once it holds a file, stops the API with a fixed
+  line naming the fault; Doctor fails with the same code. Nothing changes the owner or mode of a
+  directory that holds files, and neither should you without first checking what is in it: it may hold
+  the relay's password.
+- **A change is recorded before it is used.** Dashboard mail sends only settings whose change the
+  security audit recorded as applied. After restoring the files and the database from different
+  moments, the settings show as *unconfirmed* until the owner reviews and saves them. A change that
+  could not be confirmed keeps Dashboard mail off until the owner discards it in Settings → Email.
+- **Keep it out of shared or synced folders.** Only `mail.json` belongs in a backup.
+- **One API process.** Dashboard mail supports one API process per directory, as this Compose file
+  runs.
+- **The relay can't be the installation itself.** A relay whose address is the database's, object
+  storage's, or on one of their networks, or a loopback, link-local, multicast or reserved address,
+  is refused before connecting. A relay on the local network or on this server, reached through the
+  `egress` network's gateway, is allowed. These are application-level restrictions, not network
+  isolation: anything on this server listening on every address is reachable through that gateway, so
+  bind host services that shouldn't be to loopback, or firewall the bridge.
 ### The installer
 
 `deploy/ekklesia-install` sets up a named instance of this deployment on one host, doing what the
@@ -747,6 +783,13 @@ installations started at once cannot both take one, and discarding an installati
    `api` and `migrate` refuse to start without it: Compose never creates it for you, so a mistyped
    path cannot quietly become an empty directory. `EKKLESIA_MODULES_HOST_DIR` in `deploy/.env`
    moves it.
+
+   Create Dashboard mail's directory too, owned by the image's user, so the owner can set email up
+   in Settings → Email ([Dashboard mail's directory](#dashboard-mails-directory)):
+
+   ```sh
+   sudo install -d -o 1000 -g 1000 -m 700 /var/lib/ekklesia/mail
+   ```
 6. **Configure the proxy:** copy `Caddyfile.example` to `Caddyfile`, and set `EKKLESIA_HOSTNAME`,
    `EKKLESIA_STORAGE_HOSTNAME`, and `EKKLESIA_ACME_EMAIL` in `deploy/.env`. Both hostnames must
    resolve to this host with ports 80 and 443 reachable for HTTP-01, or see [DNS-01](#dns-01).
@@ -2016,8 +2059,11 @@ Never publish the API's port to the host or the Internet. Only the proxy publish
 - **Read-only:** the image was verified under exactly these flags. The API reached `healthy`, and
   the migration and Doctor commands ran. Nothing wrote to `/tmp`, which stays mounted as headroom
   for module code that needs scratch space. The installation, `/home/node` included, is not
-  writable, and neither is module storage, which is mounted read-only. Anything that needs a
-  writable path other than `/tmp` is a defect to report, not to work around.
+  writable, and neither is module storage, which is mounted read-only. The one deliberate
+  exception is Dashboard mail's directory, writable by `api` alone
+  ([ADR 0102](../docs/architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)
+  §10, [ADR 0107](../docs/architecture/decisions/0107-dashboard-mail-settings.md)). Anything else that
+  needs a writable path other than `/tmp` is a defect to report, not to work around.
 
 ### Health
 

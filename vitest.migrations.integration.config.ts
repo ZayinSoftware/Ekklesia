@@ -51,6 +51,7 @@ export default defineConfig({
       "core/tests/installation-store.integration.ts",
       "core/tests/module-lifecycle-store.integration.ts",
       "core/tests/module-configuration-store.integration.ts",
+      "core/tests/mail-transitions.integration.ts",
       "core/tests/module-storage.integration.ts",
       "core/tests/module-storage-traversal.integration.ts",
       "core/tests/module-delivery.integration.ts",
