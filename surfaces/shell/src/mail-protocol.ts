@@ -118,12 +118,16 @@ export interface MailFailure {
   readonly retryAfterSeconds?: number;
 }
 
-/** A refused or failed mail request. Its message is fixed; the page phrases the failure itself. */
+/**
+ * A refused or failed mail request. Its message is fixed; the page phrases the failure itself. It
+ * carries the sanitized failure and nothing else: no cause, so a network error's own message, the
+ * URL it names, or anything a proxy said never travels past this boundary.
+ */
 export class HostMailError extends Error {
   readonly failure: MailFailure;
 
-  constructor(failure: MailFailure, options?: { readonly cause?: unknown }) {
-    super("The request could not be completed.", options);
+  constructor(failure: MailFailure) {
+    super("The request could not be completed.");
     this.name = "HostMailError";
     this.failure = Object.freeze({ ...failure });
     this.stack = `${this.name}: ${this.message}`;
@@ -190,7 +194,8 @@ async function request(
     if (isAbort(error)) {
       throw error;
     }
-    throw new HostMailError({ code: "HOST_REQUEST_FAILED", status: 0 }, { cause: error });
+    // The caught error is dropped, not attached: the boundary promises status and code only.
+    throw new HostMailError({ code: "HOST_REQUEST_FAILED", status: 0 });
   }
   let payload: unknown;
   try {

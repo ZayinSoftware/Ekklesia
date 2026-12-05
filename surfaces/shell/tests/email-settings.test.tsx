@@ -72,9 +72,30 @@ interface ServerOptions {
   /** What a `PUT` answers instead of saving. */
   readonly saveRefusal?: { status: number; code: string };
   /** What the test message answers. */
-  readonly test?: () => Response;
+  readonly test?: () => Response | Promise<Response>;
   /** What `GET` answers instead of the view. */
   readonly read?: () => Response;
+  /**
+   * What happens to the answer of a save, removal, or discard the server has already made: lost on
+   * the way (the request fails), malformed, a server error, or a proxy's own page.
+   */
+  readonly afterCommit?: "lost" | "malformed" | "server-error" | "proxy";
+}
+
+/** An answer to a change the server has already made, as `afterCommit` says it arrives. */
+function committedAnswer(how: ServerOptions["afterCommit"], body: unknown): Response {
+  switch (how) {
+    case "lost":
+      throw new TypeError("Failed to fetch");
+    case "malformed":
+      return new Response("<html>OK</html>", { status: 200 });
+    case "server-error":
+      return json({ code: "INTERNAL_ERROR" }, 500);
+    case "proxy":
+      return new Response("<html>504 Gateway Time-out</html>", { status: 504 });
+    default:
+      return json(body);
+  }
 }
 
 /** A fake API that behaves like the real one where it matters: revisions, and a password no answer
@@ -86,6 +107,8 @@ function server(options: ServerOptions = {}) {
   let status = options.status;
   let pending = options.pending;
   let reads = 0;
+  let held: Promise<void> | undefined;
+  let readsFail = false;
   const requests: { method: string; path: string; body: string | undefined }[] = [];
 
   const view = () => ({
@@ -119,6 +142,8 @@ function server(options: ServerOptions = {}) {
     const body = init?.body === undefined ? undefined : String(init.body);
     requests.push({ body, method, path });
     if (path === "/api/v1/installation/mail" && method === "GET") {
+      if (held) await held;
+      if (readsFail) return json({ code: "INTERNAL_ERROR" }, 500);
       if (options.read) return options.read();
       reads += 1;
       if (pending?.state === "in-progress" && reads > (options.settlesAfter ?? 2)) {
@@ -154,7 +179,7 @@ function server(options: ServerOptions = {}) {
       };
       revision = nextRevision();
       status = undefined;
-      return json(view());
+      return committedAnswer(options.afterCommit, view());
     }
     if (path === "/api/v1/installation/mail" && method === "DELETE") {
       const change = JSON.parse(body ?? "{}") as { revision?: unknown };
@@ -162,12 +187,12 @@ function server(options: ServerOptions = {}) {
       stored = undefined;
       revision = null;
       status = undefined;
-      return json(view());
+      return committedAnswer(options.afterCommit, view());
     }
     if (path === "/api/v1/installation/mail/discard" && method === "POST") {
       pending = undefined;
       status = undefined;
-      return json(view());
+      return committedAnswer(options.afterCommit, view());
     }
     if (path === "/api/v1/installation/mail/test" && method === "POST") {
       return options.test ? options.test() : json({ attempt: CHANGE, result: "accepted" });
@@ -182,6 +207,21 @@ function server(options: ServerOptions = {}) {
     changeElsewhere(next: Stored) {
       stored = next;
       revision = nextRevision();
+    },
+    /** Holds every read until the returned function is called. */
+    holdReads(): () => void {
+      let release = () => undefined as void;
+      held = new Promise<void>((resolve) => {
+        release = () => {
+          held = undefined;
+          resolve();
+        };
+      });
+      return release;
+    },
+    /** Makes every read fail (a server error) until called with `false`. */
+    failReads(fail: boolean) {
+      readsFail = fail;
     },
     writes: () => requests.filter((request) => request.method !== "GET"),
   };
@@ -662,5 +702,231 @@ describe("Settings → Email: the test message", () => {
 
     await click("mail-test-send");
     expect(required("mail-test-refused").textContent).toContain("isn't verified yet");
+  });
+});
+
+/** Nothing on the page can change the settings, or send a test with them. */
+function nothingToChange(): boolean {
+  return (
+    query("mail-form") === null &&
+    query("mail-remove") === null &&
+    query("mail-discard") === null &&
+    query("mail-test-send") === null
+  );
+}
+
+describe("Settings → Email: when it isn't known whether a change was made", () => {
+  const WAYS = ["lost", "malformed", "server-error", "proxy"] as const;
+
+  it.each(
+    WAYS,
+  )("a save whose answer is %s says so, reads the settings again, and offers nothing to change meanwhile", async (how) => {
+    const platform = await renderPage({ afterCommit: how, stored: SAVED });
+
+    await type("host", "relay.example.net");
+    const release = platform.holdReads();
+    await save();
+
+    const outcome = required("mail-outcome").textContent ?? "";
+    expect(outcome).toContain("It isn't known whether your change was saved");
+    expect(outcome).toContain("may have been made");
+    expect(outcome.toLowerCase()).not.toContain("nothing changed");
+    expect(outcome.toLowerCase()).not.toContain("nothing was changed");
+    expect(query("mail-action-failure")).toBeNull();
+    // Until the settings are read again, nothing can be changed or tested on what the page showed.
+    expect(nothingToChange()).toBe(true);
+    expect(platform.writes()).toHaveLength(1);
+
+    await act(async () => {
+      release();
+      await settle();
+    });
+    // The server's settings, as they are: here, the change was made.
+    await eventually(() => query("mail-form") !== null);
+    expect(input("host").value).toBe("relay.example.net");
+    expect(query("mail-test-send")).not.toBeNull();
+    expect(required("mail-action-uncertain").textContent).toContain("Check them");
+    expect(platform.writes()).toHaveLength(1);
+  });
+
+  it.each(
+    WAYS,
+  )("a removal whose answer is %s says so and reads the settings again", async (how) => {
+    const platform = await renderPage({ afterCommit: how, stored: SAVED });
+
+    const release = platform.holdReads();
+    await click("mail-remove");
+    await confirm("mail-remove-dialog", "Remove email settings");
+
+    const outcome = required("mail-outcome").textContent ?? "";
+    expect(outcome).toContain("It isn't known whether the email settings were removed");
+    expect(outcome.toLowerCase()).not.toContain("nothing");
+    expect(query("mail-removed")).toBeNull();
+    expect(nothingToChange()).toBe(true);
+
+    await act(async () => {
+      release();
+      await settle();
+    });
+    await eventually(() => query("mail-form") !== null);
+    expect(required("settings-section-email").textContent).toContain("Set up email");
+    expect(platform.writes()).toHaveLength(1);
+  });
+
+  it.each(
+    WAYS,
+  )("a discard whose answer is %s says so and reads the settings again", async (how) => {
+    const platform = await renderPage({
+      afterCommit: how,
+      pending: { changeId: CHANGE, state: "unresolved" },
+      status: "pending",
+      stored: SAVED,
+    });
+
+    const release = platform.holdReads();
+    await click("mail-discard");
+    await confirm("mail-discard-dialog", "Discard the change");
+
+    const outcome = required("mail-outcome").textContent ?? "";
+    expect(outcome).toContain("It isn't known whether the change was discarded");
+    expect(outcome.toLowerCase()).not.toContain("nothing");
+    expect(query("mail-discarded")).toBeNull();
+    expect(nothingToChange()).toBe(true);
+
+    await act(async () => {
+      release();
+      await settle();
+    });
+    await eventually(() => query("mail-form") !== null);
+    expect(query("mail-status-unresolved")).toBeNull();
+    expect(platform.writes()).toHaveLength(1);
+  });
+
+  it("offers only Retry when the settings can't be read again, and nothing to change until they are", async () => {
+    const platform = await renderPage({ afterCommit: "lost", stored: SAVED });
+
+    platform.failReads(true);
+    await type("host", "relay.example.net");
+    await save();
+
+    expect(required("mail-outcome").textContent).toContain(
+      "It isn't known whether your change was saved",
+    );
+    await eventually(() => query("mail-retry") !== null);
+    expect(nothingToChange()).toBe(true);
+
+    platform.failReads(false);
+    await click("mail-retry");
+    await eventually(() => query("mail-form") !== null);
+    expect(input("host").value).toBe("relay.example.net");
+    expect(platform.writes()).toHaveLength(1);
+  });
+
+  it("still says nothing changed when the server itself refused, before changing anything", async () => {
+    for (const refusal of [
+      { code: "MAIL_WRITE_FAILED", status: 503 },
+      { code: "MAIL_AUDIT_UNAVAILABLE", status: 503 },
+      { code: "INVALID_REQUEST", status: 400 },
+    ]) {
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      await renderPage({ saveRefusal: refusal, stored: SAVED });
+
+      await type("host", "relay.example.net");
+      await save();
+      expect(required("mail-save-failure").textContent, refusal.code).toContain("nothing changed");
+      // The form stays, with what was typed, to try again.
+      expect(input("host").value).toBe("relay.example.net");
+      expect(query("mail-action-uncertain")).toBeNull();
+    }
+  });
+
+  it("doesn't say a test message wasn't sent when its answer is lost", async () => {
+    for (const test of [
+      () => {
+        throw new TypeError("Failed to fetch");
+      },
+      () => new Response("<html>502 Bad Gateway</html>", { status: 502 }),
+      () => new Response("<html>OK</html>", { status: 200 }),
+      () => json({ code: "INTERNAL_ERROR" }, 500),
+    ]) {
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      await renderPage({ stored: SAVED, test });
+
+      await click("mail-test-send");
+      const outcome = required("mail-test-outcome").textContent ?? "";
+      expect(outcome).toContain("It isn't known whether the test message was sent");
+      expect(outcome).toContain("Check your inbox before sending another");
+      expect(outcome).not.toContain("Nothing was sent");
+    }
+  });
+});
+
+describe("Settings → Email: a test message's result belongs to the settings it was sent with", () => {
+  it("clears the last result when the settings change", async () => {
+    await renderPage({ stored: SAVED });
+
+    await click("mail-test-send");
+    expect(required("mail-test-outcome").textContent).toContain("accepted");
+
+    await type("host", "relay.example.net");
+    await save();
+    expect(required("mail-saved").textContent).toContain("Send a test message");
+    expect(required("mail-test-outcome").textContent).toBe("");
+  });
+
+  it("never shows a late answer about earlier settings beside the ones saved since", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const platform = await renderPage({
+      stored: SAVED,
+      test: () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    });
+
+    await click("mail-test-send");
+    expect(required("mail-test-send").textContent).toBe("Sending…");
+    await type("host", "relay.example.net");
+    await save();
+    expect(required("mail-saved")).not.toBeNull();
+
+    await act(async () => {
+      answer(json({ attempt: CHANGE, result: "accepted" }));
+      await settle();
+    });
+    expect(required("mail-test-outcome").textContent).toBe("");
+    expect(container.textContent).not.toContain("accepted the test message");
+    expect(required("mail-test-send").textContent).toBe("Send test message");
+    expect(platform.writes().map((write) => write.method)).toEqual(["POST", "PUT"]);
+  });
+
+  it("doesn't show an answer as being about settings that changed elsewhere while it was sent", async () => {
+    let platform: ReturnType<typeof server> | undefined;
+    platform = await renderPage({
+      stored: SAVED,
+      test: () => {
+        platform?.changeElsewhere({ ...SAVED, host: "relay.example.net" });
+        return json({ attempt: CHANGE, result: "accepted" });
+      },
+    });
+
+    await click("mail-test-send");
+    await eventually(() => query("mail-test-superseded") !== null);
+    expect(required("mail-test-superseded").textContent).toContain("may be about the earlier");
+    expect(container.textContent).not.toContain("accepted the test message");
+    expect(required("mail-test-outcome").textContent).toBe("");
+    // The page now shows the settings as they are.
+    expect(input("host").value).toBe("relay.example.net");
+  });
+
+  it("shows an answer once the settings, read again, are still the ones it was sent with", async () => {
+    const platform = await renderPage({ stored: SAVED });
+
+    await click("mail-test-send");
+    expect(required("mail-test-accepted")).not.toBeNull();
+    const test = platform.requests.findIndex((request) => request.method === "POST");
+    expect(platform.requests.slice(test + 1).map((request) => request.method)).toEqual(["GET"]);
   });
 });

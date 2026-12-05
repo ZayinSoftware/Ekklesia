@@ -1,5 +1,6 @@
-import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -240,5 +241,104 @@ describe("an installed module that does not support this platform", () => {
     ]) {
       expect(after.get(table), table).toBe(digests.get(table));
     }
+  });
+});
+
+/** A module whose id this release reserves, as an earlier release could have installed it. */
+async function installReservedEmailModule(modules: string): Promise<string> {
+  const root = path.join(modules, "email");
+  const marker = path.join(modules, ".email-imported");
+  const files: Record<string, string> = {
+    "dist/server/index.js": `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "x");\nexport default { id: "email", version: "0.1.0" };\n`,
+    "ekklesia.module.json": JSON.stringify({
+      capabilities: [{ id: "email.records", version: "1.0.0" }],
+      compatibility: { moduleSdk: "^0.2.6", platform: "^0.2.6" },
+      entrypoints: { server: "./dist/server/index.js" },
+      id: "email",
+      manifestVersion: 8,
+      name: "Email module",
+      permissions: [
+        { baseline: "restricted", description: "Read records.", id: "email.records.read" },
+      ],
+      version: "0.1.0",
+    }),
+    "package.json": JSON.stringify({
+      ekklesia: { layer: "module" },
+      name: "@example/email",
+      type: "module",
+      version: "0.1.0",
+    }),
+  };
+  for (const [relative, contents] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(root, relative)), { recursive: true });
+    await writeFile(path.join(root, relative), contents);
+  }
+  return marker;
+}
+
+/** Every file in module storage and its contents, so a step that changed any of it is caught. */
+async function moduleStorageDigest(modules: string): Promise<string> {
+  const hash = createHash("sha256");
+  for (const entry of (await readdir(modules, { recursive: true, withFileTypes: true })).sort(
+    (left, right) =>
+      path.join(left.parentPath, left.name).localeCompare(path.join(right.parentPath, right.name)),
+  )) {
+    const full = path.join(entry.parentPath, entry.name);
+    hash.update(`${path.relative(modules, full)}\u0000`);
+    if (entry.isFile()) hash.update(await readFile(full));
+  }
+  return hash.digest("hex");
+}
+
+/**
+ * Upgrade step 3 (deploy/README.md, *Upgrading*; ADR 0102 §5's `upgrade` step 3): the new release's
+ * `validate-modules.js`, run before anything is stopped or migrated. It is given no database: it
+ * reads module storage and nothing else.
+ */
+function upgradePreflight(modules: string) {
+  return spawnSync(
+    "node",
+    [path.join(repositoryRoot, "core", "dist", "cli", "validate-modules.js")],
+    {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: { EKKLESIA_MODULES_DIR: modules, PATH: process.env.PATH ?? "" },
+    },
+  );
+}
+
+describe("an installed module whose id this release reserves (ADR 0107 §1, `email`)", () => {
+  it("is refused by the upgrade preflight before anything stops, runs none of its code, and changes nothing", async () => {
+    // The installation an earlier release runs, with a module it allowed under the id `email`.
+    const { url, modules } = await upgradedInstallation();
+    const before = await schemaSnapshot(url);
+    const digests = await tableDigests(url, before);
+    const marker = await installReservedEmailModule(modules);
+    const storage = await moduleStorageDigest(modules);
+
+    const preflight = upgradePreflight(modules);
+    expect(preflight.status).toBe(1);
+    expect(preflight.stdout).not.toContain("passed");
+    expect(preflight.stderr).toContain(
+      "[MODULE_ID_RESERVED] email (id): Module ID email is reserved for the platform's own pages and routes.",
+    );
+    // Sanitized like every operator command: no stack, and no path of the operator's machine.
+    expect(preflight.stderr).not.toMatch(/^\s+at /mu);
+    expect(preflight.stderr).not.toContain(modules);
+
+    // The preflight is read-only: the module's code never ran, module storage and every row are as
+    // they were, so the earlier release keeps running on them while the operator decides.
+    await expect(readFile(marker)).rejects.toThrow();
+    expect(await moduleStorageDigest(modules)).toBe(storage);
+    expect(await tableDigests(url, before)).toEqual(digests);
+
+    // What the preflight predicts: this release's API refuses the same module, before importing its
+    // code or writing a row. The preflight exists so an operator learns it before step 5, not at it.
+    const error = await refusedStart(url, modules);
+    expect(error.issues.map((issue) => [issue.code, issue.moduleId])).toEqual([
+      ["MODULE_ID_RESERVED", "email"],
+    ]);
+    await expect(readFile(marker)).rejects.toThrow();
+    expect(await tableDigests(url, before)).toEqual(digests);
   });
 });

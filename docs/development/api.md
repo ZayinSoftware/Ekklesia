@@ -1132,8 +1132,11 @@ API gives can confirm that, and only the owner finding the message can.
 Settings → Email (`surfaces/shell/src/browser/EmailSettingsPage.tsx`, through the shell's typed
 client `surfaces/shell/src/mail-protocol.ts`, which parses every answer strictly and refuses one that
 carries a password) shows `accepted` as accepted by the mail server, with a prompt to check the
-inbox, and never as delivered or received. The Settings response lists `email` for the platform
-owner alone, the people these routes admit.
+inbox, and never as delivered or received. A failure the client reports carries only the status,
+the server's code and `Retry-After`, never a caught cause. The page treats a change as possibly made
+unless the server's own refusal says otherwise (no answer, a malformed `2xx`, a `5xx` or a proxy's
+page), and reads the settings again before offering another change. The Settings response lists
+`email` for the platform owner alone, the people these routes admit.
 
 `apps/api/tests/installation-mail-routes.test.ts` covers each answer with fakes;
 `apps/api/tests/installation-mail.integration.ts` runs the real store against two STARTTLS relays.

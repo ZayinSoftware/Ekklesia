@@ -294,4 +294,50 @@ describe("failures", () => {
       status: 200,
     });
   });
+
+  it("carry no caught cause: a network error's message and address stop at the boundary", async () => {
+    const leak = new TypeError("connect ECONNREFUSED 10.0.0.5:443 https://api.internal.example");
+    const unreachable = {
+      apiBaseUrl,
+      fetch: vi.fn(async () => {
+        throw leak;
+      }) as unknown as typeof fetch,
+    };
+    const calls = [
+      () => readInstallationMail(unreachable),
+      () =>
+        saveInstallationMail(unreachable, REVISION, {
+          fromAddress: "office@example.org",
+          host: "smtp.example.org",
+          password: { kind: "set", value: "hunter2-secret" },
+          port: 587,
+          security: "starttls",
+        }),
+      () => removeInstallationMail(unreachable, REVISION),
+      () => discardInstallationMailChange(unreachable, CHANGE),
+      () => sendInstallationMailTest(unreachable),
+    ];
+    for (const call of calls) {
+      const error = await call().then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(HostMailError);
+      const mailError = error as HostMailError;
+      expect(mailError.cause).toBeUndefined();
+      expect("cause" in mailError).toBe(false);
+      expect(mailError.failure).toEqual({ code: "HOST_REQUEST_FAILED", status: 0 });
+      // Nothing the caught error said survives anywhere on what the page receives.
+      const everything = [
+        mailError.message,
+        mailError.stack ?? "",
+        JSON.stringify(mailError),
+        JSON.stringify(mailError.failure),
+        String(mailError),
+      ].join("\n");
+      for (const secret of ["ECONNREFUSED", "10.0.0.5", "api.internal.example", "hunter2"]) {
+        expect(everything).not.toContain(secret);
+      }
+    }
+  });
 });

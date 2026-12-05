@@ -79,11 +79,28 @@ type Outcome =
   | { readonly kind: "saved" }
   | { readonly kind: "removed" }
   | { readonly kind: "discarded" }
-  | { readonly kind: "failed"; readonly copy: FailureCopy };
+  | { readonly kind: "failed"; readonly copy: FailureCopy }
+  /** A change that may or may not have been made: the page read the settings again. */
+  | { readonly kind: "uncertain"; readonly copy: FailureCopy }
+  /** A test message whose answer arrived after the settings changed, so it isn't shown. */
+  | { readonly kind: "test-superseded" };
 
 interface FailureCopy {
   readonly title: string;
   readonly text: string;
+}
+
+type MailAction = "save" | "remove" | "discard";
+
+/** How a failed change reads, and what the page must do about it. */
+interface ActionFailure extends FailureCopy {
+  /**
+   * Read the settings again before anything else can be changed: what the page shows may no longer
+   * be what the server holds.
+   */
+  readonly reload: boolean;
+  /** The change may have been made: the server didn't say whether it was. */
+  readonly uncertain: boolean;
 }
 
 const SECURITY_LABEL: Readonly<Record<MailSecurity, string>> = Object.freeze({
@@ -109,15 +126,33 @@ const NOT_DURABLE: FailureCopy = Object.freeze({
   title: "Nothing was changed",
 });
 
+const UNKNOWN_TITLE: Readonly<Record<MailAction, string>> = Object.freeze({
+  discard: "It isn't known whether the change was discarded",
+  remove: "It isn't known whether the email settings were removed",
+  save: "It isn't known whether your change was saved",
+});
+
+const NOT_DONE: Readonly<Record<MailAction, string>> = Object.freeze({
+  discard: "The change couldn't be discarded, so nothing changed. Try again in a moment.",
+  remove: "The settings couldn't be removed, so nothing changed. Try again in a moment.",
+  save: "The settings couldn't be saved, so nothing changed. Try again in a moment.",
+});
+
 /**
- * How a refused save, removal, or discard reads, and whether the page should read the settings
- * again because what it shows is no longer current.
+ * How a failed save, removal, or discard reads, and whether the page must read the settings again.
+ *
+ * Only an answer the server gives before changing anything says that nothing changed: its own
+ * refusal, with its code. Anything else — no answer at all, a successful status with an answer that
+ * can't be read, a server error, or a status a proxy made up — can follow a change the server already
+ * committed. Those say it isn't known, and the page reads the settings again, showing nothing it
+ * could change until it has.
  */
-function actionFailure(failure: MailFailure): FailureCopy & { readonly reload: boolean } {
+function actionFailure(failure: MailFailure, action: MailAction): ActionFailure {
   switch (failure.code) {
     case "MAIL_REVISION_STALE":
       return {
         reload: true,
+        uncertain: false,
         text: "Someone changed these settings since you opened this page, so yours weren't saved. The page now shows the current settings: check them and try again.",
         title: "The settings changed",
       };
@@ -126,21 +161,39 @@ function actionFailure(failure: MailFailure): FailureCopy & { readonly reload: b
         reload: true,
         text: "Another change is still being finished, so this one wasn't saved. Try again in a moment.",
         title: "Another change is in progress",
+        uncertain: false,
       };
     case "MAIL_CHANGE_UNRESOLVED":
       return {
         reload: true,
         text: "It isn't certain whether the change was saved, so email is off until it's sorted out. See below.",
         title: "The change couldn't be confirmed",
+        uncertain: false,
       };
     case "MAIL_CHANGE_ABANDONED":
       return {
         reload: true,
         text: "The change couldn't be recorded, so nothing changed. Try again in a moment.",
         title: "Nothing was changed",
+        uncertain: false,
       };
     case "MAIL_AUDIT_NOT_DURABLE":
-      return { ...NOT_DURABLE, reload: false };
+      return { ...NOT_DURABLE, reload: false, uncertain: false };
+    // The server's own word that it set the change aside, unmade (ADR 0107 §3).
+    case "MAIL_AUDIT_UNAVAILABLE":
+      return {
+        reload: false,
+        text: "The change couldn't be recorded, so nothing changed. Try again in a moment.",
+        title: "Nothing was changed",
+        uncertain: false,
+      };
+    case "MAIL_WRITE_FAILED":
+      return {
+        reload: false,
+        text: NOT_DONE[action],
+        title: "Nothing was changed",
+        uncertain: false,
+      };
     case "MAIL_DIRECTORY_NOT_READY":
     case "MAIL_MANAGED_ON_SERVER":
     case "MAIL_DASHBOARD_UNAVAILABLE":
@@ -151,13 +204,16 @@ function actionFailure(failure: MailFailure): FailureCopy & { readonly reload: b
         reload: true,
         text: "The page now shows the current state. Check it and try again if you still need to.",
         title: "Nothing was changed",
+        uncertain: false,
       };
   }
+  // Refused at the door, before any route ran.
   if (failure.status === 401) {
     return {
       reload: false,
       text: "You've been signed out. Sign in again to change these settings.",
       title: "Nothing was changed",
+      uncertain: false,
     };
   }
   if (failure.status === 403) {
@@ -165,20 +221,39 @@ function actionFailure(failure: MailFailure): FailureCopy & { readonly reload: b
       reload: false,
       text: "Email settings aren't available to you.",
       title: "Nothing was changed",
+      uncertain: false,
     };
   }
-  // The server's mail folder failed a safety check (ADR 0107 §2).
+  // The server's mail folder failed a safety check (ADR 0107 §2). The page shows where that leaves it.
   if (/^MAIL_(?:DIRECTORY|FILE)_/u.test(failure.code)) {
     return {
       reload: true,
       text: "There's a problem with the server's mail folder. Whoever manages the server can find it in its health check.",
+      title: "Email settings can't be changed right now",
+      uncertain: false,
+    };
+  }
+  // Any other refusal the server itself gave, with its code: it refuses before changing anything.
+  // A timeout (408) can come after the request was taken, so it doesn't count.
+  if (
+    failure.status >= 400 &&
+    failure.status < 500 &&
+    failure.status !== 408 &&
+    failure.code !== "HOST_REQUEST_FAILED" &&
+    failure.code !== "HOST_RESPONSE_INVALID"
+  ) {
+    return {
+      reload: false,
+      text: NOT_DONE[action],
       title: "Nothing was changed",
+      uncertain: false,
     };
   }
   return {
-    reload: false,
-    text: "The settings couldn't be saved, so nothing changed. Try again in a moment.",
-    title: "Nothing was changed",
+    reload: true,
+    text: "The server didn't confirm whether it worked, so the change may have been made. This page reads the settings again and shows them as they are now. Check them before you change anything.",
+    title: UNKNOWN_TITLE[action],
+    uncertain: true,
   };
 }
 
@@ -271,7 +346,11 @@ function testOutcomeCopy(outcome: MailTestOutcome): FailureCopy & {
   }
 }
 
-/** How a refused test message reads: nothing was sent in any of these. */
+/**
+ * How a failed test message reads. The server's own refusals come before anything is sent, so
+ * nothing was. Without one — no answer, one that can't be read, or a server error — the message may
+ * have been sent, and the page says so.
+ */
 function testFailureCopy(failure: MailFailure): FailureCopy {
   if (failure.code === "MAIL_TEST_RATE_LIMITED") {
     const minutes =
@@ -298,12 +377,29 @@ function testFailureCopy(failure: MailFailure): FailureCopy {
   if (failure.code === "MAIL_AUDIT_NOT_DURABLE") {
     return { ...NOT_DURABLE, title: "Nothing was sent" };
   }
+  if (failure.status === 401) {
+    return {
+      text: "You've been signed out. Sign in again to send a test message.",
+      title: "Nothing was sent",
+    };
+  }
+  if (
+    failure.status >= 400 &&
+    failure.status < 500 &&
+    failure.status !== 408 &&
+    failure.code !== "HOST_REQUEST_FAILED" &&
+    failure.code !== "HOST_RESPONSE_INVALID"
+  ) {
+    return { text: "Try again in a moment.", title: "Nothing was sent" };
+  }
+  // Refused before anything was sent: the owner's address couldn't be read, or the attempt couldn't
+  // be recorded (ADR 0107 §5).
+  if (failure.code === "ACCOUNT_READ_FAILED" || failure.code === "MAIL_AUDIT_UNAVAILABLE") {
+    return { text: "Try again in a moment.", title: "Nothing was sent" };
+  }
   return {
-    text:
-      failure.status === 401
-        ? "You've been signed out. Sign in again to send a test message."
-        : "Try again in a moment.",
-    title: "Nothing was sent",
+    text: "The server didn't confirm whether it was sent. Check your inbox before sending another.",
+    title: "It isn't known whether the test message was sent",
   };
 }
 
@@ -374,7 +470,8 @@ function MailSettingsForm(props: {
   readonly config: EkklesiaHostConfig;
   readonly view: InstallationMail;
   readonly onSaved: (view: InstallationMail) => void;
-  readonly onStale: (copy: FailureCopy) => void;
+  /** The save left what the page shows in doubt: it reads the settings again, and this form goes. */
+  readonly onReload: (failure: ActionFailure) => void;
 }): ReactElement {
   const { view } = props;
   const saved = view.settings;
@@ -450,9 +547,9 @@ function MailSettingsForm(props: {
         setErrors({ [field[0]]: field[1] });
         return;
       }
-      const copy = actionFailure(refused);
+      const copy = actionFailure(refused, "save");
       if (copy.reload) {
-        props.onStale(copy);
+        props.onReload(copy);
         return;
       }
       setFailure(copy);
@@ -596,20 +693,56 @@ function MailSettingsForm(props: {
   );
 }
 
-/** The test message: one button, and what came of the last one. */
-function MailTestPanel(props: { readonly config: EkklesiaHostConfig }): ReactElement {
-  const [state, setState] = useState<
-    | { readonly kind: "idle" }
-    | { readonly kind: "sending" }
-    | { readonly kind: "sent"; readonly outcome: MailTestOutcome }
-    | { readonly kind: "refused"; readonly copy: FailureCopy }
-  >({ kind: "idle" });
+type TestState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "sending" }
+  | { readonly kind: "sent"; readonly outcome: MailTestOutcome }
+  | { readonly kind: "refused"; readonly copy: FailureCopy };
+
+/** Which settings the page shows: where they come from and their revision, which never recurs. */
+function settingsBinding(view: InstallationMail): string {
+  return `${view.source}:${view.revision ?? "none"}`;
+}
+
+/**
+ * The test message: one button, and what came of the last one, bound to the settings it was sent
+ * for. The page mounts it afresh for each settings revision it shows (its `key`), so a change of
+ * settings clears the last result and abandons a send still on its way: an answer about earlier
+ * settings is never shown beside later ones. An answer is shown only once the page has read the
+ * settings again and found them still the ones it was sent for.
+ */
+function MailTestPanel(props: {
+  readonly config: EkklesiaHostConfig;
+  readonly binding: string;
+  /** Reads the settings again: false when they are no longer `binding`, and the page moves on. */
+  readonly stillCurrent: (binding: string, signal: AbortSignal) => Promise<boolean>;
+}): ReactElement {
+  const [state, setState] = useState<TestState>({ kind: "idle" });
+  const inFlight = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => inFlight.current?.abort(), []);
   const send = async (): Promise<void> => {
+    inFlight.current?.abort();
+    const controller = new AbortController();
+    inFlight.current = controller;
+    const { binding } = props;
     setState({ kind: "sending" });
+    let answer: TestState;
     try {
-      setState({ kind: "sent", outcome: await sendInstallationMailTest(props.config) });
+      answer = {
+        kind: "sent",
+        outcome: await sendInstallationMailTest(props.config, controller.signal),
+      };
     } catch (error) {
-      setState({ copy: testFailureCopy(failureOf(error)), kind: "refused" });
+      if (controller.signal.aborted) {
+        return;
+      }
+      answer = { copy: testFailureCopy(failureOf(error)), kind: "refused" };
+    }
+    if (controller.signal.aborted || !(await props.stillCurrent(binding, controller.signal))) {
+      return;
+    }
+    if (!controller.signal.aborted) {
+      setState(answer);
     }
   };
   const sentCopy = state.kind === "sent" ? testOutcomeCopy(state.outcome) : undefined;
@@ -690,15 +823,29 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
   const [discarding, setDiscarding] = useState<"asking" | "busy" | undefined>(undefined);
   const outcomeRef = useRef<HTMLDivElement>(null);
   const focusOutcome = useRef(false);
+  // Each read, and each answer that carries the settings, is newer than every read still on its way:
+  // only the newest is shown.
+  const generation = useRef(0);
 
   const refresh = useCallback(async (): Promise<void> => {
+    const mine = ++generation.current;
     try {
       const view = await readInstallationMail(config);
-      setState({ kind: "ready", view });
+      if (mine === generation.current) {
+        setState({ kind: "ready", view });
+      }
     } catch (error) {
-      setState({ kind: failureOf(error).status === 403 ? "denied" : "failed" });
+      if (mine === generation.current) {
+        setState({ kind: failureOf(error).status === 403 ? "denied" : "failed" });
+      }
     }
   }, [config]);
+
+  /** Shows the settings an answer carried. */
+  const adopt = (view: InstallationMail): void => {
+    generation.current += 1;
+    setState({ kind: "ready", view });
+  };
 
   useEffect(() => {
     void refresh();
@@ -732,13 +879,44 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
     setOutcome(next);
   };
 
+  /**
+   * A failed change. When it leaves what the page shows in doubt, the page shows nothing it could
+   * change — no form, removal, discard, or test — until it has read the settings again; a read that
+   * fails leaves only Retry.
+   */
+  const failed = (copy: ActionFailure): void => {
+    show(copy.uncertain ? { copy, kind: "uncertain" } : { copy, kind: "failed" });
+    if (copy.reload) {
+      generation.current += 1;
+      setState({ kind: "loading" });
+      void refresh();
+    }
+  };
+
   const onSaved = (next: InstallationMail): void => {
-    setState({ kind: "ready", view: next });
+    adopt(next);
     show({ kind: "saved" });
   };
-  const onStale = (copy: FailureCopy): void => {
-    show({ copy, kind: "failed" });
-    void refresh();
+
+  // A test's answer stands only for the settings it was sent with. Revisions never recur, so the
+  // same one read again after the answer means the test was sent with it.
+  const stillCurrent = async (binding: string, signal: AbortSignal): Promise<boolean> => {
+    let current: InstallationMail;
+    try {
+      current = await readInstallationMail(config, signal);
+    } catch {
+      // Nothing says they changed: the settings the page shows stand.
+      return !signal.aborted;
+    }
+    if (signal.aborted) {
+      return false;
+    }
+    if (settingsBinding(current) === binding) {
+      return true;
+    }
+    adopt(current);
+    show({ kind: "test-superseded" });
+    return false;
   };
 
   const remove = async (): Promise<void> => {
@@ -747,14 +925,10 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
     }
     setRemoving("busy");
     try {
-      setState({ kind: "ready", view: await removeInstallationMail(config, view.revision) });
+      adopt(await removeInstallationMail(config, view.revision));
       show({ kind: "removed" });
     } catch (error) {
-      const copy = actionFailure(failureOf(error));
-      show({ copy, kind: "failed" });
-      if (copy.reload) {
-        void refresh();
-      }
+      failed(actionFailure(failureOf(error), "remove"));
     }
     setRemoving(undefined);
   };
@@ -765,17 +939,10 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
     }
     setDiscarding("busy");
     try {
-      setState({
-        kind: "ready",
-        view: await discardInstallationMailChange(config, view.pending.changeId),
-      });
+      adopt(await discardInstallationMailChange(config, view.pending.changeId));
       show({ kind: "discarded" });
     } catch (error) {
-      const copy = actionFailure(failureOf(error));
-      show({ copy, kind: "failed" });
-      if (copy.reload) {
-        void refresh();
-      }
+      failed(actionFailure(failureOf(error), "discard"));
     }
     setDiscarding(undefined);
   };
@@ -822,6 +989,20 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
                 {ready
                   ? "It will never be used. Email is on again with the settings below."
                   : "It will never be used. Check the settings below and save them to turn email back on."}
+              </span>
+            </InlineNotice>
+          ) : outcome.kind === "uncertain" ? (
+            <InlineNotice title={outcome.copy.title} tone="warning">
+              <span data-testid="mail-action-uncertain">{outcome.copy.text}</span>
+            </InlineNotice>
+          ) : outcome.kind === "test-superseded" ? (
+            <InlineNotice
+              title="The settings changed while the test message was being sent"
+              tone="info"
+            >
+              <span data-testid="mail-test-superseded">
+                Its result isn't shown, because it may be about the earlier settings, and a message
+                may still arrive. Send another test message to check the settings below.
               </span>
             </InlineNotice>
           ) : (
@@ -945,8 +1126,8 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
               <MailSettingsForm
                 config={config}
                 key={view.revision ?? "new"}
+                onReload={failed}
                 onSaved={onSaved}
-                onStale={onStale}
                 view={view}
               />
             </Panel>
@@ -954,7 +1135,14 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
         </>
       ) : undefined}
 
-      {ready ? <MailTestPanel config={config} /> : undefined}
+      {ready ? (
+        <MailTestPanel
+          binding={settingsBinding(view)}
+          config={config}
+          key={settingsBinding(view)}
+          stillCurrent={stillCurrent}
+        />
+      ) : undefined}
 
       {editable && view?.revision !== null && view?.revision !== undefined ? (
         <Panel title="Remove email settings">

@@ -8,8 +8,10 @@ here is a version number: which release carries a change is decided when it is r
 ## Settings → Email (ADR 0107, slice S5c)
 
 **For operators: check that no installed module is named `email`.** `email` is now a reserved
-module id, and a module with it stops the API from starting (`MODULE_ID_RESERVED`); remove or rename
-it before upgrading. The platform owner now finds **Settings → Email** after Branding: set up the
+module id, and a module with it stops the API from starting (`MODULE_ID_RESERVED`). The upgrade's
+module check (step 3 of *Upgrading* in `deploy/README.md`) names it before anything is stopped; stay
+on the current release until it passes. Changing a module's id does not keep its data: its tables,
+history and settings stay under `email`, so ask the module's author for a supported way forward. The platform owner now finds **Settings → Email** after Branding: set up the
 mail server, port, security, username and password (never shown again once saved) and the sender,
 remove them with a confirmation, and send a test message to their own address, which reports whether
 the mail server **accepted** it, not whether it arrived. Settings the server sets (`EKKLESIA_SMTP_*`)
