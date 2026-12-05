@@ -245,7 +245,9 @@ survives a refresh, a new tab, Back, and Forward) are unchanged from ADR 0063 an
 - **Existing tests** that opened a module without pages and expected a back arrow now assert the
   global navigation, and the deploy smoke's module checks branch on whether the opened module
   declares pages.
-- **Design documentation.** DESIGN.md §4.2–§4.4 and ROADMAP.md live outside this repository; they need
+- **Design documentation.** DESIGN.md §4.2–§4.4 and ROADMAP.md live outside this repository (moved into
+  [`docs/product/`](../../product/README.md) by
+  [#102](https://github.com/ZayinSoftware/Ekklesia/pull/102)); they need
   the changes listed in the pull request: the header is identification, the landing view is the
   first entry with an optional module-provided label (the module's name when none) and optional
   entry icons, and a module with no pages has no module navigation.
