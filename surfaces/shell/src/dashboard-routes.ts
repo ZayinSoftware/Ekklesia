@@ -69,6 +69,7 @@ export const HOST_NAMESPACES = Object.freeze(["api", "assets", "display"] as con
 export const SETTINGS_SECTIONS = Object.freeze([
   "general",
   "branding",
+  "email",
   "accounts",
   "access",
   "displays",
@@ -81,8 +82,8 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 /**
  * Every platform Settings section name, in navigation order (ADR 0061; ADR 0097 §1): the names Core
- * reserves (`RESERVED_SETTINGS_NAMES`), so no module can take one. Accounts and Roles & Access sit
- * after Branding.
+ * reserves (`RESERVED_SETTINGS_NAMES`), so no module can take one. Email follows Branding (ADR 0107
+ * §1), and Accounts and Roles & Access follow Email.
  *
  * **Authorization is not availability** (ADR 0097 §9, §15): the Settings response may authorize a
  * section this build has no page for yet. The Dashboard shows only {@link SETTINGS_SECTIONS}, the
@@ -93,6 +94,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export const SETTINGS_SECTION_NAMES = Object.freeze([
   "general",
   "branding",
+  "email",
   "accounts",
   "access",
   "displays",

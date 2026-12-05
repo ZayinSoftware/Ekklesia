@@ -1026,8 +1026,8 @@ schemes, and corners scale from one `radius.scale` token. Displays stay light.
 **Settings** has its own place in the sidebar
 ([ADR 0061](docs/architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)): a
 landing page at `/settings` that summarises the installation — paired displays, installed modules,
-how the navigation is organized — and links to where each is changed; the platform's General,
-Branding, Displays, Navigation, Discover, and System; and
+how the navigation is organized, whether email is being sent — and links to where each is changed;
+the platform's General, Branding, Email, Displays, Navigation, Discover, and System; and
 each module's settings at `/settings/<module-id>`. Discover is where modules are found and installed
 (`/settings/discover`), with Installed and Updates beneath it (`/settings/discover/installed`,
 `/updates`); configuring a module is its own Settings page. **Settings → Displays** sets up, pairs, and revokes
@@ -1044,6 +1044,15 @@ finger; each finished move is saved once. The sidebar, the collapsed rail (one i
 opens a menu of its modules), and the phone drawer all show the group → module arrangement.
 Groups never change an address, a permission, or a dependency, and whether a group is open is this
 browser's own choice.
+**Settings → Email** ([ADR 0107](docs/architecture/decisions/0107-dashboard-mail-settings.md)), the
+platform owner's alone, sets up how the installation sends email without a restart: the mail server,
+port, security, username, a password that is never shown again once saved, and the sender. Each save
+names the version it was read at, so one person never overwrites another's change unseen; removing
+the settings asks first. Settings the server sets (`EKKLESIA_SMTP_*`) take precedence and are shown
+read-only. A change that couldn't be finished, or settings restored without their record, keep email
+off until the owner discards or confirms them. **Send test message** sends a fixed message to the
+owner's own address, at most 3 an hour, and says whether the mail server **accepted** it, never that
+it arrived.
 **Settings → Roles & Access** ([ADR 0097](docs/architecture/decisions/0097-settings-accounts-and-access.md))
 finds an Account by the exact address it signs in with: each search is recorded and limited, and the
 address stays in the page's memory, never in an address bar, history, or storage. An Account's page

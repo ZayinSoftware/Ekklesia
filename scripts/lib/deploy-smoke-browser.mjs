@@ -758,6 +758,24 @@ check(
 await evaluate(`${selector("add-display-cancel")}.click()`);
 await waitFor(`!${selector("add-display-dialog")}`, "the Add display dialog closing");
 
+// --- Settings → Email (ADR 0107 §1, slice S5c): the owner's, listed right after Branding. Dashboard
+// mail's directory is still as Compose created it here (smoke-deploy.sh prepares it only later), so
+// the page reads that state through the API, in this topology, and offers no form ---------------
+check(
+  await evaluate(
+    `[...document.querySelectorAll('[data-testid^="select-settings-"]')].map((item) => item.dataset.testid).filter((id) => id !== "select-settings-disclosure").slice(0, 3).join() === "select-settings-general,select-settings-branding,select-settings-email"`,
+  ),
+  "the owner's Settings lists Email right after Branding",
+);
+await evaluate(`${selector("select-settings-email")}.click()`);
+check(
+  await waitFor(
+    `location.pathname === "/settings/email" && ${selector("mail-status-not-set-up")} && !${selector("mail-form")}`,
+    "Settings → Email with Dashboard mail's directory not prepared",
+  ),
+  "Settings → Email says email can't be set up until the server's mail folder is prepared",
+);
+
 // --- Settings → Navigation (ADR 0067): the Move menu at the very bottom of the page opens over it,
 // inside the window, and never makes the page any larger ------------------------------------------
 {
