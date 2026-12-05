@@ -66,12 +66,24 @@ shift
 case "$command" in
 # tree <directory>: every entry's type, mode, owner and path, and every file's digest. Left out: the
 # logs, which record each run's output, and the audit directory's contents, which the running audit
-# worker keeps writing.
+# worker keeps writing. Every install run inspects the storage again (ADR 0102 §16) and records when:
+# the inspection, the installation report and the record are digested without that time, so a
+# re-run that changes anything else in them is still seen.
 tree)
   directory="$1"
+  inspected=(storage-encryption.inspection report/installation-report.json installation.json)
   find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -printf '%y %m %u:%g %P\n' | sort
-  find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -type f -print0 |
+  find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -type f \
+    ! -path "$directory/${inspected[0]}" ! -path "$directory/${inspected[1]}" ! -path "$directory/${inspected[2]}" -print0 |
     sort -z | xargs -0 -r sha256sum
+  if [[ -f "$directory/${inspected[0]}" ]]; then
+    printf '%s  %s, after its time\n' "$(tail -n +2 -- "$directory/${inspected[0]}" | sha256sum | cut -d ' ' -f 1)" "${inspected[0]}"
+  fi
+  for file in "${inspected[@]:1}"; do
+    [[ -f "$directory/$file" ]] || continue
+    printf '%s  %s, without its time\n' \
+      "$(jq -S 'del(.storageEncryption.detectedAt)' "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
+  done
   ;;
 
 # shape <directory>: as tree, without digests: what two installations made the same way must share.
@@ -446,6 +458,62 @@ backup-credential-isolated)
   compose_for "$etc" "$instance" run --rm --no-deps -T --entrypoint sh migrate \
     -c 'test -z "${EKKLESIA_BACKUP_DATABASE_URL+set}"' || fail "migrate holds the backup credential."
   echo "ok   neither api, audit, nor migrate holds the backup credential"
+  ;;
+
+# installation-report <etc directory> <state directory> <instance>: the report Doctor reads (ADR 0102
+# §16, S10c). Root's, readable, replaced whole in a directory of its own; exactly the record's last
+# inspection, without the verifications' bookkeeping; no path, storage identity or secret in it. It
+# reaches `migrate` alone, read-only, where Doctor is told where it is.
+installation-report)
+  etc="$1" state="$2" instance="$3" report="$2/report/installation-report.json"
+  [[ "$(stat -c '%a %U:%G' -- "$state/report")" == "755 root:root" ]] || fail "the report's directory is not root's, 755."
+  [[ "$(stat -c '%a %U:%G' -- "$report")" == "644 root:root" ]] || fail "the report is not root's, 644."
+  [[ "$(find "$state/report" -mindepth 1 | wc -l)" == 1 ]] || fail "the report's directory holds more than the report."
+  [[ "$(stat -c '%a %U:%G' -- "$state/storage-encryption.inspection")" == "600 root:root" ]] ||
+    fail "the inspection is not root's alone."
+  jq -e --slurpfile record "$state/installation.json" \
+    '. == {format: "ekklesia-installation-report", version: 1,
+      storageEncryption: ($record[0].storageEncryption | del(.verifications))}' "$report" >/dev/null ||
+    fail "the report is not the record's last inspection."
+  if grep -q -e "$etc" -e "$state" -e sha256 -e /dev/ -- "$report"; then
+    fail "the report holds a path or a storage identity."
+  fi
+  inside="$(compose_for "$etc" "$instance" run --rm --no-deps -T --entrypoint sh migrate -c '
+    cat "$EKKLESIA_INSTALLATION_REPORT_FILE"
+    echo "variable=$EKKLESIA_INSTALLATION_REPORT_FILE"
+    awk "\$2 == \"/run/ekklesia/report\" { print \"mount=\" substr(\$4, 1, 3) }" /proc/mounts
+    if (: >>"$EKKLESIA_INSTALLATION_REPORT_FILE") 2>/dev/null || touch /run/ekklesia/report/other 2>/dev/null; then
+      echo writable
+    fi')" || fail "migrate could not read the report."
+  [[ "$inside" == "$(cat -- "$report")"$'\n'"variable=/run/ekklesia/report/installation-report.json"$'\n'"mount=ro," ]] ||
+    fail "migrate does not see exactly the report, read-only, where its variable says."
+  for service in api audit postgres object-storage; do
+    id="$(compose_for "$etc" "$instance" ps --quiet "$service")"
+    [[ -n "$id" ]] || fail "${service} is not running."
+    wiring="$(docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}{{range .Config.Env}}{{.}} {{end}}' "$id")" ||
+      fail "Docker could not inspect ${service}."
+    if [[ "$wiring" == *"$state/report"* || "$wiring" == *EKKLESIA_INSTALLATION_REPORT_FILE* ]]; then
+      fail "${service} is given the installation report."
+    fi
+  done
+  echo "ok   the report is root's, the record's last inspection, holds no path or storage identity, and reaches migrate alone, read-only"
+  ;;
+
+# before-the-report <etc directory> <state directory>: makes an installation look as one made before
+# S10c does: resources.yaml without the report's mount, the steps whose inputs include that file
+# recorded with other inputs, and no storage-encryption inspection or report.
+before-the-report)
+  etc="${1:?}" state="${2:?}"
+  sed '/^    environment:$/,/^          create_host_path: false$/d' "$etc/resources.yaml" >"$etc/resources.yaml.next"
+  chmod 600 "$etc/resources.yaml.next"
+  mv -f "$etc/resources.yaml.next" "$etc/resources.yaml"
+  ! grep -q EKKLESIA_INSTALLATION_REPORT_FILE "$etc/resources.yaml" || fail "the report's mount is still in resources.yaml."
+  for step in compose data-services services; do
+    printf 'inputs=sha256:%s\n' "$(printf 'before the report: %s' "$step" | sha256sum | cut -d ' ' -f 1)" >"$state/steps/$step"
+  done
+  rm -f -- "$state/report/installation-report.json" "$state/storage-encryption.inspection"
+  rmdir -- "$state/report"
+  echo "ok   the installation now looks as one made before the report"
   ;;
 
 # limits <instance> <service> <memory bytes> <nano CPUs>: the running container's limits.
