@@ -1,10 +1,16 @@
 # 0104: The installer's networking: proxy paths, an installation's own ingress network, host names of its own, and explicit public exposure
 
-- Status: **Proposed** (2026-12-03), in the pull request for ADR 0102 slice S3a, part 1, and amended
-  in the pull requests for part 2a and for §13's exception (design only).
+- Status: **Accepted** (2026-12-05, the maintainer's decision D4). Proposed 2026-12-03 in the pull
+  request for ADR 0102 slice S3a, part 1, and amended in the pull requests for part 2a (#99) and for
+  §13's exception (#100), each of which passed the maintainer's final review.
   - It records the maintainer's decisions on S3 of 2026-12-03 (§1–§3, §6–§10), and of 2026-12-04 on
-    `PROXY=other`, the routing service and the tunnel's origin (§12).
-  - It also records the design S3a implements, for review (§4, §5, §11, §12).
+    `PROXY=other`, the routing service and the tunnel's origin (§12), and on a proxy on another
+    machine (§13).
+  - Its design (§4, §5, §11, §12, §13) was reviewed and approved with those pull requests.
+  - Acceptance marks no part of S3 complete, and waives no outstanding implementation, security
+    verification or acceptance criterion. §13 is an accepted design, not yet built.
+  - Certificate management and DNS-01 (S3b) get an ADR of their own. Any later change to these
+    decisions is made by a reviewed amending or superseding ADR.
 - Date: 2026-12-03; amended 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §7: how its paths are offered,
   checked and reported, and the slicing of S3.
