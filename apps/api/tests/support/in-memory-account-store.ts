@@ -13,6 +13,8 @@ export interface InMemoryAccountPerson {
   readonly userId: string;
   readonly name: string;
   readonly email: string;
+  /** Whether the sign-in address is verified. Defaults to verified, as every signed-in person is. */
+  readonly emailVerified?: boolean;
   readonly preferences?: Partial<AccountPreferences>;
 }
 
@@ -34,11 +36,15 @@ export interface InMemoryAccountStore extends AccountStore {
 export function createInMemoryAccountStore(
   people: readonly InMemoryAccountPerson[] = [],
 ): InMemoryAccountStore {
-  const records = new Map<string, { name: string; email: string; preferences: AccountPreferences }>(
+  const records = new Map<
+    string,
+    { name: string; email: string; emailVerified: boolean; preferences: AccountPreferences }
+  >(
     people.map((person) => [
       person.userId,
       {
         email: person.email,
+        emailVerified: person.emailVerified ?? true,
         name: person.name,
         preferences: { ...DEFAULT_ACCOUNT_PREFERENCES, ...person.preferences },
       },
@@ -60,6 +66,14 @@ export function createInMemoryAccountStore(
       return record
         ? { email: record.email, name: record.name, preferences: { ...record.preferences } }
         : undefined;
+    },
+    async readVerifiedEmail(userId: EkklesiaUserId): Promise<string | undefined> {
+      requestedUserIds.push(userId);
+      if (failure) {
+        throw new AccountStoreError("ACCOUNT_READ_FAILED");
+      }
+      const record = records.get(userId);
+      return record?.emailVerified === true ? record.email : undefined;
     },
     requestedUserIds,
     async updatePreferences(
