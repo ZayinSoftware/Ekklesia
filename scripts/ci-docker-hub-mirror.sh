@@ -17,9 +17,11 @@
 # no credential and needs none; nothing here logs in anywhere.
 #
 # What it covers: every pull the daemon makes, `docker run` and `docker compose` pulls, and builds on
-# the daemon's own builder. What it doesn't: a BuildKit builder running in its own container (the
-# installer's `docker-container` builders) resolves images itself, so the installer's base image
-# still comes from Docker Hub, once per builder.
+# the daemon's own builder. A BuildKit builder running in its own container (the installer's
+# `docker-container` builders) resolves images itself, past the daemon, so this also hands the
+# job's later steps EKKLESIA_TEST_REGISTRY_MIRROR, the mirror's host name. scripts/test-installer.sh
+# then gives the installer's builders the same mirror through buildx's own default BuildKit
+# configuration, and the installer itself is unchanged.
 #
 # Only for a fresh hosted runner, which a job owns alone: it rewrites /etc/docker/daemon.json and
 # restarts the daemon, so it runs before the job starts any container.
@@ -72,3 +74,6 @@ if [[ "$mirrors" != *"${mirror#https://}"* ]]; then
   exit 1
 fi
 echo "Docker Hub pulls ask ${mirror} first, then Docker Hub (daemon mirrors: ${mirrors})."
+
+# For the job's later steps: the installer's BuildKit builders (scripts/test-installer.sh).
+printf 'EKKLESIA_TEST_REGISTRY_MIRROR=%s\n' "${mirror#https://}" >>"$GITHUB_ENV"

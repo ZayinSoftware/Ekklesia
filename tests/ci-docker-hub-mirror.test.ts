@@ -125,4 +125,35 @@ describe("CI pulls Docker Hub images through a mirror (#117)", () => {
     const text = await readFile(script, "utf8");
     expect(text).not.toMatch(/docker\s+login|secrets\.|_TOKEN|PASSWORD/u);
   });
+
+  it("gives the installer's own BuildKit builders the same mirror, in CI only", async () => {
+    // The script hands the mirror's host name to the job's later steps, once it is configured.
+    const text = await readFile(script, "utf8");
+    const handed = text.indexOf(
+      `printf 'EKKLESIA_TEST_REGISTRY_MIRROR=%s\\n' "\${mirror#https://}" >>"$GITHUB_ENV"`,
+    );
+    expect(handed).toBeGreaterThan(text.indexOf("the daemon came back without the mirror"));
+    // The installer suite writes it where buildx looks when the installer creates a builder.
+    const installer = await readFile(
+      path.join(repositoryRoot, "deploy", "ekklesia-install"),
+      "utf8",
+    );
+    expect(installer).toContain('export BUILDX_CONFIG="${etc_root}/.buildx"');
+    const suite = await readFile(path.join(repositoryRoot, "scripts", "test-installer.sh"), "utf8");
+    const block = suite.slice(
+      suite.indexOf('if [[ -n "${EKKLESIA_TEST_REGISTRY_MIRROR:-}" ]]; then'),
+      suite.indexOf(
+        "fi\n",
+        suite.indexOf('if [[ -n "${EKKLESIA_TEST_REGISTRY_MIRROR:-}" ]]; then'),
+      ),
+    );
+    expect(block).toContain('put "${etc_root}/.buildx/buildkitd.default.toml"');
+    expect(block).toContain(`printf '[registry."docker.io"]\\n  mirrors = ["%s"]\\n'`);
+    // Before anything in any part installs: ahead of the first part's block.
+    expect(suite.indexOf(block)).toBeLessThan(suite.indexOf("if runs_part "));
+    // The name is checked before it reaches the file.
+    expect(block.indexOf("=~ ^[a-z0-9]")).toBeLessThan(block.indexOf("put "));
+    // The installer itself reads no mirror setting.
+    expect(installer).not.toMatch(/EKKLESIA_TEST_REGISTRY_MIRROR|mirror\.gcr\.io|buildkitd/u);
+  });
 });
