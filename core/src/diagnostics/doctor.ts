@@ -140,8 +140,12 @@ import {
   skippedAccountIdentifierChecks,
   unavailableAccountIdentifierChecks,
 } from "./account-identifier-checks.js";
+import {
+  type BackupStorageCheckId,
+  backupStorageCheck,
+  unreadableBackupStorageCheck,
+} from "./backup-storage-check.js";
 import { type BuildIdentity, describeBuildIdentity } from "./build-identity.js";
-import { dashboardMailStateCheck, mailRefusalWords } from "./mail-checks.js";
 import {
   type DatabaseRoleCheckId,
   databaseRoleChecks,
@@ -155,6 +159,11 @@ import {
   unavailableEventLogChecks,
 } from "./event-log-checks.js";
 import {
+  type InstallationReportReading,
+  readInstallationReportFile,
+} from "./installation-report.js";
+import { dashboardMailStateCheck, mailRefusalWords } from "./mail-checks.js";
+import {
   type PermissionReviewCheckId,
   permissionReviewCheck,
   permissionReviewLinkOrigin,
@@ -162,21 +171,17 @@ import {
   unreadablePermissionReviewCheck,
 } from "./permission-review-check.js";
 import {
-  type InstallationReportReading,
-  readInstallationReportFile,
-} from "./installation-report.js";
-import {
-  type StorageEncryptionCheckId,
-  storageEncryptionCheck,
-  unreadableStorageEncryptionCheck,
-} from "./storage-encryption-check.js";
-import {
   moduleInventoryCheck,
   type SecurityAuditCheckId,
   securityAuditChecks,
   skippedSecurityAuditChecks,
   unavailableSecurityAuditChecks,
 } from "./security-audit-checks.js";
+import {
+  type StorageEncryptionCheckId,
+  storageEncryptionCheck,
+  unreadableStorageEncryptionCheck,
+} from "./storage-encryption-check.js";
 
 export type DoctorCheckId =
   | "database.transport"
@@ -202,6 +207,7 @@ export type DoctorCheckId =
   | "outbound-email.configuration"
   | "security.encryption"
   | StorageEncryptionCheckId
+  | BackupStorageCheckId
   | SecurityAuditCheckId
   | EventLogCheckId
   | AccountIdentifierCheckId
@@ -2283,17 +2289,20 @@ export async function diagnoseEkklesia(
     }
   }
 
-  // The installer's last recorded inspection of the host's storage (ADR 0102 §16): read from its
-  // report, never measured here, since this process can't see the host's block devices.
+  // The installer's last recorded inspection of the host's storage (ADR 0102 §16) and of the backup
+  // destination (ADR 0103 §3): read from its report, never measured here, since this process can't
+  // see the host's block devices or mounts. The report is read once, for both.
   let storageEncryption: DoctorCheck;
+  let backupStorage: DoctorCheck;
   try {
-    storageEncryption = storageEncryptionCheck(
-      await (dependencies.readInstallationReport ?? readInstallationReportFile)(
-        options.installationReportFile,
-      ),
+    const reading = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
+      options.installationReportFile,
     );
+    storageEncryption = storageEncryptionCheck(reading);
+    backupStorage = backupStorageCheck(reading);
   } catch {
     storageEncryption = unreadableStorageEncryptionCheck();
+    backupStorage = unreadableBackupStorageCheck();
   }
 
   return publishReport([
@@ -2322,6 +2331,7 @@ export async function diagnoseEkklesia(
     mailCheck,
     encryptionActivationCheck(),
     storageEncryption,
+    backupStorage,
     ...auditChecks,
     inventoryCheck,
     ...eventChecks,

@@ -18,7 +18,6 @@ import {
   storageEncryptionSummary,
 } from "../src/diagnostics/index.js";
 import type { EventLogDiagnosis } from "../src/events/log.js";
-import { PASSWORD_LIST_PIN } from "../src/password-list/index.js";
 import {
   type MigrationDatabase,
   type MigrationDatabaseSession,
@@ -37,6 +36,7 @@ import {
   composePlatformPermissionRegistry,
   ModulePermissionCompositionError,
 } from "../src/modules/permissions.js";
+import { PASSWORD_LIST_PIN } from "../src/password-list/index.js";
 import { HEALTHY_SECURITY_AUDIT_DIAGNOSIS } from "./fixtures/security-audit-results.js";
 import { healthyDatabaseRoleDiagnosis } from "./support/database-role-diagnosis-fixture.js";
 
@@ -393,6 +393,7 @@ describe("Ekklesia Doctor diagnostics", () => {
       "outbound-email.configuration",
       "security.encryption",
       "storage.encryption",
+      "backup.storage",
       "audit.store",
       "audit.capture",
       "audit.sealing",

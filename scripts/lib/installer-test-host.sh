@@ -473,8 +473,9 @@ installation-report)
     fail "the inspection is not root's alone."
   jq -e --slurpfile record "$state/installation.json" \
     '. == {format: "ekklesia-installation-report", version: 1,
-      storageEncryption: ($record[0].storageEncryption | del(.verifications))}' "$report" >/dev/null ||
-    fail "the report is not the record's last inspection."
+      storageEncryption: ($record[0].storageEncryption | del(.verifications)),
+      backups: ($record[0].backups | del(.share, .mountUnit))}' "$report" >/dev/null ||
+    fail "the report is not the record's last inspection and backups section."
   if grep -q -e "$etc" -e "$state" -e sha256 -e /dev/ -- "$report"; then
     fail "the report holds a path or a storage identity."
   fi
@@ -496,7 +497,7 @@ installation-report)
       fail "${service} is given the installation report."
     fi
   done
-  echo "ok   the report is root's, the record's last inspection, holds no path or storage identity, and reaches migrate alone, read-only"
+  echo "ok   the report is root's, the record's last inspection and backups section, holds no path or storage identity, and reaches migrate alone, read-only"
   ;;
 
 # before-the-report <etc directory> <state directory>: makes an installation look as one made before
