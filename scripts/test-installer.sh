@@ -436,9 +436,9 @@ installer a-rerun 3 install --answers "${stage}/answers/a.env"
 a_rerun_output="$output"
 after="$(instance_state "$a")"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || fail "the re-run changed something."
-[[ "$(grep -c 'done, and verified again' <<<"$output")" == 14 ]] || fail "the re-run did not verify every step again."
+[[ "$(grep -c 'done, and verified again' <<<"$output")" == 15 ]] || fail "the re-run did not verify every step again."
 expect_output "instance A" "is installed and healthy, but has no initial owner yet"
-pass "every file, mode, owner, digest, container and volume is as it was; all 14 recorded steps verified again, the owner still pending"
+pass "every file, mode, owner, digest, container and volume is as it was; all 15 recorded steps verified again, the owner still pending"
 [[ "$(hrun cat "${etc_root}/${a}/modules")" == selection=0 ]] || fail "A's empty module selection was not recorded explicitly."
 hrun mkdir "${state_root}/${a}/modules/stray"
 installer a-stray-module 1 install --answers "${stage}/answers/a.env"
@@ -532,7 +532,7 @@ expect_output "status" "A void verification never applies again; only a new one 
 fault=storage-encryption:verified
 installer a-confirm-interrupted 137 "${confirm[@]}" --location data --by "B. Operator" --how "Checked again" --replace
 fault=""
-[[ "$(hrun cat "${state_root}/${a}/report/installation-report.json")" == '{"format":"ekklesia-installation-report","version":1}' ]] ||
+[[ "$(hrun cat "${state_root}/${a}/report/installation-report.json")" == '{"format":"ekklesia-installation-report","version":1,"backups":{"destination":"not-configured"}}' ]] ||
   fail "an interrupted transition left a storage-encryption result in the report."
 hrun test -e "${state_root}/${a}/storage-encryption.pending" || fail "an interrupted transition left no mark."
 hrun jq -e '.storageEncryption == null' "${state_root}/${a}/installation.json" >/dev/null ||
@@ -550,13 +550,34 @@ installer a-revoke-again 1 "${confirm[@]}" --location data --revoke
 expect_output "revoking again" "no independent verification of data is recorded; nothing was changed."
 pass "a verification needs the command, a location inspected here, and words within their limits; one is never replaced unasked, never applied over a failed inspection or for another installation, kept void, and revoked only by the command; an interrupted transition leaves the report saying nothing of storage encryption"
 
+step "Backup storage on instance A: no destination yet, so Doctor warns and nothing can be recorded"
+# The mount itself needs systemd and a kernel's SMB client, which this container has not: it is
+# proved on a real kernel by CI `storage-encryption` (scripts/test-backup-share-host.sh), and every
+# rule with systemd stubbed by tests/installer-backup-destination.test.ts.
+output="$a_rerun_output"
+expect_output "the re-run" "==> [15/17] backup-destination: done, and verified again"
+expect_output "the re-run" "Backups not configured"
+hrun jq -e '.backups == {destination: "not-configured"}
+  and ([.steps[] | select(.name == "backup-destination") | .inputs] == ["later"])' \
+  "${state_root}/${a}/installation.json" >/dev/null || fail "the record does not say A has no backup destination."
+installer a-status-backups 0 status --answers "${stage}/answers/a.env"
+expect_output "status" "Backups:       not configured (BACKUP_SHARE=later); Doctor's backup.storage warns until they are."
+backup_confirm=(confirm backup-storage --answers "${stage}/answers/a.env")
+installer a-backup-confirm-none 1 "${backup_confirm[@]}" --protection redundancy --state confirmed --by "A. Operator" --note "Mirrored"
+expect_output "a record without a destination" "has no backup destination yet (BACKUP_SHARE), and a record names only the storage behind it; nothing was recorded."
+installer a-backup-confirm-no-note 64 "${backup_confirm[@]}" --protection redundancy --state confirmed --by "A. Operator"
+installer a-backup-confirm-location 64 "${backup_confirm[@]}" --protection redundancy --location data --state confirmed --by "A. Operator" --note "Mirrored"
+installer a-backup-confirm-revoke-words 64 "${backup_confirm[@]}" --protection redundancy --revoke --note "Mirrored"
+hrun test ! -e "${etc_root}/${a}/backup/protections" || fail "a refused record was kept."
+pass "without a destination the record, status and Doctor say so, and confirm backup-storage records nothing"
+
 step "An installation from before the report: the next run adds it, and recreates no container"
 # What an installation made before S10c holds: resources.yaml without the report's mount, the steps
 # whose inputs include that file recorded with its old inputs, and no inspection or report.
 a_containers="$(instance_state "$a" | grep '^/')"
 host before-the-report "${etc_root}/${a}" "${state_root}/${a}"
 installer a-before-the-report 3 install --answers "${stage}/answers/a.env"
-expect_output "an installation from before the report" "==> [7/16] compose: Compose files"
+expect_output "an installation from before the report" "==> [7/17] compose: Compose files"
 expect_output "an installation from before the report" "Storage encryption: 5 of 5 local locations not confirmed (last recorded inspection)"
 [[ "$(instance_state "$a" | grep '^/')" == "$a_containers" ]] || fail "adding the report recreated or restarted a container."
 host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
@@ -829,7 +850,7 @@ docker restart "ekklesia-${h}-routing-1" >/dev/null
 [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer after its routing service restarted."
 h_before="$(instance_state "$h" "$short_state_root")"
 installer h-again 0 install --answers "${stage}/answers/h.env"
-for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress owner; do
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress backup-destination owner; do
   expect_output "H, again" "${step}: done, and verified again"
 done
 expect_output "H, again" "Local readiness: verified through the routing endpoint."
@@ -943,7 +964,7 @@ output="$(host stub-docker "record-environment=${stage}/docker-environment-b" --
   fail "B's run with A's settings in its environment failed."
 }
 caller_environment=()
-expect_output "a changed limit" "==> [7/16] compose: Compose files"
+expect_output "a changed limit" "==> [7/17] compose: Compose files"
 seen="$(hrun cat "${stage}/docker-environment-b")"
 calls="$(grep -c '^---$' <<<"$seen")"
 ((calls > 10)) || fail "the recording stub saw only ${calls} docker commands."
@@ -1583,7 +1604,7 @@ pass "through the operator's proxy at its address, over verified HTTPS: the Dash
 
 x_before="$(instance_state "$x")"
 installer x-again 0 install --answers "${stage}/answers/x-ca.env"
-for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress owner; do
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress backup-destination owner; do
   expect_output "X, again" "${step}: done, and verified again"
 done
 [[ "$(instance_state "$x")" == "$x_before" ]] || fail "a re-run of X changed its files or containers."

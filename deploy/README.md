@@ -220,8 +220,9 @@ It installs one of two compositions, chosen by `COMPOSITION`:
 It also sets up first use (ADR 0102 §8): the password breach check, the first modules, and the
 initial owner ([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)), and
 how browsers reach the installation ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)):
-no proxy yet, publishing nothing, or a reverse proxy you already run. It sets up no backup: that
-comes with a later slice, and its other commands (`upgrade`, `backup`, and so on) say so.
+no proxy yet, publishing nothing, or a reverse proxy you already run. Of backups, it sets up only
+the destination, an encrypted share ([The backup destination](#the-backup-destination)); the rest
+comes with later slices, and its other commands (`upgrade`, `backup`, and so on) say so.
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
@@ -230,6 +231,8 @@ sudo deploy/ekklesia-install status --instance main
 sudo deploy/ekklesia-install configure --instance main --password-breach-check off
 sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
   --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
+sudo deploy/ekklesia-install confirm backup-storage --instance main --protection redundancy \
+  --state confirmed --by "A. Operator" --note "Two disks, mirrored"
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
 ```
 
@@ -242,7 +245,8 @@ It runs as root on the Docker host, and needs:
 - git;
 - tar, timeout and flock;
 - with a proxy (`PROXY=existing` or `PROXY=other`), iproute2: `ip`, and `ss` for `PROXY=other` with
-  `PRIVATE=yes`.
+  `PRIVATE=yes`;
+- with a backup share (`BACKUP_SHARE`), systemd and cifs-utils.
 
 Run it from a clean git checkout. A checkout with uncommitted changes is refused.
 
@@ -317,6 +321,8 @@ secret.
 | `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository> <SHA-256 of the package>`, and `prerelease` to accept one. Recorded once installed | none |
 | `MODULE_CA_FILE` | A PEM file of the CAs that sign the module repositories' certificates, only for a server with a private CA. Validation stays on | the system's CAs |
 | `LIMIT_<SERVICE>_CPUS`, `LIMIT_<SERVICE>_MEMORY` | One service's limits, such as `LIMIT_OBJECT_STORAGE_MEMORY=1G` ([below](#resource-limits)) | the defaults |
+| `BACKUP_SHARE` | `later`, or the SMB 3 share backups go to, such as `//nas.example.org/backups` ([The backup destination](#the-backup-destination)). Recorded once mounted; an install run never changes it | `later` |
+| `BACKUP_SHARE_CREDENTIALS` | With a share: the path of a file holding the share's own account, `username=`, `password=` and optionally `domain=` lines, root's alone (mode 600 or 400). Copied once; never shown | asked with a share |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -339,6 +345,7 @@ secret.
 | `services` | Starts everything | First boot 8 |
 | `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
+| `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 
@@ -523,6 +530,61 @@ sudo deploy/ekklesia-install confirm storage-encryption --instance main --locati
   apply, until you replace or revoke it. Verifications are kept in
   `<ETC_ROOT>/<instance>/storage-encryption.verifications`.
 
+#### The backup destination
+
+Backups go to a directory you provide off this host ([ADR 0103](../docs/architecture/decisions/0103-backup-responsibility-boundary.md)):
+in 2.5a, an SMB 3 share this host mounts. The installer configures the mount; making the backups
+themselves comes with the next parts of slice S6. `BACKUP_SHARE=later`, the default, configures
+none, and Doctor's `backup.storage` warns until one is configured; a later install run with a share
+configures it.
+
+With a share, the host needs systemd and cifs-utils (`mount.cifs`). The installer:
+
+- **copies the share account's credentials** from `BACKUP_SHARE_CREDENTIALS` into
+  `<ETC_ROOT>/<instance>/backup/share.credentials`, root's, mode 600, once. Use the share's own
+  account, never the storage's administrator: Ekklesia never asks for, keeps or records that
+  credential. Your file may be removed afterwards;
+- **writes a systemd mount unit** for `<STATE_ROOT>/.backup/<instance>` (outside the instance's
+  directories, so discarding them can never reach into the share). It mounts with `vers=3,seal`, so
+  the client requires SMB 3 encryption and refuses a server that won't encrypt, makes the share's
+  files root's alone, and runs nothing from it. It waits for the network, and is enabled with the
+  remote file systems, so it mounts at boot;
+- **reads the encryption back from the live mount**, as the kernel reports it. A share found mounted
+  without it is **refused** and unmounted, and nothing is recorded (ADR 0103 §4);
+- **then records the destination** in `<ETC_ROOT>/<instance>/backup/destination`. From then on an
+  install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out. Until
+  then, a corrected answer simply replaces a share that failed, and `later` removes what it left.
+
+Every install run verifies the unit and the live mount again, and records when it read it. The
+record and the report carry a `backups` section. Doctor's `backup.storage` shows the transport as
+*verified* (a share found mounted without encryption is a **failure**), and each protection below.
+`status` shows the same, read from the live mount.
+
+**The storage's protections are yours** (ADR 0103 §1): who can reach it, deletion protection,
+redundancy, offsite retention, capacity and monitoring. Ekklesia never probes the storage. Record
+what is in place, or known not to be, with your name and a note:
+
+```sh
+sudo deploy/ekklesia-install confirm backup-storage --instance main --protection deletion-protection \
+  --state confirmed --by "A. Operator" --note "Snapshots of the backup share the share's account cannot delete, kept 30 days"
+sudo deploy/ekklesia-install confirm backup-storage --instance main --protection capacity \
+  --state absent --by "A. Operator" --note "No quota on the backup's shared drive" --replace
+sudo deploy/ekklesia-install confirm backup-storage --instance main --protection monitoring --revoke
+```
+
+- **`--protection`** is one of `storage-security` (who and what can reach the storage, its
+  administrator credential, its physical security), `deletion-protection` (the backups survive a
+  deletion or rewrite made with anything this host holds; scheduled snapshots alone are not that),
+  `redundancy`, `offsite-retention` (an offsite copy keeps earlier versions long enough that a
+  deletion isn't simply copied over), `capacity` and `monitoring`.
+- **`--state confirmed`** is reported as *operator-confirmed*; **`absent`** as *known absent*. With
+  no record, a protection is *unverified*. Doctor passes an operator-confirmed protection, labelled
+  as yours and unchecked, and warns about the other two, naming which: never a failure.
+- **A record names only the storage behind this installation's share,** so there must be one. It
+  doesn't expire. When the storage changes, replace it (`--replace`); an existing record is never
+  overwritten without it. `--by` and `--note` are one line of printable ASCII each, at most 120 and
+  500 characters.
+
 #### Discard
 
 `discard` removes the instance's containers, networks, volumes and directories, after you type its
@@ -549,6 +611,8 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   transaction, it takes the migration runner's lock and an exclusive lock on the Account and owner
   tables. Nothing can add an Account or an owner, or start a migration, until PostgreSQL itself is
   removed. A write already under way finishes first, and is then counted.
+- **A backup share is unmounted,** and its unit and empty mount point removed, before the instance's
+  directories are: nothing on the share is touched. It stops if the share can't be unmounted.
 - It keeps the image. Remove it with `docker image rm` once nothing uses it.
 - It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
   could let two runs both believe they hold it.
@@ -1559,8 +1623,11 @@ docker compose run --rm migrations node core/dist/cli/permission-records.js --ac
 
 ### Backups
 
-Slice 6 adds the scheduled backup job and the restore procedure (ADR 0044, Backups). Until then,
-take a `pg_dump`, a copy of every bucket, and a copy of module storage before each upgrade by hand.
+The installer configures the backup destination, an encrypted SMB 3 share, and records its storage's
+protections ([The backup destination](#the-backup-destination); ADR 0102 §11, ADR 0103). The
+backup service, its repositories and recovery keys, the scheduled backup job and restore come with
+the rest of ADR 0102's slices S6 and S8. Until then, take a `pg_dump`, a copy of every bucket, and a
+copy of module storage before each upgrade by hand.
 
 **Restoring with the database roles (ADR 0084 §7).** `pg_dump` carries no roles. Restore in this
 order:

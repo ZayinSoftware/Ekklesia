@@ -518,7 +518,9 @@ jobs:
   # needs root and changes the runner's mounts and swap, which a fresh hosted runner allows. Last, it
   # runs the installer's probe of Docker (slice S10c, and PROXY=other's check, which shares it) against
   # the runner's own Docker: two volumes and a few short containers, which it removes itself; it starts
-  # no stack, so it has no stack to sweep.
+  # no stack, so it has no stack to sweep. Then the backup share's transport (ADR 0103 §4, slice S6a):
+  # the installer's mount unit with real systemd and mount.cifs, against two disposable SMB 3 servers,
+  # one that encrypts and one that does not, which it removes itself.
   # Short, so it is listed last.
   storage-encryption:
     needs: verify
@@ -533,7 +535,10 @@ jobs:
       - name: Install the tools that build the test storage
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs
+          sudo apt-get install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs cifs-utils
 
       - name: Judge real encrypted, plain, layered and memory storage, swap, and Docker's storage
         run: sudo bash scripts/test-storage-encryption-host.sh
+
+      - name: Mount a real SMB 3 backup share only with encryption required, and read it back
+        run: sudo bash scripts/test-backup-share-host.sh

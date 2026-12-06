@@ -180,6 +180,10 @@ Security
     No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE). The installer writes one when it inspects the host; a manual deployment has none.
     Doctor does not examine the host's storage itself.
 
+Backups
+  ○ Backup storage not recorded
+    No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE). The installer writes one with the backup destination it configured; a manual deployment has none.
+
 Security audit
   ○ Security audit skipped
     A successful PostgreSQL connection is required.

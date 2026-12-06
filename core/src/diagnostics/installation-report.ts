@@ -10,8 +10,8 @@ import path from "node:path";
  * reads it is then skipped.
  *
  * **One format.** Each part of the installation the installer reports on is one optional section of
- * this report, validated here: `storageEncryption` (S10) now, and backups (S6) and recovery (S7)
- * later. A new section is added to this file, never as a second report.
+ * this report, validated here: `storageEncryption` (S10), `backups` (S6, ADR 0103 §3), and recovery
+ * (S7) later. A new section is added to this file, never as a second report.
  *
  * **Strict.** The report is read whole or not at all: a wrong format or version, anything larger
  * than {@link INSTALLATION_REPORT_MAX_BYTES}, an unknown key, a missing or repeated location, a
@@ -118,9 +118,65 @@ export interface StorageEncryptionSection {
   readonly summary: StorageEncryptionSummary;
 }
 
+/**
+ * The operator's protections of the backup storage (ADR 0103 §1's right column), in the report's
+ * order. Ekklesia never checks one: each is operator-confirmed, known absent or unverified (§3).
+ */
+export const BACKUP_PROTECTIONS = Object.freeze([
+  "storage-security",
+  "deletion-protection",
+  "redundancy",
+  "offsite-retention",
+  "capacity",
+  "monitoring",
+] as const);
+export type BackupProtectionId = (typeof BACKUP_PROTECTIONS)[number];
+
+/** ADR 0103 §3's states for what only the operator can establish: never `verified`. */
+export type BackupProtectionState = "operator-confirmed" | "known-absent" | "unverified";
+
+/** The operator's own record of a protection: who, when, and a note (ADR 0103 §3). */
+export interface BackupProtectionRecord {
+  readonly recordedAt: string;
+  readonly by: string;
+  readonly note: string;
+}
+
+export interface BackupProtection {
+  readonly id: BackupProtectionId;
+  readonly state: BackupProtectionState;
+  /** Present exactly when the operator recorded one: operator-confirmed or known absent. */
+  readonly record?: BackupProtectionRecord | undefined;
+}
+
+/**
+ * Ekklesia's own transport to the share, as the installer last read it from the live mount: SMB 3
+ * with encryption required by the client, or not, or not mounted.
+ */
+export type BackupTransportState = "encrypted" | "not-encrypted" | "not-mounted";
+
+export interface BackupTransport {
+  readonly state: BackupTransportState;
+  /** When the installer read the live mount, RFC 3339 in UTC. */
+  readonly checkedAt: string;
+}
+
+export type BackupsSection =
+  | { readonly destination: "not-configured" }
+  | {
+      readonly destination: "share";
+      /** Absent until the installer has read the mount. */
+      readonly transport?: BackupTransport | undefined;
+      /** Every protection, each exactly once, in {@link BACKUP_PROTECTIONS}' order. */
+      readonly protections: readonly BackupProtection[];
+    };
+
+export const BACKUP_NOTE_MAX_LENGTH = 500;
+
 export interface InstallationReport {
   readonly version: typeof INSTALLATION_REPORT_VERSION;
   readonly storageEncryption?: StorageEncryptionSection | undefined;
+  readonly backups?: BackupsSection | undefined;
 }
 
 /** Why a report could not be used. Each has one fixed sentence in Doctor; none carries the file's
@@ -145,7 +201,8 @@ export type InstallationReportRule =
   | "location-missing"
   | "result"
   | "confirmation"
-  | "summary";
+  | "summary"
+  | "backups";
 
 export type InstallationReportReading =
   | { readonly kind: "not-configured" }
@@ -213,7 +270,11 @@ function timestamp(value: unknown): string {
 const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /** An operator's own words: one trimmed line of printable text, within a length. */
-function operatorText(value: unknown, maximum: number): string {
+function operatorText(
+  value: unknown,
+  maximum: number,
+  rule: InstallationReportRule = "confirmation",
+): string {
   if (
     typeof value !== "string" ||
     value.length === 0 ||
@@ -221,7 +282,7 @@ function operatorText(value: unknown, maximum: number): string {
     value.trim() !== value ||
     UNPRINTABLE.test(value)
   ) {
-    invalid("confirmation");
+    invalid(rule);
   }
   return value;
 }
@@ -341,6 +402,68 @@ function storageEncryptionSection(value: unknown): StorageEncryptionSection {
 /**
  * Validates a parsed report. Throws nothing: an unusable report is a reading, with a fixed reason.
  */
+/** One protection: its id in the report's order, and the operator's record exactly when there is one. */
+function backupProtection(value: unknown, expected: BackupProtectionId): BackupProtection {
+  if (!isRecord(value) || value.id !== expected) invalid("backups");
+  const state = oneOf(value.state, ["operator-confirmed", "known-absent", "unverified"], "backups");
+  if (state === "unverified") {
+    if (Object.keys(value).length !== 2) invalid("backups");
+    return Object.freeze({ id: expected, state });
+  }
+  const entry = exactObject(value, ["id", "state", "recordedAt", "by", "note"]);
+  let recordedAt: string;
+  try {
+    recordedAt = timestamp(entry.recordedAt);
+  } catch {
+    invalid("backups");
+  }
+  return Object.freeze({
+    id: expected,
+    state,
+    record: Object.freeze({
+      recordedAt,
+      by: operatorText(entry.by, CONFIRMATION_BY_MAX_LENGTH, "backups"),
+      note: operatorText(entry.note, BACKUP_NOTE_MAX_LENGTH, "backups"),
+    }),
+  });
+}
+
+function backupsSection(value: unknown): BackupsSection {
+  if (!isRecord(value)) invalid("structure");
+  if (value.destination === "not-configured") {
+    exactObject(value, ["destination"]);
+    return Object.freeze({ destination: "not-configured" });
+  }
+  if (value.destination !== "share") invalid("backups");
+  const section = exactObject(value, ["destination", "protections"], ["transport"]);
+  let transport: BackupTransport | undefined;
+  if (section.transport !== undefined) {
+    const entry = exactObject(section.transport, ["state", "checkedAt"]);
+    const state = oneOf(entry.state, ["encrypted", "not-encrypted", "not-mounted"], "backups");
+    let checkedAt: string;
+    try {
+      checkedAt = timestamp(entry.checkedAt);
+    } catch {
+      invalid("backups");
+    }
+    transport = Object.freeze({ state, checkedAt });
+  }
+  if (
+    !Array.isArray(section.protections) ||
+    section.protections.length !== BACKUP_PROTECTIONS.length
+  ) {
+    invalid("backups");
+  }
+  const protections = BACKUP_PROTECTIONS.map((id, index) =>
+    backupProtection((section.protections as unknown[])[index], id),
+  );
+  return Object.freeze({
+    destination: "share",
+    ...(transport === undefined ? {} : { transport }),
+    protections: Object.freeze(protections),
+  });
+}
+
 export function parseInstallationReport(value: unknown): InstallationReportReading {
   try {
     if (!isRecord(value) || value.format !== INSTALLATION_REPORT_FORMAT) {
@@ -349,7 +472,7 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
     if (value.version !== INSTALLATION_REPORT_VERSION) {
       throw new InvalidReport("unsupported-version");
     }
-    const report = exactObject(value, ["format", "version"], ["storageEncryption"]);
+    const report = exactObject(value, ["format", "version"], ["storageEncryption", "backups"]);
     return Object.freeze({
       kind: "read",
       report: Object.freeze({
@@ -357,6 +480,7 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
         ...(report.storageEncryption === undefined
           ? {}
           : { storageEncryption: storageEncryptionSection(report.storageEncryption) }),
+        ...(report.backups === undefined ? {} : { backups: backupsSection(report.backups) }),
       }),
     });
   } catch (error) {

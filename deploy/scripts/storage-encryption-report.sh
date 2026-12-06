@@ -5,7 +5,10 @@
 # operator recorded. The installer runs it; it reads two files, writes nothing, and asks nothing of
 # the host. Doctor reads the report it prints (core/src/diagnostics/installation-report.ts).
 #
-#   bash scripts/storage-encryption-report.sh INSPECTION [VERIFICATIONS]
+#   bash scripts/storage-encryption-report.sh [--backup-share] INSPECTION [VERIFICATIONS]
+#
+# --backup-share says the installation has a backup share configured (slice S6a). The share is never
+# inspected from this host: it is reported as not local, and never counted. Without it, there is none.
 #
 # INSPECTION is what the installer kept of its last inspection. Its header, in this order:
 #
@@ -77,9 +80,14 @@ readonly BY_MAX=120
 readonly HOW_MAX=500
 
 usage() {
-  echo "Usage: storage-encryption-report.sh INSPECTION [VERIFICATIONS]" >&2
+  echo "Usage: storage-encryption-report.sh [--backup-share] INSPECTION [VERIFICATIONS]" >&2
   exit 64
 }
+backup_share=not-configured
+if [[ "${1-}" == --backup-share ]]; then
+  backup_share=not-local
+  shift
+fi
 (($# == 1 || $# == 2)) || usage
 inspection_file="$1"
 verifications_file="${2:-}"
@@ -231,9 +239,9 @@ for id in "${INSPECTED[@]}"; do
     judged_of["$id"]=0
   fi
 done
-# Backups come with ADR 0102 S6; until then there is no share to report.
+# The backup share holds only encrypted backups, and is never inspected from here (ADR 0102 S6).
 result_of[backup-share]=cannot-be-confirmed
-detail_of[backup-share]=not-configured
+detail_of[backup-share]="$backup_share"
 identity_of[backup-share]=-
 
 # --- The operator's verifications ----------------------------------------------------------------

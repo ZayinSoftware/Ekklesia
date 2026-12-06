@@ -97,7 +97,22 @@ const RULES: Readonly<Record<InstallationReportRule, string>> = Object.freeze({
   confirmation:
     "An operator confirmation is not valid, or is not on an independently verified location, or is newer than the inspection.",
   summary: "Its summary is not the weakest of its locations' results.",
+  backups: "Its backups section does not follow its format.",
 });
+
+/**
+ * Why a configured installation report could not be used, in fixed sentences: no path, contents or
+ * raw error. Every check that reads the report says the same.
+ */
+export function installationReportProblemDetails(
+  reading: Extract<InstallationReportReading, { kind: "unreadable" }>,
+): readonly string[] {
+  return Object.freeze([
+    PROBLEMS[reading.problem],
+    ...(reading.rule === undefined ? [] : [RULES[reading.rule]]),
+    "Nothing in it is shown or relied on.",
+  ]);
+}
 
 const SUMMARIES: Readonly<Record<StorageEncryptionSummary, string>> = Object.freeze({
   confirmed: "confirmed",
@@ -153,11 +168,7 @@ export function storageEncryptionCheck(reading: InstallationReportReading): Stor
     });
   }
   if (reading.kind === "unreadable") {
-    return unusable([
-      PROBLEMS[reading.problem],
-      ...(reading.rule === undefined ? [] : [RULES[reading.rule]]),
-      "Nothing in it is shown or relied on.",
-    ]);
+    return unusable(installationReportProblemDetails(reading));
   }
   const section = reading.report.storageEncryption;
   if (section === undefined) {

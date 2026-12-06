@@ -32,7 +32,10 @@ const OTHER_HOST = `sha256:${"e".repeat(64)}`;
 const DISK = `sha256:${"a".repeat(64)}`;
 const OTHER_DISK = `sha256:${"b".repeat(64)}`;
 const SWAP = `sha256:${"c".repeat(64)}`;
-const EMPTY_REPORT = '{"format":"ekklesia-installation-report","version":1}';
+// The report with nothing of storage encryption in it: since S6a, every report also has its backups
+// section, which says nothing is configured here.
+const EMPTY_REPORT =
+  '{"format":"ekklesia-installation-report","version":1,"backups":{"destination":"not-configured"}}';
 const PROJECT = "ekklesia-main";
 const VOLUMES = [`${PROJECT}_postgres-data`, `${PROJECT}_object-storage-data`];
 const POSTGRES_IMAGE = `postgres:18.4-alpine3.24@sha256:${"f".repeat(64)}`;
