@@ -609,6 +609,18 @@ describe("the release workflow's own invocation", () => {
 });
 
 describe("the maintainer's attended inspection (ADR 0108 §9)", () => {
+  // Staged as a later release is: by the release job's trusted publishing (the bootstrap token is
+  // revoked above).
+  beforeAll(() => {
+    for (const name of NAMES) {
+      shim.setTrustedPublisher(name, {
+        environment: "release",
+        repository: REPOSITORY,
+        workflow: "release.yml",
+      });
+    }
+  });
+
   /** npm as the maintainer, signed in to the registry with their own configuration. */
   async function maintainerSession() {
     const home = await temporary("ekklesia-maintainer-");
@@ -623,7 +635,10 @@ describe("the maintainer's attended inspection (ADR 0108 §9)", () => {
   it("lists and downloads with the real npm, says what to approve or reject, and decides nothing", async () => {
     const version = "1.4.0";
     const directory = await syntheticTrain(version);
-    const evidence = await stage(directory, version);
+    const evidence = await stage(directory, version, {
+      auth: { kind: "oidc" } as NpmAuth,
+      environment: releaseJob(),
+    });
     const npm = await maintainerSession();
     const before = writes();
 
