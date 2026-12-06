@@ -837,6 +837,53 @@ describe("staging", () => {
     expect(new Set(staged).size).toBe(9);
   });
 
+  it("records the run that staged each package, keeps it on resume, and refuses a malformed one", async () => {
+    const { directory, options, registry } = await stagingSetup();
+    const inRun = (id: string, attempt: string) => ({
+      ...options,
+      environment: { ...options.environment, GITHUB_RUN_ATTEMPT: attempt, GITHUB_RUN_ID: id },
+    });
+    const kept: StagingEvidence[] = [];
+    await stagePackageTrain({
+      ...inRun("26312671957", "1"),
+      hooks: {
+        beforeStage: (_name, index) => {
+          if (index === 2) throw new Error("runner lost");
+        },
+        evidence: (value) => void kept.push(value),
+      },
+    }).catch(() => undefined);
+    const left = kept.at(-1) as StagingEvidence;
+    expect(left.packages.map((entry) => entry.run)).toEqual([
+      { attempt: "1", id: "26312671957" },
+      { attempt: "1", id: "26312671957" },
+    ]);
+    // The first was approved meanwhile; a later run of the release stages the rest.
+    await registry.publishTrain(directory, (name) => name === "@ekklesia/contracts");
+    const resumed = await stagePackageTrain({ ...inRun("26312700000", "2"), evidence: left });
+    expect(resumed.packages.map((entry) => entry.run?.id)).toEqual([
+      "26312671957",
+      "26312671957",
+      ...ORDER.slice(2).map(() => "26312700000"),
+    ]);
+    expect(resumed.packages[0]).toMatchObject({ run: { attempt: "1" }, state: "published" });
+
+    for (const [id, attempt] of [
+      ["26312671957", undefined],
+      ["0", "1"],
+      ["12a", "1"],
+      ["1", "-1"],
+    ] as const) {
+      const environment: Record<string, string> = { PATH: process.env.PATH ?? "" };
+      if (id !== undefined) environment.GITHUB_RUN_ID = id;
+      if (attempt !== undefined) environment.GITHUB_RUN_ATTEMPT = attempt;
+      await expect(
+        stagePackageTrain({ ...options, environment }),
+        `${id} ${attempt}`,
+      ).rejects.toMatchObject({ code: "INVALID_OPTIONS" });
+    }
+  });
+
   it("stages again only a package the maintainer rejected and names", async () => {
     const { npm, options } = await stagingSetup();
     const first = await stagePackageTrain(options);
@@ -892,6 +939,24 @@ describe("staging", () => {
         ...good,
         packages: good.packages.map((entry, index) =>
           index === 0 ? { ...entry, state: "approved" } : entry,
+        ),
+      },
+      malformedRun: {
+        ...good,
+        packages: good.packages.map((entry, index) =>
+          index === 0 ? { ...entry, run: { attempt: "1", id: "1; rm -rf /" } } : entry,
+        ),
+      },
+      runWithExtraFields: {
+        ...good,
+        packages: good.packages.map((entry, index) =>
+          index === 0 ? { ...entry, run: { attempt: "1", id: "2", repository: "x/y" } } : entry,
+        ),
+      },
+      runWithoutStage: {
+        ...good,
+        packages: good.packages.map((entry, index) =>
+          index === 0 ? { ...entry, run: { attempt: "1", id: "2" }, stageId: undefined } : entry,
         ),
       },
     };

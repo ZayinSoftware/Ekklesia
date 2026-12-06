@@ -693,6 +693,35 @@ export interface StagedPackage {
   readonly state: StagedState;
   /** Set when this release staged it; kept once the version is published. */
   readonly stageId?: string;
+  /** The GitHub Actions run that staged it, kept with the stage ID. The provenance npm makes names
+   * that run, and `scripts/verify-provenance.ts` requires it to (ADR 0108 §6). Absent only outside
+   * GitHub Actions, where nothing makes provenance. */
+  readonly run?: StagingRun;
+}
+
+/** A GitHub Actions run, by its numeric ID and attempt, as `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`
+ * state them. */
+export interface StagingRun {
+  readonly id: string;
+  readonly attempt: string;
+}
+
+const RUN_NUMBER = /^[1-9]\d{0,19}$/u;
+
+/** The run this process belongs to, or nothing outside GitHub Actions. */
+export function stagingRun(
+  environment: Readonly<Record<string, string | undefined>>,
+): StagingRun | undefined {
+  const id = environment.GITHUB_RUN_ID;
+  const attempt = environment.GITHUB_RUN_ATTEMPT;
+  if (id === undefined && attempt === undefined) return undefined;
+  if (!RUN_NUMBER.test(id ?? "") || !RUN_NUMBER.test(attempt ?? "")) {
+    throw new PublicationError(
+      "INVALID_OPTIONS",
+      "GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT must both be run numbers, or both be unset.",
+    );
+  }
+  return { attempt: attempt as string, id: id as string };
 }
 
 /** Which packages this release staged, and which are published: kept in the release's draft. */
@@ -771,6 +800,16 @@ export function evidenceProblems(
     }
     if (entry.state === "staged" && entry.stageId === undefined) {
       problems.push(`The earlier evidence says ${name} is staged, but not by which stage.`);
+    }
+    if (
+      entry.run !== undefined &&
+      (!isRecord(entry.run) ||
+        Object.keys(entry.run).sort().join(",") !== "attempt,id" ||
+        !RUN_NUMBER.test(String(entry.run.id)) ||
+        !RUN_NUMBER.test(String(entry.run.attempt)) ||
+        entry.stageId === undefined)
+    ) {
+      problems.push(`The earlier evidence for ${name} names its staging run wrongly.`);
     }
   }
   return problems;
@@ -923,6 +962,7 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
     for (const entry of (options.evidence as StagingEvidence).packages)
       earlier.set(entry.name, entry);
   }
+  const run = stagingRun(options.environment ?? process.env);
   const restage = new Set(options.restage ?? []);
   for (const name of restage) {
     if (!train.packages.some((local) => local.entry.name === name)) {
@@ -969,6 +1009,7 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
           state: "published",
           version,
           ...(before?.stageId === undefined ? {} : { stageId: before.stageId }),
+          ...(before?.stageId === undefined || before.run === undefined ? {} : { run: before.run }),
         });
         log(`${name}@${version}: published with the sealed bytes`);
         await options.hooks?.evidence?.(evidence());
@@ -1012,7 +1053,14 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
           `Staging ${name}@${version} from ${local.entry.file} failed${error.failure.summary ? `: ${error.failure.summary}` : "."}`,
         );
       }
-      packages.set(name, { integrity, name, stageId, state: "staged", version });
+      packages.set(name, {
+        integrity,
+        name,
+        stageId,
+        state: "staged",
+        version,
+        ...(run === undefined ? {} : { run }),
+      });
       log(`${name}@${version}: staged as ${stageId}`);
       await options.hooks?.evidence?.(evidence());
     }
