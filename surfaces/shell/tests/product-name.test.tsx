@@ -4,9 +4,12 @@ import { fileURLToPath } from "node:url";
 import type { ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BrandingSettingsPage } from "../src/browser/BrandingSettingsPage.js";
 import { ForgotPasswordForm } from "../src/browser/ForgotPasswordForm.js";
+import { GeneralSettingsPage } from "../src/browser/GeneralSettingsPage.js";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory } from "../src/browser/host-history.js";
+import type { SharedIdentity } from "../src/browser/identity-settings.js";
 import { LoginForm } from "../src/browser/LoginForm.js";
 import { ResetPasswordForm } from "../src/browser/ResetPasswordForm.js";
 import { ShellBrand } from "../src/browser/ShellNavigation.js";
@@ -15,6 +18,7 @@ import {
   VerificationNotice,
   VerificationResult,
 } from "../src/browser/VerificationScreens.js";
+import { NEUTRAL_PRESENTATION, SIDEBAR_CHOICES } from "../src/installation-protocol.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
 /**
@@ -197,7 +201,7 @@ describe("the shell's own text never names the product", () => {
   });
 });
 
-describe("every screen before sign-in, with no name configured", () => {
+describe("every screen before sign-in, and the identity's own Settings, with no name configured", () => {
   const apiBaseUrl = "https://church.example.test";
   let container: HTMLDivElement;
   let root: Root;
@@ -232,6 +236,12 @@ describe("every screen before sign-in, with no name configured", () => {
 
   const nothing = (): void => undefined;
   const resolved = async (): Promise<void> => undefined;
+  /** A page shown on its own: no shell around it, and so no change whose outcome is unknown. */
+  const standalone: SharedIdentity = {
+    check: { id: 0, state: undefined },
+    reconcile: nothing,
+    seen: nothing,
+  };
 
   it("the sign-in screen says Sign in", async () => {
     const text = await show(
@@ -309,10 +319,49 @@ describe("every screen before sign-in, with no name configured", () => {
     expect(titles.filter((title) => NAME_AS_A_WORD.test(title))).toEqual([]);
   });
 
-  it("the sidebar's identity slot shows no name", async () => {
-    await show(<ShellBrand />);
+  it("Settings → General and Branding, before a name or a logo is set", async () => {
+    const config = {
+      apiBaseUrl,
+      fetch: (async () =>
+        Response.json({
+          logo: null,
+          logoRevision: 0,
+          name: null,
+          nameRevision: 0,
+          sidebar: "name",
+          sidebarRevision: 0,
+        })) as unknown as typeof fetch,
+    };
+    const back = { href: "/settings", label: "Back to Settings", onBack: nothing };
+    const history = createMemoryHostHistory("/settings/branding");
 
-    expect(container.querySelector('[data-testid="shell-brand"]')).not.toBeNull();
-    expect(container.textContent).toBe("");
+    await show(<GeneralSettingsPage back={back} config={config} identity={standalone} />);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(container.querySelector('[data-testid="general-name"]')).not.toBeNull();
+    expectNeutral(container.textContent ?? "");
+
+    await show(
+      <BrandingSettingsPage back={back} config={config} history={history} identity={standalone} />,
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(container.querySelector('[data-testid="branding-sidebar"]')).not.toBeNull();
+    expectNeutral(container.textContent ?? "");
+  });
+
+  it("the sidebar shows no identity card, whatever its choice", async () => {
+    for (const sidebar of SIDEBAR_CHOICES) {
+      for (const collapsed of [false, true]) {
+        await show(
+          <ShellBrand collapsed={collapsed} presentation={{ ...NEUTRAL_PRESENTATION, sidebar }} />,
+        );
+
+        expect(container.querySelector('[data-testid="shell-brand"]'), sidebar).toBeNull();
+        expect(container.textContent, sidebar).toBe("");
+      }
+    }
   });
 });

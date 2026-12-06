@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { HostAuthError, type HostSignInCredentials } from "../auth-protocol.js";
-import { AuthCard, authStyles } from "./AuthCard.js";
+import { AuthCard, type AuthIdentity, authStyles } from "./AuthCard.js";
 
 export interface LoginFormProps {
   readonly onAuthenticate: (
@@ -22,6 +22,8 @@ export interface LoginFormProps {
    * it — it is never learned from a response.
    */
   readonly onEmailNotVerified: (email: string) => void;
+  /** The church's name and logo: "Sign in to <name>", or "Sign in" when none is set. */
+  readonly identity?: AuthIdentity | undefined;
 }
 
 /** Host-owned email/password sign-in. Modules never render or call this component. */
@@ -111,7 +113,13 @@ export function LoginForm(props: LoginFormProps): ReactElement {
   };
 
   return (
-    <AuthCard heading="Sign in" headingId="ekklesia-login-heading" testId="host-login">
+    <AuthCard
+      heading={props.identity?.name ? `Sign in to ${props.identity.name}` : "Sign in"}
+      headingId="ekklesia-login-heading"
+      identity={props.identity}
+      nameInHeading
+      testId="host-login"
+    >
       <p style={authStyles.introduction}>Use your existing account.</p>
       <form aria-busy={pending} onKeyDown={submitOnEnter} onSubmit={submit} style={authStyles.form}>
         <label style={authStyles.field}>

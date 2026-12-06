@@ -1,10 +1,12 @@
 import { type ReactElement, useState } from "react";
-import { AuthCard, authStyles, useSingleSubmission } from "./AuthCard.js";
+import { AuthCard, type AuthIdentity, authStyles, useSingleSubmission } from "./AuthCard.js";
 
 export interface ForgotPasswordFormProps {
   /** Resolves for every syntactically valid address. See `requestPasswordReset`. */
   readonly onRequestReset: (email: string, signal: AbortSignal) => Promise<void>;
   readonly onReturnToSignIn: () => void;
+  /** The church's name and logo, shown above the heading whenever set (ADR 0102 §9). */
+  readonly identity?: AuthIdentity | undefined;
 }
 
 /**
@@ -25,6 +27,7 @@ export function ForgotPasswordForm(props: ForgotPasswordFormProps): ReactElement
   if (submitted) {
     return (
       <AuthCard
+        identity={props.identity}
         heading="Check your email"
         headingId="ekklesia-forgot-sent-heading"
         testId="host-forgot-password-sent"
@@ -47,6 +50,7 @@ export function ForgotPasswordForm(props: ForgotPasswordFormProps): ReactElement
 
   return (
     <AuthCard
+      identity={props.identity}
       heading="Reset your password"
       headingId="ekklesia-forgot-heading"
       testId="host-forgot-password"

@@ -17,8 +17,10 @@ import type {
   DashboardNavigationGroup,
   DashboardSettings,
 } from "../host-protocol.js";
+import type { InstallationPresentation } from "../installation-protocol.js";
 import { moduleDestination, resolveModuleRoute } from "../module-navigation.js";
 import { parseReturnTarget } from "../return-target.js";
+import { sidebarBrand } from "./branding.js";
 import { DashboardLink } from "./DashboardLink.js";
 import type { HostHistory } from "./host-history.js";
 import { EntryIcon, GroupIcon, ModuleIcon } from "./module-icon.js";
@@ -51,17 +53,50 @@ export function controlHeight(presentation: NavigationPresentation): string {
 }
 
 /**
- * The identity slot at the top of the navigation (ADR 0058).
+ * The church's identity card at the top of the navigation (ADR 0058, ADR 0102 §9, DESIGN.md §4.2):
+ * its name, its logo, or both, as Settings → Branding chooses.
  *
- * Empty until the installation's own branding fills it with the church's name, its logo, or both
- * (ADR 0102 §9, DESIGN.md §2.1, §4.2). The platform has no mark of its own to show here, and the
- * product's name never appears: an installation that has not set its own shows nothing (ADR 0046).
- * It is one component with no configuration on purpose: the branding Settings work owns what goes
- * here and where it comes from, and replaces this component's body rather than undoing a
- * configuration model invented early. It is not a heading; each page's own title is.
+ * When there is nothing to show — the choice is `hidden`, or nothing it would show is set — there is
+ * no card at all: nothing is rendered, so it takes no space, and the platform puts no mark or name of
+ * its own in its place (ADR 0046). On the collapsed rail only a logo fits. The logo is only ever an
+ * image (ADR 0102 §9), and one that fails to load, because it was replaced since this page read it,
+ * is dropped rather than shown broken. It is not a heading; each page's own title is.
  */
-export function ShellBrand(): ReactElement {
-  return <div className="ek-shell-brand" data-testid="shell-brand" />;
+export function ShellBrand(props: {
+  readonly presentation: InstallationPresentation;
+  readonly collapsed: boolean;
+}): ReactElement | null {
+  const [brokenLogo, setBrokenLogo] = useState<string | undefined>(undefined);
+  const brand = sidebarBrand(props.presentation, props.collapsed);
+  const logoUrl = brand?.logoUrl !== brokenLogo ? brand?.logoUrl : undefined;
+  const name = brand?.name;
+  if (logoUrl === undefined && name === undefined) {
+    return null;
+  }
+  return (
+    <div
+      className="ek-shell-brand"
+      data-brand={logoUrl === undefined ? "name" : name === undefined ? "logo" : "both"}
+      data-testid="shell-brand"
+    >
+      {logoUrl === undefined ? undefined : (
+        <img
+          // Beside the name, the logo repeats it; alone, it stands for it.
+          alt={name === undefined ? (props.presentation.name ?? "") : ""}
+          className="ek-shell-brand__logo"
+          data-testid="shell-brand-logo"
+          decoding="async"
+          onError={() => setBrokenLogo(logoUrl)}
+          src={logoUrl}
+        />
+      )}
+      {name === undefined ? undefined : (
+        <span className="ek-shell-brand__name" data-testid="shell-brand-name" title={name}>
+          {name}
+        </span>
+      )}
+    </div>
+  );
 }
 
 /**
