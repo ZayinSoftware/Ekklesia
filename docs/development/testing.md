@@ -1457,6 +1457,14 @@ append function's definer status, changes its owner, and grants `EXECUTE` on a d
 the runtime role where the release does not let it call that definer, or to a third role where it
 does; each is named (`function-security-changed`,
 `function-owner-changed`, `function-public-execute`, `function-execute-unexpected`) and recovered.
+Its last section covers the sealer's and the audit worker's single rows (migration 0015). Each
+`DELETE` and `TRUNCATE` refusal on them is listed in the release's constants and refuses the owner,
+and a superuser in replica mode too, because it is `ENABLE ALWAYS` (the same trigger enabled for
+origin sessions only lets the statement through there). Each refusal disabled, set to
+`ENABLE REPLICA`, or dropped is named by every reader and recovered. With the sealer's row absent and
+every protection intact, an audited change is refused with the append function's own message and
+nothing is written, Doctor fails `audit.sealing` ("Sealer state missing") while `audit.capture`
+passes, and `pnpm audit:verify` fails, reporting a restore it cannot rule out.
 
 The strict form itself (ADR 0084 P2, migration 0016) is proven by
 `core/tests/security-audit-privileges.integration.ts`, with separate owner and runtime credentials:
