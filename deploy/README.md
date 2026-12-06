@@ -250,6 +250,12 @@ The image is built locally from exactly that commit: an archive of it, never the
 nothing ignored or uncommitted can reach it. It is labelled with the commit. The build runs in a
 buildx builder whose container carries `BUILD_CPUS` and `BUILD_MEMORY` (owner decision B1). Docker's
 own builder could not enforce either. The builder:
+- **has no swap** (#68): `BUILD_MEMORY` is all the memory a build has, and nothing beyond it is
+  paged out to the host's disk. The host's own swap is left as it is. Before anything is built, the installer
+  reads the limits back from the builder's own cgroup (v2, or v1's memory and CPU controllers) and
+  stops unless the kernel applies exactly `BUILD_MEMORY`, no swap, and `BUILD_CPUS`. A host whose
+  Docker cannot limit a container's swap (`docker info` reports no swap limit support) is refused
+  before a builder is made, even if it has no swap today: turn on the kernel's swap accounting.
 - is named `BUILDER` (`ekklesia-install` by default). It is shared by the instances under one
   configuration root (`ETC_ROOT`), so its build cache is too.
 - **has a lock,** `<ETC_ROOT>/.builder.<name>.lock`. A run takes it before it creates or replaces
@@ -265,12 +271,14 @@ own builder could not enforce either. The builder:
   - its build cache (the volume `buildx_buildkit_<name>0_state`) without its builder. Remove that
     volume with `docker volume rm` if it isn't needed. A run interrupted while it replaced the
     builder can leave one.
-- is replaced if its container's limits differ from the answers (its cache goes with it);
+- is replaced if its container's limits differ from the answers (its cache goes with it). A builder
+  made before #68 has as much swap again as its memory, so the next build replaces it, once;
 - is created only after the composition has been verified;
 - is kept by `discard`, like the image. Remove it with `docker buildx rm <name>` when nothing needs
   its cache.
 
-A build that runs out of memory is reported as such: raise `BUILD_MEMORY`. A cold build measured a
+A build that runs out of memory is reported as such: raise `BUILD_MEMORY`. With no swap, it ends when
+the kernel stops a build process for memory, instead of paging to disk first. A cold build measured a
 peak of about 3.7 GiB within 4G.
 
 Building needs the network: the Docker registry for the base and BuildKit images, and the npm registry

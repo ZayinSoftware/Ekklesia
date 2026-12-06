@@ -1827,11 +1827,13 @@ These need Docker and build images locally; nothing is pushed or published.
   - another installation's deployment settings and Compose settings in the caller's environment
     reach nothing;
   - **the image builder:**
-    - it carries its limits on its own container, and its configuration root's mark;
+    - it carries its limits on its own container, with no swap (Docker's record, and the memory and
+      swap the kernel applies, read from the builder's own cgroup, #68), and its configuration root's
+      mark;
     - refused before anything is made, and left as they are: a builder the installer didn't create,
       one marked for another configuration root, and a build cache without its builder, planted or
       left when a builder's container was removed by hand;
-    - a build in a 256 MiB builder is stopped for memory;
+    - a build in a 256 MiB builder is stopped for memory, and the time it took is printed;
     - **its lock:**
       - while another installation holds it, a run that would replace the builder waits, and the
         builder stays as it was;
