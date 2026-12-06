@@ -1362,3 +1362,173 @@ describe("legitimate changes are not reported", () => {
     });
   });
 });
+
+describe("the sealer's and the audit worker's single rows (migration 0015)", () => {
+  const singleRowRefusals = [
+    [
+      "ekklesia_core_security_audit_sealer",
+      "ekklesia_core_security_audit_sealer_refuse_delete",
+      "DELETE",
+    ],
+    [
+      "ekklesia_core_security_audit_sealer",
+      "ekklesia_core_security_audit_sealer_refuse_truncate",
+      "TRUNCATE",
+    ],
+    [
+      "ekklesia_core_security_audit_checkpointer",
+      "ekklesia_core_security_audit_checkpointer_refuse_delete",
+      "DELETE",
+    ],
+    [
+      "ekklesia_core_security_audit_checkpointer",
+      "ekklesia_core_security_audit_checkpointer_refuse_truncate",
+      "TRUNCATE",
+    ],
+  ] as const;
+
+  const statementFor = (table: string, operation: "DELETE" | "TRUNCATE") =>
+    operation === "DELETE" ? `DELETE FROM "${table}"` : `TRUNCATE "${table}"`;
+
+  /** What a client gets for statements run in one transaction, rolled back afterwards. */
+  async function outcomeOf(
+    client: Client,
+    statements: readonly string[],
+  ): Promise<{ readonly message?: string; readonly rowCount?: number }> {
+    await client.query("BEGIN");
+    try {
+      let rowCount = 0;
+      for (const statement of statements) {
+        rowCount = (await client.query(statement)).rowCount ?? 0;
+      }
+      return { rowCount };
+    } catch (error) {
+      return { message: String((error as { message?: unknown }).message) };
+    } finally {
+      await client.query("ROLLBACK");
+    }
+  }
+
+  it.each(
+    singleRowRefusals,
+  )("%s keeps its row: %s refuses %s to the owner, and to a superuser in replica mode", async (table, trigger, operation) => {
+    await withInstallation("single-row", async (audit) => {
+      expect(EXPECTED_SECURITY_AUDIT_TRIGGERS.find((t) => t.name === trigger)).toEqual({
+        table,
+        name: trigger,
+        functionName: "ekklesia_core_security_audit_refuse",
+        timing: "BEFORE",
+        level: operation === "DELETE" ? "ROW" : "STATEMENT",
+        events: [operation],
+        deferred: false,
+        when: null,
+      });
+      const statement = statementFor(table, operation);
+      const replica = "SET LOCAL session_replication_role = replica";
+      const refused = {
+        message: `ekklesia security audit: ${operation} on ${table} is refused`,
+      };
+      expect(await outcomeOf(audit.admin, [statement])).toEqual(refused);
+      expect(await outcomeOf(audit.superuser, [replica, statement])).toEqual(refused);
+      // What holds it in replica mode is ENABLE ALWAYS: the same trigger enabled for origin
+      // sessions only lets the statement through there.
+      expect(
+        await outcomeOf(audit.superuser, [
+          `ALTER TABLE "${table}" ENABLE TRIGGER "${trigger}"`,
+          replica,
+          statement,
+        ]),
+      ).toEqual({ rowCount: operation === "DELETE" ? 1 : 0 });
+      const [count] = await rows<{ n: number }>(
+        audit.admin,
+        `SELECT count(*)::int AS n FROM "${table}"`,
+      );
+      expect(count?.n).toBe(1);
+      expect(await checkSecurityAuditIntegrity(audit.pool)).toMatchObject({
+        ok: true,
+      });
+    });
+  });
+
+  it.each(
+    singleRowRefusals.flatMap(
+      ([table, trigger]) =>
+        [
+          [
+            trigger,
+            "disabled",
+            `ALTER TABLE "${table}" DISABLE TRIGGER "${trigger}"`,
+            "trigger-not-always",
+          ],
+          [
+            trigger,
+            "set to ENABLE REPLICA",
+            `ALTER TABLE "${table}" ENABLE REPLICA TRIGGER "${trigger}"`,
+            "trigger-not-always",
+          ],
+          [trigger, "dropped", `DROP TRIGGER "${trigger}" ON "${table}"`, "trigger-missing"],
+        ] as const,
+    ),
+  )("%s %s is reported by every reader", async (trigger, _label, change, kind) => {
+    await withInstallation("single-row-trigger", async (audit) => {
+      const sealed = await sealedBaseline(audit);
+      await audit.admin.query(change);
+      await expectDetected(audit, [{ kind, trigger }]);
+      await restoreTrigger(audit, trigger);
+      await expectRecovered(audit, sealed);
+    });
+  });
+
+  it("without the sealer's row, protections intact: audited changes are refused, Doctor fails sealing, and audit:verify fails", async () => {
+    await withInstallation("sealer-row-absent", async (audit) => {
+      const sealed = await sealedBaseline(audit);
+      const [saved] = await rows<{ row: unknown }>(
+        audit.admin,
+        "SELECT to_jsonb(s) AS row FROM ekklesia_core_security_audit_sealer AS s",
+      );
+      expect(saved).toBeDefined();
+      await audit.admin.query(`
+        ALTER TABLE ekklesia_core_security_audit_sealer DISABLE TRIGGER ekklesia_core_security_audit_sealer_refuse_delete;
+        DELETE FROM ekklesia_core_security_audit_sealer;
+        ALTER TABLE ekklesia_core_security_audit_sealer ENABLE ALWAYS TRIGGER ekklesia_core_security_audit_sealer_refuse_delete;`);
+      try {
+        const readers = await everyReader(audit);
+        // Every protection is as the release installs it: what follows is the row's absence alone.
+        expect(readers.integrity).toMatchObject({ ok: true, problems: [] });
+
+        const before = await recordCount(audit.admin);
+        const runtime = await connect(audit.url);
+        try {
+          expect(await outcomeOf(runtime, [PROBES.grant, "SET CONSTRAINTS ALL IMMEDIATE"])).toEqual(
+            {
+              message:
+                "ekklesia security audit: the sealer's state is missing, so restore detection cannot run",
+            },
+          );
+        } finally {
+          await runtime.end();
+        }
+        await expect(appendGrantRecord(audit, 3)).rejects.toMatchObject({
+          code: "SECURITY_AUDIT_APPEND_FAILED",
+        });
+        expect(await recordCount(audit.admin)).toBe(before);
+
+        expect(readers.doctor["audit.capture"]?.status).toBe("pass");
+        expect(readers.doctor["audit.sealing"]).toMatchObject({
+          status: "failure",
+          summary: "Sealer state missing",
+        });
+        expect(readers.verification.restoreDetected).toBe(true);
+        expect(readers.verifyFails).toBe(true);
+        expect(readers.report.join("\n")).toContain("  Restore: CRITICAL.");
+      } finally {
+        await audit.admin.query(
+          `INSERT INTO ekklesia_core_security_audit_sealer
+           SELECT * FROM jsonb_populate_record(NULL::ekklesia_core_security_audit_sealer, $1::jsonb)`,
+          [JSON.stringify(saved?.row)],
+        );
+      }
+      await expectRecovered(audit, sealed);
+    });
+  });
+});
