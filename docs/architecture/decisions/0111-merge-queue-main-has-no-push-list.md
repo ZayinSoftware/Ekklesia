@@ -4,6 +4,8 @@
   made after the queue's first merge was refused.
 - Date: 2026-12-05
 - Amends [0110](0110-merge-queue-for-main.md):
+  - its status, which made the automation account's place on `main`'s push list a condition for agents
+    to start queueing;
   - §4's last paragraph, which kept a push list on `main` and added the automation account to it;
   - §5's "a place on the push list".
 
@@ -43,8 +45,34 @@ With *Require merge queue* active, the push list guards nothing the ruleset does
    use a bypass. The push list never enforced conditions 3 to 6, and it no longer decides who may queue.
 4. **Write now includes queueing an approved pull request.** Granting Write to another account or app
    is the maintainer's decision, weighed with 0108 §17. The review account never gets Write (0110 §5).
-5. **A repository that adopts a merge queue removes its push list first.** For Signage, that happens
-   when its queue is switched on, after its CI can pass.
+5. **A repository switches its queue on before it removes its push list, never the other way round.**
+   Removing the list first would leave a gap in which any Write account could merge an approved pull
+   request directly. The order is:
+   1. *Require merge queue* is active, and the bypass list is empty, verified;
+   2. nobody adds a pull request to the queue yet: with the list still in place, a queued merge would
+      be refused;
+   3. the push list is removed;
+   4. the result is verified (*Verification*, below).
+
+   Where the queue cannot be switched on before the list goes, merges are frozen until it is: nothing
+   is queued or merged in between. Core followed this order: the queue was active and verified at
+   22:22 UTC on 2026-12-05, and the list was removed at 23:27 UTC. Signage follows it when its queue
+   is switched on, after its CI can pass.
+
+## Verification
+
+For Core, on 2026-12-05:
+
+- **No bypass.** The `main` ruleset's active rules are the merge queue, the pull-request rule and the
+  twelve required checks, and its bypass list is empty, read through GitHub's API at 22:22 UTC.
+- **A direct push to `main` is refused.** GitHub refused one from the automation account with GH013
+  (#81, enforcement test 3). The same pull-request rule is still in force.
+- **A direct merge is refused.** With the queue rule active, GitHub offers only *Merge when ready* on
+  an approved pull request. Agents never try a merge, not even as a test (the maintainer's rule of
+  2026-12-04), so the maintainer checks this on an approved pull request's merge box.
+- **A queued merge succeeds without a bypass.** #105 merged through the queue at 23:47 UTC as
+  `0d1b4bd`. GitHub records the account that queued it, the automation account, as the one that
+  merged it.
 
 ## Alternatives considered
 

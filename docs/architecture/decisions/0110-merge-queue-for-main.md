@@ -8,8 +8,9 @@
     `main` (§1), and the automation account is on `main`'s push list (§4). Until then only the
     maintainer adds pull requests to the queue.
   - **Amended by [0111](0111-merge-queue-main-has-no-push-list.md) (2026-12-05):** `main` keeps no
-    push list, because it refused the queue's own update of `main`. §4's last paragraph and §5's "a
-    place on the push list" no longer describe the repository; §4's six conditions are unchanged.
+    push list, because it refused the queue's own update of `main`. The push-list condition in the
+    bullet above, §4's last paragraph and §5's "a place on the push list" no longer apply; §4's six
+    conditions are unchanged.
 - Date: 2026-12-05
 - Amends [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 5 and its
   *Consequences*: how the pre-merge procedure is carried out (§3). Every guarantee of rule 5 stays.
