@@ -12,6 +12,10 @@
 // CHECK_CA_FILE, when set, is trusted besides the public CAs: a proxy whose certificate is issued by a
 // private CA. Verification is never turned off.
 //
+// CHECK_PORT, when set, is the port every request goes to instead of 443: the routing service's tunnel
+// listener and the exposure gate of PROXY=tunnel listen on 8443. The Host header then names the host
+// alone, as the tunnel's connector sends it.
+//
 // CHECK_SOCKET, when set, sends every request over that Unix socket instead: the routing endpoint of
 // PROXY=other, whose certificate the installation CA issues for the installation's host names. A proxy
 // on that socket names its client, so CHECK_FORWARDED_FOR (an IP address) is sent as X-Forwarded-For,
@@ -30,6 +34,11 @@ const address = optional("CHECK_ADDRESS");
 const caFile = optional("CHECK_CA_FILE");
 const socketPath = optional("CHECK_SOCKET");
 const forwardedFor = optional("CHECK_FORWARDED_FOR");
+const port = optional("CHECK_PORT");
+if (port !== undefined && !/^[1-9][0-9]{0,4}$/u.test(port)) {
+  console.log("failed: CHECK_PORT must be a port number");
+  process.exit(2);
+}
 if (forwardedFor !== undefined && !isIP(forwardedFor)) {
   console.log("failed: CHECK_FORWARDED_FOR must be an IP address");
   process.exit(2);
@@ -59,10 +68,13 @@ function get(url) {
       host: target.hostname,
       servername: target.hostname,
       path: target.pathname,
+      ...(port ? { port: Number(port) } : {}),
       headers: {
         accept: "text/html,application/json",
         origin: dashboardOrigin,
         ...(forwardedFor ? { "x-forwarded-for": forwardedFor } : {}),
+        // As a tunnel's connector sends it: the host name alone, without the port.
+        ...(port ? { host: target.hostname } : {}),
       },
       timeout: timeoutMs,
       ...(ca ? { ca } : {}),
