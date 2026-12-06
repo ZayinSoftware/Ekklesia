@@ -58,6 +58,11 @@ export const PUBLIC_PACKAGES: readonly PublicPackage[] = Object.freeze([
   { directory: "packages/contracts", name: "@ekklesia/contracts", role: "implementation" },
 ]);
 
+/** The repository every public package names. npm accepts a version's provenance only when its
+ * `repository.url` is the repository that built it, and `scripts/verify-provenance.ts` requires that
+ * repository to be this one (ADR 0108 §6). */
+export const PUBLIC_PACKAGE_REPOSITORY_URL = "git+https://github.com/ZayinSoftware/Ekklesia.git";
+
 /** `ekklesia.distribution` in a public package's manifest: the identity the canonical packager
  * recognizes an installed Ekklesia package by (`packages/module-pack/src/packages.ts`). */
 export const PUBLIC_PACKAGE_DISTRIBUTION = "module-development";
@@ -119,6 +124,17 @@ export function packedManifestProblems(
   }
   if (manifest.private !== undefined) problems.push("declares private");
   if (manifest.license !== "AGPL-3.0-or-later") problems.push("does not declare its licence");
+  const directory = PUBLIC_PACKAGES.find((entry) => entry.name === expected.name)?.directory;
+  const repository = manifest.repository;
+  if (
+    !isRecord(repository) ||
+    Object.keys(repository).sort().join(",") !== "directory,type,url" ||
+    repository.type !== "git" ||
+    repository.url !== PUBLIC_PACKAGE_REPOSITORY_URL ||
+    (directory !== undefined && repository.directory !== directory)
+  ) {
+    problems.push("does not name its source repository and directory");
+  }
   if (JSON.stringify(manifest).includes("workspace:")) problems.push("keeps a workspace: range");
   // A registry belongs to the publication step's configuration, never to an artifact.
   if (manifest.publishConfig !== undefined) problems.push("names a publishConfig");
