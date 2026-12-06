@@ -127,6 +127,19 @@
     (PR #114, merged through the merge queue as `7ca3caf`, the queue's
     [run 260](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47585716766) on that commit).
 
+  **Slice S5, mail in the Dashboard, is complete** (ADR 0102 §10, option M1, with its hardening as
+  [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md) amends it), each part with
+  `main`'s CI passing at its merge:
+  - S5a, Core's owner-held mail settings file, changed only through a recorded transition and used
+    only when the records confirm it, the mail directory, and the outbound address rules for
+    Dashboard mail (PR #82, merged as `c63f114`, [run 195](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47473979835));
+  - S5b, the owner's Settings → Email routes and the test message (PR #83, merged as `63a0d51`,
+    [run 214](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47523445145));
+  - S5c, Settings → Email, the owner's page, with `email` reserved as a module id (PR #103, merged
+    as `16e8f58`, [run 228](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47533251176)).
+
+  Host-configured mail stays supported (ADR 0107 §1, D5).
+
   The rest of 2.5a is not started.
 - **The backup responsibility boundary accepted, 2026-12-01.**
   [ADR 0103](../architecture/decisions/0103-backup-responsibility-boundary.md) (PR #323) amends ADR
