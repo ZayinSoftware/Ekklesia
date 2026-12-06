@@ -123,8 +123,10 @@ class Installation {
       'etc_root="$WORK"; etc_directory="$WORK/etc"; state_directory="$WORK/state"; state_root="$WORK/state-root"',
       `instance=main; project=ekklesia-main; install_id=${INSTALLATION}`,
       'scripts_directory="$WORK/scripts"; systemd_directory="$WORK/systemd"; mountinfo_file="$WORK/mountinfo"',
-      "operator_input=0",
+      // A descriptor of its own, as the installer's: its docker wrapper closes it, and stdin must stay.
+      "exec {operator_input}</dev/null",
       `answers[BACKUP_SHARE]=${JSON.stringify(share)}`,
+      share === "later" ? "" : "answers[BACKUP_COMPUTER]=church-server",
       'answers[BACKUP_SHARE_CREDENTIALS]="$WORK/share.credentials"',
       "chown() { :; }",
       'ensure_directory() { mkdir -p -- "$3"; }',
