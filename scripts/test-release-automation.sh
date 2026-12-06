@@ -14,6 +14,9 @@
 #     version or replacing a byte; an abandoned version is spent; a version published by hand is
 #     never overwritten.
 #
+# First it proves the release authorization's verifier (`pnpm test:release-authorization`): the real
+# pinned GitHub CLI against bundles signed by a test Sigstore instance.
+#
 #   bash scripts/test-release-automation.sh
 #
 # It builds the release trains from the committed tree, so it works on any commit, including a
@@ -59,6 +62,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+echo "==> Proving the release authorization's verifier with the pinned GitHub CLI and a test Sigstore instance"
+pnpm test:release-authorization
 
 echo "==> Taking this tree at main's development version as the repository to release"
 seed="$work/seed"

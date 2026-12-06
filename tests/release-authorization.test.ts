@@ -1,0 +1,549 @@
+import { readFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import {
+  ASSET_HOSTS,
+  assetRedirect,
+  GitHubReleaseError,
+  parseRepository,
+  releaseDownloadUrl,
+} from "../deploy/scripts/github-release.mjs";
+import {
+  AUTHORIZATION_PREDICATE_TYPE,
+  AuthorizationError,
+  authorizationStatement,
+  expectedCertificate,
+  parseReleaseManifest,
+  parseVerifyArguments,
+  SIGNERS,
+  statementProblems,
+  VERIFIER,
+  verifiedProblems,
+  verifierArchive,
+  verifierArguments,
+  verifierEnvironment,
+} from "../deploy/scripts/release-authorization.mjs";
+import {
+  BASE,
+  COMMIT,
+  digests,
+  MANIFEST_NAME,
+  REPOSITORY,
+  RUN,
+  release,
+  statement,
+  VERSION,
+  verifiedOutput,
+} from "./release-authorization-fixture.ts";
+
+/**
+ * The release authorization (ADR 0108 §18, §19 requirement 4) and what its verifier requires once
+ * the pinned `gh` has verified the signature: judged here on the result gh reports.
+ * `tests/release-authorization.integration.ts` runs the real pinned gh against bundles signed by a
+ * test Sigstore instance.
+ */
+
+const subject = release();
+const expected = (changes: Partial<Parameters<typeof verifiedProblems>[1]> = {}) => ({
+  assets: [],
+  manifest: parseReleaseManifest(subject.manifestBytes),
+  manifestName: MANIFEST_NAME,
+  manifestSha256: digests([{ bytes: subject.manifestBytes, name: MANIFEST_NAME }])[0]
+    ?.sha256 as string,
+  repository: REPOSITORY,
+  ...changes,
+});
+
+function code(action: () => unknown): string | undefined {
+  try {
+    action();
+  } catch (error) {
+    return error instanceof AuthorizationError || error instanceof GitHubReleaseError
+      ? error.code
+      : "OTHER";
+  }
+  return undefined;
+}
+
+/** A copy of the good statement, changed. */
+function changed(
+  change: (statement: Record<string, unknown> & { predicate: Record<string, unknown> }) => void,
+) {
+  const copy = structuredClone(statement(subject));
+  change(copy);
+  return copy;
+}
+
+describe("the release authorization statement", () => {
+  it("covers the manifest and every other asset, and binds the composition and verify's results", () => {
+    const signed = statement(subject);
+    expect(signed.predicateType).toBe(AUTHORIZATION_PREDICATE_TYPE);
+    const subjects = signed.subject as { name: string }[];
+    expect(subjects.map((entry) => entry.name)).toEqual([
+      MANIFEST_NAME,
+      ...[...subject.sealed, ...subject.evidence].map((file) => file.name).sort(),
+    ]);
+    expect(signed.predicate).toMatchObject({
+      base: BASE,
+      commit: COMMIT,
+      prerelease: false,
+      releaseAuthorization: 1,
+      repository: REPOSITORY,
+      run: RUN,
+      tag: `v${VERSION}`,
+      version: VERSION,
+    });
+    expect(statementProblems(signed, expected())).toEqual([]);
+  });
+
+  it("refuses to sign evidence that disagrees with the manifest", () => {
+    const manifest = subject.manifest as { packages: { name: string; integrity: string }[] };
+    const options = {
+      assets: digests([...subject.sealed, ...subject.evidence]),
+      manifestBytes: subject.manifestBytes,
+      manifestName: MANIFEST_NAME,
+      packages: manifest.packages.map((entry) => ({
+        ...entry,
+        provenance: { bundleSha256: "a".repeat(64), transparencyLogIndex: "1" },
+        version: VERSION,
+      })),
+      run: RUN,
+      verification: [{ check: "published-bytes", result: "pass" }],
+    };
+    // A required verify result is missing; a sealed asset is not covered; a package is missing.
+    expect(code(() => authorizationStatement(options))).toBe("AUTHORIZATION_INCONSISTENT");
+    expect(
+      code(() =>
+        authorizationStatement({
+          ...options,
+          assets: digests(subject.evidence),
+          verification: statement(subject).predicate.verification as never,
+        }),
+      ),
+    ).toBe("AUTHORIZATION_INCONSISTENT");
+    expect(
+      code(() =>
+        authorizationStatement({
+          ...options,
+          packages: options.packages.slice(1),
+          verification: statement(subject).predicate.verification as never,
+        }),
+      ),
+    ).toBe("AUTHORIZATION_INCONSISTENT");
+    // Another repository's release is never authorized with these identities.
+    const foreign = release((manifest) => {
+      manifest.repository = "Someone/Ekklesia";
+    });
+    expect(
+      code(() =>
+        authorizationStatement({
+          ...options,
+          manifestBytes: foreign.manifestBytes,
+          verification: statement(subject).predicate.verification as never,
+        }),
+      ),
+    ).toBe("REPOSITORY_NOT_TRUSTED");
+  });
+});
+
+describe("the release manifest", () => {
+  it("is refused without main's protection record, or with any field it relies on missing", () => {
+    for (const change of [
+      (manifest: Record<string, unknown>) => {
+        delete manifest.main;
+      },
+      (manifest: Record<string, unknown>) => {
+        manifest.main = { ci: null, rules: [{ type: "pull_request" }] };
+      },
+      (manifest: Record<string, unknown>) => {
+        manifest.main = { ci: {}, rules: [] };
+      },
+    ]) {
+      expect(code(() => parseReleaseManifest(release(change).manifestBytes))).toBe(
+        "MANIFEST_UNPROTECTED",
+      );
+    }
+    for (const change of [
+      (manifest: Record<string, unknown>) => {
+        manifest.releaseManifest = 2;
+      },
+      (manifest: Record<string, unknown>) => {
+        manifest.tag = "v9.9.9";
+      },
+      (manifest: Record<string, unknown>) => {
+        manifest.base = "main";
+      },
+      (manifest: Record<string, unknown>) => {
+        manifest.prerelease = "no";
+      },
+      (manifest: Record<string, unknown>) => {
+        manifest.assets = [
+          { name: "a", sha256: "a".repeat(64) },
+          { name: "a", sha256: "b".repeat(64) },
+        ];
+      },
+      (manifest: Record<string, unknown>) => {
+        manifest.packages = [{ integrity: "sha512-x", name: "@ekklesia/ui", version: VERSION }];
+      },
+    ]) {
+      expect(code(() => parseReleaseManifest(release(change).manifestBytes))).toBe(
+        "MANIFEST_MALFORMED",
+      );
+    }
+    expect(code(() => parseReleaseManifest(Buffer.from("not json")))).toBe("MANIFEST_MALFORMED");
+  });
+});
+
+describe("what the verifier requires of gh's verified result", () => {
+  it("accepts the release workflow's authorization and names the run that signed it", () => {
+    expect(verifiedProblems(verifiedOutput(statement(subject)), expected())).toEqual({
+      problems: [],
+      run: RUN,
+    });
+  });
+
+  it("requires every identity field from the certificate, the public-good authority and a log time", () => {
+    const certificate = expectedCertificate(REPOSITORY, BASE);
+    expect(certificate).toMatchObject({
+      buildSignerURI: `https://github.com/${REPOSITORY}/.github/workflows/release.yml@refs/heads/main`,
+      buildTrigger: "workflow_dispatch",
+      runnerEnvironment: "github-hosted",
+      sourceRepositoryIdentifier: "1482789428",
+      sourceRepositoryOwnerIdentifier: "364608089",
+      sourceRepositoryRef: "refs/heads/main",
+    });
+    // Each field alone, changed: a re-created repository, a transferred one, another trigger, ...
+    for (const field of Object.keys(certificate)) {
+      const verdict = verifiedProblems(
+        verifiedOutput(statement(subject), { [field]: `${certificate[field]}0` }),
+        expected(),
+      );
+      expect(verdict.problems.length, field).toBeGreaterThan(0);
+      expect(verdict.run, field).toBeUndefined();
+    }
+    for (const certificateIssuer of [
+      "CN=GitHub Fulcio Intermediate l1,O=GitHub\\, Inc.",
+      "CN=sigstore-intermediate,O=sigstore.dev,O=other",
+    ]) {
+      expect(
+        verifiedProblems(verifiedOutput(statement(subject), { certificateIssuer }), expected())
+          .problems,
+      ).toContain("the certificate was not issued by Sigstore's public-good authority");
+    }
+    const noLogTime = verifiedOutput(statement(subject)) as {
+      verificationResult: { verifiedTimestamps: unknown[] };
+    }[];
+    (noLogTime[0] as (typeof noLogTime)[0]).verificationResult.verifiedTimestamps = [
+      { type: "TimestampAuthority" },
+    ];
+    expect(verifiedProblems(noLogTime, expected()).problems).toEqual([
+      "the signature has no verified transparency log time",
+    ]);
+    expect(
+      verifiedProblems(
+        verifiedOutput(statement(subject), {
+          runInvocationURI: "https://github.com/ZayinSoftware/Signage/actions/runs/1/attempts/1",
+        }),
+        expected(),
+      ).problems,
+    ).toEqual(["the signing certificate names no run of this repository"]);
+    expect(
+      verifiedProblems(
+        verifiedOutput(
+          changed((copy) => {
+            copy.predicate.run = { attempt: "2", id: RUN.id };
+          }),
+        ),
+        expected(),
+      ).problems,
+    ).toEqual(["the authorization names another run than the one that signed it"]);
+    expect(verifiedProblems([], expected()).problems).toEqual([
+      "the bundle does not hold exactly one verified attestation",
+    ]);
+    const two = [...verifiedOutput(statement(subject)), ...verifiedOutput(statement(subject))];
+    expect(verifiedProblems(two, expected()).problems.length).toBe(1);
+  });
+
+  it("reads the predicate only as a statement that must agree with the verified manifest", () => {
+    const problems = (signed: Record<string, unknown>, changes = {}) =>
+      verifiedProblems(verifiedOutput(signed), expected(changes)).problems;
+    expect(
+      problems(
+        changed((copy) => {
+          copy.predicateType = "https://slsa.dev/provenance/v1";
+        }),
+      ),
+    ).toEqual(["the attestation is not a release authorization"]);
+    expect(
+      problems(
+        changed((copy) => {
+          copy.predicate.prerelease = true;
+        }),
+      ),
+    ).toEqual(["the authorization classifies the release otherwise than its manifest"]);
+    // A sealed asset left out of the authorization: an incomplete composition.
+    const incomplete = changed((copy) => {
+      const left = (copy.predicate.assets as { name: string }[]).filter(
+        (asset) => asset.name !== "SHA256SUMS",
+      );
+      copy.predicate.assets = left;
+      copy.subject = (copy.subject as { name: string }[]).filter(
+        (entry) => entry.name !== "SHA256SUMS",
+      );
+    });
+    expect(problems(incomplete)).toEqual([
+      "the authorization does not cover the sealed asset SHA256SUMS",
+    ]);
+    // A subject the predicate does not list, or one that differs from it.
+    expect(
+      problems(
+        changed((copy) => {
+          (copy.subject as unknown[]).push({ digest: { sha256: "c".repeat(64) }, name: "extra" });
+        }),
+      ),
+    ).toEqual(["the statement's subjects are not the release manifest and its listed assets"]);
+    // An asset the installer read that is not the one authorized.
+    expect(
+      problems(statement(subject), { assets: [{ name: "SHA256SUMS", sha256: "d".repeat(64) }] }),
+    ).toEqual(["the authorization does not cover SHA256SUMS as it was read"]);
+    expect(problems(statement(subject), { assets: digests(subject.evidence) })).toEqual([]);
+    // Another manifest; a failed or missing verify result; packages without provenance.
+    expect(problems(statement(subject), { manifestSha256: "e".repeat(64) })).toContain(
+      "the authorization covers another release manifest",
+    );
+    expect(
+      problems(
+        changed((copy) => {
+          (copy.predicate.verification as { result: string }[])[1] = {
+            check: "npm-provenance",
+            result: "fail",
+          } as never;
+        }),
+      ),
+    ).toEqual(["verify's npm-provenance check did not pass"]);
+    expect(
+      problems(
+        changed((copy) => {
+          copy.predicate.verification = (copy.predicate.verification as unknown[]).slice(1);
+        }),
+      ),
+    ).toEqual(["verify's published-bytes check is not recorded"]);
+    expect(
+      problems(
+        changed((copy) => {
+          (copy.predicate.packages as { provenance: unknown }[])[0] = {
+            ...(copy.predicate.packages as object[])[0],
+            provenance: {},
+          } as never;
+        }),
+      ),
+    ).toEqual(["the authorization does not record each sealed package with its provenance"]);
+    // A release of another version or commit than the manifest's.
+    for (const field of ["version", "commit", "base", "tag"]) {
+      expect(
+        problems(
+          changed((copy) => {
+            copy.predicate[field] = `${copy.predicate[field]}0`;
+          }),
+        ).length,
+        field,
+      ).toBe(1);
+    }
+  });
+});
+
+describe("the pinned verifier", () => {
+  it("is one GitHub CLI version, pinned by SHA-256 for each Linux platform", () => {
+    expect(VERIFIER.version).toBe("2.105.0");
+    expect(Object.keys(VERIFIER.archives).sort()).toEqual(["linux-amd64", "linux-arm64"]);
+    for (const archive of Object.values(VERIFIER.archives)) {
+      expect(archive.file).toMatch(/^gh_2\.105\.0_linux_(amd64|arm64)\.tar\.gz$/u);
+      expect(archive.sha256).toMatch(/^[0-9a-f]{64}$/u);
+    }
+    expect(verifierArchive("linux", "x64")?.file).toBe("gh_2.105.0_linux_amd64.tar.gz");
+    expect(verifierArchive("linux", "arm64")?.file).toBe("gh_2.105.0_linux_arm64.tar.gz");
+    expect(verifierArchive("darwin", "arm64")).toBeUndefined();
+  });
+
+  it("runs gh with every policy flag, offline from GitHub, and with no other trust root", () => {
+    expect(
+      verifierArguments({
+        base: BASE,
+        bundlePath: "/r/bundle.json",
+        manifestPath: "/r/manifest.json",
+        repository: REPOSITORY,
+      }),
+    ).toEqual([
+      "attestation",
+      "verify",
+      "/r/manifest.json",
+      "--bundle",
+      "/r/bundle.json",
+      "--hostname",
+      "github.com",
+      "--repo",
+      REPOSITORY,
+      "--signer-workflow",
+      `github.com/${REPOSITORY}/.github/workflows/release.yml@refs/heads/main`,
+      "--cert-oidc-issuer",
+      "https://token.actions.githubusercontent.com",
+      "--source-ref",
+      "refs/heads/main",
+      "--source-digest",
+      BASE,
+      "--signer-digest",
+      BASE,
+      "--deny-self-hosted-runners",
+      "--predicate-type",
+      AUTHORIZATION_PREDICATE_TYPE,
+      "--digest-alg",
+      "sha256",
+      "--format",
+      "json",
+    ]);
+    expect(
+      code(() =>
+        verifierArguments({
+          base: BASE,
+          bundlePath: "b",
+          manifestPath: "m",
+          repository: "Someone/Ekklesia",
+        }),
+      ),
+    ).toBe("REPOSITORY_NOT_TRUSTED");
+    const environment = verifierEnvironment("/w/home", "/state/verifier");
+    expect(environment.XDG_CACHE_HOME).toBe("/state/verifier");
+    expect(environment.NO_PROXY).toBe("tuf-repo-cdn.sigstore.dev");
+    expect(environment.HTTPS_PROXY).toBe("http://127.0.0.1:0");
+    expect(Object.keys(environment).filter((key) => /TOKEN|AUTH|SSL|CERT/u.test(key))).toEqual([]);
+  });
+
+  it("names no other trust root, credential or identity anywhere in its source", async () => {
+    for (const file of ["release-authorization.mjs", "github-release.mjs"]) {
+      const source = await readFile(new URL(`../deploy/scripts/${file}`, import.meta.url), "utf8");
+      expect(source, file).not.toMatch(
+        /custom-trusted-root|no-public-good|cert-identity-regex|GH_TOKEN|GITHUB_TOKEN/iu,
+      );
+      // The only request headers anything here sends.
+      for (const headers of source.matchAll(/headers:\s*\{([^}]*)\}/gu)) {
+        expect(
+          [...(headers[1] as string).matchAll(/"?([a-z-]+)"?:/gu)].map((key) => key[1]),
+          file,
+        ).toEqual(["accept", "user-agent"]);
+      }
+    }
+    for (const argv of [
+      [],
+      ["--repository", REPOSITORY],
+      [
+        "--verifier",
+        "gh.tgz",
+        "--trust-state",
+        "t",
+        "--repository",
+        REPOSITORY,
+        "--version",
+        VERSION,
+        "--manifest",
+        "m",
+        "--bundle",
+        "b",
+        "--custom-trusted-root",
+        "root.jsonl",
+      ],
+      [
+        "--verifier",
+        "gh.tgz",
+        "--verifier",
+        "other.tgz",
+        "--trust-state",
+        "t",
+        "--repository",
+        REPOSITORY,
+        "--version",
+        VERSION,
+        "--manifest",
+        "m",
+        "--bundle",
+        "b",
+      ],
+    ]) {
+      expect(
+        code(() => parseVerifyArguments(argv)),
+        argv.join(" "),
+      ).toBe("USAGE");
+    }
+    expect(
+      parseVerifyArguments([
+        "--verifier",
+        "gh.tgz",
+        "--trust-state",
+        "t",
+        "--repository",
+        REPOSITORY,
+        "--version",
+        VERSION,
+        "--manifest",
+        "m",
+        "--bundle",
+        "b",
+        "--asset",
+        "x",
+        "--asset",
+        "y",
+      ]),
+    ).toMatchObject({ assets: ["x", "y"], bundlePath: "b", manifestPath: "m" });
+  });
+
+  it("trusts Ekklesia and exactly the first-party modules, each pinned by its numeric IDs", async () => {
+    const listed = (
+      await readFile(new URL("../.github/first-party-modules.txt", import.meta.url), "utf8")
+    )
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "" && !line.startsWith("#"));
+    expect(Object.keys(SIGNERS).sort()).toEqual([REPOSITORY, ...listed].sort());
+    for (const signer of Object.values(SIGNERS)) {
+      expect(signer.repositoryId).toMatch(/^[1-9][0-9]*$/u);
+      expect(signer.ownerId).toBe("364608089");
+    }
+  });
+});
+
+describe("GitHub's release origins", () => {
+  it("downloads only from a repository's release download path, and follows only GitHub's redirect", () => {
+    expect(releaseDownloadUrl("cli/cli", "v2.105.0", "gh_2.105.0_linux_amd64.tar.gz")).toBe(
+      "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_amd64.tar.gz",
+    );
+    for (const repository of [
+      "https://github.com/cli/cli",
+      "cli",
+      "cli/cli/x",
+      "../cli",
+      "cli/..",
+    ]) {
+      expect(
+        code(() => parseRepository(repository)),
+        repository,
+      ).toBe("REPOSITORY_INVALID");
+    }
+    expect(code(() => releaseDownloadUrl("cli/cli", "main", "f"))).toBe("TAG_INVALID");
+    expect(code(() => releaseDownloadUrl("cli/cli", "v1.0.0", "../f"))).toBe("FILE_INVALID");
+    const from = "https://github.com/cli/cli/releases/download/v2.105.0/gh.tar.gz";
+    for (const host of ASSET_HOSTS) {
+      expect(assetRedirect(`https://${host}/production/1?sig=x`, from).hostname).toBe(host);
+    }
+    for (const location of [
+      "http://release-assets.githubusercontent.com/x",
+      "https://release-assets.githubusercontent.com:8443/x",
+      "https://user@objects.githubusercontent.com/x",
+      "https://example.org/x",
+      "/cli/cli/releases/download/v2.105.0/other",
+      "https://github.com.evil.example/x",
+    ]) {
+      expect(
+        code(() => assetRedirect(location, from)),
+        location,
+      ).toBe("REDIRECT_REFUSED");
+    }
+  });
+});
