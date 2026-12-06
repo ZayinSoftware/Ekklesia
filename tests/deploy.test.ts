@@ -293,6 +293,70 @@ describe("reference deployment compose files", () => {
  * tested, not just its spelling. */
 const DASHBOARD_PAGE_PATTERN = "^/[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:/.*)?$";
 
+describe("the backup service (ADR 0102 §11, §12)", () => {
+  it("runs a pinned, hardened, append-only REST server over TLS 1.3, on an internal network with no port", async () => {
+    const backup = await compose("compose.backup.yaml");
+    const services = backup.services ?? {};
+    expect(Object.keys(services).sort()).toEqual(["rest-server", "restic"]);
+    expect(backup.networks?.backup?.internal).toBe(true);
+    for (const [name, service] of Object.entries(services)) {
+      expect(service.image, name).toMatch(DIGEST_PINNED);
+      expect(service.ports, name).toBeUndefined();
+      expect(service.build, name).toBeUndefined();
+      expect(service.read_only, name).toBe(true);
+      expect(service.cap_drop, name).toEqual(["ALL"]);
+      expect(service.security_opt, name).toContain("no-new-privileges:true");
+      expect(service.network_mode, name).toBeUndefined();
+    }
+    const server = services["rest-server"];
+    expect(server?.image).toMatch(/^restic\/rest-server:/u);
+    expect(server?.command).toEqual(
+      expect.arrayContaining([
+        "--append-only",
+        "--private-repos",
+        "--tls",
+        "--tls-min-ver=1.3",
+        "--htpasswd-file=/config/htpasswd",
+        "--path=/data",
+      ]),
+    );
+    expect(server?.command?.some((argument) => /no-auth|prometheus-no-auth/u.test(argument))).toBe(
+      false,
+    );
+    expect(Object.keys(server?.networks ?? {})).toEqual(["backup"]);
+    const volumes = (server?.volumes ?? []) as ComposeVolume[];
+    // The share's directory is never created by Compose, so an unmounted share stops the service;
+    // its configuration is read-only.
+    expect(volumes.find((volume) => volume.target === "/data")).toMatchObject({
+      type: "bind",
+      source: expect.stringMatching(/^\$\{EKKLESIA_BACKUP_DATA_DIR:\?/u),
+      bind: { create_host_path: false },
+    });
+    expect(volumes.find((volume) => volume.target === "/config")).toMatchObject({
+      type: "bind",
+      read_only: true,
+      bind: { create_host_path: false },
+    });
+  });
+
+  it("gives the restic client its credentials only as files, never as values", async () => {
+    const client = (await compose("compose.backup.yaml")).services?.restic;
+    expect(client?.profiles).toEqual(["client"]);
+    expect(client?.image).toMatch(/^restic\/restic:/u);
+    expect(client?.environment).toEqual({
+      RESTIC_CACERT: "/ca/ca.crt",
+      RESTIC_REPOSITORY_FILE: "/credentials/repository",
+      RESTIC_PASSWORD_FILE: "/credentials/key",
+      RESTIC_CACHE_DIR: "/tmp/restic-cache",
+    });
+    expect(client?.env_file).toBeUndefined();
+    const volumes = (client?.volumes ?? []) as ComposeVolume[];
+    // Only the CA's certificate: each run mounts its own repository's credentials.
+    expect(volumes).toHaveLength(1);
+    expect(volumes[0]).toMatchObject({ target: "/ca/ca.crt", read_only: true });
+  });
+});
+
 describe("the proxies' Dashboard-page matcher", () => {
   const matcher = new RegExp(DASHBOARD_PAGE_PATTERN, "u");
 

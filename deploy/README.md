@@ -10,6 +10,7 @@ specific to one organization.
 | [`compose.yaml`](compose.yaml) | The base: `api`, `postgres`, `object-storage`, and the operator-only `migrate`, `migrations`, and `provision`. Publishes no port. |
 | [`compose.proxy.yaml`](compose.proxy.yaml) | Overlay: Caddy as the TLS proxy, the only service with published ports. |
 | [`compose.tunnel.yaml`](compose.tunnel.yaml) | Overlay on top of the proxy: a Cloudflare Tunnel connector. |
+| [`compose.backup.yaml`](compose.backup.yaml) | The backup service, a Compose project of its own that the installer runs: restic's REST server and its one-shot `restic` client ([The backup service](#the-backup-service)). Publishes no port. |
 | [`Caddyfile.example`](Caddyfile.example) | The proxy's configuration for the default same-origin topology; copy to `Caddyfile`. |
 | [`Caddyfile.split.example`](Caddyfile.split.example) | The proxy's configuration when the Dashboard and the API have separate hostnames ([Split Dashboard and API origins](#split-dashboard-and-api-origins)); copy to `Caddyfile` instead. |
 | [`postgres/pg_hba.conf`](postgres/pg_hba.conf) | PostgreSQL client authentication: TLS only, SCRAM passwords. |
@@ -220,9 +221,10 @@ It installs one of two compositions, chosen by `COMPOSITION`:
 It also sets up first use (ADR 0102 §8): the password breach check, the first modules, and the
 initial owner ([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)), and
 how browsers reach the installation ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)):
-no proxy yet, publishing nothing, or a reverse proxy you already run. Of backups, it sets up only
-the destination, an encrypted share ([The backup destination](#the-backup-destination)); the rest
-comes with later slices, and its other commands (`upgrade`, `backup`, and so on) say so.
+no proxy yet, publishing nothing, or a reverse proxy you already run. Of backups, it sets up the
+destination, an encrypted share ([The backup destination](#the-backup-destination)), and the backup
+service and its repositories there ([The backup service](#the-backup-service)); the rest comes with
+later slices, and its other commands (`upgrade`, `backup`, and so on) say so.
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
@@ -246,7 +248,8 @@ It runs as root on the Docker host, and needs:
 - tar, timeout and flock;
 - with a proxy (`PROXY=existing` or `PROXY=other`), iproute2: `ip`, and `ss` for `PROXY=other` with
   `PRIVATE=yes`;
-- with a backup share (`BACKUP_SHARE`), systemd and cifs-utils.
+- with a backup share (`BACKUP_SHARE`), systemd and cifs-utils. The backup service's images
+  (`restic/rest-server`, `restic/restic`, pinned in `deploy/compose.backup.yaml`) are pulled.
 
 Run it from a clean git checkout. A checkout with uncommitted changes is refused.
 
@@ -323,6 +326,7 @@ secret.
 | `LIMIT_<SERVICE>_CPUS`, `LIMIT_<SERVICE>_MEMORY` | One service's limits, such as `LIMIT_OBJECT_STORAGE_MEMORY=1G` ([below](#resource-limits)) | the defaults |
 | `BACKUP_SHARE` | `later`, or the SMB 3 share backups go to, such as `//nas.example.org/backups` ([The backup destination](#the-backup-destination)). Recorded once mounted; an install run never changes it | `later` |
 | `BACKUP_SHARE_CREDENTIALS` | With a share: the path of a file holding the share's own account, `username=`, `password=` and optionally `domain=` lines, root's alone (mode 600 or 400). Copied once; never shown | asked with a share |
+| `BACKUP_COMPUTER` | With a share: this computer's name in the backup repositories' paths, such as `church-server`: lowercase letters, digits and single hyphens, at most 40, starting with a letter, not ending in `-anchors` or `-keys` ([The backup service](#the-backup-service)). Recorded with the repositories; an install run never changes it | asked with a share |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -346,6 +350,8 @@ secret.
 | `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
+| `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
+| `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 
@@ -585,6 +591,47 @@ sudo deploy/ekklesia-install confirm backup-storage --instance main --protection
   overwritten without it. `--by` and `--note` are one line of printable ASCII each, at most 120 and
   500 characters.
 
+#### The backup service
+
+Once the share is mounted, the installer runs the backup service on it (ADR 0102 §11): restic's
+REST server, in a Compose project of its own, `ekklesia-<instance>_backup`, from
+`deploy/compose.backup.yaml`. Upgrading or restoring the installation never touches it. It:
+
+- **never starts unless the share is mounted with encryption required.** Its storage is a directory
+  on the share, `ekklesia-backups`, which Compose never creates, so with the share unmounted it
+  cannot write to this host's own disk;
+- **is append-only:** what is written there can't be deleted or rewritten through it, by the backup
+  job or by anything else this host holds. Removing old backups (pruning) is attended, and comes
+  with a later slice;
+- **speaks TLS 1.3 only,** with a certificate from its own CA (`<ETC_ROOT>/<instance>/backup/ca/`;
+  the CA's key never leaves that directory). The certificate is issued again when it has less than
+  30 days left, and the server restarted;
+- **publishes no port:** it is reachable only on its internal network, from the one-shot `restic`
+  clients the installer and the backup job run there;
+- **confines each user to its own repository** (`--private-repos`), with bcrypt passwords.
+
+`BACKUP_COMPUTER` names this computer in the repositories' paths, so several installations can share
+one share: the **data** repository, `/<computer>/ekklesia`, and the **anchors** repository,
+`/<computer>-anchors/ekklesia`, each with a REST user of its own. Their REST passwords and unattended
+keys are generated once, in `<ETC_ROOT>/<instance>/backup/credentials/`, root's alone, and are never
+an argument, an environment variable or output: each client run is given its repository's files
+alone. The repositories are then made, and recorded by their identifiers in
+`<ETC_ROOT>/<instance>/backup/repositories`, the record and `status`. From then on:
+
+- an install run never changes `BACKUP_COMPUTER`, and never makes new credentials: new ones would
+  open nothing. If they are lost, the run stops; restore them from a copy of this host's
+  configuration;
+- a repository at those paths that this installation's key doesn't open, another computer's or one
+  whose credentials were lost, is **never touched**: the run stops and says so. Choose another
+  `BACKUP_COMPUTER`;
+- a recorded repository that is gone from the share is **never replaced:** the run stops. Find out
+  what removed it first.
+
+Every install run verifies the server again, through its CA, with each user. `status` shows whether
+it is running and whether each repository opens. The repositories hold no backup until the backup
+job's slice; the recovery keys, the keys repository for the audit signing key, and the recovery
+records you keep off this host come before it.
+
 #### Discard
 
 `discard` removes the instance's containers, networks, volumes and directories, after you type its
@@ -611,8 +658,9 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   transaction, it takes the migration runner's lock and an exclusive lock on the Account and owner
   tables. Nothing can add an Account or an owner, or start a migration, until PostgreSQL itself is
   removed. A write already under way finishes first, and is then counted.
-- **A backup share is unmounted,** and its unit and empty mount point removed, before the instance's
-  directories are: nothing on the share is touched. It stops if the share can't be unmounted.
+- **The backup service is removed and a backup share unmounted,** and its unit and empty mount point
+  removed, before the instance's directories are: nothing on the share is touched, so its
+  repositories stay there. It stops if either can't be done.
 - It keeps the image. Remove it with `docker image rm` once nothing uses it.
 - It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
   could let two runs both believe they hold it.
@@ -1624,9 +1672,10 @@ docker compose run --rm migrations node core/dist/cli/permission-records.js --ac
 ### Backups
 
 The installer configures the backup destination, an encrypted SMB 3 share, and records its storage's
-protections ([The backup destination](#the-backup-destination); ADR 0102 §11, ADR 0103). The
-backup service, its repositories and recovery keys, the scheduled backup job and restore come with
-the rest of ADR 0102's slices S6 and S8. Until then, take a `pg_dump`, a copy of every bucket, and a
+protections ([The backup destination](#the-backup-destination); ADR 0102 §11, ADR 0103), and runs
+the backup service and makes its repositories there ([The backup service](#the-backup-service)).
+The recovery keys, the scheduled backup job and restore come with the rest of ADR 0102's slices S6
+and S8. Until then, take a `pg_dump`, a copy of every bucket, and a
 copy of module storage before each upgrade by hand.
 
 **Restoring with the database roles (ADR 0084 §7).** `pg_dump` carries no roles. Restore in this

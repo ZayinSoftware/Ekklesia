@@ -1,0 +1,481 @@
+import { execFile } from "node:child_process";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { afterAll, describe, expect, it } from "vitest";
+
+/**
+ * The installer's backup service and repositories (ADR 0102 §11, §12; slice S6a), with Docker
+ * stubbed: the service never starts unless the share is mounted with encryption required; its CA,
+ * server certificate, REST passwords and unattended keys are made once, in root-only files, and never
+ * become an argument; the server is started again exactly when what it reads only at start changes;
+ * the data and anchors repositories are made once, recorded by their identifiers, and a repository
+ * the installation's key does not open, or a recorded one that is gone, is never touched or replaced;
+ * and BACKUP_COMPUTER, once recorded, is never changed. The real service (TLS, append-only, private
+ * repositories, no published port) on a real encrypted share is proved by
+ * scripts/test-backup-share-host.sh.
+ */
+
+const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const installerFile = path.join(repositoryRoot, "deploy", "ekklesia-install");
+const execFileAsync = promisify(execFile);
+const scratch: string[] = [];
+
+afterAll(async () => {
+  await Promise.all(scratch.map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+const INSTALLATION = "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+const SHARE = "//nas.example.org/backups";
+const SEALED = "rw,vers=3.1.1,username=backup,uid=0,forceuid,gid=0,forcegid,seal,soft";
+const SECRET = /[0-9a-f]{64}/g;
+
+/** Docker, stubbed: see the fixture's own comment. */
+const dockerStub = path.join(repositoryRoot, "tests", "fixtures", "backup-service", "docker");
+
+class Installation {
+  private constructor(readonly work: string) {}
+
+  static async create(): Promise<Installation> {
+    const work = await mkdtemp(path.join(tmpdir(), "ekklesia-backup-service-"));
+    scratch.push(work);
+    const lines = (await readFile(installerFile, "utf8")).trimEnd().split("\n");
+    expect(lines.at(-1)).toBe('main "$@"');
+    await writeFile(path.join(work, "installer.sh"), `${lines.slice(0, -1).join("\n")}\n`);
+    for (const directory of ["etc", "state/report", "state-root", "share", "fake", "bin"]) {
+      await mkdir(path.join(work, directory), { recursive: true });
+    }
+    await copyFile(dockerStub, path.join(work, "bin", "docker"));
+    await chmod(path.join(work, "bin", "docker"), 0o755);
+    // Needed only to be there: the share is not mounted by these tests.
+    for (const program of ["systemctl", "mount.cifs"]) {
+      await writeFile(path.join(work, "bin", program), "#!/bin/sh\nexit 1\n");
+      await chmod(path.join(work, "bin", program), 0o755);
+    }
+    await writeFile(
+      path.join(work, "state", "installation.json"),
+      '{\n  "format": 1,\n  "storageEncryption": null,\n  "backups": null,\n  "steps": []\n}\n',
+    );
+    const installation = new Installation(work);
+    await installation.mount("cifs", SHARE, SEALED);
+    return installation;
+  }
+
+  /** The kernel's mount table, with the share at its mount point as given. */
+  async mount(fstype: string, source: string, options: string): Promise<void> {
+    await writeFile(
+      path.join(this.work, "mountinfo"),
+      `100 25 0:50 / ${this.work}/state-root/.backup/main rw,nosuid,nodev,noexec,relatime - ${fstype} ${source} ${options}\n`,
+    );
+  }
+
+  async run(
+    script: string,
+    answers: Record<string, string> = { BACKUP_SHARE: SHARE, BACKUP_COMPUTER: "church-server" },
+  ): Promise<{ code: number | null; output: string }> {
+    const preamble = [
+      `source ${JSON.stringify(path.join(this.work, "installer.sh"))}`,
+      `WORK=${JSON.stringify(this.work)}; export WORK`,
+      'etc_root="$WORK"; etc_directory="$WORK/etc"; state_directory="$WORK/state"; state_root="$WORK/state-root"',
+      `instance=main; project=ekklesia-main; install_id=${INSTALLATION}`,
+      `checkout=${JSON.stringify(repositoryRoot)}; mountinfo_file="$WORK/mountinfo"`,
+      // A descriptor of its own, as the installer's: its docker wrapper closes it, and stdin must stay.
+      "exec {operator_input}</dev/null",
+      ...Object.entries(answers).map(([key, value]) => `answers[${key}]=${JSON.stringify(value)}`),
+      "chown() { :; }",
+      'ensure_directory() { mkdir -p -- "$3"; }',
+      "require_root() { :; }; take_lock() { :; }; owned_directory() { :; }",
+      'require_local_docker() { printf "%s\\n" "$*" >>"$WORK/locality"; }',
+      `installation_id() { printf '%s' "$install_id"; }`,
+      'PATH="$WORK/bin:$PATH"',
+    ].join("\n");
+    try {
+      const { stdout, stderr } = await execFileAsync("bash", ["-c", `${preamble}\n${script}`], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      });
+      return { code: 0, output: stdout + stderr };
+    } catch (error) {
+      const failure = error as { code?: number | null; stdout?: string; stderr?: string };
+      return {
+        code: failure.code ?? null,
+        output: (failure.stdout ?? "") + (failure.stderr ?? ""),
+      };
+    }
+  }
+
+  async read(file: string): Promise<string | undefined> {
+    try {
+      return await readFile(path.join(this.work, file), "utf8");
+    } catch {
+      return undefined;
+    }
+  }
+
+  async exists(file: string): Promise<boolean> {
+    return (await stat(path.join(this.work, file)).catch(() => undefined)) !== undefined;
+  }
+
+  async mode(file: string): Promise<string> {
+    return ((await stat(path.join(this.work, file))).mode & 0o777).toString(8);
+  }
+
+  async lines(file: string): Promise<string[]> {
+    return ((await this.read(file)) ?? "").split("\n").filter((line) => line !== "");
+  }
+
+  /** Every secret in the credential files: what must never reach an argument or the output. */
+  async secrets(): Promise<string[]> {
+    const found: string[] = [];
+    for (const repository of ["data", "anchors"]) {
+      for (const file of ["repository", "key"]) {
+        const content = (await this.read(`etc/backup/credentials/${repository}/${file}`)) ?? "";
+        found.push(...Array.from(content.matchAll(SECRET), (match) => match[0]));
+      }
+    }
+    return found;
+  }
+
+  async record(): Promise<{ backups?: Record<string, unknown> }> {
+    return JSON.parse((await this.read("state/installation.json")) ?? "{}");
+  }
+}
+
+const SERVICE = "act_backup_service && verify_backup_service && echo SERVICE-VERIFIED";
+const REPOSITORIES =
+  "act_backup_repositories && verify_backup_repositories && echo REPOSITORIES-VERIFIED";
+
+describe("BACKUP_COMPUTER", () => {
+  it("accepts a short lowercase name, and nothing that could collide with another repository's path", async () => {
+    const installation = await Installation.create();
+    for (const value of ["church-server", "office2", "a", "x".repeat(40)]) {
+      expect(
+        (await installation.run(`valid_answer BACKUP_COMPUTER ${JSON.stringify(value)}`)).code,
+        value,
+      ).toBe(0);
+    }
+    for (const value of [
+      "",
+      "Church-Server",
+      "2server",
+      "server-",
+      "church--server",
+      "church_server",
+      "church.server",
+      "church/server",
+      "server-anchors",
+      "server-keys",
+      "x".repeat(41),
+    ]) {
+      expect(
+        (await installation.run(`valid_answer BACKUP_COMPUTER ${JSON.stringify(value)}`)).code,
+        value,
+      ).toBe(1);
+    }
+  });
+
+  it("is required with a share, refused without one, and never changed once the repositories are recorded", async () => {
+    const installation = await Installation.create();
+    await writeFile(
+      path.join(installation.work, "share.credentials"),
+      "username=backup\npassword=pw\n",
+    );
+    await chmod(path.join(installation.work, "share.credentials"), 0o600);
+    const credentials = path.join(installation.work, "share.credentials");
+
+    const missing = await installation.run("resolve_backup_answers", {
+      BACKUP_SHARE: SHARE,
+      BACKUP_SHARE_CREDENTIALS: credentials,
+    });
+    expect(missing.code).not.toBe(0);
+    expect(missing.output).toContain("BACKUP_COMPUTER is required");
+
+    const later = await installation.run("resolve_backup_answers", {
+      BACKUP_SHARE: "later",
+      BACKUP_COMPUTER: "church-server",
+    });
+    expect(later.code).not.toBe(0);
+    expect(later.output).toContain("BACKUP_COMPUTER is only for a backup share.");
+
+    await mkdir(path.join(installation.work, "etc", "backup"), { recursive: true });
+    await writeFile(
+      path.join(installation.work, "etc", "backup", "repositories"),
+      `computer=church-server\ndata=${"a".repeat(64)}\nanchors=${"b".repeat(64)}\n`,
+    );
+    const changed = await installation.run("resolve_backup_answers", {
+      BACKUP_SHARE: SHARE,
+      BACKUP_SHARE_CREDENTIALS: credentials,
+      BACKUP_COMPUTER: "office-server",
+    });
+    expect(changed.code).not.toBe(0);
+    expect(changed.output).toContain("BACKUP_COMPUTER differs from the name");
+    const kept = await installation.run(
+      'resolve_backup_answers && declare -p answers | grep -o \'BACKUP_COMPUTER]="[^"]*"\'',
+      { BACKUP_SHARE: SHARE, BACKUP_SHARE_CREDENTIALS: credentials },
+    );
+    expect(kept.output.trim().split("\n").at(-1)).toBe('BACKUP_COMPUTER]="church-server"');
+  });
+});
+
+describe("the backup service", () => {
+  it("starts on the encrypted share with its own CA, root-only credentials and no secret as an argument", async () => {
+    const installation = await Installation.create();
+    const result = await installation.run(SERVICE);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("SERVICE-VERIFIED");
+    expect(await installation.lines("starts")).toEqual(["started"]);
+    expect(await installation.lines("locality")).toEqual([
+      `A backup share - ${installation.work}/state-root/.backup/main`,
+    ]);
+    expect(await installation.exists("state-root/.backup/main/ekklesia-backups")).toBe(true);
+
+    // The CA, and the server's certificate for `backup` from it; the CA's key never reaches the server.
+    const tls = await installation.run(
+      [
+        'b="$WORK/etc/backup"',
+        'openssl verify -CAfile "$b/ca/ca.crt" "$b/service/tls/server.crt"',
+        'openssl x509 -noout -ext subjectAltName,extendedKeyUsage -in "$b/service/tls/server.crt"',
+        'openssl x509 -noout -ext basicConstraints -in "$b/ca/ca.crt"',
+        'ls "$b/service" "$b/service/tls"',
+      ].join("\n"),
+    );
+    expect(tls.code, tls.output).toBe(0);
+    expect(tls.output).toContain("server.crt: OK");
+    expect(tls.output).toContain("DNS:backup");
+    expect(tls.output).toContain("TLS Web Server Authentication");
+    expect(tls.output).toContain("CA:TRUE");
+    expect(tls.output).not.toContain("ca.key");
+    for (const file of [
+      "etc/backup/ca/ca.key",
+      "etc/backup/service/tls/server.key",
+      "etc/backup/service/htpasswd",
+      "etc/backup/credentials/data/repository",
+      "etc/backup/credentials/data/key",
+      "etc/backup/credentials/anchors/repository",
+      "etc/backup/credentials/anchors/key",
+      "etc/backup/compose.env",
+    ]) {
+      expect(await installation.mode(file), file).toBe("600");
+    }
+
+    // One REST user per repository, each at its own path, each with its own password and key.
+    expect(await installation.read("etc/backup/credentials/data/repository")).toMatch(
+      /^rest:https:\/\/church-server:[0-9a-f]{64}@backup:8000\/church-server\/ekklesia\/\n$/,
+    );
+    expect(await installation.read("etc/backup/credentials/anchors/repository")).toMatch(
+      /^rest:https:\/\/church-server-anchors:[0-9a-f]{64}@backup:8000\/church-server-anchors\/ekklesia\/\n$/,
+    );
+    const secrets = await installation.secrets();
+    expect(new Set(secrets).size).toBe(4);
+    expect(
+      (await installation.lines("etc/backup/service/htpasswd")).map((line) => line.split(":")[0]),
+    ).toEqual(["church-server", "church-server-anchors"]);
+    const calls = (await installation.read("docker-calls")) ?? "";
+    for (const secret of secrets) {
+      expect(calls).not.toContain(secret);
+      expect(result.output).not.toContain(secret);
+    }
+    expect(await installation.read("etc/backup/compose/compose.backup.yaml")).toBe(
+      await readFile(path.join(repositoryRoot, "deploy", "compose.backup.yaml"), "utf8"),
+    );
+  });
+
+  it("is verified again on a re-run without new credentials or a restart", async () => {
+    const installation = await Installation.create();
+    // Its inputs hold no secret: what act makes leaves them as they were, so a re-run verifies.
+    const inputs = await installation.run(
+      "inputs_backup_service; act_backup_service >/dev/null; inputs_backup_service; inputs_backup_repositories",
+    );
+    expect(inputs.code, inputs.output).toBe(0);
+    const [first, second, repositories] = inputs.output.split("\n").filter((line) => line !== "");
+    expect(first).toMatch(/^sha256:[0-9a-f]{64}$/u);
+    expect(second).toBe(first);
+    expect(repositories).toMatch(/^sha256:[0-9a-f]{64}$/u);
+    const before = await installation.secrets();
+    const htpasswd = await installation.read("etc/backup/service/htpasswd");
+    const certificate = await installation.read("etc/backup/service/tls/server.crt");
+    const rerun = await installation.run(SERVICE);
+    expect(rerun.code, rerun.output).toBe(0);
+    expect(await installation.secrets()).toEqual(before);
+    expect(await installation.read("etc/backup/service/htpasswd")).toBe(htpasswd);
+    expect(await installation.read("etc/backup/service/tls/server.crt")).toBe(certificate);
+    expect(await installation.lines("starts")).toEqual(["started"]);
+  });
+
+  it("never starts unless the share is mounted with encryption required", async () => {
+    for (const [fstype, source, options] of [
+      ["cifs", SHARE, SEALED.replace(",seal", "")],
+      ["cifs", "//other.example.org/backups", SEALED],
+      ["ext4", "/dev/sdb1", "rw"],
+    ] as const) {
+      const installation = await Installation.create();
+      await installation.mount(fstype, source, options);
+      const result = await installation.run(SERVICE);
+      expect(result.code, `${fstype} ${source} ${options}`).not.toBe(0);
+      expect(result.output).toContain("the backup service never starts without it");
+      expect(await installation.exists("docker-calls")).toBe(false);
+      expect(await installation.exists("etc/backup/credentials")).toBe(false);
+    }
+  });
+
+  it("is started again when what it reads only at start changes, and verified only once it has", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(SERVICE)).code).toBe(0);
+
+    // A certificate near its end is issued again, from the same CA.
+    const ca = await installation.read("etc/backup/ca/ca.crt");
+    const near = await installation.run(
+      [
+        'b="$WORK/etc/backup"; t="$(mktemp -d)"',
+        'openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$t/k" -out "$t/r" -subj /CN=backup 2>/dev/null',
+        'openssl x509 -req -in "$t/r" -CA "$b/ca/ca.crt" -CAkey "$b/ca/ca.key" -days 5 -out "$b/service/tls/server.crt" 2>/dev/null',
+        'cp "$t/k" "$b/service/tls/server.key"',
+        "verify_backup_service || echo NOT-VERIFIED",
+        SERVICE,
+        'openssl x509 -checkend 2592000 -noout -in "$b/service/tls/server.crt"',
+      ].join("\n"),
+    );
+    expect(near.code, near.output).toBe(0);
+    expect(near.output).toContain("NOT-VERIFIED");
+    expect(near.output).toContain("Certificate will not expire");
+    expect(await installation.read("etc/backup/ca/ca.crt")).toBe(ca);
+    expect(await installation.lines("starts")).toEqual(["started", "started"]);
+
+    // A run that wrote the password file but stopped before starting the server: the next one starts it.
+    const interrupted = await installation.run(
+      [
+        'sed -i "s/^church-server-anchors:.*/church-server-anchors:x/" "$WORK/etc/backup/service/htpasswd"',
+        "verify_backup_service || echo NOT-VERIFIED",
+      ].join("\n"),
+    );
+    expect(interrupted.output).toContain("NOT-VERIFIED");
+  });
+
+  it("makes new credentials only until the repositories are recorded, replacing a stale password entry", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(SERVICE)).code).toBe(0);
+    const stale = await installation.read("etc/backup/service/htpasswd");
+
+    // Lost before anything was recorded (an interrupted first run): made again, entry replaced.
+    await rm(path.join(installation.work, "etc", "backup", "credentials", "data"), {
+      recursive: true,
+      force: true,
+    });
+    const again = await installation.run(SERVICE);
+    expect(again.code, again.output).toBe(0);
+    const entries = await installation.lines("etc/backup/service/htpasswd");
+    expect(entries).toHaveLength(2);
+    expect(entries.filter((line) => line.startsWith("church-server:"))).toHaveLength(1);
+    expect(await installation.read("etc/backup/service/htpasswd")).not.toBe(stale);
+    expect((await installation.run(REPOSITORIES)).code).toBe(0);
+
+    // Lost once recorded: never made again; new ones would open nothing.
+    await rm(path.join(installation.work, "etc", "backup", "credentials", "anchors"), {
+      recursive: true,
+      force: true,
+    });
+    const gone = await installation.run(SERVICE);
+    expect(gone.code).not.toBe(0);
+    expect(gone.output).toContain("the anchors repository's credentials");
+    expect(gone.output).toContain("are gone; new ones would open nothing");
+    expect(await installation.exists("etc/backup/credentials/anchors/key")).toBe(false);
+  });
+});
+
+describe("the backup repositories", () => {
+  it("are made once, recorded by their identifiers, and verified again on a re-run", async () => {
+    const installation = await Installation.create();
+    await mkdir(path.join(installation.work, "etc", "backup"), { recursive: true });
+    await writeFile(
+      path.join(installation.work, "etc", "backup", "destination"),
+      `share=${SHARE}\nmount-point=${installation.work}/state-root/.backup/main\nunit=state\\x2droot-.backup-main.mount\n`,
+    );
+    const first = await installation.run(`${SERVICE}\n${REPOSITORIES}`);
+    expect(first.code, first.output).toBe(0);
+    expect(await installation.lines("inits")).toEqual([
+      "init /church-server/ekklesia",
+      "init /church-server-anchors/ekklesia",
+    ]);
+    const recorded = await installation.read("etc/backup/repositories");
+    expect(recorded).toMatch(/^computer=church-server\ndata=[0-9a-f]{64}\nanchors=[0-9a-f]{64}\n$/);
+    expect(await installation.mode("etc/backup/repositories")).toBe("600");
+    const backups = (await installation.record()).backups as {
+      computer: string;
+      repositories: { name: string; path: string; id: string }[];
+    };
+    expect(backups.computer).toBe("church-server");
+    expect(backups.repositories.map(({ name, path: at }) => [name, at])).toEqual([
+      ["data", "/church-server/ekklesia"],
+      ["anchors", "/church-server-anchors/ekklesia"],
+    ]);
+    expect(`data=${backups.repositories[0]?.id}`).toBe(recorded?.split("\n")[1]);
+
+    const rerun = await installation.run(`${SERVICE}\n${REPOSITORIES}`);
+    expect(rerun.code, rerun.output).toBe(0);
+    expect(await installation.lines("inits")).toHaveLength(2);
+    expect(await installation.read("etc/backup/repositories")).toBe(recorded);
+
+    const status = await installation.run("backup_service_status");
+    expect(status.output).toContain(
+      "running (ekklesia-main_backup), append-only, TLS from its own CA, no published port",
+    );
+    expect(status.output).toContain("/church-server/ekklesia: opens with its unattended key");
+    expect(status.output).toContain(
+      "/church-server-anchors/ekklesia: opens with its unattended key",
+    );
+  });
+
+  it("never touch a repository this installation's key doesn't open", async () => {
+    const installation = await Installation.create();
+    const foreign = `${"f".repeat(64)}\n${"e".repeat(64)}\n`;
+    await writeFile(path.join(installation.work, "share", "_church-server_ekklesia"), foreign);
+    const result = await installation.run(`${SERVICE}\n${REPOSITORIES}`);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("SERVICE-VERIFIED");
+    expect(result.output).toContain(
+      "the share already holds a repository at /church-server/ekklesia that this installation's key doesn't open",
+    );
+    expect(result.output).toContain("choose another BACKUP_COMPUTER");
+    expect(await installation.read("share/_church-server_ekklesia")).toBe(foreign);
+    expect(await installation.exists("inits")).toBe(false);
+    expect(await installation.exists("etc/backup/repositories")).toBe(false);
+    const status = await installation.run("backup_service_status");
+    expect(status.output).toContain(
+      "/church-server/ekklesia: DOES NOT OPEN with this installation's key",
+    );
+  });
+
+  it("never replace a recorded repository that is gone from the share", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(`${SERVICE}\n${REPOSITORIES}`)).code).toBe(0);
+    await rm(path.join(installation.work, "share", "_church-server-anchors_ekklesia"));
+    const verify = await installation.run("verify_backup_repositories || echo NOT-VERIFIED");
+    expect(verify.output).toContain("NOT-VERIFIED");
+    const result = await installation.run(REPOSITORIES);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(
+      "the anchors repository this installation made (/church-server-anchors/ekklesia) is gone from the share. Nothing was made in its place",
+    );
+    expect(await installation.lines("inits")).toHaveLength(2);
+    expect(await installation.exists("share/_church-server-anchors_ekklesia")).toBe(false);
+  });
+
+  it("are not made, and nothing is started, while backups are configured later", async () => {
+    const installation = await Installation.create();
+    const result = await installation.run(`${SERVICE}\n${REPOSITORIES}`, { BACKUP_SHARE: "later" });
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.exists("docker-calls")).toBe(false);
+    expect(await installation.exists("etc/backup")).toBe(false);
+  });
+
+  it("are left on the share when the service is removed", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(`${SERVICE}\n${REPOSITORIES}`)).code).toBe(0);
+    const removed = await installation.run("remove_backup_service");
+    expect(removed.code, removed.output).toBe(0);
+    expect(await installation.lines("order")).toEqual(["down"]);
+    expect(await installation.exists("share/_church-server_ekklesia")).toBe(true);
+    expect(await installation.exists("share/_church-server-anchors_ekklesia")).toBe(true);
+  });
+});
