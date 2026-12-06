@@ -1,0 +1,17 @@
+{
+  "firstPartyModuleReleases": 1,
+  "releases": [
+    {
+      "repository": "ZayinSoftware/Signage",
+      "module": "signage",
+      "version": "0.3.0",
+      "compatibility": {
+        "platform": ">=0.2.10 <0.3.0",
+        "moduleSdk": ">=0.2.6 <0.3.0"
+      },
+      "manifestSha256": "c28f87a11fee34dfc2588a0b7d7b73d660bbc9fe2fe15799fa6fa9ebf47c89b5",
+      "verifiedFrom": "The Gitea archive: ekklesia.module.json at tag v0.3.0 (commit 6475a672820cbd3d571e6139cfae1b826f963c91), byte-identical to signage/ekklesia.module.json in the release asset signage-0.3.0-linux-x64-glibc.tar.gz (SHA-256 8c05c0ee89340dfe496f4f95a153697a91c95f1a6cc0b94ad8274a9d135b4c94).",
+      "verifiedOn": "2026-12-04"
+    }
+  ]
+}

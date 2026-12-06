@@ -2,4 +2,21 @@
 # in this repository (it starts from a single commit), so the tools that decide the next release
 # read this file beside the tags: a version here counts as released, and is never made again.
 # Changed only in a reviewed pull request; never edited after a release.
+#
+# Verified against the Gitea archive's tags, releases and package registry on 2026-12-04 (ADR 0108
+# §13 and §19 requirement 9): 14 tags, each with a published release. 0.2.7 has a tag and a release
+# but no packages: it was spent, and counts as released.
+0.1.0
+0.1.1
+0.1.2
+0.2.0
+0.2.1
+0.2.2
+0.2.3
+0.2.4
+0.2.5
+0.2.6
+0.2.7
+0.2.8
+0.2.9
 0.2.10

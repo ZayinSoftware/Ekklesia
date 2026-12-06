@@ -56,11 +56,13 @@ export function highestVersion(values: Iterable<string>): string | undefined {
   return best === undefined ? undefined : formatVersion(best);
 }
 
-/** What the world already knows about versions: every release tag (without its `v`), and every
- * version of any package in the train that the registry serves. */
+/** What the world already knows about versions: every release tag (without its `v`), every
+ * version of any package in the train that the registry serves, and the releases made before the
+ * move to GitHub (`.github/earlier-releases.txt`, ADR 0105 §4), whose tags are not here. */
 export interface KnownVersions {
   readonly tags: readonly string[];
   readonly published: readonly string[];
+  readonly earlier?: readonly string[];
 }
 
 export const DEVELOPMENT_SUFFIX = "-development";
@@ -90,8 +92,9 @@ export function developmentLineOf(value: unknown): string | undefined {
  *   line has no release yet (a minor line a reviewed change prepared). It must also be above every
  *   version any tag or package has ever had, so nothing is released below an existing release.
  *
- * The highest released version is read from tags and the registry only, never from `main`'s files.
- * A version whose tag exists but was never published (v0.2.7) counts as existing.
+ * The highest released version is read from tags, the registry and the earlier releases only, never
+ * from `main`'s other files. A version whose tag exists but was never published (v0.2.7) counts as
+ * existing.
  */
 export function requestedVersionProblems(
   requested: string,
@@ -109,17 +112,25 @@ export function requestedVersionProblems(
       `main does not state a development version (<major>.<minor>.0${DEVELOPMENT_SUFFIX}), so its line is unknown. Released versions are never written to main (ADR 0082).`,
     ];
   }
-  if (known.tags.includes(requested) || known.published.includes(requested)) {
-    return [
-      `Version ${requested} already exists as a ${known.tags.includes(requested) ? "tag" : "published package version"}. A released version is never reused.`,
-    ];
+  const earlier = known.earlier ?? [];
+  if (
+    known.tags.includes(requested) ||
+    known.published.includes(requested) ||
+    earlier.includes(requested)
+  ) {
+    const where = known.tags.includes(requested)
+      ? "a tag"
+      : known.published.includes(requested)
+        ? "a published package version"
+        : "a release made before the move to GitHub (.github/earlier-releases.txt)";
+    return [`Version ${requested} already exists as ${where}. A released version is never reused.`];
   }
   if (`${parsed.major}.${parsed.minor}` !== line) {
     return [
       `Version ${requested} is not in the ${line} line that main is developed in. A new minor or major line is prepared by a reviewed change that moves the development line (pnpm release:set-line) and every range it breaks; this workflow then releases it.`,
     ];
   }
-  const all = [...known.tags, ...known.published];
+  const all = [...known.tags, ...known.published, ...earlier];
   const latest = highestVersion(all);
   if (latest !== undefined && compareVersions(parsed, parseVersion(latest) as ParsedVersion) <= 0) {
     return [`Version ${requested} is not above the latest known version ${latest}: no downgrades.`];

@@ -1447,11 +1447,19 @@ describe("when the real registry can be written to", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
     const publish = release.jobs.publish;
     expect(publish?.if).toContain("github.ref == 'refs/heads/main'");
-    const step = publish?.steps.find((entry) =>
+    const steps = (publish?.steps ?? []).filter((entry) =>
       JSON.stringify(entry).includes("scripts/publish-package-train.ts"),
     );
-    expect(step?.env?.[STAGE_TOKEN_VARIABLE]).toBe(`\${{ secrets.${STAGE_TOKEN_VARIABLE} }}`);
-    const run = step?.run ?? "";
+    // Only the steps that stage and promote hold the stage-only token; waiting and verifying need none.
+    for (const step of steps) {
+      const holds = step.env?.[STAGE_TOKEN_VARIABLE];
+      if (/publish-package-train\.ts (?:stage|promote) /u.test(step.run ?? "")) {
+        expect(holds, step.name).toBe(`\${{ secrets.${STAGE_TOKEN_VARIABLE} }}`);
+      } else {
+        expect(holds, step.name).toBeUndefined();
+      }
+    }
+    const run = steps.map((step) => step.run ?? "").join("\n");
     for (const phase of ["stage", "await", "verify", "promote"]) {
       expect(run).toMatch(new RegExp(`publish-package-train\\.ts ${phase} `, "u"));
     }

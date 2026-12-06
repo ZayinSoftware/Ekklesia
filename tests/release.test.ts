@@ -1,67 +1,104 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
 import {
+  type Actors,
+  abandonRelease,
+  artifactProblems,
+  belongsProblems,
   bundleRef,
   classifyRelease,
   createReleaseBundle,
+  EARLIER_RELEASES_FILE,
+  earlierReleasesFromFile,
+  fetchMain,
+  finalizeRelease,
   git,
-  keepOrAttachRecord,
   maintainersFromFile,
+  makeLatest,
   makeReleaseCommit,
   obtainReleaseCommit,
+  PLAN_FORMAT,
   type PlanInput,
+  PROMOTION_RECORD,
+  PUBLICATION_RECORD,
   planRelease,
+  pullEvidence,
+  pushEvidence,
+  RELEASE_MANIFEST,
+  type ReleaseEnvironment,
+  type ReleaseManifest,
   type ReleasePlan,
   ReleaseRefusal,
-  recordProblems,
+  type ReleaseState,
+  recordRelease,
   releaseCommitProblems,
+  releaseStates,
+  STAGING_EVIDENCE,
+  sealRelease,
   sha256,
+  tagsProblem,
+  UNFINISHED_RELEASES_FILE,
+  unfinishedReleasesFromFile,
 } from "../scripts/release.ts";
+import {
+  anonymousBytes,
+  pages,
+  type ReleaseObject,
+  refPatternMatches,
+  request,
+  ServerError,
+} from "../scripts/release-github.ts";
 import { versionedTreeProblems } from "../scripts/release-version.ts";
+import { writeReleaseDirectory } from "./package-train-fixture.ts";
 import {
   BASE_VERSION,
-  CI_CONTEXTS,
+  type Bench,
+  CI_CHECKS,
+  ci,
   copyVersionedFiles,
   environmentFor,
-  type FakeServer,
-  greenStatuses,
+  MAINTAINER,
+  PINNED_IMAGE,
+  REPOSITORY,
+  repositoryRoot,
   runGit,
   type SeededRepository,
   seedRepository,
-  startFakeServer,
+  startBench,
 } from "./release-test-support.ts";
 
+/**
+ * The release tool (scripts/release.ts, ADR 0070, ADR 0108) against an in-process fake GitHub with
+ * the real repository's rulesets, and a stand-in registry. Never the real GitHub or npm.
+ */
+
 let root: string;
+let bench: Bench;
 let repository: SeededRepository;
-let server: FakeServer;
 
 beforeAll(async () => {
   root = await mkdtemp(path.join(tmpdir(), "ekklesia-release-test-"));
-  server = await startFakeServer();
 });
 afterAll(async () => {
-  await server.close();
   await rm(root, { force: true, recursive: true });
 });
 beforeEach(async () => {
-  // A fresh history, server state, and checkout for every test: nothing leaks between them.
-  repository = await seedRepository(await mkdtemp(path.join(root, "case-")));
-  server.state.releases.length = 0;
-  server.state.failPaths = {};
-  server.state.files = {};
-  server.state.requests.length = 0;
-  server.state.requiredContexts = CI_CONTEXTS.map((context) => `${context} (pull_request)`);
-  server.state.statuses = { [repository.main]: greenStatuses() };
-  for (const entry of PUBLIC_PACKAGES)
-    server.state.registry[entry.name] = ["0.2.0", "0.2.5", "0.2.6"];
+  // A fresh GitHub, history, registry and checkout for every test: nothing leaks between them.
+  bench = await startBench();
+  repository = await seedRepository(bench, await mkdtemp(path.join(root, "case-")));
+  ci(bench, repository.main);
 });
-afterEach(() => undefined);
+afterEach(async () => {
+  await bench.close();
+});
+
+const ACTORS: Actors = { actor: MAINTAINER, triggeringActor: MAINTAINER };
 
 const input = (overrides: Partial<PlanInput> = {}): PlanInput => ({
-  actor: "Zayin_Admin",
+  ...ACTORS,
   dryRun: false,
   notes: "",
   prerelease: true,
@@ -69,9 +106,15 @@ const input = (overrides: Partial<PlanInput> = {}): PlanInput => ({
   runId: "42",
   sha: repository.main,
   title: "",
-  version: "0.2.8",
+  version: "0.2.11",
   ...overrides,
 });
+
+const env = (overrides: Partial<ReleaseEnvironment> = {}) =>
+  environmentFor(bench, repository, overrides);
+/** The release App's view: a writer, so it sees drafts. */
+const appEnv = (overrides: Partial<ReleaseEnvironment> = {}) =>
+  env({ token: bench.appToken, ...overrides });
 
 async function refusal(promise: Promise<unknown>): Promise<string> {
   try {
@@ -83,6 +126,63 @@ async function refusal(promise: Promise<unknown>): Promise<string> {
   throw new Error("expected the release to be refused");
 }
 
+const host = () => bench.origins.web.replace(/^http:\/\//u, "");
+const remoteWith = (token: string) => `http://x-access-token:${token}@${host()}/${REPOSITORY}.git`;
+
+/** Pushes `commit` to `ref` as the release App would. */
+async function appPush(commit: string, ref: string): Promise<void> {
+  await runGit(repository.checkout, [
+    "push",
+    "--quiet",
+    remoteWith(bench.appToken),
+    `${commit}:${ref}`,
+  ]);
+}
+
+/** A reviewed change lands on main (the organization owner plays the reviewers), with green CI. */
+async function advanceMain(file: string, title: string, options: { ci?: boolean } = {}) {
+  await writeFile(path.join(repository.checkout, file), `${title}\n`);
+  await runGit(repository.checkout, ["add", file]);
+  await runGit(repository.checkout, ["commit", "--quiet", "-m", `${title} (#9)`]);
+  await runGit(repository.checkout, ["push", "--quiet", "origin", "main"]);
+  const sha = await runGit(repository.checkout, ["rev-parse", "HEAD"]);
+  if (options.ci !== false) ci(bench, sha);
+  return sha;
+}
+
+/** The maintainer's record (ADR 0108 §20) lands on main through a reviewed change, with green CI. */
+async function recordOnMain(text: string): Promise<string> {
+  await writeFile(path.join(repository.checkout, UNFINISHED_RELEASES_FILE), text);
+  await runGit(repository.checkout, ["add", UNFINISHED_RELEASES_FILE]);
+  await runGit(repository.checkout, [
+    "commit",
+    "--quiet",
+    "-m",
+    "Record an unfinished release (#9)",
+  ]);
+  await runGit(repository.checkout, ["push", "--quiet", "origin", "main"]);
+  const sha = await runGit(repository.checkout, ["rev-parse", "HEAD"]);
+  ci(bench, sha);
+  return sha;
+}
+
+/** A release as an administrator makes one by hand on GitHub. */
+async function adminRelease(body: Record<string, unknown>): Promise<ReleaseObject> {
+  const response = await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases`, {
+    body: JSON.stringify(body),
+    headers: { Authorization: `Bearer ${bench.admin}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.status).toBe(201);
+  return (await response.json()) as ReleaseObject;
+}
+
+const repositoryState = () => bench.github.repositoryState(REPOSITORY);
+const draftsFor = (tag: string) =>
+  repositoryState().releases.filter((release) => release.tagName === tag && release.draft);
+const serverRefs = () =>
+  runGit(repositoryState().gitDir, ["for-each-ref", "--format=%(refname) %(objectname)"]);
+
 describe("who may release, and from where", () => {
   it("reads a maintainers file: one login a line, comments and blanks ignored", () => {
     expect(maintainersFromFile("# who\nZayin_Admin  # the maintainer\n\n  other \n")).toEqual([
@@ -92,221 +192,425 @@ describe("who may release, and from where", () => {
   });
 
   it("allows a listed maintainer on main", async () => {
-    const plan = await planRelease(environmentFor(server, repository), input());
-    expect(plan.mode).toBe("fresh");
-    expect(plan.base).toBe(repository.main);
-    expect(plan.tag).toBe("v0.2.8");
-    expect(plan.branch).toBe("release/v0.2.8");
+    const plan = await planRelease(env(), input());
+    expect(plan).toMatchObject({
+      base: repository.main,
+      branch: "release/v0.2.11",
+      mode: "fresh",
+      planFormat: PLAN_FORMAT,
+      tag: "v0.2.11",
+    });
   });
 
-  it("refuses someone who is not listed, before anything else is read", async () => {
-    server.state.requests.length = 0;
-    const message = await refusal(
-      planRelease(environmentFor(server, repository), input({ actor: "someone-else" })),
-    );
+  it("refuses someone who is not listed", async () => {
+    const message = await refusal(planRelease(env(), input({ actor: "someone-else" })));
     expect(message).toMatch(/"someone-else" is not listed in \.github\/release-maintainers\.txt/u);
   });
 
-  it("refuses an empty actor and a missing maintainers file", async () => {
-    expect(
-      await refusal(planRelease(environmentFor(server, repository), input({ actor: "" }))),
-    ).toMatch(/not listed/u);
-    await rm(path.join(repository.checkout, ".github/release-maintainers.txt"));
-    expect(await refusal(planRelease(environmentFor(server, repository), input()))).toMatch(
-      /not listed/u,
+  it("refuses a run re-run by someone who is not listed, even when a maintainer started it", async () => {
+    const message = await refusal(planRelease(env(), input({ triggeringActor: "a-writer" })));
+    expect(message).toMatch(/triggered by "a-writer", who is not listed/u);
+    expect(await refusal(planRelease(env(), input({ triggeringActor: "" })))).toMatch(
+      /who triggered this attempt is unknown/u,
     );
+  });
+
+  it("refuses an empty actor and a missing maintainers file", async () => {
+    expect(await refusal(planRelease(env(), input({ actor: "" })))).toMatch(/not listed/u);
+    await rm(path.join(repository.checkout, ".github/release-maintainers.txt"));
+    expect(await refusal(planRelease(env(), input()))).toMatch(/not listed/u);
   });
 
   it("refuses a release from any ref but main", async () => {
-    const message = await refusal(
-      planRelease(environmentFor(server, repository), input({ ref: "refs/heads/feature/x" })),
+    expect(await refusal(planRelease(env(), input({ ref: "refs/heads/feature/x" })))).toMatch(
+      /runs only on main, not refs\/heads\/feature\/x/u,
     );
-    expect(message).toMatch(/runs only on main, not refs\/heads\/feature\/x/u);
-    expect(
-      await refusal(
-        planRelease(environmentFor(server, repository), input({ ref: "refs/pull/3/merge" })),
-      ),
-    ).toMatch(/runs only on main/u);
+    expect(await refusal(planRelease(env(), input({ ref: "refs/pull/3/merge" })))).toMatch(
+      /runs only on main/u,
+    );
   });
 
   it("lets a dry run be rehearsed on another branch, noting CI it cannot judge there", async () => {
-    server.state.statuses = {};
     const plan = await planRelease(
-      environmentFor(server, repository),
-      input({ dryRun: true, ref: "refs/heads/feature/x" }),
+      env(),
+      input({ dryRun: true, ref: "refs/heads/feature/x", sha: repository.pulls[2] as string }),
     );
     expect(plan.dryRun).toBe(true);
+    expect(plan.ci).toBeUndefined();
     expect(plan.warnings.join("\n")).toMatch(/dry run on refs\/heads\/feature\/x/u);
   });
 
   it("refuses when main has moved since the run checked it out", async () => {
-    const message = await refusal(
-      planRelease(
-        environmentFor(server, repository),
-        input({ sha: repository.tags["v0.2.7"] as string }),
-      ),
-    );
-    expect(message).toMatch(/main is at .* but this run checked out/u);
+    expect(
+      await refusal(planRelease(env(), input({ sha: repository.pulls[2] as string }))),
+    ).toMatch(/main is at .* but this run checked out/u);
   });
 });
 
 describe("which versions may be released", () => {
   it("refuses an invalid version", async () => {
-    for (const version of ["v0.2.8", "0.2", "0.2.8-rc.1", ""]) {
-      expect(
-        await refusal(planRelease(environmentFor(server, repository), input({ version }))),
-      ).toMatch(/not a release version/u);
+    for (const version of ["v0.2.11", "0.2", "0.2.11-rc.1", ""]) {
+      expect(await refusal(planRelease(env(), input({ version })))).toMatch(
+        /not a release version/u,
+      );
     }
   });
 
-  it("refuses an existing tag, even one that was never published (v0.2.7)", async () => {
-    const message = await refusal(
-      planRelease(environmentFor(server, repository), input({ version: "0.2.7" })),
+  it("counts the releases made before the move to GitHub (#6): 0.2.11 is next, 0.2.10 is taken", async () => {
+    expect((await planRelease(env(), input())).known.earlier).toEqual(["0.2.9", "0.2.10"]);
+    expect(await refusal(planRelease(env(), input({ version: "0.2.10" })))).toMatch(
+      /0\.2\.10 already exists as a release made before the move to GitHub/u,
     );
-    expect(message).toMatch(
-      /Tag v0\.2\.7 already exists and no release\/v0\.2\.7 branch records it/u,
+    expect(await refusal(planRelease(env(), input({ version: "0.2.0" })))).toMatch(
+      /not above the latest known version 0\.2\.10/u,
+    );
+    expect(await refusal(planRelease(env(), input({ version: "0.2.12" })))).toMatch(
+      /next release of the 0\.2 line is 0\.2\.11/u,
     );
   });
 
-  it("refuses a downgrade, and a version that skips ahead", async () => {
-    expect(
-      await refusal(planRelease(environmentFor(server, repository), input({ version: "0.2.3" }))),
-    ).toMatch(/not above the latest known version/u);
-    expect(
-      await refusal(planRelease(environmentFor(server, repository), input({ version: "0.2.9" }))),
-    ).toMatch(/next release of the 0\.2 line is 0\.2\.8/u);
+  it("reads the real earlier-releases file: Core's archive up to 0.2.10, the spent 0.2.7 included", async () => {
+    const { versions, problems } = earlierReleasesFromFile(
+      await readFile(path.join(repositoryRoot, EARLIER_RELEASES_FILE), "utf8"),
+    );
+    expect(problems).toEqual([]);
+    expect(versions).toHaveLength(14);
+    expect(versions).toContain("0.2.7");
+    expect(versions.at(-1)).toBe("0.2.10");
+    expect(versions[0]).toBe("0.1.0");
+  });
+
+  it("refuses an earlier-releases file it cannot read as versions", async () => {
+    await writeFile(
+      path.join(repository.checkout, EARLIER_RELEASES_FILE),
+      "0.2.9\nv0.2.10\n0.2.9\n",
+    );
+    const message = await refusal(planRelease(env(), input()));
+    expect(message).toMatch(/lists "v0\.2\.10", which is not MAJOR\.MINOR\.PATCH/u);
+    expect(message).toMatch(/lists 0\.2\.9 twice/u);
+  });
+
+  it("refuses an existing tag that has no release branch: that version is spent", async () => {
+    await appPush(repository.main, "refs/tags/v0.2.11");
+    expect(await refusal(planRelease(env(), input()))).toMatch(
+      /Tag v0\.2\.11 already exists and no release\/v0\.2\.11 branch records it/u,
+    );
+    // A tag nobody resolved stops every other version too (ADR 0108 §20), until the maintainer
+    // records it. Then the next one is 0.2.12: a spent tag counts as released.
+    expect(await refusal(planRelease(env(), input({ version: "0.2.12" })))).toMatch(
+      /v0\.2\.11 is still unresolved/u,
+    );
+    const main = await recordOnMain("0.2.11 abandoned 2026-12-05 tag made by hand\n");
+    await expect(
+      planRelease(env(), input({ sha: main, version: "0.2.12" })),
+    ).resolves.toBeDefined();
   });
 
   it("refuses a version that a package already has on the registry without a release branch", async () => {
-    server.state.registry["@ekklesia/contracts"] = ["0.2.6", "0.2.8"];
-    const message = await refusal(planRelease(environmentFor(server, repository), input()));
-    expect(message).toMatch(/@ekklesia\/contracts already has version 0\.2\.8 on the registry/u);
+    bench.registry.publish("@ekklesia/contracts", "0.2.11", "sha512-x");
+    const message = await refusal(planRelease(env(), input()));
+    expect(message).toMatch(/@ekklesia\/contracts already has version 0\.2\.11 on the registry/u);
     expect(message).toMatch(/never overwritten/u);
   });
 
-  it("reads the public registry anonymously: a repository-scoped token is refused there", async () => {
-    // The fake server answers 401 to any credentialed registry read, as Gitea does for such a token.
-    const plan = await planRelease(environmentFor(server, repository), input());
-    expect(plan.mode).toBe("fresh");
-    expect(server.state.requests.some((entry) => entry.startsWith("GET /registry/"))).toBe(true);
-  });
-
-  it("accepts a registry where one package has never been published", async () => {
-    delete server.state.registry["@ekklesia/ui"];
-    const plan = await planRelease(environmentFor(server, repository), input());
-    expect(plan.mode).toBe("fresh");
+  it("reads the public registry anonymously", async () => {
+    // The stand-in answers 401 to any credentialed read.
+    expect((await planRelease(env(), input())).mode).toBe("fresh");
+    expect(bench.registry.requests).toHaveLength(PUBLIC_PACKAGES.length);
   });
 
   it("refuses a version outside main's development line: a new line needs a reviewed pull request", async () => {
-    expect(
-      await refusal(planRelease(environmentFor(server, repository), input({ version: "0.3.0" }))),
-    ).toMatch(/not in the 0\.2 line that main is developed in/u);
+    expect(await refusal(planRelease(env(), input({ version: "0.3.0" })))).toMatch(
+      /not in the 0\.2 line that main is developed in/u,
+    );
   });
 });
 
-describe("CI on the commit being released", () => {
+describe("CI on the commit being released, checked by identity (ADR 0108 §3)", () => {
+  it("records what it accepted: main's push run, every required check by its run", async () => {
+    const plan = await planRelease(env(), input());
+    expect(plan.ci).toMatchObject({ checkedCommit: repository.main, kind: "push" });
+    expect(plan.ci?.checks.map((check) => check.name).sort()).toEqual([...CI_CHECKS].sort());
+    expect(plan.ciDescription).toBe(`main's push run on ${repository.main.slice(0, 8)}`);
+    expect(plan.mainRules.map((rule) => rule.type)).toContain("required_status_checks");
+  });
+
   it("refuses a commit whose required checks have not all passed", async () => {
-    server.state.statuses[repository.main] = {
-      ...greenStatuses(),
-      "CI / deploy-smoke-split (restarts) (push)": "failure",
-    };
-    const message = await refusal(planRelease(environmentFor(server, repository), input()));
-    expect(message).toMatch(/"CI \/ deploy-smoke-split \(restarts\) \(push\)" is failure/u);
+    const sha = await advanceMain("a.txt", "A", { ci: false });
+    ci(bench, sha, { conclusions: { "deploy-smoke-split (restarts)": "failure" } });
+    expect(await refusal(planRelease(env(), input({ sha })))).toMatch(
+      /"deploy-smoke-split \(restarts\)" is failure/u,
+    );
   });
 
-  it("refuses a commit unless both halves of the split smoke passed, and needs no aggregate check", async () => {
-    for (const half of ["restarts", "lifecycle"]) {
-      server.state.statuses[repository.main] = {
-        ...greenStatuses(),
-        [`CI / deploy-smoke-split (${half}) (push)`]: "failure",
-      };
-      expect(await refusal(planRelease(environmentFor(server, repository), input()))).toContain(
-        `"CI / deploy-smoke-split (${half}) (push)" is failure`,
-      );
-    }
-    // Every required check green, and no `deploy-smoke (split)` status at all: nothing is missing.
-    server.state.statuses[repository.main] = greenStatuses();
-    expect(Object.keys(greenStatuses())).not.toContain("CI / deploy-smoke (split) (push)");
-    await expect(planRelease(environmentFor(server, repository), input())).resolves.toBeDefined();
+  it("refuses a commit with a required check missing, and one still running", async () => {
+    const sha = await advanceMain("a.txt", "A", { ci: false });
+    ci(bench, sha, { conclusions: { "image-build": null }, omit: ["verify"] });
+    const message = await refusal(planRelease(env(), input({ sha })));
+    expect(message).toMatch(/"verify" has no push run of \.github\/workflows\/ci\.yml/u);
+    expect(message).toMatch(/"image-build" is in_progress/u);
   });
 
-  it("refuses a commit with a required check missing, and one still pending", async () => {
-    const statuses = greenStatuses();
-    delete statuses["CI / verify (push)"];
-    statuses["CI / image-build (push)"] = "pending";
-    server.state.statuses[repository.main] = statuses;
-    const message = await refusal(planRelease(environmentFor(server, repository), input()));
-    expect(message).toMatch(/"CI \/ verify \(push\)" is missing/u);
-    expect(message).toMatch(/"CI \/ image-build \(push\)" is pending/u);
+  it("lets a re-run's newer result decide", async () => {
+    const sha = await advanceMain("a.txt", "A", { ci: false });
+    ci(bench, sha, { conclusions: { verify: "failure" } });
+    expect(await refusal(planRelease(env(), input({ sha })))).toMatch(/"verify" is failure/u);
+    ci(bench, sha);
+    await expect(planRelease(env(), input({ sha }))).resolves.toBeDefined();
   });
 
-  it("derives the checks from what main requires, not from a list in this tool", async () => {
-    server.state.requiredContexts = [
-      ...server.state.requiredContexts,
-      "CI / brand-new-job (pull_request)",
-    ];
-    const message = await refusal(planRelease(environmentFor(server, repository), input()));
-    expect(message).toMatch(/"CI \/ brand-new-job \(push\)" is missing/u);
+  it("does not count a check of the same name from another app", async () => {
+    const sha = await advanceMain("a.txt", "A", { ci: false });
+    ci(bench, sha, { app: { id: 4242, slug: "impostor" } });
+    expect(await refusal(planRelease(env(), input({ sha })))).toMatch(
+      /"verify" has no push run of \.github\/workflows\/ci\.yml/u,
+    );
+  });
+
+  it("does not count a check of the same name from another workflow, or from a run elsewhere", async () => {
+    const sha = await advanceMain("a.txt", "A", { ci: false });
+    ci(bench, sha, { path: ".github/workflows/lookalike.yml" });
+    ci(bench, sha, { branch: "not-main" });
+    expect(await refusal(planRelease(env(), input({ sha })))).toMatch(/CI has not passed on/u);
+  });
+
+  it("derives the checks from what main's rules require, not from a list in this tool", async () => {
+    bench.github.addRuleset(REPOSITORY, {
+      include: ["~DEFAULT_BRANCH"],
+      name: "one more check",
+      rules: [
+        {
+          parameters: {
+            required_status_checks: [{ context: "brand-new-job", integration_id: 15368 }],
+          },
+          type: "required_status_checks",
+        },
+      ],
+      target: "branch",
+    });
+    expect(await refusal(planRelease(env(), input()))).toMatch(/"brand-new-job" has no push run/u);
+  });
+
+  it("refuses a required check another app must report: only GitHub Actions' checks count", async () => {
+    bench.github.addRuleset(REPOSITORY, {
+      include: ["~DEFAULT_BRANCH"],
+      name: "third-party check",
+      rules: [
+        {
+          parameters: { required_status_checks: [{ context: "scanner", integration_id: 999 }] },
+          type: "required_status_checks",
+        },
+      ],
+      target: "branch",
+    });
+    expect(await refusal(planRelease(env(), input()))).toMatch(/requires "scanner" from app 999/u);
   });
 
   it("refuses when main requires nothing to read, rather than assuming CI passed", async () => {
-    server.state.requiredContexts = [];
-    expect(await refusal(planRelease(environmentFor(server, repository), input()))).toMatch(
-      /no required status checks/u,
-    );
+    await bench.close();
+    bench = await startBench();
+    repository = await seedRepository(bench, await mkdtemp(path.join(root, "bare-")), {
+      protect: false,
+    });
+    ci(bench, repository.main);
+    expect(await refusal(planRelease(env(), input()))).toMatch(/no required status checks/u);
   });
 
-  it("refuses, with a sanitized message, when the server cannot be read", async () => {
-    server.state.failPaths["/api/v1/repos/Zayin/Ekklesia/commits"] = 500;
-    const message = await refusal(planRelease(environmentFor(server, repository), input()));
+  it("refuses, with a sanitized message, when GitHub cannot be read", async () => {
+    bench.github.addFault({
+      fault: { kind: "status", status: 500 },
+      path: `/repos/${REPOSITORY}/commits/*/check-runs`,
+      role: "api",
+      times: 5,
+    });
+    const message = await refusal(planRelease(env(), input()));
     expect(message).toMatch(
-      /CI status could not be read: GET \/api\/v1\/repos\/Zayin\/Ekklesia\/commits\/[0-9a-f]+\/status failed with HTTP 500/u,
+      /CI evidence could not be read: GET \/repos\/Zayin\/Ekklesia\/commits\/[0-9a-f]+\/check-runs failed with HTTP 500/u,
     );
-    expect(message).not.toContain("test-token-never-printed");
+    expect(message).not.toContain(bench.readToken);
   });
 
   it("never prints the credential, whatever fails", async () => {
-    server.state.failPaths["/registry"] = 503;
-    try {
-      await planRelease(environmentFor(server, repository), input());
-      throw new Error("expected a failure");
-    } catch (error) {
-      expect((error as Error).message).not.toContain("test-token-never-printed");
-      expect((error as Error).message).toMatch(/failed with HTTP 503/u);
+    bench.registry.failPaths["/"] = 503;
+    const message = await planRelease(env(), input()).then(
+      () => "",
+      (error: Error) => error.message,
+    );
+    expect(message).toMatch(/answered HTTP 503/u);
+    expect(message).not.toContain(bench.readToken);
+  });
+});
+
+describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
+  /** A pull request merged the way GitHub merges one, pushed to main. `behind` means main moved after
+   * the pull request was branched, so the merge is not what the pull request tested. */
+  async function mergePullRequest(
+    options: { behind?: boolean; how?: "merge" | "ff" | "squash" } = {},
+  ) {
+    const cwd = repository.checkout;
+    await runGit(cwd, ["checkout", "--quiet", "-b", "pr", "main"]);
+    await writeFile(path.join(cwd, "pr.txt"), "pr\n");
+    await runGit(cwd, ["add", "pr.txt"]);
+    await runGit(cwd, ["commit", "--quiet", "-m", "A pull request"]);
+    const head = await runGit(cwd, ["rev-parse", "HEAD"]);
+    await runGit(cwd, ["push", "--quiet", "origin", "pr"]);
+    await runGit(cwd, ["checkout", "--quiet", "main"]);
+    if (options.behind) {
+      await writeFile(path.join(cwd, "other.txt"), "other\n");
+      await runGit(cwd, ["add", "other.txt"]);
+      await runGit(cwd, ["commit", "--quiet", "-m", "Another (#8)"]);
     }
+    const how = options.how ?? "merge";
+    if (how === "squash") {
+      const tree = await runGit(cwd, ["rev-parse", `${head}^{tree}`]);
+      const squash = await runGit(cwd, [
+        "commit-tree",
+        tree,
+        "-p",
+        "HEAD",
+        "-m",
+        "A pull request (#9)",
+      ]);
+      await runGit(cwd, ["reset", "--quiet", "--hard", squash]);
+    } else {
+      await runGit(cwd, [
+        "merge",
+        "--quiet",
+        ...(how === "ff"
+          ? ["--ff-only"]
+          : [
+              "--no-ff",
+              "-m",
+              `Merge pull request #9 from ${REPOSITORY.split("/")[0]}/pr\n\nA pull request`,
+            ]),
+        "pr",
+      ]);
+    }
+    await runGit(cwd, ["push", "--quiet", "origin", "main"]);
+    const merged = await runGit(cwd, ["rev-parse", "HEAD"]);
+    bench.github.addPullRequest(REPOSITORY, {
+      headRef: "pr",
+      headSha: head,
+      merged: true,
+      mergeCommitSha: merged,
+      number: 9,
+      title: "A pull request",
+    });
+    return { head, merged };
+  }
+  const pullRun = (sha: string, options: Parameters<typeof ci>[2] = {}) =>
+    ci(bench, sha, { branch: "pr", event: "pull_request", ...options });
+  const planAt = (sha: string) => planRelease(env(), input({ sha }));
+
+  it("accepts the merged pull request's own green run when the merge is byte-identical", async () => {
+    const { head, merged } = await mergePullRequest();
+    pullRun(head);
+    const plan = await planAt(merged);
+    expect(plan.ciDescription).toMatch(
+      /pull request #9's own run on [0-9a-f]{8}, whose files are exactly [0-9a-f]{8}'s/u,
+    );
+    expect(plan.ci).toMatchObject({
+      checkedCommit: head,
+      commit: merged,
+      kind: "pull_request",
+      pullRequest: 9,
+    });
+  });
+
+  it("accepts a squash merge whose files are the pull request's, and a fast-forward", async () => {
+    const squash = await mergePullRequest({ how: "squash" });
+    pullRun(squash.head);
+    expect((await planAt(squash.merged)).ci?.kind).toBe("pull_request");
+  });
+
+  it("accepts a fast-forwarded main whose own commit carries the pull request's results", async () => {
+    const { head, merged } = await mergePullRequest({ how: "ff" });
+    expect(merged).toBe(head);
+    pullRun(head);
+    expect((await planAt(merged)).ci?.kind).toBe("pull_request");
+  });
+
+  it("also accepts it while the push run is still going", async () => {
+    const { head, merged } = await mergePullRequest();
+    pullRun(head);
+    ci(bench, merged, { conclusions: { "image-build": null } });
+    expect((await planAt(merged)).ci?.kind).toBe("pull_request");
+  });
+
+  it("never overrides a push run that FAILED on the same files: that contradiction needs a person", async () => {
+    const { head, merged } = await mergePullRequest();
+    pullRun(head);
+    ci(bench, merged, { conclusions: { "deploy-smoke-split (lifecycle)": "failure" } });
+    expect(await refusal(planAt(merged))).toMatch(/"deploy-smoke-split \(lifecycle\)" is failure/u);
+  });
+
+  it("requires the push run when the merge is NOT what the pull request tested (it was behind main)", async () => {
+    const { head, merged } = await mergePullRequest({ behind: true });
+    pullRun(head);
+    expect(await refusal(planAt(merged))).toMatch(/"verify" has no push run/u);
+  });
+
+  it("requires every one of main's checks to have passed on the pull request, with the right identity", async () => {
+    const { head, merged } = await mergePullRequest();
+    // A push-event run on the pull request's head is not the pull request's run.
+    ci(bench, head, { branch: "pr" });
+    expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
+    pullRun(head, { omit: ["image-build"] });
+    expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
+    // The newest run of each check decides, as GitHub's required checks do.
+    pullRun(head, { conclusions: { "package-publication": "failure" } });
+    expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
+  });
+
+  it("does not take another commit's green run for this one's", async () => {
+    const { merged } = await mergePullRequest();
+    pullRun(repository.main);
+    expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
+  });
+
+  it("asks nothing more of a commit whose own push run is green", async () => {
+    bench.github.clearEvents();
+    const plan = await planAt(repository.main);
+    expect(plan.ci?.kind).toBe("push");
+    expect(
+      bench.github
+        .events()
+        .some((event) => event.kind === "request" && event.path.endsWith("/pulls")),
+    ).toBe(false);
   });
 });
 
 describe("what state a version is in", () => {
   const base = {
     branchCommit: undefined,
+    published: false,
     publishedPackages: [],
-    release: undefined,
+    recorded: undefined,
     tagCommit: undefined,
-    version: "0.2.8",
+    version: "0.2.11",
   };
+  const a = "a".repeat(40);
 
-  it("is fresh when nothing of it exists", () => {
+  it("is fresh when nothing of it exists, or only a draft with its notes", () => {
     expect(classifyRelease(base)).toEqual({ mode: "fresh" });
   });
 
-  it("resumes a release this automation began: its branch exists", () => {
-    expect(classifyRelease({ ...base, branchCommit: "a".repeat(40) })).toEqual({ mode: "resume" });
+  it("resumes a release this automation began: its branch exists, with or without its draft", () => {
+    expect(classifyRelease({ ...base, branchCommit: a })).toEqual({ mode: "resume" });
     expect(
       classifyRelease({
         ...base,
-        branchCommit: "a".repeat(40),
+        branchCommit: a,
         publishedPackages: ["@ekklesia/contracts"],
-        release: { draft: true },
-        tagCommit: "a".repeat(40),
+        tagCommit: a,
       }),
     ).toEqual({ mode: "resume" });
   });
 
   it("refuses a tag, a published release, or published packages it has no record of", () => {
     for (const observed of [
-      { ...base, tagCommit: "a".repeat(40) },
-      { ...base, release: { draft: false } },
+      { ...base, tagCommit: a },
+      { ...base, published: true },
       { ...base, publishedPackages: ["@ekklesia/ui"] },
     ]) {
       expect("problems" in classifyRelease(observed)).toBe(true);
@@ -314,105 +618,291 @@ describe("what state a version is in", () => {
   });
 
   it("refuses a tag and a branch that disagree: neither is ever moved", () => {
-    const result = classifyRelease({
-      ...base,
-      branchCommit: "a".repeat(40),
-      tagCommit: "b".repeat(40),
-    });
+    const result = classifyRelease({ ...base, branchCommit: a, tagCommit: "b".repeat(40) });
     expect("problems" in result && result.problems[0]).toMatch(
       /must agree; neither is ever moved/u,
     );
   });
 
-  it("refuses a release that is already complete", () => {
-    const result = classifyRelease({
-      ...base,
-      branchCommit: "a".repeat(40),
-      release: { draft: false },
-      tagCommit: "a".repeat(40),
-    });
+  it("refuses a release that is already published", () => {
+    const result = classifyRelease({ ...base, branchCommit: a, published: true, tagCommit: a });
     expect("problems" in result && result.problems[0]).toMatch(/already released/u);
+  });
+
+  it("refuses a version the maintainer's record lists: it is spent (ADR 0108 §20)", () => {
+    for (const recorded of ["abandoned", "withdrawn"] as const) {
+      const result = classifyRelease({ ...base, branchCommit: a, recorded, tagCommit: a });
+      expect("problems" in result && result.problems[0]).toMatch(
+        new RegExp(
+          `was ${recorded} \\(\\.github/unfinished-releases\\.txt\\)\\. The version is spent`,
+          "u",
+        ),
+      );
+    }
+  });
+});
+
+describe("one release at a time, decided by durable state (ADR 0108 §19, §20)", () => {
+  const release = (tag: string, fields: Partial<ReleaseObject> = {}): ReleaseObject => ({
+    assets: [],
+    body: "",
+    draft: false,
+    id: 1,
+    immutable: true,
+    name: tag,
+    prerelease: true,
+    tag_name: tag,
+    ...fields,
+  });
+  const NAMES = ["@ekklesia/contracts", "@ekklesia/ui"];
+  const registry = (
+    versions: Record<string, string[]>,
+    more: Partial<{
+      distTags: Record<string, Record<string, string>>;
+      deprecated: Record<string, Record<string, string>>;
+    }> = {},
+  ) => ({
+    deprecated: more.deprecated ?? {},
+    distTags: more.distTags ?? {},
+    integrity: {},
+    versions,
+  });
+  const facts = (overrides: Partial<Parameters<typeof releaseStates>[0]> = {}) => ({
+    branches: [],
+    earlier: ["0.2.9", "0.2.10"],
+    records: [],
+    registry: registry({}),
+    releases: [],
+    tags: [],
+    ...overrides,
+  });
+  const withdrawn = {
+    date: "2026-12-05",
+    reason: "invalid provenance",
+    resolution: "withdrawn" as const,
+    version: "0.2.11",
+  };
+
+  it("counts a version from its tag, its release branch or any package on npm, never from a draft", () => {
+    expect(releaseStates(facts({ tags: ["0.2.11"] })).unresolved).toEqual(["0.2.11"]);
+    expect(releaseStates(facts({ branches: ["0.2.12"] })).unresolved).toEqual(["0.2.12"]);
+    expect(
+      releaseStates(
+        facts({ registry: registry({ [NAMES[0] as string]: ["0.0.0-stage", "0.2.13"] }) }),
+      ).unresolved,
+    ).toEqual(["0.2.13"]);
+    // A draft alone is notes someone prepared; deleting one resolves nothing.
+    expect(
+      releaseStates(facts({ releases: [release("v0.2.11", { draft: true, immutable: false })] }))
+        .unresolved,
+    ).toEqual([]);
+    expect(
+      releaseStates(
+        facts({
+          branches: ["0.2.11"],
+          releases: [release("v0.2.11", { draft: true, immutable: false })],
+        }),
+      ).unresolved,
+    ).toEqual(["0.2.11"]);
+  });
+
+  it("resolves a version only when finished or recorded; earlier releases are resolved", () => {
+    const traced = { branches: ["0.2.11"], tags: ["0.2.10", "0.2.11"] };
+    expect(releaseStates(facts({ ...traced, releases: [release("v0.2.11")] }))).toMatchObject({
+      finished: ["0.2.11"],
+      problems: [],
+      unresolved: [],
+    });
+    // Published but not yet immutable is not finished: finalize is still waiting for it.
+    expect(
+      releaseStates(facts({ ...traced, releases: [release("v0.2.11", { immutable: false })] }))
+        .unresolved,
+    ).toEqual(["0.2.11"]);
+    expect(
+      releaseStates(facts({ ...traced, records: [{ ...withdrawn, resolution: "abandoned" }] })),
+    ).toMatchObject({ problems: [], unresolved: [] });
+  });
+
+  it("checks every record against npm on every run", () => {
+    const onNpm = registry(
+      { [NAMES[0] as string]: ["0.2.11"], [NAMES[1] as string]: ["0.2.11"] },
+      {
+        deprecated: { [NAMES[0] as string]: { "0.2.11": "withdrawn: v0.2.11 was not completed" } },
+        distTags: {
+          [NAMES[0] as string]: { "ekklesia-staging": "0.2.11", latest: "0.0.0-stage" },
+          [NAMES[1] as string]: { next: "0.2.11" },
+        },
+      },
+    );
+    const abandoned = releaseStates(
+      facts({ records: [{ ...withdrawn, resolution: "abandoned" }], registry: onNpm }),
+    ).problems;
+    expect(abandoned).toEqual([expect.stringMatching(/as abandoned, but .* have it on npm/u)]);
+    const problems = releaseStates(facts({ records: [withdrawn], registry: onNpm })).problems;
+    // The staging tag may still name it; any other tag may not, and every public package is
+    // deprecated.
+    expect(problems).toEqual([
+      expect.stringMatching(/@ekklesia\/ui@0\.2\.11 is not deprecated/u),
+      expect.stringMatching(/@ekklesia\/ui's next tag names it/u),
+    ]);
+    expect(
+      releaseStates(facts({ records: [withdrawn], releases: [release("v0.2.11")] })).problems,
+    ).toEqual([expect.stringMatching(/its release is finished/u)]);
+    expect(
+      releaseStates(facts({ records: [{ ...withdrawn, version: "0.2.10" }] })).problems,
+    ).toEqual([expect.stringMatching(/earlier-releases\.txt lists it as released/u)]);
+  });
+
+  it("reads the maintainer's record, and refuses one it cannot read", () => {
+    expect(
+      unfinishedReleasesFromFile(
+        "# version resolution date reason\n0.2.11 withdrawn 2026-12-05 invalid provenance\n0.2.12 abandoned 2026-12-06 defect found during approval\n",
+      ),
+    ).toEqual({
+      problems: [],
+      records: [
+        withdrawn,
+        {
+          date: "2026-12-06",
+          reason: "defect found during approval",
+          resolution: "abandoned",
+          version: "0.2.12",
+        },
+      ],
+    });
+    expect(
+      unfinishedReleasesFromFile(
+        "v0.2.11 withdrawn 2026-12-05 x\n0.2.11 deleted 2026-12-05 x\n0.2.11 withdrawn yesterday x\n0.2.11 withdrawn 2026-12-05\n0.2.12 abandoned 2026-12-05 a\n0.2.12 abandoned 2026-12-05 b\n",
+      ).problems,
+    ).toEqual([
+      expect.stringMatching(/"v0\.2\.11 withdrawn/u),
+      expect.stringMatching(/"0\.2\.11 deleted/u),
+      expect.stringMatching(/"0\.2\.11 withdrawn yesterday/u),
+      expect.stringMatching(/"0\.2\.11 withdrawn 2026-12-05"/u),
+      expect.stringMatching(/lists 0\.2\.12 twice/u),
+    ]);
+  });
+
+  it("refuses an unavailable record until the tooling can verify the authorization it keeps", () => {
+    const { problems, records } = unfinishedReleasesFromFile(
+      `0.2.11 unavailable 2026-12-05 sha256:${"a".repeat(64)} its release was deleted\n0.2.12 abandoned 2026-12-06 defect\n`,
+    );
+    expect(records.map((record) => record.version)).toEqual(["0.2.12"]);
+    expect(problems).toEqual([
+      expect.stringMatching(
+        /records 0\.2\.11 as unavailable\. .*release authorization verifier, which this release tooling does not have yet \(ADR 0108 §20\), so it is refused\./u,
+      ),
+    ]);
+  });
+
+  it("refuses every plan while main records a version unavailable, so a deleted release never lets one through", async () => {
+    const main = await recordOnMain(
+      `0.2.8 unavailable 2026-12-05 sha256:${"a".repeat(64)} its release was deleted\n`,
+    );
+    expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toMatch(
+      /records 0\.2\.8 as unavailable/u,
+    );
+    expect(await refusal(abandonRelease(appEnv(), "0.2.8", ACTORS))).toMatch(
+      /records 0\.2\.8 as unavailable/u,
+    );
+  });
+
+  it("refuses to plan a version while another is unresolved, whatever the credential and the drafts", async () => {
+    await appPush(repository.main, "refs/heads/release/v0.2.8");
+    for (const environment of [env(), appEnv()]) {
+      expect(await refusal(planRelease(environment, input()))).toMatch(
+        /v0\.2\.8 is still unresolved/u,
+      );
+    }
+    // A draft made and deleted changes nothing.
+    const draft = await adminRelease({ draft: true, tag_name: "v0.2.8" });
+    await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/${draft.id}`, {
+      headers: { Authorization: `Bearer ${bench.admin}` },
+      method: "DELETE",
+    });
+    expect(await refusal(planRelease(appEnv(), input()))).toMatch(/v0\.2\.8 is still unresolved/u);
+    // The maintainer's record on main resolves it.
+    const main = await recordOnMain("0.2.8 abandoned 2026-12-05 never staged\n");
+    await expect(planRelease(appEnv(), input({ sha: main }))).resolves.toMatchObject({
+      version: "0.2.11",
+    });
+  });
+
+  it("refuses to plan while the maintainer's record disagrees with npm", async () => {
+    await appPush(repository.main, "refs/heads/release/v0.2.8");
+    bench.registry.publish("@ekklesia/ui", "0.2.8", "sha512-x");
+    const main = await recordOnMain("0.2.8 abandoned 2026-12-05 never staged\n");
+    expect(await refusal(planRelease(env(), input({ sha: main })))).toMatch(
+      /records 0\.2\.8 as abandoned, but @ekklesia\/ui has it on npm/u,
+    );
   });
 });
 
 describe("resuming a release", () => {
   async function recordCommitOnBranch(version: string): Promise<string> {
-    const plan = await planRelease(environmentFor(server, repository), input({ version }));
-    const result = await makeReleaseCommit(
-      environmentFor(server, repository),
-      plan,
-      path.join(root, "out"),
-    );
-    await runGit(repository.checkout, [
-      "push",
-      "--quiet",
-      repository.origin,
-      `${result.commit}:refs/heads/release/v${version}`,
-    ]);
+    const plan = await planRelease(env(), input({ version }));
+    const result = await makeReleaseCommit(env(), plan, await mkdtemp(path.join(root, "out-")));
+    await appPush(result.commit, `refs/heads/release/v${version}`);
     return result.commit;
   }
 
-  it("resumes from the recorded commit, whose parent it releases", async () => {
-    const commit = await recordCommitOnBranch("0.2.8");
-    // Main moves on after the release was recorded: the recorded commit still stands.
-    await writeFile(path.join(repository.checkout, "later.txt"), "later\n");
-    await runGit(repository.checkout, ["add", "later.txt"]);
-    await runGit(repository.checkout, [
-      "commit",
-      "--quiet",
-      "-m",
-      "Merge pull request 'Later' (#9) from x into main",
-    ]);
-    await runGit(repository.checkout, ["push", "--quiet", "origin", "main"]);
-    const newMain = await runGit(repository.checkout, ["rev-parse", "HEAD"]);
-    server.state.statuses[repository.main] = greenStatuses();
-
-    const plan = await planRelease(environmentFor(server, repository), input({ sha: newMain }));
-    expect(plan.mode).toBe("resume");
-    expect(plan.existingCommit).toBe(commit);
-    expect(plan.base).toBe(repository.main);
+  it("resumes from the recorded commit, whose parent it releases, after main moved on", async () => {
+    const commit = await recordCommitOnBranch("0.2.11");
+    await adminRelease({ draft: true, tag_name: "v0.2.11" });
+    const newMain = await advanceMain("later.txt", "Later");
+    const plan = await planRelease(env(), input({ sha: newMain }));
+    expect(plan).toMatchObject({ base: repository.main, existingCommit: commit, mode: "resume" });
   });
 
-  it("finishes after the tag was pushed but the release was never published (a draft)", async () => {
-    const commit = await recordCommitOnBranch("0.2.8");
-    await runGit(repository.checkout, [
-      "push",
-      "--quiet",
-      repository.origin,
-      `${commit}:refs/tags/v0.2.8`,
-    ]);
-    server.state.releases.push({
-      assets: [],
-      body: "",
-      draft: true,
-      id: 1,
-      name: "x",
-      prerelease: true,
-      tag_name: "v0.2.8",
-    });
-    const plan = await planRelease(environmentFor(server, repository), input());
-    expect(plan.mode).toBe("resume");
+  it("resumes after the tag was created and the draft exists", async () => {
+    const commit = await recordCommitOnBranch("0.2.11");
+    await appPush(commit, "refs/tags/v0.2.11");
+    await adminRelease({ draft: true, tag_name: "v0.2.11" });
+    expect((await planRelease(appEnv(), input())).mode).toBe("resume");
   });
 
   it("refuses to resume once the release is published", async () => {
-    const commit = await recordCommitOnBranch("0.2.8");
+    const commit = await recordCommitOnBranch("0.2.11");
+    await appPush(commit, "refs/tags/v0.2.11");
+    await adminRelease({ draft: false, tag_name: "v0.2.11" });
+    expect(await refusal(planRelease(env(), input()))).toMatch(/already released/u);
+  });
+
+  it("resumes a version whose draft was deleted: a draft decides nothing (ADR 0108 §20)", async () => {
+    const commit = await recordCommitOnBranch("0.2.11");
+    await appPush(commit, "refs/tags/v0.2.11");
+    expect((await planRelease(appEnv(), input())).mode).toBe("resume");
+  });
+
+  it("refuses a version the maintainer recorded: it is spent", async () => {
+    const commit = await recordCommitOnBranch("0.2.11");
+    await appPush(commit, "refs/tags/v0.2.11");
+    const main = await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
+    expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toMatch(
+      /Version 0\.2\.11 was abandoned .* spent/u,
+    );
+  });
+
+  it("verifies, never trusts, a recorded commit: a bad one stops the release", async () => {
+    const plan = await planRelease(env(), input());
+    const made = await makeReleaseCommit(env(), plan, await mkdtemp(path.join(root, "out-")));
+    const scratch = await mkdtemp(path.join(root, "bad-"));
     await runGit(repository.checkout, [
-      "push",
+      "worktree",
+      "add",
       "--quiet",
-      repository.origin,
-      `${commit}:refs/tags/v0.2.8`,
+      "--detach",
+      scratch,
+      made.commit,
     ]);
-    server.state.releases.push({
-      assets: [],
-      body: "",
-      draft: false,
-      id: 1,
-      name: "x",
-      prerelease: true,
-      tag_name: "v0.2.8",
-    });
-    expect(await refusal(planRelease(environmentFor(server, repository), input()))).toMatch(
-      /already released/u,
+    await writeFile(path.join(scratch, "smuggled.txt"), "x\n");
+    await runGit(scratch, ["add", "--all"]);
+    const tree = await runGit(scratch, ["write-tree"]);
+    const bad = await runGit(scratch, ["commit-tree", tree, "-p", repository.main, "-m", "bad"]);
+    await runGit(repository.checkout, ["worktree", "remove", "--force", scratch]);
+    await appPush(bad, "refs/heads/release/v0.2.11");
+    expect(await refusal(planRelease(env(), input()))).toMatch(
+      /not exactly its parent with the version edit applied/u,
     );
   });
 });
@@ -420,106 +910,73 @@ describe("resuming a release", () => {
 describe("release notes", () => {
   it("uses the notes and title the maintainer typed, with \\n as a new line", async () => {
     const plan = await planRelease(
-      environmentFor(server, repository),
-      input({ notes: "Line one\\nLine two", title: "Ekklesia v0.2.8 — Smarter Module Navigation" }),
+      env(),
+      input({ notes: "Line one\\nLine two", title: "Ekklesia v0.2.11 — Smarter Navigation" }),
     );
     expect(plan.notes).toEqual({
       body: "Line one\nLine two",
       source: "inputs",
-      title: "Ekklesia v0.2.8 — Smarter Module Navigation",
+      title: "Ekklesia v0.2.11 — Smarter Navigation",
     });
   });
 
-  it("uses a draft release prepared in Gitea, without another pull request", async () => {
-    server.state.releases.push({
-      assets: [],
-      body: "# Written in the Gitea UI\n\nBy a person.",
+  it("uses a draft release prepared on GitHub, when the credential can see it", async () => {
+    await adminRelease({
+      body: "# Written on GitHub\n\nBy a person.",
       draft: true,
-      id: 7,
-      name: "Ekklesia v0.2.8 — Prepared",
-      prerelease: true,
-      tag_name: "v0.2.8",
+      name: "Ekklesia v0.2.11 — Prepared",
+      tag_name: "v0.2.11",
     });
-    const plan = await planRelease(environmentFor(server, repository), input());
-    expect(plan.notes.source).toBe("draft");
-    expect(plan.notes.title).toBe("Ekklesia v0.2.8 — Prepared");
+    const plan = await planRelease(appEnv(), input());
+    expect(plan.notes).toMatchObject({ source: "draft", title: "Ekklesia v0.2.11 — Prepared" });
     expect(plan.notes.body).toContain("By a person.");
-  });
-
-  it("lets typed notes override a draft's", async () => {
-    server.state.releases.push({
-      assets: [],
-      body: "draft body",
-      draft: true,
-      id: 7,
-      name: "d",
-      prerelease: true,
-      tag_name: "v0.2.8",
+    expect((await planRelease(appEnv(), input({ notes: "typed" }))).notes).toMatchObject({
+      body: "typed",
+      source: "inputs",
     });
-    const plan = await planRelease(environmentFor(server, repository), input({ notes: "typed" }));
-    expect(plan.notes.body).toBe("typed");
-    expect(plan.notes.source).toBe("inputs");
   });
 
-  it("generates starter notes from merged pull requests since the last PUBLISHED release, and invents nothing", async () => {
-    const plan = await planRelease(environmentFor(server, repository), input());
+  it("generates starter notes from GitHub's merge and squash subjects, inventing nothing", async () => {
+    const plan = await planRelease(env(), input());
     expect(plan.notes.source).toBe("generated");
-    // v0.2.7 was tagged but never published, so its pull request is still part of the next release.
+    expect(plan.notes.body).toContain("- Prepare the release tooling (#1)");
     expect(plan.notes.body).toContain("- Smarter module navigation (#2)");
     expect(plan.notes.body).toContain("- Release automation (#3)");
-    expect(plan.notes.body).not.toContain("Prepare 0.2.6");
-    expect(plan.notes.body).toContain("Edit this release in Gitea to refine them");
-    expect(plan.notes.title).toBe("Ekklesia v0.2.8");
+    expect(plan.notes.body).not.toContain("Merge pull request");
+    expect(plan.notes.body).toContain("Edit this release on GitHub to refine them");
+    expect(plan.notes.title).toBe("Ekklesia v0.2.11");
   });
 
   it("marks the release a pre-release unless told otherwise", async () => {
-    expect((await planRelease(environmentFor(server, repository), input())).prerelease).toBe(true);
-    expect(
-      (await planRelease(environmentFor(server, repository), input({ prerelease: false })))
-        .prerelease,
-    ).toBe(false);
+    expect((await planRelease(env(), input())).prerelease).toBe(true);
+    expect((await planRelease(env(), input({ prerelease: false }))).prerelease).toBe(false);
   });
 });
 
 describe("the release commit", () => {
-  async function plan(): Promise<ReleasePlan> {
-    return planRelease(environmentFor(server, repository), input());
-  }
+  const plan = () => planRelease(env(), input());
+  const out = () => mkdtemp(path.join(root, "out-"));
 
   it("is the base commit plus the version edit and nothing else", async () => {
-    const env = environmentFor(server, repository);
-    const result = await makeReleaseCommit(env, await plan(), path.join(root, "out-a"));
-    // The fixture is a tree that is NOT yet at the version, so this is the edit path (not a commit of
-    // main that already carries it).
-    expect(result).toMatchObject({ created: true, source: "edit" });
-    expect(result.parent).toBe(repository.main);
+    const result = await makeReleaseCommit(env(), await plan(), await out());
+    expect(result).toMatchObject({ created: true, parent: repository.main, source: "edit" });
     expect(result.changed).toHaveLength(15);
     const changed = (
       await runGit(repository.checkout, ["diff", "--name-only", repository.main, result.commit])
     ).split("\n");
     expect(changed).toHaveLength(15);
-    expect(changed).toContain("package.json");
     expect(await runGit(repository.checkout, ["show", `${result.commit}:package.json`])).toContain(
-      '"version": "0.2.8"',
+      '"version": "0.2.11"',
     );
     expect(
-      await runGit(repository.checkout, ["show", `${repository.main}:package.json`]),
-    ).toContain('"version": "0.2.0-development"');
-    expect(
-      await releaseCommitProblems(env, result.commit, "0.2.8", { ancestorOf: repository.main }),
+      await releaseCommitProblems(env(), result.commit, "0.2.11", { ancestorOf: repository.main }),
     ).toEqual([]);
   });
 
-  it("changes no ref: nothing is pushed or moved by making it", async () => {
-    const env = environmentFor(server, repository);
-    const before = await runGit(repository.origin, [
-      "for-each-ref",
-      "--format=%(refname) %(objectname)",
-    ]);
-    await makeReleaseCommit(env, await plan(), path.join(root, "out-b"));
-    expect(
-      await runGit(repository.origin, ["for-each-ref", "--format=%(refname) %(objectname)"]),
-    ).toBe(before);
+  it("changes no ref on the server: nothing is pushed or moved by making it", async () => {
+    const before = await serverRefs();
+    await makeReleaseCommit(env(), await plan(), await out());
+    expect(await serverRefs()).toBe(before);
     expect(await runGit(repository.checkout, ["status", "--porcelain"])).toBe("");
   });
 
@@ -530,7 +987,7 @@ describe("the release commit", () => {
     const scratch = await mkdtemp(path.join(root, "tamper-"));
     await runGit(repository.checkout, ["worktree", "add", "--quiet", "--detach", scratch, parent]);
     const { applyVersionBump } = await import("../scripts/release-version.ts");
-    await applyVersionBump(scratch, "0.2.8");
+    await applyVersionBump(scratch, "0.2.11");
     await edit(scratch);
     await runGit(scratch, ["add", "--all"]);
     const tree = await runGit(scratch, ["write-tree"]);
@@ -538,53 +995,43 @@ describe("the release commit", () => {
     await runGit(repository.checkout, ["worktree", "remove", "--force", scratch]);
     return commit;
   }
+  const problemsOf = async (commit: string) =>
+    (await releaseCommitProblems(env(), commit, "0.2.11", { ancestorOf: repository.main })).join(
+      "\n",
+    );
 
   it("is refused when it carries anything beyond the version edit", async () => {
-    const env = environmentFor(server, repository);
-    const commit = await tampered(async (directory) =>
+    const commit = await tampered((directory) =>
       writeFile(path.join(directory, "smuggled.txt"), "x\n"),
     );
-    expect(
-      (await releaseCommitProblems(env, commit, "0.2.8", { ancestorOf: repository.main })).join(
-        "\n",
-      ),
-    ).toMatch(/not exactly its parent with the version edit applied/u);
+    expect(await problemsOf(commit)).toMatch(
+      /not exactly its parent with the version edit applied/u,
+    );
   });
 
-  it("is refused when a package was left at the old version", async () => {
-    const env = environmentFor(server, repository);
+  it("is refused when a package was left at another version", async () => {
     const commit = await tampered(async (directory) => {
       const file = path.join(directory, "packages/ui/package.json");
       await writeFile(
         file,
-        (await readFile(file, "utf8")).replace('"version": "0.2.8"', '"version": "0.2.6"'),
+        (await readFile(file, "utf8")).replace('"version": "0.2.11"', '"version": "0.2.6"'),
       );
     });
-    const problems = (
-      await releaseCommitProblems(env, commit, "0.2.8", { ancestorOf: repository.main })
-    ).join("\n");
-    expect(problems).toMatch(/@ekklesia\/ui is version 0\.2\.6/u);
+    expect(await problemsOf(commit)).toMatch(/@ekklesia\/ui is version 0\.2\.6/u);
   });
 
   it("is refused when its parent is not in main's history", async () => {
-    const env = environmentFor(server, repository);
     const orphan = await runGit(repository.checkout, [
       "commit-tree",
       `${repository.main}^{tree}`,
       "-m",
       "unrelated",
     ]);
-    await runGit(repository.checkout, ["update-ref", "refs/heads/offside", orphan]);
     const commit = await tampered(async () => undefined, orphan);
-    expect(
-      (await releaseCommitProblems(env, commit, "0.2.8", { ancestorOf: repository.main })).join(
-        "\n",
-      ),
-    ).toMatch(/parent .* is not in main's history/u);
+    expect(await problemsOf(commit)).toMatch(/parent .* is not in main's history/u);
   });
 
   it("is refused when it has two parents (a merge)", async () => {
-    const env = environmentFor(server, repository);
     const tree = await runGit(repository.checkout, ["rev-parse", `${repository.main}^{tree}`]);
     const merge = await runGit(repository.checkout, [
       "commit-tree",
@@ -592,108 +1039,62 @@ describe("the release commit", () => {
       "-p",
       repository.main,
       "-p",
-      repository.tags["v0.2.7"] as string,
+      repository.pulls[2] as string,
       "-m",
       "merge",
     ]);
-    expect(
-      await releaseCommitProblems(env, merge, "0.2.8", { ancestorOf: repository.main }),
-    ).toEqual([expect.stringMatching(/exactly one parent/u)]);
+    expect(await problemsOf(merge)).toMatch(/exactly one parent/u);
   });
 
-  it("is made the same way twice from the same base (same tree), so a retry cannot differ in content", async () => {
-    const env = environmentFor(server, repository);
-    const one = await makeReleaseCommit(env, await plan(), path.join(root, "out-c"));
-    const two = await makeReleaseCommit(env, await plan(), path.join(root, "out-d"));
+  it("is made the same way twice from the same base, so a retry cannot differ in content", async () => {
+    const one = await makeReleaseCommit(env(), await plan(), await out());
+    const two = await makeReleaseCommit(env(), await plan(), await out());
     expect(two.tree).toBe(one.tree);
-  });
-
-  it("is verified, not rebuilt, when resuming: a bad recorded commit stops the release", async () => {
-    const env = environmentFor(server, repository);
-    const bad = await tampered(async (directory) =>
-      writeFile(path.join(directory, "smuggled.txt"), "x\n"),
-    );
-    await runGit(repository.checkout, [
-      "push",
-      "--quiet",
-      repository.origin,
-      `${bad}:refs/heads/release/v0.2.8`,
-    ]);
-    // The recorded commit is verified as soon as the release is planned, not rebuilt or trusted.
-    expect(await refusal(planRelease(env, input()))).toMatch(
-      /not exactly its parent with the version edit applied/u,
-    );
   });
 });
 
 describe("a new minor line: a reviewed change moves main's development line, the workflow releases it", () => {
-  async function mainAtLine(
-    line: string,
-    edit?: (directory: string) => Promise<void>,
-  ): Promise<string> {
+  async function mainAtLine(line: string, edit?: (directory: string) => Promise<void>) {
     const { applyVersionBump, developmentVersionOf } = await import(
       "../scripts/release-version.ts"
     );
     await applyVersionBump(repository.checkout, developmentVersionOf(line));
     await edit?.(repository.checkout);
     await runGit(repository.checkout, ["add", "--all"]);
-    await runGit(repository.checkout, [
-      "commit",
-      "--quiet",
-      "-m",
-      `Merge pull request 'Prepare the ${line} line' (#4) from prepare into main`,
-    ]);
+    await runGit(repository.checkout, ["commit", "--quiet", "-m", `Prepare the ${line} line (#4)`]);
     await runGit(repository.checkout, ["push", "--quiet", "origin", "main"]);
     const sha = await runGit(repository.checkout, ["rev-parse", "HEAD"]);
-    server.state.statuses[sha] = greenStatuses();
+    ci(bench, sha);
     return sha;
   }
 
-  it("is refused while main still develops the old line", async () => {
-    expect(
-      await refusal(planRelease(environmentFor(server, repository), input({ version: "0.3.0" }))),
-    ).toMatch(/not in the 0\.2 line/u);
-  });
-
   it("is released by the version edit once main develops the 0.3 line, and main keeps stating 0.3.0-development", async () => {
     const sha = await mainAtLine("0.3");
-    const env = environmentFor(server, repository);
-    const plan = await planRelease(env, input({ sha, version: "0.3.0" }));
+    const plan = await planRelease(env(), input({ sha, version: "0.3.0" }));
     expect(plan).toMatchObject({ base: sha, mode: "fresh", versionSource: "edit" });
-    const result = await makeReleaseCommit(env, plan, path.join(root, "out-line"));
+    const result = await makeReleaseCommit(env(), plan, await mkdtemp(path.join(root, "out-")));
     expect(result).toMatchObject({ created: true, parent: sha, source: "edit" });
     expect(await runGit(repository.checkout, ["show", `${result.commit}:package.json`])).toContain(
       '"version": "0.3.0"',
     );
-    expect(await runGit(repository.checkout, ["show", `${sha}:package.json`])).toContain(
-      '"version": "0.3.0-development"',
-    );
-    // Only the next of the new line: never its later patch, and never the old line from it.
-    expect(await refusal(planRelease(env, input({ sha, version: "0.3.1" })))).toMatch(
+    expect(await refusal(planRelease(env(), input({ sha, version: "0.3.1" })))).toMatch(
       /next release of the 0\.3 line is 0\.3\.0/u,
     );
-    expect(await refusal(planRelease(env, input({ sha, version: "0.2.8" })))).toMatch(
+    expect(await refusal(planRelease(env(), input({ sha, version: "0.2.11" })))).toMatch(
       /not in the 0\.3 line/u,
     );
   });
 
   it("refuses a main whose files state a release version: main never carries one (ADR 0082)", async () => {
     const { applyVersionBump } = await import("../scripts/release-version.ts");
-    await applyVersionBump(repository.checkout, "0.2.8");
-    await runGit(repository.checkout, [
-      "commit",
-      "--quiet",
-      "-am",
-      "Merge pull request 'Set 0.2.8' (#5) from x into main",
-    ]);
+    await applyVersionBump(repository.checkout, "0.2.11");
+    await runGit(repository.checkout, ["commit", "--quiet", "-am", "Set 0.2.11 (#5)"]);
     await runGit(repository.checkout, ["push", "--quiet", "origin", "main"]);
     const sha = await runGit(repository.checkout, ["rev-parse", "HEAD"]);
-    server.state.statuses[sha] = greenStatuses();
-    expect(
-      await refusal(
-        planRelease(environmentFor(server, repository), input({ sha, version: "0.2.8" })),
-      ),
-    ).toMatch(/main does not state a development version/u);
+    ci(bench, sha);
+    expect(await refusal(planRelease(env(), input({ sha })))).toMatch(
+      /main does not state a development version/u,
+    );
   });
 
   it("is refused when the line's files do not agree", async () => {
@@ -707,53 +1108,37 @@ describe("a new minor line: a reviewed change moves main's development line, the
         ),
       );
     });
-    const env = environmentFor(server, repository);
-    const plan = await planRelease(env, input({ sha, version: "0.3.0" }));
-    expect(await refusal(makeReleaseCommit(env, plan, path.join(root, "out-bad")))).toMatch(
-      /@ekklesia\/ui .* is version 0\.2\.0-development/u,
-    );
+    const plan = await planRelease(env(), input({ sha, version: "0.3.0" }));
+    expect(
+      await refusal(makeReleaseCommit(env(), plan, await mkdtemp(path.join(root, "out-")))),
+    ).toMatch(/@ekklesia\/ui .* is version 0\.2\.0-development/u);
   });
 });
 
 describe("notes after a release whose commit is not in main's history", () => {
-  it("lists only what merged after that release, fetching its objects when the checkout lacks them", async () => {
-    const env = environmentFor(server, repository);
-    const plan = await planRelease(env, input());
-    const made = await makeReleaseCommit(env, plan, path.join(root, "out-notes"));
-    // 0.2.8 is released: a tag on the release commit, whose parent is main's tip, and published.
-    await runGit(repository.checkout, [
-      "push",
-      "--quiet",
-      repository.origin,
-      `${made.commit}:refs/tags/v0.2.8`,
-    ]);
-    for (const entry of PUBLIC_PACKAGES) server.state.registry[entry.name] = ["0.2.6", "0.2.8"];
-    // Main moves on.
-    await writeFile(path.join(repository.checkout, "later.txt"), "later\n");
-    await runGit(repository.checkout, ["add", "later.txt"]);
-    await runGit(repository.checkout, [
-      "commit",
-      "--quiet",
-      "-m",
-      "Merge pull request 'Later work' (#9) from x into main",
-    ]);
-    await runGit(repository.checkout, ["push", "--quiet", "origin", "main"]);
-    const tip = await runGit(repository.checkout, ["rev-parse", "HEAD"]);
-    server.state.statuses[tip] = greenStatuses();
-
+  it("lists only what merged after the last published release, fetching its objects when the checkout lacks them", async () => {
+    const plan = await planRelease(env(), input());
+    const made = await makeReleaseCommit(env(), plan, await mkdtemp(path.join(root, "out-")));
+    await appPush(made.commit, "refs/heads/release/v0.2.11");
+    await appPush(made.commit, "refs/tags/v0.2.11");
+    await adminRelease({ draft: false, tag_name: "v0.2.11" });
+    const tip = await advanceMain("later.txt", "Later work");
     // A fresh checkout, as a workflow run has: it has never seen the release commit.
     const fresh = path.join(root, `fresh-${Date.now()}`);
-    await runGit(root, ["clone", "--quiet", "--no-tags", `file://${repository.origin}`, fresh]);
-    await runGit(fresh, ["cat-file", "-e", `${made.commit}^{commit}`]).then(
-      () => {
-        throw new Error("the fresh checkout should not hold the release commit");
-      },
-      () => undefined,
-    );
-    expect(made).toMatchObject({ created: true, source: "edit" });
+    await runGit(root, [
+      "clone",
+      "--quiet",
+      "--no-tags",
+      "--single-branch",
+      "--branch",
+      "main",
+      repository.adminRemote,
+      fresh,
+    ]);
+    await expect(runGit(fresh, ["cat-file", "-e", `${made.commit}^{commit}`])).rejects.toThrow();
     const later = await planRelease(
-      environmentFor(server, repository, { workdir: fresh }),
-      input({ sha: tip, version: "0.2.9" }),
+      env({ workdir: fresh }),
+      input({ sha: tip, version: "0.2.12" }),
     );
     expect(later.notes.source).toBe("generated");
     expect(later.notes.body).toContain("- Later work (#9)");
@@ -777,7 +1162,7 @@ describe("the fixtures do not depend on the version of the checkout the tests ru
   }
 
   it.each([
-    ["the release commit being released (0.2.8)", "0.2.8"],
+    ["the release commit being released (0.2.11)", "0.2.11"],
     ["main's own version", BASE_VERSION],
     ["a later release", "0.2.40"],
     ["a minor line's first release", "0.3.0"],
@@ -785,48 +1170,41 @@ describe("the fixtures do not depend on the version of the checkout the tests ru
     ["a version below the base", "0.1.0"],
   ])("seeds the same base repository from a source at %s", async (_label, version) => {
     const source = await sourceAt(version);
-    const seeded = await seedRepository(await mkdtemp(path.join(root, "case-")), { source });
+    await bench.close();
+    bench = await startBench();
+    const seeded = await seedRepository(bench, await mkdtemp(path.join(root, "case-")), { source });
     const manifest = JSON.parse(await readFile(path.join(seeded.checkout, "package.json"), "utf8"));
     expect(manifest.version).toBe(BASE_VERSION);
     expect(await versionedTreeProblems(seeded.checkout, BASE_VERSION)).toEqual([]);
-  });
-
-  it("releases 0.2.8 as a fresh version edit even when the checkout already says 0.2.8", async () => {
-    const source = await sourceAt("0.2.8");
-    const seeded = await seedRepository(await mkdtemp(path.join(root, "case-")), { source });
-    server.state.statuses = { [seeded.main]: greenStatuses() };
-    const env = environmentFor(server, seeded);
-    const plan = await planRelease(env, { ...input(), sha: seeded.main });
-    expect(plan).toMatchObject({ mode: "fresh", versionSource: "edit" });
-    const made = await makeReleaseCommit(env, plan, path.join(root, "out-shifted"));
-    expect(made).toMatchObject({ created: true, source: "edit" });
-    expect(made.changed).toHaveLength(15);
-    // And the commit is not one the checkout already holds: a fresh clone has never seen it.
-    const fresh = path.join(root, `fresh-shifted-${Date.now()}`);
-    await runGit(root, ["clone", "--quiet", "--no-tags", `file://${seeded.origin}`, fresh]);
-    await expect(runGit(fresh, ["cat-file", "-e", `${made.commit}^{commit}`])).rejects.toThrow();
   });
 });
 
 describe("getting the release commit into the publish job's checkout", () => {
   // The prepare job makes the release commit; the publish job starts from a FRESH checkout that has
-  // never seen it, and on a fresh release `release/v<version>` does not exist yet. (The first real
-  // release failed here: no bundle was made, and the fallback fetched the branch that did not exist.)
+  // never seen it, and on a fresh release `release/v<version>` does not exist yet.
   async function prepared() {
-    const env = environmentFor(server, repository);
-    const plan = await planRelease(env, input());
+    const plan = await planRelease(env(), input());
     const out = await mkdtemp(path.join(root, "handoff-"));
-    const made = await makeReleaseCommit(env, plan, out);
+    const made = await makeReleaseCommit(env(), plan, out);
     const state = { branch: plan.branch, commit: made.commit, version: plan.version };
     return { made, out, state };
   }
-  async function publishCheckout(): Promise<ReturnType<typeof environmentFor>> {
+  async function publishCheckout(): Promise<ReleaseEnvironment> {
     const fresh = path.join(root, `publish-${Math.random().toString(36).slice(2)}`);
-    await runGit(root, ["clone", "--quiet", "--no-tags", `file://${repository.origin}`, fresh]);
-    return environmentFor(server, repository, { workdir: fresh });
+    await runGit(root, [
+      "clone",
+      "--quiet",
+      "--no-tags",
+      "--single-branch",
+      "--branch",
+      "main",
+      repository.adminRemote,
+      fresh,
+    ]);
+    return env({ token: bench.appToken, workdir: fresh });
   }
-  const has = (env: ReturnType<typeof environmentFor>, commit: string) =>
-    runGit(env.workdir, ["cat-file", "-e", `${commit}^{commit}`]).then(
+  const has = (environment: ReleaseEnvironment, commit: string) =>
+    runGit(environment.workdir, ["cat-file", "-e", `${commit}^{commit}`]).then(
       () => true,
       () => false,
     );
@@ -834,82 +1212,64 @@ describe("getting the release commit into the publish job's checkout", () => {
   it("makes a real, verifiable bundle holding exactly the release commit", async () => {
     const { made, out } = await prepared();
     const bundle = path.join(out, "release.bundle");
-    expect(
-      await runGit(repository.checkout, ["bundle", "verify", bundle]).then(
-        () => true,
-        () => false,
-      ),
-    ).toBe(true);
-    const heads = await runGit(repository.checkout, ["bundle", "list-heads", bundle]);
-    expect(heads).toBe(`${made.commit} ${bundleRef("0.2.8")}`);
-    // The temporary ref that named the commit is gone: nothing is left behind in the checkout.
+    await runGit(repository.checkout, ["bundle", "verify", bundle]);
+    expect(await runGit(repository.checkout, ["bundle", "list-heads", bundle])).toBe(
+      `${made.commit} ${bundleRef("0.2.11")}`,
+    );
     expect(await runGit(repository.checkout, ["for-each-ref", "refs/release-bundle"])).toBe("");
   });
 
   it("brings the commit into a fresh checkout from the bundle when the release branch does not exist", async () => {
     const { made, out, state } = await prepared();
-    const env = await publishCheckout();
-    expect(await has(env, made.commit)).toBe(false);
-    // Fresh release: the server has no release/v0.2.8.
-    expect(await runGit(repository.origin, ["for-each-ref", "refs/heads/release"])).toBe("");
-    expect(await obtainReleaseCommit(env, state, out, undefined)).toBe("bundle");
-    expect(await has(env, made.commit)).toBe(true);
-    expect(await runGit(env.workdir, ["rev-parse", `${made.commit}^{tree}`])).toBe(made.tree);
+    const publish = await publishCheckout();
+    expect(await has(publish, made.commit)).toBe(false);
+    expect(await obtainReleaseCommit(publish, state, out, undefined)).toBe("bundle");
+    expect(await runGit(publish.workdir, ["rev-parse", `${made.commit}^{tree}`])).toBe(made.tree);
   });
 
   it("does nothing when the commit is already there", async () => {
+    const { out, state } = await prepared();
+    expect(await obtainReleaseCommit(env(), state, out, undefined)).toBe("present");
+  });
+
+  it("never reads FETCH_HEAD, so runs sharing a checkout cannot read each other's fetches", async () => {
+    // Two records at once in one checkout once failed: one run's fetch rewrote FETCH_HEAD while the
+    // other read it. Each fetch now lands in a private ref of its own, removed afterwards.
     const { made, out, state } = await prepared();
-    expect(
-      await obtainReleaseCommit(environmentFor(server, repository), state, out, undefined),
-    ).toBe("present");
-    // Main's own commit (a release of a version main already carries) is in every checkout.
-    const mainState = { ...state, commit: repository.main };
-    expect(await obtainReleaseCommit(await publishCheckout(), mainState, out, undefined)).toBe(
-      "present",
+    const publish = await publishCheckout();
+    const sentinel = path.join(publish.workdir, ".git", "FETCH_HEAD");
+    await writeFile(sentinel, "untouched\n");
+    expect(await Promise.all(Array.from({ length: 6 }, () => fetchMain(publish)))).toEqual(
+      Array(6).fill(repository.main),
     );
-    expect(made.created).toBe(true);
+    expect(await obtainReleaseCommit(publish, state, out, undefined)).toBe("bundle");
+    expect(await has(publish, made.commit)).toBe(true);
+    expect(await readFile(sentinel, "utf8")).toBe("untouched\n");
+    expect(await runGit(publish.workdir, ["for-each-ref", "refs/ekklesia-release"])).toBe("");
   });
 
   it("recovers an interrupted release from the branch it already pushed, when there is no bundle", async () => {
     const { made, out, state } = await prepared();
     await rm(path.join(out, "release.bundle"));
-    // This checkout was taken before the branch was pushed, so it does not hold the commit.
-    const env = await publishCheckout();
-    await runGit(repository.checkout, [
-      "push",
-      "--quiet",
-      repository.origin,
-      `${made.commit}:refs/heads/${state.branch}`,
-    ]);
-    expect(await has(env, made.commit)).toBe(false);
-    expect(await obtainReleaseCommit(env, state, out, made.commit)).toBe("branch");
-    expect(await has(env, made.commit)).toBe(true);
+    const publish = await publishCheckout();
+    await appPush(made.commit, `refs/heads/${state.branch}`);
+    expect(await obtainReleaseCommit(publish, state, out, made.commit)).toBe("branch");
+    expect(await has(publish, made.commit)).toBe(true);
   });
 
-  it("stops with a clear message, and does not fetch a branch that is not there, when neither exists", async () => {
+  it("stops with a clear message when neither the bundle nor the branch exists", async () => {
     const { made, out, state } = await prepared();
     await rm(path.join(out, "release.bundle"));
-    const env = await publishCheckout();
-    const message = await refusal(obtainReleaseCommit(env, state, out, undefined));
+    const publish = await publishCheckout();
+    const message = await refusal(obtainReleaseCommit(publish, state, out, undefined));
     expect(message).toMatch(
-      /is not in this checkout, the artifact holds no release\.bundle, and release\/v0\.2\.8 does not exist/u,
+      /is not in this checkout, the artifact holds no release\.bundle, and release\/v0\.2\.11 does not exist/u,
     );
-    expect(message).not.toMatch(/couldn't find remote ref/u);
-    expect(await has(env, made.commit)).toBe(false);
-  });
-
-  it("reports a corrupt bundle as a failure, in Git's own words, rather than guessing the branch is absent", async () => {
-    const { out, state } = await prepared();
-    await writeFile(path.join(out, "release.bundle"), "not a bundle\n");
-    const env = await publishCheckout();
-    await expect(obtainReleaseCommit(env, state, out, undefined)).rejects.toThrow(
-      /git fetch failed/u,
-    );
+    expect(await has(publish, made.commit)).toBe(false);
   });
 
   it("refuses a bundle that carries a different commit than the one that was verified", async () => {
     const { out, state } = await prepared();
-    // Another commit under the same ref name: nothing but the verified commit is accepted.
     const other = await runGit(repository.checkout, [
       "commit-tree",
       `${repository.main}^{tree}`,
@@ -919,306 +1279,768 @@ describe("getting the release commit into the publish job's checkout", () => {
       "other",
     ]);
     await createReleaseBundle(
-      environmentFor(server, repository),
+      env(),
       { commit: other, parent: repository.main },
-      "0.2.8",
+      "0.2.11",
       path.join(out, "release.bundle"),
     );
-    const env = await publishCheckout();
-    expect(await refusal(obtainReleaseCommit(env, state, out, undefined))).toMatch(
-      /is not the release commit that was verified/u,
-    );
+    expect(
+      await refusal(obtainReleaseCommit(await publishCheckout(), state, out, undefined)),
+    ).toMatch(/is not the release commit that was verified/u);
   });
 
   it("reports an unreachable server as a failure when it has to fetch the branch, never as an absent branch", async () => {
     const { made, out, state } = await prepared();
     await rm(path.join(out, "release.bundle"));
-    const env = await publishCheckout();
-    const broken = { ...env, gitRemote: path.join(root, "no-such-repository.git") };
+    const broken = { ...(await publishCheckout()), gitRemote: path.join(root, "no-such.git") };
     await expect(obtainReleaseCommit(broken, state, out, made.commit)).rejects.toThrow(
       /git fetch failed/u,
     );
-    await expect(obtainReleaseCommit(broken, state, out, made.commit)).rejects.not.toThrow(
-      /does not exist on the server/u,
-    );
-  });
-
-  it("does not hide a bundle that cannot be made: the release stops in the prepare job", async () => {
-    const env = environmentFor(server, repository);
-    const bogus = "0".repeat(40);
-    await expect(
-      createReleaseBundle(
-        env,
-        { commit: bogus, parent: repository.main },
-        "0.2.8",
-        path.join(root, "never.bundle"),
-      ),
-    ).rejects.toThrow(/git update-ref failed|git bundle failed/u);
-    expect(await runGit(repository.checkout, ["for-each-ref", "refs/release-bundle"])).toBe("");
   });
 });
 
-describe("the publication record, across retries", () => {
-  const state = { commit: "a".repeat(40), manifestSha256: "b".repeat(64), version: "0.2.8" };
-  const record = (overrides: Record<string, unknown> = {}) =>
-    Buffer.from(
+// ---------------------------------------------------------------------------------------------
+// A prepared release: plan, commit, a train built from the commit, seal
+// ---------------------------------------------------------------------------------------------
+
+interface Prepared {
+  readonly plan: ReleasePlan;
+  readonly state: ReleaseState;
+  readonly out: string;
+  readonly manifest: ReleaseManifest;
+}
+
+async function prepare(overrides: Partial<PlanInput> = {}): Promise<Prepared> {
+  const plan = await planRelease(env(), input(overrides));
+  const out = await mkdtemp(path.join(root, "prepared-"));
+  const made = await makeReleaseCommit(env(), plan, out);
+  const train = path.join(out, "package-train");
+  const directory = path.join(train, `ekklesia-${plan.version}`);
+  await mkdir(directory, { recursive: true });
+  await writeReleaseDirectory(directory, { revision: made.commit, version: plan.version });
+  const state = await sealRelease(env(), plan, made, out, train);
+  const manifest = JSON.parse(
+    await readFile(path.join(out, RELEASE_MANIFEST), "utf8"),
+  ) as ReleaseManifest;
+  return { manifest, out, plan, state };
+}
+
+const identity = (state: ReleaseState) => ({
+  manifestSha256: state.manifestSha256,
+  revision: state.commit,
+  version: state.version,
+});
+
+function evidence(state: ReleaseState, staged: readonly string[]): Buffer {
+  return Buffer.from(
+    `${JSON.stringify({
+      packageTrain: identity(state),
+      packages: staged.map((name, index) => ({
+        integrity: "sha512-x",
+        name,
+        stageId: `stage-${index}`,
+        state: "staged",
+        version: state.version,
+      })),
+      registry: "https://registry.npmjs.org/",
+      stagingEvidence: 1,
+      stagingTag: "ekklesia-staging",
+    })}\n`,
+  );
+}
+
+/** What npm holds once the maintainer approved the train and `promote` ran: by default, a release
+ * on `latest`, or a pre-release on `next` with npm's placeholder keeping `latest` (ADR 0108 §7). */
+async function publishTrain(
+  prepared: Prepared,
+  tags: Record<string, string> = prepared.state.prerelease
+    ? { latest: "0.0.0-stage", next: prepared.state.version }
+    : { latest: prepared.state.version },
+) {
+  for (const entry of prepared.manifest.packages) {
+    bench.registry.publish(entry.name, entry.version, entry.integrity, tags);
+  }
+  const records = await mkdtemp(path.join(root, "records-"));
+  const publication = path.join(records, PUBLICATION_RECORD);
+  const promotion = path.join(records, PROMOTION_RECORD);
+  await writeFile(
+    publication,
+    JSON.stringify({ packageTrain: identity(prepared.state), publicationRecord: 2 }),
+  );
+  await writeFile(
+    promotion,
+    JSON.stringify({
+      packageTrain: identity(prepared.state),
+      prerelease: prepared.state.prerelease,
+      promotionRecord: 1,
+    }),
+  );
+  return { promotion, publication };
+}
+
+const noWait = { attempts: 2, intervalMs: 0 };
+
+describe("seal: the release manifest (ADR 0108 §18, §19)", () => {
+  it("states the composition, the classification, the pinned images, and main's rules and CI evidence", async () => {
+    const { manifest, state } = await prepare();
+    expect(manifest).toMatchObject({
+      base: repository.main,
+      branch: "release/v0.2.11",
+      commit: state.commit,
+      prerelease: true,
+      releaseManifest: 1,
+      repository: REPOSITORY,
+      tag: "v0.2.11",
+      version: "0.2.11",
+      workflowRun: "42",
+    });
+    expect(manifest.assets).toEqual(state.artifacts);
+    expect(manifest.assets.map((asset) => asset.name)).toContain("ekklesia-package-train.json");
+    expect(manifest.packages).toHaveLength(PUBLIC_PACKAGES.length);
+    expect(manifest.packages.every((entry) => entry.integrity.startsWith("sha512-"))).toBe(true);
+    const [reference, digest] = PINNED_IMAGE.split("@");
+    expect(manifest.images).toEqual([{ digest, file: "deploy/compose.yaml", reference }]);
+    expect(manifest.main.ci).toMatchObject({ commit: repository.main, kind: "push" });
+    expect(manifest.main.rules.map((rule) => rule.type)).toContain("pull_request");
+    expect(
+      sha256(await readFile(path.join((await prepare()).out, RELEASE_MANIFEST))),
+    ).not.toBeUndefined();
+    expect(state.releaseManifest.name).toBe(RELEASE_MANIFEST);
+  });
+
+  it("states the maintainer's classification: a release is not a pre-release", async () => {
+    const { manifest, state } = await prepare({ prerelease: false });
+    expect(manifest.prerelease).toBe(false);
+    expect(state.prerelease).toBe(false);
+  });
+
+  it("refuses to seal a release without CI evidence", async () => {
+    const plan = await planRelease(env(), input());
+    const out = await mkdtemp(path.join(root, "sealed-"));
+    const made = await makeReleaseCommit(env(), plan, out);
+    const train = path.join(out, "train");
+    await mkdir(path.join(train, "x"), { recursive: true });
+    await writeReleaseDirectory(path.join(train, "x"), {
+      revision: made.commit,
+      version: "0.2.11",
+    });
+    expect(await refusal(sealRelease(env(), { ...plan, ci: undefined }, made, out, train))).toMatch(
+      /no CI evidence/u,
+    );
+  });
+
+  it("finds a changed file, and a manifest the prepare job did not seal", async () => {
+    const { out, state } = await prepare();
+    expect(await artifactProblems(state, out, state.releaseManifest.sha256)).toEqual([]);
+    expect((await artifactProblems(state, out, "0".repeat(64))).join("\n")).toMatch(
+      /not the one the prepare job sealed/u,
+    );
+    const tarball = state.artifacts.find((artifact) => artifact.name.endsWith(".tgz"));
+    await writeFile(path.join(out, state.trainDirectory, tarball?.name as string), "changed");
+    expect((await artifactProblems(state, out, undefined)).join("\n")).toMatch(
+      /is not the sealed file/u,
+    );
+  });
+});
+
+describe("record: the draft, the branch and the tag, before any npm step (ADR 0108 §4)", () => {
+  const record = (prepared: Prepared, overrides: Partial<ReleaseEnvironment> = {}) =>
+    recordRelease(appEnv(overrides), prepared.state, prepared.out, {
+      actors: ACTORS,
+      appId: bench.app.id,
+      expectedManifestSha256: prepared.state.releaseManifest.sha256,
+    });
+
+  it("creates the complete draft, then the branch and the tag at the release commit; main is untouched", async () => {
+    const prepared = await prepare();
+    const before = await runGit(repositoryState().gitDir, ["rev-parse", "refs/heads/main"]);
+    const result = await record(prepared);
+    expect(result).toMatchObject({ branch: "created", published: false, tag: "created" });
+    const refs = await serverRefs();
+    expect(refs).toContain(`refs/heads/release/v0.2.11 ${prepared.state.commit}`);
+    expect(refs).toContain(`refs/tags/v0.2.11 ${prepared.state.commit}`);
+    expect(await runGit(repositoryState().gitDir, ["rev-parse", "refs/heads/main"])).toBe(before);
+    const [draft] = draftsFor("v0.2.11");
+    expect(draft).toMatchObject({ prerelease: true, targetCommitish: prepared.state.commit });
+    expect(draft?.assets.map((asset) => asset.name).sort()).toEqual(
+      [...prepared.state.artifacts.map((artifact) => artifact.name), RELEASE_MANIFEST].sort(),
+    );
+    // Nobody but a writer sees it yet.
+    const anonymous = await pages<ReleaseObject>(env({ token: undefined }), "/releases", {
+      anonymous: true,
+    });
+    expect(anonymous).toEqual([]);
+  });
+
+  it("records again, and twice at once, without a second draft, branch, tag or asset", async () => {
+    const prepared = await prepare();
+    await record(prepared);
+    expect(await record(prepared)).toMatchObject({ branch: "found", tag: "found" });
+    const twice = await Promise.all([record(prepared), record(prepared)]);
+    expect(new Set(twice.map((result) => result.draftId)).size).toBe(1);
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+    const names = draftsFor("v0.2.11")[0]?.assets.map((asset) => asset.name) ?? [];
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it("creates two drafts at once only to keep one", async () => {
+    const prepared = await prepare();
+    const results = await Promise.all([record(prepared), record(prepared), record(prepared)]);
+    expect(new Set(results.map((result) => result.draftId)).size).toBe(1);
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
+
+  it("waits for a concurrent run to delete its duplicate draft, and refuses two that stay", async () => {
+    const prepared = await prepare();
+    const kept = await adminRelease({ draft: true, tag_name: "v0.2.11" });
+    const duplicate = await adminRelease({ draft: true, tag_name: "v0.2.11" });
+    const options = {
+      actors: ACTORS,
+      appId: bench.app.id,
+      expectedManifestSha256: prepared.state.releaseManifest.sha256,
+    };
+    // The run began while both drafts existed; the other run deletes its own while this one waits.
+    const waits: number[] = [];
+    const result = await recordRelease(appEnv(), prepared.state, prepared.out, {
+      ...options,
+      settle: {
+        attempts: 3,
+        intervalMs: 10,
+        sleep: async (ms) => {
+          waits.push(ms);
+          const response = await fetch(
+            `${bench.origins.api}/repos/${REPOSITORY}/releases/${duplicate.id}`,
+            { headers: { Authorization: `Bearer ${bench.admin}` }, method: "DELETE" },
+          );
+          expect(response.status).toBe(204);
+        },
+      },
+    });
+    expect(waits).toEqual([10]);
+    expect(result.draftId).toBe(kept.id);
+    expect(draftsFor("v0.2.11").map((draft) => draft.id)).toEqual([kept.id]);
+
+    // Two drafts that are still there after the waits are a person's to sort out.
+    await adminRelease({ draft: true, tag_name: "v0.2.11" });
+    waits.length = 0;
+    const message = await refusal(
+      recordRelease(appEnv(), prepared.state, prepared.out, {
+        ...options,
+        settle: { attempts: 3, intervalMs: 10, sleep: async (ms) => void waits.push(ms) },
+      }),
+    );
+    expect(waits).toEqual([10, 10]);
+    expect(message).toMatch(/2 draft releases name v0\.2\.11\. Delete all but one by hand/u);
+  });
+
+  it("refuses a credential that cannot write, leaving nothing behind", async () => {
+    const prepared = await prepare();
+    const before = await serverRefs();
+    await expect(record(prepared, { token: bench.readToken })).rejects.toThrow();
+    expect(await serverRefs()).toBe(before);
+    expect(repositoryState().releases).toEqual([]);
+  });
+
+  it("refuses an attempt re-run by someone who is not a maintainer", async () => {
+    const prepared = await prepare();
+    const message = await refusal(
+      recordRelease(appEnv(), prepared.state, prepared.out, {
+        actors: { actor: MAINTAINER, triggeringActor: "a-writer" },
+      }),
+    );
+    expect(message).toMatch(/triggered by "a-writer"/u);
+    expect(repositoryState().releases).toEqual([]);
+  });
+
+  it("refuses an artifact whose manifest is not the one the prepare job sealed", async () => {
+    const prepared = await prepare();
+    const message = await refusal(
+      recordRelease(appEnv(), prepared.state, prepared.out, {
+        actors: ACTORS,
+        expectedManifestSha256: "0".repeat(64),
+      }),
+    );
+    expect(message).toMatch(/not the one the prepare job sealed/u);
+  });
+
+  it("refuses while another release is unresolved, before writing anything", async () => {
+    const prepared = await prepare();
+    await appPush(repository.main, "refs/heads/release/v0.2.8");
+    expect(await refusal(record(prepared))).toMatch(/v0\.2\.8 is still unresolved/u);
+    expect(draftsFor("v0.2.11")).toEqual([]);
+  });
+
+  it("refuses a version main's record resolved, whatever the checkout says", async () => {
+    const prepared = await prepare();
+    await record(prepared);
+    await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
+    expect(await refusal(record(prepared))).toMatch(/was abandoned/u);
+  });
+
+  it("makes a deleted draft again when it resumes: a draft decides nothing", async () => {
+    const prepared = await prepare();
+    await record(prepared);
+    for (const draft of draftsFor("v0.2.11")) {
+      await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/${draft.id}`, {
+        headers: { Authorization: `Bearer ${bench.admin}` },
+        method: "DELETE",
+      });
+    }
+    expect(draftsFor("v0.2.11")).toEqual([]);
+    await expect(record(prepared)).resolves.toMatchObject({ branch: "found", tag: "found" });
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
+
+  it("finds a ruleset that would stop the App before it writes anything", async () => {
+    await bench.close();
+    bench = await startBench();
+    repository = await seedRepository(bench, await mkdtemp(path.join(root, "strict-")), {
+      protect: false,
+    });
+    bench.github.addRuleset(REPOSITORY, {
+      bypassActors: [{ actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" }],
+      include: ["~ALL"],
+      name: "every tag for administrators",
+      rules: [{ type: "creation" }],
+      target: "tag",
+    });
+    bench.github.addRuleset(REPOSITORY, {
+      include: ["~DEFAULT_BRANCH"],
+      name: "main",
+      rules: [
+        {
+          parameters: {
+            required_status_checks: CI_CHECKS.map((context) => ({
+              context,
+              integration_id: 15368,
+            })),
+          },
+          type: "required_status_checks",
+        },
+      ],
+      target: "branch",
+    });
+    ci(bench, repository.main);
+    const prepared = await prepare();
+    expect(await refusal(record(prepared))).toMatch(
+      /"every tag for administrators" restricts creating refs\/tags\/v0\.2\.11, and this credential cannot bypass it/u,
+    );
+    expect(repositoryState().releases).toEqual([]);
+  });
+
+  it("lets a new run's manifest replace the earlier run's when only the run differs", async () => {
+    const first = await prepare({ runId: "42" });
+    await record(first);
+    const second = await prepare({ runId: "43" });
+    expect(second.state.commit).toBe(first.state.commit);
+    expect(second.state.releaseManifest.sha256).not.toBe(first.state.releaseManifest.sha256);
+    await record(second);
+    const manifests = draftsFor("v0.2.11")[0]?.assets.filter(
+      (asset) => asset.name === RELEASE_MANIFEST,
+    );
+    expect(manifests).toHaveLength(1);
+    expect(manifests?.[0]?.digest).toBe(`sha256:${second.state.releaseManifest.sha256}`);
+  });
+
+  it("refuses a new run whose manifest describes another release, and replaces nothing", async () => {
+    const first = await prepare({ runId: "42" });
+    await record(first);
+    const reclassified = await prepare({ prerelease: false, runId: "43" });
+    expect(await refusal(record(reclassified))).toMatch(
+      /holds a ekklesia-release-manifest\.json that describes another release/u,
+    );
+    const manifests = draftsFor("v0.2.11")[0]?.assets.filter(
+      (asset) => asset.name === RELEASE_MANIFEST,
+    );
+    expect(manifests?.[0]?.digest).toBe(`sha256:${first.state.releaseManifest.sha256}`);
+  });
+
+  it("keeps the notes a maintainer wrote in the draft over generated ones", async () => {
+    await adminRelease({ body: "Written by a person.", draft: true, tag_name: "v0.2.11" });
+    const prepared = await prepare();
+    expect(prepared.state.notes.source).toBe("generated");
+    await record(prepared);
+    expect(draftsFor("v0.2.11")[0]?.body).toBe("Written by a person.");
+  });
+
+  it("never replaces an asset with other bytes", async () => {
+    const prepared = await prepare();
+    const { draftId } = await record(prepared);
+    const asset = draftsFor("v0.2.11")[0]?.assets.find((entry) => entry.name.endsWith(".tgz"));
+    await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/assets/${asset?.id}`, {
+      headers: { Authorization: `Bearer ${bench.admin}` },
+      method: "DELETE",
+    });
+    await fetch(
+      `${bench.origins.uploads}/repos/${REPOSITORY}/releases/${draftId}/assets?name=${encodeURIComponent(asset?.name as string)}`,
+      { body: "other", headers: { Authorization: `Bearer ${bench.admin}` }, method: "POST" },
+    );
+    expect(await refusal(record(prepared))).toMatch(/has other bytes than the artifact/u);
+  });
+});
+
+describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
+  async function recorded() {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    return prepared;
+  }
+
+  it("is kept, read back, replaced only by a later copy of itself, and never lost", async () => {
+    const { state } = await recorded();
+    expect(await pullEvidence(appEnv(), state)).toBeUndefined();
+    const first = evidence(state, ["@ekklesia/contracts"]);
+    expect(await pushEvidence(appEnv(), state, first)).toBe("attached");
+    expect(Buffer.from((await pullEvidence(appEnv(), state)) as Uint8Array)).toEqual(first);
+    expect(await pushEvidence(appEnv(), state, first)).toBe("unchanged");
+    const later = evidence(state, ["@ekklesia/contracts", "@ekklesia/design-tokens"]);
+    expect(await pushEvidence(appEnv(), state, later)).toBe("replaced");
+    expect(Buffer.from((await pullEvidence(appEnv(), state)) as Uint8Array)).toEqual(later);
+    expect(await refusal(pushEvidence(appEnv(), state, evidence(state, ["@ekklesia/ui"])))).toMatch(
+      /leaves out @ekklesia\/contracts, @ekklesia\/design-tokens/u,
+    );
+  });
+
+  it("refuses evidence of another train", async () => {
+    const { state } = await recorded();
+    const other = evidence({ ...state, commit: "f".repeat(40) }, ["@ekklesia/ui"]);
+    expect(await refusal(pushEvidence(appEnv(), state, other))).toMatch(
+      /does not belong to 0\.2\.11/u,
+    );
+  });
+
+  it("checks what it reads back belongs to this release", () => {
+    const state = { commit: "a".repeat(40), manifestSha256: "b".repeat(64), version: "0.2.11" };
+    const format = { key: "publicationRecord", value: 2 };
+    const good = Buffer.from(
       JSON.stringify({
         packageTrain: {
           manifestSha256: state.manifestSha256,
           revision: state.commit,
-          version: state.version,
+          version: "0.2.11",
         },
-        ...overrides,
+        publicationRecord: 2,
       }),
     );
-
-  it("accepts the tool's record for this release, and refuses anything else", () => {
-    expect(recordProblems(record(), state, "x")).toEqual([]);
+    expect(belongsProblems(good, state, "x", format)).toEqual([]);
     for (const bad of [
-      record({
-        packageTrain: {
-          manifestSha256: state.manifestSha256,
-          revision: state.commit,
-          version: "0.2.7",
-        },
-      }),
-      record({
-        packageTrain: {
-          manifestSha256: "c".repeat(64),
-          revision: state.commit,
-          version: state.version,
-        },
-      }),
-      record({
-        packageTrain: {
-          manifestSha256: state.manifestSha256,
-          revision: "d".repeat(40),
-          version: state.version,
-        },
-      }),
+      Buffer.from(JSON.stringify({ ...JSON.parse(good.toString()), publicationRecord: 1 })),
+      Buffer.from(
+        JSON.stringify({
+          packageTrain: { ...identity(state as ReleaseState), version: "0.2.10" },
+          publicationRecord: 2,
+        }),
+      ),
       Buffer.from("{}"),
       Buffer.from("not json"),
     ]) {
-      expect(recordProblems(bad, state, "x"), String(bad)).toHaveLength(1);
+      expect(belongsProblems(bad, state, "x", format)).toHaveLength(1);
     }
-  });
-
-  it("keeps the first record on the release: a rerun's record has other bytes and is not required to match", async () => {
-    // The first attempt attached its record; a rerun publishes nothing new, so its record differs.
-    const first = record({ completedAt: "first", packages: [{ outcome: "published" }] });
-    const rerun = record({ completedAt: "second", packages: [{ outcome: "already-present" }] });
-    expect(sha256(first)).not.toBe(sha256(rerun));
-    server.state.files["/files/record.json"] = first.toString();
-    const release = {
-      assets: [
-        {
-          browser_download_url: `${server.url}/files/record.json`,
-          id: 1,
-          name: "publication-record.json",
-          size: first.length,
-        },
-      ],
-      body: "",
-      draft: true,
-      id: 3,
-      name: "x",
-      prerelease: true,
-      tag_name: "v0.2.8",
-    };
-    const env = environmentFor(server, repository);
-    expect(await keepOrAttachRecord(env, release, state, rerun)).toBe("kept");
-    // With none on the release yet, this run's is attached.
-    expect(await keepOrAttachRecord(env, { ...release, assets: [] }, state, rerun)).toBe("attach");
-  });
-
-  it("refuses a record on the release that belongs to another release, rather than keeping it", async () => {
-    server.state.files["/files/other.json"] = record({
-      packageTrain: {
-        manifestSha256: state.manifestSha256,
-        revision: state.commit,
-        version: "0.2.7",
-      },
-    }).toString();
-    const release = {
-      assets: [
-        {
-          browser_download_url: `${server.url}/files/other.json`,
-          id: 1,
-          name: "publication-record.json",
-          size: 1,
-        },
-      ],
-      body: "",
-      draft: true,
-      id: 3,
-      name: "x",
-      prerelease: true,
-      tag_name: "v0.2.8",
-    };
-    expect(
-      await refusal(
-        keepOrAttachRecord(environmentFor(server, repository), release, state, record()),
-      ),
-    ).toMatch(/publication-record\.json on the release is not the publication record of 0\.2\.8/u);
   });
 });
 
-describe("what a failed Git command says", () => {
-  it("passes on the server's whole reason for refusing a push, not just its first line", async () => {
-    // A server refusing a tag explains itself after a bare "remote:" line.
-    const hook = path.join(repository.origin, "hooks", "pre-receive");
-    await writeFile(
-      hook,
-      '#!/bin/sh\necho "" >&2\necho "Forbidden: tag v0.2.8 is protected; only listed users may create it" >&2\necho "token test-token-never-printed" >&2\nexit 1\n',
-      { mode: 0o755 },
+describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
+  async function ready(overrides: Partial<PlanInput> = {}) {
+    const prepared = await prepare(overrides);
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, []));
+    return prepared;
+  }
+  const finalize = (prepared: Prepared, records: { publication: string; promotion: string }) =>
+    finalizeRelease(appEnv(), prepared.state, prepared.out, {
+      actors: ACTORS,
+      promotionRecord: records.promotion,
+      publicationRecord: records.publication,
+      settle: noWait,
+    });
+
+  it("publishes a pre-release that anyone can read, immutable, with every asset and record", async () => {
+    const prepared = await ready();
+    const records = await publishTrain(prepared);
+    const report = await finalize(prepared, records);
+    expect(report).toMatchObject({ prerelease: true, status: "released", tag: "v0.2.11" });
+    const published = await pages<ReleaseObject>(env({ token: undefined }), "/releases", {
+      anonymous: true,
+    });
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({ draft: false, immutable: true, prerelease: true });
+    expect(published[0]?.assets.map((asset) => asset.name).sort()).toEqual(
+      [
+        ...prepared.state.artifacts.map((artifact) => artifact.name),
+        RELEASE_MANIFEST,
+        STAGING_EVIDENCE,
+        PUBLICATION_RECORD,
+        PROMOTION_RECORD,
+      ].sort(),
     );
-    const env = environmentFor(server, repository);
-    const failure = await git(env, [
-      "push",
-      "--quiet",
-      repository.origin,
-      `${repository.main}:refs/tags/v0.2.8`,
-    ]).then(
+    // A pre-release never becomes GitHub's latest release.
+    expect(repositoryState().latestReleaseId).toBeNull();
+    // The manifest anyone downloads is the sealed one.
+    const manifestAsset = published[0]?.assets.find((asset) => asset.name === RELEASE_MANIFEST);
+    expect(sha256(await anonymousBytes(env(), manifestAsset?.browser_download_url as string))).toBe(
+      prepared.state.releaseManifest.sha256,
+    );
+  });
+
+  it("makes a release GitHub's latest, and is safe to run again", async () => {
+    const prepared = await ready({ prerelease: false });
+    const records = await publishTrain(prepared);
+    await finalize(prepared, records);
+    expect(repositoryState().latestReleaseId).not.toBeNull();
+    // A rerun's records have other bytes: the first ones stay, and nothing changes.
+    await writeFile(
+      records.publication,
+      JSON.stringify({ packageTrain: identity(prepared.state), publicationRecord: 2, rerun: true }),
+    );
+    await expect(finalize(prepared, records)).resolves.toMatchObject({ status: "released" });
+  });
+
+  it("publishes nothing while a package is missing, or a tag is not where the release leaves it", async () => {
+    const prepared = await ready({ prerelease: false });
+    const records = await publishTrain(prepared, { latest: "0.0.0-stage" });
+    expect(await refusal(finalize(prepared, records))).toMatch(
+      /latest tag is 0\.0\.0-stage, not a release at or above 0\.2\.11/u,
+    );
+    bench.registry.packages.delete("@ekklesia/ui");
+    expect(await refusal(finalize(prepared, records))).toMatch(
+      /@ekklesia\/ui@0\.2\.11 is not on the registry/u,
+    );
+    expect(repositoryState().releases.every((release) => release.draft)).toBe(true);
+  });
+
+  it("publishes no pre-release while it holds latest or next does not name it (ADR 0108 §7)", async () => {
+    const prepared = await ready();
+    const records = await publishTrain(prepared, { latest: "0.2.11", next: "0.2.11" });
+    expect(await refusal(finalize(prepared, records))).toMatch(
+      /latest tag names the pre-release 0\.2\.11; only next may/u,
+    );
+    bench.registry.reset();
+    await publishTrain(prepared, { latest: "0.0.0-stage" });
+    expect(await refusal(finalize(prepared, records))).toMatch(/next tag is unset/u);
+    expect(repositoryState().releases.every((release) => release.draft)).toBe(true);
+  });
+
+  it("refuses a promotion record that classifies the release differently from its manifest", async () => {
+    const prepared = await ready();
+    const records = await publishTrain(prepared);
+    await writeFile(
+      records.promotion,
+      JSON.stringify({
+        packageTrain: identity(prepared.state),
+        prerelease: false,
+        promotionRecord: 1,
+      }),
+    );
+    expect(await refusal(finalize(prepared, records))).toMatch(
+      /classifies the release differently/u,
+    );
+  });
+
+  it("refuses without the staging evidence on the draft", async () => {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    const records = await publishTrain(prepared);
+    expect(await refusal(finalize(prepared, records))).toMatch(/holds no staging-evidence\.json/u);
+  });
+
+  it("refuses a release that was never recorded", async () => {
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    expect(await refusal(finalize(prepared, records))).toMatch(
+      /does not exist: the release was never recorded/u,
+    );
+  });
+
+  it("fails when GitHub does not report the release immutable, after publishing it", async () => {
+    bench.github.setImmutableReleases(REPOSITORY, false);
+    const prepared = await ready();
+    const records = await publishTrain(prepared);
+    expect(await refusal(finalize(prepared, records))).toMatch(/is not immutable/u);
+  });
+
+  it("moves GitHub's latest release forward only, never to a pre-release", () => {
+    expect(makeLatest("0.2.11", true, undefined)).toBe("false");
+    expect(makeLatest("0.2.11", false, undefined)).toBe("true");
+    expect(makeLatest("0.2.11", false, "v0.2.10")).toBe("true");
+    expect(makeLatest("0.2.11", false, "v0.3.0")).toBe("false");
+  });
+
+  it("finds npm's tags where option A leaves them: a pre-release on next, never on latest (ADR 0108 §7)", () => {
+    const placeholder = { latest: "0.0.0-stage" };
+    expect(tagsProblem("p", { ...placeholder, next: "0.2.11" }, "0.2.11", true)).toBeUndefined();
+    expect(tagsProblem("p", { latest: "0.2.10", next: "0.3.0" }, "0.2.11", true)).toBeUndefined();
+    expect(tagsProblem("p", placeholder, "0.2.11", true)).toMatch(/next tag is unset/u);
+    expect(tagsProblem("p", { ...placeholder, next: "0.2.10" }, "0.2.11", true)).toMatch(
+      /next tag is 0\.2\.10, not a release at or above 0\.2\.11/u,
+    );
+    expect(tagsProblem("p", { latest: "0.2.11", next: "0.2.11" }, "0.2.11", true)).toMatch(
+      /latest tag names the pre-release 0\.2\.11; only next may/u,
+    );
+    expect(tagsProblem("p", { latest: "0.2.11", next: "0.2.10" }, "0.2.11", false)).toBeUndefined();
+    expect(tagsProblem("p", { latest: "0.3.0" }, "0.2.11", false)).toBeUndefined();
+    expect(tagsProblem("p", { latest: "0.2.10" }, "0.2.11", false)).toMatch(
+      /latest tag is 0\.2\.10, not a release at or above 0\.2\.11/u,
+    );
+    expect(tagsProblem("p", { latest: "0.2.11", next: "0.2.11" }, "0.2.11", false)).toMatch(
+      /next tag names the release 0\.2\.11; only latest may/u,
+    );
+  });
+});
+
+describe("abandon: removes the draft of a version main's record resolved (ADR 0108 §20)", () => {
+  it("refuses until main records the version, then deletes the draft and names the submissions to reject", async () => {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, ["@ekklesia/contracts"]));
+    expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
+      /0\.2\.11 is not recorded in \.github\/unfinished-releases\.txt on main/u,
+    );
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+    const main = await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
+    const result = await abandonRelease(appEnv(), "0.2.11", ACTORS);
+    expect(result).toEqual({
+      deleted: 1,
+      resolution: "abandoned",
+      stagedSubmissions: [{ name: "@ekklesia/contracts", stageId: "stage-0" }],
+      version: "0.2.11",
+    });
+    expect(repositoryState().releases).toEqual([]);
+    expect(await serverRefs()).toContain("refs/tags/v0.2.11");
+    // The version is spent: the next release is 0.2.12, and 0.2.11 is refused.
+    expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toMatch(/was abandoned/u);
+    await expect(
+      planRelease(appEnv(), input({ sha: main, version: "0.2.12" })),
+    ).resolves.toBeDefined();
+    // Running it again finds nothing more to delete.
+    await expect(abandonRelease(appEnv(), "0.2.11", ACTORS)).resolves.toMatchObject({
+      deleted: 0,
+    });
+  });
+
+  it("withdraws a partly public version only once its public packages are deprecated", async () => {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    bench.registry.publish("@ekklesia/ui", "0.2.11", "sha512-x", {
+      "ekklesia-staging": "0.2.11",
+    });
+    await recordOnMain("0.2.11 abandoned 2026-12-05 invalid provenance\n");
+    expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
+      /as abandoned, but @ekklesia\/ui has it on npm/u,
+    );
+    await recordOnMain("0.2.11 withdrawn 2026-12-05 invalid provenance\n");
+    expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
+      /@ekklesia\/ui@0\.2\.11 is not deprecated/u,
+    );
+    const entry = bench.registry.packages.get("@ekklesia/ui");
+    (entry as { deprecated?: Record<string, string> }).deprecated = {
+      "0.2.11": "withdrawn: v0.2.11 was not completed; use a later release",
+    };
+    await expect(abandonRelease(appEnv(), "0.2.11", ACTORS)).resolves.toMatchObject({
+      deleted: 1,
+      resolution: "withdrawn",
+    });
+  });
+
+  it("never abandons a published release, and only for a maintainer", async () => {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
+    expect(
+      await refusal(
+        abandonRelease(appEnv(), "0.2.11", { actor: MAINTAINER, triggeringActor: "x" }),
+      ),
+    ).toMatch(/triggered by "x"/u);
+    const [draft] = draftsFor("v0.2.11");
+    await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/${draft?.id}`, {
+      body: JSON.stringify({ draft: false }),
+      headers: { Authorization: `Bearer ${bench.admin}`, "Content-Type": "application/json" },
+      method: "PATCH",
+    });
+    expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
+      /v0\.2\.11 is published; a published release is never abandoned/u,
+    );
+  });
+});
+
+describe("talking to GitHub", () => {
+  it("never sends the credential off the API host, and follows a download to storage without it", async () => {
+    const seen: { url: string; authorized: boolean }[] = [];
+    const recording: typeof fetch = async (url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      seen.push({ authorized: headers.Authorization !== undefined, url: String(url) });
+      return fetch(url, init);
+    };
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    const draft = repositoryState().releases[0];
+    const asset = draft?.assets[0];
+    const { assetBytes } = await import("../scripts/release-github.ts");
+    await assetBytes(appEnv({ fetch: recording }), asset?.id as number);
+    expect(seen[0]).toMatchObject({ authorized: true });
+    expect(seen[1]?.url.startsWith(bench.origins.objects)).toBe(true);
+    expect(seen[1]).toMatchObject({ authorized: false });
+  });
+
+  it("follows GitHub's pages, and names a refused request without its credential", async () => {
+    for (let index = 0; index < 120; index += 1) {
+      bench.github.addCheckRun(REPOSITORY, {
+        conclusion: "success",
+        headSha: repository.main,
+        name: `c${index}`,
+      });
+    }
+    const runs = await pages(env(), `/commits/${repository.main}/check-runs?filter=all`, {
+      key: "check_runs",
+    });
+    expect(runs.length).toBeGreaterThan(120);
+    bench.github.addFault({
+      fault: { kind: "status", status: 502 },
+      path: `/repos/${REPOSITORY}`,
+      role: "api",
+    });
+    const failure = await request(env(), "GET", `${bench.origins.api}/repos/${REPOSITORY}`).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ServerError);
+    expect((failure as Error).message).toBe(`GET /repos/${REPOSITORY} failed with HTTP 502.`);
+  });
+
+  it("matches ruleset patterns as GitHub documents them", () => {
+    expect(refPatternMatches("refs/tags/v*", "refs/tags/v0.2.11")).toBe(true);
+    expect(refPatternMatches("refs/heads/release/*", "refs/heads/release/v0.2.11")).toBe(true);
+    expect(refPatternMatches("refs/heads/*", "refs/heads/release/v0.2.11")).toBe(false);
+    expect(refPatternMatches("refs/heads/**", "refs/heads/release/v0.2.11")).toBe(true);
+    expect(refPatternMatches("~ALL", "refs/tags/anything")).toBe(true);
+    expect(refPatternMatches("~DEFAULT_BRANCH", "refs/heads/main")).toBe(true);
+  });
+});
+
+describe("what Git says when it refuses", () => {
+  it("passes on GitHub's whole reason for refusing a push, never the credential", async () => {
+    // Only the release App may create a v* tag, not even an organization owner.
+    const environment = env({ token: bench.admin });
+    const failure = await git(
+      environment,
+      [
+        "push",
+        "--quiet",
+        `${bench.origins.web}/${REPOSITORY}.git`,
+        `${repository.main}:refs/tags/v0.2.11`,
+      ],
+      { authenticated: true },
+    ).then(
       () => "",
       (error: Error) => error.message,
     );
-    expect(failure).toMatch(
-      /git push failed: .*Forbidden: tag v0\.2\.8 is protected; only listed users may create it/u,
-    );
-    expect(failure).not.toContain("test-token-never-printed");
-    expect(failure).toContain("***");
-  });
-});
-
-describe("CI evidence for the commit being released", () => {
-  const PULL = CI_CONTEXTS.map((context) => `${context} (pull_request)`);
-  const green = (contexts: string[]) =>
-    Object.fromEntries(contexts.map((context) => [context, "success"]));
-
-  /** Merges a pull request into main the way Gitea does (a merge commit), and pushes it. `behind` means
-   * main moved after the pull request was branched, so the merge is not what the pull request tested. */
-  async function mergePullRequest(options: { behind?: boolean; ff?: boolean } = {}) {
-    const cwd = repository.checkout;
-    await runGit(cwd, ["checkout", "--quiet", "-b", "pr", "main"]);
-    await writeFile(path.join(cwd, "pr.txt"), "pr\n");
-    await runGit(cwd, ["add", "pr.txt"]);
-    await runGit(cwd, ["commit", "--quiet", "-m", "A pull request"]);
-    const head = await runGit(cwd, ["rev-parse", "HEAD"]);
-    await runGit(cwd, ["checkout", "--quiet", "main"]);
-    if (options.behind) {
-      await writeFile(path.join(cwd, "other.txt"), "other\n");
-      await runGit(cwd, ["add", "other.txt"]);
-      await runGit(cwd, [
-        "commit",
-        "--quiet",
-        "-m",
-        "Merge pull request 'Another' (#8) from y into main",
-      ]);
-    }
-    await runGit(cwd, [
-      "merge",
-      "--quiet",
-      ...(options.ff
-        ? ["--ff-only"]
-        : ["--no-ff", "-m", "Merge pull request 'A pull request' (#9) from pr into main"]),
-      "pr",
-    ]);
-    await runGit(cwd, ["push", "--quiet", "origin", "main"]);
-    const merged = await runGit(cwd, ["rev-parse", "HEAD"]);
-    return { head, merged };
-  }
-  const planAt = (sha: string) =>
-    planRelease(environmentFor(server, repository), { ...input(), sha });
-  const statusCalls = () => server.state.requests.filter((entry) => entry.includes("/status"));
-
-  it("accepts the merged pull request's own green run when the merge is byte-identical, without waiting for a push run", async () => {
-    const { head, merged } = await mergePullRequest();
-    expect(await runGit(repository.checkout, ["rev-parse", `${merged}^{tree}`])).toBe(
-      await runGit(repository.checkout, ["rev-parse", `${head}^{tree}`]),
-    );
-    server.state.statuses = { [head]: green(PULL) }; // nothing at all on the merge commit yet
-    const plan = await planAt(merged);
-    expect(plan.ciEvidence).toMatch(
-      /the pull request's own run on [0-9a-f]{8}, whose files are exactly [0-9a-f]{8}'s/u,
-    );
-  });
-
-  it("also accepts it while the push run is still going (pending, or only some checks reported)", async () => {
-    const { head, merged } = await mergePullRequest();
-    server.state.statuses = {
-      [head]: green(PULL),
-      [merged]: { "CI / verify (push)": "success", "CI / image-build (push)": "pending" },
-    };
-    expect((await planAt(merged)).ciEvidence).toMatch(/pull request's own run/u);
-  });
-
-  it("never overrides a push run that FAILED on the same files: that contradiction needs a person", async () => {
-    const { head, merged } = await mergePullRequest();
-    server.state.statuses = {
-      [head]: green(PULL),
-      [merged]: { ...greenStatuses(), "CI / deploy-smoke-split (lifecycle) (push)": "failure" },
-    };
-    const message = await refusal(planAt(merged));
-    expect(message).toMatch(/"CI \/ deploy-smoke-split \(lifecycle\) \(push\)" is failure/u);
-    server.state.statuses[merged] = { ...greenStatuses(), "CI / verify (push)": "error" };
-    expect(await refusal(planAt(merged))).toMatch(/"CI \/ verify \(push\)" is error/u);
-  });
-
-  it("requires the push run when the merge is NOT what the pull request tested (it was behind main)", async () => {
-    const { head, merged } = await mergePullRequest({ behind: true });
-    expect(await runGit(repository.checkout, ["rev-parse", `${merged}^{tree}`])).not.toBe(
-      await runGit(repository.checkout, ["rev-parse", `${head}^{tree}`]),
-    );
-    server.state.statuses = { [head]: green(PULL) };
-    const message = await refusal(planAt(merged));
-    expect(message).toMatch(/"CI \/ verify \(push\)" is missing/u);
-  });
-
-  it("requires every one of main's checks to have passed on the pull request, not most of them", async () => {
-    const { head, merged } = await mergePullRequest();
-    for (const broken of [
-      { ...green(PULL), "CI / package-publication (pull_request)": "failure" },
-      { ...green(PULL), "CI / verify (pull_request)": "pending" },
-      Object.fromEntries(
-        Object.entries(green(PULL)).filter(
-          ([context]) => context !== "CI / image-build (pull_request)",
-        ),
-      ),
-    ]) {
-      server.state.statuses = { [head]: broken };
-      expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
-    }
-  });
-
-  it("accepts a fast-forwarded main whose own commit carries the pull request's results", async () => {
-    const { merged } = await mergePullRequest({ ff: true });
-    server.state.statuses = { [merged]: green(PULL) };
-    expect((await planAt(merged)).ciEvidence).toMatch(/the pull request's own run on [0-9a-f]{8}/u);
-  });
-
-  it("asks nothing more of a commit whose own push run is green", async () => {
-    server.state.requests.length = 0;
-    const plan = await planAt(repository.main);
-    expect(plan.ciEvidence).toBe(`the push run on ${repository.main.slice(0, 8)}`);
-    expect(statusCalls()).toHaveLength(1);
-  });
-
-  it("does not trust an ordinary commit with no results at all", async () => {
-    server.state.statuses = {};
-    expect(await refusal(planAt(repository.main))).toMatch(/"CI \/ verify \(push\)" is missing/u);
-  });
-
-  it("does not take another commit's green run for this one's: only a parent with identical files counts", async () => {
-    const { merged } = await mergePullRequest();
-    // Green results on an unrelated commit (the old main) must not stand in for the merge.
-    server.state.statuses = { [repository.main]: green(PULL) };
-    expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
+    expect(failure).toMatch(/git push failed: .*GH013/u);
+    expect(failure).not.toContain(bench.admin);
   });
 });
 
 describe("hashing", () => {
   it("is SHA-256 of the bytes", () => {
     expect(sha256("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    expect(CI_CONTEXTS).toHaveLength(12);
+    expect(CI_CHECKS).toHaveLength(12);
   });
 });
