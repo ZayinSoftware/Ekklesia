@@ -5,8 +5,11 @@
 # operator-only services: `migrate` (Doctor and the operator commands, as the database's runtime
 # role), `migrations` (planning and applying migrations, as its owner role), and `provision` (prints
 # the SQL that provisions the three roles; it connects to nothing). Nothing here publishes a port. Add `compose.proxy.yaml` for the reference TLS proxy, and `compose.tunnel.yaml`
-# on top of that for a Cloudflare Tunnel connector; or attach `api` and `object-storage` to an
-# existing proxy's network yourself (deploy/README.md).
+# on top of that for a Cloudflare Tunnel connector. For a reverse proxy you already run, never put
+# `api` or `object-storage` on that proxy's network: object storage answers any peer on a network it
+# is on (#357). Give them an internal network of their own that only your proxy joins, as the
+# installer's PROXY=existing does (deploy/README.md, "Networking" and "Behind an existing reverse
+# proxy").
 #
 # Non-secret settings come from `deploy/.env` (copy `env/compose.env.example`). Secrets live in
 # root-owned, mode-600 files under EKKLESIA_ENV_DIR, one per service, so no container receives
