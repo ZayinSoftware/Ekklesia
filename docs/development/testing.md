@@ -335,6 +335,18 @@ In CI, a stack whose job was killed before its own cleanup ran is still removed:
 `bash scripts/test-ci-sweep.sh` proves what the sweep removes and what it leaves alone, against real
 Docker resources.
 
+Every CI job that uses Docker first points the runner's daemon at a Docker Hub mirror,
+`mirror.gcr.io` (`scripts/ci-docker-hub-mirror.sh`, #117). Docker Hub limits anonymous pulls per
+source address, and GitHub's hosted runners share addresses, so a job could fail for a reason
+outside the code. Every image is pinned by digest, so the mirror can't change what runs, and the
+daemon falls back to Docker Hub when the mirror doesn't have an image. The installer's own
+`docker-container` builders resolve their base image themselves, past the daemon, so the step also
+sets `EKKLESIA_TEST_REGISTRY_MIRROR` for the job. With it, `scripts/test-installer.sh` writes buildx's
+default BuildKit configuration, `buildkitd.default.toml`, into the installer's `<ETC_ROOT>/.buildx`
+before the first install, naming the same mirror. The installer itself is unchanged. Unset, as on a
+workstation, the builders pull from Docker Hub. `tests/ci-docker-hub-mirror.test.ts` holds every Docker
+job to the step.
+
 **Database roles (ADR 0084, phase P1a).** Each scenario's database is provisioned exactly as an
 installation is, with the SQL `pnpm database:provision` emits: migrations run as its owner role and
 everything else as its runtime role, which is neither a superuser nor an owner. The disposable
