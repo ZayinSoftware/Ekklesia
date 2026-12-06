@@ -94,6 +94,8 @@ class Installation {
   /** The operator's credentials file, root's (here: this user's) alone. */
   async credentials(content: string, mode = 0o600): Promise<void> {
     const file = path.join(this.work, "share.credentials");
+    // Replaced, not written through: a 0400 file refuses its owner's writes (CI runs unprivileged).
+    await rm(file, { force: true });
     await writeFile(file, content);
     await chmod(file, mode);
   }
