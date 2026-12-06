@@ -115,6 +115,18 @@
   It is reported, never required. Its attended confirmation on a real host is part of S11, and S8 and
   S12 must void every attestation on a restore or a recovery (#101).
 
+  **Slice S4, church identity and branding, is complete** (ADR 0102 §9, ADR 0046 as revised), each
+  part with CI passing on its merge commit:
+  - S4a, the church's name, one logo and the sidebar choice in Core, each with its own revision
+    (PR #85, merged as `6201f19`, [run 128](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47437880155));
+  - S4d, neutral wording on every shell screen, with a guard (PR #86, merged as `bc013bc`,
+    [run 145](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47449038141));
+  - S4b, the public presentation and logo, and the owner's settings routes (PR #113, merged as
+    `0bd6363`, [run 230](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47535283654));
+  - S4c, Settings → General and Branding, and the name and logo across the shell without a restart
+    (PR #114, merged through the merge queue as `7ca3caf`, the queue's
+    [run 260](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47585716766) on that commit).
+
   The rest of 2.5a is not started.
 - **The backup responsibility boundary accepted, 2026-12-01.**
   [ADR 0103](../architecture/decisions/0103-backup-responsibility-boundary.md) (PR #323) amends ADR
