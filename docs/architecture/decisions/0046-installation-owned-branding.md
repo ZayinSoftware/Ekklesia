@@ -2,7 +2,8 @@
 
 - Status: **Accepted** (2026-11-30). Revised and approved with ADR 0102 (decision A1, #303, PR #319),
   on independent review and the maintainer's final approval. Its implementation is ADR 0102's slice
-  S4; #101 stays open until that is complete.
+  S4, complete on 2026-12-06 (PRs #85, #86, #113 and #114; see 0102's status), which resolves #9
+  (#101 on the former host).
   - **The principle is unchanged.**
   - **Revised:** *How installations configure it*. It first proposed a name read from configuration
     once, at startup, and rendered into the page. That conflicted with DESIGN.md's branding, which

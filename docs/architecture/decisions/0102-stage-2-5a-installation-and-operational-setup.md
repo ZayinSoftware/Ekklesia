@@ -34,6 +34,24 @@
       **Slice S10, storage encryption, is complete.** It is reported, never required. The attended
       confirmation on a real host stays with S11, and S8 and S12 must void every attestation on a
       restore or a recovery (#101).
+  - slice **S4**, church identity and branding (§9; ADR 0046 as revised), in four pull requests,
+    each with CI passing on its merge commit:
+    - **S4a**, the store: the church's name, one logo and the sidebar choice in Core, each with its
+      own revision (migration `0025`), and the name used where Core already sends it: PR #85, merged
+      as `6201f19` ([run 128](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47437880155));
+    - **S4d**, neutral wording on every shell screen, with a guard against the product's name: PR
+      #86, merged as `bc013bc` ([run 145](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47449038141));
+    - **S4b**, the API: the public presentation and logo, and the owner's settings routes, each
+      change checked against its revision and audited, and a logo checked at upload and at delivery
+      and only ever served as an image: PR #113, merged as `0bd6363`
+      ([run 230](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47535283654));
+    - **S4c**, Settings → General and Branding, and the name and logo on sign-in, recovery and
+      verification for every sidebar choice, in the sidebar as chosen, in the tab title and on the
+      pairing screen, without a restart: PR #114, merged through the merge queue as `7ca3caf` (the
+      queue's [run 260](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47585716766) on that
+      commit; `main`'s push run was cancelled by the next merge, after a Docker Hub rate limit, #117).
+      **Slice S4, church identity and branding, is complete.** Theme editing and the other Settings
+      categories stay outside 2.5a (§9).
 
   #337 is resolved (PR #340, merged as `aa3410b`). #331 must be resolved before S8. The rest is not
   started.
