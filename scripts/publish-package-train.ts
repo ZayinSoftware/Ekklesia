@@ -917,6 +917,26 @@ function validAuth(auth: NpmAuth): void {
 }
 
 const TOKEN_FORMAT = /^[\x21-\x7e]{8,}$/u;
+const COMMIT = /^[0-9a-f]{40}$/u;
+
+/**
+ * Why this run may not stage a package with provenance, if it may not: its commit must be the
+ * release's base, since the provenance npm signs names the run's commit (ADR 0108 §6).
+ */
+export function stagingSourceProblem(
+  options: Pick<StageOptions, "base" | "provenance">,
+  environment: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (options.provenance === false) return undefined;
+  if (options.base === undefined) {
+    return environment.GITHUB_ACTIONS === "true"
+      ? "--base must name the release's base commit: npm's provenance names this run's commit, which must be the base."
+      : undefined;
+  }
+  const commit = environment.GITHUB_SHA;
+  if (commit === options.base) return undefined;
+  return `This run is at ${commit === undefined || !COMMIT.test(commit) ? "no known commit" : commit.slice(0, 12)}, not the release's base ${options.base.slice(0, 12)}, so npm's provenance would name another commit than verification requires (ADR 0108 §6). Re-run the release's original run, or start a run while main is still at the base.`;
+}
 
 // ---------------------------------------------------------------------------------------------
 // stage
@@ -931,6 +951,12 @@ export interface StageOptions extends TrainOptions {
   readonly restage?: readonly string[];
   /** Always on for a release; off only for a disposable test registry, which has no Sigstore. */
   readonly provenance?: boolean;
+  /**
+   * The release's base commit. npm's provenance names the commit of the run that staged a package
+   * (`GITHUB_SHA`), and `verify` requires that to be the base (ADR 0108 §6), so a run at another
+   * commit stages nothing. Required in GitHub Actions whenever provenance is on.
+   */
+  readonly base?: string;
   readonly npmCli?: string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly hooks?: {
@@ -951,6 +977,9 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
       "INVALID_OPTIONS",
       "Provenance can be left out only for a disposable test registry.",
     );
+  }
+  if (options.base !== undefined && !COMMIT.test(options.base)) {
+    throw new PublicationError("INVALID_OPTIONS", "--base must be a full commit ID.");
   }
   const { order, reader, registry, train } = await openTrain(options);
   const earlier = new Map<string, StagedPackage>();
@@ -1026,6 +1055,8 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
           `${name}@${version} was recorded as published but the registry no longer has it.`,
         );
       }
+      const source = stagingSourceProblem(options, options.environment ?? process.env);
+      if (source !== undefined) throw new PublicationError("INVALID_OPTIONS", source);
       await options.hooks?.beforeStage?.(name, index);
       await checkStillSealed(local);
       log(`${name}@${version}: staging ${local.entry.file} (sha256 ${local.entry.sha256})`);
@@ -1483,6 +1514,7 @@ type Phase = (typeof PHASES)[number];
 
 const VALUE_OPTIONS = Object.freeze({
   "--auth": "auth",
+  "--base": "base",
   "--classification": "classification",
   "--evidence": "evidence",
   "--evidence-sha256": "evidenceSha256",
@@ -1510,6 +1542,7 @@ const PHASE_OPTIONS: Readonly<Record<Phase, readonly string[]>> = Object.freeze(
   promote: ["auth", "classification", "deprecatePlaceholders", "npmCli", "out"],
   stage: [
     "auth",
+    "base",
     "evidence",
     "evidenceSha256",
     "restage",
@@ -1531,7 +1564,7 @@ const COMMON_OPTIONS = [
 ];
 
 const USAGE = `Usage: node scripts/publish-package-train.ts <${PHASES.join("|")}> --release <directory> --registry <url> --version <version> [--revision <commit>] [--manifest-sha256 <hex>] [phase options]
-  stage    --auth token|oidc --out <evidence> [--evidence <earlier evidence> --evidence-sha256 <its SHA-256 from the earlier run's summary>] [--restage <name,...>] [--npm-cli <npm-cli.js>]
+  stage    --auth token|oidc --out <evidence> [--evidence <earlier evidence> --evidence-sha256 <its SHA-256 from the earlier run's summary>] [--restage <name,...>] [--base <commit>] [--npm-cli <npm-cli.js>]
   await    --evidence <evidence> --out <evidence> [--timeout-seconds <n>] [--interval-seconds <n>]
   verify   --out <publication record>
   promote  --auth token|oidc --classification release|prerelease --out <promotion record> [--deprecate-placeholders] [--npm-cli <npm-cli.js>]
@@ -1666,6 +1699,7 @@ async function main(argv: readonly string[]): Promise<number> {
           auth: auth(),
           hooks: { evidence: save },
           provenance: flags.noProvenance !== true,
+          ...(values.base === undefined ? {} : { base: values.base }),
           ...(values.npmCli === undefined ? {} : { npmCli: values.npmCli }),
           ...(values.stagingTag === undefined ? {} : { stagingTag: values.stagingTag }),
           ...(values.restage === undefined
