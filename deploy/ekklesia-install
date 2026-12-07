@@ -4250,6 +4250,8 @@ backup_compose() {
 backup_compose_env_content() {
   printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
   printf 'EKKLESIA_BACKUP_DATA_DIR=%s\nEKKLESIA_BACKUP_CONFIG_DIR=%s\n' "$(backup_data_directory)" "$(backup_directory)"
+  # The share the server's gate requires at /data, on every start.
+  printf 'EKKLESIA_BACKUP_SHARE=%s\n' "${answers[BACKUP_SHARE]}"
 }
 
 # backup_service_configuration: a digest of what the server reads only as it starts (its certificate,
@@ -4328,9 +4330,39 @@ backup_rest_password() {
   printf '%s' "${url%%@*}"
 }
 
+# same_public_key <certificate> <key>: the key is the certificate's.
+same_public_key() {
+  local certified held
+  certified="$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null)" &&
+    held="$(openssl pkey -pubout -in "$2" 2>/dev/null)" && [[ -n "$certified" && "$certified" == "$held" ]]
+}
+
+# backup_ca_valid: the backup service's CA certificate and key are there, and are one pair.
+backup_ca_valid() {
+  local ca
+  ca="$(backup_directory)/ca"
+  [[ -f "$ca/ca.key" && -f "$ca/ca.crt" ]] && same_public_key "$ca/ca.crt" "$ca/ca.key"
+}
+
+# backup_tls_valid: the server's certificate is from the backup service's CA, names `backup` and
+# nothing else, is not yet due to be issued again, and its key is the one beside it.
+backup_tls_valid() {
+  local tls names
+  tls="$(backup_directory)/service/tls"
+  [[ -f "$tls/server.crt" && -f "$tls/server.key" ]] &&
+    openssl verify -CAfile "$(backup_directory)/ca/ca.crt" "$tls/server.crt" >/dev/null 2>&1 &&
+    openssl x509 -checkend "$BACKUP_CERTIFICATE_RENEW_SECONDS" -noout -in "$tls/server.crt" >/dev/null 2>&1 &&
+    same_public_key "$tls/server.crt" "$tls/server.key" &&
+    names="$(openssl x509 -noout -ext subjectAltName -in "$tls/server.crt" 2>/dev/null | sed 1d | tr -d '[:space:]')" &&
+    [[ "$names" == DNS:backup ]]
+}
+
 # ensure_backup_tls: the backup service's own CA, and its server certificate for `backup`, issued
 # again when it nears its end. The CA's key stays in the configuration directory; only the certificate
-# reaches the clients, and only the server's own key the server.
+# reaches the clients, and only the server's own key the server. Each pair is written key first, and
+# a pair that is not one (a run interrupted between the two, or anything else) is made again whole,
+# so an interrupted run always converges. This CA is the backup service's alone, apart from the
+# installation's own (ADR 0102 §12).
 ensure_backup_tls() {
   local ca tls work
   ca="$(backup_directory)/ca"
@@ -4338,7 +4370,7 @@ ensure_backup_tls() {
   ensure_directory 700 root:root "$ca"
   ensure_directory 700 root:root "$(backup_directory)/service"
   ensure_directory 700 root:root "$tls"
-  if [[ ! -f "$ca/ca.key" || ! -f "$ca/ca.crt" ]]; then
+  if ! backup_ca_valid; then
     work="$(mktemp -d "$(backup_directory)/.ca.XXXXXX")"
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$work/ca.key" \
       -out "$work/ca.crt" -days 3650 -subj "/CN=Ekklesia ${instance} backup service CA" \
@@ -4349,11 +4381,7 @@ ensure_backup_tls() {
     rm -rf -- "${work:?}"
     rm -f -- "$tls/server.crt"
   fi
-  if [[ -f "$tls/server.crt" && -f "$tls/server.key" ]] &&
-    openssl x509 -checkend "$BACKUP_CERTIFICATE_RENEW_SECONDS" -noout -in "$tls/server.crt" >/dev/null 2>&1 &&
-    openssl verify -CAfile "$ca/ca.crt" "$tls/server.crt" >/dev/null 2>&1; then
-    return 0
-  fi
+  backup_tls_valid && return 0
   work="$(mktemp -d "$(backup_directory)/.tls.XXXXXX")"
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$work/server.key" \
     -out "$work/server.csr" -subj "/CN=backup" 2>/dev/null &&
@@ -4364,6 +4392,7 @@ ensure_backup_tls() {
   write_file "$tls/server.key" 600 root:root <"$work/server.key"
   write_file "$tls/server.crt" 644 root:root <"$work/server.crt"
   rm -rf -- "${work:?}"
+  backup_tls_valid || die "the backup service's certificate could not be made."
 }
 
 # ensure_backup_htpasswd: a bcrypt entry for each unattended REST user, made with the server image's
@@ -4430,18 +4459,15 @@ act_backup_service() {
 }
 
 verify_backup_service() {
-  local repository status container tls ca
+  local repository status container
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
     [[ ! -f "$(backup_directory)/compose/compose.backup.yaml" ]]
     return
   fi
   cmp -s -- "$(backup_directory)/compose/compose.backup.yaml" "$checkout/deploy/compose.backup.yaml" || return 1
   cmp -s -- "$(backup_directory)/resources.yaml" <(backup_resources_content) || return 1
-  # Its certificate, from its CA, not yet due to be issued again.
-  tls="$(backup_directory)/service/tls"
-  ca="$(backup_directory)/ca/ca.crt"
-  openssl verify -CAfile "$ca" "$tls/server.crt" >/dev/null 2>&1 || return 1
-  openssl x509 -checkend "$BACKUP_CERTIFICATE_RENEW_SECONDS" -noout -in "$tls/server.crt" >/dev/null 2>&1 || return 1
+  # Its CA a pair, and its certificate from it, for `backup`, with its own key, not yet due again.
+  backup_ca_valid && backup_tls_valid || return 1
   container="$(backup_compose ps --status running --quiet rest-server 2>/dev/null)"
   [[ -n "$container" && "$container" != *$'\n'* ]] || return 1
   # Running with the certificate and passwords there now.
@@ -4469,27 +4495,63 @@ repository_id() {
   restic_run --within "$BACKUP_REACH_SECONDS" "$1" cat config 2>/dev/null | sed -n 's/^[[:space:]]*"id": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p'
 }
 
-act_backup_repositories() {
-  local repository status id recorded=""
-  [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
-  for repository in "${BACKUP_REPOSITORIES[@]}"; do
-    status=0
-    restic_reaches "$repository" || status=$?
-    case "$status" in
-    0) ;;
-    10)
-      [[ -z "$(recorded_repository "$repository")" ]] ||
-        die "the ${repository} repository this installation made ($(backup_repository_path "$repository")) is gone from the share. Nothing was made in its place; see deploy/README.md (Backups)."
-      restic_run "$repository" init >/dev/null 2>&1 || die "the ${repository} repository could not be made."
-      ;;
-    12) die "the share already holds a repository at $(backup_repository_path "$repository") that this installation's key doesn't open: another computer's, or one whose credentials were lost. It was not touched; choose another BACKUP_COMPUTER." ;;
-    *) die "the backup service could not be reached for the ${repository} repository (restic exit status ${status})." ;;
-    esac
+# check_backup_repository <repository>: what the share holds at its path, checked against the record
+# before anything is made: `absent` (nothing there, and nothing recorded), or `present` (it opens
+# with the unattended key and, when recorded, is the recorded repository). Anything else stops the
+# run: a recorded repository that is gone, or is not the one recorded (a repository its credentials
+# open, put in its place), one the key doesn't open, or a service that can't be reached.
+check_backup_repository() {
+  local repository="$1" status=0 id recorded
+  recorded="$(recorded_repository "$repository")"
+  restic_reaches "$repository" || status=$?
+  case "$status" in
+  0)
     id="$(repository_id "$repository")"
     [[ "$id" =~ ^[0-9a-f]{64}$ ]] || die "the ${repository} repository's identifier could not be read."
-    recorded+="${repository}=${id}"$'\n'
+    [[ -z "$recorded" || "$id" == "$recorded" ]] ||
+      die "the ${repository} repository at $(backup_repository_path "$repository") is not the one this installation made: its identifier differs from the recorded one, though its credentials open it. Nothing was made or recorded, and the record of the original was kept; see deploy/README.md (Backups)."
+    printf 'present'
+    ;;
+  10)
+    [[ -z "$recorded" ]] ||
+      die "the ${repository} repository this installation made ($(backup_repository_path "$repository")) is gone from the share. Nothing was made in its place; see deploy/README.md (Backups)."
+    printf 'absent'
+    ;;
+  12) die "the share already holds a repository at $(backup_repository_path "$repository") that this installation's key doesn't open: another computer's, or one whose credentials were lost. It was not touched; choose another BACKUP_COMPUTER." ;;
+  *) die "the backup service could not be reached for the ${repository} repository (restic exit status ${status})." ;;
+  esac
+}
+
+# record_backup_repository <repository> <id>: its identifier added to the record at once, with the
+# computer's name on the first, so a run interrupted before the next repository keeps what it made.
+record_backup_repository() {
+  local file content
+  file="$(backup_repositories_file)"
+  if [[ -f "$file" ]]; then
+    content="$(cat -- "$file")"$'\n'
+  else
+    content="computer=$(backup_computer)"$'\n'
+  fi
+  printf '%s%s=%s\n' "$content" "$1" "$2" | write_file "$file" 600 root:root
+}
+
+act_backup_repositories() {
+  local repository id state
+  [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
+  # Every repository is checked against the record before anything is made or recorded.
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    state="$(check_backup_repository "$repository")" || exit 1
   done
-  printf 'computer=%s\n%s' "$(backup_computer)" "$recorded" | write_file "$(backup_repositories_file)" 600 root:root
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    [[ -z "$(recorded_repository "$repository")" ]] || continue
+    state="$(check_backup_repository "$repository")" || exit 1
+    if [[ "$state" == absent ]]; then
+      restic_run "$repository" init >/dev/null 2>&1 || die "the ${repository} repository could not be made."
+    fi
+    id="$(repository_id "$repository")"
+    [[ "$id" =~ ^[0-9a-f]{64}$ ]] || die "the ${repository} repository's identifier could not be read."
+    record_backup_repository "$repository" "$id"
+  done
   write_backup_report
 }
 

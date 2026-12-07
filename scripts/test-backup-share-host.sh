@@ -25,8 +25,11 @@
 #      given another CA is refused), append-only (a snapshot cannot be forgotten), each REST user
 #      confined to its own repository, on an internal network with no published port; the data and
 #      anchors repositories are made there and recorded once; a re-run verifies them again without
-#      restarting the server; another installation that names the same computer is refused and leaves
-#      them untouched; and removing the service and the mount leaves the repositories on the share.
+#      restarting the server; every start of the server, as Docker's restart policy or a reboot makes
+#      it, goes through its gate, which refuses the host's own disk where the share belongs and a
+#      share mounted without `seal`; another installation that names the same computer is refused
+#      and leaves them untouched; and removing the service and the mount leaves the repositories on
+#      the share.
 #
 # Needs: Docker (it builds a small image, runs two containers and the backup service's, pulls the
 # pinned images, and removes them), systemd, mount.cifs (cifs-utils), and a kernel with the cifs file
@@ -272,6 +275,42 @@ installer service //127.0.0.1/backups "$steps" >/dev/null 2>&1 || fail "a re-run
   fail "a re-run restarted the backup service."
 [[ "$(cat "$work/etc/service/backup/repositories")" == "$recorded" ]] || fail "a re-run changed the recorded repositories."
 pass "a re-run verifies the service and the repositories again without restarting the server"
+
+# The server's gate, on every start however it is started: with the share gone and the host's own
+# disk in its place, or a share mounted without seal, the server exits and writes nothing there.
+service_point="$work/ekklesia-backup-share/.backup/service"
+service_unit="$(installer service //127.0.0.1/backups 'recorded_backup unit')"
+gate_refuses() {
+  local waited=0
+  docker start "$server" >/dev/null 2>&1 || true
+  until [[ "$(docker inspect --format '{{.State.ExitCode}}' "$server")" == 78 ]]; do
+    ((waited++ < 60)) || fail "$1"
+    sleep 0.5
+  done
+  docker stop "$server" >/dev/null
+  [[ "$(docker logs "$server" 2>&1)" == *"/data is not the backup share mounted over SMB 3 with encryption required by the client"* ]] ||
+    fail "the server stopped for another reason than its gate."
+}
+docker stop "$server" >/dev/null
+systemctl stop "$service_unit"
+! findmnt -rn --mountpoint "$service_point" >/dev/null || fail "the share is still mounted."
+mkdir "$service_point/ekklesia-backups"
+gate_refuses "the server started on the host's own disk where the share belongs."
+[[ -z "$(ls -A "$service_point/ekklesia-backups")" ]] || fail "the server wrote to the host's own disk."
+rmdir "$service_point/ekklesia-backups"
+mount -t cifs //127.0.0.2/backups "$service_point" -o "credentials=$work/share.credentials,vers=3.1.1"
+mkdir -p "$service_point/ekklesia-backups"
+gate_refuses "the server started on a share mounted without seal."
+umount "$service_point"
+systemctl start "$service_unit"
+docker start "$server" >/dev/null
+waited=0
+until installer service //127.0.0.1/backups 'restic_reaches data' >/dev/null 2>&1; do
+  ((waited++ < 30)) || fail "the server did not start again on the encrypted share."
+  sleep 1
+done
+[[ "$(snapshots)" == 1 ]] || fail "the repository changed while the server was refused."
+pass "every start of the server goes through its gate: the host's own disk and a share mounted without seal are refused, and it starts again on the encrypted share"
 
 # Another installation naming the same computer: refused, and the repositories are as they were.
 config="$(docker exec "${servers[0]}" sha256sum /srv/backups/ekklesia-backups/church-server/ekklesia/config)"
