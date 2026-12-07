@@ -8,7 +8,12 @@
   - **One bounded route sends:** an owner-only test message, with fixed content, to the requesting
     Account's own verified address. The route test allow-lists exactly that file.
 
-  This ADR's text is unchanged, and 0102's implementation (slice S5) is not started.
+  This ADR's text is unchanged. 0102's slice S5 implemented both, complete on 2026-12-05 (PRs #82,
+  #83 and #103).
+- Cross-reference (2026-12-06): [0107](0107-dashboard-mail-settings.md) (**Accepted**) amends it
+  (0107 §4). Dashboard-configured mail is held to outbound address rules and connects through a
+  socket Core opens and checks. Every exchange, host or Dashboard, has one overall deadline that
+  closes the connection.
 - Date: 2026-08-24
 - Extends: [0011](0011-identity-http-transport-and-public-enrollment.md),
   [0029](0029-module-configuration-and-secrets.md),

@@ -335,6 +335,18 @@ In CI, a stack whose job was killed before its own cleanup ran is still removed:
 `bash scripts/test-ci-sweep.sh` proves what the sweep removes and what it leaves alone, against real
 Docker resources.
 
+Every CI job that uses Docker first points the runner's daemon at a Docker Hub mirror,
+`mirror.gcr.io` (`scripts/ci-docker-hub-mirror.sh`, #117). Docker Hub limits anonymous pulls per
+source address, and GitHub's hosted runners share addresses, so a job could fail for a reason
+outside the code. Every image is pinned by digest, so the mirror can't change what runs, and the
+daemon falls back to Docker Hub when the mirror doesn't have an image. The installer's own
+`docker-container` builders resolve their base image themselves, past the daemon, so the step also
+sets `EKKLESIA_TEST_REGISTRY_MIRROR` for the job. With it, `scripts/test-installer.sh` writes buildx's
+default BuildKit configuration, `buildkitd.default.toml`, into the installer's `<ETC_ROOT>/.buildx`
+before the first install, naming the same mirror. The installer itself is unchanged. Unset, as on a
+workstation, the builders pull from Docker Hub. `tests/ci-docker-hub-mirror.test.ts` holds every Docker
+job to the step.
+
 **Database roles (ADR 0084, phase P1a).** Each scenario's database is provisioned exactly as an
 installation is, with the SQL `pnpm database:provision` emits: migrations run as its owner role and
 everything else as its runtime role, which is neither a superuser nor an owner. The disposable
@@ -1457,6 +1469,14 @@ append function's definer status, changes its owner, and grants `EXECUTE` on a d
 the runtime role where the release does not let it call that definer, or to a third role where it
 does; each is named (`function-security-changed`,
 `function-owner-changed`, `function-public-execute`, `function-execute-unexpected`) and recovered.
+Its last section covers the sealer's and the audit worker's single rows (migration 0015). Each
+`DELETE` and `TRUNCATE` refusal on them is listed in the release's constants and refuses the owner,
+and a superuser in replica mode too, because it is `ENABLE ALWAYS` (the same trigger enabled for
+origin sessions only lets the statement through there). Each refusal disabled, set to
+`ENABLE REPLICA`, or dropped is named by every reader and recovered. With the sealer's row absent and
+every protection intact, an audited change is refused with the append function's own message and
+nothing is written, Doctor fails `audit.sealing` ("Sealer state missing") while `audit.capture`
+passes, and `pnpm audit:verify` fails, reporting a restore it cannot rule out.
 
 The strict form itself (ADR 0084 P2, migration 0016) is proven by
 `core/tests/security-audit-privileges.integration.ts`, with separate owner and runtime credentials:
@@ -1736,6 +1756,22 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   resolves it, an abandoned version is spent, a version someone published by hand is never
   overwritten and is withdrawn only once deprecated, and a minor line is released from its reviewed
   change.
+- The release authorization (ADR 0108 §18): `tests/release-authorization.test.ts` judges what the
+  verifier requires of a verified result (every identity field from the certificate, the public-good
+  authority and a log time, and a predicate that agrees with the release manifest and with every
+  file the caller read), the statement `authorize` signs, the manifest's protection record, the
+  pinned archives, gh's exact arguments and environment, and that its source names no other trust
+  root, credential or identity. `pnpm test:release-authorization`
+  (`tests/release-authorization.integration.ts`, the first step of the `release-automation` job)
+  runs the real pinned GitHub CLI, downloaded through GitHub's release origins and checked against its
+  pin, against bundles signed by a test Sigstore instance (`tests/test-sigstore.ts`: a certificate
+  authority, a certificate transparency log and a transparency log, each with its own key). Only the
+  test's own copy of the verifier trusts that instance. It refuses a missing bundle, a bad signature,
+  a changed statement, another workflow, ref, commit, trigger or repository (by name or numeric ID), a
+  self-hosted runner, a wrong digest, a manifest without the protection record, an incomplete
+  composition, build provenance, a disagreeing predicate and an archive that does not match its pin;
+  the shipped verifier refuses the same bundles and, in CI, keeps Sigstore's TUF state where it is
+  told. Set `EKKLESIA_TEST_GH_ARCHIVE` to a downloaded archive to run it without the download.
 
 ## The generic platform image and the reference deployment
 
@@ -1827,11 +1863,13 @@ These need Docker and build images locally; nothing is pushed or published.
   - another installation's deployment settings and Compose settings in the caller's environment
     reach nothing;
   - **the image builder:**
-    - it carries its limits on its own container, and its configuration root's mark;
+    - it carries its limits on its own container, with no swap (Docker's record, and the memory and
+      swap the kernel applies, read from the builder's own cgroup, #68), and its configuration root's
+      mark;
     - refused before anything is made, and left as they are: a builder the installer didn't create,
       one marked for another configuration root, and a build cache without its builder, planted or
       left when a builder's container was removed by hand;
-    - a build in a 256 MiB builder is stopped for memory;
+    - a build in a 256 MiB builder is stopped for memory, and the time it took is printed;
     - **its lock:**
       - while another installation holds it, a run that would replace the builder waits, and the
         builder stays as it was;

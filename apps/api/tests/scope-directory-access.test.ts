@@ -6,7 +6,7 @@ import {
 } from "@ekklesia/contracts";
 import { SCOPE_COVERAGE_MAX_PARENTS } from "@ekklesia/core/authorization";
 import type { RegisteredScopeDirectory } from "@ekklesia/core/modules";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createScopeDirectoryAccess,
   declaredScopeTypesOf,
@@ -69,13 +69,26 @@ function access(
   };
 }
 
+// Each test starts with an empty collector, so one test's rejection can never fail another (#35).
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown) => unhandled.push(reason);
 process.on("unhandledRejection", onUnhandled);
 
+beforeEach(() => {
+  unhandled.length = 0;
+});
+
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
+
+/**
+ * Holds `Date.now()` still, so only the deadline's real timer can end a request. Under load the
+ * clock can pass a short deadline between two questions asked together, which is correct behaviour
+ * but not what a test about something else means to exercise (#35).
+ */
+const stillClock = () => vi.spyOn(Date, "now").mockReturnValue(Date.now());
 
 describe("who may confirm containment (ADR 0095 §2)", () => {
   it("lets the child's owner confirm its own types and a dependency's, and nothing else", () => {
@@ -141,10 +154,13 @@ describe("containment fails closed and is contained (ADR 0095 §1)", () => {
     const late = new Promise<boolean>((_resolve, reject) => {
       rejectLate = reject;
     });
+    const asked: string[] = [];
+    stillClock();
     const session = access(
       [
         registered("people", "people.team", {
           contains: ({ parent }) => {
+            asked.push(parent);
             if (parent === "people.team:throws") throw new Error("secret-scope people.team:x");
             if (parent === "people.team:rejects") return Promise.reject(new Error("db down"));
             return late;
@@ -160,6 +176,8 @@ describe("containment fails closed and is contained (ADR 0095 §1)", () => {
         S("people.team:late"),
       ]),
     ).resolves.toEqual([]);
+    // Core asked the module for the late answer, so the late rejection is Core's to contain.
+    expect(asked).toEqual(["people.team:throws", "people.team:rejects", "people.team:late"]);
     rejectLate(new Error("late"));
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(unhandled).toEqual([]);
@@ -196,6 +214,23 @@ describe("containment fails closed and is contained (ADR 0095 §1)", () => {
     await expect(next.confirm(S("people.team:b"), [S("people.team:fast")])).resolves.toEqual([
       "people.team:fast",
     ]);
+  });
+
+  it("asks nothing more once the deadline's timer has fired, even while the clock is behind it (#112)", async () => {
+    // Node's timers run on the event loop's cached time, so the timer can fire a little before
+    // `Date.now()` reaches the deadline. Held still here, the clock never reaches it at all: only
+    // the timer can say the deadline has passed, and once it has, nothing more is asked.
+    stillClock();
+    const never = new Promise<boolean>(() => undefined);
+    const contains = vi.fn(({ parent }: { readonly parent: string }) =>
+      parent === "people.team:slow" ? never : true,
+    );
+    const session = access([registered("people", "people.team", { contains })], {
+      timeoutMs: 30,
+    }).access.begin();
+    await expect(session.confirm(S("people.team:a"), [S("people.team:slow")])).resolves.toEqual([]);
+    await expect(session.confirm(S("people.team:b"), [S("people.team:fast")])).resolves.toEqual([]);
+    expect(contains).toHaveBeenCalledTimes(1);
   });
 
   it("asks each question once per request, and at most the budget", async () => {

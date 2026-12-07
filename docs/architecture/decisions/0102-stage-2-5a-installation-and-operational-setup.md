@@ -52,9 +52,21 @@
       commit; `main`'s push run was cancelled by the next merge, after a Docker Hub rate limit, #117).
       **Slice S4, church identity and branding, is complete.** Theme editing and the other Settings
       categories stay outside 2.5a (§9).
+  - slice **S5**, mail in the Dashboard (§10, option M1, with its hardening as
+    [0107](0107-dashboard-mail-settings.md) amends it), in three pull requests, each with `main`'s
+    CI passing at its merge:
+    - **S5a**, Core: the owner-held mail settings file, changed only through a recorded transition
+      and used only when the records confirm it, the mail directory, and the outbound address rules
+      for Dashboard mail: PR #82, merged as `c63f114` ([run 195](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47473979835));
+    - **S5b**, the API: the owner's Settings → Email routes and the test message: PR #83, merged
+      as `63a0d51` ([run 214](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47523445145));
+    - **S5c**, Settings → Email, the owner's page, with `email` reserved as a module id: PR #103,
+      merged as `16e8f58` ([run 228](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47533251176)).
+      **Slice S5, mail in the Dashboard, is complete.** Host-configured mail stays supported (0107
+      §1, D5); whether it is retired later is B9.
 
-  #337 is resolved (PR #340, merged as `aa3410b`). #331 must be resolved before S8. The rest is not
-  started.
+  #337 is resolved (PR #340, merged as `aa3410b`). #331 must be resolved before S8. S3 is in
+  progress ([0104](0104-installer-networking-proxy-paths-and-exposure.md)). The rest is not started.
   - **Conditionally approved on independent review (2026-11-30),** with decisions **A1–A7**
     approved as recommended:
     - A1: ADR 0046 revised in place, and accepted with this ADR (this pull request revises it);
@@ -150,6 +162,12 @@
 > pull request in its own worktree and branch, as CI, resource and review capacity allow, and each
 > is revalidated against current `main` before it merges. Every "Needs first" entry, every review, verification and release requirement, and each
 > slice's need for the maintainer's go-ahead are unchanged.
+
+> **Update — Dashboard mail, decided in [0107](0107-dashboard-mail-settings.md) (accepted
+> 2026-12-06).** It amends §10's hardening of option M1: the mail directory holds up to three named
+> entries, not one; an empty, uninitialized directory starts the API with Dashboard mail off; and
+> Compose may create that one directory (0107 §2). §10's choice of M1, its redaction and transport
+> rules, and its "one source per installation" rule are unchanged.
 
 ## Context
 

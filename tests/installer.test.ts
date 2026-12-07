@@ -41,6 +41,27 @@ async function run(args: readonly string[]): Promise<{ code: number; output: str
   }
 }
 
+/** Runs a script with the installer's functions loaded (its final `main "$@"` dropped). */
+async function withInstaller(script: string): Promise<{ code: number; output: string }> {
+  const work = await mkdtemp(path.join(tmpdir(), "ekklesia-installer-functions-"));
+  const functions = path.join(work, "installer.sh");
+  const lines = (await installer()).split("\n");
+  while (lines.at(-1) === "") lines.pop();
+  expect(lines.at(-1)).toBe('main "$@"');
+  await writeFile(functions, `${lines.slice(0, -1).join("\n")}\n`);
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      "bash",
+      ["-c", `source ${JSON.stringify(functions)}\nWORK=${JSON.stringify(work)}\n${script}`],
+      { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+    );
+    return { code: 0, output: stdout + stderr };
+  } catch (error) {
+    const failure = error as { code?: number; stdout?: string; stderr?: string };
+    return { code: failure.code ?? 1, output: (failure.stdout ?? "") + (failure.stderr ?? "") };
+  }
+}
+
 async function answersFile(content: string): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "installer-test-"));
   const file = path.join(directory, "answers.env");
@@ -123,6 +144,7 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     // The builder is a container with limits and the installer's mark, its digest pinned.
     expect(code).toMatch(/readonly BUILDKIT_IMAGE="moby\/buildkit:[^"]+@sha256:[0-9a-f]{64}"/u);
     expect(code).toContain('--driver-opt "memory=${answers[BUILD_MEMORY],,}"');
+    expect(code).toContain('--driver-opt "memory-swap=${answers[BUILD_MEMORY],,}"');
     expect(code).toContain(
       '--driver-opt "cpu-quota=$(builder_cpu_quota)" --driver-opt cpu-period=100000',
     );
@@ -760,27 +782,6 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
 });
 
 describe("the installer's networking checks, with Docker and the host stubbed (ADR 0104)", () => {
-  /** Runs a script with the installer's functions loaded (its final `main "$@"` dropped). */
-  async function withInstaller(script: string): Promise<{ code: number; output: string }> {
-    const work = await mkdtemp(path.join(tmpdir(), "ekklesia-networking-"));
-    const functions = path.join(work, "installer.sh");
-    const lines = (await installer()).split("\n");
-    while (lines.at(-1) === "") lines.pop();
-    expect(lines.at(-1)).toBe('main "$@"');
-    await writeFile(functions, `${lines.slice(0, -1).join("\n")}\n`);
-    try {
-      const { stdout, stderr } = await execFileAsync(
-        "bash",
-        ["-c", `source ${JSON.stringify(functions)}\nWORK=${JSON.stringify(work)}\n${script}`],
-        { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
-      );
-      return { code: 0, output: stdout + stderr };
-    } catch (error) {
-      const failure = error as { code?: number; stdout?: string; stderr?: string };
-      return { code: failure.code ?? 1, output: (failure.stdout ?? "") + (failure.stderr ?? "") };
-    }
-  }
-
   it("tells private addresses from public ones", async () => {
     const result = await withInstaller(
       [
@@ -1165,5 +1166,119 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
     const wildcard = await run("*:80", "", "192.168.1.10 203.0.113.5");
     expect(wildcard.code).toBe(1);
     expect(wildcard.output).toContain("on a public address: 203.0.113.5 (");
+  });
+});
+
+describe("the image builder's memory: BUILD_MEMORY, with no swap, as the kernel applies it (#68)", () => {
+  const BUILDER =
+    "BUILD_MEMORY=256M; BUILD_CPUS=2; answers[BUILD_MEMORY]=256M; answers[BUILD_CPUS]=2; builder_name=b";
+
+  it("asks Docker for no swap, and records and checks it with the other limits", async () => {
+    const code = await installerCode();
+    const ensure = code.slice(
+      code.indexOf("ensure_builder() {"),
+      code.indexOf("builder_oom_kills() {"),
+    );
+    // Refused before any builder is made or replaced where Docker can't limit swap.
+    expect(ensure.indexOf("{{.SwapLimit}}")).toBeGreaterThan(0);
+    expect(ensure.indexOf("{{.SwapLimit}}")).toBeLessThan(ensure.indexOf("builder_state"));
+    // Docker's record, then the kernel's, once the builder runs.
+    expect(code).toContain(
+      "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.CpuQuota}}",
+    );
+    expect(code).toContain(
+      '"$(builder_memory_bytes) $(builder_memory_bytes) $(builder_cpu_quota) 100000"',
+    );
+    expect(ensure).toMatch(
+      /docker buildx inspect --bootstrap "\$builder_name"[^\n]*\n\s*builder_effective_limits_hold\n\}/u,
+    );
+    // Never the host's swap: the installer changes no swap setting.
+    expect(code).not.toMatch(/swapoff|swapon|vm\.swappiness/u);
+  });
+
+  it("reads memory, swap beyond it, and CPU from cgroup v2 and v1, and says when swap isn't counted", async () => {
+    const result = await withInstaller(
+      [
+        'v2="$WORK/v2"; mkdir -p "$v2"',
+        'printf "268435456\\n" >"$v2/memory.max"; printf "0\\n" >"$v2/memory.swap.max"; printf "200000 100000\\n" >"$v2/cpu.max"',
+        'sh -c "$BUILDER_LIMITS_PROBE" probe "$v2"',
+        'printf "268435456\\n" >"$v2/memory.swap.max"; sh -c "$BUILDER_LIMITS_PROBE" probe "$v2"',
+        'rm "$v2/memory.swap.max"; sh -c "$BUILDER_LIMITS_PROBE" probe "$v2"',
+        'v1="$WORK/v1"; mkdir -p "$v1/memory" "$v1/cpu"',
+        'printf "268435456\\n" >"$v1/memory/memory.limit_in_bytes"; printf "268435456\\n" >"$v1/memory/memory.memsw.limit_in_bytes"',
+        'printf "200000\\n" >"$v1/cpu/cpu.cfs_quota_us"; printf "100000\\n" >"$v1/cpu/cpu.cfs_period_us"',
+        'sh -c "$BUILDER_LIMITS_PROBE" probe "$v1"',
+        'printf "536870912\\n" >"$v1/memory/memory.memsw.limit_in_bytes"; sh -c "$BUILDER_LIMITS_PROBE" probe "$v1"',
+        'rm "$v1/memory/memory.memsw.limit_in_bytes"; sh -c "$BUILDER_LIMITS_PROBE" probe "$v1"',
+        'sh -c "$BUILDER_LIMITS_PROBE" probe "$WORK/none" || echo unreadable',
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
+    expect(result.output.split("\n").filter((line) => !line.startsWith("cat:"))).toEqual([
+      "268435456 0 200000 100000",
+      "268435456 268435456 200000 100000",
+      "268435456 unaccounted 200000 100000",
+      "268435456 0 200000 100000",
+      "268435456 268435456 200000 100000",
+      "268435456 unaccounted 200000 100000",
+      "unreadable",
+      "",
+    ]);
+  });
+
+  it("builds only when the kernel applies exactly BUILD_MEMORY, no swap and BUILD_CPUS", async () => {
+    // docker exec answers with what the probe would print; anything else Docker is asked fails.
+    const judge = (effective: string) =>
+      withInstaller(
+        [
+          BUILDER,
+          `docker() { [[ "$1" == exec ]] && ${effective}; }`,
+          "builder_effective_limits_hold && echo held",
+        ].join("\n"),
+      );
+    expect(await judge("echo 268435456 0 200000 100000")).toEqual({ code: 0, output: "held\n" });
+    const swap = await judge("echo 268435456 268435456 200000 100000");
+    expect(swap.code).toBe(1);
+    expect(swap.output).toContain(
+      "the kernel lets the builder use 268435456 bytes of swap beyond BUILD_MEMORY=256M; nothing was built.",
+    );
+    const uncounted = await judge("echo 268435456 unaccounted 200000 100000");
+    expect(uncounted.code).toBe(1);
+    expect(uncounted.output).toContain(
+      "this host's kernel keeps no count of the builder's swap, so BUILD_MEMORY=256M could not hold the build; nothing was built.",
+    );
+    const memory = await judge("echo 536870912 0 200000 100000");
+    expect(memory.code).toBe(1);
+    expect(memory.output).toContain(
+      "the kernel does not hold the builder to BUILD_MEMORY=256M and BUILD_CPUS=2 (it applies 536870912 bytes of memory, and 200000 of every 100000 microseconds of CPU); nothing was built.",
+    );
+    const cpu = await judge("echo 268435456 0 max 100000");
+    expect(cpu.code).toBe(1);
+    expect(cpu.output).toContain(
+      "and max of every 100000 microseconds of CPU); nothing was built.",
+    );
+    const unreadable = await judge("false");
+    expect(unreadable.code).toBe(1);
+    expect(unreadable.output).toContain(
+      "the builder's limits could not be read from its container; nothing was built.",
+    );
+  });
+
+  it("refuses before any builder is made where Docker can't limit a container's swap", async () => {
+    const result = await withInstaller(
+      [
+        BUILDER,
+        'builder_lock_fd=9; etc_root="$WORK/etc"',
+        'docker() { echo "docker $*" >>"$WORK/calls"; [[ "$1" == info ]] && echo false; }',
+        "status=0; (ensure_builder) || status=$?",
+        'cat "$WORK/calls"; echo "exit $status"',
+      ].join("\n"),
+    );
+    expect(result.output).toContain(
+      "Docker on this host cannot limit a container's swap, so BUILD_MEMORY=256M could not hold the build; nothing was built.",
+    );
+    // Only the question was asked: no builder listed, created, replaced or removed.
+    expect(result.output).toContain("docker info --format {{.SwapLimit}}\nexit 1");
+    expect(result.output).not.toMatch(/docker (ps|buildx|rm|volume|inspect)/u);
   });
 });
