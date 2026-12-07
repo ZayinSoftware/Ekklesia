@@ -1469,6 +1469,14 @@ append function's definer status, changes its owner, and grants `EXECUTE` on a d
 the runtime role where the release does not let it call that definer, or to a third role where it
 does; each is named (`function-security-changed`,
 `function-owner-changed`, `function-public-execute`, `function-execute-unexpected`) and recovered.
+Its last section covers the sealer's and the audit worker's single rows (migration 0015). Each
+`DELETE` and `TRUNCATE` refusal on them is listed in the release's constants and refuses the owner,
+and a superuser in replica mode too, because it is `ENABLE ALWAYS` (the same trigger enabled for
+origin sessions only lets the statement through there). Each refusal disabled, set to
+`ENABLE REPLICA`, or dropped is named by every reader and recovered. With the sealer's row absent and
+every protection intact, an audited change is refused with the append function's own message and
+nothing is written, Doctor fails `audit.sealing` ("Sealer state missing") while `audit.capture`
+passes, and `pnpm audit:verify` fails, reporting a restore it cannot rule out.
 
 The strict form itself (ADR 0084 P2, migration 0016) is proven by
 `core/tests/security-audit-privileges.integration.ts`, with separate owner and runtime credentials:
@@ -1748,6 +1756,22 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   resolves it, an abandoned version is spent, a version someone published by hand is never
   overwritten and is withdrawn only once deprecated, and a minor line is released from its reviewed
   change.
+- The release authorization (ADR 0108 §18): `tests/release-authorization.test.ts` judges what the
+  verifier requires of a verified result (every identity field from the certificate, the public-good
+  authority and a log time, and a predicate that agrees with the release manifest and with every
+  file the caller read), the statement `authorize` signs, the manifest's protection record, the
+  pinned archives, gh's exact arguments and environment, and that its source names no other trust
+  root, credential or identity. `pnpm test:release-authorization`
+  (`tests/release-authorization.integration.ts`, the first step of the `release-automation` job)
+  runs the real pinned GitHub CLI, downloaded through GitHub's release origins and checked against its
+  pin, against bundles signed by a test Sigstore instance (`tests/test-sigstore.ts`: a certificate
+  authority, a certificate transparency log and a transparency log, each with its own key). Only the
+  test's own copy of the verifier trusts that instance. It refuses a missing bundle, a bad signature,
+  a changed statement, another workflow, ref, commit, trigger or repository (by name or numeric ID), a
+  self-hosted runner, a wrong digest, a manifest without the protection record, an incomplete
+  composition, build provenance, a disagreeing predicate and an archive that does not match its pin;
+  the shipped verifier refuses the same bundles and, in CI, keeps Sigstore's TUF state where it is
+  told. Set `EKKLESIA_TEST_GH_ARCHIVE` to a downloaded archive to run it without the download.
 
 ## The generic platform image and the reference deployment
 
