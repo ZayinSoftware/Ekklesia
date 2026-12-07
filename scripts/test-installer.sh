@@ -1335,7 +1335,10 @@ pass "on the deployed gate, two held sessions and a download in progress end wit
 # the host's process namespace, as a crash or a hang is: `docker kill` would count as stopping the
 # container by hand, which no restart policy undoes. Then the moment it was sent.
 t_signal() {
-  docker run --rm --pid host --network none --cap-drop ALL --cap-add KILL "${label[@]}" --entrypoint sh "$postgres_image" -c '
+  # In the installation's image, as root with only CAP_KILL: its node takes the system clock's time just
+  # before the signal, the clock the holder's times come from, so a bound is never counted from a
+  # moment after what it measures.
+  docker run --rm --pid host --network none --user 0:0 --cap-drop ALL --cap-add KILL "${label[@]}" --entrypoint sh "$t_image" -c '
     pid="$1"
     if [ "$3" = child ]; then
       pid=""
@@ -1347,9 +1350,9 @@ t_signal() {
         [ "$(tr '"'\\000'"' '"'\\n'"' <"/proc/${candidate}/cmdline" 2>/dev/null | head -n 1)" = node ] && pid="$candidate"
       done
     fi
-    [ -n "$pid" ] && kill "-$2" "$pid"' signal "$(docker inspect --format '{{.State.Pid}}' "$(t_container "$1")")" "$2" "${3:-}" ||
-    return 1
-  date +%s%3N
+    [ -n "$pid" ] || exit 1
+    exec node -e "const at = Date.now(); process.kill(Number(process.argv[1]), process.argv[2]); console.log(at);" "$pid" "SIG$2"' \
+    signal "$(docker inspect --format '{{.State.Pid}}' "$(t_container "$1")")" "$2" "${3:-}"
 }
 # The guard fails: the gate ends every connection when its lease expires, 10 s after the last renewal,
 # within 12 s, with no installer run, even with the installer interrupted too.
