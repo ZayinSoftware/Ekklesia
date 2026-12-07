@@ -79,6 +79,8 @@ class Installation {
         '  case "$2" in',
         '  --property=FragmentPath) if [[ -e "$WORK/fake/fragment" ]]; then cat "$WORK/fake/fragment"; elif [[ -f "$WORK/systemd/$unit" ]]; then printf "%s\\n" "$WORK/systemd/$unit"; else echo; fi ;;',
         '  --property=DropInPaths) cat "$WORK/fake/dropins" 2>/dev/null || echo ;;',
+        // A file system mounted with no unit of its own gets a name from the kernel's mount table.
+        '  --property=SourcePath) if [[ -e "$WORK/fake/source" ]]; then cat "$WORK/fake/source"; elif [[ ! -e "$WORK/systemd/$unit" && -s "$WORK/mountinfo" ]]; then echo /proc/self/mountinfo; else echo; fi ;;',
         "  *) echo ;;",
         "  esac",
         "  ;;",
@@ -529,6 +531,11 @@ describe("what this installation did not make", () => {
     expect(generated.output).toContain("exists that this installation did not write");
     expect((await installation.run(`[[ ! -e "$WORK/${UNIT}" ]]`)).code).toBe(0);
     await installation.unfake("fragment");
+    await installation.fake("source", "/etc/fstab\n");
+    const listed = await installation.run(STEP);
+    expect(listed.code).not.toBe(0);
+    expect(listed.output).toContain("exists that this installation did not write");
+    await installation.unfake("source");
     await installation.fake("dropins", "/etc/systemd/system/backup.mount.d/override.conf\n");
     const dropins = await installation.run(STEP);
     expect(dropins.code).not.toBe(0);
@@ -542,6 +549,10 @@ describe("what this installation did not make", () => {
   it("refuses a mount it did not make, and leaves it mounted", async () => {
     const installation = await Installation.create();
     await installation.mounted(SHARE);
+    // systemd names it after what it read from the kernel's mount table; that is no unit.
+    expect((await installation.run('backup_unit_state "$(backup_mount_unit)"')).output).toBe(
+      "absent",
+    );
     const before = await installation.read("mountinfo");
     const result = await installation.run(STEP);
     expect(result.code).not.toBe(0);
