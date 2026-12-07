@@ -39,11 +39,13 @@ editing of nine package versions, and no tag to make by hand
    changes nothing: no branch, tag, release, package, or commit.
 5. Leave **Release even if these modules cannot run on it** empty
    ([First-party modules](#first-party-modules)), and **Abandon** unticked.
-6. Run it. Once the release is recorded and its packages are staged, the run waits for you: approve
-   the nine staged packages on npmjs.com, signed in with two-factor authentication. The run then
+6. Run it. Once the release is recorded and its packages are staged, the run waits for you: inspect
+   the nine staged packages ([Inspecting staged packages](#inspecting-staged-packages)), then approve
+   them on npmjs.com, signed in with two-factor authentication. The run then
    verifies them, moves `latest` (`next` for a pre-release), and publishes the release. If it stopped
-   waiting first, run it again
-   with the same version: it continues from where it stopped.
+   waiting first, run it again with the same version, and with **Staging evidence** set to the last
+   SHA-256 its summary states for the staging evidence: it continues from where it stopped
+   ([When a release fails](#when-a-release-fails)).
 7. When it is green, the release is done and verified: read its last step for the release URL.
    Nothing follows: `main` is not changed, and no pull request is opened.
 
@@ -391,10 +393,52 @@ entry into the notes, and remove it in a later pull request.
   package's `latest` is the version. For a pre-release, `next` is the version, and `latest` is where
   it was: before the first full release, npm's deprecated `0.0.0-stage` placeholder.
 
+### Inspecting staged packages
+
+Before you approve, check that what npm holds is what the release sealed
+([ADR 0108 §9](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
+
+1. Open the summary of the run you started. It states the SHA-256 of the release manifest the run
+   sealed, and of each staging evidence it kept in the draft; the last one is current. Only the run
+   writes its summary. Download `ekklesia-release-manifest.json` and `staging-evidence.json` from the
+   draft release, which anyone with Write can change, so neither is trusted until it matches.
+2. Signed in to npm as yourself (`npm login`), run, from a checkout of `main`:
+
+   ```sh
+   node scripts/inspect-staged.ts \
+     --manifest ekklesia-release-manifest.json --manifest-sha256 <the summary's> \
+     --evidence staging-evidence.json --evidence-sha256 <the summary's>
+   ```
+
+   It refuses a file whose SHA-256 is not the summary's, a manifest that is not Ekklesia's release of
+   exactly its nine public packages, and evidence of another release, train or registry, or that
+   records a digest the manifest did not seal. It always inspects npm itself
+   (`https://registry.npmjs.org/`), never a registry a file names. It then lists the pending
+   submissions (`npm stage list`), downloads each one of the release's packages
+   (`npm stage download <id>`), and compares its sha512 with the sealed one. For each submission it says
+   **APPROVE** (this release staged it, with the sealed bytes), **REJECT** (other bytes, or a
+   submission this release did not record), or **NOT THIS RELEASE** (another version). It also names
+   any package the evidence says is staged that npm no longer lists as pending. It exits 0 only when
+   everything pending for the release may be approved. It never approves or rejects anything.
+3. Approve what it says to approve, on npmjs.com or with `npm stage approve <id>`. Reject what it
+   says to reject (`npm stage reject <id>`).
+4. Run the release again, with **Staging evidence** set to the last SHA-256 the summary states for
+   it. The workflow cannot yet stage a package again after you rejected a submission this release
+   staged: it has no input for `--restage` ([#139](https://github.com/ZayinSoftware/Ekklesia/issues/139)).
+
 ### When a release fails
 
 Nothing is ever moved or overwritten, so **run the workflow again with the same version**: it reads
 what exists and finishes the release. The run's log says where it stopped.
+
+Once a run has staged packages, run it again with **Staging evidence** set to the last SHA-256 that
+run's summary states for its staging evidence ("Staging evidence of v<version> kept in the draft").
+The evidence is kept in the draft, which anyone with Write can change, so a run uses it only at the
+SHA-256 you give from the earlier run's summary, which only that run wrote
+([ADR 0108 §9](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)).
+Without it, or when the draft's copy has other bytes, the run stops before it stages anything, and
+states no SHA-256 for that copy. Re-running a failed job keeps the run's first inputs, so after
+packages were staged, start a new run rather than re-running the job.
 
 | It stopped | What exists | What to do |
 | --- | --- | --- |
@@ -403,10 +447,13 @@ what exists and finishes the release. The run's log says where it stopped.
 | **Record**: a ruleset or permission message | nothing new | Correct the credential or the rule ([Credentials](#credentials)), run again |
 | **Record**: "has other bytes than the artifact" | a draft release with a stray file | Delete the named asset from the draft on GitHub, run again |
 | **Record**: "describes another release" | the draft of an earlier run | Run again with that run's inputs (such as **Pre-release**), or resolve the version ([below](#a-release-that-cannot-be-completed)) |
-| **Stage the packages** (network, registry, interruption) | the draft, the tag, some staged packages | Run again: it restores the evidence from the draft and stages only what is missing |
+| **Stage the packages** (network, registry, interruption) | the draft, the tag, some staged packages | Run again with **Staging evidence** (above): it restores the evidence from the draft and stages only what is missing |
+| **Restore the staging evidence**: "from an earlier run" | the draft, staged packages | Run again with **Staging evidence** (above) |
+| **Restore the staging evidence**: "is not the one the earlier run kept", or "someone removed it" | a draft whose evidence was changed | Stop: someone changed the draft. Look at it. To go on without that evidence, delete it from the draft, reject every pending submission of the version on npm, and run again with **Staging evidence** empty: it stages again whatever is not published |
 | **Stage the packages**: "burned version" | a package with other bytes | Stop. That version can never be completed: resolve it ([below](#a-release-that-cannot-be-completed)) and release the next one. Never delete the package |
-| **Wait for approval**: still waiting (exit 75) | staged packages | Approve them on npm, run again |
+| **Wait for approval**: still waiting (exit 75) | staged packages | Approve them on npm, run again with **Staging evidence** (above) |
 | **Verify and promote**, **Publish the release** | all packages, a draft | Run again |
+| **Verify provenance**: "has no valid provenance" or "npm audit signatures did not pass" | public packages, a draft | Stop. Running again cannot cure it: withdraw the version ([below](#a-release-that-cannot-be-completed)) and release the next one |
 | The version is "already released" | everything | Done: nothing to do |
 
 Do not delete `release/v<version>`, the tag, any package or a published release to retry. Deleting
@@ -764,8 +811,11 @@ registry is anonymous: what a release relies on is what anyone can read.
    - **published with other bytes:** a hard stop, exit 3. Nothing is deleted or overwritten, nothing
      after it is staged, and the version is spent ([Immutability](#immutability)).
 
-   The evidence, each package's stage ID and state, is written after every package, so an
-   interrupted run loses none. If npm refuses a submission this release did not record (it already
+   The evidence, each package's stage ID and state, and the GitHub Actions run that staged it
+   (`"run": { "id": "<GITHUB_RUN_ID>", "attempt": "<GITHUB_RUN_ATTEMPT>" }`, which its provenance
+   must name), is written after every package, so an interrupted run loses none. Earlier evidence
+   (`--evidence`) is taken only with `--evidence-sha256`, the SHA-256 the earlier run's summary
+   states for it, and only when its bytes have that SHA-256. If npm refuses a submission this release did not record (it already
    holds a pending one), or a version became public from one, the tool stops with exit 4 and says
    what to inspect. A package is staged again only when the maintainer has rejected its submission
    and the run names it in `--restage`.
@@ -800,6 +850,74 @@ the job can reach it.
 Staged publishing does not make nine packages public at once. Each version becomes public the moment
 the maintainer approves it, before the train is verified or promoted, and a release interrupted after
 some approvals has those versions public with nothing else of the release.
+
+### Provenance verification
+
+`scripts/verify-provenance.ts` is the `verify` job's provenance check
+([ADR 0108 §6](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)).
+It is read-only and holds no credential. The release workflow runs it once R6 adds the `verify` job;
+until then publishing stays disabled.
+
+```sh
+node scripts/verify-provenance.ts --release-manifest ekklesia-release-manifest.json \
+  --release-manifest-sha256 <hex> --evidence staging-evidence.json \
+  --registry https://registry.npmjs.org/ --npm-cli <pinned npm>/bin/npm-cli.js \
+  --out provenance-record.json
+```
+
+It reads the release manifest only if its SHA-256 is the one `prepare` sealed, and takes from it the
+release's base commit and the nine packages' sha512. From the staging evidence it takes the run that
+staged each package; evidence without one is refused. For each package, read anonymously:
+
+- `dist.integrity` is the sealed sha512, and `dist.attestations` names the registry's own
+  attestations of that version, with SLSA provenance.
+- There is exactly one SLSA provenance bundle. The Sigstore libraries inside the pinned npm, and no
+  others, verify its signature, its certificate's chain to Sigstore's certificate authority with a
+  certificate transparency proof, and its transparency-log entry. The trust root is the one the
+  pinned npm embeds, renewed through authenticated TUF updates into a fresh cache.
+- The certificate was issued by `https://token.actions.githubusercontent.com` to
+  `https://github.com/ZayinSoftware/Ekklesia/.github/workflows/release.yml@refs/heads/main`. Its
+  GitHub extensions name this repository and its owner, by name and by numeric ID
+  (`1482789428` and `364608089`), `refs/heads/main`, the base commit, the trigger
+  `workflow_dispatch`, a GitHub-hosted runner, and the run the evidence recorded. These come from the
+  verified certificate, not from anything the signer wrote.
+- The statement's one subject is the package's purl (`pkg:npm/%40ekklesia/<name>@<version>`) with the
+  sealed sha512. Its provenance names the same repository, workflow, ref, base commit, trigger and
+  run.
+
+Then the pinned npm installs exactly the nine versions into a scratch directory, with no script and
+no credential, and `npm audit signatures` must pass and list each of the nine with a verified
+attestation. Only then is the record written:
+
+```json
+{
+  "provenanceRecord": 1,
+  "release": { "version": "0.2.11", "commit": "<release commit>", "base": "<base commit>", "releaseManifestSha256": "<hex>" },
+  "registry": "https://registry.npmjs.org/",
+  "signer": { "identity": "https://github.com/ZayinSoftware/Ekklesia/.github/workflows/release.yml@refs/heads/main", "issuer": "https://token.actions.githubusercontent.com" },
+  "verifiedAt": "<ISO time>",
+  "packages": [
+    {
+      "name": "@ekklesia/contracts",
+      "version": "0.2.11",
+      "integrity": "sha512-…",
+      "run": { "id": "<run ID>", "attempt": "1" },
+      "provenance": { "predicateType": "https://slsa.dev/provenance/v1", "bundleSha256": "<hex>", "transparencyLogIndex": "<index>" }
+    }
+  ],
+  "auditSignatures": "passed"
+}
+```
+
+`bundleSha256` is the SHA-256 of the provenance bundle as `JSON.stringify` writes the object the
+registry served. The release authorization binds it (§19, requirement 4). Exit codes: 0 verified,
+3 provenance or signatures refused, 64 usage, 1 anything else (such as an unreachable registry or
+TUF repository, which is safe to retry). There is no option that skips or weakens a check.
+
+npm's provenance names the commit the staging run ran on. A new run of the release started after
+`main` moved on runs on the newer commit, so a package it stages would be refused here, after you
+approved it. Until the workflow refuses to stage from any commit but the base commit (R6), finish a
+release whose `main` has moved by re-running the original run's failed jobs, which keeps its commit.
 
 ### The publication record
 
