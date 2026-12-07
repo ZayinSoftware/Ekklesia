@@ -200,19 +200,20 @@ fi
 findmnt -rn --mountpoint "$foreign" >/dev/null || fail "the share mounted by hand was unmounted."
 [[ ! -e "$work/etc/foreign/backup/destination" ]] || fail "a share mounted by hand was recorded."
 umount "$foreign"
-other_unit="$(installer other later 'backup_mount_unit')"
-printf '[Unit]\nDescription=Not the installation'"'"'s\n' >"/etc/systemd/system/$other_unit"
-before="$(cat "/etc/systemd/system/$other_unit")"
-if output="$(installer other //127.0.0.1/backups "$step" 2>&1)"; then
+stranger_unit="$(installer stranger later 'backup_mount_unit')"
+printf '[Unit]\nDescription=Not the installation'"'"'s\n' >"/etc/systemd/system/$stranger_unit"
+before="$(cat "/etc/systemd/system/$stranger_unit")"
+if output="$(installer stranger //127.0.0.1/backups "$step" 2>&1)"; then
   fail "a unit the installation did not write was taken over."
 fi
 [[ "$output" == *"exists that this installation did not write"* ]] || fail "the refusal does not say why: ${output}"
-installer other later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later failed beside another unit."
-! installer other later 'remove_backup_mount "$(backup_mount_unit)"' >/dev/null 2>&1 ||
+installer stranger later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later failed beside another unit."
+! installer stranger later 'remove_backup_mount "$(backup_mount_unit)"' >/dev/null 2>&1 ||
   fail "a discard's removal removed a unit the installation did not write."
-[[ "$(cat "/etc/systemd/system/$other_unit" 2>/dev/null)" == "$before" ]] || fail "a unit the installation did not write was changed."
-! findmnt -rn --mountpoint "$work/ekklesia-backup-share/.backup/other" >/dev/null || fail "something was mounted through another unit."
-rm -f -- "/etc/systemd/system/$other_unit"
+[[ "$(cat "/etc/systemd/system/$stranger_unit" 2>/dev/null)" == "$before" ]] || fail "a unit the installation did not write was changed."
+! findmnt -rn --mountpoint "$work/ekklesia-backup-share/.backup/stranger" >/dev/null || fail "something was mounted through another unit."
+rm -f -- "/etc/systemd/system/$stranger_unit"
+systemctl daemon-reload
 pass "a share mounted by hand where the instance's belongs is refused and left mounted, and a unit the installation did not write is refused, kept by later and by a discard's removal"
 
 # 5. The backup service on the encrypted share, from the pinned images.
