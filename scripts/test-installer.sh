@@ -1268,6 +1268,18 @@ t_measure() {
   }
   count="$(sed -n 's/^established [0-9]* //p' <<<"$log")"
   ((count >= 6)) || fail "${name}: only ${count} connections were established through the gate."
+  if [[ "$from" == guard ]]; then
+    # Counted from the lease's last renewal: the holder sees one (every 2 s) before the guard fails.
+    for _ in $(seq 1 40); do
+      log="$(docker logs "$holder" 2>&1)"
+      grep -q '^renewed ' <<<"$log" && break
+      sleep 0.25
+    done
+    grep -q '^renewed ' <<<"$log" || {
+      printf '%s\n' "$log" >&2
+      fail "${name}: the guard's lease was not seen renewed before it failed."
+    }
+  fi
   applied="$("$@")" || fail "${name}: T's path could not be closed."
   [[ "$(docker wait "$holder")" == 0 ]] || {
     docker logs "$holder" >&2
@@ -1278,7 +1290,10 @@ t_measure() {
   ended="$(sed -n 's/^ended //p' <<<"$log")"
   if [[ "$from" == guard ]]; then
     start="$(awk -v ended="$ended" '$1 == "renewed" && $2 <= ended { last = $2 } END { print last }' <<<"$log")"
-    [[ -n "$start" ]] || fail "${name}: the guard's lease was never seen renewed."
+    [[ -n "$start" ]] || {
+      printf '%s\n' "$log" >&2
+      fail "${name}: the guard's lease was never seen renewed."
+    }
   else
     start="${applied##*$'\n'}"
   fi
