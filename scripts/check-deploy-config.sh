@@ -11,7 +11,7 @@ cd "$repository_root/deploy"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-for name in ekklesia audit migrations postgres object-storage tunnel; do
+for name in ekklesia audit migrations postgres object-storage; do
   cp "env/${name}.env.example" "$work/${name}.env"
 done
 cp env/compose.env.example "$work/compose.env"

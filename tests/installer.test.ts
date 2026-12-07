@@ -436,7 +436,7 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     }
   });
 
-  it("installs modules right after the image, and the owner only after Doctor", async () => {
+  it("installs modules right after the image, the owner only after Doctor, and publishes last", async () => {
     const code = await installerCode();
     const steps =
       /readonly STEPS=\(([^)]*)\)/u.exec(code)?.[1]?.split(/\s+/u).filter(Boolean) ?? [];
@@ -445,6 +445,9 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(steps.indexOf("owner")).toBe(steps.indexOf("doctor") + 1);
     // The attended backup-recovery step after the owner: neither stops the run when pending.
     expect(steps.indexOf("backup-recovery")).toBe(steps.indexOf("owner") + 1);
+    // Doctor, then the owner, then publish last (ADR 0109 §12, ADR 0113 §1): nothing is published
+    // before the owner exists.
+    expect(steps.at(-1)).toBe("publish");
     // Doctor's step stops the run when a required check fails, so the owner step is never reached.
     expect(code).toContain(
       'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}).',

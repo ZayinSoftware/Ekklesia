@@ -1,8 +1,11 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
@@ -41,6 +44,7 @@ import {
   STAGE_TOKEN_VARIABLE,
   type StagingEvidence,
   stagePackageTrain,
+  stagingSourceProblem,
   tagDecision,
   tagsSettled,
   tarballPackageJson,
@@ -63,6 +67,7 @@ import {
  */
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const execFileAsync = promisify(execFile);
 const VERSION = "0.1.2";
 const REVISION = "86ae907f59458508e3277666cdd214f5bd7c1078";
 const REGISTRY = "https://registry.example/npm/";
@@ -520,6 +525,13 @@ describe("the registry and its credentials", () => {
       ]).values.classification,
     ).toBe("prerelease");
     expect(parsePublishArguments(["status", ...train]).phase).toBe("status");
+    expect(
+      parsePublishArguments([
+        "stage",
+        ...train,
+        ...["--auth", "oidc", "--out", "e", "--evidence", "e", "--evidence-sha256", "a".repeat(64)],
+      ]).values.evidenceSha256,
+    ).toBe("a".repeat(64));
     const refused = [
       ["publish", ...train],
       [...train],
@@ -534,6 +546,24 @@ describe("the registry and its credentials", () => {
       ["verify", ...train, "--out", "r", "--auth", "token"],
       ["stage", "--release", "r", "--auth", "token", "--out", "e"],
       ["stage", ...train, "--auth", "token", "--auth", "oidc", "--out", "e"],
+      // Earlier evidence only with the SHA-256 the earlier run's summary states, and only both.
+      ["stage", ...train, "--auth", "token", "--out", "e", "--evidence", "e"],
+      ["stage", ...train, "--auth", "token", "--out", "e", "--evidence-sha256", "a".repeat(64)],
+      [
+        "stage",
+        ...train,
+        ...[
+          "--auth",
+          "token",
+          "--out",
+          "e",
+          "--evidence",
+          "e",
+          "--evidence-sha256",
+          "A".repeat(64),
+        ],
+      ],
+      ["await", ...train, "--evidence", "e", "--out", "e", "--evidence-sha256", "a".repeat(64)],
     ];
     for (const argv of refused) {
       expect(() => parsePublishArguments(argv), argv.join(" ")).toThrow(PublicationError);
@@ -766,6 +796,41 @@ const ORDER = [
 ];
 
 describe("staging", () => {
+  it("stages nothing from earlier evidence other than the one at the SHA-256 the earlier run stated (§9)", async () => {
+    // The draft holding the evidence can be changed by anyone with Write (ADR 0108 §17): a
+    // well-formed stage ID swapped in, with the same train and digests, is refused before the
+    // train is opened or npm runs, and no evidence is written for it.
+    const directory = await mkdtemp(path.join(tmpdir(), "earlier-evidence-"));
+    try {
+      const kept =
+        '{"stagingEvidence":1,"packages":[{"stageId":"00000000-0000-4000-8000-000000000001"}]}\n';
+      const swapped = kept.replace("000000000001", "000000000002");
+      await writeFile(path.join(directory, "evidence.json"), swapped);
+      const out = path.join(directory, "out.json");
+      const refused = await execFileAsync(process.execPath, [
+        path.join(repositoryRoot, "scripts/publish-package-train.ts"),
+        ...["stage", "--release", directory, "--registry", REGISTRY, "--version", VERSION],
+        ...["--auth", "oidc", "--out", out, "--evidence", path.join(directory, "evidence.json")],
+        ...["--evidence-sha256", createHash("sha256").update(kept).digest("hex")],
+      ]).then(
+        () => ({ code: 0, stderr: "" }),
+        (error: { code: number; stderr: string }) => error,
+      );
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toMatch(
+        /The earlier evidence is not the one the earlier run kept: its SHA-256 is not the one given\. Nothing was staged\./u,
+      );
+      expect(
+        await readFile(out).then(
+          () => true,
+          () => false,
+        ),
+      ).toBe(false);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
   it("stages every package in dependency order, by absolute path, with provenance, and keeps each stage ID at once", async () => {
     const { directory, evidence, npm, options } = await stagingSetup();
     const result = await stagePackageTrain(options);
@@ -837,6 +902,53 @@ describe("staging", () => {
     expect(new Set(staged).size).toBe(9);
   });
 
+  it("records the run that staged each package, keeps it on resume, and refuses a malformed one", async () => {
+    const { directory, options, registry } = await stagingSetup();
+    const inRun = (id: string, attempt: string) => ({
+      ...options,
+      environment: { ...options.environment, GITHUB_RUN_ATTEMPT: attempt, GITHUB_RUN_ID: id },
+    });
+    const kept: StagingEvidence[] = [];
+    await stagePackageTrain({
+      ...inRun("26312671957", "1"),
+      hooks: {
+        beforeStage: (_name, index) => {
+          if (index === 2) throw new Error("runner lost");
+        },
+        evidence: (value) => void kept.push(value),
+      },
+    }).catch(() => undefined);
+    const left = kept.at(-1) as StagingEvidence;
+    expect(left.packages.map((entry) => entry.run)).toEqual([
+      { attempt: "1", id: "26312671957" },
+      { attempt: "1", id: "26312671957" },
+    ]);
+    // The first was approved meanwhile; a later run of the release stages the rest.
+    await registry.publishTrain(directory, (name) => name === "@ekklesia/contracts");
+    const resumed = await stagePackageTrain({ ...inRun("26312700000", "2"), evidence: left });
+    expect(resumed.packages.map((entry) => entry.run?.id)).toEqual([
+      "26312671957",
+      "26312671957",
+      ...ORDER.slice(2).map(() => "26312700000"),
+    ]);
+    expect(resumed.packages[0]).toMatchObject({ run: { attempt: "1" }, state: "published" });
+
+    for (const [id, attempt] of [
+      ["26312671957", undefined],
+      ["0", "1"],
+      ["12a", "1"],
+      ["1", "-1"],
+    ] as const) {
+      const environment: Record<string, string> = { PATH: process.env.PATH ?? "" };
+      if (id !== undefined) environment.GITHUB_RUN_ID = id;
+      if (attempt !== undefined) environment.GITHUB_RUN_ATTEMPT = attempt;
+      await expect(
+        stagePackageTrain({ ...options, environment }),
+        `${id} ${attempt}`,
+      ).rejects.toMatchObject({ code: "INVALID_OPTIONS" });
+    }
+  });
+
   it("stages again only a package the maintainer rejected and names", async () => {
     const { npm, options } = await stagingSetup();
     const first = await stagePackageTrain(options);
@@ -849,6 +961,47 @@ describe("staging", () => {
     expect(npm.calls().at(-1)?.argv[2]).toContain(tarballName("@ekklesia/ui", VERSION));
     expect(again.packages.at(-1)?.stageId).not.toBe(first.packages.at(-1)?.stageId);
     expect(again.packages.slice(0, 8)).toEqual(first.packages.slice(0, 8));
+  });
+
+  it("stages nothing from a run at another commit than the release's base (ADR 0108 §6)", async () => {
+    const { npm, options } = await stagingSetup();
+    const base = "b".repeat(40);
+    const other = "c".repeat(40);
+    const inActions = (commit?: string) => ({
+      ...options.environment,
+      GITHUB_ACTIONS: "true",
+      ...(commit === undefined ? {} : { GITHUB_SHA: commit }),
+    });
+    // In GitHub Actions, with provenance, the base is required and must be the run's own commit.
+    for (const [label, attempt] of [
+      ["no base", { ...options, environment: inActions(base) }],
+      ["another commit", { ...options, base, environment: inActions(other) }],
+      ["no commit", { ...options, base, environment: inActions() }],
+      ["not a commit", { ...options, base: "main", environment: inActions(base) }],
+    ] as const) {
+      await expect(stagePackageTrain(attempt), label).rejects.toMatchObject({
+        code: "INVALID_OPTIONS",
+      });
+    }
+    await expect(
+      stagePackageTrain({ ...options, base, environment: inActions(other) }),
+    ).rejects.toThrow(/not the release's base/u);
+    expect(npm.calls()).toHaveLength(0);
+
+    const staged = await stagePackageTrain({ ...options, base, environment: inActions(base) });
+    expect(staged.packages.every((entry) => entry.state === "staged")).toBe(true);
+    // A resume that has nothing left to stage signs nothing, so its commit does not matter.
+    const resumed = await stagePackageTrain({
+      ...options,
+      base,
+      environment: inActions(other),
+      evidence: staged,
+    });
+    expect(resumed.packages).toEqual(staged.packages);
+    expect(npm.calls()).toHaveLength(9);
+    // Without provenance (a disposable registry only) nothing is signed, so nothing is checked.
+    expect(stagingSourceProblem({ base, provenance: false }, inActions(other))).toBeUndefined();
+    expect(stagingSourceProblem({}, {})).toBeUndefined();
   });
 
   it("refuses evidence of another train, registry, tag or bytes, and resumes nothing from it", async () => {
@@ -892,6 +1045,24 @@ describe("staging", () => {
         ...good,
         packages: good.packages.map((entry, index) =>
           index === 0 ? { ...entry, state: "approved" } : entry,
+        ),
+      },
+      malformedRun: {
+        ...good,
+        packages: good.packages.map((entry, index) =>
+          index === 0 ? { ...entry, run: { attempt: "1", id: "1; rm -rf /" } } : entry,
+        ),
+      },
+      runWithExtraFields: {
+        ...good,
+        packages: good.packages.map((entry, index) =>
+          index === 0 ? { ...entry, run: { attempt: "1", id: "2", repository: "x/y" } } : entry,
+        ),
+      },
+      runWithoutStage: {
+        ...good,
+        packages: good.packages.map((entry, index) =>
+          index === 0 ? { ...entry, run: { attempt: "1", id: "2" }, stageId: undefined } : entry,
         ),
       },
     };
@@ -1447,9 +1618,11 @@ describe("when the real registry can be written to", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
     const publish = release.jobs.publish;
     expect(publish?.if).toContain("github.ref == 'refs/heads/main'");
-    const steps = (publish?.steps ?? []).filter((entry) =>
-      JSON.stringify(entry).includes("scripts/publish-package-train.ts"),
-    );
+    // publish stages and waits, verify reads the registry anonymously, finalize promotes: each only
+    // after publish, so only from main.
+    const steps = ["publish", "verify", "finalize"]
+      .flatMap((name) => release.jobs[name]?.steps ?? [])
+      .filter((entry) => JSON.stringify(entry).includes("scripts/publish-package-train.ts"));
     // Only the steps that stage and promote hold the stage-only token; waiting and verifying need none.
     for (const step of steps) {
       const holds = step.env?.[STAGE_TOKEN_VARIABLE];
