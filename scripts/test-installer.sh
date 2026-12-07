@@ -286,6 +286,20 @@ pass "the harness runs $(hrun docker compose version --short | head -1) against 
 hrun install -d -m 711 "$etc_root" "$state_root"
 roots_before="$(hrun stat -c '%a %U:%G %n' "$etc_root" "$state_root")"
 
+# CI only (#117): the installer's BuildKit builders pull their base images themselves, past the
+# daemon's Docker Hub mirror (scripts/ci-docker-hub-mirror.sh, which sets this). buildx reads a
+# default BuildKit configuration from the installer's BUILDX_CONFIG, `<ETC_ROOT>/.buildx`, when it
+# creates a builder, so this gives them the same mirror. Images stay pinned by digest, BuildKit falls
+# back to Docker Hub, and the installer does exactly what it does for an operator.
+if [[ -n "${EKKLESIA_TEST_REGISTRY_MIRROR:-}" ]]; then
+  [[ "$EKKLESIA_TEST_REGISTRY_MIRROR" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9](:[0-9]+)?$ ]] ||
+    fail "EKKLESIA_TEST_REGISTRY_MIRROR must be a registry host name."
+  hrun install -d -m 700 "${etc_root}/.buildx"
+  printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$EKKLESIA_TEST_REGISTRY_MIRROR" |
+    put "${etc_root}/.buildx/buildkitd.default.toml"
+  pass "the installer's builders pull Docker Hub images through ${EKKLESIA_TEST_REGISTRY_MIRROR} first (#117)"
+fi
+
 answers_for "$a" | put "${stage}/answers/a.env"
 answers_for "$b" "LIMIT_API_MEMORY=896M"$'\n' | put "${stage}/answers/b.env"
 answers_for "$c" | put "${stage}/answers/c.env"
