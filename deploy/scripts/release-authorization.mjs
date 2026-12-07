@@ -873,6 +873,22 @@ export function parseVerifyArguments(argv) {
   return options;
 }
 
+/**
+ * The command line `main` runs, read without running anything: `acquire <archive>` writes the pinned
+ * archive to that file, and `verify` takes `parseVerifyArguments`' options. Anything else is USAGE.
+ * The release workflow's tests read its own invocations with this, so a command it gives that this
+ * file no longer accepts fails before a release does.
+ */
+export function parseCommandLine(argv) {
+  if (argv[0] === "acquire" && argv.length === 2) {
+    return { command: "acquire", archive: argv[1] };
+  }
+  if (argv[0] === "verify") {
+    return { command: "verify", options: parseVerifyArguments(argv.slice(1)) };
+  }
+  throw new AuthorizationError("USAGE");
+}
+
 async function main(argv) {
   const report = (error) => {
     const code = error instanceof AuthorizationError ? error.code : "FAILED";
@@ -883,15 +899,16 @@ async function main(argv) {
     return code === "USAGE" ? 64 : 1;
   };
   try {
-    if (argv[0] === "acquire" && argv.length === 2) {
-      const archive = await acquireVerifier(argv[1]);
+    const line = parseCommandLine(argv);
+    if (line.command === "acquire") {
+      const archive = await acquireVerifier(line.archive);
       console.log(
         `verifier=gh ${VERIFIER.version}\narchive=${archive.file}\nsha256=${archive.sha256}`,
       );
       return 0;
     }
-    if (argv[0] === "verify") {
-      const verified = await verifyReleaseAuthorization(parseVerifyArguments(argv.slice(1)));
+    if (line.command === "verify") {
+      const verified = await verifyReleaseAuthorization(line.options);
       console.log(
         [
           "authorization=verified",

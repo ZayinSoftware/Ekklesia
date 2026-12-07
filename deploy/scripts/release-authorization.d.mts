@@ -157,3 +157,8 @@ export declare function parseVerifyArguments(argv: readonly string[]): {
   manifestPath: string;
   bundlePath: string;
 };
+export declare function parseCommandLine(
+  argv: readonly string[],
+):
+  | { command: "acquire"; archive: string }
+  | { command: "verify"; options: ReturnType<typeof parseVerifyArguments> };
