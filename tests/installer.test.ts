@@ -567,6 +567,35 @@ describe("a first install's checkout: verify-release, from main (ADR 0108 §18)"
   });
 });
 
+describe("what a verified release is said to be", () => {
+  it("says it for a full release and a prerelease alike, under the installer's own errexit", async () => {
+    for (const [prerelease, verifyOnly, expected] of [
+      [
+        "false",
+        "0",
+        "tag, release branch and checkout name commit c0ffee, whose only parent, ba5e, is in main's history.",
+      ],
+      ["true", "0", "is in main's history; a prerelease."],
+      ["false", "1", "its manifest, tag and release branch name commit c0ffee"],
+    ] as const) {
+      const { code, output } = await withInstaller(
+        [
+          "set -Eeuo pipefail",
+          `release_version=1.2.3 source_revision=c0ffee release_base=ba5e release_prerelease=${prerelease} verify_only=${verifyOnly}`,
+          'release_verified="$(verified_summary ZayinSoftware/Ekklesia 42)"',
+          'printf "%s\\n" "$release_verified" "AFTER"',
+        ].join("\n"),
+      );
+      expect(code, `prerelease=${prerelease}`).toBe(0);
+      expect(output).toContain(
+        "Release 1.2.3 verified: its release authorization was signed by ZayinSoftware/Ekklesia's release workflow on main (run 42)",
+      );
+      expect(output).toContain(expected);
+      expect(output).toContain("AFTER");
+    }
+  });
+});
+
 describe("the kept release verifier and trust state fail closed (ADR 0108 §18)", () => {
   const setup = [
     'etc_root="$WORK/etc" state_root="$WORK/state" instance=t',

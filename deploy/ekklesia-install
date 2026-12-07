@@ -2495,8 +2495,19 @@ verify_release_on_github() {
   4) die "release ${tag}'s base commit ${release_base} is not in main's history on GitHub; nothing was made." ;;
   *) die "release ${tag}'s history could not be read from GitHub over verified HTTPS; nothing was made." ;;
   esac
-  release_verified="Release ${release_version} verified: its release authorization was signed by $(field_of "$verified" repository)'s release workflow on main (run $(field_of "$verified" run)), and its manifest, $( ((verify_only)) && printf 'tag and release branch' || printf 'tag, release branch and checkout') name commit ${source_revision}, whose only parent, ${release_base}, is in main's history$([[ "$release_prerelease" == true ]] && printf '; a prerelease')."
+  release_verified="$(verified_summary "$(field_of "$verified" repository)" "$(field_of "$verified" run)")"
   ((verify_only)) || say "$release_verified"
+}
+
+# verified_summary <signing repository> <run>: what verify_release_on_github proved, in one sentence.
+# A function, so that whether the release is a prerelease never decides its exit status.
+verified_summary() {
+  local named="tag, release branch and checkout"
+  if ((verify_only)); then named="tag and release branch"; fi
+  printf "Release %s verified: its release authorization was signed by %s's release workflow on main (run %s), and its manifest, %s name commit %s, whose only parent, %s, is in main's history" \
+    "$release_version" "$1" "$2" "$named" "$source_revision" "$release_base"
+  if [[ "$release_prerelease" == true ]]; then printf '; a prerelease'; fi
+  printf '.'
 }
 
 # --- verify-release: a release checked out only once it verified ---------------------------------

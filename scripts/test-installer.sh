@@ -1356,8 +1356,13 @@ expect_output "verify-release" "/verified/0.9.0, at commit ${r0}. Install it wit
 hrun sh -c '[ -z "$(find "$1" -mindepth 1 -maxdepth 1 -name ".*.verifying.*")" ] &&
   [ -z "$(find "$2" -maxdepth 1 -name ".verify_release.release.*")" ] && ! test -e "$2/$4" && ! test -e "$3/$4"' \
   x "${stage}/verified" "$etc_root" "$state_root" "$r" || fail "verify-release left a working directory, or made an installation's."
+# A full release, whose verified sentence has no prerelease clause.
+installer v-verified-full 0 verify-release --release 0.9.11 --into "${stage}/verified/0.9.11" --answers "${stage}/answers/v.env"
+expect_output "verify-release of a full release" "name commit ${release_commit[0.9.11]}, whose only parent, ${github_base}, is in main's history."
+[[ "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.11" rev-parse HEAD)" == "${release_commit[0.9.11]}" ]] ||
+  fail "verify-release did not check a full release's verified commit out."
 hrun rm -rf "${stage}/verified"
-pass "verify-release checks a release out only once it verified, at the verified commit, keeping nothing of an installation; no tag, a mutable release, another trigger, a partial train, a redirecting repository, and an existing directory are refused, leaving nothing"
+pass "verify-release checks a release (a prerelease, and a full release) out only once it verified, at the verified commit, keeping nothing of an installation; no tag, a mutable release, another trigger, a partial train, a redirecting repository, and an existing directory are refused, leaving nothing"
 
 step "Release composition: release 0.9.0 installed, verified, and kept"
 at_release "$r0"
