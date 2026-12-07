@@ -143,7 +143,9 @@ describe("the schedule's answers", () => {
     const installation = await scheduled();
     const first = await installation.run(STEP);
     expect(first.code, first.output).toBe(0);
-    expect(await installation.read("etc/backup/schedule")).toBe("time=02:30\nwarn-hours=26\n");
+    expect(await installation.read("etc/backup/schedule")).toBe(
+      "time=02:30\nwarn-hours=26\ncheck=sun 04:30\n",
+    );
     expect(await installation.mode("etc/backup/schedule")).toBe("600");
     const again = await installation.run(
       `${STEP}\nprintf '%s %s' "\${answers[BACKUP_TIME]}" "\${answers[BACKUP_WARN_HOURS]}"`,
@@ -158,7 +160,9 @@ describe("the schedule's answers", () => {
     );
     expect(first.code, first.output).toBe(0);
     const now = /NOW=(\S+)/u.exec(first.output)?.[1];
-    expect(await installation.read("state/maintenance")).toBe(`backup-slot=${now}\n`);
+    expect(await installation.read("state/maintenance")).toMatch(
+      new RegExp(`^backup-slot=${now}\n`, "u"),
+    );
     expect(await installation.mode("state/maintenance")).toBe("600");
     // A later run with the same time, or another limit, leaves what the ticks recorded.
     await writeFile(
@@ -191,7 +195,9 @@ describe("the schedule's answers", () => {
       },
     });
     expect(changed.code, changed.output).toBe(0);
-    expect(await installation.read("etc/backup/schedule")).toBe("time=23:15\nwarn-hours=50\n");
+    expect(await installation.read("etc/backup/schedule")).toBe(
+      "time=23:15\nwarn-hours=50\ncheck=sun 04:30\n",
+    );
   });
 
   it("refuses a time or a limit that is not one, and either without a share", async () => {
@@ -377,7 +383,8 @@ describe("the tick", () => {
     await writeFile(path.join(installation.work, "etc", "backup", "repositories"), "data=x\n");
     await writeFile(
       path.join(installation.work, "state", "maintenance"),
-      "backup-slot=2000-01-01\n",
+      // A night since, and a weekly check not due (its own tests: installer-backup-check).
+      "backup-slot=2000-01-01\ncheck-slot=9999-12-31\n",
     );
     return installation;
   }
@@ -387,7 +394,7 @@ describe("the tick", () => {
     const first = await installation.run(TICK);
     expect(first.code, first.output).toBe(0);
     const slot = (await installation.read("state/maintenance")) ?? "";
-    expect(slot).toMatch(/^backup-slot=\d{4}-\d{2}-\d{2}\n$/u);
+    expect(slot).toMatch(/^backup-slot=\d{4}-\d{2}-\d{2}\ncheck-slot=9999-12-31\n$/u);
     expect(await installation.mode("state/maintenance")).toBe("600");
     expect(await installation.lines("runs")).toEqual(["run"]);
     const second = await installation.run(TICK);
@@ -411,7 +418,9 @@ describe("the tick", () => {
     expect(busy.code, busy.output).toBe(0);
     expect(busy.output).toContain("is busy");
     expect(await installation.exists("runs")).toBe(false);
-    expect(await installation.read("state/maintenance")).toBe("backup-slot=2000-01-01\n");
+    expect(await installation.read("state/maintenance")).toBe(
+      "backup-slot=2000-01-01\ncheck-slot=9999-12-31\n",
+    );
   });
 
   it("refuses a damaged schedule rather than guess the time, and runs nothing", async () => {
@@ -424,7 +433,9 @@ describe("the tick", () => {
     expect(result.code).not.toBe(0);
     expect(result.output).toContain("is damaged; run the installer again to rewrite it");
     expect(await installation.exists("runs")).toBe(false);
-    expect(await installation.read("state/maintenance")).toBe("backup-slot=2000-01-01\n");
+    expect(await installation.read("state/maintenance")).toBe(
+      "backup-slot=2000-01-01\ncheck-slot=9999-12-31\n",
+    );
   });
 
   it("waits, recording the slot, while the recovery keys are not enrolled yet", async () => {
@@ -433,7 +444,7 @@ describe("the tick", () => {
     expect(waiting.code, waiting.output).toBe(0);
     expect(waiting.output).toContain("waits for the installer to finish setting backups up");
     expect(await installation.exists("runs")).toBe(false);
-    expect(await installation.read("state/maintenance")).not.toBe("backup-slot=2000-01-01\n");
+    expect(await installation.read("state/maintenance")).not.toContain("backup-slot=2000-01-01");
   });
 
   it("does nothing without a share or before the schedule is set up", async () => {

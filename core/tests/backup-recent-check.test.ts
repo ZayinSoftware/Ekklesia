@@ -209,6 +209,70 @@ describe("Doctor's backup.recent", () => {
   });
 });
 
+describe("the weekly restore check, in backup.recent", () => {
+  const CHECK = "20270606T043012Z-0c0ffee1";
+  const CHECK_DONE = "2027-06-06T04:41:00Z";
+  const passed = {
+    lastCheck: { check: CHECK, result: "passed", completedAt: CHECK_DONE, run: NIGHT },
+    lastCheckPass: { check: CHECK, completedAt: CHECK_DONE, run: NIGHT },
+  };
+
+  it("reads a check, and refuses one that contradicts itself", () => {
+    expect(read(succeeded(passed))).toMatchObject({
+      kind: "read",
+      report: { backups: { runs: { lastCheck: { run: NIGHT }, lastCheckPass: { check: CHECK } } } },
+    });
+    for (const runs of [
+      succeeded({ lastCheck: { ...passed.lastCheck, result: "ok" } }),
+      succeeded({ lastCheck: passed.lastCheck }),
+      succeeded({ ...passed, lastCheck: { ...passed.lastCheck, run: undefined } }),
+      succeeded({ ...passed, lastCheckPass: { ...passed.lastCheckPass, run: EARLIER } }),
+      succeeded({ ...passed, lastCheck: { ...passed.lastCheck, reason: "x" } }),
+    ]) {
+      expect(read(JSON.parse(JSON.stringify(runs))).kind, JSON.stringify(runs)).toBe("unreadable");
+    }
+    // A failed check before any run was found names none.
+    const early = { check: CHECK, result: "failed", completedAt: CHECK_DONE };
+    expect(read(succeeded({ lastCheck: early })).kind).toBe("read");
+  });
+
+  it("passes with a recent passing check, and says so", () => {
+    const result = backupRecentCheck(read(succeeded(passed)), at(NIGHT_DONE, 2));
+    expect(result.status).toBe("pass");
+    expect(result.details).toContain(
+      `Last restore check: ${CHECK}, completed ${CHECK_DONE}: passed, run ${NIGHT} restored and its migration plan empty.`,
+    );
+  });
+
+  it("says when the first check runs, without warning before it", () => {
+    const result = backupRecentCheck(read(succeeded()), at(NIGHT_DONE, 2));
+    expect(result.status).toBe("pass");
+    expect(result.details.some((line) => line.startsWith("Restore check: none yet."))).toBe(true);
+  });
+
+  it("warns when the last check failed, or none has passed for more than eight days", () => {
+    const failedCheck = succeeded({
+      ...passed,
+      lastCheck: { check: "20270613T043000Z-0c0ffee2", result: "failed", completedAt: NIGHT_DONE },
+    });
+    expect(backupRecentCheck(read(failedCheck), at(NIGHT_DONE, 1))).toMatchObject({
+      status: "warning",
+      summary: "Last restore check failed",
+    });
+    // Backed up three hours ago; the last passing check eight days and an hour ago.
+    const recent = { run: "20270614T023000Z-00000003", completedAt: "2027-06-14T02:41:00Z" };
+    const late = succeeded({
+      ...passed,
+      last: { ...recent, result: "succeeded" },
+      lastSuccess: recent,
+    });
+    expect(backupRecentCheck(read(late), at(CHECK_DONE, 193))).toMatchObject({
+      status: "warning",
+      summary: "No restore check has passed for 193 hours (more than 192 hours)",
+    });
+  });
+});
+
 describe("the installer's own writer", () => {
   const installer = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
@@ -289,6 +353,44 @@ describe("the installer's own writer", () => {
     });
     expect(JSON.stringify(reading)).not.toContain("/var/lib");
     expect(backupRecentCheck(reading, at(NIGHT_DONE, 1)).status).toBe("warning");
+  });
+
+  it("writes the last restore check and the last that passed, never a reason", async () => {
+    const reading = await written({
+      "etc/backup/schedule": "time=02:30\nwarn-hours=26\ncheck=sun 04:30\n",
+      "state/backup-check-status": [
+        "check=20270613T043000Z-0c0ffee2",
+        "started=2027-06-13T04:30:00Z",
+        "completed=2027-06-13T04:35:00Z",
+        `run=${NIGHT}`,
+        `manifest=${"d".repeat(64)}`,
+        "result=failed",
+        "reason=the migration plan against run x is not empty (/var/lib/x).",
+        `last-pass=20270606T043012Z-0c0ffee1 2027-06-06T04:41:00Z ${EARLIER}`,
+        "",
+      ].join("\n"),
+    });
+    expect(reading).toMatchObject({
+      kind: "read",
+      report: {
+        backups: {
+          runs: {
+            lastCheck: {
+              check: "20270613T043000Z-0c0ffee2",
+              result: "failed",
+              completedAt: "2027-06-13T04:35:00Z",
+              run: NIGHT,
+            },
+            lastCheckPass: {
+              check: "20270606T043012Z-0c0ffee1",
+              completedAt: "2027-06-06T04:41:00Z",
+              run: EARLIER,
+            },
+          },
+        },
+      },
+    });
+    expect(JSON.stringify(reading)).not.toContain("/var/lib");
   });
 
   it("writes a successful run as its own last success", async () => {

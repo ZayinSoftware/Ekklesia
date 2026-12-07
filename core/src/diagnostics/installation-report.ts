@@ -182,6 +182,22 @@ export interface BackupSuccess {
   readonly completedAt: string;
 }
 
+/** A weekly restore check (ADR 0102 §11; slice S6c): the newest complete run's dump restored into
+ * a disposable PostgreSQL, with an empty migration plan against it. */
+export interface BackupCheck {
+  readonly check: string;
+  readonly result: "passed" | "failed";
+  readonly completedAt: string;
+  /** The run it checked; absent when it failed before it found one. */
+  readonly run?: string | undefined;
+}
+
+export interface BackupCheckPass {
+  readonly check: string;
+  readonly completedAt: string;
+  readonly run: string;
+}
+
 /**
  * The backup runs (ADR 0102 §11; decision B4; slice S6b), as the installer last recorded them. Only
  * identifiers, fixed words and times: a failed run's reason stays on the host, where it may name a
@@ -196,6 +212,10 @@ export interface BackupRuns {
   readonly lastSuccess?: BackupSuccess | undefined;
   /** The last run found an earlier run's staging, left by a run that was stopped, and removed it. */
   readonly stagingLeft: boolean;
+  /** The last weekly restore check; absent before the first. */
+  readonly lastCheck?: BackupCheck | undefined;
+  /** The last that passed; carried forward through checks that fail after it. */
+  readonly lastCheckPass?: BackupCheckPass | undefined;
 }
 
 export type BackupsSection =
@@ -483,7 +503,11 @@ function backupRunId(value: unknown): string {
 /** The runs, consistent with themselves as the installer writes them: a run that succeeded is the
  * last success, and only a run says it found an earlier run's staging. */
 function backupRuns(value: unknown): BackupRuns {
-  const entry = exactObject(value, ["warnAfterHours", "stagingLeft"], ["last", "lastSuccess"]);
+  const entry = exactObject(
+    value,
+    ["warnAfterHours", "stagingLeft"],
+    ["last", "lastSuccess", "lastCheck", "lastCheckPass"],
+  );
   const hours = entry.warnAfterHours;
   if (
     typeof hours !== "number" ||
@@ -518,11 +542,42 @@ function backupRuns(value: unknown): BackupRuns {
     invalid("backups");
   }
   if (entry.stagingLeft && last === undefined) invalid("backups");
+  let lastCheck: BackupCheck | undefined;
+  if (entry.lastCheck !== undefined) {
+    const check = exactObject(entry.lastCheck, ["check", "result", "completedAt"], ["run"]);
+    lastCheck = Object.freeze({
+      check: backupRunId(check.check),
+      result: oneOf(check.result, ["passed", "failed"], "backups"),
+      completedAt: backupTimestamp(check.completedAt),
+      ...(check.run === undefined ? {} : { run: backupRunId(check.run) }),
+    });
+  }
+  let lastCheckPass: BackupCheckPass | undefined;
+  if (entry.lastCheckPass !== undefined) {
+    const pass = exactObject(entry.lastCheckPass, ["check", "completedAt", "run"]);
+    lastCheckPass = Object.freeze({
+      check: backupRunId(pass.check),
+      completedAt: backupTimestamp(pass.completedAt),
+      run: backupRunId(pass.run),
+    });
+  }
+  // A check that passed checked a run, and is the last that passed.
+  if (
+    lastCheck?.result === "passed" &&
+    (lastCheck.run === undefined ||
+      lastCheckPass?.check !== lastCheck.check ||
+      lastCheckPass.completedAt !== lastCheck.completedAt ||
+      lastCheckPass.run !== lastCheck.run)
+  ) {
+    invalid("backups");
+  }
   return Object.freeze({
     warnAfterHours: hours,
     ...(last === undefined ? {} : { last }),
     ...(lastSuccess === undefined ? {} : { lastSuccess }),
     stagingLeft: entry.stagingLeft,
+    ...(lastCheck === undefined ? {} : { lastCheck }),
+    ...(lastCheckPass === undefined ? {} : { lastCheckPass }),
   });
 }
 

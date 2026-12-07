@@ -14,6 +14,8 @@ import { installationReportProblemDetails } from "./storage-encryption-check.js"
  *   nightly schedule is not set up; and when a configured report can't be used. A missing backup is
  *   a warning, never a failure: the installation still runs without one, and decision B4 asks for a
  *   warning.
+ * - **`warning`** too when the last weekly restore check failed, or none has passed for more than
+ *   {@link CHECK_WARN_HOURS} hours (slice S6c). Before the first check, it says when that runs.
  * - **`skipped`** when no report is configured, as in a manual deployment, and when backups are not
  *   configured or not reported, which `backup.storage` already warns about.
  *
@@ -37,6 +39,9 @@ const RECORDED_ONLY =
 const WHY = "`sudo deploy/ekklesia-install status` on the host says why the last run failed.";
 
 const HOUR = 60 * 60 * 1000;
+
+/** A week and a day: one missed or late weekly check is not yet a warning; a second is. */
+export const CHECK_WARN_HOURS = 8 * 24;
 
 function check(
   status: BackupRecentCheck["status"],
@@ -75,6 +80,23 @@ function runsCheck(runs: BackupRuns, now: number): BackupRecentCheck {
       ? "Last successful backup: none yet."
       : `Last successful backup: ${lastSuccess.run}, completed ${lastSuccess.completedAt}, ${hours(age)} ago.`,
   ];
+  const { lastCheck, lastCheckPass } = runs;
+  const checkAge =
+    lastCheckPass === undefined ? undefined : hoursSince(lastCheckPass.completedAt, now);
+  details.push(
+    lastCheck === undefined
+      ? "Restore check: none yet. Each week the newest complete run's database is restored into a disposable PostgreSQL, and the migration plan against it must be empty; run one now with `sudo deploy/ekklesia-install backup --check`."
+      : lastCheck.result === "passed"
+        ? `Last restore check: ${lastCheck.check}, completed ${lastCheck.completedAt}: passed, run ${lastCheck.run ?? "unknown"} restored and its migration plan empty.`
+        : `Last restore check: ${lastCheck.check}, ended ${lastCheck.completedAt}: FAILED. \`sudo deploy/ekklesia-install status\` on the host says why.`,
+  );
+  if (lastCheck !== undefined) {
+    details.push(
+      lastCheckPass === undefined || checkAge === undefined
+        ? "Last passing restore check: none yet."
+        : `Last passing restore check: ${lastCheckPass.check}, run ${lastCheckPass.run}, ${hours(checkAge)} ago.`,
+    );
+  }
   if (stagingLeft) {
     details.push(
       "The last run found what an earlier, stopped run had left in the backup staging, and removed it. Something stopped that run before it finished: the host shutting down, or the run being killed.",
@@ -99,6 +121,16 @@ function runsCheck(runs: BackupRuns, now: number): BackupRecentCheck {
   }
   if (stagingLeft) {
     return check("warning", "A backup run was stopped before it finished", details);
+  }
+  if (lastCheck?.result === "failed") {
+    return check("warning", "Last restore check failed", details);
+  }
+  if (checkAge !== undefined && checkAge > CHECK_WARN_HOURS) {
+    return check(
+      "warning",
+      `No restore check has passed for ${hours(checkAge)} (more than ${hours(CHECK_WARN_HOURS)})`,
+      details,
+    );
   }
   return check("pass", `Last backup ${hours(age)} ago, read back and checked`, details);
 }

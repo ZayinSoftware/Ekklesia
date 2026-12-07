@@ -48,7 +48,11 @@
 #   8. the nightly backup's timer (decision B4, slice S6b): the installer's own units, enabled and
 #      loaded from its files alone on real systemd; a tick starts the night's run when one is due and
 #      records it, the next finds nothing due, a tick while the instance's lock is held does nothing,
-#      a failed run leaves the service failed, and removing the units stops and removes the timer.
+#      a failed run leaves the service failed, and removing the units stops and removes the timer;
+#   9. the weekly restore check (slice S6c): `ekklesia-install backup --check` restores the newest
+#      complete run's dump into a disposable PostgreSQL of its own, as the owner role between two
+#      provisionings, finds the migration plan against it empty, records it, and leaves nothing: no
+#      container, volume, network or data, and the installation's own database as it was.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -92,6 +96,10 @@ cleanup() {
   docker volume rm ekklesia-service_postgres-data ekklesia-service_object-storage-data >/dev/null 2>&1 || true
   docker network rm ekklesia-service_data ekklesia-service_storage ekklesia-service_egress >/dev/null 2>&1 || true
   docker image rm ekklesia-service:development-0f3c2a1b >/dev/null 2>&1 || true
+  # Section 9's disposable PostgreSQL.
+  docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker rm -f >/dev/null 2>&1 || true
+  docker volume ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker volume rm >/dev/null 2>&1 || true
+  docker network ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker network rm >/dev/null 2>&1 || true
   # Section 8's timer, before anything it could start.
   for unit in /etc/systemd/system/ekklesia-*-0f3c2a1b-maintenance.timer /etc/systemd/system/ekklesia-*-0f3c2a1b-maintenance.service; do
     [[ -f "$unit" ]] || continue
@@ -597,6 +605,34 @@ installer service //127.0.0.1/backups 'remove_maintenance_units' >/dev/null 2>&1
   ! -e "$work/etc/service/backup/maintenance-units" ]] || fail "the timer's units or claim remain."
 ! systemctl is-active --quiet "${maintenance}.timer" || fail "the removed timer is still active."
 pass "removing the timer stops it and removes its units and claim"
+
+# 9. The weekly restore check (ADR 0102 §11, slice S6c), on demand. The newest complete run is the
+# tick's, section 8's: its failed run after it made no manifest. The installation's own PostgreSQL
+# is stopped (section 8), and stays so: the check never touches it.
+check_status="$work/ekklesia-backup-share/service/backup-check-status"
+installation_volume="$(docker volume inspect --format '{{.CreatedAt}}' ekklesia-service_postgres-data)"
+output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
+  fail "the restore check failed: ${output}"
+grep -qx 'result=passed' "$check_status" && grep -qx "run=${ticked}" "$check_status" ||
+  fail "the restore check is not recorded as passed for the newest complete run: $(cat "$check_status")"
+[[ "$output" == *"Restore check passed: run ${ticked}'s dump restores as the owner role, and the migration plan against it is empty."* ]] ||
+  fail "the restore check did not say what it proved: ${output}"
+[[ "$(sed -n 's/^last-pass=//p' "$check_status")" == "$(sed -n 's/^check=//p' "$check_status") "*" ${ticked}" ]] ||
+  fail "the passing check is not the last pass."
+check_label=label=com.docker.compose.project=ekklesia-service_check
+[[ -z "$(docker ps --all --quiet --filter "$check_label")" && -z "$(docker volume ls --quiet --filter "$check_label")" &&
+  -z "$(docker network ls --quiet --filter "$check_label")" ]] ||
+  fail "the check's disposable PostgreSQL left a container, volume or network behind."
+[[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the check left its data behind."
+[[ "$(docker volume inspect --format '{{.CreatedAt}}' ekklesia-service_postgres-data)" == "$installation_volume" &&
+  -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service --filter label=com.docker.compose.service=postgres)" ]] ||
+  fail "the check touched the installation's own PostgreSQL."
+for key in S3_SECRET_KEY EKKLESIA_MIGRATION_DATABASE_URL; do
+  value="$(cat "$work/etc/service/env/ekklesia.env" "$work/etc/service/env/migrations.env" | sed -n "s/^${key}=//p" | tail -n 1)"
+  value="${value#*://}" value="${value#*:}" value="${value%%@*}"
+  [[ -n "$value" && "$output" != *"$value"* ]] || fail "a credential (${key}) reached the check's output."
+done
+pass "the weekly restore check restores the newest complete run into a disposable PostgreSQL, finds its migration plan empty, records it, and leaves nothing behind"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do
