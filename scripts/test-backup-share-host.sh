@@ -171,6 +171,7 @@ installer() {
     install_id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b
     etc_root="$work/etc"; state_root="$work/ekklesia-backup-share"
     etc_directory="$etc_root/$instance"; state_directory="$state_root/$instance"
+    lock_file="$etc_root/.$instance.lock"
     scripts_directory="$(dirname -- "$5")/scripts"
     checkout="$(cd -- "$(dirname -- "$5")/.." && pwd)"
     mkdir -p "$etc_directory" "$state_directory"
