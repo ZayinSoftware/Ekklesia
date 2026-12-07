@@ -127,8 +127,8 @@ jobs:
   # itself and runs in a harness container that sees the daemon's paths (scripts/test-installer.sh).
   # The whole acceptance suite runs on every pull request, the migration-lock refusal and the
   # uninterrupted comparison install included. As one job it took 23 to 37 minutes and alone set how
-  # long CI took, so it runs as three parts at once, each on its own runner, each making every
-  # instance it uses. `installer`, below, is the required check that stands for all three.
+  # long CI took, so it runs as four parts at once, each on its own runner, each making every
+  # instance it uses. `installer`, below, is the required check that stands for all of them.
   installer-part:
     name: installer-part (${{ matrix.part }})
     needs: verify
@@ -145,6 +145,8 @@ jobs:
             key: inst-l
           - part: builder
             key: inst-b
+          - part: remote
+            key: inst-p
     env:
       # Names this leg's stacks, so its final step removes exactly these (scripts/lib/ci-project.sh).
       # Kept short: the suite's builder names contain it and may be at most 63 characters.

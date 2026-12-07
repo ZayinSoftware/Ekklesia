@@ -64,19 +64,21 @@ source "$repository_root/scripts/lib/ci-project.sh"
 # shellcheck source=scripts/lib/listing.sh
 source "$repository_root/scripts/lib/listing.sh"
 
-# The suite has three parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
+# The suite has four parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
 # and its own Docker daemon. Each part makes every instance it uses itself:
 #   lifecycle  the refusals; instance A killed at every step and re-run; B beside A; credentials and
 #              limits; discard (B and C); and the damaged installation E, with A's owner last;
-#   builder    the image builder (F and G);
+#   builder    the image builder (F and G), a proxy on this host (H and K), and an existing Cloudflare
+#              Tunnel (T and U);
+#   remote     a proxy on another machine (H, made again here when the builder part does not run);
 #   releases   the release server, release composition (R), first modules and first use (M), and
 #              networking (X, Y and M through their proxies).
 # EKKLESIA_INSTALLER_PART names one; unset, or `all`, runs every part in one run, in the order below.
 part="${EKKLESIA_INSTALLER_PART:-all}"
 case "$part" in
-all | lifecycle | builder | releases) ;;
+all | lifecycle | builder | remote | releases) ;;
 *)
-  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder or releases." >&2
+  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder, remote or releases." >&2
   exit 2
   ;;
 esac
@@ -110,6 +112,8 @@ y="${base}-y"
 # PROXY=other's two installations, on two groups (ADR 0104 §12).
 h="${base}-h"
 k="${base}-k"
+h_group=4242
+k_group=4343
 # PROXY=tunnel's two, each an existing Cloudflare Tunnel's (ADR 0113): T published, U discarded.
 t="${base}-t"
 u="${base}-u"
@@ -262,6 +266,15 @@ answers_for() { # answers_for <instance> [extra lines]
   printf 'ETC_ROOT=%s\nSTATE_ROOT=%s\nCONFIRM_MIGRATIONS=yes\n' "$etc_root" "$state_root"
   printf 'COMPOSITION=development\nBUILDER=%s\nOWNER_EMAIL=owner@%s.installer.test\n' "$builder" "$1"
   printf '%s' "${2:-}"
+}
+
+# other_answers <instance> <group> [extra lines]: PROXY=other, on the short state root.
+other_answers() {
+  answers_for "$1" "PROXY=other"$'\n'"PROXY_GROUP=$2"$'\n'"${3:-}" | sed "s#^STATE_ROOT=.*#STATE_ROOT=${short_state_root}#"
+}
+endpoint_of() { printf '%s/.routing/%s' "$short_state_root" "$1"; }
+image_of() {
+  docker image ls --filter "label=org.ekklesia.install.instance=$1" --format '{{.Repository}}:{{.Tag}}' | head -n 1
 }
 
 # The facts a re-run must leave exactly as they were. [state root]: one other than the stage's.
@@ -699,22 +712,11 @@ caddy_image="$(sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]]*\)$/\1/p' depl
 [[ "$caddy_image" == caddy:*@sha256:* ]] || fail "compose.proxy.yaml's pinned Caddy image was not found."
 # TEST-ONLY: a second kind of operator proxy, pinned here alone. The README's nginx example is this one.
 nginx_image="nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236"
-h_group=4242
-k_group=4343
 host_proxies="${project}-host-proxies"
 # Two networks for the stand-ins: the deploy smoke's sign-in check needs a client address of its own,
 # because its edge checks exhaust the sign-in limiter for theirs on purpose.
 docker network create "${label[@]}" "$host_proxies" >/dev/null || fail "the stand-ins' network could not be made."
 docker network create "${label[@]}" "${host_proxies}-s" >/dev/null || fail "the stand-ins' second network could not be made."
-
-# other_answers <instance> <group> [extra lines]: PROXY=other, on the short state root.
-other_answers() {
-  answers_for "$1" "PROXY=other"$'\n'"PROXY_GROUP=$2"$'\n'"${3:-}" | sed "s#^STATE_ROOT=.*#STATE_ROOT=${short_state_root}#"
-}
-endpoint_of() { printf '%s/.routing/%s' "$short_state_root" "$1"; }
-image_of() {
-  docker image ls --filter "label=org.ekklesia.install.instance=$1" --format '{{.Repository}}:{{.Tag}}' | head -n 1
-}
 
 # socket_get <instance> <user:group> <path>: one HTTPS request through instance's routing socket,
 # from a container running as that user and group, the installation CA trusted: the HTTP status,
@@ -1559,11 +1561,19 @@ harness_mounts=()
 pass "a tunnel installation's discard closes its path first and leaves nothing of it, never touching Cloudflare or the operator's token file; the other installations are as they were"
 
 fi # builder
-if runs_part builder; then
+if runs_part remote; then
 
 # --- Networking: a proxy on another machine (PROXY=other with PROXY_LISTEN; ADR 0104 §13, ADR 0114) --
 
 step "A proxy on another machine (ADR 0114): closed until the attended check, then only for PROXY_CLIENTS with a pinned certificate"
+# Its own part: after the builder part's sections it would not fit that part's time. When the builder
+# part has not run first, H is made here as that part makes it, with its initial owner, and nothing else
+# of that part is needed.
+if ! runs_part builder; then
+  other_answers "$h" "$h_group" | put "${stage}/answers/h.env"
+  installer_with_password h-install 0 "$(openssl rand -hex 24)" install --answers "${stage}/answers/h.env"
+  expect_output "H" "Local readiness: verified through the routing endpoint."
+fi
 # H, a PROXY=other installation from before part 2c, gains the listener. Nothing here leaves this host,
 # and no firewall is changed. CI has no second machine, so the remote proxies are stand-ins: containers
 # on H's own remote network, each holding a TEST-ONLY documentation address (192.0.2.0/24) that only
@@ -1940,7 +1950,7 @@ host_refused || fail "this host was not refused at the handshake after the liste
 docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
 pass "verify-source passing again clears the hold, and the next install run opens the listener"
 
-fi # builder
+fi # remote
 if runs_part lifecycle; then
 
 # --- Instance B beside A -------------------------------------------------------------------------

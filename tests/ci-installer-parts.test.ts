@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
- * The installer suite (scripts/test-installer.sh) runs in CI as three parts at once, one
+ * The installer suite (scripts/test-installer.sh) runs in CI as four parts at once, one
  * `installer-part` job each: as one job it took 23 to 37 minutes and alone set how long CI took.
  * Branch protection still requires one check, `installer`, which passes only when every part has.
  * What must hold: every section of the suite runs in exactly one part, the parts the workflow runs
@@ -31,7 +31,7 @@ const workflow = async () =>
   (parse(await read(".github/workflows/ci.yml")) as { jobs: Record<string, Job> }).jobs;
 const script = () => read("scripts/test-installer.sh");
 
-const PARTS = ["lifecycle", "builder", "releases"];
+const PARTS = ["lifecycle", "builder", "remote", "releases"];
 
 /** Each `step` title of the script, with the part whose block it is in (undefined: in none). */
 function stepsByPart(text: string): { title: string; part: string | undefined }[] {
@@ -58,7 +58,7 @@ describe("the installer suite's parts", () => {
   it("are the parts the script accepts, and it runs every part without one named", async () => {
     const text = await script();
     expect(text).toContain('part="${EKKLESIA_INSTALLER_PART:-all}"');
-    expect(text).toContain("all | lifecycle | builder | releases) ;;");
+    expect(text).toContain("all | lifecycle | builder | remote | releases) ;;");
     expect(text).toContain('runs_part() { [[ "$part" == all || "$part" == "$1" ]]; }');
   });
 
@@ -68,7 +68,7 @@ describe("the installer suite's parts", () => {
       title: "Building the harness and staging the commit under test",
       part: undefined,
     });
-    // A section outside every block would run in all three parts, without the instances it needs.
+    // A section outside every block would run in every part, without the instances it needs.
     for (const { title, part } of steps.slice(1)) expect(PARTS, title).toContain(part);
     for (const part of PARTS) {
       expect(
@@ -91,6 +91,8 @@ describe("the installer suite's parts", () => {
     expect(partOf("Networking:")).toBe("releases");
     // Its own two installations, in the part with the fewest minutes (ADR 0104 §12, S3a part 2a).
     expect(partOf("A proxy on this host (PROXY=other)")).toBe("builder");
+    // Its own part, since the builder part's sections leave no time for it; it makes H again there.
+    expect(partOf("A proxy on another machine")).toBe("remote");
   });
 
   it("are the parts the workflow runs, one leg each, every leg to completion", async () => {
