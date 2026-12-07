@@ -2,7 +2,8 @@
 
 - Status: **Proposed** (2026-12-06). It records the maintainer's decisions D1–D8 of 2026-12-06, which
   approved this design with the clarifications quoted in each section. It also records his
-  clarification of D2 the same day: a private CA for browsers (§3a). It becomes Accepted when the
+  clarification of D2 the same day: a private CA for browsers (§3a), whose setting name,
+  `CERTIFICATES=private-ca`, he approved on 2026-12-07. It becomes Accepted when the
   maintainer approves the pull request that records it.
   - D4 of 2026-12-05 gave certificate management and DNS-01 an ADR of their own, outside ADR 0104.
   - Design only. No certificate request to a real CA, and no DNS change.
@@ -165,8 +166,8 @@ host.
 > certificate modes. Internal service certificates remain separate from browser-facing public
 > certificates."
 
-**The mode, chosen explicitly.** `CERTIFICATES` takes a third value, **`private-ca`** (the name is
-for the maintainer's approval).
+**The mode, chosen explicitly.** `CERTIFICATES` takes a third value, **`private-ca`**, the name the
+maintainer approved on 2026-12-07.
 - It is valid only with `PRIVATE=yes`. A public path keeps publicly trusted certificates.
 - Like every networking answer it is recorded, and a run that names another mode is refused.
 - There is no fallback between modes in either direction. An unreachable CA or DNS provider never
