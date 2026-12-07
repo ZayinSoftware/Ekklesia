@@ -897,12 +897,17 @@ describe("the gate's watchdog, lease-enforcer.sh (ADR 0113 §5)", () => {
     const { child, exited } = run([heartbeat, "200", ...beating(heartbeat, 60)]);
     await until(async () => (await readFile(heartbeat, "utf8").catch(() => "")) !== "", 3_000);
     await new Promise((resolve) => setTimeout(resolve, 1_000));
-    // The enforcer's child: the beating process.
-    const pid = Number(
-      (await readFile(`/proc/${child.pid}/task/${child.pid}/children`, "utf8"))
-        .trim()
-        .split(/\s+/u)[0],
+    // The enforcer's child: the beating process, by its command line (not the enforcer's `sleep`).
+    const children = (await readFile(`/proc/${child.pid}/task/${child.pid}/children`, "utf8"))
+      .trim()
+      .split(/\s+/u)
+      .map(Number);
+    const commands = await Promise.all(
+      children.map((id) => readFile(`/proc/${id}/cmdline`, "utf8").catch(() => "")),
     );
+    const pid =
+      children[commands.findIndex((command) => command.startsWith(`${process.execPath}\0`))];
+    expect(pid).toBeGreaterThan(0);
     process.kill(pid, "SIGSTOP");
     const stopped = performance.now();
     const { code, at } = await exited;
@@ -911,9 +916,12 @@ describe("the gate's watchdog, lease-enforcer.sh (ADR 0113 §5)", () => {
     );
     expect(code).toBe(70);
     expect(at - stopped).toBeLessThanOrEqual(3_000);
-    // Gone, or a zombie waiting to be reaped: never running again.
-    const state = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => "");
-    expect(state === "" || / Z /u.test(state)).toBe(true);
+    // Gone, or a zombie waiting to be reaped, at once: never running again. The kernel finishes a
+    // SIGKILL asynchronously, so the enforcer can exit a moment before its child has.
+    await until(async () => {
+      const state = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => "");
+      return state === "" || / Z /u.test(state);
+    }, 1_000);
   });
 
   it("kills the real gate when its event loop stops", async () => {
