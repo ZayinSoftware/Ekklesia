@@ -780,7 +780,10 @@ holds every other installation secret, which is why its recovery key R is kept o
 `<STATE_ROOT>/<instance>/backup-staging/<run>/`, root's, mode 700, in the instance's own data
 directory, so it is on the storage that storage encryption reports. It is removed when the run ends,
 whether it succeeded or not; one a crashed run left is removed by the next run, which says so and
-records it.
+records it. Staged files keep their owners and modes (the database's TLS key is PostgreSQL's, for
+example), and the snapshot records them, so a restore puts each back as it was; the job's container
+is given one capability, `DAC_READ_SEARCH`, to read them, and sees nothing of the host but its
+read-only mounts.
 
 **Consistency.** The dump is one consistent snapshot of the database; the objects, module storage
 and configuration are copied after it. An object deleted in between can be named by a restored row

@@ -312,6 +312,8 @@ describe("the backup service (ADR 0102 §11, §12)", () => {
       expect(service.build, name).toBeUndefined();
       expect(service.read_only, name).toBe(true);
       expect(service.cap_drop, name).toEqual(["ALL"]);
+      // The job alone reads files other users own, as it stages them (below); nothing else is added.
+      expect(service.cap_add, name).toEqual(name === "job" ? ["DAC_READ_SEARCH"] : undefined);
       expect(service.security_opt, name).toContain("no-new-privileges:true");
       expect(service.network_mode, name).toBeUndefined();
     }

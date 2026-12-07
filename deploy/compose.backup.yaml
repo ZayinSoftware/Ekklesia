@@ -116,8 +116,16 @@ services:
   # installation's database network, as the read-only backup role, over TLS verified against the
   # installation CA; that role's password goes from its env file into the container's memory-backed
   # /tmp as a password file, and is never an argument or an environment variable.
+  #
+  # One capability, DAC_READ_SEARCH: the files it backs up keep their owners (the database's TLS key
+  # is PostgreSQL's uid's, object storage's and Dashboard mail's settings the image user's, each mode
+  # 600), and without it root in this container could not read them. It reads, through that, only what
+  # it is given: the run's staging and module storage, each bind-mounted read-only, and its own
+  # credentials. The snapshot keeps every owner and mode, so a restore puts each back as it was.
   job:
     <<: *backup-hardening
+    cap_add:
+      - DAC_READ_SEARCH
     image: ${EKKLESIA_BACKUP_JOB_IMAGE:?the pinned PostgreSQL image}
     profiles:
       - job
