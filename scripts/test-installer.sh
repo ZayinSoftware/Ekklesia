@@ -1318,11 +1318,13 @@ t_measure() {
   [[ "$from" == reopens || "$from" == restarts ]] || t_refuses || fail "${name}: T's gate admitted a new connection."
   echo "$took"
 }
-# t_close <script>: as root, on T's state directory ($1) and a place to keep what it moves ($2); then
-# the moment it was done.
+# t_close <script>: as root, on T's state directory ($1) and a place to keep what it moves ($2). Prints
+# the moment just before the script ran, read by the same shell from the system clock the holder's
+# node reads, so the bound is counted from no later than the closing. Read after the harness's
+# container ended, it came after a gate quick enough to end the connections first (-5 ms).
 t_close() {
-  hrun bash -c "$1" close "$t_state" "${stage}/t-saved" || return 1
-  date +%s%3N
+  hrun bash -c 'script="$1"; shift; at="${EPOCHREALTIME//[!0-9]/}"; eval "$script" || exit 1; echo "$((at / 1000))"' \
+    close "$1" "$t_state" "${stage}/t-saved"
 }
 t_wait_open "before the closings"
 took="$(t_measure "the fence written" 2000 closed t_close 'printf "fenced TEST-ONLY" >"$1/fence"')"
