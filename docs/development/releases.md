@@ -574,9 +574,23 @@ The version is then recorded `unavailable`: one line,
 deprecated, unpublished, signed again or tagged again, and the next version ships as usual. Its
 authorization stays as it was, and no installer can install the version.
 
-That record is checked with the release authorization verifier, which the release tooling does not
-have yet. Until it does, the workflow refuses an `unavailable` record, so releases stay stopped
-rather than let anything through. Publishing stays disabled until then too.
+Every run that reads the record (`plan`, `record` and `abandon`) checks an `unavailable` line
+against the evidence, and the record resolves nothing until every check passes:
+
+- `main` holds `.github/release-authorizations/v<version>.sigstore.json`, and it verifies with the
+  pinned verifier, as an installer verifies an authorization, over the release manifest the line
+  names. Only the checks that need the release's other files are left out. The run fetches the
+  verifier at its pin, and the verifier reaches only Sigstore's TUF origin (ADR 0115).
+- That release manifest is read by its SHA-256 from the copy kept on
+  `release-authorization/v<version>`, or from a draft of the version. Its digest is the line's, so
+  where it comes from changes nothing. If neither holds it, the record is refused.
+- The manifest's packages are the recorded version, and each one on npm has the sha512 it names.
+- No published release names the tag. If one appears, every run stops until the maintainer has
+  looked at it.
+
+Once it verifies, the version no longer stops other versions, and it is spent: `plan`, `record`,
+`authorize` and `finalize` refuse it. `abandon` checks the record the same way, then deletes a
+leftover draft and nothing else: no package is deprecated and nothing is named to reject on npm.
 
 ### Credentials
 
