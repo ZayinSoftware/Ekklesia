@@ -5352,15 +5352,18 @@ backup_run() {
 }
 
 command_backup() {
-  local run started status=0 leftover="" directory reason result completed manifest="" database files
   require_root
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   take_lock
-  backup_configured && [[ -f "$(backup_repositories_file)" ]] ||
-    die "backups are not configured for instance ${instance} (BACKUP_SHARE=later); an install run with a share configures them."
-  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  backup_now || exit 1
+}
+
+# backup_ready: what a run needs before it stages anything: the job set up, the recovery keys
+# enrolled, the share mounted with encryption required, the backup service up, and object storage
+# running with the backup's identity. Inside the run, so a failure here is recorded as the run's.
+backup_ready() {
   [[ -n "$(step_recorded_inputs backup-job 2>/dev/null || true)" && -f "$(backup_overlay_file)" ]] ||
     die "the backup job is not set up yet: run the installer first."
   backup_recovery_enrolled ||
@@ -5375,19 +5378,23 @@ command_backup() {
   backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" rest-server >/dev/null 2>&1 ||
     die "the backup service did not start; nothing was backed up."
   verify_backup_job || die "object storage is not running with the backup's storage identity: run the installer first."
+}
 
-  ensure_directory 700 root:root "$(backup_staging_root)"
-  for directory in "$(backup_staging_root)"/*; do
-    [[ -e "$directory" ]] || continue
-    leftover+="${leftover:+ }${directory##*/}"
-    rm -rf -- "${directory:?}"
-  done
-  [[ -z "$leftover" ]] || note "removed the staging a crashed run left behind: ${leftover}."
+# backup_now: one run, the instance's lock already held. Whatever happens after backups are found
+# configured, the run's result goes to the status file, with the last successful run carried forward.
+backup_now() {
+  local run started status=0 leftover="" directory reason result completed manifest="" database files
+  local last_success staging_root
+  backup_configured && [[ -f "$(backup_repositories_file)" ]] ||
+    die "backups are not configured for instance ${instance} (BACKUP_SHARE=later); an install run with a share configures them."
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  staging_root="$(backup_staging_root)"
+  last_success="$(marker_get "$(backup_status_file)" last-success)"
   run="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  install -d -m 700 -o root -g root -- "$(backup_staging_root)/${run}"
-  reason="$(backup_staging_root)/.${run}.reason"
-  result="$(backup_staging_root)/.${run}.result"
+  # Beside the state directory's other files until staging exists: root's, read by nothing else.
+  reason="${state_directory}/.backup-${run}.reason"
+  result="${state_directory}/.backup-${run}.result"
   # In a subshell of its own, so whatever stops it, staging is removed and the result recorded.
   (
     die() {
@@ -5395,12 +5402,26 @@ command_backup() {
       printf 'ekklesia-install: %s\n' "$*" >&2
       exit 1
     }
-    backup_run "$run" "$started" "$(backup_staging_root)/${run}" "$result"
+    backup_ready
+    ensure_directory 700 root:root "$staging_root"
+    for directory in "$staging_root"/*; do
+      [[ -e "$directory" ]] || continue
+      leftover+="${leftover:+ }${directory##*/}"
+      rm -rf -- "${directory:?}"
+    done
+    if [[ -n "$leftover" ]]; then
+      note "removed the staging a crashed run left behind: ${leftover}."
+      printf '%s' "$leftover" >"${result}.leftover"
+    fi
+    install -d -m 700 -o root -g root -- "${staging_root}/${run}"
+    backup_run "$run" "$started" "${staging_root}/${run}" "$result"
   ) || status=$?
-  rm -rf -- "${state_directory:?}/backup-staging/${run:?}"
+  rm -rf -- "${staging_root:?}/${run:?}"
   completed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   [[ ! -f "$result" ]] || read -r manifest database files <"$result" || true
+  [[ ! -f "${result}.leftover" ]] || leftover="$(cat -- "${result}.leftover")"
   [[ "$manifest" =~ ^[0-9a-f]{64}$ ]] || ((status != 0)) || status=1
+  ((status != 0)) || last_success="${run} ${completed}"
   {
     printf 'run=%s\nkind=online\nstarted=%s\ncompleted=%s\n' "$run" "$started" "$completed"
     if ((status == 0)); then
@@ -5413,9 +5434,10 @@ command_backup() {
       fi
     fi
     [[ -z "$leftover" ]] || printf 'staging-left=%s\n' "$leftover"
+    [[ -z "$last_success" ]] || printf 'last-success=%s\n' "$last_success"
   } | write_file "$(backup_status_file)" 600 root:root
-  rm -f -- "$reason" "$result"
-  ((status == 0)) || exit 1
+  rm -f -- "$reason" "$result" "${result}.leftover"
+  ((status == 0)) || return 1
   say "Backed up: run ${run}, complete and checked (manifest ${manifest:0:8})."
 }
 

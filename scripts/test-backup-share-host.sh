@@ -517,6 +517,7 @@ grep -qx 'result=failed' "$status_file" && grep -q '^reason=the database could n
   fail "the failed run is not recorded as failed, with why: $(cat "$status_file")"
 [[ "$failed_run" != "$run" && -z "$(ls -A "$work/ekklesia-backup-share/service/backup-staging")" ]] ||
   fail "the failed run was not recorded as its own, or left its staging."
+[[ "$(sed -n 's/^last-success=//p' "$status_file")" == "${run} "* ]] || fail "the last successful run was not carried forward."
 [[ "$(installer service //127.0.0.1/backups "restic_run data snapshots --json --quiet --tag ekklesia-run=${failed_run}" 2>/dev/null | jq length)" == 0 ]] ||
   fail "a failed run left a snapshot."
 pass "a run whose database cannot be read fails, is recorded as failed with why, removes its staging, and leaves no snapshot"

@@ -761,8 +761,9 @@ has three parts, each a restic snapshot tagged `ekklesia-run=<run>` and `ekklesi
    incomplete,** and is never a restore source.
 
 Then `restic check` checks the repository's structure. The result goes to
-`<STATE_ROOT>/<instance>/backup-status`, a failed run's with its reason. **A failed run never stops
-the installation.**
+`<STATE_ROOT>/<instance>/backup-status`, a failed run's with its reason, including a run that could
+not start (the share not mounted with encryption, the backup service down), and with the last
+successful run carried forward. **A failed run never stops the installation.**
 
 **What the configuration part holds** (`<ETC_ROOT>/<instance>/`): the env files (`ekklesia`,
 `audit`, `backup`, `migrations`, `postgres`, `object-storage`), `compose.env`, `resources.yaml`,

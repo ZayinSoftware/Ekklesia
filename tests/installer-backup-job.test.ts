@@ -332,7 +332,7 @@ describe("a backup run", () => {
         async () => {},
       ],
     ];
-    for (const [override, reason, prepare] of cases) {
+    for (const [index, [override, reason, prepare]] of cases.entries()) {
       const installation = await configured();
       await prepare(installation);
       const result = await installation.run(`${STUBS}\n${override}\ncommand_backup`);
@@ -340,6 +340,34 @@ describe("a backup run", () => {
       expect(result.output).toContain(reason);
       expect(await installation.exists("order"), reason).toBe(false);
       expect(await installation.exists("state/backup-staging"), reason).toBe(false);
+      // Once backups are configured, a run that cannot start is still a run: recorded, with why.
+      if (index === 0) {
+        expect(await installation.exists("state/backup-status"), reason).toBe(false);
+      } else {
+        const recorded = await status(installation);
+        expect(recorded.result, reason).toBe("failed");
+        expect(recorded.reason, reason).toContain(reason);
+      }
+      expect(
+        (await readdir(path.join(installation.work, "state"))).filter((name) =>
+          name.startsWith(".backup-"),
+        ),
+        reason,
+      ).toEqual([]);
+    }
+  });
+
+  it("carries the last successful run forward through the runs that fail after it", async () => {
+    const installation = await configured();
+    expect((await backup(installation)).code).toBe(0);
+    const succeeded = await status(installation);
+    expect(succeeded["last-success"]).toBe(`${succeeded.run} ${succeeded.completed}`);
+    for (const part of ["database", "check"]) {
+      expect((await backup(installation, part)).code, part).toBe(1);
+      const failed = await status(installation);
+      expect(failed.result, part).toBe("failed");
+      expect(failed.run, part).not.toBe(succeeded.run);
+      expect(failed["last-success"], part).toBe(succeeded["last-success"]);
     }
   });
 });
