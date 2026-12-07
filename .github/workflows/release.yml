@@ -93,6 +93,11 @@ on:
         required: false
         default: false
         type: boolean
+      evidence_sha256:
+        description: Staging evidence, when running again after packages were staged (the last SHA-256 the earlier run's summary states for it)
+        required: false
+        default: ""
+        type: string
 
 permissions: {}
 
@@ -273,10 +278,13 @@ jobs:
         run: node scripts/release.ts record
 
       # The staging evidence lives in the draft release (§9), so a new run resumes where the last
-      # one stopped instead of staging anything twice.
+      # one stopped instead of staging anything twice. Anyone with Write can change the draft, so its
+      # evidence is used only at the SHA-256 the maintainer gives from the earlier run's summary,
+      # which only that run wrote; without it, or at other bytes, nothing is staged.
       - name: Restore the staging evidence
         env:
           RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
+          EARLIER_EVIDENCE_SHA256: ${{ inputs.evidence_sha256 }}
         run: node scripts/release.ts evidence pull --out staging-evidence.json
 
       # Staged publishing (§5 to §9). The tool validates the whole train against its manifest, that
@@ -286,6 +294,7 @@ jobs:
       - name: Stage the packages
         env:
           NPM_STAGE_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+          EARLIER_EVIDENCE_SHA256: ${{ inputs.evidence_sha256 }}
         run: |
           train=(
             --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)"
@@ -297,7 +306,9 @@ jobs:
           # The first publication holds the stage-only token; every later one uses trusted publishing.
           if [ -n "$NPM_STAGE_TOKEN" ]; then auth=(--auth token); else auth=(--auth oidc); fi
           earlier=()
-          if [ -f staging-evidence.json ]; then earlier=(--evidence staging-evidence.json); fi
+          if [ -f staging-evidence.json ]; then
+            earlier=(--evidence staging-evidence.json --evidence-sha256 "$EARLIER_EVIDENCE_SHA256")
+          fi
           node scripts/publish-package-train.ts stage "${train[@]}" "${auth[@]}" "${earlier[@]}" \
             --out staging-evidence.json
 
@@ -378,6 +389,7 @@ jobs:
         run: |
           echo "The release did not finish. Nothing was overwritten or deleted."
           echo "Run Release Ekklesia again with the same version: it verifies what exists and resumes."
+          echo "If packages were staged, set Staging evidence to the last SHA-256 this run's summary states for it."
           echo "See docs/development/releases.md, 'When a release fails'."
 
   abandon:

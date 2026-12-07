@@ -6,11 +6,13 @@
 // Verdaccio keeps every version for the whole suite, as npm's registry does, so each scenario
 // publishes a train of its own version, in an order that keeps `latest` meaningful.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { inspectStaged, maintainerNpm, RELEASE_REPOSITORY } from "../scripts/inspect-staged.ts";
 import { FakeGitHub } from "../scripts/lib/fake-github/server.ts";
 import { NpmStagingShim } from "../scripts/lib/npm-staging/shim.ts";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
@@ -31,6 +33,13 @@ import {
   stagePackageTrain,
   verifyPackageTrain,
 } from "../scripts/publish-package-train.ts";
+import {
+  checkProvenance,
+  EKKLESIA_RELEASE_IDENTITY,
+  npmRoot,
+  pinnedSigstore,
+  SLSA_PROVENANCE_V1,
+} from "../scripts/verify-provenance.ts";
 import { writeReleaseDirectory } from "./package-train-fixture.ts";
 
 const execFileAsync = promisify(execFile);
@@ -597,5 +606,250 @@ describe("the release workflow's own invocation", () => {
     ]);
     expect(promoted.code).toBe(64);
     expect(promoted.stderr).toContain("is not a release version");
+  });
+});
+
+describe("the maintainer's attended inspection (ADR 0108 §9)", () => {
+  // Staged as a later release is: by the release job's trusted publishing (the bootstrap token is
+  // revoked above).
+  beforeAll(() => {
+    for (const name of NAMES) {
+      shim.setTrustedPublisher(name, {
+        environment: "release",
+        repository: REPOSITORY,
+        workflow: "release.yml",
+      });
+    }
+  });
+
+  /** npm as the maintainer, signed in to the registry with their own configuration. */
+  async function maintainerSession() {
+    const home = await temporary("ekklesia-maintainer-");
+    const url = new URL(registry);
+    await writeFile(
+      path.join(home, ".npmrc"),
+      `registry=${registry}\n//${url.host}${url.pathname}:_authToken=${maintainer.token}\n`,
+    );
+    return maintainerNpm(npmCli, { HOME: home, PATH: process.env.PATH ?? "" });
+  }
+
+  it("lists and downloads with the real npm, says what to approve or reject, and decides nothing", async () => {
+    const version = "1.4.0";
+    const directory = await syntheticTrain(version);
+    const evidence = await stage(directory, version, {
+      auth: { kind: "oidc" } as NpmAuth,
+      environment: releaseJob(),
+    });
+    const npm = await maintainerSession();
+    const before = writes();
+    const train = await loadReleaseTrain(directory, { revision: REVISION, version });
+    // The release manifest the run sealed, and the evidence it kept, each with the SHA-256 the run's
+    // summary states for it. The shim stands in for npm, which only a test may name.
+    const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    const manifest = Buffer.from(
+      `${JSON.stringify({
+        assets: [{ name: "ekklesia-package-train.json", sha256: train.manifestSha256, size: 1 }],
+        base: "0".repeat(40),
+        commit: REVISION,
+        main: { ci: {}, rules: [{ type: "pull_request" }] },
+        packages: train.packages.map((local) => ({
+          integrity: local.entry.integrity,
+          name: local.entry.name,
+          version,
+        })),
+        prerelease: false,
+        releaseManifest: 1,
+        repository: RELEASE_REPOSITORY,
+        tag: `v${version}`,
+        version,
+      })}\n`,
+    );
+    const inspect = (kept: unknown, options: { session?: typeof npm } = {}) => {
+      const bytes = Buffer.from(`${JSON.stringify(kept)}\n`);
+      return inspectStaged({
+        evidence: bytes,
+        evidenceSha256: sha256(bytes),
+        manifest,
+        manifestSha256: sha256(manifest),
+        npm: options.session ?? npm,
+        registry,
+      });
+    };
+
+    const inspection = await inspect(evidence);
+    expect(inspection.clean).toBe(true);
+    expect(inspection.submissions.map((entry) => [entry.name, entry.verdict]).sort()).toEqual(
+      NAMES.map((name) => [name, "approve"]).sort(),
+    );
+    for (const entry of inspection.submissions) {
+      const local = train.packages.find((candidate) => candidate.entry.name === entry.name);
+      expect(entry.integrity, entry.name).toBe(local?.entry.integrity);
+    }
+    // Inspection wrote nothing: no approval, no rejection.
+    expect(writes()).toBe(before);
+
+    // Evidence that names another stage for a package: the real submission says to reject, and
+    // the recorded one is not pending. A rejected submission is no longer pending either.
+    const contracts = evidence.packages.find((entry) => entry.name === "@ekklesia/contracts");
+    const otherStage = {
+      ...evidence,
+      packages: evidence.packages.map((entry) =>
+        entry.name === "@ekklesia/contracts"
+          ? { ...entry, stageId: "00000000-0000-4000-8000-000000000000" }
+          : entry,
+      ),
+    };
+    const unrecorded = await inspect(otherStage);
+    expect(unrecorded.clean).toBe(false);
+    expect(unrecorded.submissions.find((entry) => entry.id === contracts?.stageId)?.verdict).toBe(
+      "reject",
+    );
+    expect(unrecorded.notPending).toEqual(["@ekklesia/contracts"]);
+    // Evidence that records other bytes than the sealed ones is refused outright.
+    const tampered = {
+      ...evidence,
+      packages: evidence.packages.map((entry) =>
+        entry.name === "@ekklesia/contracts"
+          ? {
+              ...entry,
+              integrity: (train.packages[1] as { entry: { integrity: string } }).entry.integrity,
+            }
+          : entry,
+      ),
+    };
+    await expect(inspect(tampered)).rejects.toMatchObject({ code: "INVALID_EVIDENCE" });
+    const ui = evidence.packages.find((entry) => entry.name === "@ekklesia/ui");
+    expect(await decide(ui?.stageId as string, "reject")).toBe(200);
+    const afterReject = await inspect(evidence);
+    expect(afterReject.notPending).toEqual(["@ekklesia/ui"]);
+    expect(afterReject.clean).toBe(false);
+
+    // Signed out, it says to sign in, and still decides nothing.
+    const signedOut = maintainerNpm(npmCli, {
+      HOME: await temporary("ekklesia-signed-out-"),
+      PATH: process.env.PATH ?? "",
+    });
+    await expect(inspect(evidence, { session: signedOut })).rejects.toThrow(/npm login/u);
+
+    for (const entry of evidence.packages) {
+      if (entry.name !== "@ekklesia/ui") await decide(entry.stageId as string, "reject");
+    }
+  });
+});
+
+describe("npm provenance, verified with the Sigstore libraries inside the pinned npm (ADR 0108 §6)", () => {
+  /** A real bundle npm made: sigstore@4.1.1, signed by the sigstore/sigstore-js release workflow. */
+  const SIGSTORE_JS = {
+    ownerId: "71096353",
+    ref: "refs/heads/main",
+    repository: "sigstore/sigstore-js",
+    repositoryId: "495574555",
+    runner: "github-hosted",
+    server: "https://github.com",
+    trigger: "push",
+    workflowPath: ".github/workflows/release.yml",
+  };
+  const BUILD = {
+    commit: "c1dc7d4778a450787fc72b083f2490ad02b714c6",
+    identity: SIGSTORE_JS,
+    run: { attempt: "1", id: "26312671957" },
+  };
+  const NPMJS = "https://registry.npmjs.org/";
+
+  async function fixture() {
+    return JSON.parse(
+      await readFile(path.resolve("tests/fixtures/provenance/sigstore-4.1.1.json"), "utf8"),
+    ) as { name: string; version: string; dist: Record<string, unknown>; attestations: unknown };
+  }
+
+  /** The trust root the pinned npm embeds for Sigstore's public-good instance. */
+  async function embeddedTrustedRoot(): Promise<unknown> {
+    const seeds = JSON.parse(
+      await readFile(path.join(npmRoot(npmCli), "node_modules/@sigstore/tuf/seeds.json"), "utf8"),
+    ) as Record<string, { targets: Record<string, string> }>;
+    const target = seeds["https://tuf-repo-cdn.sigstore.dev"]?.targets["trusted_root.json"];
+    return JSON.parse(Buffer.from(target as string, "base64").toString("utf8"));
+  }
+
+  async function check(
+    change: {
+      build?: typeof BUILD;
+      attestations?: (document: {
+        attestations: { predicateType: string; bundle: Record<string, unknown> }[];
+      }) => void;
+      trustedRoot?: (root: Record<string, unknown>) => void;
+    } = {},
+  ) {
+    const data = await fixture();
+    const attestations = structuredClone(data.attestations) as {
+      attestations: { predicateType: string; bundle: Record<string, unknown> }[];
+    };
+    change.attestations?.(attestations);
+    const trustedRoot = (await embeddedTrustedRoot()) as Record<string, unknown>;
+    change.trustedRoot?.(trustedRoot);
+    const verifier = await pinnedSigstore(npmCli, { kind: "fixed", trustedRoot });
+    return checkProvenance({
+      attestations,
+      build: change.build ?? BUILD,
+      registry: NPMJS,
+      subject: { integrity: String(data.dist.integrity), name: data.name, version: data.version },
+      verifier,
+      version: { dist: data.dist },
+    });
+  }
+
+  const provenanceOf = (document: {
+    attestations: { predicateType: string; bundle: Record<string, unknown> }[];
+  }) =>
+    document.attestations.find((entry) => entry.predicateType === SLSA_PROVENANCE_V1)?.bundle as {
+      dsseEnvelope: { payload: string; signatures: { sig: string }[] };
+    };
+
+  it("verifies a bundle npm made: signature, certificate chain and SCT, transparency log, identity and statement", async () => {
+    const result = await check();
+    expect(result.predicateType).toBe(SLSA_PROVENANCE_V1);
+    expect(result.bundleSha256).toMatch(/^[0-9a-f]{64}$/u);
+    expect(result.transparencyLogIndex).toMatch(/^\d+$/u);
+  });
+
+  it("refuses it for Ekklesia's release, another run, a changed statement, a changed signature, or another trust root", async () => {
+    const refusals: Record<string, Parameters<typeof check>[0]> = {
+      "Ekklesia's identity": {
+        build: { ...BUILD, identity: { ...EKKLESIA_RELEASE_IDENTITY } as typeof SIGSTORE_JS },
+      },
+      "another run attempt": { build: { ...BUILD, run: { attempt: "2", id: BUILD.run.id } } },
+      "another base commit": { build: { ...BUILD, commit: "0".repeat(40) } },
+      "a changed statement": {
+        attestations: (document) => {
+          const bundle = provenanceOf(document);
+          const statement = JSON.parse(
+            Buffer.from(bundle.dsseEnvelope.payload, "base64").toString(),
+          );
+          statement.predicate.runDetails.metadata.invocationId += "0";
+          bundle.dsseEnvelope.payload = Buffer.from(JSON.stringify(statement)).toString("base64");
+        },
+      },
+      "a changed signature": {
+        attestations: (document) => {
+          const signature = provenanceOf(document).dsseEnvelope.signatures[0] as { sig: string };
+          const bytes = Buffer.from(signature.sig, "base64");
+          bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 1;
+          signature.sig = bytes.toString("base64");
+        },
+      },
+      "a trust root without Sigstore's transparency log": {
+        trustedRoot: (root) => {
+          root.tlogs = [];
+        },
+      },
+      "a trust root without Sigstore's certificate authority": {
+        trustedRoot: (root) => {
+          root.certificateAuthorities = [];
+        },
+      },
+    };
+    for (const [label, change] of Object.entries(refusals)) {
+      await expect(check(change), label).rejects.toMatchObject({ code: "PROVENANCE_FAILED" });
+    }
   });
 });

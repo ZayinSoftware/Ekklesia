@@ -161,6 +161,9 @@ async function newRun(version: string, inputs: Record<string, string> = {}): Pro
   };
 }
 
+/** The run's summary, which only the run writes and the maintainer reads. */
+const summaryOf = (workflow: WorkflowRun) => path.join(work, `summary-${workflow.runId}.md`);
+
 function releaseEnvironment(
   workflow: WorkflowRun,
   token: string | undefined,
@@ -168,6 +171,7 @@ function releaseEnvironment(
 ): Record<string, string> {
   return {
     EKKLESIA_PACKAGES_REGISTRY: registry,
+    GITHUB_STEP_SUMMARY: summaryOf(workflow),
     GITHUB_API_URL: origins.api,
     GITHUB_REF: "refs/heads/main",
     GITHUB_REPOSITORY: REPOSITORY,
@@ -321,6 +325,22 @@ async function publishTool(
 
 const EVIDENCE = "staging-evidence.json";
 
+/**
+ * What the maintainer gives as Staging evidence when running a release again: the last SHA-256 the
+ * earlier run's summary states for the evidence it kept (ADR 0108 §9), by version.
+ */
+const statedEvidence = new Map<string, string>();
+
+async function lastStatedEvidence(workflow: WorkflowRun): Promise<string | undefined> {
+  const summary = await readFile(summaryOf(workflow), "utf8").catch(() => "");
+  const stated = [
+    ...summary.matchAll(
+      /^Staging evidence of \S+ kept in the draft .*SHA-256 `([0-9a-f]{64})`$/gmu,
+    ),
+  ];
+  return stated.at(-1)?.[1];
+}
+
 /** The publish job's "stage and wait" step: the evidence is restored from the draft first and kept
  * there after every phase, whatever the phase's outcome. */
 async function stageAndWait(
@@ -330,9 +350,15 @@ async function stageAndWait(
   waitSeconds = 2,
 ): Promise<{ stage: Outcome; wait?: Outcome }> {
   const dir = workflow.publish as string;
-  const pulled = await release(workflow, "evidence", { flags: ["pull", "--out", EVIDENCE], token });
+  const given = statedEvidence.get(workflow.version) ?? "";
+  const pulled = await release(workflow, "evidence", {
+    env: { EARLIER_EVIDENCE_SHA256: given },
+    flags: ["pull", "--out", EVIDENCE],
+    token,
+  });
   expect(pulled.code, pulled.stderr).toBe(0);
-  const earlier = pulled.outputs.present === "true" ? ["--evidence", EVIDENCE] : [];
+  const earlier =
+    pulled.outputs.present === "true" ? ["--evidence", EVIDENCE, "--evidence-sha256", given] : [];
   const stage = await publishTool(
     workflow,
     "stage",
@@ -351,6 +377,9 @@ async function stageAndWait(
         token,
       });
       expect(pushed.code, pushed.stderr).toBe(0);
+      const stated = await lastStatedEvidence(workflow);
+      expect(stated).toBe(sha256(await readFile(path.join(dir, EVIDENCE))));
+      statedEvidence.set(workflow.version, stated as string);
     }
   };
   await keep();
@@ -818,6 +847,78 @@ describe("release 0.2.11: the first publication, with the stage-only token", () 
       staged.length,
     );
     for (const name of NAMES) expect((await packument(name))?.versions["0.2.11"]).toBeUndefined();
+  });
+
+  it("never resumes from evidence the draft holds at another SHA-256 than the earlier run's summary states (§9)", async () => {
+    // Someone with Write swaps one well-formed stage ID in the draft's evidence: same train, same
+    // sealed bytes, same digests.
+    const kept = await readFile(path.join(workflow.publish as string, EVIDENCE));
+    const stated = statedEvidence.get("0.2.11") as string;
+    expect(sha256(kept)).toBe(stated);
+    const evidence = JSON.parse(kept.toString("utf8")) as StagingEvidence;
+    const victim = evidence.packages.find((entry) => entry.state === "staged")?.stageId as string;
+    const swapped = Buffer.from(
+      kept.toString("utf8").replace(victim, "0f0e0d0c-0b0a-4090-8070-605040302010"),
+    );
+    expect(swapped.equals(kept)).toBe(false);
+    const putOnDraft = async (bytes: Uint8Array) => {
+      const draft = (await adminApi<ReleaseObject[]>("GET", "/releases")).find(
+        (entry) => entry.tag_name === "v0.2.11" && entry.draft,
+      ) as ReleaseObject;
+      const asset = draft.assets.find((entry) => entry.name === EVIDENCE);
+      await adminApi("DELETE", `/releases/assets/${asset?.id}`);
+      const response = await fetch(
+        `${origins.uploads}/repos/${REPOSITORY}/releases/${draft.id}/assets?name=${EVIDENCE}`,
+        { body: bytes, headers: { Authorization: `Bearer ${admin}` }, method: "POST" },
+      );
+      expect(response.status).toBe(201);
+    };
+    await putOnDraft(swapped);
+
+    const fresh = await freshCheckout("publish-");
+    await cp(path.join(workflow.publish as string, OUTPUT), path.join(fresh, OUTPUT), {
+      recursive: true,
+    });
+    const job: WorkflowRun = { ...workflow, publish: fresh };
+    const before = await snapshot();
+    const summary = await readFile(summaryOf(workflow), "utf8");
+    const pull = (given: string) =>
+      release(job, "evidence", {
+        env: { EARLIER_EVIDENCE_SHA256: given },
+        flags: ["pull", "--out", EVIDENCE],
+        token: appToken(),
+      });
+    const refused = await pull(stated);
+    expect(refused.code).not.toBe(0);
+    expect(refused.stderr).toMatch(/is not the one the earlier run kept/u);
+    const unattended = await pull("");
+    expect(unattended.code).not.toBe(0);
+    expect(unattended.stderr).toMatch(/from an earlier run\. .*Staging evidence/u);
+    expect(
+      await readFile(path.join(fresh, EVIDENCE)).then(
+        () => true,
+        () => false,
+      ),
+    ).toBe(false);
+    // The publication tool refuses the same bytes on its own, before npm runs.
+    await writeFile(path.join(fresh, EVIDENCE), swapped);
+    const staged = await publishTool(
+      job,
+      "stage",
+      [
+        ...["--auth", "token", "--no-provenance", "--npm-cli", npmCli, "--evidence", EVIDENCE],
+        ...["--evidence-sha256", stated, "--out", "staged-again.json"],
+      ],
+      "token",
+    );
+    expect(staged.code).toBe(1);
+    expect(staged.stderr).toMatch(/not the one the earlier run kept/u);
+    // Nothing staged, nothing recommended, and no SHA-256 stated for the swapped bytes.
+    expect(await snapshot()).toEqual(before);
+    expect(await readFile(summaryOf(workflow), "utf8")).toBe(summary);
+    expect(await lastStatedEvidence(workflow)).toBe(stated);
+    // The maintainer puts back the copy the run kept; the release then resumes below.
+    await putOnDraft(kept);
   });
 
   it("is run again from a new job: it restores the evidence, stages only the rest, and waits for approval", async () => {
