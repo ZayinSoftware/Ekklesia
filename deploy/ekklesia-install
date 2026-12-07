@@ -8,6 +8,8 @@
 #   sudo deploy/ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install confirm storage-encryption [--instance NAME] --location ID --by NAME --how TEXT
 #   sudo deploy/ekklesia-install confirm backup-storage [--instance NAME] --protection ID --state confirmed|absent --by NAME --note TEXT
+#   sudo deploy/ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
+#   sudo deploy/ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
 #
 # It installs one of two compositions (ADR 0102 §4), chosen by COMPOSITION:
 #   - release: a published release, from a clean checkout of its commit. Before anything is made, the
@@ -37,8 +39,8 @@
 #
 # Runs as root, on the Docker host: the paths it writes are the paths it hands the Docker daemon.
 # Needs Docker with Compose 2.24 or later and buildx, OpenSSL, git, tar, timeout and flock; with a
-# proxy (PROXY=existing or other), iproute2 too (ip, and ss for PROXY=other with PRIVATE=yes); with a
-# backup share, systemd and cifs-utils (mount.cifs).
+# proxy (PROXY=existing, other or tunnel), iproute2 too (ip, and ss for PROXY=other with PRIVATE=yes); with
+# a backup share, systemd and cifs-utils (mount.cifs).
 #
 # Every step is check, act, verify. A step already done is verified again, never skipped on its
 # marker alone. A lock stops two runs of one instance at once, and no child process inherits it, so
@@ -49,7 +51,9 @@
 # EKKLESIA_INSTALL_FAULT=<step>:<before|mid|after> kills the installer at that point: before a step
 # acts, in the middle of its first file write (written, not yet renamed), or after it acted but before
 # it was recorded. Also secrets:staged and secrets:committed (either side of the record that commits
-# the credential set) and discard:fenced. It exists only for the installer's own tests
+# the credential set), discard:fenced, the tunnel's local close (tunnel-close:fenced, :cleared,
+# :closing and :stopped), tunnel-remove:token, and tunnel-provision:generation, :stored and :cleared. It
+# exists only for the installer's own tests
 # (scripts/test-installer.sh); never set it on an installation.
 
 set -Eeuo pipefail
@@ -85,9 +89,12 @@ readonly PROJECT_LABEL="org.ekklesia.install.project"
 readonly BUILT_LABEL="org.ekklesia.install.built"
 readonly COMPOSE_PROJECT_LABEL="com.docker.compose.project"
 readonly MARKER_NAME=".ekklesia-installation"
+# `tunnel` and `publish` (ADR 0109 §12) act only for PROXY=tunnel; for every other path they change
+# nothing. `publish` is last: nothing is exposed before Doctor's required checks pass and the initial
+# owner exists.
 readonly STEPS=(directories image modules tls secrets audit-key compose data-services cluster-isolation
-  provision migrations superuser-password services ingress backup-destination backup-service
-  backup-repositories backup-job backup-schedule doctor owner backup-recovery)
+  provision migrations superuser-password services ingress tunnel backup-destination backup-service
+  backup-repositories backup-job backup-schedule doctor owner backup-recovery publish)
 # The checks ADR 0102 §6 requires before an install reports success.
 readonly DOCTOR_GATE="database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker"
 
@@ -145,6 +152,8 @@ Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID --revoke
        ekklesia-install backup [--answers FILE] [--instance NAME] [--check]
        ekklesia-install maintenance due [--answers FILE] [--instance NAME]
+       ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
+       ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
 
 An install that leaves the installation healthy but its initial owner pending (no password was
 given) exits 3; a later run resumes it.
@@ -265,6 +274,7 @@ answer_known() {
   BUILDER | BUILD_CPUS | BUILD_MEMORY) return 0 ;;
   OWNER_EMAIL | PASSWORD_BREACH_CHECK | MODULE_CA_FILE) return 0 ;;
   PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
+  TUNNEL | "$TUNNEL_TOKEN_ANSWER") return 0 ;;
   MODULE_[1-9]) return 0 ;;
   BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS | BACKUP_COMPUTER | BACKUP_TIME | BACKUP_WARN_HOURS | BACKUP_CHECK) return 0 ;;
   esac
@@ -445,7 +455,13 @@ valid_answer() {
       return 1
     }
     ;;
-  RELEASE_CA_FILE | MODULE_CA_FILE | PROXY_CA_FILE | BACKUP_SHARE_CREDENTIALS)
+  TUNNEL)
+    [[ "$value" == existing || "$value" == managed ]] || {
+      echo "TUNNEL must be existing (a tunnel you made in Cloudflare's dashboard) or managed."
+      return 1
+    }
+    ;;
+  RELEASE_CA_FILE | MODULE_CA_FILE | PROXY_CA_FILE | BACKUP_SHARE_CREDENTIALS | "$TUNNEL_TOKEN_ANSWER")
     valid_root "$value" || {
       echo "${key} must be an absolute file path without . or .. components."
       return 1
@@ -567,14 +583,14 @@ network_answer() {
   fi
 }
 
-# add_ingress_overlay: an installation with PROXY=existing or PROXY=other has its overlay in every
+# add_ingress_overlay: an installation with PROXY=existing, other or tunnel has its overlay in every
 # Compose command, so no command (install, configure, status, discard) runs the API without its ingress
 # network and the proxy it trusts. Outside install, only once the overlay has been written.
 add_ingress_overlay() {
   local argument proxy="${answers[PROXY]:-}" overlay
-  if [[ "$proxy" != existing && "$proxy" != other ]]; then
+  if [[ "$proxy" != existing && "$proxy" != other && "$proxy" != tunnel ]]; then
     proxy="$(recorded_network proxy)"
-    [[ "$proxy" == existing || "$proxy" == other ]] || return 0
+    [[ "$proxy" == existing || "$proxy" == other || "$proxy" == tunnel ]] || return 0
     [[ -f "$(overlay_file "$proxy")" ]] || return 0
   fi
   overlay="$(overlay_file "$proxy")"
@@ -584,12 +600,13 @@ add_ingress_overlay() {
   compose_args+=(--file "$overlay")
 }
 
-# overlay_file <proxy>: the Compose overlay of PROXY=existing (its ingress network) or of PROXY=other
-# (the ingress network and the routing service).
+# overlay_file <proxy>: the Compose overlay of PROXY=existing (its ingress network), of PROXY=other
+# (the ingress network and the routing service), or of PROXY=tunnel (those, and the tunnel's services).
 overlay_file() {
   case "$1" in
   existing) printf '%s/ingress.yaml' "$etc_directory" ;;
   other) printf '%s/routing.yaml' "$etc_directory" ;;
+  tunnel) printf '%s/tunnel.yaml' "$etc_directory" ;;
   esac
 }
 
@@ -608,9 +625,8 @@ resolve_network_answers() {
   local recorded_hostnames given
   network_answer PROXY proxy none
   case "${answers[PROXY]}" in
-  none | existing | other) ;;
-  caddy) die "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer (ADR 0102 S3b). Choose none, existing or other; nothing was changed." ;;
-  tunnel) die "PROXY=tunnel comes with a later part of the installer (ADR 0102 S3a). Choose none, existing or other; nothing was changed." ;;
+  none | existing | other | tunnel) ;;
+  caddy) die "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer (ADR 0102 S3b). Choose none, existing, other or tunnel; nothing was changed." ;;
   esac
   network_answer ORIGINS origins same
   if [[ "${answers[ORIGINS]}" == split ]]; then
@@ -627,6 +643,12 @@ resolve_network_answers() {
       die "DASHBOARD_HOSTNAME is only for ORIGINS=split; with ORIGINS=same the Dashboard is served on HOSTNAME."
   fi
   network_answer PRIVATE private yes
+  if [[ "${answers[PROXY]}" == tunnel ]]; then
+    resolve_tunnel_answer
+  else
+    [[ -z "${answers[TUNNEL]+set}" ]] || die "TUNNEL is only for PROXY=tunnel."
+    [[ -z "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]] || die "${TUNNEL_TOKEN_ANSWER} is only for PROXY=tunnel."
+  fi
   # The host names the installation was recorded with stay its own: a later run with others is refused.
   recorded_hostnames="$(recorded_network hostnames)"
   [[ -z "$recorded_hostnames" || "$recorded_hostnames" == "$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')" ]] ||
@@ -655,6 +677,12 @@ resolve_network_answers() {
     resolve_proxy_ports
     require_local_docker
     add_ingress_overlay
+  elif [[ "${answers[PROXY]}" == tunnel ]]; then
+    [[ -z "${answers[PROXY_GROUP]+set}" ]] || die "PROXY_GROUP is only for PROXY=other."
+    [[ -z "${answers[PROXY_PORTS]+set}" ]] || die "PROXY_PORTS is only for PROXY=other."
+    resolve_tunnel_token
+    require_local_docker PROXY=tunnel 0
+    add_ingress_overlay
   else
     [[ -z "${answers[PROXY_GROUP]+set}" ]] || die "PROXY_GROUP is only for PROXY=other."
     [[ -z "${answers[PROXY_PORTS]+set}" ]] || die "PROXY_PORTS is only for PROXY=other."
@@ -667,6 +695,9 @@ resolve_network_answers() {
 # daemon's kernel is this one, and a file this run writes, with PROXY_GROUP's id as its group, reads
 # back through a bind mount with the same content, owner and group. A remote daemon, or one remapping
 # ids, is refused before anything is made.
+#
+# PROXY=tunnel needs it too (require_local_docker PROXY=tunnel 0): its guard binds the installation to this
+# host (ADR 0109 §7) through this host's own files, and its state is read by uid 0 in its containers.
 require_local_docker() {
   local why what="${1:-PROXY=other}" gid="${2:-$routing_gid}"
   (($# < 2)) || shift 2
@@ -836,8 +867,10 @@ write_network() {
   content="$(printf 'proxy=%s\norigins=%s\ndashboard-hostname=%s\nprivate=%s\nhostnames=%s\ningress-subnet=%s' \
     "${answers[PROXY]}" "${answers[ORIGINS]}" "${answers[DASHBOARD_HOSTNAME]:-}" "${answers[PRIVATE]}" \
     "$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')" "${1-}")"
-  # Only an installation with PROXY=other has a group to record: the others' files stay as they were.
+  # Only an installation with PROXY=other has a group to record, and only one with PROXY=tunnel a tunnel
+  # and its subnet: the others' files stay as they were.
   [[ "${answers[PROXY]}" != other ]] || content+=$'\n'"proxy-group=${routing_gid}"$'\n'"proxy-ports=${proxy_ports}"
+  [[ "${answers[PROXY]}" != tunnel ]] || content+=$'\n'"tunnel=${answers[TUNNEL]}"$'\n'"tunnel-subnet=${2-}"
   write_if_changed "$(network_file)" 600 root:root "$content"
 }
 
@@ -845,13 +878,18 @@ write_network() {
 # it), checked once more and recorded, so two installations started at once cannot both take a host
 # name. Releases the lock.
 claim_hostnames() {
-  local subnet
+  local subnet tunnel_subnet=""
   refuse_used_hostnames
   subnet="$(recorded_network ingress-subnet)"
-  if [[ "${answers[PROXY]}" == existing || "${answers[PROXY]}" == other ]] && [[ -z "$subnet" ]]; then
+  if [[ "${answers[PROXY]}" == existing || "${answers[PROXY]}" == other || "${answers[PROXY]}" == tunnel ]] &&
+    [[ -z "$subnet" ]]; then
     subnet="$(choose_ingress_subnet)" || exit 1
   fi
-  write_network "$subnet"
+  if [[ "${answers[PROXY]}" == tunnel ]]; then
+    tunnel_subnet="$(recorded_network tunnel-subnet)"
+    [[ -n "$tunnel_subnet" ]] || tunnel_subnet="$(choose_ingress_subnet "$subnet")" || exit 1
+  fi
+  write_network "$subnet" "$tunnel_subnet"
   release_hostnames_lock
 }
 
@@ -907,10 +945,13 @@ used_ipv4_ranges() {
   }'
 }
 
+# choose_ingress_subnet [<subnet taken already>...]: the first /24 of the range clear of every network and
+# route on this host, and of the subnets given (PROXY=tunnel takes a second one for its own networks).
 choose_ingress_subnet() {
   local used octet candidate range clash
   used="$(used_ipv4_ranges)" ||
     die "the networks and routes on this host could not be read, so no ingress network was chosen. Nothing was changed."
+  (($# == 0)) || used+=$'\n'"$(printf '%s\n' "$@")"
   for ((octet = INGRESS_OCTET_FIRST; octet <= INGRESS_OCTET_LAST; octet++)); do
     candidate="10.249.${octet}.0/24"
     clash=0
@@ -1049,6 +1090,10 @@ routing_example() {
 # the routing certificate.
 routing_caddyfile_content() {
   local example
+  if [[ "${answers[PROXY]}" == tunnel ]]; then
+    routing_tunnel_caddyfile_content
+    return 0
+  fi
   example="$(routing_example)"
   printf '# Written by ekklesia-install for instance %s, from deploy/%s at %s.\n' "$instance" "${example##*/}" "$source_revision"
   printf '# Regenerated on every run; do not edit. The routing service of PROXY=other (ADR 0104 §12).\n'
@@ -1383,6 +1428,1262 @@ refuse_public_host_listeners() {
     die "PRIVATE=yes, but this host listens on a public address:${public} (TCP or UDP, on 80, 443 or PROXY_PORTS). Bind your proxy to private addresses only, or install with PRIVATE=no and PUBLIC_HOSTNAMES. The installation itself is unchanged."
 }
 
+# --- PROXY=tunnel: an existing Cloudflare Tunnel, C1 (ADR 0104 §7, §12; ADR 0109 §7, §8, §11; ADR 0113;
+# slice S3a part 2b) ---------------------------------------------------------------------------------
+# The operator's own tunnel, made in Cloudflare's dashboard, is connected by its connector token, and
+# reaches the installation's routing service over verified HTTPS (D2.1): the routing service serves the
+# sites on a TCP listener on `<project>_tunnel-origin`, an internal network it shares with the exposure
+# gate alone, and the connector reaches that only through the gate, on `<project>_tunnel`, an internal
+# network the gate shares with the connector alone. The connector's own way out is
+# `<project>_tunnel-egress`, which it is alone on. Nothing is published. Cloudflare is never called:
+# the tunnel, its routes and their origin settings are the operator's, in their dashboard.
+#
+# Exposure is a local state every part of the path enforces (ADR 0109 §8), under <etc>/tunnel/ (root's,
+# 700):
+#   - journal: ADR 0109 §5's schema, as C1 keeps it: the kind, the installation, the generation, the host
+#     binding and the exposure state. Written atomically and validated on every read;
+#   - state/: `clear` and `fence`, and nothing else. The path is open only with a valid clearance for this
+#     installation and generation and a fence that is genuinely absent (tunnel-state.mjs);
+#   - connector/token: the stored connector token, root's, 400. Only the guard reads it;
+#   - gate/config: the installation and generation the gate compares the clearance with.
+# Every one of them a running service must see replaced is mounted as a directory, never as a file: a
+# file mount keeps showing the inode it was made with after a rename.
+#
+# The guard (tunnel-guard.mjs) copies the token into a memory-only volume the connector mounts, readable
+# by the connector's user alone, and renews a health lease, only while it has itself evaluated the path
+# open and this host matches the journal's binding. The gate (tunnel-gate.mjs) admits a connection only
+# while the path is open and the lease is current, and ends every connection the moment it is not; its
+# init (lease-enforcer.sh) kills it when its event loop stops beating. The clearance is written at
+# `publish`, after Doctor's required checks and the verified initial owner (C1-1), so no token reaches the
+# connector before then.
+
+# C1-2: the name of the connector token's answer, in this one place.
+readonly TUNNEL_TOKEN_ANSWER=TUNNEL_TOKEN_FILE
+readonly TUNNEL_TOKEN_MAX_BYTES=1024
+# cloudflare/cloudflared's user: the token's copy is readable by it alone.
+readonly TUNNEL_CONNECTOR_UID=65532
+# Where the connector finds the installation CA: what the operator enters as each route's CA Pool.
+readonly TUNNEL_CA_PATH=/etc/ekklesia/ca.crt
+readonly TUNNEL_GATE_PORT=8443
+readonly TUNNEL_METRICS_PORT=20241
+# How long publish waits for the path to open, and a report for the connector to be ready.
+readonly TUNNEL_OPEN_WAIT_SECONDS=60
+readonly TUNNEL_CONNECTOR_WAIT_SECONDS=20
+# The gate's and guard's code, copied into the instance's Compose directory and mounted from there.
+readonly TUNNEL_SCRIPTS=(tunnel-state.mjs tunnel-gate.mjs tunnel-guard.mjs lease-enforcer.sh)
+readonly TUNNEL_JOURNAL_KEYS=(format version kind installation generation binding-machine binding-hardware
+  binding-state exposure cleared-at fenced-at)
+readonly HOST_MACHINE_ID=/etc/machine-id
+readonly HOST_PRODUCT_UUID=/sys/class/dmi/id/product_uuid
+
+# Set before any step (tunnel_preflight): `removed` when tunnel-remove completed, `closed` when the run
+# found the fence, or a removal begun, and completed the local close. Either way the connector is never
+# started, nothing is published, and the run names tunnel-provision (ADR 0113 §6). Empty otherwise.
+tunnel_closed=""
+# Whether this run's publish step acted: the readiness report then waits, bounded, for the connector.
+tunnel_published_now=0
+
+tunnel_directory() { printf '%s/tunnel' "$etc_directory"; }
+tunnel_journal() { printf '%s/journal' "$(tunnel_directory)"; }
+tunnel_state_directory() { printf '%s/state' "$(tunnel_directory)"; }
+tunnel_token_file() { printf '%s/connector/token' "$(tunnel_directory)"; }
+tunnel_gate_config() { printf '%s/gate/config' "$(tunnel_directory)"; }
+tunnel_scripts_directory() { printf '%s/compose/tunnel' "$etc_directory"; }
+tunnel_network() { printf '%s_tunnel' "$project"; }
+tunnel_token_volume() { printf '%s_tunnel-token' "$project"; }
+tunnel_lease_volume() { printf '%s_tunnel-lease' "$project"; }
+
+# The tunnel's own /24 (`tunnel-subnet`, chosen with the ingress subnet), in three /26s: the routing
+# service's tunnel listener and the gate (tunnel-origin), the gate and the connector (tunnel), and the
+# connector's way out (tunnel-egress). Each fixed address is outside the range Docker hands out.
+tunnel_prefix() {
+  local subnet
+  subnet="$(recorded_network tunnel-subnet)"
+  printf '%s' "${subnet%.0/24}"
+}
+routing_origin_address() { printf '%s.62' "$(tunnel_prefix)"; }
+gate_origin_address() { printf '%s.61' "$(tunnel_prefix)"; }
+gate_address() { printf '%s.126' "$(tunnel_prefix)"; }
+connector_address() { printf '%s.125' "$(tunnel_prefix)"; }
+
+# connector_image: the cloudflared deploy/compose.tunnel.yaml pins, by digest: one pin for the connector.
+connector_image() {
+  sed -n 's/^[[:space:]]*image: \(cloudflare\/cloudflared:[^[:space:]@]*@sha256:[0-9a-f]\{64\}\)$/\1/p' \
+    "$checkout/deploy/compose.tunnel.yaml" | head -n 1
+}
+
+# --- Answers -----------------------------------------------------------------------------------------
+
+# resolve_tunnel_answer: TUNNEL, recorded like every networking answer. Only `existing` (C1) is built;
+# `managed` (C2) is S3c's. A tunnel is a public path, so private mode refuses it (ADR 0104 §9).
+resolve_tunnel_answer() {
+  local recorded
+  recorded="$(recorded_network tunnel)"
+  if [[ -n "${answers[TUNNEL]+set}" ]]; then
+    answer TUNNEL ""
+    [[ -z "$recorded" || "$recorded" == "${answers[TUNNEL]}" ]] ||
+      die "TUNNEL differs from what instance ${instance} was installed with (${recorded}); an install run never changes how it is reached. Nothing was changed."
+  elif [[ -n "$recorded" ]]; then
+    answers[TUNNEL]="$recorded"
+  else
+    answer TUNNEL "The tunnel: existing, one you made in Cloudflare's dashboard"
+  fi
+  [[ "${answers[TUNNEL]}" == existing ]] ||
+    die "TUNNEL=managed, a tunnel the installer provisions through Cloudflare's API, comes with a later part of the installer (ADR 0102 S3c, ADR 0109). Choose TUNNEL=existing; nothing was changed."
+  [[ "${answers[PRIVATE]}" == no ]] ||
+    die "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes (ADR 0104 §9). Install with PRIVATE=no, and PUBLIC_HOSTNAMES naming exactly its host names; nothing was changed."
+}
+
+# resolve_tunnel_token: the connector token's file, checked before anything is made (ADR 0113 §2). It is
+# needed until the token is stored (the first install). A later run needs none; given the same token
+# it changes nothing; given another, it is refused, naming tunnel-provision. Once the tunnel's journal
+# exists, only tunnel-provision connects a token. The content is never read into the shell.
+resolve_tunnel_token() {
+  if [[ -z "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]]; then
+    [[ -f "$(tunnel_token_file)" || -e "$(tunnel_journal)" ]] ||
+      die "${TUNNEL_TOKEN_ANSWER} is required: the path of a file, root's and mode 600, holding your tunnel's connector token (deploy/README.md, \"An existing Cloudflare Tunnel\"). Nothing was changed."
+    return 0
+  fi
+  answer "$TUNNEL_TOKEN_ANSWER" ""
+  with_credential_file "${answers[$TUNNEL_TOKEN_ANSWER]}" "$TUNNEL_TOKEN_ANSWER" refuse_another_token
+}
+
+# --- Credential files (ADR 0109 §3; shared with S3c's administrative token and S3b's DNS token) ------
+
+# check_credential_file <descriptor> <path>: the checks, through the file the descriptor opened: a
+# regular file, root's, of mode 600 or stricter, with exactly one link, and the same file (device and
+# inode) as the path names, the path not being a link. Says which failed; never reads the content.
+check_credential_file() {
+  local fd="$1" path="$2" opened kind owner mode links identity named
+  opened="$(stat -L -c '%F|%u|%a|%h|%d:%i' "/proc/self/fd/${fd}" 2>/dev/null)" || {
+    echo "it could not be inspected once opened"
+    return 1
+  }
+  IFS='|' read -r kind owner mode links identity <<<"$opened"
+  [[ "$kind" == "regular file" || "$kind" == "regular empty file" ]] || {
+    echo "it is not a regular file"
+    return 1
+  }
+  [[ "$owner" == 0 ]] || {
+    echo "it is not root's: it must be owned by root"
+    return 1
+  }
+  [[ "$mode" =~ ^[0-7]{1,4}$ ]] && (((8#$mode & 8#7177) == 0)) || {
+    echo "its mode is ${mode}: it must be 600 or stricter, readable by root alone"
+    return 1
+  }
+  [[ "$links" == 1 ]] || {
+    echo "it has ${links} links: it must have exactly one"
+    return 1
+  }
+  [[ ! -L "$path" ]] || {
+    echo "its path is a symbolic link: name the file itself"
+    return 1
+  }
+  named="$(stat -c '%d:%i' -- "$path" 2>/dev/null)" || {
+    echo "its path no longer names a file"
+    return 1
+  }
+  [[ "$named" == "$identity" ]] || {
+    echo "its path names another file than the one opened"
+    return 1
+  }
+}
+
+# with_credential_file <path> <answer name> <function> [arguments...]: opens the file once, checks it
+# (check_credential_file), and runs the function with the descriptor appended to its arguments; every
+# use of the content goes through /proc/self/fd/<descriptor>, never through a shell variable, an
+# argument or the environment. The descriptor is closed afterwards.
+with_credential_file() {
+  local path="$1" name="$2" fd problem status=0
+  shift 2
+  [[ -e "$path" || -L "$path" ]] || die "${name} names no file. Nothing was changed."
+  [[ ! -L "$path" ]] || die "${name} is refused: its path is a symbolic link: name the file itself. Nothing was changed."
+  [[ -f "$path" ]] || die "${name} is refused: it is not a regular file. Nothing was changed."
+  { exec {fd}<"$path"; } 2>/dev/null || die "${name} cannot be opened. Nothing was changed."
+  problem="$(check_credential_file "$fd" "$path")" || {
+    exec {fd}<&-
+    die "${name} is refused: ${problem}. Nothing was changed."
+  }
+  "$@" "$fd" || status=$?
+  exec {fd}<&-
+  return "$status"
+}
+
+# check_connector_token <descriptor>: what a connector token is: not empty, at most
+# TUNNEL_TOKEN_MAX_BYTES, one line of base64 and token characters. Measured through the descriptor; the
+# content stays in the pipes between the tools.
+check_connector_token() {
+  local fd="$1" size others lines
+  size="$(stat -L -c '%s' "/proc/self/fd/${fd}")" || return 1
+  ((size > 0)) || die "${TUNNEL_TOKEN_ANSWER} is refused: the file is empty. Nothing was changed."
+  ((size <= TUNNEL_TOKEN_MAX_BYTES)) ||
+    die "${TUNNEL_TOKEN_ANSWER} is refused: the file is larger than ${TUNNEL_TOKEN_MAX_BYTES} bytes, more than a connector token. Nothing was changed."
+  others="$(LC_ALL=C tr -d 'A-Za-z0-9+/=_.\n-' <"/proc/self/fd/${fd}" | wc -c)"
+  lines="$(LC_ALL=C tr -cd '\n' <"/proc/self/fd/${fd}" | wc -c)"
+  ((others == 0 && lines <= 1)) ||
+    die "${TUNNEL_TOKEN_ANSWER} is refused: the file is not one line holding a connector token (the token Cloudflare's dashboard shows for the tunnel). Nothing was changed."
+}
+
+# refuse_another_token <descriptor>: an ordinary run never replaces the stored token (ADR 0113 §2).
+refuse_another_token() {
+  local fd="$1" stored
+  check_connector_token "$fd"
+  stored="$(tunnel_token_file)"
+  if [[ ! -f "$stored" ]]; then
+    [[ ! -e "$(tunnel_journal)" ]] ||
+      die "instance ${instance}'s tunnel holds no token (it was removed, or its removal was begun), and an install run never connects one: reconnect it with ekklesia-install tunnel-provision, and take ${TUNNEL_TOKEN_ANSWER} out of the answers for install. Nothing was changed."
+    return 0
+  fi
+  cmp -s -- "/proc/self/fd/${fd}" "$stored" ||
+    die "${TUNNEL_TOKEN_ANSWER} names another token than the one instance ${instance} was installed with. An install run never replaces it: replace it with ekklesia-install tunnel-provision, which closes the tunnel's path first (deploy/README.md, \"An existing Cloudflare Tunnel\"). Nothing was changed."
+}
+
+# store_tunnel_token <descriptor>: the token, stored root's and 400 in a root-only directory. Only the
+# guard reads it.
+store_tunnel_token() {
+  local fd="$1"
+  check_connector_token "$fd"
+  ensure_tunnel_directories
+  if [[ -f "$(tunnel_token_file)" ]] && cmp -s -- "/proc/self/fd/${fd}" "$(tunnel_token_file)" &&
+    [[ "$(stat -c '%u %a' -- "$(tunnel_token_file)")" == "0 400" ]]; then
+    return 0
+  fi
+  write_file "$(tunnel_token_file)" 400 root:root <"/proc/self/fd/${fd}"
+  say "    The connector token is stored, root's and readable by root alone, in $(tunnel_token_file)."
+  say "    Your own file, ${answers[$TUNNEL_TOKEN_ANSWER]}, is never deleted by the installer: you may delete it now."
+}
+
+# --- The journal, the clearance, the fence and the gate's configuration ------------------------------
+
+ensure_tunnel_directories() {
+  local directory
+  for directory in "$(tunnel_directory)" "$(tunnel_state_directory)" "$(tunnel_directory)/connector" \
+    "$(tunnel_directory)/gate"; do
+    [[ ! -L "$directory" ]] || die "${directory} is a link; the installer never follows one."
+    [[ -d "$directory" ]] || install -d -m 700 -o root -g root -- "$directory"
+    chmod 700 -- "$directory"
+  done
+}
+
+tunnel_directories_ready() {
+  local directory
+  for directory in "$(tunnel_directory)" "$(tunnel_state_directory)" "$(tunnel_directory)/connector" \
+    "$(tunnel_directory)/gate"; do
+    [[ -d "$directory" && ! -L "$directory" && "$(stat -c '%u %a' -- "$directory")" == "0 700" ]] || return 1
+  done
+}
+
+# tunnel_value_valid <key> <value>: as tunnel-state.mjs's formats require it.
+tunnel_value_valid() {
+  local key="$1" value="$2" moment='^(-|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$'
+  case "$key" in
+  version) [[ "$value" == 1 ]] ;;
+  kind) [[ "$value" == existing || "$value" == managed ]] ;;
+  installation) [[ "$value" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ;;
+  generation) [[ "$value" =~ ^[1-9][0-9]{0,8}$ ]] ;;
+  binding-machine) [[ "$value" =~ ^sha256:[0-9a-f]{64}$ ]] ;;
+  binding-hardware) [[ "$value" == none || "$value" =~ ^sha256:[0-9a-f]{64}$ ]] ;;
+  binding-state) [[ "$value" =~ ^[1-9][0-9]{0,19}$ ]] ;;
+  exposure) [[ "$value" =~ ^(closed|cleared|closing|removed)$ ]] ;;
+  cleared-at | fenced-at) [[ "$value" =~ $moment ]] ;;
+  *) return 1 ;;
+  esac
+}
+
+# tunnel_journal_valid: the journal is exactly its format: every key, in order, valid, and nothing else.
+# A journal that is missing, damaged or fails this stops every tunnel operation (ADR 0109 §5).
+tunnel_journal_valid() {
+  local file line key value index=0
+  file="$(tunnel_journal)"
+  [[ -f "$file" && ! -L "$file" ]] && (($(stat -c '%s' -- "$file") <= 1024)) || return 1
+  while IFS= read -r line; do
+    [[ "$line" == *=* ]] || return 1
+    key="${line%%=*}"
+    value="${line#*=}"
+    [[ "$key" == "${TUNNEL_JOURNAL_KEYS[$index]:-}" ]] || return 1
+    if [[ "$key" == format ]]; then
+      [[ "$value" == ekklesia-tunnel-journal ]] || return 1
+    else
+      tunnel_value_valid "$key" "$value" || return 1
+    fi
+    index=$((index + 1))
+  done <"$file"
+  ((index == ${#TUNNEL_JOURNAL_KEYS[@]}))
+}
+
+journal_get() { marker_get "$(tunnel_journal)" "$1"; }
+
+# write_journal <generation> <exposure> <cleared at> <fenced at> [<binding>]: the journal, replaced
+# atomically (temporary name, synced, renamed, directory synced). The binding, three words, is the
+# recorded one unless given.
+write_journal() {
+  local binding="${5:-}" machine hardware state
+  [[ -n "$binding" ]] || binding="$(journal_get binding-machine) $(journal_get binding-hardware) $(journal_get binding-state)"
+  read -r machine hardware state <<<"$binding"
+  printf 'format=ekklesia-tunnel-journal\nversion=1\nkind=%s\ninstallation=%s\ngeneration=%s\nbinding-machine=%s\nbinding-hardware=%s\nbinding-state=%s\nexposure=%s\ncleared-at=%s\nfenced-at=%s\n' \
+    "${answers[TUNNEL]:-$(journal_get kind)}" "$install_id" "$1" "$machine" "$hardware" "$state" "$2" "$3" "$4" |
+    write_file "$(tunnel_journal)" 600 root:root
+  tunnel_journal_valid || die "the tunnel's journal could not be written as its format requires."
+}
+
+# identifier_digest <file>: sha256:<hex> of a host identifier's first line, trimmed, as the guard computes
+# it; nothing when it cannot be read or is empty. The identifier itself is never recorded.
+identifier_digest() {
+  local value
+  value="$(sed -n '1{s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' -- "$1" 2>/dev/null)" || return 1
+  [[ -n "$value" ]] || return 1
+  printf '%s' "$value" | digest_of
+}
+
+# host_binding: this host as ADR 0109 §7 binds the installation to it: its machine id, its hardware (DMI
+# product) UUID where readable, which hypervisors usually change on a clone, and the instance's state
+# directory, by inode. Three words, or a failure when the machine id cannot be read.
+host_binding() {
+  local machine hardware=none state
+  machine="$(identifier_digest "$HOST_MACHINE_ID")" || return 1
+  if [[ -r "$HOST_PRODUCT_UUID" ]]; then
+    hardware="$(identifier_digest "$HOST_PRODUCT_UUID")" || hardware=none
+  fi
+  state="$(stat -c '%i' -- "$state_directory" 2>/dev/null)" || return 1
+  printf '%s %s %s\n' "$machine" "$hardware" "$state"
+}
+
+tunnel_binding_matches() {
+  local binding
+  binding="$(host_binding)" || return 1
+  [[ "$binding" == "$(journal_get binding-machine) $(journal_get binding-hardware) $(journal_get binding-state)" ]]
+}
+
+gate_config_content() {
+  printf 'format=ekklesia-tunnel-gate\nversion=1\ninstallation=%s\ngeneration=%s' "$install_id" "$1"
+}
+
+clearance_content() {
+  printf 'format=ekklesia-tunnel-clearance\nversion=1\ninstallation=%s\ngeneration=%s' "$install_id" "$1"
+}
+
+now_moment() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# write_clearance: C1-1's one place (ADR 0113 §1): the clearance for the journal's generation, written
+# atomically and synced, then recorded. Called only by `publish` and tunnel-provision, each after
+# Doctor's required checks and the verified initial owner. It never removes a fence: `publish` refuses
+# a fenced installation, and tunnel-provision removes its fence itself, after this, last.
+write_clearance() {
+  local generation
+  generation="$(journal_get generation)"
+  write_if_changed "$(tunnel_state_directory)/clear" 600 root:root "$(clearance_content "$generation")"
+  [[ "$(journal_get exposure)" == cleared ]] || write_journal "$generation" cleared "$(now_moment)" "$(journal_get fenced-at)"
+}
+
+clearance_valid() {
+  [[ "$(cat -- "$(tunnel_state_directory)/clear" 2>/dev/null)" == "$(clearance_content "$(journal_get generation)")" ]]
+}
+
+fence_present() { [[ -e "$(tunnel_state_directory)/fence" || -L "$(tunnel_state_directory)/fence" ]]; }
+
+# --- Containers --------------------------------------------------------------------------------------
+
+# tunnel_service_ids <service>: the project's containers of that service, running or not.
+tunnel_service_ids() {
+  docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=$1"
+}
+
+tunnel_service_running() {
+  local id
+  for id in $(tunnel_service_ids "$1" 2>/dev/null); do
+    [[ "$(docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null)" == true ]] && return 0
+  done
+  return 1
+}
+
+# tunnel_helper <volume> <mode> <shell script> [arguments...]: a throwaway container of the pinned
+# PostgreSQL image (as the Docker probes use it), as root with no capability and no network, with the
+# volume at /volume. Reads or empties the memory-only volumes; never prints a token.
+tunnel_helper() {
+  local volume="$1" mode="$2" image
+  shift 2
+  image="$(pinned_postgres_image)" || return 1
+  docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --user 0:0 --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "${volume}:/volume:${mode}" --entrypoint sh "$image" -c "$@" 2>/dev/null
+}
+
+# token_copy_state: `present` (the connector's user's, 400), `absent`, or `other` (anything else there).
+token_copy_state() {
+  volume_exists "$(tunnel_token_volume)" || {
+    echo absent
+    return 0
+  }
+  tunnel_helper "$(tunnel_token_volume)" ro \
+    'if [ -e /volume/token ]; then [ "$(stat -c "%u %a %s" /volume/token)" != "$1 400 0" ] && [ "$(stat -c "%u %a" /volume/token)" = "$1 400" ] && echo present || echo other; else echo absent; fi' \
+    helper "$TUNNEL_CONNECTOR_UID"
+}
+
+empty_token_copy() {
+  volume_exists "$(tunnel_token_volume)" || return 0
+  tunnel_helper "$(tunnel_token_volume)" rw 'rm -f /volume/token /volume/.token.next' >/dev/null
+}
+
+# lease_counter: the counter the guard last renewed the lease with, or nothing.
+lease_counter() {
+  volume_exists "$(tunnel_lease_volume)" || return 0
+  tunnel_helper "$(tunnel_lease_volume)" ro 'sed -n "s/^counter=//p" /volume/lease 2>/dev/null' || true
+}
+
+stop_connector() {
+  local id
+  for id in $(tunnel_service_ids tunnel); do
+    docker stop "$id" >/dev/null ||
+      die "the tunnel's connector could not be stopped. Stop it by hand: docker stop ${id:0:12}"
+  done
+}
+
+# tunnel_check <network> <check> [arguments...]: tunnel-check.mjs, from the installation's image, in a
+# throwaway container on that network.
+tunnel_check() {
+  local network="$1"
+  shift
+  docker run --rm --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/tunnel-check.mjs:/check/tunnel-check.mjs:ro" \
+    --entrypoint node "$image_tag" /check/tunnel-check.mjs "$@" 2>/dev/null
+}
+
+# --- Closing locally (ADR 0109 §8, step 1) -----------------------------------------------------------
+
+# close_tunnel: closes the path as an enforced local state, before anything else is removed: discard,
+# tunnel-remove and (S3c) removal use it. Each part is done whether or not an earlier run did it, so the
+# next run completes an interrupted one:
+#   1. the fence, written atomically and synced: within the gate's first bound every connection ends and
+#      every new one is refused, whether or not the guard is healthy or this run goes on;
+#   2. the clearance removed, synced: neither file alone now opens the path;
+#   3. `closing` in the journal;
+#   4. the connector's token volume emptied, and the connector stopped;
+#   5. read back: the connector stopped with no token, the gate refusing a new connection, and the
+#      guard's lease no longer renewed.
+close_tunnel() {
+  local state before after gate_running=0 attempt
+  state="$(tunnel_state_directory)"
+  ensure_tunnel_directories
+  if ! fence_present; then
+    printf 'fenced %s' "$(now_moment)" | write_file "$state/fence" 600 root:root
+  fi
+  fault_point tunnel-close fenced
+  if [[ -e "$state/clear" || -e "$state/clear.next" ]]; then
+    rm -f -- "$state/clear" "$state/clear.next"
+    sync -- "$state"
+  fi
+  fault_point tunnel-close cleared
+  if tunnel_journal_valid && [[ "$(journal_get exposure)" != closing && "$(journal_get exposure)" != removed ]]; then
+    write_journal "$(journal_get generation)" closing "$(journal_get cleared-at)" "$(now_moment)"
+  fi
+  fault_point tunnel-close closing
+  empty_token_copy || die "the connector's token volume could not be emptied; the fence is in place, so the path stays closed. Run the command again."
+  stop_connector
+  fault_point tunnel-close stopped
+  # Read back.
+  ! tunnel_service_running tunnel || die "the tunnel's connector still runs; the fence is in place. Run the command again."
+  [[ "$(token_copy_state)" == absent ]] ||
+    die "the connector's token volume still holds a token; the fence is in place. Run the command again."
+  if tunnel_service_running tunnel-gate; then
+    gate_running=1
+    # The gate evaluates the state every half second: within its bound it refuses.
+    for attempt in 1 2 3 4 5; do
+      tunnel_check "$(tunnel_network)" refuses "$(gate_address)" "$TUNNEL_GATE_PORT" >/dev/null && break
+      ((attempt < 5)) || die "the exposure gate still admits a connection after the fence was written. The fence stays; check the gate (docker logs), then run the command again."
+      without_lock sleep 1
+    done
+  fi
+  if tunnel_service_running tunnel-guard; then
+    before="$(lease_counter)"
+    # Longer than the guard's two-second cycle.
+    without_lock sleep 3
+    after="$(lease_counter)"
+    [[ "$before" == "$after" ]] ||
+      die "the tunnel's guard still renews its lease after the fence was written. The fence stays, and the gate refuses; run the command again."
+  fi
+  say "    The tunnel's path is closed: the fence is written, the clearance removed, the connector stopped with no token$( ((gate_running)) && printf ', and the exposure gate refuses every connection' || true)."
+}
+
+say_cloudflare_untouched() {
+  say "Cloudflare was not changed: your tunnel and its routes remain in your Cloudflare account. Delete the"
+  say "tunnel there, or rotate its token, when it is no longer needed (deploy/README.md, \"An existing Cloudflare Tunnel\")."
+}
+
+# --- Before any step (ADR 0109 §6's table, as ADR 0113 §6 applies it to C1) ---------------------------
+
+# tunnel_preflight: an installation with PROXY=tunnel whose journal or fence exists, before any step:
+#   - a journal that is damaged, or not this installation's: stops, changing nothing (exit 1);
+#   - a host that does not match its binding (ADR 0109 §7): starts no connector, changes nothing (exit 1);
+#   - removed: the run goes on, starts no connector and publishes nothing (exit 0);
+#   - removal begun (`closing`), or the fence present: completes the local close, then goes on as
+#     removed does, naming tunnel-provision (exit 0).
+tunnel_preflight() {
+  [[ "${answers[PROXY]}" == tunnel && -n "$install_id" ]] || return 0
+  if [[ -e "$(tunnel_journal)" || -L "$(tunnel_journal)" ]]; then
+    tunnel_journal_valid ||
+      die "the tunnel's journal ($(tunnel_journal)) is damaged or not in its format. Every tunnel operation stops, and the path stays closed: the guard gives the connector no token. Restore the journal, or discard the installation. Nothing was changed."
+    [[ "$(journal_get installation)" == "$install_id" && "$(journal_get kind)" == "${answers[TUNNEL]}" ]] ||
+      die "the tunnel's journal belongs to another installation. Nothing was changed."
+    tunnel_binding_matches ||
+      die "this installation's tunnel is bound to another host, or another state directory (ADR 0109 §7): it was restored or cloned here. The guard gives the connector no token, and no connector is started. A later slice rebinds it (ADR 0102 S12); until then, ekklesia-install tunnel-provision can reconnect it with a token you rotated in Cloudflare's dashboard. Nothing was changed."
+    if [[ "$(journal_get exposure)" == removed ]]; then
+      fence_present || printf 'fenced %s' "$(now_moment)" | write_file "$(tunnel_state_directory)/fence" 600 root:root
+      tunnel_closed=removed
+      return 0
+    fi
+    [[ "$(journal_get exposure)" == closing ]] || fence_present || return 0
+  elif ! fence_present; then
+    return 0
+  fi
+  say "Instance ${instance}'s tunnel is closed: its fence is present, or its removal was begun. Completing the local close:"
+  close_tunnel
+  tunnel_closed=closed
+}
+
+# --- The routing service's tunnel listener --------------------------------------------------------
+
+# routing_tunnel_caddyfile_content: PROXY=tunnel's routing configuration (ADR 0113 §5). The same routes
+# as PROXY=other's, served on a TCP listener at the routing service's address on
+# <project>_tunnel-origin, port 8443, which only the exposure gate reaches. A client-address header is
+# honored only from the gate: Cloudflare sets CF-Connecting-IP, and the connector passes it on through
+# the gate, as the manual overlay honors it only from its connector (deploy/Caddyfile.example).
+routing_tunnel_caddyfile_content() {
+  local example
+  example="$(routing_example)"
+  printf '# Written by ekklesia-install for instance %s, from deploy/%s at %s.\n' "$instance" "${example##*/}" "$source_revision"
+  printf '# Regenerated on every run; do not edit. The routing service of PROXY=tunnel (ADR 0104 §12, ADR 0113).\n'
+  printf '{\n'
+  printf '\t# No administration endpoint, no automatic HTTPS and no ACME: the certificate is the installation\n'
+  printf "\t# CA's, and the configuration is this file alone.\n"
+  printf '\tadmin off\n\tauto_https off\n\tpersist_config off\n\n\tservers {\n'
+  printf '\t\t# A client-address header is honored only from the exposure gate, the one other peer on the\n'
+  printf "\t\t# tunnel's origin network. From any other peer the client address is the peer itself.\n"
+  printf '\t\ttrusted_proxies static %s/32\n' "$(gate_origin_address)"
+  printf '\t\tclient_ip_headers CF-Connecting-IP\n\t\ttrusted_proxies_strict\n'
+  printf '\t\t# HTTP/1.1 and HTTP/2 over TLS: no HTTP/3 (UDP) listener, which nothing uses.\n'
+  printf '\t\tprotocols h1 h2\n\t}\n}\n\n'
+  cat <<'HEALTH'
+# The container's health check, on its own loopback only.
+http://127.0.0.1:2020 {
+	bind 127.0.0.1
+	respond "ok" 200
+}
+
+HEALTH
+  caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt |
+    ADDRESS="$(routing_origin_address)" PORT="$TUNNEL_GATE_PORT" awk '
+    # Every site block (not the snippet) is served on the tunnel listener, with the routing certificate.
+    /^[^[:space:](#][^[:space:]]* \{$/ {
+      print "https://" $1 ":" ENVIRON["PORT"] " {"
+      print "\tbind " ENVIRON["ADDRESS"]
+      print "\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key"
+      next
+    }
+    { print }'
+}
+
+# tunnel_scripts_digest: the gate's and guard's code. Their containers carry it as a label, so new code
+# recreates them.
+tunnel_scripts_digest() {
+  local name
+  for name in "${TUNNEL_SCRIPTS[@]}"; do
+    file_digest "$scripts_directory/$name"
+  done | digest_of
+}
+
+# tunnel_bind <source> <target>: a read-only bind mount, in the long form, that Docker never creates
+# when its source is missing.
+tunnel_bind() {
+  printf '      - type: bind\n        source: %s\n        target: %s\n        read_only: true\n        bind:\n          create_host_path: false\n' "$1" "$2"
+}
+
+# tunnel_content: the Compose overlay of PROXY=tunnel (ADR 0104 §7, §12; ADR 0109 §7–§8; ADR 0113 §5).
+tunnel_content() {
+  local subnet address prefix labels hardware=""
+  subnet="$(recorded_network ingress-subnet)"
+  address="$(ingress_address)"
+  prefix="$(tunnel_prefix)"
+  labels="      ${ID_LABEL}: \"${install_id}\"
+      ${INSTANCE_LABEL}: \"${instance}\""
+  # The hardware UUID where this host has one root can read: the binding records it then (host_binding).
+  [[ ! -r "$HOST_PRODUCT_UUID" ]] || hardware=$'\n'"$(tunnel_bind "$HOST_PRODUCT_UUID" /run/ekklesia-host/product_uuid)"
+  # Each service's process limit is both its pids_limit and its deploy limit's pids, equal: Compose 5
+  # refuses a pids_limit beside deploy limits that name no pids, and earlier versions read either.
+  cat <<YAML
+# Written by ekklesia-install for instance ${instance}. Regenerated on every run; do not edit.
+# PROXY=tunnel, TUNNEL=existing (ADR 0104 §7, §12; ADR 0109 §7-§8; ADR 0113): your Cloudflare Tunnel's
+# connector reaches the installation's routing service only through the exposure gate, over HTTPS
+# verified against the installation CA, and only while the tunnel's state is open: a valid clearance,
+# no fence, and the guard's lease current. Nothing is published.
+#   - ${project}_tunnel-origin (internal): the routing service's tunnel listener, $(routing_origin_address):${TUNNEL_GATE_PORT}, and the gate;
+#   - ${project}_tunnel (internal): the gate, $(gate_address):${TUNNEL_GATE_PORT}, and the connector;
+#   - ${project}_tunnel-egress: the connector's way out, the connector alone.
+x-ekklesia-client-address: &ekklesia-client-address
+  EKKLESIA_CLIENT_ADDRESS_MODE: trusted-proxy
+  EKKLESIA_CLIENT_ADDRESS_HEADER: x-forwarded-for
+  EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: ${address}/32
+services:
+  api:
+    networks:
+      ingress:
+        aliases:
+          - api.${project}
+    environment: *ekklesia-client-address
+  migrate:
+    environment: *ekklesia-client-address
+  object-storage:
+    networks:
+      ingress:
+        aliases:
+          - object-storage.${project}
+  routing:
+    image: $(routing_image)
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data
+      - /config
+    cap_drop:
+      - ALL
+    # The image's caddy binary carries this file capability; without it in the bounding set the
+    # binary cannot start under no-new-privileges. It binds no privileged port.
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    labels:
+${labels}
+      org.ekklesia.install.routing: "$(routing_digest)"
+    volumes:
+      - $(routing_directory)/Caddyfile:/etc/caddy/Caddyfile:ro
+      - $(routing_directory)/routing.crt:/etc/caddy/routing/routing.crt:ro
+      - $(routing_directory)/routing.key:/etc/caddy/routing/routing.key:ro
+      - ${etc_directory}/tls/ca.crt:/etc/caddy/ekklesia-ca.crt:ro
+    networks:
+      ingress:
+        ipv4_address: ${address}
+      tunnel-origin:
+        ipv4_address: $(routing_origin_address)
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2020/"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    depends_on:
+      api:
+        condition: service_healthy
+      object-storage:
+        condition: service_healthy
+    pids_limit: 128
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+          pids: 128
+  # The exposure gate (ADR 0109 §8): a TCP forwarder, no TLS and no routing. Its init is
+  # lease-enforcer.sh, which kills it when its heartbeat is more than 2 s stale.
+  tunnel-gate:
+    image: \${EKKLESIA_IMAGE}
+    restart: unless-stopped
+    user: "0:0"
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m
+      - /run/ekklesia-gate:size=64k
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    labels:
+${labels}
+      org.ekklesia.install.tunnel: "$(tunnel_scripts_digest)"
+    entrypoint: ["sh", "/opt/ekklesia-tunnel/lease-enforcer.sh", "/run/ekklesia-gate/heartbeat", "200", "node", "/opt/ekklesia-tunnel/tunnel-gate.mjs", "$(gate_address)", "${TUNNEL_GATE_PORT}", "$(routing_origin_address)", "${TUNNEL_GATE_PORT}"]
+    volumes:
+$(tunnel_bind "$(tunnel_scripts_directory)" /opt/ekklesia-tunnel)
+$(tunnel_bind "$(tunnel_state_directory)" /run/ekklesia-tunnel/state)
+$(tunnel_bind "$(tunnel_directory)/gate" /run/ekklesia-tunnel/gate)
+      - tunnel-lease:/run/ekklesia-tunnel/lease:ro
+    networks:
+      tunnel:
+        ipv4_address: $(gate_address)
+      tunnel-origin:
+        ipv4_address: $(gate_origin_address)
+    # Reports only: the init above is what ends a gate whose event loop stops.
+    healthcheck:
+      test: ["CMD", "sh", "/opt/ekklesia-tunnel/lease-enforcer.sh", "--check", "/run/ekklesia-gate/heartbeat", "200"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    pids_limit: 64
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+          pids: 64
+  # The guard (ADR 0109 §7-§8): the only thing that gives the connector its token, and the source of the
+  # lease the gate requires. No network. CHOWN alone, to give the token's copy to the connector's user.
+  tunnel-guard:
+    image: \${EKKLESIA_IMAGE}
+    restart: unless-stopped
+    user: "0:0"
+    read_only: true
+    network_mode: none
+    tmpfs:
+      - /tmp:size=1m
+      - /run/ekklesia-guard:size=64k
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    labels:
+${labels}
+      org.ekklesia.install.tunnel: "$(tunnel_scripts_digest)"
+    entrypoint: ["node", "/opt/ekklesia-tunnel/tunnel-guard.mjs"]
+    volumes:
+$(tunnel_bind "$(tunnel_scripts_directory)" /opt/ekklesia-tunnel)
+$(tunnel_bind "$(tunnel_directory)" /run/ekklesia-tunnel/etc)
+      - tunnel-token:/run/ekklesia-tunnel/token
+      - tunnel-lease:/run/ekklesia-tunnel/lease
+$(tunnel_bind "$HOST_MACHINE_ID" /run/ekklesia-host/machine-id)${hardware}
+$(tunnel_bind "$state_directory" /run/ekklesia-host/state)
+    healthcheck:
+      test: ["CMD", "sh", "/opt/ekklesia-tunnel/lease-enforcer.sh", "--check", "/run/ekklesia-guard/heartbeat", "600"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    pids_limit: 64
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+          pids: 64
+  # The connector: your tunnel's, by its token alone. The image's entrypoint is
+  # \`cloudflared --no-autoupdate\`. The token is read from the file the guard gives it, and no TUNNEL_*
+  # variable is ever set: TUNNEL_TOKEN would take precedence over the file. Without a token it exits at
+  # once, and Docker starts it again, harmlessly, until the path is opened.
+  tunnel:
+    image: $(connector_image)
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    labels:
+${labels}
+    command: ["tunnel", "--metrics", "$(connector_address):${TUNNEL_METRICS_PORT}", "run", "--token-file", "/run/ekklesia-tunnel/token"]
+    volumes:
+      - tunnel-token:/run/ekklesia-tunnel:ro
+$(tunnel_bind "${etc_directory}/tls/ca.crt" "$TUNNEL_CA_PATH")
+    networks:
+      tunnel:
+        ipv4_address: $(connector_address)
+      tunnel-egress: {}
+    pids_limit: 128
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+          pids: 128
+networks:
+  ingress:
+    internal: true
+    labels:
+${labels}
+    ipam:
+      config:
+        - subnet: ${subnet}
+          ip_range: ${subnet%.0/24}.0/25
+  tunnel-origin:
+    internal: true
+    labels:
+${labels}
+    ipam:
+      config:
+        - subnet: ${prefix}.0/26
+          ip_range: ${prefix}.0/27
+  tunnel:
+    internal: true
+    labels:
+${labels}
+    ipam:
+      config:
+        - subnet: ${prefix}.64/26
+          ip_range: ${prefix}.64/27
+  tunnel-egress:
+    labels:
+${labels}
+    ipam:
+      config:
+        - subnet: ${prefix}.128/26
+          ip_range: ${prefix}.128/27
+volumes:
+  # Memory only: the connector's copy of the token, readable by the connector's user alone, and the
+  # guard's lease. Neither outlives the containers that use it, nor a restart of the host.
+  tunnel-token:
+    labels:
+${labels}
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=64k,mode=0711"
+  tunnel-lease:
+    labels:
+${labels}
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=64k,mode=0755"
+YAML
+}
+
+# --- Checks ------------------------------------------------------------------------------------------
+
+# tunnel_ingress_check <network> <address>: ingress-check.mjs against <address>:8443, each host name its
+# server name, the certificate verified against the installation CA: as the connector, verifying as the
+# route's origin settings tell it to (D2.1), reaches the installation.
+tunnel_ingress_check() {
+  local network="$1" address="$2" dashboard="https://${answers[HOSTNAME]}"
+  [[ "${answers[ORIGINS]}" != split ]] || dashboard="https://${answers[DASHBOARD_HOSTNAME]}"
+  docker run --rm --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/ingress-check.mjs:/check/ingress-check.mjs:ro" \
+    -v "$etc_directory/tls/ca.crt:/check/ca.crt:ro" \
+    -e "CHECK_API_ORIGIN=https://${answers[HOSTNAME]}" -e "CHECK_DASHBOARD_ORIGIN=${dashboard}" \
+    -e "CHECK_ADDRESS=${address}" -e "CHECK_PORT=${TUNNEL_GATE_PORT}" -e "CHECK_CA_FILE=/check/ca.crt" \
+    --entrypoint node "$image_tag" /check/ingress-check.mjs 2>/dev/null
+}
+
+# check_tunnel_listener: the routing service's tunnel listener, from where the gate stands (in the
+# gate's own network namespace, so nothing else joins the tunnel's origin network).
+check_tunnel_listener() {
+  local gate
+  gate="$(docker ps --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=tunnel-gate" | head -n 1)" || return 1
+  [[ -n "$gate" ]] || {
+    echo "failed the exposure gate is not running, so the routing service's tunnel listener could not be checked"
+    return 1
+  }
+  tunnel_ingress_check "container:${gate}" "$(routing_origin_address)"
+}
+
+say_origin_settings() {
+  local name
+  say "    Your tunnel's routes live in your Cloudflare dashboard, which the installer cannot read back, so it never"
+  say "    claims that origin verification is on. Give each of your tunnel's public host names exactly these settings:"
+  while IFS= read -r name; do
+    say "      ${name}: service https://tunnel-gate:${TUNNEL_GATE_PORT}; Origin Server Name ${name}; CA Pool ${TUNNEL_CA_PATH};"
+    say "        No TLS Verify off; HTTP Host Header left empty."
+  done < <(installation_hostnames)
+}
+
+# --- Step: tunnel (ADR 0109 §12; ADR 0113) ----------------------------------------------------------
+# PROXY=tunnel: the connector token stored, the journal (generation 1, and this host's binding), the
+# gate's configuration, and the routing service's tunnel listener checked from where the gate stands.
+# No clearance is written: the path opens at `publish` (ADR 0113 §1). For every other path it changes
+# nothing, and verifies.
+
+tunnel_step_description() {
+  if [[ "${answers[PROXY]}" == tunnel ]]; then
+    printf "your Cloudflare Tunnel's connector token, its journal and the exposure gate, closed until publish"
+  else
+    printf 'no tunnel (PROXY=%s): nothing to do' "${answers[PROXY]}"
+  fi
+}
+
+inputs_tunnel() {
+  if [[ "${answers[PROXY]}" != tunnel ]]; then
+    printf 'tunnel none' | digest_of
+    return 0
+  fi
+  {
+    printf 'tunnel %s %s\n' "${answers[TUNNEL]}" "$(recorded_network tunnel-subnet)"
+    installation_hostnames
+  } | digest_of
+}
+
+act_tunnel() {
+  local binding output
+  [[ "${answers[PROXY]}" == tunnel ]] || return 0
+  ensure_tunnel_directories
+  if [[ -n "${answers[$TUNNEL_TOKEN_ANSWER]:-}" ]]; then
+    with_credential_file "${answers[$TUNNEL_TOKEN_ANSWER]}" "$TUNNEL_TOKEN_ANSWER" store_tunnel_token
+  fi
+  if [[ ! -e "$(tunnel_journal)" ]]; then
+    binding="$(host_binding)" ||
+      die "this host's machine id (${HOST_MACHINE_ID}) or the instance's state directory cannot be read, so the tunnel cannot be bound to this host (ADR 0109 §7). Nothing is published."
+    write_journal 1 closed - - "$binding"
+  fi
+  [[ -n "$tunnel_closed" || -f "$(tunnel_token_file)" ]] ||
+    die "the stored connector token ($(tunnel_token_file)) is missing. Replace it with ekklesia-install tunnel-provision."
+  write_if_changed "$(tunnel_gate_config)" 600 root:root "$(gate_config_content "$(journal_get generation)")"
+  if output="$(check_tunnel_listener)"; then
+    say "    The routing service's tunnel listener answers the exposure gate, verified against the installation CA:"
+    sed 's/^/      /' <<<"$output"
+  else
+    sed 's/^/      /' <<<"$output"
+    die "the routing service's tunnel listener did not answer the exposure gate as it must (see above)."
+  fi
+  say "    The path stays closed: no clearance is written until publish."
+  say_origin_settings
+}
+
+verify_tunnel() {
+  [[ "${answers[PROXY]}" == tunnel ]] || return 0
+  tunnel_directories_ready && tunnel_journal_valid &&
+    [[ "$(journal_get installation)" == "$install_id" ]] &&
+    [[ "$(cat -- "$(tunnel_gate_config)" 2>/dev/null)" == "$(gate_config_content "$(journal_get generation)")" ]] &&
+    { [[ -n "$tunnel_closed" ]] || [[ -f "$(tunnel_token_file)" && ! -L "$(tunnel_token_file)" &&
+      "$(stat -c '%u %a' -- "$(tunnel_token_file)")" == "0 400" ]]; } &&
+    check_tunnel_listener >/dev/null
+}
+
+# --- Step: publish (ADR 0109 §12; ADR 0113 §1) --------------------------------------------------------
+# Last: after Doctor's required checks have passed (its step dies otherwise) and the initial owner was
+# created and verified (an install with the owner pending exits 3 before it). PROXY=tunnel only: the
+# clearance, then a bounded wait for the guard's token copy, the connector, and local readiness through
+# the gate. It never removes a fence. For every other path it changes nothing, and verifies.
+
+publish_step_description() {
+  if [[ "${answers[PROXY]}" == tunnel ]]; then
+    printf "opening your tunnel's path, now that Doctor's required checks have passed and the initial owner exists"
+  else
+    printf 'nothing to publish (PROXY=%s)' "${answers[PROXY]}"
+  fi
+}
+
+inputs_publish() {
+  if [[ "${answers[PROXY]}" != tunnel ]]; then
+    printf 'publish none' | digest_of
+    return 0
+  fi
+  {
+    printf 'publish %s\n' "${answers[TUNNEL]}"
+    installation_hostnames
+  } | digest_of
+}
+
+# restart_connector: starts the connector afresh, so it reads the token now rather than after Docker's
+# restart back-off.
+restart_connector() {
+  local ids id
+  ids="$(tunnel_service_ids tunnel)" || die "Docker could not list the tunnel's connector."
+  if [[ -z "$ids" ]]; then
+    compose up --detach --no-deps tunnel >>"$state_directory/logs/services.log" 2>&1 ||
+      die "the tunnel's connector could not be started."
+    return 0
+  fi
+  for id in $ids; do
+    docker restart "$id" >/dev/null || die "the tunnel's connector could not be restarted."
+  done
+}
+
+# open_tunnel_path: the waits after a clearance, bounded: the guard's token copy, the connector started
+# with it, and local readiness through the gate, which admits a connection only once it has seen the
+# guard renew its lease.
+open_tunnel_path() {
+  local waited=0 output
+  until [[ "$(token_copy_state)" == present ]]; do
+    ((waited < TUNNEL_OPEN_WAIT_SECONDS)) ||
+      die "the tunnel's guard did not give the connector its token within ${TUNNEL_OPEN_WAIT_SECONDS} seconds. Check it (docker logs ${project}-tunnel-guard-1), then run the installer again."
+    without_lock sleep 2
+    waited=$((waited + 2))
+  done
+  restart_connector
+  until output="$(tunnel_ingress_check "$(tunnel_network)" "$(gate_address)")"; do
+    if ((waited >= TUNNEL_OPEN_WAIT_SECONDS)); then
+      sed 's/^/      /' <<<"$output"
+      die "the installation was not ready through the exposure gate within ${TUNNEL_OPEN_WAIT_SECONDS} seconds (see above). Check the gate (docker logs ${project}-tunnel-gate-1), then run the installer again."
+    fi
+    without_lock sleep 2
+    waited=$((waited + 2))
+  done
+  tunnel_published_now=1
+  say "    The path is open: the guard gave the connector its token, and the installation answers through the exposure gate."
+}
+
+act_publish() {
+  [[ "${answers[PROXY]}" == tunnel ]] || return 0
+  ! fence_present ||
+    die "the tunnel is fenced, so nothing is published. Reopen it with ekklesia-install tunnel-provision."
+  write_clearance
+  open_tunnel_path
+}
+
+# What publish controls: the clearance, no fence, the guard's copy of the token, a connector to read it,
+# and local readiness through the gate. Whether the connector reaches Cloudflare is not: a connector that
+# cannot (Cloudflare unreachable, a revoked token) exits and is started again, and the report says so.
+verify_publish() {
+  [[ "${answers[PROXY]}" == tunnel ]] || return 0
+  clearance_valid && ! fence_present && [[ "$(journal_get exposure)" == cleared ]] &&
+    [[ "$(token_copy_state)" == present ]] && [[ -n "$(tunnel_service_ids tunnel 2>/dev/null)" ]] &&
+    tunnel_ingress_check "$(tunnel_network)" "$(gate_address)" >/dev/null
+}
+
+# skip_step <name> <why>: a step this run does not take, said in its place.
+skip_step() {
+  step_number=$((step_number + 1))
+  say "==> [${step_number}/${#STEPS[@]}] ${1}: ${2}"
+}
+
+# --- Services (PROXY=tunnel) -------------------------------------------------------------------------
+
+# act_tunnel_services: every service but the connector, waited for; then the connector, which is not
+# waited for: without a token it exits at once, and Docker starts it again, harmlessly, until the path
+# is opened. A closed or removed tunnel's connector is never started.
+act_tunnel_services() {
+  local services
+  services="$(compose config --services 2>/dev/null)" || die "Compose could not list the services."
+  # shellcheck disable=SC2046 # one argument per service
+  compose_up services $(grep -vx tunnel <<<"$services") || die "the services did not become healthy."
+  if [[ -n "$tunnel_closed" ]]; then
+    stop_connector
+  else
+    compose up --detach --no-deps tunnel >>"$state_directory/logs/services.log" 2>&1 ||
+      die "the tunnel's connector could not be created."
+  fi
+}
+
+verify_tunnel_services() {
+  healthy routing tunnel-gate tunnel-guard || return 1
+  if [[ -n "$tunnel_closed" ]]; then
+    ! tunnel_service_running tunnel
+  else
+    [[ -n "$(tunnel_service_ids tunnel 2>/dev/null)" ]]
+  fi
+}
+
+# --- Readiness (ADR 0109 §11; ADR 0113 §6): four lines, none inferred from another -----------------------
+
+report_tunnel_readiness() {
+  local output waited=0
+  if [[ -n "$tunnel_closed" ]]; then
+    if [[ "$tunnel_closed" == removed ]]; then
+      say "Its tunnel was removed here (ekklesia-install tunnel-remove): no connector runs, nothing is published,"
+    else
+      say "Its tunnel is closed (its fence was present, or its removal was begun): no connector runs, nothing is published,"
+    fi
+    say "and the exposure gate refuses every connection. Reconnect it with ekklesia-install tunnel-provision."
+    say_cloudflare_untouched
+    return 0
+  fi
+  if ((owner_pending)); then
+    say "Local readiness: closed until the initial owner exists. The exposure gate refuses every connection, and the"
+    say "connector has no token: nothing is published before the owner exists (ADR 0113 §1)."
+    say "Connector: not given its token yet."
+    say "Public DNS and TLS: not checked: nothing is published yet."
+    say "Independent external accessibility: unverified."
+    say_origin_settings
+    return 0
+  fi
+  # 1. Local readiness: where the connector stands, through the gate, with the lease current.
+  if output="$(tunnel_ingress_check "$(tunnel_network)" "$(gate_address)")"; then
+    say "Local readiness: verified through the exposure gate, where your tunnel's connector reaches the installation."
+  else
+    say "Local readiness: NOT verified through the exposure gate:"
+  fi
+  sed 's/^/  /' <<<"$output"
+  # 2. The connector's own readiness. Cloudflare's view needs an administrative token, which C1 never has.
+  until output="$(tunnel_check "$(tunnel_network)" connector "$(connector_address)" "$TUNNEL_METRICS_PORT")"; do
+    ((tunnel_published_now && waited < TUNNEL_CONNECTOR_WAIT_SECONDS)) || break
+    without_lock sleep 2
+    waited=$((waited + 2))
+  done
+  if [[ "$output" == ok* ]]; then
+    say "Connector: ${output#ok }; from the connector itself, not checked at Cloudflare (that needs an administrative token, which C1 never uses)."
+  else
+    say "Connector: not connected to Cloudflare yet (${output:-it could not be asked}); check its log: docker logs ${project}-tunnel-1. Not checked at Cloudflare."
+  fi
+  # 3. Public DNS and TLS, through public resolvers queried directly, with public trust.
+  # shellcheck disable=SC2046 # one argument per host name
+  if output="$(tunnel_check bridge public $(installation_hostnames))"; then
+    say "Public DNS and TLS: verified, through public resolvers and with public trust:"
+  else
+    say "Public DNS and TLS: not verified (which is not a failure of the installation):"
+  fi
+  sed 's/^/  /' <<<"${output:-failed the check could not run}"
+  # 4.
+  say "Independent external accessibility: unverified. The installer cannot see the installation from outside: check it"
+  say "from another network."
+  say_origin_settings
+}
+
+# --- tunnel-remove and tunnel-provision (ADR 0113 §3-§4): local, never at Cloudflare -------------------
+
+# tunnel_command_setup: what both commands need: this installation, with PROXY=tunnel recorded, its
+# host names (from its own settings), and no foreign directory or resource.
+tunnel_command_setup() {
+  local settings
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  [[ "$(recorded_network proxy)" == tunnel ]] ||
+    die "instance ${instance} has no tunnel (PROXY=$(recorded_network proxy)); nothing was changed."
+  answers[PROXY]=tunnel
+  answers[TUNNEL]="$(recorded_network tunnel)"
+  answers[ORIGINS]="$(recorded_network origins)"
+  answers[PRIVATE]="$(recorded_network private)"
+  settings="$etc_directory/env/ekklesia.env"
+  if [[ -f "$settings" ]]; then
+    answers[HOSTNAME]="$(env_get "$settings" EKKLESIA_IDENTITY_BASE_URL | sed 's#^https://##')"
+    answers[STORAGE_HOSTNAME]="$(env_get "$settings" S3_DELIVERY_ENDPOINT | sed 's#^https://##')"
+    [[ "${answers[ORIGINS]}" != split ]] ||
+      answers[DASHBOARD_HOSTNAME]="$(env_get "$settings" EKKLESIA_DASHBOARD_ORIGIN | sed 's#^https://##')"
+  fi
+  add_ingress_overlay
+  refuse_foreign_directories
+  refuse_foreign_resources
+}
+
+# confirm_instance <what>: the instance's name, typed (--confirm, or at a terminal).
+confirm_instance() {
+  local typed="${confirm_name:-}"
+  if [[ -z "$typed" ]]; then
+    [[ -t "$operator_input" ]] || die "${1} needs the instance's name typed: --confirm ${instance}, or a terminal."
+    read -r -u "$operator_input" -p "${1}. Type the instance's name to confirm: " typed
+  fi
+  [[ "$typed" == "$instance" ]] || die "the name typed does not match; nothing was changed."
+}
+
+# tunnel-remove: closes the path locally (close_tunnel), deletes the stored token, and records the
+# tunnel removed; the fence stays. Never contacts Cloudflare. Run again, it finishes an interrupted one.
+command_tunnel_remove() {
+  tunnel_command_setup
+  if [[ ! -e "$(tunnel_journal)" && ! -L "$(tunnel_journal)" ]]; then
+    [[ -f "$(tunnel_token_file)" ]] || {
+      say "Instance ${instance} has no tunnel set up yet; nothing to remove."
+      return 0
+    }
+    die "instance ${instance}'s tunnel has a stored token but no journal: an install was interrupted. Run the installer again first. Nothing was changed."
+  fi
+  tunnel_journal_valid && [[ "$(journal_get installation)" == "$install_id" ]] ||
+    die "the tunnel's journal ($(tunnel_journal)) is damaged, or not this installation's: the guard gives no token, so the path stays closed. Restore it, or discard the installation. Nothing was changed."
+  if [[ "$(journal_get exposure)" == removed && ! -e "$(tunnel_token_file)" ]] && fence_present; then
+    say "Instance ${instance}'s tunnel was already removed. Confirming it stays closed:"
+    close_tunnel
+    say_cloudflare_untouched
+    return 0
+  fi
+  confirm_instance "This closes instance ${instance}'s tunnel here, ending every connection through it, and deletes its stored token"
+  say "Removing instance ${instance}'s tunnel, on this host only:"
+  close_tunnel
+  if [[ -e "$(tunnel_token_file)" ]]; then
+    rm -f -- "$(tunnel_token_file)"
+    sync -- "$(tunnel_directory)/connector"
+  fi
+  fault_point tunnel-remove token
+  write_journal "$(journal_get generation)" removed "$(journal_get cleared-at)" "$(journal_get fenced-at)"
+  say "Removed: the stored token is deleted, and the fence stays, so the path stays closed until"
+  say "ekklesia-install tunnel-provision reconnects it."
+  say_cloudflare_untouched
+}
+
+# tunnel-provision: the only way to replace the token, or reopen a removed or closed tunnel (ADR 0113 §4).
+# In order: close the path first, ending every connection; a new generation; the new token stored and
+# the gate's configuration written; the new configuration verified; Doctor's required checks and the
+# verified initial owner required again; then the clearance, and the fence removed, last. Interrupted
+# or failed, the path stays closed, and running it again finishes it.
+command_tunnel_provision() {
+  local given generation output binding
+  tunnel_command_setup
+  [[ -n "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]] ||
+    die "tunnel-provision needs ${TUNNEL_TOKEN_ANSWER} in the answers: the file holding the token to connect. Nothing was changed."
+  answer "$TUNNEL_TOKEN_ANSWER" ""
+  [[ -n "${answers[PUBLIC_HOSTNAMES]+set}" ]] ||
+    die "tunnel-provision makes the installation public again: authorize it with PUBLIC_HOSTNAMES, naming exactly its host names: $(recorded_network hostnames). Nothing was changed."
+  answer PUBLIC_HOSTNAMES ""
+  given="$(tr ' ' '\n' <<<"${answers[PUBLIC_HOSTNAMES]}" | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+  [[ "$given" == "$(recorded_network hostnames)" && "$given" == "$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')" ]] ||
+    die "PUBLIC_HOSTNAMES must name exactly this installation's host names, no more and no fewer: $(recorded_network hostnames). Nothing was changed."
+  with_credential_file "${answers[$TUNNEL_TOKEN_ANSWER]}" "$TUNNEL_TOKEN_ANSWER" check_connector_token
+  tunnel_journal_valid && [[ "$(journal_get installation)" == "$install_id" ]] ||
+    die "the tunnel's journal ($(tunnel_journal)) is missing, damaged, or not this installation's. Nothing was changed."
+  binding="$(host_binding)" ||
+    die "this host's machine id (${HOST_MACHINE_ID}) or the instance's state directory cannot be read, so the tunnel cannot be bound to this host (ADR 0109 §7). Nothing was changed."
+  if ! tunnel_binding_matches; then
+    say "This installation's tunnel was bound to another host, or another state directory (ADR 0109 §7): it was restored or"
+    say "cloned here. tunnel-provision binds it to this host. Give it a token you rotated in Cloudflare's dashboard: the"
+    say "earlier one may still be in use where the installation came from."
+  fi
+  confirm_instance "This closes instance ${instance}'s tunnel, ending every connection through it, connects the token given, and opens it again once Doctor's required checks pass and the initial owner exists"
+  say "Reprovisioning instance ${instance}'s tunnel:"
+  # 1. Closed first.
+  close_tunnel
+  # 2. A new generation, bound to this host: a clearance of an earlier one never opens it again.
+  generation=$(($(journal_get generation) + 1))
+  write_journal "$generation" closed - "$(journal_get fenced-at)" "$binding"
+  fault_point tunnel-provision generation
+  # 3. The token, and the gate's configuration.
+  with_credential_file "${answers[$TUNNEL_TOKEN_ANSWER]}" "$TUNNEL_TOKEN_ANSWER" store_tunnel_token
+  write_if_changed "$(tunnel_gate_config)" 600 root:root "$(gate_config_content "$generation")"
+  fault_point tunnel-provision stored
+  # 4. Verified.
+  [[ "$(cat -- "$(tunnel_gate_config)")" == "$(gate_config_content "$(journal_get generation)")" ]] ||
+    die "the gate's configuration and the journal do not agree; the path stays closed. Run tunnel-provision again."
+  with_credential_file "${answers[$TUNNEL_TOKEN_ANSWER]}" "$TUNNEL_TOKEN_ANSWER" stored_token_is
+  output="$(check_tunnel_listener)" || {
+    sed 's/^/      /' <<<"$output"
+    die "the routing service's tunnel listener did not answer the exposure gate (see above); the path stays closed. Run the installer, then tunnel-provision again."
+  }
+  say "    The new configuration is verified: the journal and the gate agree, the token is the one given, and the routing"
+  say "    service's tunnel listener answers the exposure gate."
+  # 5. The publication conditions, again.
+  output="$(compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require "$DOCTOR_GATE" 2>&1)" || {
+    printf '%s\n' "$output" | sed 's/^/    /'
+    die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}); the path stays closed."
+  }
+  [[ "$(database_state owner-bootstrap)" == completed ]] ||
+    die "the initial owner does not exist yet, so nothing is published; the path stays closed. Create it with the installer (install), then run tunnel-provision again."
+  write_clearance
+  fault_point tunnel-provision cleared
+  rm -f -- "$(tunnel_state_directory)/fence"
+  sync -- "$(tunnel_state_directory)"
+  open_tunnel_path
+  say "Reprovisioned: generation ${generation} is open."
+  report_tunnel_readiness
+}
+
+# tunnel_status_words: the tunnel's state, for status. Read only: it changes nothing.
+tunnel_status_words() {
+  if [[ ! -e "$(tunnel_journal)" ]]; then
+    printf '%s, not set up yet' "$(recorded_network tunnel)"
+  elif ! tunnel_journal_valid; then
+    printf 'its journal is damaged: every tunnel operation stops, and the path stays closed'
+  elif fence_present || [[ "$(journal_get exposure)" == closing || "$(journal_get exposure)" == removed ]]; then
+    printf '%s, generation %s: closed (%s); ekklesia-install tunnel-provision reopens it' "$(journal_get kind)" \
+      "$(journal_get generation)" "$(journal_get exposure)"
+  elif clearance_valid; then
+    printf '%s, generation %s: published (cleared %s)' "$(journal_get kind)" "$(journal_get generation)" "$(journal_get cleared-at)"
+  else
+    printf '%s, generation %s: closed until publish' "$(journal_get kind)" "$(journal_get generation)"
+  fi
+}
+
+# stored_token_is <descriptor>: the stored token is the file's content.
+stored_token_is() {
+  cmp -s -- "/proc/self/fd/${1}" "$(tunnel_token_file)" ||
+    die "the stored token is not the one given; the path stays closed. Run tunnel-provision again."
+}
+
 # --- Step: ingress ---------------------------------------------------------------------------------
 # For every path: nothing of the installation publishes a port or uses the host's network (ADR 0102
 # §7; a database or infrastructure endpoint is never published). For PROXY=existing: the proxy's
@@ -1396,6 +2697,8 @@ ingress_description() {
     printf "your proxy's routes (%s), and nothing published" "$(routes_directory)/Caddyfile"
   elif [[ "${answers[PROXY]}" == other ]]; then
     printf "the routing endpoint (%s), for group %s alone, and nothing published" "$(routing_socket)" "$routing_gid"
+  elif [[ "${answers[PROXY]}" == tunnel ]]; then
+    printf "the routing service's tunnel listener, which only the exposure gate reaches, and nothing published"
   else
     printf 'nothing published (PROXY=none)'
   fi
@@ -1454,6 +2757,9 @@ inputs_ingress() {
     elif [[ "${answers[PROXY]}" == other ]]; then
       recorded_network ingress-subnet
       printf 'endpoint %s %s\n' "$(routing_socket)" "$routing_gid"
+    elif [[ "${answers[PROXY]}" == tunnel ]]; then
+      recorded_network ingress-subnet
+      recorded_network tunnel-subnet
     fi
   } | digest_of
 }
@@ -1623,6 +2929,10 @@ report_readiness() {
     report_routing_readiness
     return 0
   fi
+  if [[ "${answers[PROXY]}" == tunnel ]]; then
+    report_tunnel_readiness
+    return 0
+  fi
   say "Your proxy's routes: $(routes_directory)/Caddyfile, with the installation's CA at $(routes_directory)/ca.crt."
   proxy="$(proxy_container)" || die "Docker could not describe $(ingress_network); readiness was not checked."
   if [[ -z "$proxy" ]]; then
@@ -1709,11 +3019,14 @@ project_resources() {
   listing="$(docker volume ls --format "{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
   printf '%s\n' "$listing" | PROJECT="$project" awk -F'\t' '
     $2 == ENVIRON["PROJECT"] || $1 == ENVIRON["PROJECT"] "_postgres-data" ||
-      $1 == ENVIRON["PROJECT"] "_object-storage-data" { print "volume " $1 }'
+      $1 == ENVIRON["PROJECT"] "_object-storage-data" || $1 == ENVIRON["PROJECT"] "_tunnel-token" ||
+      $1 == ENVIRON["PROJECT"] "_tunnel-lease" { print "volume " $1 }'
   listing="$(docker network ls --no-trunc --format "{{.ID}}	{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
   printf '%s\n' "$listing" | PROJECT="$project" awk -F'\t' '
     $3 == ENVIRON["PROJECT"] || $2 == ENVIRON["PROJECT"] "_data" || $2 == ENVIRON["PROJECT"] "_storage" ||
-      $2 == ENVIRON["PROJECT"] "_egress" || $2 == ENVIRON["PROJECT"] "_ingress" { print "network " $1 }'
+      $2 == ENVIRON["PROJECT"] "_egress" || $2 == ENVIRON["PROJECT"] "_ingress" ||
+      $2 == ENVIRON["PROJECT"] "_tunnel" || $2 == ENVIRON["PROJECT"] "_tunnel-origin" ||
+      $2 == ENVIRON["PROJECT"] "_tunnel-egress" { print "network " $1 }'
   if [[ -n "$image_tag" ]]; then
     listing="$(docker image ls --quiet --no-trunc "$image_tag")" || return 1
     printf '%s\n' "$listing" | sed '/^$/d; s/^/image /' | sort -u
@@ -1838,6 +3151,7 @@ record_content() {
     done < <(
       sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml"
       [[ "${answers[PROXY]:-none}" != other ]] || routing_image
+      [[ "${answers[PROXY]:-none}" != tunnel ]] || { routing_image; connector_image; }
     )
     printf '\n    ]\n  },\n  "limits": {'
     first=1
@@ -2920,10 +4234,10 @@ verify_modules() {
 
 # --- Step: tls -----------------------------------------------------------------------------------
 
-# With PROXY=other the step also issues the routing service's certificate (issue-routing-certificate.sh).
-# For every other installation its inputs are what they always were.
+# With PROXY=other or tunnel the step also issues the routing service's certificate
+# (issue-routing-certificate.sh). For every other installation its inputs are what they always were.
 inputs_tls() {
-  if [[ "${answers[PROXY]:-none}" == other ]]; then
+  if [[ "${answers[PROXY]:-none}" == other || "${answers[PROXY]:-none}" == tunnel ]]; then
     {
       file_digest "$scripts_directory/init-tls.sh"
       file_digest "$scripts_directory/issue-routing-certificate.sh"
@@ -2944,7 +4258,7 @@ act_tls() {
     tail -n 5 -- "$state_directory/logs/tls.log" >&2
     die "init-tls.sh failed."
   }
-  if [[ "${answers[PROXY]}" == other ]]; then
+  if [[ "${answers[PROXY]}" == other || "${answers[PROXY]}" == tunnel ]]; then
     ensure_directory 700 root:root "$(routing_directory)"
     # shellcheck disable=SC2046 # one argument per host name
     without_lock sh "$scripts_directory/issue-routing-certificate.sh" "$etc_directory/tls" "$(routing_directory)" \
@@ -2956,7 +4270,8 @@ act_tls() {
 }
 
 verify_tls() {
-  verify_tls_material && { [[ "${answers[PROXY]}" != other ]] || verify_routing_certificate; }
+  verify_tls_material &&
+    { [[ "${answers[PROXY]}" != other && "${answers[PROXY]}" != tunnel ]] || verify_routing_certificate; }
 }
 
 verify_tls_material() {
@@ -3205,6 +4520,7 @@ inputs_compose() {
     resources_content
     [[ "${answers[PROXY]:-none}" != existing ]] || ingress_content
     [[ "${answers[PROXY]:-none}" != other ]] || { routing_content; routing_caddyfile_content; printf 'endpoint %s %s\n' "$(routing_endpoint_directory)" "$routing_gid"; }
+    [[ "${answers[PROXY]:-none}" != tunnel ]] || { tunnel_content; routing_caddyfile_content; }
     cat -- "$checkout/deploy/compose.yaml" "$checkout/deploy/postgres/pg_hba.conf"
   } | digest_of
 }
@@ -3222,6 +4538,18 @@ act_compose() {
     ensure_routing_endpoint
     write_if_changed "$(overlay_file other)" 600 root:root "$(routing_content)"
   fi
+  if [[ "${answers[PROXY]}" == tunnel ]]; then
+    # The routing configuration, the tunnel's directories (empty, so its services start closed) and
+    # the gate's and guard's code first: the overlay that starts them comes after.
+    write_if_changed "$(routing_directory)/Caddyfile" 644 root:root "$(routing_caddyfile_content)"
+    ensure_tunnel_directories
+    ensure_directory 755 root:root "$(tunnel_scripts_directory)"
+    local name
+    for name in "${TUNNEL_SCRIPTS[@]}"; do
+      copy_if_changed "$scripts_directory/$name" "$(tunnel_scripts_directory)/$name" 644 root:root
+    done
+    write_if_changed "$(overlay_file tunnel)" 600 root:root "$(tunnel_content)"
+  fi
   # Before resources.yaml too: Compose never creates the report's directory, and refuses to start
   # `migrate` without it.
   ensure_installation_report
@@ -3237,10 +4565,21 @@ verify_compose() {
         [[ "$(cat -- "$(routing_directory)/Caddyfile" 2>/dev/null)" == "$(routing_caddyfile_content)" ]] &&
         routing_endpoint_ready
     }; } &&
+    { [[ "${answers[PROXY]}" != tunnel ]] || verify_tunnel_compose; } &&
     cmp -s -- "$etc_directory/compose/compose.yaml" "$checkout/deploy/compose.yaml" &&
     cmp -s -- "$etc_directory/compose/postgres/pg_hba.conf" "$checkout/deploy/postgres/pg_hba.conf" &&
     [[ -f "$(report_directory)/$REPORT_NAME" ]] &&
     docker compose "${compose_args[@]}" --profile ops config --quiet >/dev/null 2>&1
+}
+
+verify_tunnel_compose() {
+  local name
+  [[ "$(cat -- "$(overlay_file tunnel)" 2>/dev/null)" == "$(tunnel_content)" ]] &&
+    [[ "$(cat -- "$(routing_directory)/Caddyfile" 2>/dev/null)" == "$(routing_caddyfile_content)" ]] &&
+    tunnel_directories_ready || return 1
+  for name in "${TUNNEL_SCRIPTS[@]}"; do
+    cmp -s -- "$scripts_directory/$name" "$(tunnel_scripts_directory)/$name" || return 1
+  done
 }
 
 # --- Compose helpers -----------------------------------------------------------------------------
@@ -3429,11 +4768,18 @@ verify_superuser_password() {
 
 inputs_services() { { inputs_compose; inputs_image; } | digest_of; }
 
-act_services() { compose_up services || die "the services did not become healthy."; }
+act_services() {
+  if [[ "${answers[PROXY]}" == tunnel ]]; then
+    act_tunnel_services
+    return 0
+  fi
+  compose_up services || die "the services did not become healthy."
+}
 
 verify_services() {
   healthy api audit postgres object-storage &&
-    { [[ "${answers[PROXY]}" != other ]] || healthy routing; }
+    { [[ "${answers[PROXY]}" != other ]] || healthy routing; } &&
+    { [[ "${answers[PROXY]}" != tunnel ]] || verify_tunnel_services; }
 }
 
 # --- Storage encryption (ADR 0102 §16, slice S10c; ADR 0103 §3) ----------------------------------
@@ -3998,13 +5344,13 @@ check_backup_mount_point() {
   local point path
   point="$(backup_mount_point)"
   [[ "$(realpath -m -- "$point")" == "$point" ]] ||
-    die "${point}: its path goes through a symbolic link or is not normalized; the backup share is mounted only where the installer names it directly. Nothing was changed."
+    refuse_backup_destination "${point}: its path goes through a symbolic link or is not normalized; the backup share is mounted only where the installer names it directly. Nothing was changed."
   for path in "${state_root}/.backup" "$point"; do
     [[ ! -e "$path" || -d "$path" ]] ||
-      die "${path} is not a directory; the backup share is never mounted there. Nothing was changed."
+      refuse_backup_destination "${path} is not a directory; the backup share is never mounted there. Nothing was changed."
   done
   [[ -n "$(backup_mount_line)" || ! -d "$point" || -z "$(ls -A -- "$point")" ]] ||
-    die "${point} holds files while nothing is mounted there; they are not the backup share's, so nothing was mounted over them. Nothing was changed."
+    refuse_backup_destination "${point} holds files while nothing is mounted there; they are not the backup share's, so nothing was mounted over them. Nothing was changed."
 }
 
 # record_backup_failure <message>: the live mount read again and reported as it is now, so the report
@@ -4015,6 +5361,33 @@ record_backup_failure() {
   die "$1"
 }
 
+# refuse_backup_destination <message>: the report's reading of the transport voided, and the report
+# written so; then the refusal. A run that finds the destination not as this installation made it
+# (a unit, a mount or a path that is not its own) never leaves an earlier run's encrypted reading in
+# the report, and never touches what it found.
+refuse_backup_destination() {
+  rm -f -- "$(backup_transport_file)"
+  write_backup_report
+  die "$1"
+}
+
+# check_owned_backup_mount <unit>: before this installation's unit is stopped, what stopping it would
+# unmount is the share it mounts. systemd loads the unit from this installation's file alone, the
+# mount point's path is its own, and what is mounted there now, if anything, is that unit's share
+# over SMB: `systemctl stop` unmounts whatever is mounted on top at the mount point.
+check_owned_backup_mount() {
+  local unit="$1" found fstype source what
+  backup_unit_loaded "$unit" ||
+    refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; it was not stopped, and nothing more was removed. Remove the other unit or its drop-ins, then try again."
+  check_backup_mount_point
+  found="$(backup_mount_line)"
+  [[ -n "$found" ]] || return 0
+  read -r fstype source _ <<<"$found"
+  what="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
+  [[ "$fstype" =~ ^(cifs|smb3)$ && -n "$what" && "${source,,}" == "${what,,}" ]] ||
+    refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, ${unit} was not stopped, and nothing more was removed. Unmount it, then try again."
+}
+
 # remove_backup_mount <unit>: stops and removes this installation's unit, and the empty mount point.
 # Nothing on the share is touched: it is unmounted first, and the mount point is only ever removed
 # empty. A unit that is not this installation's is never stopped or removed.
@@ -4022,20 +5395,23 @@ remove_backup_mount() {
   local unit="$1"
   case "$(backup_unit_state "$unit")" in
   ours)
+    check_owned_backup_mount "$unit"
+    # From here, the report holds no reading of a mount that is going.
+    rm -f -- "$(backup_transport_file)"
     timeout "$BACKUP_MOUNT_SECONDS" systemctl disable --now --quiet "$unit" ||
-      die "the backup share's mount (${unit}) could not be stopped; nothing more was removed."
+      refuse_backup_destination "the backup share's mount (${unit}) could not be stopped; nothing more was removed."
     rm -f -- "${systemd_directory:?}/${unit:?}"
     systemctl daemon-reload
     ;;
   foreign)
-    die "${unit} is not a unit this installation wrote; it was left as it is, and nothing more was removed."
+    refuse_backup_destination "${unit} is not a unit this installation wrote; it was left as it is, and nothing more was removed."
     ;;
   esac
   [[ -z "$(backup_mount_line)" ]] ||
-    die "something is still mounted at $(backup_mount_point); nothing more was removed."
+    refuse_backup_destination "something is still mounted at $(backup_mount_point); nothing more was removed."
   rm -f -- "$(backup_unit_claim_file)"
   if [[ -d "$(backup_mount_point)" && ! -L "$(backup_mount_point)" ]]; then
-    rmdir -- "$(backup_mount_point)" || die "$(backup_mount_point) is not empty; it was not removed."
+    rmdir -- "$(backup_mount_point)" || refuse_backup_destination "$(backup_mount_point) is not empty; it was not removed."
   fi
 }
 
@@ -4069,14 +5445,14 @@ act_backup_destination() {
   unit="$(backup_mount_unit)"
   state="$(backup_unit_state "$unit")"
   [[ "$state" != foreign ]] ||
-    die "a unit named ${unit} exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere, such as an fstab line); it was left as it is. Remove it, then run the installer again."
+    refuse_backup_destination "a unit named ${unit} exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere, such as an fstab line); it was left as it is. Remove it, then run the installer again."
   check_backup_mount_point
   found="$(backup_mount_line)"
   if [[ -n "$found" ]]; then
     read -r _ found _ <<<"$found"
     previous="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
     [[ "$state" == ours && "${found,,}" == "${previous,,}" ]] ||
-      die "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, and nothing was changed. Unmount it, then run the installer again."
+      refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, and nothing was changed. Unmount it, then run the installer again."
   fi
   ensure_directory 700 root:root "$(backup_directory)"
   # The operator's file is read until the destination is recorded; from then on, only the copy.
@@ -4089,7 +5465,7 @@ act_backup_destination() {
   write_if_changed "$systemd_directory/$unit" 644 root:root "$(backup_unit_content)"
   systemctl daemon-reload
   backup_unit_loaded "$unit" ||
-    die "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; nothing was mounted. Remove the other unit or its drop-ins, then run the installer again."
+    refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; nothing was mounted. Remove the other unit or its drop-ins, then run the installer again."
   systemctl enable --quiet "$unit"
   if [[ "$current" != "$(backup_unit_content)" || "$(backup_transport)" != encrypted ]]; then
     # The report's reading of the transport is void from here until the live mount is read again.
@@ -4122,12 +5498,19 @@ verify_backup_destination() {
     return
   fi
   unit="$(recorded_backup unit)"
-  transport="$(check_backup_transport)"
+  # The live mount is read only through this installation's own unit, as it wrote it; otherwise the
+  # report's reading is void, never an encrypted mount that is not this installation's.
+  if [[ -n "$unit" && "$(backup_unit_state "$unit")" == ours ]] && backup_unit_loaded "$unit" &&
+    [[ "$(cat -- "$systemd_directory/$unit" 2>/dev/null)" == "$(backup_unit_content)" ]]; then
+    transport="$(check_backup_transport)"
+  else
+    rm -f -- "$(backup_transport_file)"
+    transport=""
+  fi
   write_backup_report
-  [[ -n "$unit" && "$(backup_unit_state "$unit")" == ours ]] && backup_unit_loaded "$unit" &&
-    [[ "$(cat -- "$systemd_directory/$unit" 2>/dev/null)" == "$(backup_unit_content)" ]] &&
+  [[ "$transport" == encrypted ]] &&
     [[ -O "$(backup_credentials_file)" && "$(stat -c '%a' -- "$(backup_credentials_file)")" == 600 ]] &&
-    systemctl is-enabled --quiet "$unit" && [[ "$transport" == encrypted ]]
+    systemctl is-enabled --quiet "$unit"
 }
 
 # --- Backup storage: the operator's records, and the report's and the record's section -------------
@@ -6336,6 +7719,7 @@ command_install() {
   else
     say "Instance ${instance} (installation ${install_id}): checking every step, and finishing any that is not done."
   fi
+  tunnel_preflight
   step_number=0
   local step first_install=0 storage_summary
   [[ -n "$(step_recorded_inputs doctor 2>/dev/null || true)" ]] || first_install=1
@@ -6384,6 +7768,16 @@ command_install() {
       ;;
     owner) run_step "$step" "the initial owner (create-initial-owner.js), once Doctor's required checks have passed" ;;
     backup-recovery) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the recovery keys, the keys repository and the recovery records, at a terminal")" ;;
+    tunnel) run_step "$step" "$(tunnel_step_description)" ;;
+    publish)
+      if ((owner_pending)); then
+        skip_step "$step" "not yet: nothing is published before the initial owner exists"
+      elif [[ -n "$tunnel_closed" ]]; then
+        skip_step "$step" "nothing: the tunnel is closed here (ekklesia-install tunnel-provision reopens it)"
+      else
+        run_step "$step" "$(publish_step_description)"
+      fi
+      ;;
     esac
   done
   current_step=""
@@ -6440,6 +7834,7 @@ command_status() {
   say "Steps to do:  ${pending_steps:- none}"
   say "Breach check:  $(recorded_first_use password-breach-check || true) (change it with: ekklesia-install configure --password-breach-check <value>)"
   say "Compose:       docker compose ${compose_args[*]}"
+  [[ "$(recorded_network proxy)" != tunnel ]] || say "Tunnel:        $(tunnel_status_words)"
   say ""
   storage_encryption_status
   say ""
@@ -6533,7 +7928,7 @@ release_account_fence() {
 }
 
 command_discard() {
-  local typed="${confirm_name:-}" resources remaining started directory
+  local typed="${confirm_name:-}" resources remaining started directory discarded_tunnel=0
   require_root
   take_lock
   set_installation_id "$(installation_id)"
@@ -6599,6 +7994,13 @@ command_discard() {
   # A backup also forbids discarding (ADR 0102 §5): refused above, before the fence.
 
   say "Discarding instance ${instance} (installation ${install_id})."
+  if [[ "$(recorded_network proxy)" == tunnel ]]; then
+    # Closing comes first (ADR 0109 §8, ADR 0113 §3): every connection through the tunnel ends before
+    # anything is removed.
+    answers[TUNNEL]="$(recorded_network tunnel)"
+    discarded_tunnel=1
+    close_tunnel
+  fi
   if [[ -n "$fence_pid" ]]; then
     # The fence must still hold as the database goes: postgres is removed first, while it does.
     kill -0 "$fence_pid" 2>/dev/null ||
@@ -6633,6 +8035,7 @@ command_discard() {
   # The lock file stays: removing it while holding its lock would let a run that opened it before the
   # removal and one that creates it again afterwards both believe they hold the instance's lock.
   say "Discarded. The image ${image_tag} is kept; remove it with \`docker image rm ${image_tag}\` when nothing uses it."
+  ((discarded_tunnel == 0)) || say_cloudflare_untouched
 }
 
 # confirm storage-encryption: records, replaces or revokes the operator's independent verification of
@@ -6890,7 +8293,7 @@ main() {
   [[ -n "$command" ]] || usage
   shift
   case "$command" in
-  install | status | discard | configure) ;;
+  install | status | discard | configure | tunnel-remove | tunnel-provision) ;;
   confirm)
     [[ "${1-}" == storage-encryption || "${1-}" == backup-storage ]] || usage
     subject="$1"
@@ -6937,7 +8340,7 @@ main() {
       shift
       ;;
     --confirm)
-      [[ "$command" == discard && $# -ge 2 ]] || usage
+      [[ "$command" == discard || "$command" == tunnel-remove || "$command" == tunnel-provision ]] && [[ $# -ge 2 ]] || usage
       confirm_name="$2"
       shift
       ;;
@@ -6990,6 +8393,11 @@ main() {
   confirm) command_confirm ;;
   backup) command_backup ;;
   maintenance) command_maintenance ;;
+  tunnel-remove) command_tunnel_remove ;;
+  tunnel-provision)
+    [[ -n "$answers_file" ]] || usage
+    command_tunnel_provision
+    ;;
   esac
 }
 

@@ -693,6 +693,35 @@ export interface StagedPackage {
   readonly state: StagedState;
   /** Set when this release staged it; kept once the version is published. */
   readonly stageId?: string;
+  /** The GitHub Actions run that staged it, kept with the stage ID. The provenance npm makes names
+   * that run, and `scripts/verify-provenance.ts` requires it to (ADR 0108 §6). Absent only outside
+   * GitHub Actions, where nothing makes provenance. */
+  readonly run?: StagingRun;
+}
+
+/** A GitHub Actions run, by its numeric ID and attempt, as `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`
+ * state them. */
+export interface StagingRun {
+  readonly id: string;
+  readonly attempt: string;
+}
+
+const RUN_NUMBER = /^[1-9]\d{0,19}$/u;
+
+/** The run this process belongs to, or nothing outside GitHub Actions. */
+export function stagingRun(
+  environment: Readonly<Record<string, string | undefined>>,
+): StagingRun | undefined {
+  const id = environment.GITHUB_RUN_ID;
+  const attempt = environment.GITHUB_RUN_ATTEMPT;
+  if (id === undefined && attempt === undefined) return undefined;
+  if (!RUN_NUMBER.test(id ?? "") || !RUN_NUMBER.test(attempt ?? "")) {
+    throw new PublicationError(
+      "INVALID_OPTIONS",
+      "GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT must both be run numbers, or both be unset.",
+    );
+  }
+  return { attempt: attempt as string, id: id as string };
 }
 
 /** Which packages this release staged, and which are published: kept in the release's draft. */
@@ -771,6 +800,16 @@ export function evidenceProblems(
     }
     if (entry.state === "staged" && entry.stageId === undefined) {
       problems.push(`The earlier evidence says ${name} is staged, but not by which stage.`);
+    }
+    if (
+      entry.run !== undefined &&
+      (!isRecord(entry.run) ||
+        Object.keys(entry.run).sort().join(",") !== "attempt,id" ||
+        !RUN_NUMBER.test(String(entry.run.id)) ||
+        !RUN_NUMBER.test(String(entry.run.attempt)) ||
+        entry.stageId === undefined)
+    ) {
+      problems.push(`The earlier evidence for ${name} names its staging run wrongly.`);
     }
   }
   return problems;
@@ -878,6 +917,26 @@ function validAuth(auth: NpmAuth): void {
 }
 
 const TOKEN_FORMAT = /^[\x21-\x7e]{8,}$/u;
+const COMMIT = /^[0-9a-f]{40}$/u;
+
+/**
+ * Why this run may not stage a package with provenance, if it may not: its commit must be the
+ * release's base, since the provenance npm signs names the run's commit (ADR 0108 §6).
+ */
+export function stagingSourceProblem(
+  options: Pick<StageOptions, "base" | "provenance">,
+  environment: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (options.provenance === false) return undefined;
+  if (options.base === undefined) {
+    return environment.GITHUB_ACTIONS === "true"
+      ? "--base must name the release's base commit: npm's provenance names this run's commit, which must be the base."
+      : undefined;
+  }
+  const commit = environment.GITHUB_SHA;
+  if (commit === options.base) return undefined;
+  return `This run is at ${commit === undefined || !COMMIT.test(commit) ? "no known commit" : commit.slice(0, 12)}, not the release's base ${options.base.slice(0, 12)}, so npm's provenance would name another commit than verification requires (ADR 0108 §6). Re-run the release's original run, or start a run while main is still at the base.`;
+}
 
 // ---------------------------------------------------------------------------------------------
 // stage
@@ -892,6 +951,12 @@ export interface StageOptions extends TrainOptions {
   readonly restage?: readonly string[];
   /** Always on for a release; off only for a disposable test registry, which has no Sigstore. */
   readonly provenance?: boolean;
+  /**
+   * The release's base commit. npm's provenance names the commit of the run that staged a package
+   * (`GITHUB_SHA`), and `verify` requires that to be the base (ADR 0108 §6), so a run at another
+   * commit stages nothing. Required in GitHub Actions whenever provenance is on.
+   */
+  readonly base?: string;
   readonly npmCli?: string;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly hooks?: {
@@ -913,6 +978,9 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
       "Provenance can be left out only for a disposable test registry.",
     );
   }
+  if (options.base !== undefined && !COMMIT.test(options.base)) {
+    throw new PublicationError("INVALID_OPTIONS", "--base must be a full commit ID.");
+  }
   const { order, reader, registry, train } = await openTrain(options);
   const earlier = new Map<string, StagedPackage>();
   if (options.evidence !== undefined) {
@@ -923,6 +991,7 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
     for (const entry of (options.evidence as StagingEvidence).packages)
       earlier.set(entry.name, entry);
   }
+  const run = stagingRun(options.environment ?? process.env);
   const restage = new Set(options.restage ?? []);
   for (const name of restage) {
     if (!train.packages.some((local) => local.entry.name === name)) {
@@ -969,6 +1038,7 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
           state: "published",
           version,
           ...(before?.stageId === undefined ? {} : { stageId: before.stageId }),
+          ...(before?.stageId === undefined || before.run === undefined ? {} : { run: before.run }),
         });
         log(`${name}@${version}: published with the sealed bytes`);
         await options.hooks?.evidence?.(evidence());
@@ -985,6 +1055,8 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
           `${name}@${version} was recorded as published but the registry no longer has it.`,
         );
       }
+      const source = stagingSourceProblem(options, options.environment ?? process.env);
+      if (source !== undefined) throw new PublicationError("INVALID_OPTIONS", source);
       await options.hooks?.beforeStage?.(name, index);
       await checkStillSealed(local);
       log(`${name}@${version}: staging ${local.entry.file} (sha256 ${local.entry.sha256})`);
@@ -1012,7 +1084,14 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
           `Staging ${name}@${version} from ${local.entry.file} failed${error.failure.summary ? `: ${error.failure.summary}` : "."}`,
         );
       }
-      packages.set(name, { integrity, name, stageId, state: "staged", version });
+      packages.set(name, {
+        integrity,
+        name,
+        stageId,
+        state: "staged",
+        version,
+        ...(run === undefined ? {} : { run }),
+      });
       log(`${name}@${version}: staged as ${stageId}`);
       await options.hooks?.evidence?.(evidence());
     }
@@ -1435,8 +1514,10 @@ type Phase = (typeof PHASES)[number];
 
 const VALUE_OPTIONS = Object.freeze({
   "--auth": "auth",
+  "--base": "base",
   "--classification": "classification",
   "--evidence": "evidence",
+  "--evidence-sha256": "evidenceSha256",
   "--interval-seconds": "intervalSeconds",
   "--manifest-sha256": "manifestSha256",
   "--npm-cli": "npmCli",
@@ -1459,7 +1540,17 @@ const FLAG_OPTIONS = Object.freeze({
 const PHASE_OPTIONS: Readonly<Record<Phase, readonly string[]>> = Object.freeze({
   await: ["evidence", "out", "timeoutSeconds", "intervalSeconds", "stagingTag"],
   promote: ["auth", "classification", "deprecatePlaceholders", "npmCli", "out"],
-  stage: ["auth", "evidence", "restage", "npmCli", "out", "stagingTag", "noProvenance"],
+  stage: [
+    "auth",
+    "base",
+    "evidence",
+    "evidenceSha256",
+    "restage",
+    "npmCli",
+    "out",
+    "stagingTag",
+    "noProvenance",
+  ],
   status: ["out"],
   verify: ["out"],
 });
@@ -1473,7 +1564,7 @@ const COMMON_OPTIONS = [
 ];
 
 const USAGE = `Usage: node scripts/publish-package-train.ts <${PHASES.join("|")}> --release <directory> --registry <url> --version <version> [--revision <commit>] [--manifest-sha256 <hex>] [phase options]
-  stage    --auth token|oidc --out <evidence> [--evidence <earlier evidence>] [--restage <name,...>] [--npm-cli <npm-cli.js>]
+  stage    --auth token|oidc --out <evidence> [--evidence <earlier evidence> --evidence-sha256 <its SHA-256 from the earlier run's summary>] [--restage <name,...>] [--base <commit>] [--npm-cli <npm-cli.js>]
   await    --evidence <evidence> --out <evidence> [--timeout-seconds <n>] [--interval-seconds <n>]
   verify   --out <publication record>
   promote  --auth token|oidc --classification release|prerelease --out <promotion record> [--deprecate-placeholders] [--npm-cli <npm-cli.js>]
@@ -1541,6 +1632,17 @@ export function parsePublishArguments(argv: readonly string[]): {
   if (flags.noProvenance === true && flags.allowHttp !== true) {
     throw new PublicationError("INVALID_OPTIONS", USAGE);
   }
+  // Earlier evidence comes from a draft that anyone with Write can change, so `stage` takes it only
+  // with the SHA-256 the earlier run's summary states for it, and that only with the evidence.
+  if (
+    phase === "stage" &&
+    (values.evidence === undefined) !== (values.evidenceSha256 === undefined)
+  ) {
+    throw new PublicationError("INVALID_OPTIONS", USAGE);
+  }
+  if (values.evidenceSha256 !== undefined && !/^[0-9a-f]{64}$/u.test(values.evidenceSha256)) {
+    throw new PublicationError("INVALID_OPTIONS", USAGE);
+  }
   return { flags, phase, values };
 }
 
@@ -1565,10 +1667,23 @@ async function main(argv: readonly string[]): Promise<number> {
       values.auth === "token"
         ? { kind: "token", token: process.env[STAGE_TOKEN_VARIABLE] ?? "" }
         : { kind: "oidc" };
-    const readEvidence = async (): Promise<unknown> => {
+    /** The evidence file, only as the bytes `expectedSha256` names when it is given. */
+    const readEvidence = async (expectedSha256?: string): Promise<unknown> => {
       if (values.evidence === undefined) return undefined;
+      const bytes = await readFile(values.evidence).catch(() => {
+        throw new PublicationError("INVALID_EVIDENCE", "The evidence file is not readable JSON.");
+      });
+      if (
+        expectedSha256 !== undefined &&
+        createHash("sha256").update(bytes).digest("hex") !== expectedSha256
+      ) {
+        throw new PublicationError(
+          "INVALID_EVIDENCE",
+          "The earlier evidence is not the one the earlier run kept: its SHA-256 is not the one given. Nothing was staged.",
+        );
+      }
       try {
-        return JSON.parse(await readFile(values.evidence, "utf8"));
+        return JSON.parse(bytes.toString("utf8"));
       } catch {
         throw new PublicationError("INVALID_EVIDENCE", "The evidence file is not readable JSON.");
       }
@@ -1584,12 +1699,15 @@ async function main(argv: readonly string[]): Promise<number> {
           auth: auth(),
           hooks: { evidence: save },
           provenance: flags.noProvenance !== true,
+          ...(values.base === undefined ? {} : { base: values.base }),
           ...(values.npmCli === undefined ? {} : { npmCli: values.npmCli }),
           ...(values.stagingTag === undefined ? {} : { stagingTag: values.stagingTag }),
           ...(values.restage === undefined
             ? {}
             : { restage: values.restage.split(",").filter((name) => name !== "") }),
-          ...(values.evidence === undefined ? {} : { evidence: await readEvidence() }),
+          ...(values.evidence === undefined
+            ? {}
+            : { evidence: await readEvidence(values.evidenceSha256) }),
         });
         await save(evidence);
         const staged = evidence.packages.filter((entry) => entry.state === "staged").length;
