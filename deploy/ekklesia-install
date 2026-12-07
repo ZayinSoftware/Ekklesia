@@ -143,7 +143,7 @@ Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID
                         --state confirmed|absent --by NAME --note TEXT [--replace]
        ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID --revoke
-       ekklesia-install backup [--answers FILE] [--instance NAME] [--check]
+       ekklesia-install backup [--answers FILE] [--instance NAME] [--check | --quiesced]
        ekklesia-install maintenance due [--answers FILE] [--instance NAME]
 
 An install that leaves the installation healthy but its initial owner pending (no password was
@@ -4345,6 +4345,9 @@ backup_runs_status() {
   else
     say "  schedule            not set up yet: the install run's backup-schedule step sets it"
   fi
+  if [[ -f "$(quiesced_file)" ]]; then
+    say "  writers stopped     $(marker_get "$(quiesced_file)" stopped), by the quiesced backup $(marker_get "$(quiesced_file)" run): started again when it ends, or, if it was interrupted, by the next tick or backup"
+  fi
   run="$(marker_get "$status" run)"
   if [[ -z "$run" ]]; then
     say "  last run            none yet (run one now: ekklesia-install backup)"
@@ -5224,6 +5227,8 @@ maintenance_due() {
   fi
   backup_configured && [[ -f "$(backup_schedule_file)" ]] || return 0
   # Each called plainly: inside an `if` or `||`, bash would ignore errexit for all they call.
+  resume_interrupted
+  ((resume_failed == 0)) || maintenance_failed=1
   maintenance_backup
   maintenance_check
   ((maintenance_failed == 0)) || exit 1
@@ -5406,6 +5411,7 @@ backup_check_run() {
 # its status file whatever happens, and check_failed says whether it failed. Call it plainly.
 check_failed=0
 backup_check=0
+backup_quiesced=0
 backup_check_now() {
   local check started status=0 leftover="" directory reason result completed run="" manifest="" last_pass
   local root data
@@ -5861,7 +5867,8 @@ refuse_discard_with_backups() {
 # removed, and reported, by the next.
 #
 # The objects, module storage and configuration are copied after the dump, not at the same instant
-# (ADR 0102 §11, "Consistency"); a quiesced run, which stops every writer first, comes with S6c.
+# (ADR 0102 §11, "Consistency"). A quiesced run, `backup --quiesced`, stops every writer first, so
+# every part comes from one state (below, after backup_ready).
 
 # Named file by file, relative to <ETC_ROOT>/<instance> (ADR 0102 §11): the env files, the proxy and
 # routing files, the TLS material and the installation's other records. Directories are copied whole,
@@ -5923,7 +5930,7 @@ printf "%s:%s:%s:%s:%s\n" "$host" "$port" "$database" "$user" "$password" >/tmp/
 unset url rest password
 export PGPASSFILE=/tmp/pgpass
 summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag "ekklesia-run=$EKKLESIA_BACKUP_RUN" \
-  --tag ekklesia-part=database --stdin-filename database.dump --stdin-from-command -- \
+  --tag "ekklesia-kind=$EKKLESIA_BACKUP_KIND" --tag ekklesia-part=database --stdin-filename database.dump --stdin-from-command -- \
   pg_dump --format=custom --no-password \
   "host=$host port=$port dbname=$database user=$user sslmode=verify-full sslrootcert=/run/backup/database-ca.crt" |
   grep "\"message_type\":\"summary\"")"
@@ -5937,7 +5944,7 @@ printf "database %s %s\n" "$snapshot" "$entries"'
 readonly BACKUP_FILES_SCRIPT='set -o pipefail
 staged="$(find /backup -type f | wc -l)"
 summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag "ekklesia-run=$EKKLESIA_BACKUP_RUN" \
-  --tag ekklesia-part=files /backup | grep "\"message_type\":\"summary\"")"
+  --tag "ekklesia-kind=$EKKLESIA_BACKUP_KIND" --tag ekklesia-part=files /backup | grep "\"message_type\":\"summary\"")"
 snapshot="$(printf "%s" "$summary" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
 processed="$(printf "%s" "$summary" | sed -n "s/.*\"total_files_processed\":\([0-9]*\).*/\1/p")"
 [ -n "$snapshot" ] && [ "$processed" = "$staged" ] || {
@@ -5949,7 +5956,7 @@ printf "files %s %s\n" "$snapshot" "$processed"'
 # shellcheck disable=SC2016
 readonly BACKUP_MANIFEST_SCRIPT='set -o pipefail
 restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag "ekklesia-run=$EKKLESIA_BACKUP_RUN" \
-  --tag ekklesia-part=manifest --stdin --stdin-filename manifest.json |
+  --tag "ekklesia-kind=$EKKLESIA_BACKUP_KIND" --tag ekklesia-part=manifest --stdin --stdin-filename manifest.json |
   grep "\"message_type\":\"summary\"" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/manifest \1/p"'
 
 # stage_configuration <directory>: the allowlist's files, copied into <directory>/etc, the
@@ -5997,9 +6004,17 @@ stage_configuration() {
   done
 }
 
-# backup_manifest <run> <started> <database snapshot> <entries> <files snapshot> <files> <mail>
+# backup_manifest <run> <started> <database snapshot> <entries> <files snapshot> <files> <mail>: the
+# run's kind is backup_kind's; a quiesced run's also names the audit checkpoint file it was taken at.
 backup_manifest() {
-  printf '{"format":1,"run":"%s","kind":"online","installation":"%s","instance":"%s",' "$1" "$install_id" "$instance"
+  printf '{"format":1,"run":"%s","kind":"%s","installation":"%s","instance":"%s",' "$1" "$backup_kind" "$install_id" "$instance"
+  if [[ "$backup_kind" == quiesced ]]; then
+    if [[ "$quiesced_checkpoints" == sha256:* ]]; then
+      printf '"auditCheckpoints":"%s",' "$quiesced_checkpoints"
+    else
+      printf '"auditCheckpoints":null,'
+    fi
+  fi
   printf '"composition":{"kind":%s,"version":%s,"revision":%s},' "$(json_text "$(recorded_composition kind)")" \
     "$(json_text "$(recorded_composition version)")" "$(json_text "$(recorded_composition revision)")"
   printf '"startedAt":"%s","completedAt":"%s","parts":[' "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -6013,7 +6028,8 @@ backup_manifest() {
 # What it made, `<manifest> <database> <files>`, goes to the result file.
 backup_run() {
   local run="$1" started="$2" staging="$3" result="$4" line database entries files count manifest
-  local names=(--env "EKKLESIA_BACKUP_RUN=${run}" --env "EKKLESIA_BACKUP_HOST=$(backup_computer)")
+  local names=(--env "EKKLESIA_BACKUP_RUN=${run}" --env "EKKLESIA_BACKUP_KIND=${backup_kind}"
+    --env "EKKLESIA_BACKUP_HOST=$(backup_computer)")
   say "Backup run ${run}: the database."
   line="$(backup_job data "${names[@]}" "$BACKUP_DATABASE_SCRIPT" | tail -n 1)" ||
     die "the database could not be backed up and read back (run ${run})."
@@ -6047,9 +6063,15 @@ command_backup() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   take_lock
+  # Called plainly: a quiesced run that was interrupted left the writers it stopped for this run.
+  resume_interrupted
+  ((resume_failed == 0)) || die "what the interrupted quiesced backup stopped did not start again; nothing else was done."
   if ((backup_check)); then
     backup_check_now
     ((check_failed == 0)) || exit 1
+  elif ((backup_quiesced)); then
+    backup_now quiesced
+    ((backup_failed == 0 && resume_failed == 0)) || exit 1
   else
     backup_now
     ((backup_failed == 0)) || exit 1
@@ -6076,14 +6098,143 @@ backup_ready() {
   verify_backup_job || die "object storage is not running with the backup's storage identity: run the installer first."
 }
 
-# backup_now: one run, the instance's lock already held. Whatever happens after backups are found
-# configured, the run's result goes to the status file, with the last successful run carried forward,
-# and backup_failed says whether it failed. Call it plainly, never in an `if`, `&&` or `||`: there bash
+# --- backup --quiesced (ADR 0102 §5 step 4, §11 "Consistency"; slice S6c) ------------------------
+# Every writer is stopped first, so the database, the objects, module storage and the configuration
+# all come from one state. Once the run is ready (backup_ready), in §5's order:
+#   - the API, and with it every module: nothing writes the database or object storage through it.
+#     Displays fall back as ADR 0043 provides;
+#   - the audit worker, after its orderly-shutdown checkpoint. The checkpoint file's digest goes into
+#     the run's manifest, so a restore can tell which anchors reach exactly this state. (S7 runs the
+#     anchors uploader once here, so the off-host anchors reach that checkpoint.);
+#   - the nightly timer: its tick takes the instance's lock without waiting, and this run holds it, so
+#     a tick does nothing until the run ends;
+#   - no one-shot service (`migrate`, `migrations`, `provision`) may be running, `docker compose run`
+#     ones included: checked before anything is stopped, and again after.
+# PostgreSQL and object storage stay up. Only what was running is stopped, and only that is started
+# again, the audit worker before the API, whatever became of the run. What was stopped is recorded
+# before anything is, in `<STATE_ROOT>/<instance>/quiesced`: should the run itself be killed, the next
+# tick, or the next backup, starts them again.
+
+readonly QUIESCE_STOP_SECONDS=60
+readonly ONE_SHOT_SERVICES=(migrate migrations provision)
+quiesced_file() { printf '%s/quiesced' "$state_directory"; }
+quiesced_checkpoints=""
+
+writer_title() {
+  case "$1" in
+  api) printf 'the API (and every module with it)' ;;
+  audit) printf 'the audit worker' ;;
+  esac
+}
+
+# one_shot_running: the first of the installation's one-shot services that has a running container,
+# or nothing. Fails when Docker cannot say.
+one_shot_running() {
+  local service ids
+  for service in "${ONE_SHOT_SERVICES[@]}"; do
+    ids="$(docker ps --quiet --filter "label=com.docker.compose.project=${project}" \
+      --filter "label=com.docker.compose.service=${service}")" || return 1
+    if [[ -n "$ids" ]]; then
+      printf '%s' "$service"
+      return 0
+    fi
+  done
+}
+
+# service_running <service>: whether it has a running container. Fails when Docker cannot say.
+service_running() {
+  local ids
+  ids="$(compose ps --status running --quiet "$1" 2>/dev/null)" || return 2
+  [[ -n "$ids" ]]
+}
+
+# quiesce_writers <run>: inside the run, after backup_ready. Dies, before or after stopping anything,
+# when a writer cannot be stopped or a one-shot service runs; the run's caller starts again whatever
+# the record names.
+quiesce_writers() {
+  local run="$1" service running stopped=() status
+  running="$(one_shot_running)" || die "Docker could not list the installation's one-shot services; nothing was stopped or backed up."
+  [[ -z "$running" ]] ||
+    die "the one-shot service ${running} is running; a quiesced backup waits until it has ended. Nothing was stopped or backed up."
+  for service in api audit; do
+    status=0
+    service_running "$service" || status=$?
+    ((status != 2)) || die "Docker could not say whether $(writer_title "$service") is running; nothing was stopped or backed up."
+    ((status != 0)) || stopped+=("$service")
+  done
+  # Recorded first: whatever stops this run, what it stopped is started again.
+  printf 'run=%s\nstopped=%s\n' "$run" "${stopped[*]}" | write_file "$(quiesced_file)" 600 root:root
+  for service in "${stopped[@]}"; do
+    say "Quiesced backup ${run}: stopping $(writer_title "$service")."
+    status=0
+    compose stop --timeout "$QUIESCE_STOP_SECONDS" "$service" >/dev/null 2>&1 || status=2
+    ((status != 0)) || service_running "$service" || status=$?
+    ((status == 1)) ||
+      die "$(writer_title "$service") could not be stopped; nothing was backed up, and what was stopped is started again."
+  done
+  running="$(one_shot_running)" || die "Docker could not list the installation's one-shot services; nothing was backed up."
+  [[ -z "$running" ]] ||
+    die "the one-shot service ${running} started while the writers were stopped; nothing was backed up."
+  quiesced_checkpoints=none
+  [[ ! -f "$state_directory/audit/checkpoints.json" ]] ||
+    quiesced_checkpoints="$(file_digest "$state_directory/audit/checkpoints.json")"
+}
+
+# start_quiesced_writers: what the record names, the audit worker before the API, each waited for
+# until healthy; then the record is removed. Dies on the first that does not start.
+start_quiesced_writers() {
+  local file stopped service
+  file="$(quiesced_file)"
+  stopped=" $(marker_get "$file" stopped) "
+  for service in audit api; do
+    [[ "$stopped" == *" ${service} "* ]] || continue
+    # --no-recreate: the very container that was stopped, as it was.
+    compose_up quiesce --no-deps --no-recreate "$service" ||
+      die "$(writer_title "$service") did not start again after the quiesced backup $(marker_get "$file" run); the next tick tries again."
+  done
+  rm -f -- "$file"
+}
+
+# resume_writers: starts again what a quiesced run stopped, if it recorded any, and says whether that
+# failed in resume_failed. Call it plainly: in an `if` or `||`, bash ignores errexit for all it calls.
+resume_failed=0
+resume_writers() {
+  resume_failed=0
+  [[ -f "$(quiesced_file)" ]] || return 0
+  add_ingress_overlay
+  add_backup_overlay
+  set +e
+  (
+    set -e
+    start_quiesced_writers
+  )
+  resume_failed=$?
+  set -e
+  ((resume_failed == 0)) || resume_failed=1
+}
+
+# resume_interrupted: before a backup, a check or a tick, what an interrupted quiesced run stopped,
+# started again; resume_failed says whether that failed. Call it plainly.
+resume_interrupted() {
+  resume_failed=0
+  [[ -f "$(quiesced_file)" ]] || return 0
+  note "the quiesced backup $(marker_get "$(quiesced_file)" run) was interrupted while it had the installation's writers stopped; starting them again."
+  resume_writers
+}
+
+# backup_now [online|quiesced]: one run, the instance's lock already held; online unless named.
+# Whatever happens after backups are found configured, the run's result goes to the status file, with
+# the last successful run carried forward, and backup_failed says whether it failed. A quiesced run
+# starts what it stopped again as soon as its parts are written, before anything else, and
+# resume_failed says whether that failed. Call it plainly, never in an `if`, `&&` or `||`: there bash
 # ignores errexit for everything it calls, the run's own subshell included.
 backup_failed=0
+backup_kind=online
 backup_now() {
   local run started status=0 leftover="" directory reason result completed manifest="" database files
   local last_success staging_root
+  backup_kind="${1:-online}"
+  resume_failed=0
   backup_configured && [[ -f "$(backup_repositories_file)" ]] ||
     die "backups are not configured for instance ${instance} (BACKUP_SHARE=later); an install run with a share configures them."
   answers[BACKUP_SHARE]="$(recorded_backup share)"
@@ -6117,10 +6268,13 @@ backup_now() {
       printf '%s' "$leftover" >"${result}.leftover"
     fi
     ensure_directory 700 root:root "${staging_root}/${run}"
+    [[ "$backup_kind" != quiesced ]] || quiesce_writers "$run"
     backup_run "$run" "$started" "${staging_root}/${run}" "$result"
   )
   status=$?
   set -e
+  # Called plainly; it does nothing unless this run recorded what it stopped.
+  resume_writers
   rm -rf -- "${staging_root:?}/${run:?}"
   completed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   [[ ! -f "$result" ]] || read -r manifest database files <"$result" || true
@@ -6128,7 +6282,7 @@ backup_now() {
   [[ "$manifest" =~ ^[0-9a-f]{64}$ ]] || ((status != 0)) || status=1
   ((status != 0)) || last_success="${run} ${completed}"
   {
-    printf 'run=%s\nkind=online\nstarted=%s\ncompleted=%s\n' "$run" "$started" "$completed"
+    printf 'run=%s\nkind=%s\nstarted=%s\ncompleted=%s\n' "$run" "$backup_kind" "$started" "$completed"
     if ((status == 0)); then
       printf 'result=succeeded\nchecked=yes\nmanifest=%s\ndatabase=%s\nfiles=%s\n' "$manifest" "$database" "$files"
     else
@@ -6148,7 +6302,11 @@ backup_now() {
     backup_failed=1
     return 0
   fi
-  say "Backed up: run ${run}, complete and checked (manifest ${manifest:0:8})."
+  if [[ "$backup_kind" == quiesced ]]; then
+    say "Backed up: run ${run}, quiesced (every writer stopped), complete and checked (manifest ${manifest:0:8})."
+  else
+    say "Backed up: run ${run}, complete and checked (manifest ${manifest:0:8})."
+  fi
 }
 
 # --- Step: doctor --------------------------------------------------------------------------------
@@ -6916,6 +7074,7 @@ main() {
   confirm_subject="$subject"
   maintenance_subject="$subject"
   backup_check=0
+  backup_quiesced=0
   while (($# > 0)); do
     option="$1"
     case "$option" in
@@ -6960,8 +7119,12 @@ main() {
       confirm_revoke=1
       ;;
     --check)
-      [[ "$command" == backup ]] || usage
+      [[ "$command" == backup ]] && ((backup_quiesced == 0)) || usage
       backup_check=1
+      ;;
+    --quiesced)
+      [[ "$command" == backup ]] && ((backup_check == 0)) || usage
+      backup_quiesced=1
       ;;
     *) usage ;;
     esac

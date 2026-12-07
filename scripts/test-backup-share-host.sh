@@ -634,6 +634,55 @@ for key in S3_SECRET_KEY EKKLESIA_MIGRATION_DATABASE_URL; do
 done
 pass "the weekly restore check restores the newest complete run into a disposable PostgreSQL, finds its migration plan empty, records it, and leaves nothing behind"
 
+# 10. A quiesced backup (ADR 0102 §5 step 4, §11; slice S6c). The installation's API and audit worker
+# run, as the install run's steps start them; the run stops both, and starts the same containers again.
+# Section 6's signing key, handed to the image's user as create-audit-key.sh leaves one.
+chown 1000:1000 "$work/etc/service/audit-key" "$work/etc/service/audit-key/signing-key.pem"
+chmod 700 "$work/etc/service/audit-key"
+chmod 600 "$work/etc/service/audit-key/signing-key.pem"
+output="$(installer service //127.0.0.1/backups "${installation}
+  add_backup_overlay
+  for step in audit-key services; do
+    run_step \"\$step\" \"as an install run makes it\"
+  done" 2>&1)" || fail "the installation's API and audit worker were not started: ${output}"
+service_container() {
+  docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service --filter "label=com.docker.compose.service=$1"
+}
+checkpoints="$work/ekklesia-backup-share/service/audit/checkpoints.json"
+for _ in $(seq 1 24); do
+  [[ -f "$checkpoints" ]] && break
+  sleep 5
+done
+[[ -f "$checkpoints" ]] || fail "the audit worker wrote no checkpoint."
+api_container="$(service_container api)"
+audit_container="$(service_container audit)"
+[[ -n "$api_container" && -n "$audit_container" ]] || fail "the API or the audit worker is not running."
+started_before="$(docker inspect --format '{{.State.StartedAt}}' "$api_container" "$audit_container")"
+output="$(bash "$installer" backup --quiesced --answers "$work/service.answers" 2>&1)" ||
+  fail "the quiesced backup failed: ${output}"
+quiesced_run="$(sed -n 's/^run=//p' "$status_file")"
+grep -qx 'kind=quiesced' "$status_file" && grep -qx 'result=succeeded' "$status_file" ||
+  fail "the quiesced run is not recorded as one that succeeded: $(cat "$status_file")"
+[[ "$output" == *"stopping the API (and every module with it)"*"stopping the audit worker"*"Backed up: run ${quiesced_run}, quiesced (every writer stopped), complete and checked"* ]] ||
+  fail "the quiesced backup did not say what it stopped and what it took: ${output}"
+[[ "$(service_container api)" == "$api_container" && "$(service_container audit)" == "$audit_container" ]] ||
+  fail "the API and the audit worker are not the same containers, running, after the run."
+[[ "$(docker inspect --format '{{.State.StartedAt}}' "$api_container" "$audit_container")" != "$started_before" ]] ||
+  fail "the API and the audit worker were not stopped for the run."
+[[ "$(docker inspect --format '{{.State.Health.Status}}' "$api_container" "$audit_container")" == $'healthy\nhealthy' ]] ||
+  fail "the API and the audit worker are not healthy after the run."
+[[ ! -e "$work/ekklesia-backup-share/service/quiesced" ]] || fail "the record of what was stopped remains."
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+data dump "$(sed -n 's/^manifest=//p' "$status_file")" /manifest.json >"$work/quiesced.json"
+jq -e --arg run "$quiesced_run" '.run == $run and .kind == "quiesced" and (.auditCheckpoints | test("^sha256:[0-9a-f]{64}$"))' \
+  "$work/quiesced.json" >/dev/null || fail "the quiesced run's manifest does not say so: $(cat "$work/quiesced.json")"
+data snapshots --json --tag "ekklesia-run=${quiesced_run}" |
+  jq -e 'length == 3 and all(.[]; .tags | index("ekklesia-kind=quiesced"))' >/dev/null ||
+  fail "the quiesced run's snapshots are not tagged with its kind."
+umount -- "$work/read-only"
+pass "a quiesced backup stops the API and the audit worker, takes the run, names the audit checkpoint it was taken at, and starts the same containers again, healthy"
+
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do
   installer "$instance" //127.0.0.1/backups 'remove_backup_service && remove_backup_mount "$(recorded_backup unit)"' >/dev/null 2>&1 ||
