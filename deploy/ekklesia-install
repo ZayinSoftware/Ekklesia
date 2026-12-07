@@ -4989,7 +4989,8 @@ maintenance_service_content() {
   printf '%s\n' "$(backup_unit_header)"
   printf '[Unit]\nDescription=Scheduled maintenance of Ekklesia instance %s: the nightly backup\n' "$instance"
   printf 'Wants=network-online.target\nAfter=network-online.target docker.service %s\n\n' "$(recorded_backup unit)"
-  printf '[Service]\nType=oneshot\n'
+  # User=root, said outright, so systemd gives the run root's HOME, as Docker's client expects.
+  printf '[Service]\nType=oneshot\nUser=root\n'
   printf 'ExecStart=%s maintenance due --answers %s\n' "$(systemd_path "$checkout/deploy/ekklesia-install")" \
     "$(systemd_path "$(maintenance_answers_file)")"
   printf 'Nice=10\nIOSchedulingClass=best-effort\nIOSchedulingPriority=7\nTimeoutStartSec=6h\n'

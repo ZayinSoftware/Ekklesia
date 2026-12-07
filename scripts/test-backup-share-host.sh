@@ -44,7 +44,11 @@
 #      read-only: its three snapshots, the manifest naming them, a dump pg_restore lists, every object
 #      under the prefix with its metadata and none outside it, the configuration and module storage,
 #      never the signing key or the backup's credentials, and no credential in its output or the
-#      server's log; a run whose database is down fails, says why, and leaves no snapshot.
+#      server's log; a run whose database is down fails, says why, and leaves no snapshot;
+#   8. the nightly backup's timer (decision B4, slice S6b): the installer's own units, enabled and
+#      loaded from its files alone on real systemd; a tick starts the night's run when one is due and
+#      records it, the next finds nothing due, a tick while the instance's lock is held does nothing,
+#      a failed run leaves the service failed, and removing the units stops and removes the timer.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -88,6 +92,12 @@ cleanup() {
   docker volume rm ekklesia-service_postgres-data ekklesia-service_object-storage-data >/dev/null 2>&1 || true
   docker network rm ekklesia-service_data ekklesia-service_storage ekklesia-service_egress >/dev/null 2>&1 || true
   docker image rm ekklesia-service:development-0f3c2a1b >/dev/null 2>&1 || true
+  # Section 8's timer, before anything it could start.
+  for unit in /etc/systemd/system/ekklesia-*-0f3c2a1b-maintenance.timer /etc/systemd/system/ekklesia-*-0f3c2a1b-maintenance.service; do
+    [[ -f "$unit" ]] || continue
+    systemctl disable --now --quiet "$(basename -- "$unit")" 2>/dev/null || true
+    rm -f -- "$unit"
+  done
   for unit in /etc/systemd/system/*ekklesia\\x2dbackup\\x2dshare*.mount; do
     [[ -f "$unit" ]] || continue
     systemctl disable --now --quiet "$(basename -- "$unit")" 2>/dev/null || true
@@ -521,6 +531,72 @@ grep -qx 'result=failed' "$status_file" && grep -q '^reason=the database could n
 [[ "$(installer service //127.0.0.1/backups "restic_run data snapshots --json --quiet --tag ekklesia-run=${failed_run}" 2>/dev/null | jq length)" == 0 ]] ||
   fail "a failed run left a snapshot."
 pass "a run whose database cannot be read fails, is recorded as failed with why, removes its staging, and leaves no snapshot"
+
+# 8. The nightly backup's timer (decision B4, slice S6b), on real systemd. The timer ticks every 15
+# minutes; the tests start its service, as a tick does, rather than wait for one.
+maintenance="ekklesia-service-0f3c2a1b-maintenance"
+slot_file="$work/ekklesia-backup-share/service/maintenance"
+installer service //127.0.0.1/backups "${installation}; compose_up postgres-again postgres" >/dev/null 2>&1 ||
+  fail "PostgreSQL could not be started again."
+output="$(installer service //127.0.0.1/backups "${installation}
+  resolve_backup_schedule
+  run_step backup-schedule \"as an install run makes it\"
+  verify_backup_schedule && echo SCHEDULE-VERIFIED
+  printf 'NOW=%s\n' \"\$(backup_slot \"\$(date +%s)\" 02:30)\"" 2>&1)" ||
+  fail "the nightly backup's timer was not set up: ${output}"
+[[ "$output" == *SCHEDULE-VERIFIED* ]] || fail "the nightly backup's timer was not verified: ${output}"
+now_slot="$(sed -n 's/^NOW=//p' <<<"$output")"
+systemctl is-enabled --quiet "${maintenance}.timer" && systemctl is-active --quiet "${maintenance}.timer" ||
+  fail "the nightly backup's timer is not enabled and active."
+for unit in "${maintenance}.timer" "${maintenance}.service"; do
+  [[ "$(systemctl show -p FragmentPath --value "$unit")" == "/etc/systemd/system/${unit}" &&
+    -z "$(systemctl show -p DropInPaths --value "$unit")" ]] || fail "${unit} is not loaded from the installation's file alone."
+done
+[[ "$(systemctl show -p TimersCalendar --value "${maintenance}.timer")" == *"OnCalendar=*-*-* *:00/15:00"* ]] ||
+  fail "the timer does not tick every 15 minutes: $(systemctl show -p TimersCalendar --value "${maintenance}.timer")"
+[[ -n "$(systemctl show -p NextElapseUSecRealtime --value "${maintenance}.timer")" ]] || fail "the timer has no next tick."
+[[ "$(cat "$slot_file")" == "backup-slot=${now_slot}" ]] ||
+  fail "the schedule did not start from now: $(cat "$slot_file")"
+before="$(sed -n 's/^run=//p' "$status_file")"
+systemctl start "${maintenance}.service" || fail "a tick with nothing due failed."
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$before" ]] || fail "a schedule set up now started a run at once."
+pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, and start from now"
+
+# A night since: the tick runs it, under systemd, and records it; the next tick finds nothing due.
+printf 'backup-slot=2000-01-01\n' >"$slot_file"
+systemctl start "${maintenance}.service" ||
+  fail "the tick's run failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
+ticked="$(sed -n 's/^run=//p' "$status_file")"
+[[ "$ticked" != "$before" ]] && grep -qx 'result=succeeded' "$status_file" ||
+  fail "the tick did not run the night's backup: $(cat "$status_file")"
+[[ "$(cat "$slot_file")" == "backup-slot=${now_slot}" ]] || fail "the tick did not record the night it ran."
+journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Backed up: run ${ticked}, complete and checked" ||
+  fail "the tick's journal does not say what it backed up."
+systemctl start "${maintenance}.service" || fail "a second tick failed."
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$ticked" ]] || fail "a second tick ran the night again."
+pass "a tick runs the night's backup under systemd and records the night; the next tick finds nothing due"
+
+# While the instance's lock is held, a due tick does nothing, and leaves the night for the next tick.
+printf 'backup-slot=2000-01-01\n' >"$slot_file"
+flock "$work/etc/.service.lock" systemctl start "${maintenance}.service" || fail "a tick while the lock was held failed."
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$ticked" && "$(cat "$slot_file")" == "backup-slot=2000-01-01" ]] ||
+  fail "a tick ran, or recorded the night, while the instance's lock was held."
+journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "is busy" || fail "the busy tick did not say so."
+# A run that fails leaves the service failed, so systemd shows it; the night is not tried again.
+installer service //127.0.0.1/backups "${installation}; compose stop postgres" >/dev/null 2>&1 || fail "PostgreSQL could not be stopped."
+systemctl start "${maintenance}.service" && fail "a tick whose run failed succeeded."
+systemctl is-failed --quiet "${maintenance}.service" || fail "the failed run did not leave the service failed."
+grep -qx 'result=failed' "$status_file" && [[ "$(sed -n 's/^last-success=//p' "$status_file")" == "${ticked} "* ]] ||
+  fail "the tick's failed run is not recorded, or lost the last success: $(cat "$status_file")"
+systemctl reset-failed "${maintenance}.service"
+pass "a tick does nothing while the instance's lock is held, and a failed run leaves the service failed"
+
+# Removing them stops the timer and removes both units and the claim.
+installer service //127.0.0.1/backups 'remove_maintenance_units' >/dev/null 2>&1 || fail "the timer could not be removed."
+[[ ! -e "/etc/systemd/system/${maintenance}.timer" && ! -e "/etc/systemd/system/${maintenance}.service" &&
+  ! -e "$work/etc/service/backup/maintenance-units" ]] || fail "the timer's units or claim remain."
+! systemctl is-active --quiet "${maintenance}.timer" || fail "the removed timer is still active."
+pass "removing the timer stops it and removes its units and claim"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do

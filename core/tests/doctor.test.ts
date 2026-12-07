@@ -394,6 +394,7 @@ describe("Ekklesia Doctor diagnostics", () => {
       "security.encryption",
       "storage.encryption",
       "backup.storage",
+      "backup.recent",
       "audit.store",
       "audit.capture",
       "audit.sealing",

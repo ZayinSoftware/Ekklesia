@@ -141,6 +141,11 @@ import {
   unavailableAccountIdentifierChecks,
 } from "./account-identifier-checks.js";
 import {
+  type BackupRecentCheckId,
+  backupRecentCheck,
+  unreadableBackupRecentCheck,
+} from "./backup-recent-check.js";
+import {
   type BackupStorageCheckId,
   backupStorageCheck,
   unreadableBackupStorageCheck,
@@ -208,6 +213,7 @@ export type DoctorCheckId =
   | "security.encryption"
   | StorageEncryptionCheckId
   | BackupStorageCheckId
+  | BackupRecentCheckId
   | SecurityAuditCheckId
   | EventLogCheckId
   | AccountIdentifierCheckId
@@ -2290,19 +2296,23 @@ export async function diagnoseEkklesia(
   }
 
   // The installer's last recorded inspection of the host's storage (ADR 0102 §16) and of the backup
-  // destination (ADR 0103 §3): read from its report, never measured here, since this process can't
-  // see the host's block devices or mounts. The report is read once, for both.
+  // destination (ADR 0103 §3) and its runs (ADR 0102 §11): read from its report, never measured
+  // here, since this process can't see the host's block devices or mounts. The report is read once,
+  // for all three.
   let storageEncryption: DoctorCheck;
   let backupStorage: DoctorCheck;
+  let backupRecent: DoctorCheck;
   try {
     const reading = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
       options.installationReportFile,
     );
     storageEncryption = storageEncryptionCheck(reading);
     backupStorage = backupStorageCheck(reading);
+    backupRecent = backupRecentCheck(reading, Date.now());
   } catch {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
+    backupRecent = unreadableBackupRecentCheck();
   }
 
   return publishReport([
@@ -2332,6 +2342,7 @@ export async function diagnoseEkklesia(
     encryptionActivationCheck(),
     storageEncryption,
     backupStorage,
+    backupRecent,
     ...auditChecks,
     inventoryCheck,
     ...eventChecks,

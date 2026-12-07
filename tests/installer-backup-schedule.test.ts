@@ -246,7 +246,7 @@ describe("the timer and its service", () => {
         `# Written by ekklesia-install for instance main (installation ${INSTALLATION}). Do not edit.`,
       );
     }
-    expect(service).toContain("Type=oneshot\n");
+    expect(service).toContain("Type=oneshot\nUser=root\n");
     expect(service).toContain(
       `ExecStart=${repositoryRoot}/deploy/ekklesia-install maintenance due --answers ${installation.work}/etc/backup/maintenance.answers\n`,
     );

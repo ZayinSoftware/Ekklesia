@@ -161,12 +161,51 @@ export interface BackupTransport {
   readonly checkedAt: string;
 }
 
+/** A run's identifier, as the installer makes it: when it started, in UTC, and 8 random hex digits. */
+const BACKUP_RUN_PATTERN = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/u;
+
+/** BACKUP_WARN_HOURS' range (decision B4's default is 26): more than a night, at most a week. */
+export const BACKUP_WARN_HOURS_MIN = 25;
+export const BACKUP_WARN_HOURS_MAX = 168;
+
+/** A backup run, scheduled or on demand, as the installer recorded its end. */
+export interface BackupRun {
+  readonly run: string;
+  /** `succeeded` only for a run that completed and was read back and checked. */
+  readonly result: "succeeded" | "failed";
+  readonly completedAt: string;
+}
+
+/** The last run that succeeded and was checked. */
+export interface BackupSuccess {
+  readonly run: string;
+  readonly completedAt: string;
+}
+
+/**
+ * The backup runs (ADR 0102 §11; decision B4; slice S6b), as the installer last recorded them. Only
+ * identifiers, fixed words and times: a failed run's reason stays on the host, where it may name a
+ * path.
+ */
+export interface BackupRuns {
+  /** BACKUP_WARN_HOURS: how old the last successful backup may be before Doctor warns. */
+  readonly warnAfterHours: number;
+  /** Absent before the first run. */
+  readonly last?: BackupRun | undefined;
+  /** Absent before the first successful run; carried forward through runs that fail after it. */
+  readonly lastSuccess?: BackupSuccess | undefined;
+  /** The last run found an earlier run's staging, left by a run that was stopped, and removed it. */
+  readonly stagingLeft: boolean;
+}
+
 export type BackupsSection =
   | { readonly destination: "not-configured" }
   | {
       readonly destination: "share";
       /** Absent until the installer has read the mount. */
       readonly transport?: BackupTransport | undefined;
+      /** Absent until the installer has set up the nightly schedule. */
+      readonly runs?: BackupRuns | undefined;
       /** Every protection, each exactly once, in {@link BACKUP_PROTECTIONS}' order. */
       readonly protections: readonly BackupProtection[];
     };
@@ -428,6 +467,65 @@ function backupProtection(value: unknown, expected: BackupProtectionId): BackupP
   });
 }
 
+function backupTimestamp(value: unknown): string {
+  try {
+    return timestamp(value);
+  } catch {
+    invalid("backups");
+  }
+}
+
+function backupRunId(value: unknown): string {
+  if (typeof value !== "string" || !BACKUP_RUN_PATTERN.test(value)) invalid("backups");
+  return value;
+}
+
+/** The runs, consistent with themselves as the installer writes them: a run that succeeded is the
+ * last success, and only a run says it found an earlier run's staging. */
+function backupRuns(value: unknown): BackupRuns {
+  const entry = exactObject(value, ["warnAfterHours", "stagingLeft"], ["last", "lastSuccess"]);
+  const hours = entry.warnAfterHours;
+  if (
+    typeof hours !== "number" ||
+    !Number.isInteger(hours) ||
+    hours < BACKUP_WARN_HOURS_MIN ||
+    hours > BACKUP_WARN_HOURS_MAX
+  ) {
+    invalid("backups");
+  }
+  if (typeof entry.stagingLeft !== "boolean") invalid("backups");
+  let last: BackupRun | undefined;
+  if (entry.last !== undefined) {
+    const run = exactObject(entry.last, ["run", "result", "completedAt"]);
+    last = Object.freeze({
+      run: backupRunId(run.run),
+      result: oneOf(run.result, ["succeeded", "failed"], "backups"),
+      completedAt: backupTimestamp(run.completedAt),
+    });
+  }
+  let lastSuccess: BackupSuccess | undefined;
+  if (entry.lastSuccess !== undefined) {
+    const run = exactObject(entry.lastSuccess, ["run", "completedAt"]);
+    lastSuccess = Object.freeze({
+      run: backupRunId(run.run),
+      completedAt: backupTimestamp(run.completedAt),
+    });
+  }
+  if (
+    last?.result === "succeeded" &&
+    (lastSuccess?.run !== last.run || lastSuccess.completedAt !== last.completedAt)
+  ) {
+    invalid("backups");
+  }
+  if (entry.stagingLeft && last === undefined) invalid("backups");
+  return Object.freeze({
+    warnAfterHours: hours,
+    ...(last === undefined ? {} : { last }),
+    ...(lastSuccess === undefined ? {} : { lastSuccess }),
+    stagingLeft: entry.stagingLeft,
+  });
+}
+
 function backupsSection(value: unknown): BackupsSection {
   if (!isRecord(value)) invalid("structure");
   if (value.destination === "not-configured") {
@@ -435,7 +533,7 @@ function backupsSection(value: unknown): BackupsSection {
     return Object.freeze({ destination: "not-configured" });
   }
   if (value.destination !== "share") invalid("backups");
-  const section = exactObject(value, ["destination", "protections"], ["transport"]);
+  const section = exactObject(value, ["destination", "protections"], ["transport", "runs"]);
   let transport: BackupTransport | undefined;
   if (section.transport !== undefined) {
     const entry = exactObject(section.transport, ["state", "checkedAt"]);
@@ -460,6 +558,7 @@ function backupsSection(value: unknown): BackupsSection {
   return Object.freeze({
     destination: "share",
     ...(transport === undefined ? {} : { transport }),
+    ...(section.runs === undefined ? {} : { runs: backupRuns(section.runs) }),
     protections: Object.freeze(protections),
   });
 }
