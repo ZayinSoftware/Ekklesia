@@ -399,6 +399,26 @@ describe("what a proxy on another machine adds to PROXY=other's overlay (ADR 010
     );
   });
 
+  it("keeps the compose step's inputs when a certificate is issued or revoked", async () => {
+    // Regression: the active pins were among them, so an install run after proxy-client issue redid
+    // the compose, data services, services and Doctor steps, and a re-run changed H's step records.
+    const result = await withInstaller(
+      [
+        setup(true),
+        'pins="$etc_directory/routing/clients.pins"',
+        "inputs_remote | digest_of",
+        'printf "edge1 4a %s 2026-12-07T09:00:00Z 2027-12-07T09:00:00Z active\\n" "$(printf "%064d" 0)" >"$pins"',
+        "inputs_remote | digest_of",
+        'sed -i "s/ active$/ revoked/" "$pins"',
+        "inputs_remote | digest_of",
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    const digests = result.output.trim().split("\n");
+    expect(digests).toHaveLength(3);
+    expect(new Set(digests).size).toBe(1);
+  });
+
   it("records PROXY_LISTEN, PROXY_CLIENTS and the remote subnet only with a proxy on another machine", async () => {
     const result = await withInstaller(
       [

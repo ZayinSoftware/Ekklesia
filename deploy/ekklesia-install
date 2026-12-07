@@ -2433,12 +2433,15 @@ verify_remote_compose() {
   [[ "$(source_digest "$(remote_source_directory)")" == "$remote_expected_digest" ]]
 }
 
+# inputs_remote: the compose step's inputs for the listener. Never the certificates: proxy-client issues
+# and revokes them and regenerates the configuration itself, and verify_remote_compose compares that
+# configuration with the pin list on every run, so a certificate's change never redoes the compose,
+# services and Doctor steps.
 inputs_remote() {
   printf 'remote %s %s %s\n' "${answers[PROXY_LISTEN]}" "${answers[PROXY_CLIENTS]}" "$(recorded_network remote-subnet)"
   remote_sites_caddyfile
   remote_scripts_digest
   file_digest "$scripts_directory/remote-config.mjs"
-  pin_lines active
   [[ ! -f "$(client_ca_directory)/ca.crt" ]] || file_digest "$(client_ca_directory)/ca.crt"
 }
 
