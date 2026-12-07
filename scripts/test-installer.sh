@@ -1716,8 +1716,8 @@ verify_source() { # verify_source <name> <expected status>: in the background, i
     status=0
     hrun bash -c 'deploy/ekklesia-install proxy-client verify-source --answers "$1" 2>&1 <>"$2" | tee "$RUN_LOG"; exit "${PIPESTATUS[0]}"' \
       verify "${stage}/answers/h-remote.env" "${stage}/verify-input" >/dev/null </dev/null || status=$?
-    [[ "$status" == "$2" ]] || { echo "verify-source exited ${status}, not $2" >"${run_log}.status"; exit 1; }
-    : >"${run_log}.status"
+    # The stage is root's: this runs as the runner's user, so it says so on stderr, not in a file there.
+    [[ "$status" == "$2" ]] || { echo "test-installer: verify-source exited ${status}, not $2." >&2; exit 1; }
   ) &
   verify_pid=$!
   verify_log="$run_log"
@@ -1733,7 +1733,7 @@ verify_wait_for() { # verify_wait_for <fixed text>
   fail "verify-source never said '$1'."
 }
 verify_finished() { # verify_finished: its output, once it ended as expected
-  wait "$verify_pid" || { hrun cat "${verify_log}.status" "$verify_log" >&2 || true; fail "verify-source did not end as expected."; }
+  wait "$verify_pid" || { hrun cat "$verify_log" >&2 || true; fail "verify-source did not end as expected."; }
   output="$(hrun cat "$verify_log")"
 }
 verify_source h-verify-source 0
