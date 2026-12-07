@@ -496,7 +496,7 @@ describe("the client CA and what it issues (ADR 0104 §13, 'The client CA', 'Iss
     expect((await certificates("ca", directory, "main")).code).toBe(0);
     expect((await stat(path.join(directory, "ca.key"))).mode & 0o777).toBe(0o600);
     const ca = new X509Certificate(await readFile(path.join(directory, "ca.crt")));
-    expect(ca.subject).toBe("CN=main remote proxy client CA");
+    expect(ca.subject).toBe("O=main\nCN=remote proxy client CA");
     expect(ca.ca).toBe(true);
     const text = await openssl("x509", "-noout", "-text", "-in", path.join(directory, "ca.crt"));
     expect(text).toContain("pathlen:0");
@@ -509,6 +509,18 @@ describe("the client CA and what it issues (ADR 0104 §13, 'The client CA', 'Iss
     const half = await certificates("ca", directory, "main");
     expect(half.code).toBe(66);
     expect(await readFile(path.join(directory, "ca.key"))).toEqual(key);
+  });
+
+  it("makes the CA for the longest instance name INSTANCE allows, within a name's 64 characters", async () => {
+    // Regression: the instance once went in the common name too, which a CI run's 52-character
+    // instance pushed past X.509's 64, and the install stopped at the client CA.
+    const instance = `a${"b".repeat(52)}c`;
+    expect(instance).toHaveLength(54);
+    const directory = path.join(await temporary(), "client-ca");
+    await mkdir(directory, { mode: 0o700 });
+    expect((await certificates("ca", directory, instance)).code).toBe(0);
+    const ca = new X509Certificate(await readFile(path.join(directory, "ca.crt")));
+    expect(ca.subject).toBe(`O=${instance}\nCN=remote proxy client CA`);
   });
 
   it("issues for client authentication alone, under the installer's name, whatever the request asks", async () => {

@@ -79,7 +79,7 @@ ca)
 	openssl ecparam -name prime256v1 -genkey -noout -out "$directory/ca.key.next" 2>/dev/null ||
 		fail "the client CA's key could not be made."
 	openssl req -x509 -new -sha256 -days "$CA_DAYS" -key "$directory/ca.key.next" -out "$directory/ca.crt.next" \
-		-subj "/CN=${instance} remote proxy client CA" \
+		-subj "/O=${instance}/CN=remote proxy client CA" \
 		-addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
 		-addext "keyUsage=critical,keyCertSign,cRLSign" \
 		-addext "subjectKeyIdentifier=hash" 2>/dev/null || fail "the client CA's certificate could not be made."
