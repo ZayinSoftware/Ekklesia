@@ -1247,7 +1247,8 @@ t_download="$(S3_ACCESS_KEY="$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/$
   --add-host "object-storage:$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${t}_ingress\").IPAddress}}" "$(t_container object-storage)")" \
   -e NODE_EXTRA_CA_CERTS=/check/ca.crt -v "${etc_root}/${t}/tls/ca.crt:/check/ca.crt:ro" \
   -v "${stage}/src/scripts/lib/tunnel-streams.mjs:/check/tunnel-streams.mjs:ro" \
-  --entrypoint node "$t_image" /check/tunnel-streams.mjs prepare)" || fail "the download's object could not be put in T's object storage."
+  --entrypoint node "$t_image" /check/tunnel-streams.mjs prepare)" ||
+  fail "the download's object could not be put in T's object storage (${t_download})."
 [[ "$t_download" == /* ]] || fail "the download's object has no signed path."
 # t_measure <name> <bound in ms> <closed|guard|reopens|restarts> <close command...>: two keep-alive
 # sessions and a download read slowly, held through T's gate from where the connector stands
@@ -1278,6 +1279,18 @@ t_measure() {
   }
   count="$(sed -n 's/^established [0-9]* //p' <<<"$log")"
   ((count >= 6)) || fail "${name}: only ${count} connections were established through the gate."
+  if [[ "$from" == guard ]]; then
+    # Counted from the lease's last renewal: the holder sees one (every 2 s) before the guard fails.
+    for _ in $(seq 1 40); do
+      log="$(docker logs "$holder" 2>&1)"
+      grep -q '^renewed ' <<<"$log" && break
+      sleep 0.25
+    done
+    grep -q '^renewed ' <<<"$log" || {
+      printf '%s\n' "$log" >&2
+      fail "${name}: the guard's lease was not seen renewed before it failed."
+    }
+  fi
   applied="$("$@")" || fail "${name}: T's path could not be closed."
   [[ "$(docker wait "$holder")" == 0 ]] || {
     docker logs "$holder" >&2
@@ -1288,7 +1301,10 @@ t_measure() {
   ended="$(sed -n 's/^ended //p' <<<"$log")"
   if [[ "$from" == guard ]]; then
     start="$(awk -v ended="$ended" '$1 == "renewed" && $2 <= ended { last = $2 } END { print last }' <<<"$log")"
-    [[ -n "$start" ]] || fail "${name}: the guard's lease was never seen renewed."
+    [[ -n "$start" ]] || {
+      printf '%s\n' "$log" >&2
+      fail "${name}: the guard's lease was never seen renewed."
+    }
   else
     start="${applied##*$'\n'}"
   fi
@@ -1338,7 +1354,8 @@ t_signal() {
         [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$status" 2>/dev/null)" = "$1" ] || continue
         candidate="${status#/proc/}"
         candidate="${candidate%/status}"
-        [ "$(cat "/proc/${candidate}/comm" 2>/dev/null)" = node ] && pid="$candidate"
+        # Node names its main thread MainThread: the command line names the program.
+        [ "$(tr '"'\\000'"' '"'\\n'"' <"/proc/${candidate}/cmdline" 2>/dev/null | head -n 1)" = node ] && pid="$candidate"
       done
     fi
     [ -n "$pid" ] && kill "-$2" "$pid"' signal "$(docker inspect --format '{{.State.Pid}}' "$(t_container "$1")")" "$2" "${3:-}" ||

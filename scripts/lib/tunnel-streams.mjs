@@ -52,7 +52,7 @@ async function prepare() {
     createStorageProviderConfig(
       {
         accessKey: required("S3_ACCESS_KEY"),
-        bucketPrefix: "ekklesia-tunnel-test",
+        bucketPrefix: "ekklesia-tunnel",
         deliveryEndpoint: `https://${required("STORAGE_HOSTNAME")}`,
         endpoint: "https://object-storage:8443",
         forcePathStyle: true,
@@ -62,7 +62,7 @@ async function prepare() {
       { environment: "production" },
     ),
   );
-  const bucket = "ekklesia-tunnel-test-streams";
+  const bucket = "ekklesia-tunnel-streams";
   const body = new Uint8Array(32 * 1024 * 1024);
   await provider.ensureBucket(bucket);
   await provider.put(bucket, "download.bin", body, {
