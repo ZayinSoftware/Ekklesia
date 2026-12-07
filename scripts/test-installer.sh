@@ -242,6 +242,25 @@ expect_output() { # expect_output <description> <fixed text>
   }
 }
 
+# expect_verified_again <description> <steps>: the run in $output took every step, and every step but
+# <steps> (in their order) said "done, and verified again". Counted from the run, so a step added later
+# needs no change here.
+expect_verified_again() {
+  local headers total others
+  headers="$(grep -E '^==> \[[0-9]+/[0-9]+\] [a-z-]+: ' <<<"$output" || true)"
+  total="$(sed -n -E '1s/^==> \[[0-9]+\/([0-9]+)\].*/\1/p' <<<"$headers")"
+  [[ -n "$total" && "$(wc -l <<<"$headers")" == "$total" ]] || {
+    printf '%s\n' "$output" | tail -n 20 >&2
+    fail "$1: the run did not take every step."
+  }
+  others="$(grep -v ': done, and verified again$' <<<"$headers" |
+    sed -E 's/^==> \[[0-9]+\/[0-9]+\] ([a-z-]+): .*/\1/' | paste -sd ' ' -)"
+  [[ "$others" == "$2" ]] || {
+    printf '%s\n' "$headers" >&2
+    fail "$1: every step but ${2} should have been verified again; these were not: ${others:-none}."
+  }
+}
+
 put() { # put <path in stage> : stdin, mode 600, root-owned
   hrun sh -c 'umask 077; cat >"$1"' put "$1"
 }
@@ -469,7 +488,7 @@ hrun rm "${state_root}/${a}/steps/tunnel"
 installer a-before-the-tunnel 3 install --answers "${stage}/answers/a.env"
 expect_output "A, before part 2b" "tunnel: no tunnel (PROXY=none): nothing to do"
 expect_output "A, before part 2b" "publish: not yet: nothing is published before the initial owner exists"
-[[ "$(grep -c 'done, and verified again' <<<"$output")" == 14 ]] || fail "A's other steps were not verified again."
+expect_verified_again "A, before part 2b" "tunnel doctor owner publish"
 [[ "$(instance_state "$a" | grep '^/')" == "$a_containers_before_tunnel" ]] ||
   fail "the steps tunnel and publish recreated or restarted a container of A."
 pass "the next run takes the step tunnel as a no-op, verifies every other step again, and recreates no container"
@@ -481,9 +500,9 @@ installer a-rerun 3 install --answers "${stage}/answers/a.env"
 a_rerun_output="$output"
 after="$(instance_state "$a")"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || fail "the re-run changed something."
-[[ "$(grep -c 'done, and verified again' <<<"$output")" == 19 ]] || fail "the re-run did not verify every step again."
+expect_verified_again "the re-run" "doctor owner publish"
 expect_output "instance A" "is installed and healthy, but has no initial owner yet"
-pass "every file, mode, owner, digest, container and volume is as it was; all 18 recorded steps verified again, the owner still pending"
+pass "every file, mode, owner, digest, container and volume is as it was; every recorded step verified again, the owner still pending"
 [[ "$(hrun cat "${etc_root}/${a}/modules")" == selection=0 ]] || fail "A's empty module selection was not recorded explicitly."
 hrun mkdir "${state_root}/${a}/modules/stray"
 installer a-stray-module 1 install --answers "${stage}/answers/a.env"
@@ -1556,7 +1575,7 @@ hrun rm -f "${short_state_root}/${h}/steps/tunnel" "${short_state_root}/${h}/ste
 installer h-before-the-tunnel 0 install --answers "${stage}/answers/h.env"
 expect_output "H, before part 2b" "tunnel: no tunnel (PROXY=other): nothing to do"
 expect_output "H, before part 2b" "publish: nothing to publish (PROXY=other)"
-[[ "$(grep -c 'done, and verified again' <<<"$output")" == 15 ]] || fail "H's other steps were not verified again."
+expect_verified_again "H, before part 2b" "tunnel doctor publish"
 [[ "$(instance_state "$h" "$short_state_root" | grep '^/')" == "$h_containers" ]] || fail "the tunnel and publish steps recreated or restarted a container of H."
 pass "an installation from before part 2b takes the steps tunnel and publish as no-ops, recreating no container"
 
