@@ -528,11 +528,12 @@ installer a-status-recorded 0 status --answers "${stage}/answers/a.env"
 expect_output "status" "Verification of data by A. Operator, recorded 2026-01-01T00:00:00Z: void: it was recorded for another installation"
 expect_output "status" "A void verification never applies again; only a new one replaces it (confirm storage-encryption --replace)."
 # Killed during a transition, it leaves a report that says nothing of storage encryption, which
-# status and the record say too, until a transition completes.
+# status and the record say too, until a transition completes. The certificates section is not part
+# of a transition: it stays.
 fault=storage-encryption:verified
 installer a-confirm-interrupted 137 "${confirm[@]}" --location data --by "B. Operator" --how "Checked again" --replace
 fault=""
-[[ "$(hrun cat "${state_root}/${a}/report/installation-report.json")" == '{"format":"ekklesia-installation-report","version":1}' ]] ||
+[[ "$(hrun jq -c 'del(.certificates)' "${state_root}/${a}/report/installation-report.json")" == '{"format":"ekklesia-installation-report","version":1}' ]] ||
   fail "an interrupted transition left a storage-encryption result in the report."
 hrun test -e "${state_root}/${a}/storage-encryption.pending" || fail "an interrupted transition left no mark."
 hrun jq -e '.storageEncryption == null' "${state_root}/${a}/installation.json" >/dev/null ||
