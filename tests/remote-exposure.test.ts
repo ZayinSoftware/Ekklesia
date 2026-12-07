@@ -1181,8 +1181,9 @@ describe("the exposure gate (ADR 0104 §13): the listener runs only on a fresh l
     const { code, at } = await container.exited;
     expect(code).toBe(70);
     expect(at - killed).toBeLessThanOrEqual(CLOSE_BOUND_MS);
-    // The listener itself is gone (or a zombie no one reaps), not just unreachable.
-    expect(["", "Z"]).toContain(await processState(listenerPid));
+    // The listener itself is gone (or a zombie no one reaps), not just unreachable: once the kernel has
+    // finished the KILL, which can be a moment after the enforcer exits.
+    await until(async () => ["", "Z"].includes(await processState(listenerPid)), 1_000);
     expect(await connectable(container.port)).toBe(false);
   });
 
