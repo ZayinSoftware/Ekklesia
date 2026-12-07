@@ -16,7 +16,11 @@
 #   2. a share whose server offers no encryption is refused: the mount fails, nothing is recorded,
 #      and BACKUP_SHARE=later then leaves no unit behind;
 #   3. the transport is read from the live mount: the same server mounted by hand without `seal` is
-#      judged not encrypted, and with `seal`, encrypted.
+#      judged not encrypted, and with `seal`, encrypted;
+#   4. nothing the installation did not make is taken over: a share mounted by hand where the
+#      instance's share belongs is refused and left mounted, and a unit by the instance's unit name
+#      that the installation did not write is refused, and left as it is by BACKUP_SHARE=later and
+#      by a discard's removal.
 #
 # Needs: Docker (it builds a small image and runs two containers, and removes them), systemd,
 # mount.cifs (cifs-utils), and a kernel with the cifs file system.
@@ -169,3 +173,29 @@ umount "$manual"
 [[ "$(installer manual //127.0.0.1/backups 'backup_transport')" == not-mounted ]] ||
   fail "an empty mount point was not judged not mounted."
 pass "the transport is read from the live mount: without seal not encrypted, with seal encrypted, another share refused, nothing mounted reported as such"
+
+# 4. What the installation did not make: never taken over, stopped or removed.
+foreign="$work/ekklesia-backup-share/.backup/foreign"
+mkdir -p "$foreign"
+mount -t cifs //127.0.0.1/backups "$foreign" -o "credentials=$work/share.credentials,vers=3.1.1,seal"
+if output="$(installer foreign //127.0.0.1/backups "$step" 2>&1)"; then
+  fail "a share mounted by hand where the instance's share belongs was taken over."
+fi
+[[ "$output" == *"something this installation did not mount is mounted at"* ]] || fail "the refusal does not say why: ${output}"
+findmnt -rn --mountpoint "$foreign" >/dev/null || fail "the share mounted by hand was unmounted."
+[[ ! -e "$work/etc/foreign/backup/destination" ]] || fail "a share mounted by hand was recorded."
+umount "$foreign"
+other_unit="$(installer other later 'backup_mount_unit')"
+printf '[Unit]\nDescription=Not the installation'"'"'s\n' >"/etc/systemd/system/$other_unit"
+before="$(cat "/etc/systemd/system/$other_unit")"
+if output="$(installer other //127.0.0.1/backups "$step" 2>&1)"; then
+  fail "a unit the installation did not write was taken over."
+fi
+[[ "$output" == *"exists that this installation did not write"* ]] || fail "the refusal does not say why: ${output}"
+installer other later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later failed beside another unit."
+! installer other later 'remove_backup_mount "$(backup_mount_unit)"' >/dev/null 2>&1 ||
+  fail "a discard's removal removed a unit the installation did not write."
+[[ "$(cat "/etc/systemd/system/$other_unit" 2>/dev/null)" == "$before" ]] || fail "a unit the installation did not write was changed."
+! findmnt -rn --mountpoint "$work/ekklesia-backup-share/.backup/other" >/dev/null || fail "something was mounted through another unit."
+rm -f -- "/etc/systemd/system/$other_unit"
+pass "a share mounted by hand where the instance's belongs is refused and left mounted, and a unit the installation did not write is refused, kept by later and by a discard's removal"
