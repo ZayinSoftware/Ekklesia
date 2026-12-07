@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   describeSecurityAuditAnchorIndependence,
+  SECURITY_AUDIT_FINDINGS_LISTED,
   type SecurityAuditAnchor,
   SecurityAuditChainVerifier,
   type SecurityAuditTrustedKey,
@@ -36,7 +37,6 @@ import {
   readSecurityAuditGapClassifications,
   removeStaleSecurityAuditTemporaryFiles,
   retainSecurityAuditCheckpointFile,
-  SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ,
   SECURITY_AUDIT_CHECKPOINT_FILE,
   writeSecurityAuditCheckpointFile,
   writeSecurityAuditGapAcknowledgement,
@@ -460,6 +460,63 @@ describe("what verification can establish (ADR 0080 slice 3)", () => {
     expect(withAnchor.anchors[0]?.status).toBe("ahead");
   });
 
+  it("counts every finding on its anchor's report, past the findings it lists (#59)", () => {
+    // A day of checkpoints lost by a restore: an anchor with 250 checkpoints beyond a head of 6.
+    const full = chain(records(260));
+    const remaining = full.slice(0, 6);
+    const at = (seq: number) =>
+      `2026-11-16T${String(10 + Math.floor(seq / 60)).padStart(2, "0")}:${String(seq % 60).padStart(2, "0")}:00.000000Z`;
+    const lost = Array.from({ length: 250 }, (_, index) =>
+      checkpointAt(full, index + 7, key, at(index + 7)),
+    );
+    const report = verify(remaining, {
+      anchors: [anchor([checkpointAt(full, 4, key, at(4)), ...lost])],
+      trustedKeys: [trusted(key)],
+    });
+    expect(report.counts.truncated).toBe(250);
+    expect(report.findings.length).toBeLessThanOrEqual(SECURITY_AUDIT_FINDINGS_LISTED);
+    expect(report.anchors[0]?.findings).toMatchObject({ rewritten: 0, truncated: 250 });
+    // Every truncated finding starts after the head, at 7.
+    expect(report.anchors[0]?.findings.starts).toEqual(Array.from({ length: 250 }, () => "7"));
+
+    // New links written after the restore reuse the lost numbers: those checkpoints now disagree
+    // (rewritten), each from its own sequence, all after 6; the rest are still ahead.
+    const rewrittenChain = chain([
+      ...records(6),
+      ...Array.from({ length: 100 }, (_, index) =>
+        record(index + 7, { metadata: { after: "restore" } }),
+      ),
+    ]);
+    const later = verify(rewrittenChain, {
+      anchors: [anchor([checkpointAt(full, 4, key, at(4)), ...lost])],
+      trustedKeys: [trusted(key)],
+    });
+    expect(later.anchors[0]?.findings).toMatchObject({ rewritten: 100, truncated: 150 });
+    // Each rewritten one starts at its own checkpoint (7 to 106), each truncated one after the
+    // new head (107).
+    expect(later.anchors[0]?.findings.starts).toEqual([
+      ...Array.from({ length: 100 }, (_, index) => String(7 + index)),
+      ...Array.from({ length: 150 }, () => "107"),
+    ]);
+    expect(later.counts.rewritten + later.counts.truncated).toBe(250);
+
+    // A disagreement at or before the head is counted with the rest, and is the lowest.
+    const other = chain(records(3).map((entry) => ({ ...entry, metadata: { other: true } })));
+    const disagreeing = verify(remaining, {
+      anchors: [anchor([checkpointAt(other, 3, key, at(3)), ...lost])],
+      trustedKeys: [trusted(key)],
+    });
+    expect(disagreeing.anchors[0]?.findings).toMatchObject({ rewritten: 1, truncated: 250 });
+    expect(disagreeing.anchors[0]?.findings.starts[0]).toBe("3");
+    expect(disagreeing.anchors[0]?.findings.starts).toHaveLength(251);
+    // An anchor of another installation, and an empty one, count nothing.
+    const none = verify(remaining, {
+      anchors: [anchor([], "checkpoint-file-copy", [], "empty.json")],
+      trustedKeys: [trusted(key)],
+    });
+    expect(none.anchors[0]?.findings).toEqual({ rewritten: 0, truncated: 0, starts: [] });
+  });
+
   it("never establishes signed integrity or completeness with unsigned checkpoints", () => {
     const links = chain(records(3));
     const report = verify(links, {
@@ -726,7 +783,6 @@ describe("a restore gap's classification, recorded on the host (ADR 0102 §15)",
         .sort(),
     ).toEqual([`${second}:matches`, `${first}:disagrees`]);
     expect(found.unreadable.size).toBe(0);
-    expect(found.truncated).toBe(false);
     expect(found.byRecord.get(recordId)?.find((entry) => entry.result === "matches")).toMatchObject(
       {
         compared: 2,
@@ -743,7 +799,6 @@ describe("a restore gap's classification, recorded on the host (ADR 0102 §15)",
   it("tells an absent directory, which holds nothing yet, from one it cannot read", async () => {
     const absent = await temporaryDirectory();
     expect(await readSecurityAuditGapClassifications(absent)).toMatchObject({
-      truncated: false,
       unavailable: false,
     });
     // Not a directory: unexpected, whoever reads it (root included), so it fails closed.
@@ -765,20 +820,38 @@ describe("a restore gap's classification, recorded on the host (ADR 0102 §15)",
     }
   });
 
-  it("says when more classification files exist than it reads, rather than dropping some silently", async () => {
+  it("reads every file, however many: a disagreement or a marker past the first thousand still counts (#59)", async () => {
     const directory = await temporaryDirectory();
     const target = path.join(directory, "acknowledged");
     await mkdir(target, { recursive: true });
-    const name = (index: number) =>
-      `${recordId}.${`00000000-0000-4000-8000-${String(index).padStart(12, "0")}`}.json`;
+    // 1 000 files was where the reader used to stop; well past it, every one is read.
+    const files = 1_500;
+    const id = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+    const other = (index: number) => `11111111-0000-4000-8000-${String(index).padStart(12, "0")}`;
     await Promise.all(
-      Array.from({ length: SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ }, (_, index) =>
-        writeFile(path.join(target, name(index)), "{}"),
+      Array.from({ length: files }, (_, index) =>
+        writeFile(path.join(target, `${recordId}.${id(index)}.json`), "{}"),
       ),
     );
-    expect((await readSecurityAuditGapClassifications(directory)).truncated).toBe(false);
-    await writeFile(path.join(target, name(SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ)), "{}");
-    expect((await readSecurityAuditGapClassifications(directory)).truncated).toBe(true);
+    await writeSecurityAuditGapClassification(directory, record(second, "disagrees"));
+    await Promise.all(
+      Array.from({ length: files }, (_, index) =>
+        writeSecurityAuditGapAcknowledgement(directory, other(index), {
+          reason: "investigated",
+          acknowledgementId: first,
+        }),
+      ),
+    );
+    await writeSecurityAuditGapAcknowledgement(directory, recordId, {
+      reason: "investigated",
+      acknowledgementId: second,
+    });
+    const found = await readSecurityAuditGapClassifications(directory);
+    expect(found.unreadable.get(recordId)).toBe(files);
+    expect(found.byRecord.get(recordId)?.map((entry) => entry.result)).toEqual(["disagrees"]);
+    const markers = await readSecurityAuditGapAcknowledgements(directory);
+    expect(markers.size).toBe(files + 1);
+    expect(markers.get(recordId)).toBe(second);
   });
 
   it("counts a file that does not parse, or whose content names another record or acknowledgement, as unreadable", async () => {
@@ -1421,6 +1494,7 @@ describe("Doctor's audit.checkpoints and audit.anchors (ADR 0080 §10)", () => {
             newestSeq,
             newestAt: gap.anchorAt,
             newest: { seq: newestSeq, at: gap.anchorAt, linkHash: "c".repeat(64) },
+            findings: { rewritten: 0, truncated: 1, starts: ["7"] },
           },
         ],
       },
@@ -1441,11 +1515,14 @@ describe("Doctor's audit.checkpoints and audit.anchors (ADR 0080 §10)", () => {
         label?: string;
         newestAt?: string | null;
         counts?: { rewritten: number; truncated: number };
+        /** The anchor's own count of its findings, when it found more than the report lists. */
+        anchorFindings?: { rewritten: number; truncated: number; starts: readonly string[] };
         restore?: Readonly<Record<string, unknown>>;
         fileComparison?: string;
       } = {},
     ) => {
       const label = options.label ?? retained;
+      const listed = (kind: string) => findings.filter((finding) => finding.kind === kind).length;
       return {
         ...base,
         host: hostFileAt("10", marked),
@@ -1455,10 +1532,13 @@ describe("Doctor's audit.checkpoints and audit.anchors (ADR 0080 §10)", () => {
           ...CLEAN_SECURITY_AUDIT_VERIFICATION,
           counts: {
             ...CLEAN_SECURITY_AUDIT_VERIFICATION.counts,
-            ...(options.counts ?? {
-              rewritten: findings.filter((finding) => finding.kind === "rewritten").length,
-              truncated: findings.filter((finding) => finding.kind === "truncated").length,
-            }),
+            ...(options.counts ??
+              (options.anchorFindings === undefined
+                ? { rewritten: listed("rewritten"), truncated: listed("truncated") }
+                : {
+                    rewritten: options.anchorFindings.rewritten,
+                    truncated: options.anchorFindings.truncated,
+                  })),
           },
           findings: findings.map((finding) => ({
             throughSeq: finding.fromSeq,
@@ -1482,6 +1562,14 @@ describe("Doctor's audit.checkpoints and audit.anchors (ADR 0080 §10)", () => {
                       at: options.newestAt === undefined ? gap.anchorAt : options.newestAt,
                       linkHash: "c".repeat(64),
                     },
+              findings: options.anchorFindings ?? {
+                rewritten: listed("rewritten"),
+                truncated: listed("truncated"),
+                starts: findings
+                  .map((finding) => BigInt(finding.fromSeq))
+                  .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+                  .map(String),
+              },
             },
           ],
         },
@@ -1562,7 +1650,32 @@ describe("Doctor's audit.checkpoints and audit.anchors (ADR 0080 §10)", () => {
       ).toBe("failure");
     });
 
-    it("fails findings counted beyond those listed: they cannot be classified", () => {
+    it("classifies every finding an anchor showed, listed or not (#59)", () => {
+      // A restore from a backup a day old loses more checkpoints than the report lists: 150 found,
+      // 1 listed. All after head 6, so all of them are the expected truncation.
+      const pastHead = (count: number) =>
+        Array.from({ length: count }, (_, index) => String(7 + index));
+      const many = checkpoints(
+        withFindings([{ kind: "truncated", fromSeq: "7", throughSeq: "10" }], {
+          anchorFindings: { rewritten: 120, truncated: 30, starts: pastHead(150) },
+        }),
+      );
+      expect(many?.status).toBe("warning");
+      expect(many?.details.join(" ")).toContain("150 findings from anchors remain");
+      // One unlisted finding at or before the head leaves the gap unresolved, though every listed
+      // finding is after it; the rest are still counted as the expected truncation.
+      const hidden = checkpoints(
+        withFindings([{ kind: "truncated", fromSeq: "7", throughSeq: "10" }], {
+          anchorFindings: { rewritten: 121, truncated: 30, starts: ["6", ...pastHead(150)] },
+        }),
+      );
+      expect(hidden?.status).toBe("failure");
+      expect(hidden?.details.join(" ")).toContain("acknowledged but unresolved");
+      expect(hidden?.details.join(" ")).toContain("1 finding from anchors disagree");
+      expect(hidden?.details.join(" ")).toContain("150 findings from anchors remain");
+    });
+
+    it("fails findings the anchors do not account for: the store's own checkpoints, which nothing covers", () => {
       const check = checkpoints(
         withFindings([{ kind: "truncated", fromSeq: "7" }], {
           counts: { rewritten: 0, truncated: 3 },
@@ -1590,7 +1703,6 @@ describe("Doctor's audit.checkpoints and audit.anchors (ADR 0080 §10)", () => {
       const read = (records: readonly unknown[], extra: Record<string, unknown> = {}) => ({
         byRecord: new Map([[gap.recordId, records]]),
         unreadable: new Map(),
-        truncated: false,
         ...extra,
       });
       const classification = (overrides: Record<string, unknown> = {}) => ({
@@ -1787,17 +1899,7 @@ describe("Doctor's audit.checkpoints and audit.anchors (ADR 0080 §10)", () => {
         expect(check?.details.join(" ")).not.toContain("checked when acknowledged");
       });
 
-      it("counts nothing as checked when more acknowledgement files exist than it reads", () => {
-        const check = verdict(acknowledgedAs("restored-from-backup", [checkedId]), {
-          ...elsewhere(),
-          classifications: read([classification()], { truncated: true }),
-        });
-        expect(check?.status).toBe("failure");
-        expect(check?.details.join(" ")).toContain("more acknowledgement files than Doctor reads");
-        expect(check?.details.join(" ")).toContain("no acknowledgement of it was checked");
-      });
-
-      it("fails when the audit holds more restore records than it reads", () => {
+      it("fails when the audit holds more restore records than it read: one recorded while it read", () => {
         const check = verdict(
           acknowledgedAs("restored-from-backup", [checkedId]),
           elsewhere([classification()]),
@@ -1805,7 +1907,7 @@ describe("Doctor's audit.checkpoints and audit.anchors (ADR 0080 §10)", () => {
         );
         expect(check?.status).toBe("failure");
         expect(check?.details.join(" ")).toContain(
-          "The audit holds 51 restore records, and Doctor reads only the newest 1",
+          "The audit holds 51 restore records, and Doctor read 1",
         );
       });
 
