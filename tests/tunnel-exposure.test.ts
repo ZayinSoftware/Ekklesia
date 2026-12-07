@@ -223,6 +223,8 @@ describe("the guard's lease, by the gate's own monotonic clock (ADR 0109 §8)", 
 // --- The gate, on real sockets ----------------------------------------------------------------------
 
 /** The application behind the gate: an event stream, a long download and a WebSocket, none ending. */
+const BODY_BYTES = 16 * 1024 * 1024;
+
 async function application(): Promise<{ port: number }> {
   const server = http.createServer((request, response) => {
     const timers: NodeJS.Timeout[] = [];
@@ -246,6 +248,15 @@ async function application(): Promise<{ port: number }> {
         if (!response.destroyed) response.once("drain", pump);
       };
       pump();
+    } else if (request.url?.startsWith("/body") === true) {
+      // A whole response, then the connection closed, as a server does for `Connection: close`.
+      const bytes = request.url === "/body/small" ? 65_536 : BODY_BYTES;
+      response.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(bytes),
+        connection: "close",
+      });
+      response.end(Buffer.alloc(bytes, 7));
     } else {
       response.writeHead(200, { "content-type": "text/plain" });
       response.end("ok");
@@ -364,7 +375,9 @@ interface Rig {
 }
 
 /** A gate in front of the application, with its state, configuration and lease in a directory. */
-async function rig(options: { maxConnections?: number } = {}): Promise<Rig> {
+async function rig(
+  options: { maxConnections?: number; drainTimeoutMs?: number } = {},
+): Promise<Rig> {
   const directory = await temporary();
   const state = path.join(directory, "state");
   await mkdir(state);
@@ -389,6 +402,7 @@ async function rig(options: { maxConnections?: number } = {}): Promise<Rig> {
     fs: faulty(faults),
     log: () => {},
     ...(options.maxConnections === undefined ? {} : { maxConnections: options.maxConnections }),
+    ...(options.drainTimeoutMs === undefined ? {} : { drainTimeoutMs: options.drainTimeoutMs }),
   });
   await gate.start();
   cleanups.push(() => gate.close());
@@ -526,6 +540,57 @@ describe("the exposure gate (ADR 0109 §8): closed by default, and every connect
     console.log(
       `closed bound, a reader that stopped reading: its connection was reset ${Math.round(performance.now() - at)} ms after the fence`,
     );
+  });
+
+  it("delivers every byte of a response whose server closed once it was sent, and then closes cleanly", async () => {
+    const setup = await rig();
+    setup.renewing(500);
+    await until(() => setup.gate.open(), 3_000);
+    const socket = net.connect({ host: "127.0.0.1", port: setup.port });
+    const chunks: Buffer[] = [];
+    let failure: string | undefined;
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      failure = error.code ?? "error";
+    });
+    // A reader slower than the server, throughout: when the server has sent everything and closed,
+    // the gate still holds the end of the response for the reader.
+    socket.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      socket.pause();
+      setTimeout(() => socket.resume(), 2);
+    });
+    cleanups.push(() => {
+      socket.destroy();
+    });
+    const closed = new Promise<void>((resolve) => socket.on("close", () => resolve()));
+    await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+    socket.write("GET /body HTTP/1.1\r\nHost: ekklesia.example.org\r\nConnection: close\r\n\r\n");
+    await closed;
+    const response = Buffer.concat(chunks);
+    const body = response.subarray(response.indexOf("\r\n\r\n") + 4);
+    expect(failure).toBeUndefined();
+    expect(body.length).toBe(BODY_BYTES);
+    expect(setup.gate.status().connections).toBe(0);
+  });
+
+  it("resets a connection whose reader takes nothing of a finished response within the drain bound", async () => {
+    const setup = await rig({ drainTimeoutMs: 1_000 });
+    setup.renewing(500);
+    await until(() => setup.gate.open(), 3_000);
+    const socket = net.connect({ host: "127.0.0.1", port: setup.port });
+    socket.on("error", () => {});
+    socket.pause();
+    cleanups.push(() => {
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+    socket.write(
+      "GET /body/small HTTP/1.1\r\nHost: ekklesia.example.org\r\nConnection: close\r\n\r\n",
+    );
+    await until(() => setup.gate.status().connections === 1, 3_000);
+    // The server sent everything and closed; the reader never reads, so its side never closes.
+    await until(() => setup.gate.status().connections === 0, 3_000);
+    await until(() => tcpState(socket.localPort) !== "01", 1_000);
   });
 
   it("ends every connection within 12 s of the guard's last renewal when the guard stops, with nothing else changed", async () => {

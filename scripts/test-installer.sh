@@ -1118,8 +1118,18 @@ docker volume rm "${project}-t-token" >/dev/null
 pass "the pinned cloudflared, offline under the service's exact flags, user and mounts, starts the tunnel from a token of the right shape without printing it, and exits at once without one"
 
 # The stand-in connector: TEST-ONLY certificate for the visitors' side, the installation CA for the gate's.
+# Two networks for its visitors, as for the stand-ins on this host: the deploy smoke's sign-in check needs
+# a client address of its own, because its edge checks exhaust the sign-in limiter for theirs on purpose.
 t_clients="${project}-t-clients"
 docker network create --internal "${label[@]}" "$t_clients" >/dev/null || fail "the stand-in's clients' network could not be made."
+docker network create --internal "${label[@]}" "${t_clients}-s" >/dev/null ||
+  fail "the stand-in's second clients' network could not be made."
+# t_join_clients: the stand-in connector, started again, joins both of its visitors' networks.
+t_join_clients() {
+  docker network connect "$t_clients" "${project}-t-connector" &&
+    docker network connect "${t_clients}-s" "${project}-t-connector" ||
+    fail "the stand-in could not join its clients' networks."
+}
 hrun sh -c 'cd "$1" && openssl req -x509 -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -days 2 \
   -subj "/CN=TEST-ONLY tunnel stand-in" -addext "subjectAltName=DNS:$2,DNS:storage.$2" -keyout t-connector.key -out t-connector.crt 2>/dev/null &&
   chmod 644 t-connector.key t-connector.crt && cat t-connector.crt "$3" >t-client-ca.pem && chmod 644 t-client-ca.pem' \
@@ -1174,19 +1184,22 @@ expect_output "T, published" "No TLS Verify off; HTTP Host Header left empty."
 hrun test -f "${t_state}/clear" -a ! -e "${t_state}/fence" || fail "T's clearance is not written, or its fence not removed."
 t_stand_in
 sleep 2
-docker network connect "$t_clients" "${project}-t-connector" || fail "the stand-in could not join its clients' network."
-t_stand_in_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${t_clients}\").IPAddress}}" "${project}-t-connector")"
+t_join_clients
 # t_client <mode>: the deploy smoke's own client, through the stand-in by host name, from an address of
-# its own, and on T's ingress network for the storage check, which writes to object storage as the API does.
+# its own (the session check's on the second network), and on T's ingress network for the storage check,
+# which writes to object storage as the API does.
 t_client() {
-  local mode="$1" client="${project}-client-t-$1" storage_address
+  local mode="$1" client="${project}-client-t-$1" storage_address network="$t_clients" t_stand_in_address
+  [[ "$mode" != session ]] || network="${t_clients}-s"
+  t_stand_in_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${network}\").IPAddress}}" "${project}-t-connector")" ||
+    fail "the stand-in's address could not be read."
   storage_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${t}_ingress\").IPAddress}}" "$(t_container object-storage)")" ||
     fail "T's object storage could not be inspected."
   S3_ACCESS_KEY="$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/${t}/env/ekklesia.env")" \
     S3_SECRET_KEY="$(hrun sed -n 's/^S3_SECRET_KEY=//p' "${etc_root}/${t}/env/ekklesia.env")" \
     SMOKE_OWNER_PASSWORD="$t_password" \
     docker create --name "$client" --read-only --cap-drop ALL --security-opt no-new-privileges "${label[@]}" \
-    -e S3_ACCESS_KEY -e S3_SECRET_KEY -e SMOKE_OWNER_PASSWORD --network "$t_clients" \
+    -e S3_ACCESS_KEY -e S3_SECRET_KEY -e SMOKE_OWNER_PASSWORD --network "$network" \
     --add-host "${t}.installer.test:${t_stand_in_address}" --add-host "storage.${t}.installer.test:${t_stand_in_address}" \
     --add-host "object-storage:${storage_address}" \
     -e NODE_EXTRA_CA_CERTS=/smoke/ca.pem -e "SMOKE_HOSTNAME=${t}.installer.test" \
@@ -1437,8 +1450,7 @@ hrun cmp -s "${t_files}/token-2" "${etc_root}/${t}/tunnel/connector/token" || fa
 hrun test -f "${t_files}/token-1" -a -f "${t_files}/token-2" || fail "tunnel-provision deleted an operator's token file."
 t_stand_in
 sleep 2
-docker network connect "$t_clients" "${project}-t-connector" || fail "the stand-in could not join its clients' network."
-t_stand_in_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${t_clients}\").IPAddress}}" "${project}-t-connector")"
+t_join_clients
 client_output="$(t_client edge 2>&1)" || {
   tail -n 30 <<<"$client_output" >&2
   fail "the deploy smoke's edge checks failed through the stand-in after tunnel-provision."
@@ -1952,12 +1964,13 @@ for entry in "api 805306368 1000000000" "audit 268435456 500000000" "postgres 10
   host limits "$a" "$service" "$memory" "$cpus"
 done
 host peaks "${etc_root}/${a}" "$a"
+# publish waits for the owner (ADR 0113 §1): it stays pending with it, on every path.
 hrun jq -e '.composition.kind == "development"
-  and ([.steps[] | select(.name != "owner") | .state] | all(. == "done"))
-  and ([.steps[] | select(.name == "owner") | .state] == ["pending"])
+  and ([.steps[] | select(.name != "owner" and .name != "publish") | .state] | all(. == "done"))
+  and ([.steps[] | select(.name == "owner" or .name == "publish") | [.name, .state]] == [["owner", "pending"], ["publish", "pending"]])
   and (.history | length == 1)' "${state_root}/${a}/installation.json" >/dev/null ||
-  fail "the record does not say a development build with every step done but its pending owner."
-pass "the record is valid JSON: a development composition, every step done but the pending owner, one install in its history"
+  fail "the record does not say a development build with every step done but its pending owner and publish."
+pass "the record is valid JSON: a development composition, every step done but the pending owner and the publish step that waits for it, one install in its history"
 host secrets-absent "${etc_root}/${a}" "${stage}/superuser-a" "${stage}/runs" "${stage}/answers" \
   "${state_root}/${a}" "${etc_root}/${a}/compose.env" "${etc_root}/${a}/resources.yaml"
 
