@@ -1968,6 +1968,8 @@ tunnel_content() {
       ${INSTANCE_LABEL}: \"${instance}\""
   # The hardware UUID where this host has one root can read: the binding records it then (host_binding).
   [[ ! -r "$HOST_PRODUCT_UUID" ]] || hardware=$'\n'"$(tunnel_bind "$HOST_PRODUCT_UUID" /run/ekklesia-host/product_uuid)"
+  # Each service's process limit is both its pids_limit and its deploy limit's pids, equal: Compose 5
+  # refuses a pids_limit beside deploy limits that name no pids, and earlier versions read either.
   cat <<YAML
 # Written by ekklesia-install for instance ${instance}. Regenerated on every run; do not edit.
 # PROXY=tunnel, TUNNEL=existing (ADR 0104 §7, §12; ADR 0109 §7-§8; ADR 0113): your Cloudflare Tunnel's
@@ -2041,6 +2043,7 @@ ${labels}
         limits:
           cpus: "0.5"
           memory: 256M
+          pids: 128
   # The exposure gate (ADR 0109 §8): a TCP forwarder, no TLS and no routing. Its init is
   # lease-enforcer.sh, which kills it when its heartbeat is more than 2 s stale.
   tunnel-gate:
@@ -2082,6 +2085,7 @@ $(tunnel_bind "$(tunnel_directory)/gate" /run/ekklesia-tunnel/gate)
         limits:
           cpus: "0.5"
           memory: 128M
+          pids: 64
   # The guard (ADR 0109 §7-§8): the only thing that gives the connector its token, and the source of the
   # lease the gate requires. No network. CHOWN alone, to give the token's copy to the connector's user.
   tunnel-guard:
@@ -2122,6 +2126,7 @@ $(tunnel_bind "$state_directory" /run/ekklesia-host/state)
         limits:
           cpus: "0.25"
           memory: 128M
+          pids: 64
   # The connector: your tunnel's, by its token alone. The image's entrypoint is
   # \`cloudflared --no-autoupdate\`. The token is read from the file the guard gives it, and no TUNNEL_*
   # variable is ever set: TUNNEL_TOKEN would take precedence over the file. Without a token it exits at
@@ -2152,11 +2157,12 @@ $(tunnel_bind "${etc_directory}/tls/ca.crt" "$TUNNEL_CA_PATH")
         limits:
           cpus: "0.5"
           memory: 256M
+          pids: 128
 networks:
   ingress:
     internal: true
     labels:
-${labels//      /    }
+${labels}
     ipam:
       config:
         - subnet: ${subnet}
@@ -2164,7 +2170,7 @@ ${labels//      /    }
   tunnel-origin:
     internal: true
     labels:
-${labels//      /    }
+${labels}
     ipam:
       config:
         - subnet: ${prefix}.0/26
@@ -2172,14 +2178,14 @@ ${labels//      /    }
   tunnel:
     internal: true
     labels:
-${labels//      /    }
+${labels}
     ipam:
       config:
         - subnet: ${prefix}.64/26
           ip_range: ${prefix}.64/27
   tunnel-egress:
     labels:
-${labels//      /    }
+${labels}
     ipam:
       config:
         - subnet: ${prefix}.128/26
@@ -2189,7 +2195,7 @@ volumes:
   # guard's lease. Neither outlives the containers that use it, nor a restart of the host.
   tunnel-token:
     labels:
-${labels//      /    }
+${labels}
     driver: local
     driver_opts:
       type: tmpfs
@@ -2197,7 +2203,7 @@ ${labels//      /    }
       o: "size=64k,mode=0711"
   tunnel-lease:
     labels:
-${labels//      /    }
+${labels}
     driver: local
     driver_opts:
       type: tmpfs

@@ -441,7 +441,12 @@ describe("what PROXY=tunnel writes (ADR 0113 §5)", () => {
       expect(service.cap_drop, name).toEqual(["ALL"]);
       expect(service.security_opt, name).toEqual(["no-new-privileges:true"]);
       expect(service.pids_limit, name).toBeGreaterThan(0);
-      expect(JSON.stringify(service.deploy), name).toMatch(/"cpus":"[0-9.]+","memory":"[0-9]+M"/u);
+      expect(JSON.stringify(service.deploy), name).toMatch(
+        new RegExp(
+          `"cpus":"[0-9.]+","memory":"[0-9]+M","pids":${String(service.pids_limit)}\\}`,
+          "u",
+        ),
+      );
       expect(service.restart, name).toBe("unless-stopped");
       expect(JSON.stringify(service.labels), name).toContain(INSTALLATION);
       expect(service.ports, name).toBeUndefined();
@@ -493,6 +498,29 @@ describe("what PROXY=tunnel writes (ADR 0113 §5)", () => {
       o: "size=64k,mode=0711",
     });
     expect(volumes["tunnel-lease"]?.driver_opts).toMatchObject({ type: "tmpfs" });
+    // Every network and volume carries the installation's labels as a mapping, and nothing beside its
+    // own keys: Compose refuses labels written at the network's own level.
+    const installationLabels = {
+      "org.ekklesia.install.id": INSTALLATION,
+      "org.ekklesia.install.instance": "main",
+    };
+    expect(Object.keys(networks).sort()).toEqual([
+      "ingress",
+      "tunnel",
+      "tunnel-egress",
+      "tunnel-origin",
+    ]);
+    for (const [name, network] of Object.entries(networks)) {
+      expect(network.labels, name).toEqual(installationLabels);
+      expect(
+        Object.keys(network).every((key) => ["internal", "ipam", "labels"].includes(key)),
+        name,
+      ).toBe(true);
+    }
+    for (const [name, volume] of Object.entries(volumes)) {
+      expect(volume.labels, name).toEqual(installationLabels);
+      expect(Object.keys(volume).sort(), name).toEqual(["driver", "driver_opts", "labels"]);
+    }
   });
 
   it("issues the routing certificate for tunnel as for other, and keeps every other path's inputs", async () => {

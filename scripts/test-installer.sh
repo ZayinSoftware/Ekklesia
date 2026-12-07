@@ -447,17 +447,6 @@ expect_output "instance A" "Required checks passed: database.roles, database.pri
 expect_output "instance A" "a DEVELOPMENT build of ${revision}, not a release"
 a_doctor="$(grep -E '^ +Result:' <<<"$output")"
 pass "instance A converged: Doctor ${a_doctor##*Result: } with every required check passing"
-a_inspected="$(hrun head -n 1 "${state_root}/${a}/storage-encryption.inspection")"
-
-step "Instance A: a re-run changes nothing"
-before="$(instance_state "$a")"
-installer a-rerun 3 install --answers "${stage}/answers/a.env"
-a_rerun_output="$output"
-after="$(instance_state "$a")"
-diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || fail "the re-run changed something."
-[[ "$(grep -c 'done, and verified again' <<<"$output")" == 15 ]] || fail "the re-run did not verify every step again."
-expect_output "instance A" "is installed and healthy, but has no initial owner yet"
-pass "every file, mode, owner, digest, container and volume is as it was; all 15 recorded steps verified again, the owner still pending"
 
 step "Instance A from before part 2b: the steps tunnel and publish change nothing"
 # An installation made before S3a part 2b never recorded the step tunnel (publish waits for its owner).
@@ -470,6 +459,17 @@ expect_output "A, before part 2b" "publish: not yet: nothing is published before
 [[ "$(instance_state "$a" | grep '^/')" == "$a_containers_before_tunnel" ]] ||
   fail "the steps tunnel and publish recreated or restarted a container of A."
 pass "the next run takes the step tunnel as a no-op, verifies every other step again, and recreates no container"
+
+step "Instance A: a re-run changes nothing"
+a_inspected="$(hrun head -n 1 "${state_root}/${a}/storage-encryption.inspection")"
+before="$(instance_state "$a")"
+installer a-rerun 3 install --answers "${stage}/answers/a.env"
+a_rerun_output="$output"
+after="$(instance_state "$a")"
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || fail "the re-run changed something."
+[[ "$(grep -c 'done, and verified again' <<<"$output")" == 15 ]] || fail "the re-run did not verify every step again."
+expect_output "instance A" "is installed and healthy, but has no initial owner yet"
+pass "every file, mode, owner, digest, container and volume is as it was; all 15 recorded steps verified again, the owner still pending"
 [[ "$(hrun cat "${etc_root}/${a}/modules")" == selection=0 ]] || fail "A's empty module selection was not recorded explicitly."
 hrun mkdir "${state_root}/${a}/modules/stray"
 installer a-stray-module 1 install --answers "${stage}/answers/a.env"
