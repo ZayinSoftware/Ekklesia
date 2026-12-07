@@ -775,21 +775,25 @@ forward: the restored chain is internally consistent, so no transaction-id check
   acknowledgement with none, including every acknowledgement made before this release, stays a
   **failure**, acknowledged but unresolved, until the gap is acknowledged again with the anchor
   file. Unavailable verification never downgrades a gap on its own.
-- **Every limit on what Doctor reads fails closed.**
-  - Doctor lists a gap's earliest ten acknowledgements, but it reads every classification recorded
-    for the gap, whichever acknowledgement it names. So a *disagrees* fails the gap even when it
-    belongs to an acknowledgement beyond the ten. So does a classification file that can't be read,
-    or one that names another anchor or head.
-  - Only a match bound to a listed acknowledgement can make a gap a warning.
-  - If the audit directory holds more marker or classification files than Doctor reads (1,000 of
-    each), no acknowledgement counts as checked. Nor does one when `acknowledged/` exists but can't
-    be read (permissions, not a directory, an I/O error). Only an absent `acknowledged/`, which holds
-    nothing yet, reads as empty.
-  - If the audit holds more restore records than Doctor reads (the newest 50), `audit.checkpoints`
-    fails.
-
-  Lifting these limits, rather than failing at them, is tracked separately, and must be done
-  before slice S8.
+- **Doctor reads everything a restore's verdict depends on** (#59, before slice S8). A restore
+  from a backup a day or more old must be able to reach `READY` with its expected truncation, so
+  none of these is capped:
+  - **every finding each anchor shows.** `pnpm audit:verify` still lists at most 100 findings,
+    and an anchor shows one per lost checkpoint. But each anchor's report counts all of its own
+    findings and where each starts, and Doctor classifies every one of them from that, by position.
+    An anchor holds at most what its file holds, so this is bounded by the anchors given, never by
+    the history's length. Findings no anchor accounts for come from the store's own checkpoints,
+    which no acknowledgement covers, and fail;
+  - **every acknowledgement of each restore record,** so a later acknowledgement's checked match
+    counts, however many came before it. Every classification recorded for the gap is read too,
+    whichever acknowledgement it names: a *disagrees* fails the gap, and so does a classification
+    file that can't be read, or one that names another anchor or head. Only a match bound to one of
+    the gap's own acknowledgements can make it a warning;
+  - **every marker and classification file** in `acknowledged/`. When `acknowledged/` exists but
+    can't be read (permissions, not a directory, an I/O error), no acknowledgement counts as
+    checked. Only an absent `acknowledged/`, which holds nothing yet, reads as empty;
+  - **every restore record,** in pages of 50, newest first. If the audit holds more than Doctor read,
+    because one was recorded while it read, `audit.checkpoints` fails; run Doctor again.
 - **A gap `pnpm audit:verify` recorded from a file it was given** (`--anchors`) names that file's
   newest checkpoint. After a restore onto a host rebuilt without its audit directory, no file here is
   that anchor, so give the same files to the acknowledgement with `--anchors` (and `--public-key`, as
