@@ -286,6 +286,20 @@ pass "the harness runs $(hrun docker compose version --short | head -1) against 
 hrun install -d -m 711 "$etc_root" "$state_root"
 roots_before="$(hrun stat -c '%a %U:%G %n' "$etc_root" "$state_root")"
 
+# CI only (#117): the installer's BuildKit builders pull their base images themselves, past the
+# daemon's Docker Hub mirror (scripts/ci-docker-hub-mirror.sh, which sets this). buildx reads a
+# default BuildKit configuration from the installer's BUILDX_CONFIG, `<ETC_ROOT>/.buildx`, when it
+# creates a builder, so this gives them the same mirror. Images stay pinned by digest, BuildKit falls
+# back to Docker Hub, and the installer does exactly what it does for an operator.
+if [[ -n "${EKKLESIA_TEST_REGISTRY_MIRROR:-}" ]]; then
+  [[ "$EKKLESIA_TEST_REGISTRY_MIRROR" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9](:[0-9]+)?$ ]] ||
+    fail "EKKLESIA_TEST_REGISTRY_MIRROR must be a registry host name."
+  hrun install -d -m 700 "${etc_root}/.buildx"
+  printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$EKKLESIA_TEST_REGISTRY_MIRROR" |
+    put "${etc_root}/.buildx/buildkitd.default.toml"
+  pass "the installer's builders pull Docker Hub images through ${EKKLESIA_TEST_REGISTRY_MIRROR} first (#117)"
+fi
+
 answers_for "$a" | put "${stage}/answers/a.env"
 answers_for "$b" "LIMIT_API_MEMORY=896M"$'\n' | put "${stage}/answers/b.env"
 answers_for "$c" | put "${stage}/answers/c.env"
@@ -631,10 +645,12 @@ listing_has_line "buildx_buildkit_${orphan_builder}0_state" docker volume ls --f
 [[ -z "$(docker ps --all --quiet --filter "name=^buildx_buildkit_${orphan_builder}0\$")" ]] ||
   fail "the refused install made a builder over the orphaned cache."
 pass "refused before anything is made, and left as they are: a builder without the installer's mark, one marked for another configuration root, and a build cache without its builder"
+small_started=$SECONDS
 installer f-small-builder 1 install --answers "${stage}/answers/f-small.env"
+small_seconds=$((SECONDS - small_started))
 expect_output "a builder too small" "the build ran out of memory under BUILD_MEMORY=256M"
 host builder "$small_builder" 268435456 200000 "$etc_root"
-pass "the build runs within the builder's limits: 256 MiB is too little, and the build is stopped for memory"
+pass "the build runs within the builder's limits: 256 MiB is too little, and the build is stopped for memory, with no swap to page into (#68), in ${small_seconds} s"
 host builder-contention "${stage}/answers/f-small-replaced.env" "$etc_root" "$small_builder" \
   "${stage}/runs/builder-contention.log"
 host builder "$small_builder" 268435456 200000 "$etc_root"

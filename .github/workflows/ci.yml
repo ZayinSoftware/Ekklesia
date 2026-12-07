@@ -44,6 +44,11 @@ concurrency:
 # but the `installer-part` jobs, with the split smoke's two halves counted individually, so neither
 # needs an aggregate to block a merge, and `installer` standing for the installer suite's parts, so
 # the ruleset names one check however many parts the suite runs in.
+#
+# Every job that uses Docker first points the runner's daemon at a Docker Hub mirror
+# (scripts/ci-docker-hub-mirror.sh, #117): Docker Hub limits anonymous pulls per source address, and
+# hosted runners share addresses. Every image is pinned by digest, so the mirror can't change a byte,
+# and the daemon falls back to Docker Hub when the mirror doesn't have an image.
 
 jobs:
   verify:
@@ -103,6 +108,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-hub-mirror.sh
+
       - name: Smoke-test the reference deployment (split, ${{ matrix.scenario }})
         run: bash scripts/smoke-deploy.sh
 
@@ -147,6 +156,10 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+
+      # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-hub-mirror.sh
 
       # The installer refuses to build with less than 8 GiB free in Docker's storage. Hosted runners
       # have had far more; on one with less than 20 GiB free, preinstalled toolchains this job never
@@ -204,6 +217,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-hub-mirror.sh
+
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
@@ -242,6 +259,10 @@ jobs:
           # step — including one a pull request added to this file — could read or reuse it. Nothing
           # in this workflow pushes, so the credential is never needed after checkout.
           persist-credentials: false
+
+      # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-hub-mirror.sh
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -349,6 +370,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-hub-mirror.sh
+
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
@@ -419,6 +444,10 @@ jobs:
           # in this workflow pushes, so the credential is never needed after checkout.
           persist-credentials: false
 
+      # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-hub-mirror.sh
+
       # The reference deployment end to end (ADR 0044): the generic platform image, base + proxy with
       # Caddy's internal CA (test-only), an explicit migration apply against this job's own fresh
       # PostgreSQL, then the API, Dashboard, storage delivery, client-address chain, and verify-full
@@ -460,6 +489,10 @@ jobs:
           # in this workflow pushes, so the credential is never needed after checkout.
           persist-credentials: false
 
+      # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-hub-mirror.sh
+
       - name: Prove the sweep removes exactly what it should, against real Docker resources
         run: bash scripts/test-ci-sweep.sh
 
@@ -496,6 +529,10 @@ jobs:
           # in this workflow pushes, so the credential is never needed after checkout.
           persist-credentials: false
 
+      # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-hub-mirror.sh
+
       # The one generic platform image (ADR 0044, ADR 0048), proved rather than assumed: it contains no
       # module, no module template, and no module manifest; its module storage mount point is empty;
       # EKKLESIA_MODULES_DIR names it; and a checkout with a populated modules/ directory builds an
@@ -531,6 +568,10 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+
+      # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-hub-mirror.sh
 
       - name: Install the tools that build the test storage
         run: |

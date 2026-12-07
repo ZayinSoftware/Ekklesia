@@ -18,9 +18,9 @@
 #   - development: a DEVELOPMENT BUILD of a development line's checkout, never a release, labelled
 #     `org.ekklesia.build=development`; Doctor reports it as such. A release commit is refused here.
 # Either image is built locally from exactly the commit (`git archive`), in a buildx builder whose
-# container carries BUILD_CPUS and BUILD_MEMORY. Backups begin with their destination (BACKUP_SHARE,
-# slice S6a): an SMB 3 share mounted with encryption required; making and restoring them, and
-# upgrades, come with later slices, and their commands say so.
+# container carries BUILD_CPUS and BUILD_MEMORY, with no swap. Backups begin with their destination
+# (BACKUP_SHARE, slice S6a): an SMB 3 share mounted with encryption required; making and restoring
+# them, and upgrades, come with later slices, and their commands say so.
 #
 # It is a host-side orchestrator and adds no mechanism of its own. Every action is one of:
 #   - the reference deployment's scripts: init-tls.sh, gen-secrets.sh, create-audit-key.sh,
@@ -2110,6 +2110,25 @@ readonly DEFAULT_RELEASE_REPOSITORY="https://github.com/ZayinSoftware/Ekklesia"
 # a lock that is never released fails with this installer's own message.
 readonly BUILDER_LOCK_WAIT_SECONDS=1200
 readonly BUILDKIT_IMAGE="moby/buildkit:v0.26.3@sha256:5601811fde88bb9e8a577bfe804af82bccb712e1cd07ff94663bded5e628cf75"
+# Runs inside the builder's container (#68): the limits its own cgroup applies, as `<memory bytes>
+# <swap bytes beyond the memory> <CPU quota> <CPU period>`, from cgroup v2 or v1's controllers. Swap the
+# kernel keeps no count of reads `unaccounted`. Its argument is the cgroup root.
+readonly BUILDER_LIMITS_PROBE='
+root="$1"
+if [ -f "$root/memory.max" ]; then
+  memory="$(cat "$root/memory.max")" || exit 1
+  swap="$(cat "$root/memory.swap.max" 2>/dev/null)" || swap=unaccounted
+  read -r quota period <"$root/cpu.max" || exit 1
+else
+  memory="$(cat "$root/memory/memory.limit_in_bytes")" || exit 1
+  if total="$(cat "$root/memory/memory.memsw.limit_in_bytes" 2>/dev/null)"; then
+    swap=$((total - memory))
+  else
+    swap=unaccounted
+  fi
+  quota="$(cat "$root/cpu/cpu.cfs_quota_us")" && period="$(cat "$root/cpu/cpu.cfs_period_us")" || exit 1
+fi
+echo "$memory $swap $quota $period"'
 
 composition_file() { printf '%s/composition' "$etc_directory"; }
 
@@ -2286,7 +2305,8 @@ write_composition() {
 # --- Step: image ---------------------------------------------------------------------------------
 # Built locally from exactly the verified commit (`git archive`, so nothing ignored or uncommitted
 # can reach it), in a buildx builder whose container carries the BUILD_CPUS and BUILD_MEMORY limits
-# (owner decision B1). Acquiring the image stays apart from verifying the composition, so a prebuilt
+# (owner decision B1), with no swap, so BUILD_MEMORY is all the memory a build has (#68). The limits
+# are read back from the kernel before anything is built. Acquiring the image stays apart from verifying the composition, so a prebuilt
 # image can later be loaded instead without changing what is verified.
 
 inputs_image() {
@@ -2384,15 +2404,36 @@ builder_memory_bytes() {
 builder_cpu_quota() { CPUS="${answers[BUILD_CPUS]}" awk 'BEGIN { printf "%d", ENVIRON["CPUS"] * 100000 + 0.5 }'; }
 
 # The builder's container is the truth: buildx reuses an existing one whatever limits it is asked for.
+# Docker's record of them: memory and swap together equal to the memory, so no swap (#68).
 builder_limits_hold() {
-  [[ "$(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}' \
-    "$(builder_container)" 2>/dev/null)" == "$(builder_memory_bytes) $(builder_cpu_quota) 100000" ]]
+  [[ "$(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}' \
+    "$(builder_container)" 2>/dev/null)" == "$(builder_memory_bytes) $(builder_memory_bytes) $(builder_cpu_quota) 100000" ]]
+}
+
+# builder_effective_limits_hold: what the kernel applies to the running builder, read from its own
+# cgroup, not what Docker recorded (#68). Stops, saying what it found, unless the builder has exactly
+# BUILD_MEMORY, no swap at all, and BUILD_CPUS.
+builder_effective_limits_hold() {
+  local effective memory swap quota period
+  effective="$(docker exec "$(builder_container)" sh -c "$BUILDER_LIMITS_PROBE" probe /sys/fs/cgroup 2>/dev/null)" ||
+    die "the builder's limits could not be read from its container; nothing was built."
+  read -r memory swap quota period <<<"$effective"
+  [[ "$memory" == "$(builder_memory_bytes)" && "$quota $period" == "$(builder_cpu_quota) 100000" ]] ||
+    die "the kernel does not hold the builder to BUILD_MEMORY=${answers[BUILD_MEMORY]} and BUILD_CPUS=${answers[BUILD_CPUS]} (it applies ${memory} bytes of memory, and ${quota} of every ${period} microseconds of CPU); nothing was built."
+  case "$swap" in
+  0) return 0 ;;
+  unaccounted) die "this host's kernel keeps no count of the builder's swap, so BUILD_MEMORY=${answers[BUILD_MEMORY]} could not hold the build; nothing was built. Turn on the kernel's swap accounting for containers, then run the installer again." ;;
+  *) die "the kernel lets the builder use ${swap} bytes of swap beyond BUILD_MEMORY=${answers[BUILD_MEMORY]}; nothing was built." ;;
+  esac
 }
 
 # ensure_builder: under the builder's lock (take_builder_lock), from creation to the end of the build.
 ensure_builder() {
   local state
   [[ -n "$builder_lock_fd" ]] || die "the builder's lock is not held."
+  # Without it, Docker records a swap limit and the kernel ignores it (#68).
+  [[ "$(docker info --format '{{.SwapLimit}}' 2>/dev/null)" == true ]] ||
+    die "Docker on this host cannot limit a container's swap, so BUILD_MEMORY=${answers[BUILD_MEMORY]} could not hold the build; nothing was built. Turn on the kernel's swap accounting for containers, then run the installer again."
   export BUILDX_CONFIG="${etc_root}/.buildx"
   [[ -d "$BUILDX_CONFIG" ]] || install -d -m 700 -o root -g root -- "$BUILDX_CONFIG"
   state="$(builder_state)"
@@ -2413,16 +2454,23 @@ ensure_builder() {
   if [[ "$state" == absent ]] || ! docker buildx inspect "$builder_name" >/dev/null 2>&1; then
     docker buildx create --name "$builder_name" --driver docker-container \
       --driver-opt "image=${BUILDKIT_IMAGE}" --driver-opt "memory=${answers[BUILD_MEMORY],,}" \
+      --driver-opt "memory-swap=${answers[BUILD_MEMORY],,}" \
       --driver-opt "cpu-quota=$(builder_cpu_quota)" --driver-opt cpu-period=100000 \
       --driver-opt "env.EKKLESIA_INSTALL_BUILDER=${etc_root}" --bootstrap >/dev/null 2>&1 ||
       die "the builder could not be created."
   fi
   [[ "$(builder_state)" == ours ]] && builder_limits_hold ||
     die "the builder's container does not carry the limits it was given; nothing was built."
+  # Started if it is not running (after a restart of the host, say), so its cgroup can be read.
+  docker buildx inspect --bootstrap "$builder_name" >/dev/null 2>&1 || die "the builder could not be started; nothing was built."
+  builder_effective_limits_hold
 }
 
+# The kernel's count of processes it killed for memory in the builder: cgroup v2's memory.events, or
+# v1's memory.oom_control.
 builder_oom_kills() {
-  docker exec "$(builder_container)" cat /sys/fs/cgroup/memory.events 2>/dev/null |
+  docker exec "$(builder_container)" sh -c \
+    'cat /sys/fs/cgroup/memory.events 2>/dev/null || cat /sys/fs/cgroup/memory/memory.oom_control' 2>/dev/null |
     awk '$1 == "oom_kill" { print $2; found = 1 } END { if (!found) print 0 }'
 }
 
