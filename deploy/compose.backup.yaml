@@ -108,6 +108,65 @@ services:
     networks:
       - backup
 
+  # The backup job (slice S6b): restic, the pinned restic image's own binary (copied out of it once,
+  # its SHA-256 recorded), beside pg_dump in the pinned PostgreSQL image, so `--stdin-from-command`
+  # streams the dump into the repository, never to a disk, and sees pg_dump's exit status. Never a
+  # running service (`--profile job`, `compose run --rm`): each run is given the data repository's
+  # credentials and the run's staging directory by the run itself. It reaches PostgreSQL on the
+  # installation's database network, as the read-only backup role, over TLS verified against the
+  # installation CA; that role's password goes from its env file into the container's memory-backed
+  # /tmp as a password file, and is never an argument or an environment variable.
+  job:
+    <<: *backup-hardening
+    image: ${EKKLESIA_BACKUP_JOB_IMAGE:?the pinned PostgreSQL image}
+    profiles:
+      - job
+    entrypoint: ["/bin/sh", "-euc"]
+    environment:
+      RESTIC_CACERT: /ca/ca.crt
+      RESTIC_REPOSITORY_FILE: /credentials/repository
+      RESTIC_PASSWORD_FILE: /credentials/key
+      TZ: UTC
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+    volumes:
+      - type: bind
+        source: ${EKKLESIA_BACKUP_CONFIG_DIR:?the backup service's configuration}/ca/ca.crt
+        target: /ca/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EKKLESIA_BACKUP_CONFIG_DIR:?the backup service's configuration}/bin/restic
+        target: /usr/local/bin/restic
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EKKLESIA_BACKUP_DATABASE_CA:?the installation CA}
+        target: /run/backup/database-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EKKLESIA_BACKUP_DATABASE_ENV:?the backup role's env file}
+        target: /run/backup/backup.env
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - backup
+      - data
+
 networks:
   backup:
     internal: true
+  # The installation's own database network, made by its Compose project: the job only joins it.
+  data:
+    external: true
+    name: ${EKKLESIA_BACKUP_DATA_NETWORK:?the installation's database network}

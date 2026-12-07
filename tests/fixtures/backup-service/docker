@@ -8,6 +8,8 @@
 #     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, through
 #     `timeout` for --entrypoint timeout, and a script for --entrypoint sh, its /tmp a fresh
 #     directory standing in for the container's memory-backed one.
+#   - `create`, `cp` and `rm` are the pinned restic image's container the backup job's binary is
+#     copied out of: `cp` streams a tar holding `restic`, a small script standing in for the binary.
 # Every call's arguments are logged to $WORK/docker-calls, so a test can show no secret was ever one.
 set -u
 printf '%s\n' "$*" >>"$WORK/docker-calls"
@@ -29,6 +31,19 @@ ps)
   [[ ! -e "$WORK/fake/running-label" ]] || echo c0ffee
   exit 0
   ;;
+create)
+  [[ ! -e "$WORK/fake/create-fails" ]] || exit 1
+  echo c0ffee0000
+  exit 0
+  ;;
+cp)
+  binary="$(mktemp -d)"
+  printf '#!/bin/sh\necho "restic %s"\n' "$(cat "$WORK/fake/restic-version" 2>/dev/null || echo 0.20.0)" >"$binary/restic"
+  tar -C "$binary" -cf - restic
+  rm -rf -- "$binary"
+  exit 0
+  ;;
+rm) exit 0 ;;
 compose) shift ;;
 *) exit 1 ;;
 esac

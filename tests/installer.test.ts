@@ -334,7 +334,7 @@ describe("the account fence (deploy/scripts/account-fence.sh)", () => {
 
 describe("the installer refuses before it needs root", () => {
   it("says a later slice's command is not in this release", async () => {
-    for (const command of ["upgrade", "rollback", "backup", "restore", "fence", "rotate", "keys"]) {
+    for (const command of ["upgrade", "rollback", "restore", "fence", "rotate", "keys"]) {
       const result = await run([command]);
       expect(result.code, command).toBe(64);
       expect(result.output).toContain(`'${command}' is not in this release of the installer`);
@@ -423,6 +423,8 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(steps.indexOf("owner")).toBe(steps.indexOf("doctor") + 1);
     // The attended backup-recovery step after the owner: neither stops the run when pending.
     expect(steps.indexOf("backup-recovery")).toBe(steps.indexOf("owner") + 1);
+    // The backup job's setup right after the repositories it backs up to.
+    expect(steps.indexOf("backup-job")).toBe(steps.indexOf("backup-repositories") + 1);
     // Doctor's step stops the run when a required check fails, so the owner step is never reached.
     expect(code).toContain(
       'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}).',

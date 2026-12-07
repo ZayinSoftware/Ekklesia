@@ -87,7 +87,7 @@ readonly COMPOSE_PROJECT_LABEL="com.docker.compose.project"
 readonly MARKER_NAME=".ekklesia-installation"
 readonly STEPS=(directories image modules tls secrets audit-key compose data-services cluster-isolation
   provision migrations superuser-password services ingress backup-destination backup-service
-  backup-repositories doctor owner backup-recovery)
+  backup-repositories backup-job doctor owner backup-recovery)
 # The checks ADR 0102 §6 requires before an install reports success.
 readonly DOCTOR_GATE="database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker"
 
@@ -143,6 +143,7 @@ Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID
                         --state confirmed|absent --by NAME --note TEXT [--replace]
        ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID --revoke
+       ekklesia-install backup [--answers FILE] [--instance NAME]
 
 An install that leaves the installation healthy but its initial owner pending (no password was
 given) exits 3; a later run resumes it.
@@ -4266,6 +4267,10 @@ backup_compose_env_content() {
   printf 'EKKLESIA_BACKUP_DATA_DIR=%s\nEKKLESIA_BACKUP_CONFIG_DIR=%s\n' "$(backup_data_directory)" "$(backup_directory)"
   # The share the server's gate requires at /data, on every start.
   printf 'EKKLESIA_BACKUP_SHARE=%s\n' "${answers[BACKUP_SHARE]}"
+  # The backup job's (slice S6b): the pinned PostgreSQL image, the installation CA, the backup role's
+  # env file, and the installation's database network.
+  printf 'EKKLESIA_BACKUP_JOB_IMAGE=%s\nEKKLESIA_BACKUP_DATABASE_CA=%s\nEKKLESIA_BACKUP_DATABASE_ENV=%s\nEKKLESIA_BACKUP_DATA_NETWORK=%s\n' \
+    "$(pinned_postgres_image)" "$etc_directory/tls/ca.crt" "$etc_directory/env/backup.env" "${project}_data"
 }
 
 # backup_service_configuration: a digest of what the server reads only as it starts (its certificate,
@@ -4283,7 +4288,7 @@ backup_resources_content() {
       ${INSTANCE_LABEL}: \"${instance}\""
   printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
   printf 'services:\n'
-  for service in rest-server restic; do
+  for service in rest-server restic job; do
     printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
     [[ "$service" != rest-server ]] ||
       printf '      %s: "%s"\n' "$BACKUP_CONFIGURATION_LABEL" "$(backup_service_configuration)"
@@ -4611,6 +4616,168 @@ remove_backup_service() {
     die "the backup service (project $(backup_project)) could not be removed; nothing more was removed."
   [[ -z "$(docker ps --all --quiet --filter "label=${COMPOSE_PROJECT_LABEL}=$(backup_project)" 2>/dev/null)" ]] ||
     die "the backup service's containers (project $(backup_project)) remain; nothing more was removed."
+}
+
+# --- Step: backup-job (ADR 0102 §11; slice S6b) ----------------------------------------------------
+# What the backup job needs, made once a share is configured:
+#   - the backup's own storage identity: object storage gives it Read and List, nothing that writes.
+#     Its keys are made once (`<ETC_ROOT>/<instance>/backup/credentials/storage/credentials`, the
+#     image's user's, read-only, in root's directory), and object storage reads it from its own
+#     identities file, which holds it alone: the API's identity stays where it was, in
+#     object-storage.env;
+#   - object storage started with that file, by a Compose overlay of the installation's own project,
+#     `<ETC_ROOT>/<instance>/backup-storage.yaml`, which also holds the job's export service. It is in
+#     every Compose command once written, and only an installation with a share has it, so one without
+#     is never recreated;
+#   - restic's binary, copied once out of the pinned restic image, for the job's container, which is
+#     the pinned PostgreSQL image (compose.backup.yaml, `job`).
+
+readonly BACKUP_EXPORT_SERVICE=backup-export
+readonly STORAGE_IDENTITIES_TARGET=/run/ekklesia/backup/identities.json
+readonly BACKUP_STORAGE_LABEL="org.ekklesia.backup.storage-identity"
+
+backup_storage_credentials_file() { printf '%s/credentials/storage/credentials' "$(backup_directory)"; }
+backup_identities_file() { printf '%s/storage/identities.json' "$(backup_directory)"; }
+backup_overlay_file() { printf '%s/backup-storage.yaml' "$etc_directory"; }
+backup_restic_binary() { printf '%s/bin/restic' "$(backup_directory)"; }
+
+pinned_restic_image() {
+  local image
+  image="$(sed -n 's/^[[:space:]]*image: \(restic\/restic:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.backup.yaml")"
+  [[ "$image" == restic/restic:*@sha256:* && "$image" != *$'\n'* ]] || return 1
+  printf '%s' "$image"
+}
+
+# object_storage_command: object storage's command in compose.yaml, one argument a line, so the
+# overlay repeats it exactly, adding only the identities file.
+object_storage_command() {
+  awk '/^  object-storage:$/ { service = 1; next }
+    service && /^  [^ ]/ { service = 0 }
+    service && /^    command:$/ { command = 1; next }
+    command && /^      #/ { next }
+    command && /^      - / { sub(/^      - /, ""); print; next }
+    command { command = 0 }' "$checkout/deploy/compose.yaml"
+}
+
+# ekklesia_setting <name>: a setting from the API's env file that is not a secret (S3_ENDPOINT,
+# S3_REGION, S3_FORCE_PATH_STYLE, S3_BUCKET_PREFIX), for the export service.
+ekklesia_setting() { sed -n "s/^${1}=//p" "$etc_directory/env/ekklesia.env" | tail -n 1; }
+
+backup_identities_content() {
+  local access secret
+  { IFS= read -r access && IFS= read -r secret; } <"$(backup_storage_credentials_file)"
+  printf '{"identities":[{"name":"ekklesia-backup","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Read","List"]}]}\n' \
+    "$access" "$secret"
+}
+
+backup_overlay_content() {
+  local argument setting value
+  printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
+  printf '# Object storage also reads the backup storage identity, Read and List alone, and the backup job\n'
+  printf '# exports every bucket through it (ADR 0102 §11; deploy/README.md, "The backup job").\n'
+  printf 'services:\n  object-storage:\n    command:\n'
+  while IFS= read -r argument; do
+    printf '      - %s\n' "$argument"
+  done < <(object_storage_command)
+  printf '      - -s3.config=%s\n' "$STORAGE_IDENTITIES_TARGET"
+  # A digest of the identities file: when it changes, Compose starts object storage again to read it.
+  printf '    labels:\n      %s: "%s"\n' "$BACKUP_STORAGE_LABEL" "$(backup_identities_content | digest_of)"
+  printf '    volumes:\n      - type: bind\n        source: %s\n        target: %s\n        read_only: true\n        bind:\n          create_host_path: false\n' \
+    "$(backup_identities_file)" "$STORAGE_IDENTITIES_TARGET"
+  printf '  %s:\n' "$BACKUP_EXPORT_SERVICE"
+  printf '    image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required}\n'
+  printf '    profiles:\n      - backup\n    init: true\n    read_only: true\n    cap_drop:\n      - ALL\n'
+  printf '    security_opt:\n      - no-new-privileges:true\n    restart: "no"\n    healthcheck:\n      disable: true\n'
+  printf '    environment:\n      NODE_EXTRA_CA_CERTS: /run/ekklesia/tls/ca.crt\n'
+  printf '      EKKLESIA_BACKUP_STORAGE_CREDENTIALS_FILE: /run/ekklesia/backup/credentials\n'
+  for setting in S3_ENDPOINT S3_REGION S3_FORCE_PATH_STYLE S3_BUCKET_PREFIX; do
+    value="$(ekklesia_setting "$setting")"
+    [[ -z "$value" ]] || printf '      %s: "%s"\n' "$setting" "$value"
+  done
+  printf '    volumes:\n'
+  printf '      - type: bind\n        source: %s\n        target: %s\n        read_only: true\n        bind:\n          create_host_path: false\n' \
+    "$etc_directory/tls/ca.crt" /run/ekklesia/tls/ca.crt "$(backup_storage_credentials_file)" /run/ekklesia/backup/credentials
+  printf '    networks:\n      storage: {}\n'
+  printf '    command: ["node", "core/dist/cli/storage-export.js", "--to", "/export"]\n'
+}
+
+# add_backup_overlay: once written, in every Compose command of the installation's own project.
+add_backup_overlay() {
+  local overlay argument
+  overlay="$(backup_overlay_file)"
+  [[ -f "$overlay" ]] || return 0
+  for argument in "${compose_args[@]}"; do
+    [[ "$argument" != "$overlay" ]] || return 0
+  done
+  compose_args+=(--file "$overlay")
+}
+
+ensure_backup_storage_identity() {
+  local file
+  file="$(backup_storage_credentials_file)"
+  [[ ! -f "$file" ]] || return 0
+  ensure_directory 700 root:root "$(backup_directory)/credentials"
+  ensure_directory 700 root:root "${file%/*}"
+  # The image's user reads it, through its own bind mount; root's directory keeps it from anyone else.
+  printf '%s\n%s\n' "$(openssl rand -hex 10)" "$(new_secret)" | write_file "$file" 400 1000:1000
+}
+
+# ensure_restic_binary: restic's own binary, from the pinned image, with that image and the binary's
+# digest recorded beside it; copied again only when either differs.
+ensure_restic_binary() {
+  local binary image container source
+  binary="$(backup_restic_binary)"
+  image="$(pinned_restic_image)" || die "the pinned restic image could not be read from compose.backup.yaml."
+  if [[ -f "$binary" && "$(cat -- "${binary}.source" 2>/dev/null)" == "${image} $(file_digest "$binary")" ]]; then
+    return 0
+  fi
+  ensure_directory 700 root:root "${binary%/*}"
+  container="$(docker create --pull missing --label "${INSTANCE_LABEL}=${instance}" "$image" 2>/dev/null)" ||
+    die "the pinned restic image could not be prepared for the backup job."
+  source="$(docker cp "${container}:/usr/bin/restic" - 2>/dev/null | tar -xOf - restic | {
+    cat >"${binary}.new" && printf ok
+  })" || true
+  docker rm --force "$container" >/dev/null 2>&1 || true
+  [[ "$source" == ok && -s "${binary}.new" ]] || die "restic's binary could not be copied out of its pinned image."
+  chown root:root -- "${binary}.new"
+  chmod 755 -- "${binary}.new"
+  mv -f -- "${binary}.new" "$binary"
+  printf '%s %s\n' "$image" "$(file_digest "$binary")" | write_file "${binary}.source" 600 root:root
+}
+
+inputs_backup_job() {
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    printf 'later'
+  else
+    { object_storage_command; pinned_restic_image; pinned_postgres_image; } | digest_of
+  fi
+}
+
+act_backup_job() {
+  [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
+  ensure_backup_storage_identity
+  ensure_directory 700 root:root "$(backup_directory)/storage"
+  write_if_changed "$(backup_identities_file)" 600 root:root "$(backup_identities_content)"
+  ensure_restic_binary
+  write_if_changed "$(backup_overlay_file)" 600 root:root "$(backup_overlay_content)"
+  add_backup_overlay
+  compose_up backup-job object-storage ||
+    die "object storage did not start again with the backup's storage identity."
+}
+
+verify_backup_job() {
+  local container
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    [[ ! -e "$(backup_overlay_file)" ]]
+    return
+  fi
+  [[ "$(stat -c '%u %a' -- "$(backup_storage_credentials_file)" 2>/dev/null)" == "1000 400" ]] || return 1
+  cmp -s -- "$(backup_identities_file)" <(backup_identities_content) || return 1
+  cmp -s -- "$(backup_overlay_file)" <(backup_overlay_content) || return 1
+  [[ "$(cat -- "$(backup_restic_binary).source" 2>/dev/null)" == "$(pinned_restic_image) $(file_digest "$(backup_restic_binary)")" ]] || return 1
+  container="$(compose ps --quiet object-storage 2>/dev/null)"
+  [[ -n "$container" && "$container" != *$'\n'* ]] || return 1
+  [[ "$(docker inspect --format "{{index .Config.Labels \"${BACKUP_STORAGE_LABEL}\"}}" "$container" 2>/dev/null)" == "$(backup_identities_content | digest_of)" ]]
 }
 
 # --- Step: backup-recovery (ADR 0102 §12; decision B3; slice S6a) --------------------------------
@@ -4979,6 +5146,273 @@ refuse_discard_with_backups() {
     die "instance ${instance}'s audit signing key is backed up in its keys repository. It is never discarded (ADR 0102 §5)."
 }
 
+# --- Command: backup (ADR 0102 §11; slice S6b) ---------------------------------------------------
+# One online logical run, closed by a manifest (`ekklesia-install backup`; the nightly timer runs the
+# same). Under the instance's lock, on the encrypted share, through the backup service:
+#   1. the database: pg_dump in custom format, as the backup role over the database network's TLS,
+#      streamed into restic (`--stdin-from-command`, never written to a disk), a snapshot of its own;
+#      then read back from the repository into `pg_restore --list`;
+#   2. the files: every bucket under the installation's prefix, exported through object storage's
+#      read-only backup identity; the configuration, named file by file (BACKUP_CONFIGURATION_*);
+#      and module storage, read-only. One snapshot, its file count checked against what was staged;
+#   3. the manifest, last: a snapshot of its own naming each part's snapshot and checks, the
+#      composition, and when the run completed. A run without one is incomplete, and is never a
+#      restore source.
+# Then `restic check` on the repository's structure. The result goes to the status file, whether the
+# run succeeded or not; a failure never stops Ekklesia. Objects and configuration pass through a
+# staging directory, `<STATE_ROOT>/<instance>/backup-staging/<run>`, root's, mode 700, inside the
+# instance's own data directory: it is removed when the run ends, and one a crashed run left is
+# removed, and reported, by the next.
+#
+# The objects, module storage and configuration are copied after the dump, not at the same instant
+# (ADR 0102 §11, "Consistency"); a quiesced run, which stops every writer first, comes with S6c.
+
+# Named file by file, relative to <ETC_ROOT>/<instance> (ADR 0102 §11): the env files, the proxy and
+# routing files, the TLS material and the installation's other records. Directories are copied whole,
+# but for what BACKUP_NEVER names.
+readonly BACKUP_CONFIGURATION_FILES=(
+  "$MARKER_NAME" compose.env resources.yaml composition network modules first-use
+  storage-encryption.verifications ingress.yaml routing.yaml backup-storage.yaml
+)
+readonly BACKUP_CONFIGURATION_DIRECTORIES=(tls compose routes routing)
+# Never in a backup, whatever the lists above name: the audit signing key's directory (ADR 0080, ADR
+# 0081 §9: it has its own repository), the backup's own credentials, the tunnel's connector token
+# (ADR 0109), and DNS-01 tokens (ADR 0112 D6). Checked again in the staged copy.
+readonly BACKUP_NEVER=(audit-key backup env/tunnel.env routing/dns)
+
+backup_staging_root() { printf '%s/backup-staging' "$state_directory"; }
+backup_status_file() { printf '%s/backup-status' "$state_directory"; }
+backup_recovery_enrolled() {
+  [[ -f "$(backup_recovery_file)" && ! -e "$(backup_recovery_progress_file)" &&
+    "$(recorded_recovery data-key)" =~ ^[0-9a-f]{64}$ ]]
+}
+
+# backup_job <repository> [--volume <bind>]... [--env <name=value>]... <script>: the job's
+# container (the pinned PostgreSQL image, with restic's binary) on the backup network and the
+# installation's database network, given that repository's credentials alone.
+backup_job() {
+  local repository="$1" options=()
+  shift
+  while [[ "$1" == --volume || "$1" == --env ]]; do
+    options+=("$1" "$2")
+    shift 2
+  done
+  backup_compose --profile job run --rm --no-deps -T \
+    --volume "$(backup_credentials "$repository"):/credentials:ro" "${options[@]}" job "$1"
+}
+
+# The database part, in the job's container: the backup role's URL read from its env file into a
+# password file on the container's own tmpfs, never an argument or the environment.
+# shellcheck disable=SC2016
+readonly BACKUP_DATABASE_SCRIPT='set -o pipefail
+url="$(sed -n "s/^EKKLESIA_BACKUP_DATABASE_URL=//p" /run/backup/backup.env | tail -n 1)"
+rest="${url#*://}"
+user="${rest%%:*}"
+rest="${rest#*:}"
+password="${rest%%@*}"
+rest="${rest#*@}"
+host="${rest%%[:/]*}"
+port=5432
+case "$rest" in "$host":*) port="${rest#"$host":}" && port="${port%%/*}" ;; esac
+database="${rest#*/}"
+database="${database%%\?*}"
+for value in "$user" "$password" "$host" "$port" "$database"; do
+  case "$value" in "" | *[!A-Za-z0-9._~-]*)
+    echo "The backup role'"'"'s database URL is not in the form the backup job reads." >&2
+    exit 65 ;;
+  esac
+done
+umask 077
+printf "%s:%s:%s:%s:%s\n" "$host" "$port" "$database" "$user" "$password" >/tmp/pgpass
+unset url rest password
+export PGPASSFILE=/tmp/pgpass
+summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag "ekklesia-run=$EKKLESIA_BACKUP_RUN" \
+  --tag ekklesia-part=database --stdin-filename database.dump --stdin-from-command -- \
+  pg_dump --format=custom --no-password \
+  "host=$host port=$port dbname=$database user=$user sslmode=verify-full sslrootcert=/run/backup/database-ca.crt" |
+  grep "\"message_type\":\"summary\"")"
+snapshot="$(printf "%s" "$summary" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
+[ -n "$snapshot" ]
+entries="$(restic dump --no-cache "$snapshot" /database.dump | pg_restore --list | grep -c "^[0-9]")"
+printf "database %s %s\n" "$snapshot" "$entries"'
+
+# The files part, in the job's container: what was staged, and module storage, all read-only.
+# shellcheck disable=SC2016
+readonly BACKUP_FILES_SCRIPT='set -o pipefail
+staged="$(find /backup -type f | wc -l)"
+summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag "ekklesia-run=$EKKLESIA_BACKUP_RUN" \
+  --tag ekklesia-part=files /backup | grep "\"message_type\":\"summary\"")"
+snapshot="$(printf "%s" "$summary" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
+processed="$(printf "%s" "$summary" | sed -n "s/.*\"total_files_processed\":\([0-9]*\).*/\1/p")"
+[ -n "$snapshot" ] && [ "$processed" = "$staged" ] || {
+  echo "The files snapshot holds ${processed:-no} files of the ${staged} staged." >&2
+  exit 1
+}
+printf "files %s %s\n" "$snapshot" "$processed"'
+
+# shellcheck disable=SC2016
+readonly BACKUP_MANIFEST_SCRIPT='set -o pipefail
+restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag "ekklesia-run=$EKKLESIA_BACKUP_RUN" \
+  --tag ekklesia-part=manifest --stdin --stdin-filename manifest.json |
+  grep "\"message_type\":\"summary\"" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/manifest \1/p"'
+
+# stage_configuration <directory>: the allowlist's files, copied into <directory>/etc, the
+# installation record into <directory>/state, and Dashboard mail's settings (ADR 0107 §6) when they
+# are settled; staged_mail says which.
+staged_mail=""
+stage_configuration() {
+  local to="$1" name mail="$state_directory/mail" digest
+  staged_mail=none
+  ensure_directory 700 root:root "$to/etc/env"
+  ensure_directory 700 root:root "$to/state/mail"
+  for name in "${BACKUP_CONFIGURATION_FILES[@]}"; do
+    [[ -f "$etc_directory/$name" && ! -L "$etc_directory/$name" ]] || continue
+    cp -p -- "$etc_directory/$name" "$to/etc/$name"
+  done
+  for name in "${ENV_FILES[@]}"; do
+    [[ -f "$etc_directory/env/${name}.env" && ! -L "$etc_directory/env/${name}.env" ]] || continue
+    cp -p -- "$etc_directory/env/${name}.env" "$to/etc/env/${name}.env"
+  done
+  for name in "${BACKUP_CONFIGURATION_DIRECTORIES[@]}"; do
+    [[ -d "$etc_directory/$name" && ! -L "$etc_directory/$name" ]] || continue
+    cp -a -- "$etc_directory/$name" "$to/etc/$name"
+  done
+  for name in "${BACKUP_NEVER[@]}"; do
+    rm -rf -- "${to:?}/etc/${name:?}"
+  done
+  cp -p -- "$state_directory/installation.json" "$to/state/installation.json"
+  # Mail's settings only when no transition is under way, before or after the copy (ADR 0107 §6).
+  if [[ -e "$mail/mail.json.pending" ]]; then
+    staged_mail=unsettled
+  elif [[ -f "$mail/mail.json" && ! -L "$mail/mail.json" ]]; then
+    digest="$(file_digest "$mail/mail.json")"
+    cp -p -- "$mail/mail.json" "$to/state/mail/mail.json"
+    if [[ -e "$mail/mail.json.pending" || "$(file_digest "$mail/mail.json")" != "$digest" ||
+      "$(file_digest "$to/state/mail/mail.json")" != "$digest" ]]; then
+      rm -f -- "$to/state/mail/mail.json"
+      staged_mail=unsettled
+    else
+      staged_mail=included
+    fi
+  fi
+  # The allowlist's guard: nothing never backed up is in the staged copy, whatever put it there.
+  for name in "${BACKUP_NEVER[@]}"; do
+    [[ ! -e "$to/etc/$name" ]] || die "${name} would have been backed up; it never is. Nothing was backed up."
+  done
+}
+
+# backup_manifest <run> <started> <database snapshot> <entries> <files snapshot> <files> <mail>
+backup_manifest() {
+  printf '{"format":1,"run":"%s","kind":"online","installation":"%s","instance":"%s",' "$1" "$install_id" "$instance"
+  printf '"composition":{"kind":%s,"version":%s,"revision":%s},' "$(json_text "$(recorded_composition kind)")" \
+    "$(json_text "$(recorded_composition version)")" "$(json_text "$(recorded_composition revision)")"
+  printf '"startedAt":"%s","completedAt":"%s","parts":[' "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{"part":"database","snapshot":"%s","holds":["database.dump"],' "$3"
+  printf '"checks":[{"check":"pg_restore --list","entries":%s}]},' "$4"
+  printf '{"part":"files","snapshot":"%s","holds":["objects","configuration","modules"],' "$5"
+  printf '"checks":[{"check":"files staged and backed up","files":%s}],"mail":"%s"}]}\n' "$6" "$7"
+}
+
+# backup_run <run> <started> <staging> <result file>: the run's parts; dies on the first failure.
+# What it made, `<manifest> <database> <files>`, goes to the result file.
+backup_run() {
+  local run="$1" started="$2" staging="$3" result="$4" line database entries files count manifest
+  local names=(--env "EKKLESIA_BACKUP_RUN=${run}" --env "EKKLESIA_BACKUP_HOST=$(backup_computer)")
+  say "Backup run ${run}: the database."
+  line="$(backup_job data "${names[@]}" "$BACKUP_DATABASE_SCRIPT" | tail -n 1)" ||
+    die "the database could not be backed up and read back (run ${run})."
+  read -r _ database entries <<<"$line"
+  [[ "$database" =~ ^[0-9a-f]{64}$ && "$entries" =~ ^[1-9][0-9]*$ ]] ||
+    die "the database's snapshot could not be read back (run ${run})."
+  say "Backup run ${run}: object storage, configuration and module storage."
+  install -d -m 700 -o 1000 -g 1000 -- "$staging/objects"
+  compose --profile backup run --rm --no-deps -T --volume "$staging/objects:/export" "$BACKUP_EXPORT_SERVICE" ||
+    die "object storage could not be exported through the backup's read-only identity (run ${run})."
+  chown -R root:root -- "$staging/objects"
+  stage_configuration "$staging/configuration"
+  line="$(backup_job data "${names[@]}" --volume "$staging/objects:/backup/objects:ro" \
+    --volume "$staging/configuration:/backup/configuration:ro" --volume "$state_directory/modules:/backup/modules:ro" \
+    "$BACKUP_FILES_SCRIPT" | tail -n 1)" || die "the files could not be backed up (run ${run})."
+  read -r _ files count <<<"$line"
+  [[ "$files" =~ ^[0-9a-f]{64}$ && "$count" =~ ^[0-9]+$ ]] || die "the files' snapshot could not be read (run ${run})."
+  manifest="$(backup_manifest "$run" "$started" "$database" "$entries" "$files" "$count" "$staged_mail" |
+    backup_job data "${names[@]}" "$BACKUP_MANIFEST_SCRIPT" | tail -n 1)" ||
+    die "the run's manifest could not be written (run ${run}); the run is incomplete."
+  [[ "$manifest" =~ ^manifest\ [0-9a-f]{64}$ ]] || die "the run's manifest could not be read (run ${run}); the run is incomplete."
+  say "Backup run ${run}: checking the repository."
+  backup_job data 'restic check --no-cache --no-lock' >/dev/null 2>&1 ||
+    die "restic check found the data repository damaged after run ${run}."
+  printf '%s %s %s\n' "${manifest#manifest }" "$database" "$files" >"$result"
+}
+
+command_backup() {
+  local run started status=0 leftover="" directory reason result completed manifest="" database files
+  require_root
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  take_lock
+  backup_configured && [[ -f "$(backup_repositories_file)" ]] ||
+    die "backups are not configured for instance ${instance} (BACKUP_SHARE=later); an install run with a share configures them."
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  [[ -n "$(step_recorded_inputs backup-job 2>/dev/null || true)" && -f "$(backup_overlay_file)" ]] ||
+    die "the backup job is not set up yet: run the installer first."
+  backup_recovery_enrolled ||
+    die "the recovery keys are not enrolled yet, so a backup could not be read without this host: run the installer at a terminal first."
+  add_ingress_overlay
+  add_backup_overlay
+  [[ "$(check_backup_transport)" == encrypted ]] || {
+    write_backup_report
+    die "the backup share is not mounted with encryption required; nothing was backed up."
+  }
+  require_local_docker "A backup share" - "$(backup_mount_point)"
+  backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" rest-server >/dev/null 2>&1 ||
+    die "the backup service did not start; nothing was backed up."
+  verify_backup_job || die "object storage is not running with the backup's storage identity: run the installer first."
+
+  ensure_directory 700 root:root "$(backup_staging_root)"
+  for directory in "$(backup_staging_root)"/*; do
+    [[ -e "$directory" ]] || continue
+    leftover+="${leftover:+ }${directory##*/}"
+    rm -rf -- "${directory:?}"
+  done
+  [[ -z "$leftover" ]] || note "removed the staging a crashed run left behind: ${leftover}."
+  run="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
+  started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  install -d -m 700 -o root -g root -- "$(backup_staging_root)/${run}"
+  reason="$(backup_staging_root)/.${run}.reason"
+  result="$(backup_staging_root)/.${run}.result"
+  # In a subshell of its own, so whatever stops it, staging is removed and the result recorded.
+  (
+    die() {
+      printf '%s' "$*" >"$reason"
+      printf 'ekklesia-install: %s\n' "$*" >&2
+      exit 1
+    }
+    backup_run "$run" "$started" "$(backup_staging_root)/${run}" "$result"
+  ) || status=$?
+  rm -rf -- "${state_directory:?}/backup-staging/${run:?}"
+  completed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [[ ! -f "$result" ]] || read -r manifest database files <"$result" || true
+  [[ "$manifest" =~ ^[0-9a-f]{64}$ ]] || ((status != 0)) || status=1
+  {
+    printf 'run=%s\nkind=online\nstarted=%s\ncompleted=%s\n' "$run" "$started" "$completed"
+    if ((status == 0)); then
+      printf 'result=succeeded\nchecked=yes\nmanifest=%s\ndatabase=%s\nfiles=%s\n' "$manifest" "$database" "$files"
+    else
+      if [[ -s "$reason" ]]; then
+        printf 'result=failed\nreason=%s\n' "$(tr -d '\n' <"$reason")"
+      else
+        printf 'result=failed\nreason=the run stopped before it completed\n'
+      fi
+    fi
+    [[ -z "$leftover" ]] || printf 'staging-left=%s\n' "$leftover"
+  } | write_file "$(backup_status_file)" 600 root:root
+  rm -f -- "$reason" "$result"
+  ((status == 0)) || exit 1
+  say "Backed up: run ${run}, complete and checked (manifest ${manifest:0:8})."
+}
+
 # --- Step: doctor --------------------------------------------------------------------------------
 # Always run: Doctor is how every earlier step is verified once more.
 
@@ -5143,6 +5577,7 @@ command_install() {
   resolve_first_use
   resolve_network_answers
   resolve_backup_answers
+  add_backup_overlay
   refuse_used_hostnames
   verify_composition
   refuse_unintended_upgrade
@@ -5191,6 +5626,7 @@ command_install() {
       ;;
     backup-service) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup service: append-only, private repositories, TLS from its own CA")" ;;
     backup-repositories) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the data and anchors repositories, with their unattended keys")" ;;
+    backup-job) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup job: object storage's read-only backup identity, and restic for the job")" ;;
     doctor)
       # Not a step: reported, never required, and never recorded as done.
       current_step=""
@@ -5238,6 +5674,7 @@ command_status() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   add_ingress_overlay
+  add_backup_overlay
   for step in "${STEPS[@]}"; do
     if [[ -n "$(step_recorded_inputs "$step" 2>/dev/null || true)" ]]; then
       done_steps+=" $step"
@@ -5356,6 +5793,7 @@ command_discard() {
   take_lock
   set_installation_id "$(installation_id)"
   [[ -z "$install_id" ]] || add_ingress_overlay
+  [[ -z "$install_id" ]] || add_backup_overlay
   if [[ -z "$install_id" ]]; then
     resources="$(list_project_resources)"
     [[ -z "$resources" ]] || die "Docker resources of project ${project} exist that no installation of this installer owns; nothing was removed."
@@ -5650,6 +6088,7 @@ command_configure() {
   [[ -n "$install_id" && -f "$(first_use_file)" ]] ||
     die "instance ${instance} has no installation under ${etc_root} to configure."
   add_ingress_overlay
+  add_backup_overlay
   # The installer's own safeguards, before anything is changed: both directories this installation's,
   # and every Docker resource of its project too.
   refuse_foreign_directories
@@ -5710,7 +6149,8 @@ main() {
     subject="$1"
     shift
     ;;
-  upgrade | rollback | backup | restore | fence | rotate | keys)
+  backup) ;;
+  upgrade | rollback | restore | fence | rotate | keys)
     printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
     exit 64
     ;;
@@ -5790,6 +6230,7 @@ main() {
   discard) command_discard ;;
   configure) command_configure ;;
   confirm) command_confirm ;;
+  backup) command_backup ;;
   esac
 }
 

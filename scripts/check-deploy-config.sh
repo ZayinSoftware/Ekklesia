@@ -41,8 +41,12 @@ for combination in "${combinations[@]}"; do
 done
 
 # The backup service (ADR 0102 §11): a Compose project of its own, never combined with the base.
-printf 'EKKLESIA_BACKUP_DATA_DIR=%s\nEKKLESIA_BACKUP_CONFIG_DIR=%s\nEKKLESIA_BACKUP_SHARE=%s\n' "$work/backup-data" "$work/backup" //backup.example.org/backups >"$work/backup.env"
-if ! docker compose --env-file "$work/backup.env" --file compose.backup.yaml --profile client config --quiet; then
+{
+  printf 'EKKLESIA_BACKUP_DATA_DIR=%s\nEKKLESIA_BACKUP_CONFIG_DIR=%s\nEKKLESIA_BACKUP_SHARE=%s\n' "$work/backup-data" "$work/backup" //backup.example.org/backups
+  printf 'EKKLESIA_BACKUP_JOB_IMAGE=%s\nEKKLESIA_BACKUP_DATABASE_CA=%s\nEKKLESIA_BACKUP_DATABASE_ENV=%s\nEKKLESIA_BACKUP_DATA_NETWORK=%s\n' \
+    postgres:example "$work/tls/ca.crt" "$work/env/backup.env" ekklesia-example_data
+} >"$work/backup.env"
+if ! docker compose --env-file "$work/backup.env" --file compose.backup.yaml --profile client --profile job config --quiet; then
   echo "Reference deployment Compose configuration is invalid: compose.backup.yaml" >&2
   exit 1
 fi
