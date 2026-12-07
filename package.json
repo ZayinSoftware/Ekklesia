@@ -70,6 +70,7 @@
     "test:package-publication": "bash scripts/test-package-publication.sh",
     "test:npm-staging": "bash scripts/test-npm-staging.sh",
     "test:release-automation": "bash scripts/test-release-automation.sh",
+    "test:release-authorization": "vitest run --config vitest.release-authorization.integration.config.ts",
     "test:postgres-readiness": "bash scripts/test-postgres-readiness.sh",
     "test:installer": "bash scripts/test-installer.sh",
     "test:watch": "vitest",

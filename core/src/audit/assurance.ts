@@ -134,7 +134,29 @@ export interface SecurityAuditAnchorReport {
   readonly newestAt: string | null;
   /** The newest of its checkpoints that matches the chain and is signed by a trusted key. */
   readonly verifiesThrough: string | null;
+  /** Every finding this anchor showed (#59), counted whatever the report lists: */
+  readonly findings: SecurityAuditAnchorFindings;
 }
+
+/**
+ * The *rewritten* and *truncated* findings one anchor showed, all of them. `findings` on the chain
+ * report lists at most `SECURITY_AUDIT_FINDINGS_LISTED`, and an anchor finding is one per checkpoint,
+ * so a restore that lost a day of checkpoints can list fewer than it found. These are bounded by the
+ * anchor's own checkpoints, which the verifier already holds, never by the listing, and are enough to
+ * classify every one of them by position against a head (ADR 0102 §15) without listing them.
+ */
+export interface SecurityAuditAnchorFindings {
+  readonly rewritten: number;
+  readonly truncated: number;
+  /** Where each of them starts (its `fromSeq`), one per finding, in ascending order. */
+  readonly starts: readonly string[];
+}
+
+const NO_ANCHOR_FINDINGS: SecurityAuditAnchorFindings = Object.freeze({
+  rewritten: 0,
+  truncated: 0,
+  starts: Object.freeze([]),
+});
 
 export interface SecurityAuditCheckpointSummary {
   readonly total: number;
@@ -206,6 +228,13 @@ export interface SecurityAuditVerifierOptions {
 }
 
 const hex = (buffer: Buffer) => buffer.toString("hex");
+
+/** One anchor's findings while it is compared (`SecurityAuditAnchorFindings`). */
+interface AnchorTally {
+  rewritten: number;
+  truncated: number;
+  readonly starts: bigint[];
+}
 
 /**
  * The streaming verifier: feed every link in ascending `seq` order with `link`, then call `finish`.
@@ -279,7 +308,11 @@ export class SecurityAuditChainVerifier {
     }
   }
 
-  #find(finding: SecurityAuditFinding): void {
+  #find(finding: SecurityAuditFinding, tally?: AnchorTally): void {
+    if (tally !== undefined && (finding.kind === "rewritten" || finding.kind === "truncated")) {
+      tally[finding.kind] += 1;
+      tally.starts.push(BigInt(finding.fromSeq));
+    }
     this.#counts[finding.kind] += 1;
     const from = BigInt(finding.fromSeq);
     if (this.#firstProblemSeq === null || from < this.#firstProblemSeq) {
@@ -362,29 +395,36 @@ export class SecurityAuditChainVerifier {
     checkpoint: SecurityAuditCheckpoint,
     evidence: "checkpoint" | "anchor",
     anchor?: SecurityAuditAnchor,
+    tally?: AnchorTally,
   ): "matches" | "ahead" | "disagrees" {
     const seq = BigInt(checkpoint.seq);
     const label = anchor === undefined ? {} : { anchor: anchor.label };
     if (this.#head === null || seq > this.#head) {
       const from = this.#head === null ? 1n : this.#head + 1n;
-      this.#find({
-        kind: "truncated",
-        fromSeq: from.toString(),
-        throughSeq: checkpoint.seq,
-        evidence,
-        anchorAt: checkpoint.at,
-        ...label,
-      });
+      this.#find(
+        {
+          kind: "truncated",
+          fromSeq: from.toString(),
+          throughSeq: checkpoint.seq,
+          evidence,
+          anchorAt: checkpoint.at,
+          ...label,
+        },
+        tally,
+      );
       return "ahead";
     }
     if (this.#linkHashAt.get(checkpoint.seq) !== checkpoint.linkHash) {
-      this.#find({
-        kind: "rewritten",
-        fromSeq: checkpoint.seq,
-        throughSeq: checkpoint.seq,
-        evidence,
-        ...label,
-      });
+      this.#find(
+        {
+          kind: "rewritten",
+          fromSeq: checkpoint.seq,
+          throughSeq: checkpoint.seq,
+          evidence,
+          ...label,
+        },
+        tally,
+      );
       return "disagrees";
     }
     return "matches";
@@ -446,14 +486,27 @@ export class SecurityAuditChainVerifier {
       };
       if (anchor.file.installationId !== installationId) {
         anchorReports.push(
-          Object.freeze({ ...base, status: "other-installation", verifiesThrough: null }),
+          Object.freeze({
+            ...base,
+            status: "other-installation",
+            verifiesThrough: null,
+            findings: NO_ANCHOR_FINDINGS,
+          }),
         );
         continue;
       }
       if (newestOfAnchor === null) {
-        anchorReports.push(Object.freeze({ ...base, status: "empty", verifiesThrough: null }));
+        anchorReports.push(
+          Object.freeze({
+            ...base,
+            status: "empty",
+            verifiesThrough: null,
+            findings: NO_ANCHOR_FINDINGS,
+          }),
+        );
         continue;
       }
+      const tally: AnchorTally = { rewritten: 0, truncated: 0, starts: [] };
       let ahead = false;
       let disagrees = false;
       let invalid = false;
@@ -466,15 +519,18 @@ export class SecurityAuditChainVerifier {
         anyTrusted ||= status === "valid" || status === "invalid";
         if (status === "invalid") {
           invalid = true;
-          this.#find({
-            kind: "rewritten",
-            fromSeq: checkpoint.seq,
-            throughSeq: checkpoint.seq,
-            evidence: "anchor",
-            anchor: anchor.label,
-          });
+          this.#find(
+            {
+              kind: "rewritten",
+              fromSeq: checkpoint.seq,
+              throughSeq: checkpoint.seq,
+              evidence: "anchor",
+              anchor: anchor.label,
+            },
+            tally,
+          );
         }
-        const compared = this.#compare(checkpoint, "anchor", anchor);
+        const compared = this.#compare(checkpoint, "anchor", anchor, tally);
         ahead ||= compared === "ahead";
         disagrees ||= compared === "disagrees";
         if (compared === "matches" && status === "valid") {
@@ -501,6 +557,15 @@ export class SecurityAuditChainVerifier {
           ...base,
           status,
           verifiesThrough: through === null ? null : through.toString(),
+          findings: Object.freeze({
+            rewritten: tally.rewritten,
+            truncated: tally.truncated,
+            starts: Object.freeze(
+              [...tally.starts]
+                .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+                .map((seq) => seq.toString()),
+            ),
+          }),
         }),
       );
     }
