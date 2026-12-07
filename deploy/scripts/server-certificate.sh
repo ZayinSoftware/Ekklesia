@@ -1,28 +1,33 @@
 #!/bin/sh
-# The installation's server certificates (ADR 0112 §8, ADR 0104 §12): the one issuer of every leaf the
-# installation-private CA signs, the `postgres` and `object-storage` certificates and the routing
-# service's, and how each is checked and replaced. init-tls.sh makes the CA and the first two leaves;
-# the installer renews all three through here. No ACME is involved, and no private key is ever printed.
+# The installation's own CAs and the server certificates they sign (ADR 0112 §8, ADR 0104 §12): the one
+# issuer of every leaf, and how each is checked and replaced. It is generic over CAs: every command
+# takes the CA's directory. Today that is the installation CA, which signs the `postgres` and
+# `object-storage` certificates and the routing service's: init-tls.sh makes it and the first two
+# leaves, and the installer renews all three through here. A browser-facing CA (ADR 0112 §3a) reuses it
+# with its own directory, lifetime and name constraints. No ACME is involved, and no private key is
+# ever printed.
 #
-#   sh server-certificate.sh new-authority <directory> <common name>
-#   sh server-certificate.sh authority <tls directory>
-#   sh server-certificate.sh days      <tls directory> <most days>
-#   sh server-certificate.sh check     <tls directory> <directory> <name> <host name>...
-#   sh server-certificate.sh stage     <tls directory> <directory> <name> <key owner> <common name> <host name>...
+#   sh server-certificate.sh new-authority <directory> <common name> [<permitted host name>...]
+#   sh server-certificate.sh authority <CA directory>
+#   sh server-certificate.sh days      <CA directory> <most days>
+#   sh server-certificate.sh check     <CA directory> <directory> <name> <host name>...
+#   sh server-certificate.sh stage     <CA directory> <directory> <name> <key owner> <most days> <common name> <host name>...
 #   sh server-certificate.sh commit    <directory> <name>
 #   sh server-certificate.sh resume    <directory> <name>
 #   sh server-certificate.sh rollback  <directory> <name>
 #   sh server-certificate.sh settle    <directory> <name>
 #
-# The TLS directory holds the CA:
+# A CA's directory holds it:
 #   ca.key  the key that signs. Renewal needs it, so it stays on the server (keep a copy offline too).
 #   ca.crt  the trust every verifier is given: the CA's certificate, or, while the CA is being rotated
 #           (`ekklesia-install ca-rotate`), the old CA's and the new one's. The certificate that signs
 #           is the one in it whose public key is ca.key's.
 #
-# new-authority makes a CA, ca.key and ca.crt in <directory>, for 3650 days: the installation's first
-# (init-tls.sh), or the next one a rotation brings in. An existing ca.key is kept, and its certificate
-# made; an existing ca.crt is never replaced.
+# new-authority makes a CA, ca.key and ca.crt in <directory>, for 3650 days: a CA's first (init-tls.sh
+# for the installation CA), or the next one a rotation brings in. An existing ca.key is kept, and its
+# certificate made; an existing ca.crt is never replaced. With permitted host names, the certificate
+# carries a critical Name Constraints extension permitting exactly those names, so whoever trusts it
+# trusts it for them alone.
 #
 # authority prints one line, `<state> <reason> <not before> <not after> <certificates in ca.crt>`: the
 # state is `valid`, `keyless` (ca.key is not there: nothing can be issued) or `damaged`, the dates the
@@ -40,8 +45,9 @@
 #   damaged  missing-key, unreadable-key, missing-certificate, unreadable-certificate
 # A due certificate is renewed from ca.key; damaged material is never replaced here.
 #
-# stage issues a new key and certificate as <name>.key.next and <name>.crt.next, synced: the key owned
-# by <key owner> (a numeric uid), mode 600, the certificate root's, mode 644. It changes nothing in
+# stage issues a new key and certificate as <name>.key.next and <name>.crt.next, synced, for at most
+# <most days> and never past the CA's end: the key owned by <key owner> (a numeric uid), mode 600, the
+# certificate root's, mode 644. It changes nothing in
 # use. commit then replaces the pair: the pair in use is kept as <name>.key.previous and
 # <name>.crt.previous (hard links), the journal <name>.renewal says `committed`, the two staged files
 # are renamed over the pair, and the journal says `installed`. resume finishes whatever an interruption
@@ -62,7 +68,6 @@
 set -eu
 umask 077
 
-SERVER_DAYS=825
 CA_DAYS=3650
 
 usage() {
@@ -158,9 +163,15 @@ new_work() {
 	work=$(mktemp -d)
 }
 
-# new_authority <directory> <common name>
+# new_authority <directory> <common name> [<permitted host name>...]
 new_authority() {
-	[ ! -e "$1/ca.crt" ] || fail "$1/ca.crt exists; a CA's certificate is never replaced."
+	directory=$1
+	common=$2
+	shift 2
+	[ ! -e "$directory/ca.crt" ] || fail "$directory/ca.crt exists; a CA's certificate is never replaced."
+	constraints=""
+	for host in "$@"; do constraints="${constraints:+$constraints,}permitted;DNS:$host"; done
+	set -- "$directory" "$common"
 	mkdir -p "$1"
 	if [ ! -e "$1/ca.key" ]; then
 		openssl ecparam -name prime256v1 -genkey -noout -out "$1/ca.key.next"
@@ -172,7 +183,8 @@ new_authority() {
 		-subj "/CN=$2" \
 		-addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
 		-addext "keyUsage=critical,keyCertSign,cRLSign" \
-		-addext "subjectKeyIdentifier=hash"
+		-addext "subjectKeyIdentifier=hash" \
+		${constraints:+-addext "nameConstraints=critical,$constraints"}
 	chmod 644 "$1/ca.crt.next"
 	sync_path "$1/ca.crt.next"
 	mv -f "$1/ca.crt.next" "$1/ca.crt"
@@ -295,22 +307,24 @@ check() {
 	echo "valid ok $dates"
 }
 
-# stage <tls> <directory> <name> <owner> <common name> <host name>...
+# stage <tls> <directory> <name> <owner> <most days> <common name> <host name>...
 stage() {
 	tls=$1
 	dir=$2
 	name=$3
 	owner=$4
-	common=$5
-	shift 5
-	case "$owner" in
-	'' | *[!0-9]*) usage ;;
+	most=$5
+	common=$6
+	shift 6
+	case "$owner$most" in
+	*[!0-9]*) usage ;;
 	esac
+	[ -n "$owner" ] && [ "$most" -ge 1 ] || usage
 	wanted=$(wanted_names "$@")
 	[ -f "$tls/ca.crt" ] || fail "the installation CA's certificate (ca.crt) is not in $tls."
 	[ -f "$tls/ca.key" ] || fail "the installation CA's key (ca.key) is not in $tls, so no certificate can be issued or renewed. Put it back, and run again."
 	new_work
-	days=$(lifetime "$tls" "$SERVER_DAYS")
+	days=$(lifetime "$tls" "$most")
 	[ "$days" -ge 1 ] || fail "the installation CA ends in less than a day, so no certificate can be issued from it: rotate it (ekklesia-install ca-rotate)."
 	mkdir -p "$dir"
 	rm -f -- "${dir:?}/${name:?}.key.next" "${dir:?}/${name:?}.crt.next"
@@ -435,9 +449,9 @@ command=$1
 shift
 case "$command" in
 new-authority)
-	[ "$#" -eq 2 ] || usage
+	[ "$#" -ge 2 ] || usage
 	need_openssl
-	new_authority "$1" "$2"
+	new_authority "$@"
 	;;
 authority)
 	[ "$#" -eq 1 ] || usage
@@ -457,7 +471,7 @@ check)
 	check "$@"
 	;;
 stage)
-	[ "$#" -ge 6 ] || usage
+	[ "$#" -ge 7 ] || usage
 	need_openssl
 	stage "$@"
 	;;

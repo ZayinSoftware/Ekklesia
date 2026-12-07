@@ -1,7 +1,8 @@
 # 0112: Certificate management, the managed proxy and DNS-01 (S3b)
 
 - Status: **Proposed** (2026-12-06). It records the maintainer's decisions D1–D8 of 2026-12-06, which
-  approved this design with the clarifications quoted in each section. It becomes Accepted when the
+  approved this design with the clarifications quoted in each section. It also records his
+  clarification of D2 the same day: a private CA for browsers (§3a). It becomes Accepted when the
   maintainer approves the pull request that records it.
   - D4 of 2026-12-05 gave certificate management and DNS-01 an ADR of their own, outside ADR 0104.
   - Design only. No certificate request to a real CA, and no DNS change.
@@ -14,6 +15,8 @@
     alone (§8).
 - **Amends [0044](0044-self-hosted-reference-deployment.md):** `init-tls.sh`'s rule that an existing
   certificate is never reissued (§8).
+- **Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §7:** private mode's
+  "publicly trusted certificates through DNS-01" becomes one of two modes the operator chooses (§3a).
 - **Builds on:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) §7: the managed proxy, the pinned
     DNS build, private mode;
@@ -75,9 +78,9 @@ routing layer of its own.
   maintainer, 2026-12-03). Cloudflare is the first reviewed DNS provider (0104 §3, C3).
 - **The DNS build.** DNS-01 uses a Caddy build with the provider's module, from a pinned Dockerfile,
   recorded in the composition (0102 §7).
-- **Private mode.** The managed proxy serves publicly trusted certificates through DNS-01, with names
-  resolved on the local network. HTTP-01 on a public path is refused in private mode (0102 §7, 0104
-  §9).
+- **Private mode.** HTTP-01 on a public path is refused in private mode (0102 §7, 0104 §9). 0102 §7
+  gave private mode publicly trusted certificates through DNS-01. The maintainer's clarification of
+  D2 adds a second, explicitly chosen mode (§3a).
 - **The DNS-01 credential.** It is a protected file, retained for renewal, and readable only by the
   service that uses it. It is kept apart from the tunnel's credentials, and never in an answer,
   argument, environment variable, record or log (0104 §8).
@@ -150,6 +153,70 @@ host.
   - object storage.
 
   Their lifecycle is §8. Public issuance never replaces them.
+
+### 3a. Private HTTPS from an installation-managed CA (maintainer, D2 clarification)
+
+> "Yes, I intended installation-issued certificates to also be an available option for
+> browser-facing private HTTPS. Support both: Let's Encrypt through DNS-01 for private installations
+> with a public domain. An installation-managed CA for private installations without public DNS or
+> external certificate services. The operator explicitly chooses the certificate mode. Document how to
+> securely obtain and trust the installation's public CA certificate on client devices. Never
+> distribute the CA's private key, disable certificate verification or silently fall back between
+> certificate modes. Internal service certificates remain separate from browser-facing public
+> certificates."
+
+**The mode, chosen explicitly.** `CERTIFICATES` takes a third value, **`private-ca`** (the name is
+for the maintainer's approval).
+- It is valid only with `PRIVATE=yes`. A public path keeps publicly trusted certificates.
+- Like every networking answer it is recorded, and a run that names another mode is refused.
+- There is no fallback between modes in either direction. An unreachable CA or DNS provider never
+  turns `dns-01` into `private-ca`, and nothing turns `private-ca` into anything else.
+
+**A CA for browsers, separate from the internal one.** The browser-facing CA, the **site CA**, is a
+CA of its own, never the installation CA that signs the database's, object storage's and the routing
+hops' certificates. Internal service certificates stay separate from browser-facing ones, as the
+maintainer requires.
+- **Name-constrained.** Its certificate carries a critical X.509 Name Constraints extension
+  permitting exactly the installation's host names. A device that trusts it then trusts it for those
+  names alone, so a stolen key could not impersonate any other site to the church's devices.
+  - Clients that do not enforce the constraint are listed in the README.
+  - Each platform's enforcement for a user-installed root is to be confirmed. Checked on 2026-12-06:
+    OpenSSL 3 and Node 24 refuse a certificate the constraint excludes.
+- **Its key** is made on the host, root-only, in `<etc>/routing/site-ca/`. It is used only by the
+  installer to issue the site certificate. It is never mounted into a container, never exported,
+  never printed, and never distributed.
+- **The site certificate** is for exactly the installation's host names. It is valid for at most 397
+  days, within every major platform's limit for a user-trusted root's server certificate.
+  - It is renewed by §8's leaf renewal in the last third of its life.
+  - The routing service serves it on `LISTEN_ADDRESS`, as it serves an ACME certificate in the other
+    modes.
+- **The site CA's lifecycle is §8's:** its end date reported from 12 months ahead, and rotation with
+  overlapping trust. Its external verifiers are the members' devices, so the overlap is long, and the
+  README covers re-trusting.
+- **Backups** keep the site CA, as trust state (§7). Losing it would mean re-trusting every device.
+
+**Getting the CA onto devices, securely.**
+- **`ekklesia-install site-ca export --out <path>`** writes the CA's **public certificate** alone,
+  and prints its SHA-256 fingerprint on the server's terminal.
+- **The README gives, for each common platform** (Windows, macOS, iOS and iPadOS profiles, Android,
+  ChromeOS, Linux, and Firefox's own store):
+  - how to install it as trusted for websites;
+  - how to check its fingerprint against the one the server printed before trusting it;
+  - how to remove it.
+
+  It also covers distribution by a device-management service, and the displays Signage runs.
+- **The README warns:**
+  - never to trust a certificate whose fingerprint was not checked against the server's;
+  - never to install the CA's key anywhere;
+  - that every device trusting it must be re-trusted when it rotates.
+- **No unauthenticated download** of the CA is offered in this slice. One may follow by a reviewed
+  amendment.
+
+**Unchanged in this mode:**
+- certificate verification is never disabled or bypassed;
+- §4's publication gate;
+- §6's monitoring, on the site certificate and the site CA;
+- the client-address rules of §2.
 
 ### 4. The application opens at `publish` (maintainer, D3)
 
@@ -255,6 +322,7 @@ of a backup's staging area too:
 **Backed up, because restoring them is what keeps trust intact:**
 - the installation CA: its key and certificate;
 - the internal server certificates;
+- with `private-ca`, the site CA and its certificate (§3a);
 - the remote proxy's client CA, its certificates, the pin list and its revocation state, and the
   `source-verified` record (ADR 0114).
 
@@ -327,6 +395,10 @@ dashboard settings. `ekklesia-install ca-rotate`:
    root-only.
 
 **Rules for rotation:**
+- **One mechanism for every CA:** the installation CA, the site CA (§3a) and, later, the remote
+  proxy's client CA. Each has its own verifiers and its own overlap.
+  - The site CA's verifiers are the members' devices. Its "Begin" phase publishes the new CA by
+    `site-ca export`, and its overlap lasts until the operator confirms the devices trust it.
 - **Interruption:** each step can be interrupted and resumed. Trust is never narrowed before the
   certificates that need the new CA exist, and never widened beyond old + new.
 - **Separate:** the remote proxy's client CA (ADR 0114) has its own expiry report and rotation, which
@@ -365,6 +437,14 @@ dashboard settings. `ekklesia-install ca-rotate`:
   token-file check.
 - **Token replacement:** atomic; an invalid file changes nothing; credential isolation everywhere,
   backup staging included.
+- **`private-ca` (§3a):**
+  - refused without `PRIVATE=yes`, and when a run names another mode;
+  - the site CA's Name Constraints present and critical, and a certificate for another name from that
+    CA refused by the verifiers the suite has (OpenSSL, Node, and the suite's Chromium);
+  - the CA key absent from every container, configuration and log;
+  - `site-ca export` writing the public certificate alone;
+  - the site certificate renewed;
+  - nothing ever falling back to another mode.
 - **The internal lifecycle (§8),** on short-lived certificates made through the test source:
   - renewal;
   - an interrupted renewal and a failed renewal;
@@ -394,13 +474,20 @@ dashboard settings. `ekklesia-install ca-rotate`:
   - the CA's end is reported a year ahead, and rotated with overlapping trust.
 
   This closes #126's failure, and its message advising a discard.
-- **New answers:** `LISTEN_ADDRESS`, `DNS_TOKEN_FILE` and `DNS_CHALLENGE_DOMAIN`.
-- **New commands:** `ekklesia-install ca-rotate`.
+- **A private installation without public DNS** can serve HTTPS from its own name-constrained CA. Each
+  device trusts that CA once, after checking its fingerprint, and again when it rotates.
+- **New answers and values:** `LISTEN_ADDRESS`, `DNS_TOKEN_FILE`, `DNS_CHALLENGE_DOMAIN`, and
+  `CERTIFICATES=private-ca`.
+- **New commands:** `ekklesia-install ca-rotate`, and `ekklesia-install site-ca export`.
 
 ## Alternatives considered
 
 - **A separate edge proxy:** ruled out by D2 (§2).
 - **Caddy's default issuers:** not chosen (D2): no silent fallback.
+- **The internal installation CA for browsers:** not chosen. Internal service certificates stay
+  separate from browser-facing ones (D2 clarification), and a CA every device trusts is limited by
+  Name Constraints to the installation's host names (§3a).
+- **Serving the site CA for download over an unauthenticated connection:** not in this design (§3a).
 - **Wildcard certificates:** not offered. 0104 §6 authorizes exact host names. A wildcard key covers
   names the installation never claimed.
 - **Backing up ACME state and the DNS token:** not chosen (D6).
@@ -419,6 +506,8 @@ dashboard settings. `ekklesia-install ca-rotate`:
 - How the routing service's certificate events are read with the administration endpoint off: its
   log, with a cursor (§6).
 - The exact Pebble and test-DNS images and their pins (§9).
+- Each platform's enforcement of Name Constraints on a user-installed root, and its lifetime limit
+  for that root's server certificates (§3a).
 - The issuance rate limits at the time of implementation.
 
 ## Sources

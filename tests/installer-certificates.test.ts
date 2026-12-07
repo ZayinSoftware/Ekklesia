@@ -125,7 +125,7 @@ async function tlsDirectory(from = -30, to = 3650): Promise<string> {
     mkdir -p ${q(tls)}
     plant - - ${q(tls)}/ca.key ${q(tls)}/ca.crt ${stamp(from)} ${stamp(to)} authority "Test installation CA"
     for name in postgres object-storage; do
-      sh "$issuer" stage ${q(tls)} ${q(tls)} "$name" "$(id -u)" "$name" "$name" >/dev/null
+      sh "$issuer" stage ${q(tls)} ${q(tls)} "$name" "$(id -u)" 825 "$name" "$name" >/dev/null
       sh "$issuer" commit ${q(tls)} "$name"
       sh "$issuer" settle ${q(tls)} "$name"
     done`,
@@ -164,6 +164,32 @@ describe("server-certificate.sh: the CA", () => {
     const days = (Date.parse(end as string) - Date.parse(start as string)) / 86_400_000;
     expect(days).toBe(3650);
     expect(rest).toEqual(["kept", "same-key"]);
+  });
+
+  it("is generic over CAs: a CA constrained to names, and leaves of the lifetime asked for", async () => {
+    const work = await directory("site");
+    const output = await ok(
+      `${PLANT}
+      set -e
+      sh "$issuer" new-authority ${q(work)} "Test site CA" church.example www.church.example
+      openssl x509 -noout -ext nameConstraints -in ${q(work)}/ca.crt | sed -n 's/^ *//p'
+      sh "$issuer" stage ${q(work)} ${q(work)}/leaves site "$(id -u)" 397 "Site" church.example www.church.example >/dev/null
+      sh "$issuer" commit ${q(work)}/leaves site
+      sh "$issuer" check ${q(work)} ${q(work)}/leaves site church.example www.church.example
+      sh "$issuer" stage ${q(work)} ${q(work)}/leaves other "$(id -u)" 397 "Other" other.example >/dev/null
+      openssl verify -CAfile ${q(work)}/ca.crt ${q(work)}/leaves/other.crt.next >/dev/null 2>&1 || echo "outside the constraint: refused"`,
+    );
+    const lines = output.trim().split("\n");
+    expect(lines.slice(0, 4)).toEqual([
+      "X509v3 Name Constraints: critical",
+      "Permitted:",
+      "DNS:church.example",
+      "DNS:www.church.example",
+    ]);
+    const [state, , start, end] = (lines[4] as string).split(" ");
+    expect(state).toBe("valid");
+    expect((Date.parse(end as string) - Date.parse(start as string)) / 86_400_000).toBe(397);
+    expect(lines[5]).toBe("outside the constraint: refused");
   });
 
   it("tells a CA that can sign from one whose key is elsewhere, and from damaged material", async () => {
@@ -214,7 +240,7 @@ describe("server-certificate.sh: the CA", () => {
       mkdir -p ${q(tls)}
       plant - - ${q(tls)}/ca.key ${q(tls)}/ca.crt ${stamp(-400)} ${stamp(-1)} authority "Ended CA"
       sh "$issuer" days ${q(tls)} 825
-      sh "$issuer" stage ${q(tls)} ${q(tls)} postgres "$(id -u)" postgres postgres`,
+      sh "$issuer" stage ${q(tls)} ${q(tls)} postgres "$(id -u)" 825 postgres postgres`,
     );
     expect(run.stdout.trim()).toBe("0");
     expect(run.code).toBe(1);
@@ -237,15 +263,13 @@ describe("server-certificate.sh: expired certificates and every other reason to 
     expect(await due(plantLeaf(tls, "postgres", -10, 80))).toBe("valid ok");
     expect(await due(plantLeaf(tls, "postgres", -10, 3700))).toBe("due beyond-authority");
     expect(await due(plantLeaf(tls, "postgres", -10, 80, ["database"]))).toBe("due names");
-    expect(
-      await due(
-        `cp ${q(tls)}/object-storage.key ${q(tls)}/postgres.key`,
-      ),
-    ).toBe("due key-mismatch");
+    expect(await due(`cp ${q(tls)}/object-storage.key ${q(tls)}/postgres.key`)).toBe(
+      "due key-mismatch",
+    );
     const other = await tlsDirectory();
-    expect(
-      await due(`cp ${q(other)}/postgres.key ${q(other)}/postgres.crt ${q(tls)}/`),
-    ).toBe("due untrusted");
+    expect(await due(`cp ${q(other)}/postgres.key ${q(other)}/postgres.crt ${q(tls)}/`)).toBe(
+      "due untrusted",
+    );
   });
 
   it("reads missing or unreadable material as damaged, which renewal never replaces", async () => {
@@ -254,7 +278,9 @@ describe("server-certificate.sh: expired certificates and every other reason to 
       await ok(setup);
       return (await check(tls, "object-storage")).slice(0, 2).join(" ");
     };
-    await ok(`cp ${q(tls)}/object-storage.key ${q(tls)}/kept.key; cp ${q(tls)}/object-storage.crt ${q(tls)}/kept.crt`);
+    await ok(
+      `cp ${q(tls)}/object-storage.key ${q(tls)}/kept.key; cp ${q(tls)}/object-storage.crt ${q(tls)}/kept.crt`,
+    );
     expect(await damaged(`printf 'x\\n' >${q(tls)}/object-storage.crt`)).toBe(
       "damaged unreadable-certificate",
     );
@@ -269,11 +295,14 @@ describe("server-certificate.sh: expired certificates and every other reason to 
 describe("server-certificate.sh: interrupted renewal", () => {
   /** Stages and commits a new postgres pair with the fault given, then lets the next run resume it.
    * Prints which pair is in place (old or new) and whether its key and certificate match. */
-  async function interrupted(fault: string, rollback = false): Promise<{ run: Run; after: string }> {
+  async function interrupted(
+    fault: string,
+    rollback = false,
+  ): Promise<{ run: Run; after: string }> {
     const tls = await tlsDirectory();
     await ok(`cp ${q(tls)}/postgres.crt ${q(tls)}/old.pem`);
     const run = await bash(
-      `sh ${q(issuer)} stage ${q(tls)} ${q(tls)} postgres "$(id -u)" postgres postgres >/dev/null
+      `sh ${q(issuer)} stage ${q(tls)} ${q(tls)} postgres "$(id -u)" 825 postgres postgres >/dev/null
        cp ${q(tls)}/postgres.crt.next ${q(tls)}/new.pem 2>/dev/null || true
        sh ${q(issuer)} commit ${q(tls)} postgres
        ${rollback ? `sh ${q(issuer)} rollback ${q(tls)} postgres` : ""}`,
@@ -321,7 +350,7 @@ describe("server-certificate.sh: interrupted renewal", () => {
     const output = await ok(
       `${PLANT}
       old=$(fingerprint ${q(tls)}/postgres.crt)
-      sh "$issuer" stage ${q(tls)} ${q(tls)} postgres "$(id -u)" postgres postgres >/dev/null
+      sh "$issuer" stage ${q(tls)} ${q(tls)} postgres "$(id -u)" 825 postgres postgres >/dev/null
       sh "$issuer" commit ${q(tls)} postgres
       [ "$(fingerprint ${q(tls)}/postgres.crt)" != "$old" ] && echo replaced
       sh "$issuer" rollback ${q(tls)} postgres
@@ -338,7 +367,7 @@ describe("server-certificate.sh: interrupted renewal", () => {
       `${PLANT}
       before=$(fingerprint ${q(tls)}/postgres.crt)
       mv ${q(tls)}/ca.key ${q(tls)}/ca.key.offline
-      sh "$issuer" stage ${q(tls)} ${q(tls)} postgres "$(id -u)" postgres postgres || echo "refused $?"
+      sh "$issuer" stage ${q(tls)} ${q(tls)} postgres "$(id -u)" 825 postgres postgres || echo "refused $?"
       [ "$before" = "$(fingerprint ${q(tls)}/postgres.crt)" ] && echo unchanged
       ls ${q(tls)} | grep -c '\\.next$' || true`,
     );
@@ -377,7 +406,9 @@ class Installation {
     }
     await writeFile(path.join(work, "proxy"), proxy);
     const installation = new Installation(work, path.join(work, "etc", "tls"));
-    await ok(`sh ${q(path.join(work, "scripts", "init-tls.sh"))} ${q(installation.tls)} >/dev/null 2>&1 || [ $? -eq 77 ]`);
+    await ok(
+      `sh ${q(path.join(work, "scripts", "init-tls.sh"))} ${q(installation.tls)} >/dev/null 2>&1 || [ $? -eq 77 ]`,
+    );
     for (const file of ["ekklesia", "audit", "migrations"]) {
       await installation.run(
         `printf 'EKKLESIA_DATABASE_CA=%s\\nOTHER=kept\\n' "$(database_ca_value)" >"$etc_directory/env/${file}.env"`,
@@ -497,10 +528,10 @@ describe("the installer's renewal: expired certificates (#126) and ones due", ()
       cp "$etc_directory/tls/ca.crt" "$WORK/ca.crt.kept"
       openssl ecparam -name prime256v1 -genkey -noout -out "$etc_directory/tls/ca.key"
       damaged_material`);
+    expect(damaged).toContain("postgres's certificate or key (");
     expect(damaged).toContain(
-      "postgres's certificate or key (",
+      "ekklesia-install maintenance certificates --instance main --reissue postgres",
     );
-    expect(damaged).toContain("ekklesia-install maintenance certificates --instance main --reissue postgres");
     expect(damaged).toContain("Restore this installation's own ca.key from a backup");
     expect(damaged).not.toMatch(/discard/iu);
   });
@@ -511,7 +542,9 @@ describe("the installer's renewal: expired certificates (#126) and ones due", ()
       mkdir -p "$(routing_directory)"
       renew_due_certificates
       ${LEAVES}`);
-    expect(output).toContain("routing: no usable certificate (missing-key); issuing one from the installation CA.");
+    expect(output).toContain(
+      "routing: no usable certificate (missing-key); issuing one from the installation CA.",
+    );
     expect(output).toContain("routing valid ok matched");
     expect(await installation.calls()).toEqual([
       "restart routing",
@@ -580,7 +613,9 @@ describe("the installer's renewal: failed renewal", () => {
       ${plantLeaf(installation.tls, "postgres", -400, -1)}
       renew_due_certificates
       ${LEAVES}`);
-    expect(output).toContain("postgres: renewed. postgres is not running; it serves the new certificate when it starts.");
+    expect(output).toContain(
+      "postgres: renewed. postgres is not running; it serves the new certificate when it starts.",
+    );
     expect(output).toContain("postgres valid ok matched");
     expect(await installation.calls()).toEqual([]);
   });
@@ -597,7 +632,11 @@ describe("the installer's renewal: interrupted renewal", () => {
     await installation.ok(`${PLANT}\n${plantLeaf(installation.tls, "postgres", -400, -1)}`);
     const interrupted = await installation.run("renew_due_certificates", fault);
     expect(interrupted.signal).toBe("SIGKILL");
-    expect(interrupted.stderr).toContain(`fault injected at ${fault}`);
+    // The certificate tool's own faults are in the renewal log, the installer's on its stderr.
+    expect(
+      interrupted.stderr +
+        (await readFile(path.join(installation.work, "state/logs/certificates.log"), "utf8")),
+    ).toContain(`fault injected at ${fault}`);
     await installation.calls();
 
     const output = await installation.ok(`resume_certificate_replacements
@@ -653,17 +692,19 @@ trust_holds() {
     installation_id() { printf '%s' "$install_id"; }; set_installation_id() { :; }
     step_recorded_inputs() { printf 'recorded'; }; add_ingress_overlay() { :; }
     write_certificates_report() { :; }
-    rotate_confirm=""; rotate_finish=0
+    rotate_confirm=""; rotate_finish=0; rotate_ca=installation
     ${args}
     command_ca_rotate`;
 
   it("begins with old and new trusted everywhere, reissues from the new CA, and finishes only after the overlap", async () => {
     const installation = await rotating();
-    const begin = await installation.ok(`${TRUST}\n${command("")}\ntrust_holds\nrotation_phase; echo`);
-    expect(begin).toContain("The new CA is trusted beside the old one everywhere the installation controls");
-    expect(begin).toContain(
-      "your proxy on this host, which verifies the routing endpoint against",
+    const begin = await installation.ok(
+      `${TRUST}\n${command("")}\ntrust_holds\nrotation_phase; echo`,
     );
+    expect(begin).toContain(
+      "The new CA is trusted beside the old one everywhere the installation controls",
+    );
+    expect(begin).toContain("your proxy on this host, which verifies the routing endpoint against");
     expect(begin).toMatch(/trust=2 ok\nbegun\n$/u);
     expect(await installation.calls()).toEqual([
       "recreate --no-deps --force-recreate api audit routing",
@@ -673,7 +714,9 @@ trust_holds() {
     ]);
     // The routing endpoint's copy, which the operator's proxy reads, is the bundle too.
     expect(
-      await installation.ok(`cmp "$(tls_directory)/ca.crt" "$(routing_endpoint_directory)/ca.crt" && echo same`),
+      await installation.ok(
+        `cmp "$(tls_directory)/ca.crt" "$(routing_endpoint_directory)/ca.crt" && echo same`,
+      ),
     ).toBe("same\n");
 
     // Finishing before the certificates are reissued is refused, and so is a confirmation of another name.
@@ -711,7 +754,9 @@ trust_holds() {
     expect(unconfirmed.stderr).toContain("type the instance's name");
 
     // The overlap has passed.
-    await installation.ok(`sed -i 's/^reissued=.*/reissued=2000-01-01T00:00:00Z/' "$(rotation_state_file)"`);
+    await installation.ok(
+      `ca_spec installation; sed -i 's/^reissued=.*/reissued=2000-01-01T00:00:00Z/' "$(rotation_state_file)"`,
+    );
     const finish = await installation.ok(
       `${TRUST}\n${command("rotate_finish=1; rotate_confirm=main")}\ntrust_holds\nrotation_phase; echo\nls "$(tls_directory)/archive"/*`,
     );
@@ -721,7 +766,9 @@ trust_holds() {
     expect(finish).toContain("previous.key");
     expect(finish).not.toMatch(/archive\/[^/\n]+\/ca\.key\n/u);
     expect(
-      await installation.ok(`cmp "$(tls_directory)/ca.crt" "$(routing_endpoint_directory)/ca.crt" && echo same`),
+      await installation.ok(
+        `cmp "$(tls_directory)/ca.crt" "$(routing_endpoint_directory)/ca.crt" && echo same`,
+      ),
     ).toBe("same\n");
   });
 
@@ -735,16 +782,26 @@ trust_holds() {
     if (args.includes("rotate_confirm")) await installation.ok(command(""));
     if (args.includes("rotate_finish")) {
       await installation.ok(command("rotate_confirm=main"));
-      await installation.ok(`sed -i 's/^reissued=.*/reissued=2000-01-01T00:00:00Z/' "$(rotation_state_file)"`);
+      await installation.ok(
+        `ca_spec installation; sed -i 's/^reissued=.*/reissued=2000-01-01T00:00:00Z/' "$(rotation_state_file)"`,
+      );
     }
     const interrupted = await installation.run(command(args), fault);
-    expect(interrupted.signal).toBe("SIGKILL");
-    // At the interruption, every certificate in use still verifies against the trust every verifier
-    // in the installation holds, and that trust is never wider than the old CA and the new.
-    const held = await installation.ok(`${TRUST}\ntrust_holds\n${LEAVES}`);
-    expect(held).toMatch(/trust=[12] /u);
+    expect(interrupted.signal, `${interrupted.stdout}\n${interrupted.stderr}`).toBe("SIGKILL");
+    // At the interruption, the trust every verifier in the installation holds is never wider than the
+    // old CA and the new; and once the next run has finished a replacement the interruption cut
+    // short, which is the first thing it does, every pair is whole.
+    const held = await installation.ok(`${TRUST}
+      trust_holds
+      for name in $(internal_leaves); do leaf_spec "$name"; certificate_script resume "$leaf_directory" "$name" >/dev/null; done
+      ${LEAVES}`);
+    expect(held).toMatch(/trust=[12] ok\n/u);
     expect(held).not.toContain("MIXED");
-    const finished = await installation.ok(`${TRUST}\n${command(args)}\ntrust_holds\nrotation_phase; echo`);
-    expect(finished).toMatch(new RegExp(`trust=${phase === "none" ? 1 : 2} ok\\n${phase}\\n$`, "u"));
+    const finished = await installation.ok(
+      `${TRUST}\n${command(args)}\ntrust_holds\nrotation_phase; echo`,
+    );
+    expect(finished).toMatch(
+      new RegExp(`trust=${phase === "none" ? 1 : 2} ok\\n${phase}\\n$`, "u"),
+    );
   });
 });

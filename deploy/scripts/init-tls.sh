@@ -37,6 +37,8 @@ esac
 
 # The uids the two images run their servers as: postgres:18.4-alpine3.24 (postgres) and
 # chrislusf/seaweedfs:4.28 (seaweed). Each server refuses or fails to read a key it cannot own.
+# How long a server certificate lasts at most; never past the CA's end (server-certificate.sh).
+SERVER_DAYS=825
 POSTGRES_UID=${EKKLESIA_POSTGRES_UID:-70}
 SEAWEED_UID=${EKKLESIA_SEAWEED_UID:-1000}
 
@@ -92,7 +94,7 @@ issue() {
 	fi
 	require_openssl
 	sh "$issuer" resume "$out" "$name" >/dev/null
-	sh "$issuer" stage "$out" "$out" "$name" "$2" "$name" "$name" >/dev/null
+	sh "$issuer" stage "$out" "$out" "$name" "$2" "$SERVER_DAYS" "$name" "$name" >/dev/null
 	sh "$issuer" commit "$out" "$name"
 	sh "$issuer" settle "$out" "$name"
 	note_created "$name.key"

@@ -2890,8 +2890,42 @@ leaf_hostnames() {
   fi
 }
 
-# leaf_spec <name>: where a leaf is, whose its key is, the service that serves it, and its names.
+# ca_spec <ca>: a CA the installer issues from and rotates, by name (ADR 0112 §8). Renewal and
+# rotation are generic over it: its directory (ca.key, ca.crt and, while it rotates, rotation/), what
+# messages call it, the common name of its next certificate, the names it is constrained to (none for
+# a CA only the installation's own services trust), how long its rotation keeps the old CA trusted, the
+# function that gives its trust to every verifier the installation controls, and the one that lists
+# its verifiers outside it. The installation CA is the only one today; the browser-facing site CA
+# (ADR 0112 §3a) joins it with its own.
+ca_spec() {
+  case "$1" in
+  installation)
+    ca_directory="$(tls_directory)"
+    ca_title="the installation CA"
+    ca_common_name="Ekklesia installation CA"
+    ca_permitted=()
+    ca_overlap_seconds=$ROTATION_OVERLAP_SECONDS
+    ca_publish=publish_installation_trust
+    ca_verifiers=installation_external_verifiers
+    ;;
+  *) die "ca_spec: no CA named $1." ;;
+  esac
+}
+
+# ca_leaves <ca>: the server certificates that CA signs, by name.
+ca_leaves() {
+  local name
+  for name in $(internal_leaves); do
+    leaf_spec "$name"
+    [[ "$leaf_ca" != "$1" ]] || printf '%s\n' "$name"
+  done
+}
+
+# leaf_spec <name>: the CA that signs a leaf and the longest it may last, where it is, whose its key
+# is, the service that serves it, and its names.
 leaf_spec() {
+  leaf_ca=installation
+  leaf_days=$SERVER_CERTIFICATE_DAYS
   case "$1" in
   postgres | object-storage)
     leaf_directory="$(tls_directory)"
@@ -2926,10 +2960,16 @@ certificate_script() {
 # leaf_check <name>: server-certificate.sh's `<state> <reason> <not before> <not after>` for it.
 leaf_check() {
   leaf_spec "$1"
-  certificate_script check "$(tls_directory)" "$leaf_directory" "$1" "${leaf_names[@]}"
+  ca_spec "$leaf_ca"
+  certificate_script check "$ca_directory" "$leaf_directory" "$1" "${leaf_names[@]}"
 }
 
-authority_check() { certificate_script authority "$(tls_directory)"; }
+# authority_check [ca]: server-certificate.sh's `<state> <reason> <not before> <not after> <count>`
+# for a CA, the installation CA unless another is named.
+authority_check() {
+  ca_spec "${1:-installation}"
+  certificate_script authority "$ca_directory"
+}
 
 # days_until <RFC 3339 time>: whole days from now, negative once it has passed.
 days_until() {
@@ -3069,10 +3109,11 @@ activate_leaf() {
 renew_leaf() {
   local name="$1" reason
   leaf_spec "$name"
-  if ! certificate_script stage "$(tls_directory)" "$leaf_directory" "$name" "$leaf_owner" "$leaf_common_name" \
-    "${leaf_names[@]}" >>"$(certificate_log)" 2>&1; then
+  ca_spec "$leaf_ca"
+  if ! certificate_script stage "$ca_directory" "$leaf_directory" "$name" "$leaf_owner" "$leaf_days" \
+    "$leaf_common_name" "${leaf_names[@]}" >>"$(certificate_log)" 2>&1; then
     reason=issue
-    [[ -f "$(tls_directory)/ca.key" ]] || reason=authority-key
+    [[ -f "$ca_directory/ca.key" ]] || reason="authority-key"
     note "${name}'s certificate could not be renewed: $(tail -n 1 -- "$(certificate_log)" | sed 's/^server-certificate: //') The certificate in use is unchanged."
     record_certificate_failure "$name" "$reason"
     return 1
@@ -3399,13 +3440,17 @@ database_ca_value() {
 
 readonly ROTATION_OVERLAP_SECONDS=86400
 
-rotation_directory() { printf '%s/rotation' "$(tls_directory)"; }
+# Rotation is generic over the CA (ca_spec): every function below takes the CA's name. The installation
+# CA is rotated by `ekklesia-install ca-rotate`.
+rotation_directory() { printf '%s/rotation' "$ca_directory"; }
 rotation_state_file() { printf '%s/state' "$(rotation_directory)"; }
 rotation_get() { marker_get "$(rotation_state_file)" "$1"; }
 
-# rotation_phase: none, begun, confirmed, reissued or finishing.
+# rotation_phase [ca]: none, begun, confirmed, reissued or finishing, for the installation CA unless
+# another is named.
 rotation_phase() {
   local phase
+  ca_spec "${1:-installation}"
   if [[ ! -d "$(rotation_directory)" ]]; then
     printf 'none'
     return 0
@@ -3426,7 +3471,8 @@ rotation_words() {
   esac
 }
 
-# write_rotation_state <phase>: the state file, with every recorded value kept and the phase set.
+# write_rotation_state <phase>: the state file of the CA ca_spec last named, with every recorded value
+# kept and the phase set.
 write_rotation_state() {
   local key value content=""
   for key in begun previous next reissued; do
@@ -3438,40 +3484,40 @@ write_rotation_state() {
   write_if_changed "$(rotation_state_file)" 600 root:root "$content"
 }
 
-# trust_copies: every file outside <tls> the installation keeps a copy of the trust bundle in, for a
-# verifier: the routes an operator's proxy reads (PROXY=existing), the routing endpoint's (PROXY=other).
-trust_copies() {
+# installation_trust_copies: every file outside <tls> the installation keeps a copy of the installation
+# CA's trust bundle in, for a verifier: the routes an operator's proxy reads (PROXY=existing), the
+# routing endpoint's (PROXY=other).
+installation_trust_copies() {
   case "${answers[PROXY]:-$(recorded_network proxy)}" in
   existing) [[ ! -f "$(routes_directory)/ca.crt" ]] || printf '%s\n' "$(routes_directory)/ca.crt" ;;
   other) [[ ! -f "$(routing_endpoint_directory)/ca.crt" ]] || printf '%s\n' "$(routing_endpoint_directory)/ca.crt" ;;
   esac
 }
 
-# external_verifiers: who outside the installation verifies it against the CA, one per line.
-external_verifiers() {
+# installation_external_verifiers: who outside the installation verifies it against the installation
+# CA, one per line.
+installation_external_verifiers() {
   case "${answers[PROXY]:-$(recorded_network proxy)}" in
   existing) printf 'your proxy, which verifies the installation against %s/ca.crt\n' "$(routes_directory)" ;;
   other) printf 'your proxy on this host, which verifies the routing endpoint against %s/ca.crt\n' "$(routing_endpoint_directory)" ;;
   esac
 }
 
-# publish_trust: tls/ca.crt as it now is, given to every verifier the installation controls, and the
-# services that read it restarted, then every server verified against it.
-publish_trust() {
-  local file key value content copy services=() service failed=""
+# publish_installation_trust: tls/ca.crt as it now is, given to every verifier the installation
+# controls, and the services that read it restarted, then every server verified against it.
+publish_installation_trust() {
+  local file value copy services=() service failed=""
   value="$(database_ca_value)"
   for file in ekklesia audit migrations; do
     file="$etc_directory/env/${file}.env"
     [[ -f "$file" ]] || continue
     [[ "$(env_get "$file" EKKLESIA_DATABASE_CA)" != "$value" ]] || continue
-    content="$(env_set EKKLESIA_DATABASE_CA "$value" <"$file")"
-    printf '%s\n' "$content" | write_file "$file" 600 root:root
+    env_set EKKLESIA_DATABASE_CA "$value" <"$file" | write_file "$file" 600 root:root
   done
-  content=""
   while IFS= read -r copy; do
     [[ -n "$copy" ]] || continue
     copy_if_changed "$(tls_directory)/ca.crt" "$copy" 644 root:root
-  done < <(trust_copies)
+  done < <(installation_trust_copies)
   fault_point ca-rotate published
   for service in api audit routing; do
     [[ "$service" != routing ]] || has_routing_service || continue
@@ -3481,19 +3527,20 @@ publish_trust() {
     compose_up ca-rotate --no-deps --force-recreate "${services[@]}" ||
       die "the services that verify against the installation CA (${services[*]}) did not become healthy again with the new trust; run ekklesia-install ca-rotate again. Nothing else was changed."
   fi
-  verify_all_served "$(tls_directory)/ca.crt" || failed=1
+  verify_all_served installation "$(tls_directory)/ca.crt" || failed=1
   [[ -z "$failed" ]] ||
     die "not every server verified by name and chain against the installation's trust; see $(certificate_log). Run ekklesia-install ca-rotate again once that is fixed."
 }
 
-# verify_all_served [CA file]: every running server serves its certificate, verified by name and chain.
+# verify_all_served <ca> [CA file]: every running server that CA signs serves its certificate,
+# verified by name and chain (against the CA file given, or its directory's ca.crt).
 verify_all_served() {
   local name status failed=0
-  for name in $(internal_leaves); do
+  for name in $(ca_leaves "$1"); do
     leaf_spec "$name"
     [[ -n "$(service_container "$leaf_service")" ]] || continue
     status=0
-    verify_served "$name" "${1-}" || status=$?
+    verify_served "$name" "${2-}" || status=$?
     case "$status" in
     0) say "    ${name}: verified by name and chain." ;;
     2) say "    ${name}: not verified now (the API is not running)." ;;
@@ -3509,89 +3556,99 @@ verify_all_served() {
 # bundle_of <certificate file>...: their certificates, in order, as one PEM file's content.
 bundle_of() { cat -- "$@"; }
 
+# rotation_begin <ca>: the new CA beside the old, and the bundle of both given to every verifier.
 rotation_begin() {
-  local tls rotation work line state signer_count
-  tls="$(tls_directory)"
+  local authority="$1" directory rotation work line state signer_count
+  ca_spec "$authority"
+  directory="$ca_directory"
   rotation="$(rotation_directory)"
-  work="${tls}/.rotation.installing"
+  work="${directory}/.rotation.installing"
   if [[ ! -d "$rotation" ]]; then
-    line="$(authority_check)"
+    line="$(authority_check "$authority")"
+    ca_spec "$authority"
     read -r state _ _ _ signer_count <<<"$line"
     [[ "$state" == valid ]] ||
-      die "the installation CA is not usable as it is (${line%% - *}), so a rotation cannot begin from it. Nothing was changed."
+      die "${ca_title} is not usable as it is (${line%% - *}), so a rotation cannot begin from it. Nothing was changed."
     [[ "$signer_count" == 1 ]] ||
-      die "${tls}/ca.crt holds ${signer_count} certificates, and no rotation is recorded as under way: restore it from a backup. Nothing was changed."
+      die "${directory}/ca.crt holds ${signer_count} certificates, and no rotation is recorded as under way: restore it from a backup. Nothing was changed."
     if [[ -e "$work" ]]; then
       [[ -d "$work" && ! -L "$work" ]] || die "${work} is not a directory this installer made."
       rm -rf -- "${work:?}"
     fi
     install -d -m 700 -o root -g root -- "$work"
     without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$work" \
-      "Ekklesia installation CA $(date -u +%Y-%m-%d)" >>"$(certificate_log)" 2>&1 || die "the new CA could not be made."
-    cp -- "$tls/ca.crt" "$work/previous.crt"
+      "${ca_common_name} $(date -u +%Y-%m-%d)" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
+      die "the new CA could not be made."
+    cp -- "$directory/ca.crt" "$work/previous.crt"
     {
       printf 'begun=%s\nprevious=%s\nnext=%s\nphase=begun\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         "$(certificate_fingerprint "$work/previous.crt")" "$(certificate_fingerprint "$work/ca.crt")"
     } | write_file "$work/state" 600 root:root
     sync -- "$work"/*
     mv -T -- "$work" "$rotation"
-    sync -- "$tls"
-    say "    A new installation CA is made, beside the one in use."
+    sync -- "$directory"
+    say "    A new CA is made, beside ${ca_title}."
   fi
   # The bundle: the old CA, then the new.
-  bundle_of "$rotation/previous.crt" "$rotation/ca.crt" >"$tls/ca.crt.bundle"
-  if ! cmp -s -- "$tls/ca.crt.bundle" "$tls/ca.crt"; then
-    write_file "$tls/ca.crt" 644 root:root <"$tls/ca.crt.bundle"
+  bundle_of "$rotation/previous.crt" "$rotation/ca.crt" >"$directory/ca.crt.bundle"
+  if ! cmp -s -- "$directory/ca.crt.bundle" "$directory/ca.crt"; then
+    write_file "$directory/ca.crt" 644 root:root <"$directory/ca.crt.bundle"
   fi
-  rm -f -- "$tls/ca.crt.bundle"
-  say "    The trust bundle, the old CA and the new, is in ${tls}/ca.crt; giving it to every verifier the installation controls."
-  publish_trust
+  rm -f -- "$directory/ca.crt.bundle"
+  say "    The trust bundle, the old CA and the new, is in ${directory}/ca.crt; giving it to every verifier the installation controls."
+  "$ca_publish"
   write_certificates_report
 }
 
+# rotation_reissue <ca>: the new CA signs, and every server certificate it signs is reissued from it.
 rotation_reissue() {
-  local tls rotation name state reason
-  tls="$(tls_directory)"
+  local authority="$1" directory rotation name state reason
+  ca_spec "$authority"
+  directory="$ca_directory"
   rotation="$(rotation_directory)"
-  [[ "$(rotation_phase)" == confirmed ]] || write_rotation_state confirmed
+  [[ "$(rotation_phase "$authority")" == confirmed ]] || write_rotation_state confirmed
   # The new CA's key signs from here on. The old key is kept, root-only, until the rotation is finished.
-  if [[ "$(openssl pkey -pubout -in "$tls/ca.key" 2>/dev/null)" != "$(openssl pkey -pubout -in "$rotation/ca.key" 2>/dev/null)" ]]; then
-    [[ -e "$rotation/previous.key" ]] || { ln -f -- "$tls/ca.key" "$rotation/previous.key" && sync -- "$rotation"; }
-    write_file "$tls/ca.key" 600 root:root <"$rotation/ca.key"
+  if [[ "$(openssl pkey -pubout -in "$directory/ca.key" 2>/dev/null)" != "$(openssl pkey -pubout -in "$rotation/ca.key" 2>/dev/null)" ]]; then
+    [[ -e "$rotation/previous.key" ]] || { ln -f -- "$directory/ca.key" "$rotation/previous.key" && sync -- "$rotation"; }
+    write_file "$directory/ca.key" 600 root:root <"$rotation/ca.key"
     say "    The new CA now signs."
   fi
   fault_point ca-rotate signer
-  for name in $(internal_leaves); do
+  for name in $(ca_leaves "$authority"); do
     read -r state reason _ <<<"$(leaf_check "$name")"
     [[ "$state" == due ]] || continue
     say "    ${name}: reissuing it from the new CA."
     renew_leaf "$name" ||
       die "${name} could not be reissued from the new CA; the rotation stays where it is, with the old CA still trusted. Fix what is reported above, and run ekklesia-install ca-rotate --confirm ${instance} again."
   done
-  for name in $(internal_leaves); do
+  for name in $(ca_leaves "$authority"); do
     read -r state reason _ <<<"$(leaf_check "$name")"
     [[ "$state" == valid ]] ||
       die "${name} is not issued by the new CA as it must be (${reason}); run ekklesia-install ca-rotate --confirm ${instance} again."
   done
-  verify_all_served "$rotation/ca.crt" ||
+  verify_all_served "$authority" "$rotation/ca.crt" ||
     die "not every server verifies by name and chain against the new CA alone; see $(certificate_log). Run ekklesia-install ca-rotate --confirm ${instance} again."
+  ca_spec "$authority"
   write_rotation_state reissued
 }
 
+# rotation_finish <ca>: the old CA leaves every bundle, and is archived, root-only.
 rotation_finish() {
-  local tls rotation archive destination
-  tls="$(tls_directory)"
+  local authority="$1" directory rotation archive destination
+  ca_spec "$authority"
+  directory="$ca_directory"
   rotation="$(rotation_directory)"
-  if [[ "$(rotation_phase)" != finishing ]]; then
+  if [[ "$(rotation_phase "$authority")" != finishing ]]; then
     write_rotation_state finishing
   fi
-  if ! cmp -s -- "$rotation/ca.crt" "$tls/ca.crt"; then
-    write_file "$tls/ca.crt" 644 root:root <"$rotation/ca.crt"
+  if ! cmp -s -- "$rotation/ca.crt" "$directory/ca.crt"; then
+    write_file "$directory/ca.crt" 644 root:root <"$rotation/ca.crt"
   fi
-  say "    The old CA leaves the trust bundle: ${tls}/ca.crt is the new CA alone."
-  publish_trust
+  say "    The old CA leaves the trust bundle: ${directory}/ca.crt is the new CA alone."
+  "$ca_publish"
   fault_point ca-rotate narrowed
-  archive="$tls/archive"
+  ca_spec "$authority"
+  archive="$directory/archive"
   [[ -d "$archive" ]] || install -d -m 700 -o root -g root -- "$archive"
   destination="${archive}/$(rotation_get begun | tr -d ':-')"
   [[ ! -e "$destination" ]] || destination+="-$(date -u +%s)"
@@ -3599,14 +3656,14 @@ rotation_finish() {
   rm -f -- "${rotation:?}/ca.key"
   chmod 700 "$rotation"
   mv -T -- "$rotation" "$destination"
-  sync -- "$tls" "$archive"
+  sync -- "$directory" "$archive"
   write_certificates_report
   say "    The old CA is archived, root-only, in ${destination}."
 }
 
-# command_ca_rotate: the attended rotation, phase by phase (above).
+# command_ca_rotate: the attended rotation of the CA rotate_ca names, phase by phase (above).
 command_ca_rotate() {
-  local phase reissued remaining verifier
+  local authority="$rotate_ca" phase reissued remaining verifier
   require_root
   take_lock
   set_installation_id "$(installation_id)"
@@ -3616,13 +3673,14 @@ command_ca_rotate() {
   add_ingress_overlay
   tls_acted=1
   resume_certificate_replacements
-  phase="$(rotation_phase)"
+  phase="$(rotation_phase "$authority")"
+  ca_spec "$authority"
   if [[ -n "$rotate_confirm" && "$rotate_confirm" != "$instance" ]]; then
     die "the name typed does not match the instance (${instance}); nothing was changed."
   fi
   if ((rotate_finish)); then
     case "$phase" in
-    none) die "no rotation of the installation CA is under way; nothing was changed." ;;
+    none) die "no rotation of ${ca_title} is under way; nothing was changed." ;;
     begun | confirmed) die "the rotation is not confirmed and reissued yet, so the old CA cannot leave the trust: confirm it first (ekklesia-install ca-rotate --confirm ${instance}). Nothing was changed." ;;
     esac
     [[ -n "$rotate_confirm" ]] ||
@@ -3630,30 +3688,31 @@ command_ca_rotate() {
     if [[ "$phase" == reissued ]]; then
       reissued="$(date -u -d "$(rotation_get reissued)" +%s 2>/dev/null)" || reissued=""
       [[ -n "$reissued" ]] || die "the rotation's record has no time of its reissue; run ekklesia-install ca-rotate --confirm ${instance} again."
-      remaining=$((reissued + ROTATION_OVERLAP_SECONDS - $(date -u +%s)))
+      remaining=$((reissued + ca_overlap_seconds - $(date -u +%s)))
       ((remaining <= 0)) ||
-        die "the old CA stays trusted for $((ROTATION_OVERLAP_SECONDS / 3600)) hours after the reissue, until $(date -u -d "@$((reissued + ROTATION_OVERLAP_SECONDS))" +%Y-%m-%dT%H:%M:%SZ). Finish it after that; nothing was changed."
+        die "the old CA stays trusted for $((ca_overlap_seconds / 3600)) hours after the reissue, until $(date -u -d "@$((reissued + ca_overlap_seconds))" +%Y-%m-%dT%H:%M:%SZ). Finish it after that; nothing was changed."
     fi
     say "Finishing the rotation of instance ${instance}'s CA."
-    rotation_finish
+    rotation_finish "$authority"
     say ""
     say "The rotation is finished. Every server certificate is the new CA's, and only the new CA is trusted."
     while IFS= read -r verifier; do
       [[ -z "$verifier" ]] || say "  ${verifier}: it may now drop the old CA, and must keep the new one."
-    done < <(external_verifiers)
+    done < <("$ca_verifiers")
     return 0
   fi
   if [[ -n "$rotate_confirm" ]]; then
     case "$phase" in
-    none) die "no rotation of the installation CA is under way to confirm: begin one with ekklesia-install ca-rotate. Nothing was changed." ;;
+    none) die "no rotation of ${ca_title} is under way to confirm: begin one with ekklesia-install ca-rotate. Nothing was changed." ;;
     reissued | finishing) die "this rotation is already confirmed and reissued; finish it with ekklesia-install ca-rotate --finish --confirm ${instance}." ;;
     esac
     say "Confirmed: every verifier outside the installation uses the trust bundle. Reissuing every server certificate from the new CA."
-    rotation_reissue
+    rotation_reissue "$authority"
+    ca_spec "$authority"
     reissued="$(date -u -d "$(rotation_get reissued)" +%s)"
     say ""
     say "Every server certificate is issued by the new CA, and verified by name and chain. The old CA stays trusted"
-    say "until $(date -u -d "@$((reissued + ROTATION_OVERLAP_SECONDS))" +%Y-%m-%dT%H:%M:%SZ) at least; after that, finish the rotation:"
+    say "until $(date -u -d "@$((reissued + ca_overlap_seconds))" +%Y-%m-%dT%H:%M:%SZ) at least; after that, finish the rotation:"
     say "  ekklesia-install ca-rotate --instance ${instance} --finish --confirm ${instance}"
     return 0
   fi
@@ -3661,16 +3720,17 @@ command_ca_rotate() {
   confirmed) die "this rotation was confirmed and is reissuing the server certificates: run ekklesia-install ca-rotate --confirm ${instance} again to finish that." ;;
   reissued | finishing) die "this rotation has reissued every server certificate: finish it with ekklesia-install ca-rotate --finish --confirm ${instance}." ;;
   esac
-  say "Beginning a rotation of instance ${instance}'s installation CA (ADR 0112 §8)."
-  rotation_begin
+  say "Beginning a rotation of instance ${instance}'s ${ca_title#the } (ADR 0112 §8)."
+  rotation_begin "$authority"
+  ca_spec "$authority"
   say ""
   say "The new CA is trusted beside the old one everywhere the installation controls, and every server still"
   say "verifies by name and chain. Before the certificates are reissued, give the bundle,"
-  say "$(tls_directory)/ca.crt, to every verifier outside the installation:"
-  if [[ -z "$(external_verifiers)" ]]; then
+  say "${ca_directory}/ca.crt, to every verifier outside the installation:"
+  if [[ -z "$("$ca_verifiers")" ]]; then
     say "  none: nothing outside this installation verifies it."
   else
-    while IFS= read -r verifier; do say "  ${verifier}"; done < <(external_verifiers)
+    while IFS= read -r verifier; do say "  ${verifier}"; done < <("$ca_verifiers")
   fi
   say "Then confirm that each of them uses it, by typing the instance's name:"
   say "  ekklesia-install ca-rotate --instance ${instance} --confirm ${instance}"
@@ -5193,6 +5253,7 @@ main() {
   maintenance_reissue=""
   rotate_confirm=""
   rotate_finish=0
+  rotate_ca=installation
   [[ "$command" != confirm ]] || confirm_subject=storage-encryption
   [[ "$command" != maintenance ]] || maintenance_subject=certificates
   while (($# > 0)); do
