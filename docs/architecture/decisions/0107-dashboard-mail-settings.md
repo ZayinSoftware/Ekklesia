@@ -1,6 +1,11 @@
 # 0107: Dashboard mail: one owner-held settings file, changed through a recorded transition, sent only when the records confirm it
 
-- Status: **Proposed** (2026-12-04), in the pull request for ADR 0102 slice S5a.
+- Status: **Accepted** (2026-12-06), at the maintainer's approval of the pull request that records
+  ADR 0102 slice S5 as complete. Proposed on 2026-12-04 in the pull request for slice S5a (PR #82).
+  - **Implemented** by ADR 0102's slice S5, complete on 2026-12-05, each part with `main`'s CI
+    passing at its merge: S5a, Core (PR #82, merged as `c63f114`); S5b, the API (PR #83, merged
+    as `63a0d51`); S5c, Settings → Email (PR #103, merged as `16e8f58`). 0102's status links the
+    runs.
   - It records the maintainer's S5 decisions of 2026-12-04: D1, D2, D4, D5 and D6 as recommended,
     the transition protocol (D3) with the maintainer's corrections, D7 option A and D8 option A, each
     with the maintainer's implementation requirements, and the three-pull-request structure (S5a
