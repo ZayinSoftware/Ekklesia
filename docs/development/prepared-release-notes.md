@@ -125,6 +125,19 @@ makes it a warning. **Acknowledgements made before this release have none, so su
 
 No migration, permission, or contract changes.
 
+## A restored database, checked against the anchors kept off the server (ADR 0102 §15, slice S7)
+
+**For operators:** `audit-verify --restore-check --anchors <files>` checks a restored database against
+the anchors you kept off the server and classifies the result as ADR 0102 §15's table does: by
+position against the restored head, `verified`, `expected-truncation` (links an anchor holds after
+the head, lost with the restore, while every link the database has agrees), `unanchored-tail`, or
+`stop`. Only the files given count as anchors: this server's own checkpoint file is left out. The
+report's last line is `Restore check: <result>`; it exits 0 to proceed and 1 to stop. Without the
+flag, `audit-verify` is unchanged. With backups configured, the weekly restore check now uses it
+against the anchors repository.
+
+No migration, permission, or contract changes.
+
 ## Permission review in Settings (Stage 2 task 19d, ADR 0097)
 
 **For administrators** (holders of `core.authorization.roles.manage`): **Settings → Roles & Access →

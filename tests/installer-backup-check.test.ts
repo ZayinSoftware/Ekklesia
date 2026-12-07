@@ -13,7 +13,8 @@ import { Installation, removeScratch } from "./backup-test-support.js";
  * - the tick: the backup first, then the check, one attempt a week, a failed check's exit status;
  * - the check's own record: passed, failed with why, a crashed check's leftovers, the last pass
  *   carried forward, and nothing left behind;
- * - the disposable PostgreSQL's Compose overlay, and the owner role read without its password.
+ * - the disposable PostgreSQL's Compose overlay, and the owner role read without its password;
+ * - the restored audit history, against copies read from the anchors repository (slice S7).
  *
  * The check itself, against a real repository and PostgreSQL, runs in scripts/test-backup-share-host.sh.
  */
@@ -303,12 +304,38 @@ describe("a check's own record", () => {
         recursive: true,
       },
     );
+    // Its anchors copies go with it, and are not named on their own.
+    await mkdir(
+      path.join(installation.work, "state", "backup-check", "20270530T043000Z-0badc0de.anchors"),
+    );
     const result = await installation.run(CHECK);
     expect(result.output).toContain(
       "removed what a crashed restore check left behind: 20270530T043000Z-0badc0de.",
     );
     expect((await status(installation)).left).toBe("20270530T043000Z-0badc0de");
     expect(await installation.exists("state/backup-check/20270530T043000Z-0badc0de")).toBe(false);
+    expect(await installation.exists("state/backup-check/20270530T043000Z-0badc0de.anchors")).toBe(
+      false,
+    );
+  });
+
+  it("records what the anchors showed, says it, and removes their copies", async () => {
+    const installation = await configured();
+    const result = await installation.run(
+      CHECK.replace(
+        "backup_check_run() { ",
+        'backup_check_run() { mkdir -p "$2.anchors"; printf expected-truncation >"$3.anchors"; ',
+      ),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `Restore check passed: run ${RUN}'s dump restores as the owner role, the migration plan against it is empty, and its audit history agrees with the anchors repository, which also holds what was written after it.`,
+    );
+    expect(await status(installation)).toMatchObject({
+      result: "passed",
+      anchors: "expected-truncation",
+    });
+    expect((await installation.run('ls -A "$WORK/state/backup-check"')).output).toBe("");
   });
 
   it("refuses without backups configured, and records nothing", async () => {
@@ -363,5 +390,159 @@ describe("the disposable PostgreSQL", () => {
     const refused = await installation.run("owner_role_and_database");
     expect(refused.code).not.toBe(0);
     expect(refused.output).not.toContain("pw");
+  });
+});
+
+describe("the restored audit history, against the anchors repository (ADR 0102 §14, §15; slice S7)", () => {
+  const RUN = "20270606T023000Z-0123abcd";
+  const NEWEST = "b".repeat(64);
+  const OLDER = "c".repeat(64);
+  const QUIESCED = "d".repeat(64);
+  // The anchors repository, with U′: snapshots listed oldest last, so the newest is chosen by time.
+  const listing = (...snapshots: readonly [string, string][]) =>
+    JSON.stringify(
+      snapshots.map(([time, id]) => ({
+        time,
+        tree: "e".repeat(64),
+        paths: ["/audit/checkpoints.json"],
+        hostname: "church-server",
+        tags: ["ekklesia-anchor"],
+        id,
+        short_id: id.slice(0, 8),
+      })),
+    );
+  const STUBS = [
+    'restic_run() { printf "restic %s\\n" "$*" >>"$WORK/calls"; case "$2" in snapshots) [[ -z "${LIST_FAILS-}" ]] && cat "$WORK/listing" ;; dump) [[ -f "$WORK/copy-$3" ]] && cat "$WORK/copy-$3" ;; esac; }',
+    // The check's migrate container: what it was given, and what it could read there.
+    'check_compose() { local mount; printf "compose %s\\n" "$*" >>"$WORK/calls"; mount="$(sed -n "s/.*--volume \\([^ ]*\\):\\/var\\/lib\\/ekklesia\\/restore-check:ro.*/\\1/p" <<<"$*")"; for file in "$mount"/*; do printf "given %s %s %s\\n" "${file##*/}" "$(stat -c %a "$file")" "$(cat "$file")" >>"$WORK/calls"; done; cat "$WORK/verify-output"; return "${VERIFY_STATUS:-0}"; }',
+  ].join("\n");
+  const CALL = `${STUBS}\nbackup_check_anchors 20270606T043000Z-00c0ffee ${RUN} "\${QUIESCED_COPY:--}" "$WORK/state/backup-check/x.anchors" "$WORK/result" && printf "RESULT=%s\\n" "$(cat "$WORK/result")"`;
+
+  async function anchored(
+    snapshots: readonly [string, string][],
+    output: readonly string[],
+  ): Promise<Installation> {
+    const installation = await Installation.create();
+    await writeFile(path.join(installation.work, "listing"), listing(...snapshots));
+    for (const [, id] of snapshots) {
+      await writeFile(path.join(installation.work, `copy-${id}`), `{"copy":"${id.slice(0, 4)}"}`);
+    }
+    await writeFile(path.join(installation.work, "verify-output"), `${output.join("\n")}\n`);
+    await mkdir(path.join(installation.work, "state", "backup-check"), { recursive: true });
+    return installation;
+  }
+
+  const truncation = [
+    "Security audit verification",
+    "  Restore classification: EXPECTED TRUNCATION. An anchor holds links 7 to 10, which the restored database lacks.",
+    "Restore check: expected-truncation",
+  ];
+
+  it("reads the newest copy with the anchors credential alone, and compares the restored history with it", async () => {
+    const installation = await anchored(
+      [
+        ["2027-06-06T02:25:00.5Z", OLDER],
+        ["2027-06-06T04:25:00.123456789Z", NEWEST],
+      ],
+      truncation,
+    );
+    const result = await installation.run(CALL);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("RESULT=expected-truncation");
+    expect(result.output).toContain(
+      `run ${RUN}'s audit history, against the newest copy from the anchors repository.`,
+    );
+    expect(result.output).toContain("    EXPECTED TRUNCATION. An anchor holds links 7 to 10");
+    const calls = await installation.lines("calls");
+    expect(calls).toEqual([
+      "restic anchors snapshots --json --host church-server --tag ekklesia-anchor",
+      `restic anchors dump ${NEWEST} /audit/checkpoints.json`,
+      `compose run --rm --no-deps -T --volume ${installation.work}/state/backup-check/x.anchors:/var/lib/ekklesia/restore-check:ro migrate node core/dist/cli/audit-verify.js --restore-check --anchors /var/lib/ekklesia/restore-check/${NEWEST.slice(0, 12)}.json`,
+      `given ${NEWEST.slice(0, 12)}.json 644 {"copy":"bbbb"}`,
+    ]);
+  });
+
+  it("adds the copy a quiesced run took with it, once", async () => {
+    const installation = await anchored(
+      [
+        ["2027-06-06T02:30:10Z", QUIESCED],
+        ["2027-06-06T04:25:00Z", NEWEST],
+      ],
+      ["  Restore classification: VERIFIED. The anchors given agree.", "Restore check: verified"],
+    );
+    const result = await installation.run(`QUIESCED_COPY=${QUIESCED}\n${CALL}`);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("RESULT=verified");
+    expect(result.output).toContain("against 2 copies from the anchors repository");
+    const calls = await installation.lines("calls");
+    expect(calls.filter((call) => call.startsWith("restic anchors dump"))).toEqual([
+      `restic anchors dump ${NEWEST} /audit/checkpoints.json`,
+      `restic anchors dump ${QUIESCED} /audit/checkpoints.json`,
+    ]);
+    expect(calls.find((call) => call.startsWith("compose"))).toContain(
+      `--anchors /var/lib/ekklesia/restore-check/${NEWEST.slice(0, 12)}.json /var/lib/ekklesia/restore-check/${QUIESCED.slice(0, 12)}.json`,
+    );
+    // The quiesced run's copy is the newest: read once.
+    const same = await anchored([["2027-06-06T02:30:10Z", QUIESCED]], truncation);
+    expect((await same.run(`QUIESCED_COPY=${QUIESCED}\n${CALL}`)).code).toBe(0);
+    expect(
+      (await same.lines("calls")).filter((call) => call.startsWith("restic anchors dump")),
+    ).toHaveLength(1);
+  });
+
+  it("compares nothing before the repository holds a copy, and says so", async () => {
+    const installation = await anchored([], truncation);
+    const result = await installation.run(CALL);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("RESULT=none");
+    expect(result.output).toContain("the anchors repository holds no copy yet");
+    expect(await installation.lines("calls")).toEqual([
+      "restic anchors snapshots --json --host church-server --tag ekklesia-anchor",
+    ]);
+  });
+
+  it("fails the check on a stop, with the reasons the comparison gave", async () => {
+    const installation = await anchored(
+      [["2027-06-06T04:25:00Z", NEWEST]],
+      [
+        "Security audit verification",
+        "  Restore classification: STOP. The restore must not proceed, and stays isolated:",
+        "    1 checkpoint(s) in bbbbbbbbbbbb.json disagree with the restored database at or before sequence 6, its head: the restored history is not the history the anchor saw.",
+        "Restore check: stop",
+      ],
+    );
+    const result = await installation.run(`VERIFY_STATUS=1\n${CALL}`);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(
+      `run ${RUN}'s audit history does not agree with the anchors repository: 1 checkpoint(s) in bbbbbbbbbbbb.json disagree with the restored database at or before sequence 6, its head: the restored history is not the history the anchor saw. (check 20270606T043000Z-00c0ffee).`,
+    );
+    expect(await installation.exists("result")).toBe(false);
+  });
+
+  it("fails the check when the comparison could not run, or the repository could not be read", async () => {
+    // A status and a result that do not go together: never read as a pass.
+    for (const [status, output] of [
+      ["0", ["Restore check: stop"]],
+      ["1", ["Restore check: verified"]],
+      ["2", ["The security audit could not be verified."]],
+      ["0", ["Security audit verification"]],
+    ] as const) {
+      const installation = await anchored([["2027-06-06T04:25:00Z", NEWEST]], output);
+      const result = await installation.run(`VERIFY_STATUS=${status}\n${CALL}`);
+      expect(result.code, `${status} ${output.join(" ")}`).not.toBe(0);
+      expect(result.output).toContain(
+        `run ${RUN}'s audit history could not be compared with the anchors repository`,
+      );
+    }
+    const unread = await anchored([["2027-06-06T04:25:00Z", NEWEST]], truncation);
+    const listed = await unread.run(`LIST_FAILS=1\n${CALL}`);
+    expect(listed.code).not.toBe(0);
+    expect(listed.output).toContain("the anchors repository could not be read");
+    const missing = await anchored([["2027-06-06T04:25:00Z", NEWEST]], truncation);
+    const dumped = await missing.run(`QUIESCED_COPY=${QUIESCED}\n${CALL}`);
+    expect(dumped.code).not.toBe(0);
+    expect(dumped.output).toContain(
+      `copy ${QUIESCED.slice(0, 12)} could not be read from the anchors repository`,
+    );
   });
 });

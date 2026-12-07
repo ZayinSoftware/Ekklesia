@@ -58,7 +58,9 @@
 #      healthy;
 #  12. off-host anchors (slice S7): the installer's timer pair, every 5 minutes, on real systemd; a
 #      quiesced run copies the checkpoint file it is taken at and names the copy; a tick copies the
-#      file as it is, with its public key, read back with R′, and nothing when it is unchanged;
+#      file as it is, with its public key, read back with R′, and nothing when it is unchanged; the
+#      weekly check compares the restored audit history with the anchors repository: *verified* when
+#      nothing was checkpointed after the quiesced run, the expected *truncation* once something was;
 #  11. attended pruning (decision B4, slice S6c): with R typed and the instance's name confirmed,
 #      restic on the data repository directly on the share removes every run but the newest complete
 #      one, whole, and the incomplete ones, prunes and checks; a snapshot that belongs to no run is
@@ -653,8 +655,11 @@ output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&
   fail "the restore check failed: ${output}"
 grep -qx 'result=passed' "$check_status" && grep -qx "run=${ticked}" "$check_status" ||
   fail "the restore check is not recorded as passed for the newest complete run: $(cat "$check_status")"
-[[ "$output" == *"Restore check passed: run ${ticked}'s dump restores as the owner role, and the migration plan against it is empty."* ]] ||
+[[ "$output" == *"Restore check passed: run ${ticked}'s dump restores as the owner role, the migration plan against it is empty."* ]] ||
   fail "the restore check did not say what it proved: ${output}"
+# No audit worker has run yet, so the anchors repository holds no copy to compare with.
+grep -qx 'anchors=none' "$check_status" && [[ "$output" == *"the anchors repository holds no copy yet"* ]] ||
+  fail "the restore check compared the audit history with an anchors repository that holds nothing: $(cat "$check_status")"
 [[ "$(sed -n 's/^last-pass=//p' "$check_status")" == "$(sed -n 's/^check=//p' "$check_status") "*" ${ticked}" ]] ||
   fail "the passing check is not the last pass."
 check_label=label=com.docker.compose.project=ekklesia-service_check
@@ -828,6 +833,48 @@ if [[ "$(sed -n 's/^digest=//p' "$anchors_status")" == "$copied_digest" ]]; then
   umount -- "$work/read-only"
 fi
 pass "the quiesced run's anchors copy is the checkpoint file it was taken at; a tick copies the file as it is, with its public key, and nothing when it is unchanged"
+
+# S7's acceptance: after a restore, the audit history checked against the anchors is *verified* when
+# nothing was checkpointed after the backup, and the expected *truncation* when something was. The
+# weekly check restores the newest complete run, section 10's quiesced one (section 11 kept it), and
+# compares it with the anchors repository's newest copy and the run's own.
+quiesced_digest="$(jq -r '.auditCheckpoints' "$work/quiesced.json")"
+expected=verified
+[[ "$(sed -n 's/^digest=//p' "$anchors_status")" == "$quiesced_digest" ]] || expected=expected-truncation
+output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
+  fail "the restore check against the anchors failed: ${output}"
+grep -qx "run=${quiesced_run}" "$check_status" && grep -qx "anchors=${expected}" "$check_status" ||
+  fail "the restore check did not find the quiesced run ${expected} by the anchors: $(cat "$check_status")"
+if [[ "$expected" == verified ]]; then
+  [[ "$output" == *"VERIFIED. The anchors given agree with every link through sequence"* &&
+    "$output" == *"and the anchors repository verifies its audit history."* ]] ||
+    fail "the restore check did not say the anchors verify the quiesced run: ${output}"
+  # Something written after the backup: an export records itself. Sealed by the API within seconds,
+  # it is checkpointed when the audit worker stops or starts; the next tick copies the new file.
+  installer service //127.0.0.1/backups "${installation}
+    compose run --rm --no-deps -T migrate node core/dist/cli/audit-export.js --out - --operator host-test >/dev/null" \
+    >/dev/null 2>&1 || fail "an audit export could not be made after the quiesced run."
+  for attempt in $(seq 1 12); do
+    sleep 5
+    ((attempt % 3 != 0)) || docker restart "$(service_container audit)" >/dev/null
+    [[ "sha256:$(sha256sum <"$checkpoints" | cut -c1-64)" != "$quiesced_digest" ]] && break
+  done
+  [[ "sha256:$(sha256sum <"$checkpoints" | cut -c1-64)" != "$quiesced_digest" ]] ||
+    fail "the audit worker checkpointed nothing written after the quiesced run."
+  bash "$installer" maintenance anchors --answers "$work/service.answers" >/dev/null 2>&1 ||
+    fail "the tick after the new checkpoint failed."
+  [[ "$(sed -n 's/^digest=//p' "$anchors_status")" != "$quiesced_digest" ]] ||
+    fail "the tick did not copy the new checkpoint file."
+  output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
+    fail "the restore check after the new checkpoint failed: ${output}"
+  grep -qx "run=${quiesced_run}" "$check_status" && grep -qx 'anchors=expected-truncation' "$check_status" ||
+    fail "the restore check did not find the expected truncation: $(cat "$check_status")"
+fi
+[[ "$output" == *"EXPECTED TRUNCATION. An anchor holds links "*", which the restored database lacks"* &&
+  "$output" == *"and its audit history agrees with the anchors repository, which also holds what was written after it."* ]] ||
+  fail "the restore check did not name the range the restore lost: ${output}"
+[[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the check left its anchors copies behind."
+pass "the weekly check verifies the quiesced run by the anchors, and, once something is checkpointed after it, finds the expected truncation and names its range"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do

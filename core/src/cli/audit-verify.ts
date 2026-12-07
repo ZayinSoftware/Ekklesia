@@ -1,13 +1,15 @@
 import { pathToFileURL } from "node:url";
 import type { Pool } from "pg";
+import { recordSecurityAuditAnchorGap } from "../audit/checkpointer.js";
+import { readSecurityAuditHostEvidence, SECURITY_AUDIT_DIR_ENV } from "../audit/host-evidence.js";
 import {
+  classifySecurityAuditRestore,
+  formatSecurityAuditRestoreCheck,
   isSecurityAuditError,
   recordSecurityAuditVerificationFailure,
   type SecurityAuditVerification,
   verifySecurityAudit,
 } from "../audit/index.js";
-import { recordSecurityAuditAnchorGap } from "../audit/checkpointer.js";
-import { readSecurityAuditHostEvidence, SECURITY_AUDIT_DIR_ENV } from "../audit/host-evidence.js";
 import { loadSuppliedEvidence } from "../audit/supplied-evidence.js";
 import { createValidatedPostgresPool } from "../database/index.js";
 import { loadHostConfiguration } from "../host/index.js";
@@ -39,6 +41,14 @@ import { resolveExecutableDatabaseTransport } from "./database-transport-environ
  * anchor reaching beyond the database's head writes `audit.restore.detected` once. Neither stops the
  * platform: the evidence must be preserved, not overwritten (ADR 0080 §6). A successful verification
  * writes nothing.
+ *
+ * **`--restore-check`** (ADR 0102 §15, steps 6 and 7; the weekly restore check, slice S7): a restored
+ * database, checked against the anchors kept off the server. Only the `--anchors` files count as
+ * anchors: this server's checkpoint file and retained files are left out, so the result says what the
+ * off-host evidence shows. Its public key file is still trusted. The report closes with §15's
+ * classification (`classifySecurityAuditRestore`), its last line `Restore check: <result>`, and the
+ * exit status is the classification's: 0 to proceed (`verified`, `expected-truncation`,
+ * `unanchored-tail`), 1 to stop. It records what a verification records.
  */
 
 async function recordFailure(pool: Pool, result: SecurityAuditVerification): Promise<void> {
@@ -89,12 +99,13 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   try {
     parsed = parseAuditArguments(argv, {
       multi: ["--anchors", "--public-key", "--trusted-key"],
+      booleans: ["--restore-check"],
     });
   } catch (error) {
     if (error instanceof AuditCommandUsageError) {
       console.error(error.message);
       console.error(
-        "Usage: pnpm audit:verify [-- --anchors <file>… --public-key <file>… --trusted-key <fingerprint>…]",
+        "Usage: pnpm audit:verify [-- [--restore-check] --anchors <file>… --public-key <file>… --trusted-key <fingerprint>…]",
       );
       process.exitCode = 64;
       return;
@@ -107,6 +118,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     process.exitCode = 1;
     return;
   }
+  const restoreCheck = parsed.booleans.has("--restore-check");
   const host = await readSecurityAuditHostEvidence(loadHostConfiguration(process.env).audit);
   const supplied = await loadSuppliedEvidence({
     anchorPaths: parsed.values.get("--anchors") ?? [],
@@ -122,7 +134,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   });
   try {
     const result = await verifySecurityAudit(pool, {
-      anchors: [...host.anchors, ...supplied.anchors],
+      anchors: restoreCheck ? supplied.anchors : [...host.anchors, ...supplied.anchors],
       trustedKeys: [...host.trustedKeys, ...supplied.trustedKeys],
       trustedFingerprints: supplied.trustedFingerprints,
     });
@@ -139,10 +151,20 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       console.log(`  Not used: this server's public key file (${host.publicKey.code}).`);
     }
     await recordGaps(pool, result);
-    if (securityAuditVerificationFailed(result) || supplied.problems.length > 0) {
-      if (securityAuditVerificationFailed(result)) {
-        await recordFailure(pool, result);
+    if (securityAuditVerificationFailed(result)) {
+      await recordFailure(pool, result);
+    }
+    if (restoreCheck) {
+      const check = classifySecurityAuditRestore(result, {
+        integrityOk: result.integrity.ok,
+        legacyNotImported: result.legacyNotImported,
+        unusableEvidence: supplied.problems.length,
+      });
+      for (const line of formatSecurityAuditRestoreCheck(check)) {
+        console.log(line);
       }
+      process.exitCode = check.result === "stop" ? 1 : 0;
+    } else if (securityAuditVerificationFailed(result) || supplied.problems.length > 0) {
       process.exitCode = 1;
     }
   } finally {
