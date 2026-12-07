@@ -598,7 +598,9 @@ against the evidence, and the record resolves nothing until every check passes:
   verifier reaches only Sigstore's TUF origin (ADR 0115).
 - Both are read from `main` only, never from the kept copy or a draft, so deleting the draft changes
   nothing about the record.
-- The manifest's packages are the recorded version, and each one on npm has the sha512 it names.
+- The manifest's packages are the recorded version, and each one is on npm with the sha512 it
+  names. A package that npm no longer lists, or lists with no sha512, is no evidence: the record
+  resolves nothing.
 - No published release names the tag. If one appears, every run stops until the maintainer has
   looked at it.
 

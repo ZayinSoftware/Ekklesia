@@ -680,26 +680,34 @@ export async function unavailableProblems(
       problems.push(`${where}, but ${bundlePath} authorizes another release manifest.`);
       continue;
     }
-    let packages: readonly { name: string; version: string; integrity: string }[] = [];
+    // The authorization was signed only once the whole train was on npm: each package it names
+    // must be there still, with exactly the sha512 it names. One that is missing, or whose sha512
+    // the registry does not state, resolves nothing (§20; reviewer rules §4.8).
+    let packages: readonly { name?: unknown; version?: unknown; integrity?: unknown }[];
     try {
-      packages =
-        (
-          JSON.parse(Buffer.from(manifest).toString("utf8")) as {
-            packages?: { name: string; version: string; integrity: string }[];
-          }
-        ).packages ?? [];
+      const parsed = JSON.parse(Buffer.from(manifest).toString("utf8")) as { packages?: unknown };
+      if (!Array.isArray(parsed.packages)) throw new Error("no packages");
+      packages = parsed.packages as { name?: unknown; version?: unknown; integrity?: unknown }[];
     } catch {
-      packages = [];
+      problems.push(`${where}, but its release manifest's packages cannot be read.`);
+      continue;
     }
     for (const entry of packages) {
+      const name = String(entry.name);
       if (entry.version !== version) {
-        problems.push(`${where}, but its release manifest names ${entry.name}@${entry.version}.`);
+        problems.push(`${where}, but its release manifest names ${name}@${String(entry.version)}.`);
         continue;
       }
-      const published = registry.integrity[entry.name]?.[version];
-      if (published !== undefined && published !== entry.integrity) {
+      if (!(registry.versions[name] ?? []).includes(version)) {
         problems.push(
-          `${where}, but ${entry.name}@${version} on npm is not the package its authorization names.`,
+          `${where}, but ${name}@${version}, which its authorization names, is not on npm, so it resolves nothing.`,
+        );
+        continue;
+      }
+      const published = registry.integrity[name]?.[version];
+      if (published === undefined || published === "" || published !== entry.integrity) {
+        problems.push(
+          `${where}, but ${name}@${version} on npm is not the package its authorization names.`,
         );
       }
     }

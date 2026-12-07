@@ -2850,6 +2850,39 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     ).toEqual([]);
   });
 
+  it("resolves nothing, and abandons nothing, while npm lacks a package its authorization names (§20)", async () => {
+    const { main, prepared } = await recordedUnavailable();
+    const [first] = prepared.manifest.packages;
+    const name = first?.name as string;
+    const drafts = draftsFor("v0.2.11");
+    expect(drafts.length).toBeGreaterThan(0);
+    // One authorized package's version gone from npm's record: there is nothing to check it against.
+    const entry = bench.registry.packages.get(name);
+    if (entry === undefined) throw new Error(`${name} is not on the stand-in registry`);
+    const integrity = entry.versions["0.2.11"] as string;
+    delete entry.versions["0.2.11"];
+    const gone = new RegExp(
+      `records 0\\.2\\.11 as unavailable, but ${name.replace("/", "\\/")}@0\\.2\\.11, which its authorization names, is not on npm, so it resolves nothing`,
+      "u",
+    );
+    expect(
+      await refusal(planRelease(env(verifying), input({ sha: main, version: "0.2.12" }))),
+    ).toMatch(gone);
+    expect(await refusal(abandonRelease(appEnv(verifying), "0.2.11", ACTORS))).toMatch(gone);
+    expect(draftsFor("v0.2.11")).toEqual(drafts);
+    // Listed with no sha512: no evidence either.
+    entry.versions["0.2.11"] = "";
+    expect(await refusal(abandonRelease(appEnv(verifying), "0.2.11", ACTORS))).toMatch(
+      /on npm is not the package its authorization names/u,
+    );
+    expect(draftsFor("v0.2.11")).toEqual(drafts);
+    // Its own bytes again: the record resolves the version.
+    entry.versions["0.2.11"] = integrity;
+    expect(
+      (await planRelease(env(verifying), input({ sha: main, version: "0.2.12" }))).version,
+    ).toBe("0.2.12");
+  });
+
   it("checks an unavailable record against npm and a release someone published", async () => {
     const { bundle, prepared, sealed } = await recordedUnavailable();
     const record = unfinishedReleasesFromFile(
@@ -2875,6 +2908,28 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(await unavailableProblems(env(verifying), record, other, readMain)).toEqual([
       `.github/unfinished-releases.txt records 0.2.11 as unavailable, but ${first?.name}@0.2.11 on npm is not the package its authorization names.`,
     ]);
+    // A package whose version npm no longer lists, or lists with no sha512: no evidence, no match.
+    const missing = {
+      ...registry,
+      versions: { ...registry.versions, [first?.name as string]: [] },
+      integrity: { ...registry.integrity, [first?.name as string]: {} },
+    };
+    expect(await unavailableProblems(env(verifying), record, missing, readMain)).toEqual([
+      `.github/unfinished-releases.txt records 0.2.11 as unavailable, but ${first?.name}@0.2.11, which its authorization names, is not on npm, so it resolves nothing.`,
+    ]);
+    const unstated = {
+      ...registry,
+      integrity: { ...registry.integrity, [first?.name as string]: { "0.2.11": "" } },
+    };
+    expect(await unavailableProblems(env(verifying), record, unstated, readMain)).toEqual([
+      `.github/unfinished-releases.txt records 0.2.11 as unavailable, but ${first?.name}@0.2.11 on npm is not the package its authorization names.`,
+    ]);
+    // A release manifest on main whose packages cannot be read checks nothing, so it resolves nothing.
+    const unreadable = async (file: string) =>
+      file === recordedManifestPath("0.2.11") ? new Uint8Array() : readMain(file);
+    expect(
+      (await unavailableProblems(env(verifying), record, registry, unreadable)).length,
+    ).toBeGreaterThan(0);
     // A published release of the version: looked at before anything runs.
     const published = {
       assets: [],
