@@ -2881,12 +2881,16 @@ internal_leaves() {
   if has_routing_service; then printf '%s\n' routing; fi
 }
 
-# leaf_hostnames: the routing certificate's names: the installation's host names.
+# leaf_hostnames: the routing certificate's names: the installation's host names, as recorded right
+# after the directories step (claim_hostnames), so every command reads the same ones. An install run
+# never changes them.
 leaf_hostnames() {
-  if [[ -n "${answers[HOSTNAME]:-}" ]]; then
-    installation_hostnames
+  local recorded
+  recorded="$(recorded_network hostnames)"
+  if [[ -n "$recorded" ]]; then
+    tr ' ' '\n' <<<"$recorded" | sed '/^$/d'
   else
-    recorded_network hostnames | tr ' ' '\n' | sed '/^$/d'
+    installation_hostnames
   fi
 }
 

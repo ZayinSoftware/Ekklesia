@@ -82,7 +82,7 @@ tree)
   for file in "${inspected[@]:1}"; do
     [[ -f "$directory/$file" ]] || continue
     printf '%s  %s, without its time\n' \
-      "$(jq -S 'del(.storageEncryption.detectedAt)' "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
+      "$(jq -S 'del(.storageEncryption.detectedAt, .certificates.inspectedAt)' "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
   done
   ;;
 
@@ -514,6 +514,66 @@ before-the-report)
   rm -f -- "$state/report/installation-report.json" "$state/storage-encryption.inspection"
   rmdir -- "$state/report"
   echo "ok   the installation now looks as one made before the report"
+  ;;
+
+# plant-leaf <CA directory> <leaf directory> <name> <owner uid> <from days> <to days> <host name>...:
+# TEST-ONLY (ADR 0112 §9). A new key and a server certificate from that CA with the dates given, in days
+# from now, negative in the past: the suite's only source of an expired or nearly expired certificate.
+# No answer or setting of the installer can make one.
+plant-leaf)
+  ca="$1" directory="$2" name="$3" owner="$4" from="$5" to="$6"
+  shift 6
+  work="$(mktemp -d)"
+  sans=""
+  for host_name in "$@"; do sans="${sans:+${sans},}DNS:${host_name}"; done
+  mkdir -p "$work/new"
+  : >"$work/index"
+  echo 1000 >"$work/serial"
+  cat >"$work/conf" <<CONF
+[ ca ]
+default_ca = local
+[ local ]
+database = $work/index
+new_certs_dir = $work/new
+serial = $work/serial
+default_md = sha256
+policy = any
+unique_subject = no
+email_in_dn = no
+[ any ]
+commonName = supplied
+[ leaf ]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+subjectAltName = $sans
+CONF
+  openssl ecparam -name prime256v1 -genkey -noout -out "$work/key"
+  openssl req -new -key "$work/key" -subj "/CN=${name}" -out "$work/request" 2>/dev/null
+  openssl ca -batch -config "$work/conf" -cert "$ca/ca.crt" -keyfile "$ca/ca.key" -notext -extensions leaf \
+    -startdate "$(date -u -d "${from} days" +%Y%m%d%H%M%SZ)" -enddate "$(date -u -d "${to} days" +%Y%m%d%H%M%SZ)" \
+    -in "$work/request" -out "$work/certificate" 2>/dev/null || fail "the TEST-ONLY certificate for ${name} could not be made."
+  chown "${owner}:${owner}" "$work/key"
+  chmod 600 "$work/key"
+  chmod 644 "$work/certificate"
+  mv -f "$work/key" "$directory/${name}.key"
+  mv -f "$work/certificate" "$directory/${name}.crt"
+  rm -rf -- "${work:?}"
+  echo "ok   ${name}: a TEST-ONLY certificate from ${from} to ${to} days from now"
+  ;;
+
+# leaf-state <CA directory> <leaf directory> <name> <host name>...: the certificate's state and reason
+# (server-certificate.sh check), and whether its key and certificate are one pair: `matched` or `mixed`.
+leaf-state)
+  ca="$1" directory="$2" name="$3"
+  shift 3
+  read -r state reason _ < <(sh deploy/scripts/server-certificate.sh check "$ca" "$directory" "$name" "$@")
+  pair=mixed
+  [[ "$(openssl x509 -noout -pubkey -in "$directory/${name}.crt" 2>/dev/null)" != \
+    "$(openssl pkey -pubout -in "$directory/${name}.key" 2>/dev/null)" ]] || pair=matched
+  echo "${state} ${reason} ${pair}"
   ;;
 
 # limits <instance> <service> <memory bytes> <nano CPUs>: the running container's limits.

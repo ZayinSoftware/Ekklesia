@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   CERTIFICATE_AUTHORITY_FAILURE_DAYS,
   CERTIFICATE_AUTHORITY_WARNING_DAYS,
@@ -361,5 +366,77 @@ describe("certificates.internal", () => {
     );
     const result = certificatesCheck(reading, NOW);
     expect(JSON.stringify(result)).not.toContain("/srv/secret");
+  });
+});
+
+describe("the section the installer writes (deploy/ekklesia-install)", () => {
+  const deploy = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../deploy");
+  let directory: string | undefined;
+  afterEach(async () => {
+    if (directory !== undefined) await rm(directory, { force: true, recursive: true });
+    directory = undefined;
+  });
+
+  /** A TLS directory made by init-tls.sh, changed by `setup`, then the installer's own
+   * `report_content` for it, as Doctor reads it. */
+  async function written(setup: string, proxy = "same-origin"): Promise<InstallationReportReading> {
+    directory = await mkdtemp(path.join(tmpdir(), "certificates-section-"));
+    const lines = (await readFile(path.join(deploy, "ekklesia-install"), "utf8")).split("\n");
+    while (lines.at(-1) === "") lines.pop();
+    expect(lines.at(-1)).toBe('main "$@"');
+    await writeFile(path.join(directory, "installer.sh"), `${lines.slice(0, -1).join("\n")}\n`);
+    for (const script of ["init-tls.sh", "server-certificate.sh"]) {
+      await copyFile(path.join(deploy, "scripts", script), path.join(directory, script));
+    }
+    const script = `
+source "$1/installer.sh"
+etc_directory="$1/etc"; state_directory="$1/state"; scripts_directory="$1"; instance=main
+exec {operator_input}</dev/null
+chown() { :; }
+answers[PROXY]=${proxy}; answers[HOSTNAME]=church.example
+installation_hostnames() { printf 'church.example\\n'; }
+mkdir -p "$state_directory/logs"
+sh "$1/init-tls.sh" "$(tls_directory)" >/dev/null 2>&1 || [ $? -eq 77 ]
+${setup}
+report_content '{"format":"ekklesia-installation-report","version":1}'`;
+    const output = execFileSync("bash", ["-c", script, "bash", directory], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    });
+    return parseInstallationReport(JSON.parse(output));
+  }
+
+  it("is read by Doctor's own parser, and passes on a new installation", async () => {
+    const reading = await written(":");
+    expect(reading.kind).toBe("read");
+    const report = (reading as Extract<InstallationReportReading, { kind: "read" }>).report;
+    expect(report.certificates?.authority).toMatchObject({ state: "valid", rotation: "none" });
+    expect(report.certificates?.servers.map((entry) => [entry.id, entry.state])).toEqual([
+      ["postgres", "valid"],
+      ["object-storage", "valid"],
+    ]);
+    expect(certificatesCheck(reading).status).toBe("pass");
+  });
+
+  it("carries a CA kept off the server, damaged material, the routing service's and a failed renewal", async () => {
+    const reading = await written(
+      `mkdir -p "$(routing_directory)"
+       rm "$(tls_directory)/object-storage.crt"
+       record_certificate_failure postgres refused
+       mv "$(tls_directory)/ca.key" "$1/ca.key.offline"`,
+      "other",
+    );
+    expect(reading.kind).toBe("read");
+    const report = (reading as Extract<InstallationReportReading, { kind: "read" }>).report;
+    expect(report.certificates).toMatchObject({
+      authority: { state: "keyless", reason: "missing-key", rotation: "none" },
+      servers: [
+        { id: "postgres", state: "valid" },
+        { id: "object-storage", state: "damaged", reason: "missing-certificate" },
+        { id: "routing", state: "damaged", reason: "missing-key" },
+      ],
+      renewalFailure: { id: "postgres", reason: "refused" },
+    });
+    expect(certificatesCheck(reading).status).toBe("failure");
   });
 });

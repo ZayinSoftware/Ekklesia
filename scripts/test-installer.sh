@@ -895,6 +895,169 @@ installer h-omitted 0 install --answers "${stage}/answers/h-omitted.env"
 expect_output "omitted networking" "Local readiness: verified through the routing endpoint."
 pass "an install run never changes an installation's routing group; omitted, its recorded one is used"
 
+# --- Internal certificates (ADR 0112 §8) ---------------------------------------------------------
+# On H, whose routing service has a certificate of its own beside the database's and object storage's,
+# and whose operator's proxy (the stand-in Caddy) verifies it: an external verifier for rotation. Every
+# expired or nearly expired certificate here is TEST-ONLY, planted from H's own CA (plant-leaf).
+
+step "Internal certificates on H: renewed when due, interruptions finished, failures reported, the CA rotated with overlapping trust"
+h_tls="${etc_root}/${h}/tls"
+h_routing_tls="${etc_root}/${h}/routing"
+leaf_state() { # leaf_state <name>: `<state> <reason> <matched|mixed>`
+  case "$1" in
+  routing) host leaf-state "$h_tls" "$h_routing_tls" routing "${h}.installer.test" "storage.${h}.installer.test" ;;
+  *) host leaf-state "$h_tls" "$h_tls" "$1" "$1" ;;
+  esac
+}
+# h_ready: H answers ready, with its database, through its routing service, verified by the CA its
+# endpoint holds. A restarted database is reconnected to on the API's next query, so a few tries.
+h_ready() {
+  local attempt
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" != 200 ]] || return 0
+    ((attempt == 10)) || sleep 3
+  done
+  return 1
+}
+h_maintenance() { installer "$1" "$2" maintenance certificates --answers "${stage}/answers/h.env"; }
+
+# The transition from an installation the previous installer made: its tls step recorded with other
+# inputs, its certificates valid. The step acts once, renews nothing, and restarts nothing.
+h_containers="$(instance_state "$h" "$short_state_root" | grep '^/')"
+h_fingerprints="$(hrun sh -c 'for f in "$@"; do openssl x509 -noout -fingerprint -sha256 -in "$f"; done' fp \
+  "${h_tls}/postgres.crt" "${h_tls}/object-storage.crt" "${h_routing_tls}/routing.crt")"
+hrun sh -c 'printf "inputs=sha256:%s\n" "$(printf "before S3b-1" | sha256sum | cut -d " " -f 1)" >"$1"' put \
+  "${short_state_root}/${h}/steps/tls"
+installer h-certificates-transition 0 install --answers "${stage}/answers/h.env"
+expect_output "the transition" "The installation CA ends on"
+grep -qF "tls: done, and verified again" <<<"$output" && fail "the transition did not act in H's tls step."
+grep -qF "renewing it" <<<"$output" && fail "the transition renewed a certificate that was not due."
+[[ "$(hrun sh -c 'for f in "$@"; do openssl x509 -noout -fingerprint -sha256 -in "$f"; done' fp \
+  "${h_tls}/postgres.crt" "${h_tls}/object-storage.crt" "${h_routing_tls}/routing.crt")" == "$h_fingerprints" ]] ||
+  fail "the transition replaced a certificate."
+[[ "$(instance_state "$h" "$short_state_root" | grep '^/')" == "$h_containers" ]] || fail "the transition restarted a container."
+pass "from the previous installer's installation, the tls step acts once, renews nothing that is not due, and restarts nothing"
+
+# An expired certificate (#126): the install run's tls step renews it, and says nothing of a discard.
+host plant-leaf "$h_tls" "$h_tls" object-storage 1000 -400 -1 object-storage
+[[ "$(leaf_state object-storage)" == "due expired matched" ]] || fail "the planted certificate is not read as expired."
+installer h-certificates-expired 0 install --answers "${stage}/answers/h.env"
+expect_output "an expired certificate" "object-storage: expired; renewing it from the installation CA."
+expect_output "an expired certificate" "object-storage: renewed; object-storage restarted and serves it, verified by name and chain."
+grep -qiF "discard" <<<"$output" && fail "a run with an expired certificate spoke of a discard."
+[[ "$(leaf_state object-storage)" == "valid ok matched" ]] || fail "the expired certificate was not renewed."
+h_ready || fail "H was not ready after its object storage's certificate was renewed."
+pass "an expired server certificate is renewed by the install run's tls step, verified by name and chain, and no discard is advised"
+
+# In its last third, by the daily task: the database's, and the routing service's.
+host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+host plant-leaf "$h_tls" "$h_routing_tls" routing 0 -600 200 "${h}.installer.test" "storage.${h}.installer.test"
+h_maintenance h-certificates-due 0
+expect_output "certificates due" "postgres: less than a third of its lifetime is left; renewing it from the installation CA."
+expect_output "certificates due" "postgres: renewed; postgres restarted and serves it, verified by name and chain."
+expect_output "certificates due" "routing: renewed; routing restarted and serves it, verified by name and chain."
+expect_output "certificates due" "Certificates: nothing needs the operator."
+for name in postgres routing; do
+  [[ "$(leaf_state "$name")" == "valid ok matched" ]] || fail "${name}'s certificate was not renewed."
+done
+h_ready || fail "H was not ready through its routing service, with its database, after the renewals."
+pass "in their last third, the database's and the routing service's certificates are renewed by the daily task, restarted and verified"
+
+# Interrupted at each move of a replacement: the next run finds the old pair or the new, and finishes.
+for point in certificates:stage certificates:commit certificates:between certificates:restart; do
+  host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+  fault="$point"
+  h_maintenance "h-certificates-${point#certificates:}" 137
+  fault=""
+  h_maintenance "h-certificates-after-${point#certificates:}" 0
+  [[ "$point" == certificates:stage ]] || expect_output "after ${point}" "postgres: finishing a renewal an earlier run began."
+  [[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "after an interruption at ${point}, postgres is not renewed and whole."
+  hrun sh -c 'ls "$1" | grep -e "\.next$" -e "\.previous$" -e "\.renewal$"' list "$h_tls" &&
+    fail "after an interruption at ${point}, a staged, previous or journal file was left behind."
+  h_ready || fail "H was not ready after a renewal interrupted at ${point} was finished."
+done
+pass "a renewal interrupted while staging, after its journal, between its two renames, or before its restart is finished by the next run, never leaving a mix"
+
+# Refused: the service cannot use the renewed pair. The previous one is put back and served, and the
+# failure is reported at once, in status and Doctor's report, until a renewal succeeds.
+host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+fault=certificates:refuse
+h_maintenance h-certificates-refused 1
+fault=""
+expect_output "a refused renewal" "postgres: postgres did not serve the renewed certificate, verified by name and chain. The previous certificate is put back."
+[[ "$(leaf_state postgres)" == "due last-third matched" ]] || fail "the previous pair was not put back whole."
+h_ready || fail "H was not ready with its database's previous certificate."
+installer h-certificates-status 0 status --answers "${stage}/answers/h.env"
+expect_output "status after a refused renewal" "WARNING: the last renewal of postgres's certificate failed"
+hrun jq -e '.certificates.renewalFailure == {"id": "postgres", "reason": "refused", "at": .certificates.renewalFailure.at}' \
+  "${short_state_root}/${h}/report/installation-report.json" >/dev/null || fail "the report does not carry the failed renewal."
+h_maintenance h-certificates-after-refusal 0
+[[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "postgres was not renewed once its service could use the pair."
+hrun jq -e '.certificates | has("renewalFailure") | not' "${short_state_root}/${h}/report/installation-report.json" >/dev/null ||
+  fail "a renewal that succeeded left the failure reported."
+pass "a renewal the service refuses is rolled back, served as before, and reported at once until a renewal succeeds"
+
+# Failed: the CA's key is not on the server. The pair in use stays, and the failure is reported; an
+# install run goes on, with the warning.
+host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+hrun mv "${h_tls}/ca.key" "${stage}/h-ca.key"
+h_maintenance h-certificates-keyless 1
+expect_output "no CA key" "postgres's certificate could not be renewed:"
+expect_output "no CA key" "The certificate in use is unchanged."
+[[ "$(leaf_state postgres)" == "due last-third matched" ]] || fail "a failed renewal changed the pair in use."
+installer h-certificates-keyless-install 0 install --answers "${stage}/answers/h.env"
+expect_output "an install run without the CA key" "WARNING: The installation CA's key (ca.key) is not in"
+h_ready || fail "H was not ready while its CA's key was away."
+hrun mv "${stage}/h-ca.key" "${h_tls}/ca.key"
+h_maintenance h-certificates-key-back 0
+[[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "postgres was not renewed once the CA's key was back."
+pass "without the CA's key, the pair in use is kept and the failure reported; an install run still completes; with the key back, it is renewed"
+
+# Damaged: a server key gone. The install run stops and says how to restore or reissue it, never to
+# discard; the operator's --reissue issues a new pair.
+hrun mv "${h_tls}/postgres.key" "${stage}/h-postgres.key"
+installer h-certificates-damaged 1 install --answers "${stage}/answers/h.env"
+expect_output "a missing key" "ekklesia-install maintenance certificates --instance ${h} --reissue postgres"
+grep -qiF "discard" <<<"$output" && fail "a run with a missing key spoke of a discard."
+installer h-certificates-reissue 0 maintenance certificates --answers "${stage}/answers/h.env" --reissue postgres
+[[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "--reissue did not issue a new pair for postgres."
+hrun rm "${stage}/h-postgres.key"
+h_ready || fail "H was not ready after its database's pair was reissued."
+pass "a missing server key stops the run with how to restore or reissue it, never a discard; --reissue issues a new pair from the CA"
+
+# CA rotation, attended, with overlapping trust. The stand-in Caddy is the operator's proxy: it reads the
+# endpoint's ca.crt when it starts, so taking the bundle is restarting it.
+installer h-rotate-begin 0 ca-rotate --answers "${stage}/answers/h.env"
+expect_output "rotation begun" "your proxy on this host, which verifies the routing endpoint against $(endpoint_of "$h")/ca.crt"
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${h_tls}/ca.crt")" == 2 ]] || fail "the trust bundle is not the old CA and the new."
+hrun cmp -s "${h_tls}/ca.crt" "$(endpoint_of "$h")/ca.crt" || fail "the routing endpoint does not hold the trust bundle."
+h_ready || fail "H was not ready with the trust bundle."
+installer h-rotate-early 1 ca-rotate --answers "${stage}/answers/h.env" --finish --confirm "$h"
+expect_output "finished early" "the rotation is not confirmed and reissued yet"
+docker restart "${project}-caddy-h" >/dev/null
+fault=ca-rotate:signer
+installer h-rotate-signer 137 ca-rotate --answers "${stage}/answers/h.env" --confirm "$h"
+fault=""
+h_ready || fail "H was not ready after a rotation was interrupted as the new CA began to sign."
+installer h-rotate-confirm 0 ca-rotate --answers "${stage}/answers/h.env" --confirm "$h"
+expect_output "rotation confirmed" "Every server certificate is issued by the new CA, and verified by name and chain."
+for name in postgres object-storage routing; do
+  [[ "$(leaf_state "$name")" == "valid ok matched" ]] || fail "${name} was not reissued from the new CA."
+done
+h_ready || fail "H was not ready with its certificates reissued from the new CA."
+installer h-rotate-soon 1 ca-rotate --answers "${stage}/answers/h.env" --finish --confirm "$h"
+expect_output "finished within the overlap" "the old CA stays trusted for 24 hours after the reissue"
+hrun sed -i 's/^reissued=.*/reissued=2000-01-01T00:00:00Z/' "${h_tls}/rotation/state"
+installer h-rotate-finish 0 ca-rotate --answers "${stage}/answers/h.env" --finish --confirm "$h"
+expect_output "rotation finished" "The rotation is finished."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${h_tls}/ca.crt")" == 1 ]] || fail "the old CA is still trusted after the rotation finished."
+hrun cmp -s "${h_tls}/ca.crt" "$(endpoint_of "$h")/ca.crt" || fail "the routing endpoint does not hold the new CA alone."
+hrun sh -c 'ls "$1"/archive/*/previous.crt >/dev/null && ! ls "$1"/archive/*/ca.key 2>/dev/null' archive "$h_tls" ||
+  fail "the old CA was not archived, or the new CA's key was archived with it."
+docker restart "${project}-caddy-h" >/dev/null
+h_ready || fail "H was not ready with the new CA alone."
+pass "ca-rotate: the bundle everywhere first, reissue only once confirmed, interrupted and resumed, the finish refused early and within the overlap, then the new CA alone"
+
 # Discard (K: its owner is pending): its routing service, ingress network and endpoint go with it.
 installer k-discard 0 discard --answers "${stage}/answers/k.env" --confirm "$k"
 [[ -z "$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${k}")" &&
@@ -1017,7 +1180,10 @@ pass "with its image gone, an installation is rebuilt only from its recorded com
 
 # --- Discard -------------------------------------------------------------------------------------
 
-step "Committed material is never made again; discard"
+# ADR 0112 §8 amends what this step once said of all committed material: credentials and the audit
+# key are never made again, the CA is never replaced except by rotation, and a server certificate is
+# reissued only by renewal, from the CA in use (proved on H, above).
+step "Committed credentials and keys are never made again (the CA only by rotation, a server certificate only by renewal); discard"
 hrun mv "${etc_root}/${b}/env/backup.env" "${stage}/backup-b.env"
 installer b-no-backup-credential 1 install --answers "${stage}/answers/b-1g.env"
 expect_output "a missing backup credential" "backup.env is missing or not root-only"
