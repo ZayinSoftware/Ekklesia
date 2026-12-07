@@ -5299,13 +5299,13 @@ check_backup_mount_point() {
   local point path
   point="$(backup_mount_point)"
   [[ "$(realpath -m -- "$point")" == "$point" ]] ||
-    die "${point}: its path goes through a symbolic link or is not normalized; the backup share is mounted only where the installer names it directly. Nothing was changed."
+    refuse_backup_destination "${point}: its path goes through a symbolic link or is not normalized; the backup share is mounted only where the installer names it directly. Nothing was changed."
   for path in "${state_root}/.backup" "$point"; do
     [[ ! -e "$path" || -d "$path" ]] ||
-      die "${path} is not a directory; the backup share is never mounted there. Nothing was changed."
+      refuse_backup_destination "${path} is not a directory; the backup share is never mounted there. Nothing was changed."
   done
   [[ -n "$(backup_mount_line)" || ! -d "$point" || -z "$(ls -A -- "$point")" ]] ||
-    die "${point} holds files while nothing is mounted there; they are not the backup share's, so nothing was mounted over them. Nothing was changed."
+    refuse_backup_destination "${point} holds files while nothing is mounted there; they are not the backup share's, so nothing was mounted over them. Nothing was changed."
 }
 
 # record_backup_failure <message>: the live mount read again and reported as it is now, so the report
@@ -5316,6 +5316,33 @@ record_backup_failure() {
   die "$1"
 }
 
+# refuse_backup_destination <message>: the report's reading of the transport voided, and the report
+# written so; then the refusal. A run that finds the destination not as this installation made it
+# (a unit, a mount or a path that is not its own) never leaves an earlier run's encrypted reading in
+# the report, and never touches what it found.
+refuse_backup_destination() {
+  rm -f -- "$(backup_transport_file)"
+  write_backup_report
+  die "$1"
+}
+
+# check_owned_backup_mount <unit>: before this installation's unit is stopped, what stopping it would
+# unmount is the share it mounts. systemd loads the unit from this installation's file alone, the
+# mount point's path is its own, and what is mounted there now, if anything, is that unit's share
+# over SMB: `systemctl stop` unmounts whatever is mounted on top at the mount point.
+check_owned_backup_mount() {
+  local unit="$1" found fstype source what
+  backup_unit_loaded "$unit" ||
+    refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; it was not stopped, and nothing more was removed. Remove the other unit or its drop-ins, then try again."
+  check_backup_mount_point
+  found="$(backup_mount_line)"
+  [[ -n "$found" ]] || return 0
+  read -r fstype source _ <<<"$found"
+  what="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
+  [[ "$fstype" =~ ^(cifs|smb3)$ && -n "$what" && "${source,,}" == "${what,,}" ]] ||
+    refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, ${unit} was not stopped, and nothing more was removed. Unmount it, then try again."
+}
+
 # remove_backup_mount <unit>: stops and removes this installation's unit, and the empty mount point.
 # Nothing on the share is touched: it is unmounted first, and the mount point is only ever removed
 # empty. A unit that is not this installation's is never stopped or removed.
@@ -5323,20 +5350,23 @@ remove_backup_mount() {
   local unit="$1"
   case "$(backup_unit_state "$unit")" in
   ours)
+    check_owned_backup_mount "$unit"
+    # From here, the report holds no reading of a mount that is going.
+    rm -f -- "$(backup_transport_file)"
     timeout "$BACKUP_MOUNT_SECONDS" systemctl disable --now --quiet "$unit" ||
-      die "the backup share's mount (${unit}) could not be stopped; nothing more was removed."
+      refuse_backup_destination "the backup share's mount (${unit}) could not be stopped; nothing more was removed."
     rm -f -- "${systemd_directory:?}/${unit:?}"
     systemctl daemon-reload
     ;;
   foreign)
-    die "${unit} is not a unit this installation wrote; it was left as it is, and nothing more was removed."
+    refuse_backup_destination "${unit} is not a unit this installation wrote; it was left as it is, and nothing more was removed."
     ;;
   esac
   [[ -z "$(backup_mount_line)" ]] ||
-    die "something is still mounted at $(backup_mount_point); nothing more was removed."
+    refuse_backup_destination "something is still mounted at $(backup_mount_point); nothing more was removed."
   rm -f -- "$(backup_unit_claim_file)"
   if [[ -d "$(backup_mount_point)" && ! -L "$(backup_mount_point)" ]]; then
-    rmdir -- "$(backup_mount_point)" || die "$(backup_mount_point) is not empty; it was not removed."
+    rmdir -- "$(backup_mount_point)" || refuse_backup_destination "$(backup_mount_point) is not empty; it was not removed."
   fi
 }
 
@@ -5370,14 +5400,14 @@ act_backup_destination() {
   unit="$(backup_mount_unit)"
   state="$(backup_unit_state "$unit")"
   [[ "$state" != foreign ]] ||
-    die "a unit named ${unit} exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere, such as an fstab line); it was left as it is. Remove it, then run the installer again."
+    refuse_backup_destination "a unit named ${unit} exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere, such as an fstab line); it was left as it is. Remove it, then run the installer again."
   check_backup_mount_point
   found="$(backup_mount_line)"
   if [[ -n "$found" ]]; then
     read -r _ found _ <<<"$found"
     previous="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
     [[ "$state" == ours && "${found,,}" == "${previous,,}" ]] ||
-      die "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, and nothing was changed. Unmount it, then run the installer again."
+      refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, and nothing was changed. Unmount it, then run the installer again."
   fi
   ensure_directory 700 root:root "$(backup_directory)"
   # The operator's file is read until the destination is recorded; from then on, only the copy.
@@ -5390,7 +5420,7 @@ act_backup_destination() {
   write_if_changed "$systemd_directory/$unit" 644 root:root "$(backup_unit_content)"
   systemctl daemon-reload
   backup_unit_loaded "$unit" ||
-    die "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; nothing was mounted. Remove the other unit or its drop-ins, then run the installer again."
+    refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; nothing was mounted. Remove the other unit or its drop-ins, then run the installer again."
   systemctl enable --quiet "$unit"
   if [[ "$current" != "$(backup_unit_content)" || "$(backup_transport)" != encrypted ]]; then
     # The report's reading of the transport is void from here until the live mount is read again.
@@ -5423,12 +5453,19 @@ verify_backup_destination() {
     return
   fi
   unit="$(recorded_backup unit)"
-  transport="$(check_backup_transport)"
+  # The live mount is read only through this installation's own unit, as it wrote it; otherwise the
+  # report's reading is void, never an encrypted mount that is not this installation's.
+  if [[ -n "$unit" && "$(backup_unit_state "$unit")" == ours ]] && backup_unit_loaded "$unit" &&
+    [[ "$(cat -- "$systemd_directory/$unit" 2>/dev/null)" == "$(backup_unit_content)" ]]; then
+    transport="$(check_backup_transport)"
+  else
+    rm -f -- "$(backup_transport_file)"
+    transport=""
+  fi
   write_backup_report
-  [[ -n "$unit" && "$(backup_unit_state "$unit")" == ours ]] && backup_unit_loaded "$unit" &&
-    [[ "$(cat -- "$systemd_directory/$unit" 2>/dev/null)" == "$(backup_unit_content)" ]] &&
+  [[ "$transport" == encrypted ]] &&
     [[ -O "$(backup_credentials_file)" && "$(stat -c '%a' -- "$(backup_credentials_file)")" == 600 ]] &&
-    systemctl is-enabled --quiet "$unit" && [[ "$transport" == encrypted ]]
+    systemctl is-enabled --quiet "$unit"
 }
 
 # --- Backup storage: the operator's records, and the report's and the record's section -------------

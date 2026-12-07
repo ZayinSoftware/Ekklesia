@@ -577,7 +577,9 @@ unit by that name is already there (or systemd loads one from elsewhere, such as
 line, or adds drop-ins to it), when the way to the mount point goes through a link, when something
 it did not mount is mounted there, or when the empty mount point holds files. Such a unit or mount
 is never stopped or removed, by `later` or by a discard either: remove it yourself, then run the
-installer again. An interrupted run is picked up from the recorded name.
+installer again. Each such refusal also voids the report's reading of the transport, so an earlier
+run's *encrypted* never stands for a destination found changed. An interrupted run is picked up from
+the recorded name.
 
 Every install run verifies the unit and the live mount again, and records when it read it, also when
 a run fails: a mount it is about to change is reported as unread first, and a failed mount or one it
@@ -642,8 +644,11 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   connection through the tunnel ends. It never touches Cloudflare: your tunnel and its routes remain
   in your account, to delete or rotate there.
 - **A backup share is unmounted,** and its unit and empty mount point removed, before the instance's
-  directories are: nothing on the share is touched. It stops if the share can't be unmounted, or if
-  the recorded unit is not one the installation wrote.
+  directories are: nothing on the share is touched. It stops, unmounting nothing, if the recorded
+  unit is not one the installation wrote, if systemd loads it from elsewhere or adds drop-ins to it,
+  or if something other than the share is mounted on top of the mount point; and it stops if the
+  share can't be unmounted. Whenever it stops, the report's reading of the share's transport is
+  voided.
 - It keeps the image. Remove it with `docker image rm` once nothing uses it.
 - It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
   could let two runs both believe they hold it.
