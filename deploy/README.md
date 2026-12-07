@@ -73,7 +73,7 @@ TLS is everywhere, without any exception in Core:
 | `/etc/ekklesia/backup.env` | `EKKLESIA_BACKUP_DATABASE_URL` (the read-only backup role, ADR 0102 §6). Optional for an installation made before the backup role; one made by the installer always has it | `provision` |
 | `/etc/ekklesia/postgres.env` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`: the cluster's bootstrap superuser | `postgres` |
 | `/etc/ekklesia/object-storage.env` | The S3 key pair | `object-storage` |
-| `/etc/ekklesia/tunnel.env` | `TUNNEL_TOKEN` | `tunnel` |
+| `/etc/ekklesia/tunnel/token` | The tunnel's connector token: root's and group 65532's, mode 0440, in a directory of the same owner and group, mode 0750 ([Cloudflare Tunnel](#cloudflare-tunnel)) | `tunnel`, through its directory |
 | `/etc/ekklesia/tls/` | The CA and server certificates and keys | mounted file by file |
 | `/var/lib/ekklesia/modules/` | Installed modules ([Installed modules](#installed-modules)); not a secret | `api`, `migrate`, `migrations`, `provision`, read-only |
 
@@ -221,7 +221,8 @@ It installs one of two compositions, chosen by `COMPOSITION`:
 It also sets up first use (ADR 0102 §8): the password breach check, the first modules, and the
 initial owner ([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)), and
 how browsers reach the installation ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)):
-no proxy yet, publishing nothing, or a reverse proxy you already run. Of backups, it sets up the
+no proxy yet, publishing nothing, a reverse proxy you already run, or a Cloudflare Tunnel you already
+made ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up the
 destination, an encrypted share ([The backup destination](#the-backup-destination)), and the backup
 service and its repositories there ([The backup service](#the-backup-service)); the rest comes with
 later slices, and its other commands (`upgrade`, `backup`, and so on) say so.
@@ -236,6 +237,8 @@ sudo deploy/ekklesia-install confirm storage-encryption --instance main --locati
 sudo deploy/ekklesia-install confirm backup-storage --instance main --protection redundancy \
   --state confirmed --by "A. Operator" --note "Two disks, mirrored"
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
+sudo deploy/ekklesia-install tunnel-remove --instance main             # PROXY=tunnel: close it here
+sudo deploy/ekklesia-install tunnel-provision --answers provision.env  # PROXY=tunnel: a new token
 ```
 
 An install that leaves the installation healthy but its initial owner pending, because no password
@@ -311,10 +314,12 @@ secret.
 | --- | --- | --- |
 | `INSTANCE` | The instance's name: its Compose project is `ekklesia-<name>`, its directories `<ETC_ROOT>/<name>` and `<STATE_ROOT>/<name>` | asked |
 | `HOSTNAME`, `STORAGE_HOSTNAME` | The installation's host name, which is the API's and, unless `ORIGINS=split`, the Dashboard's; and object storage's own. Each must be this installation's alone under the root. An install run never changes them | asked |
-| `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; or `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). `tunnel` and `caddy` come with later parts of the installer. Recorded | `none` |
+| `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)); or `tunnel`, a Cloudflare Tunnel ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). `caddy` comes with a later part of the installer. Recorded | `none` |
+| `TUNNEL` | With `PROXY=tunnel`: `existing`, a tunnel you made in Cloudflare's dashboard. `managed`, one the installer provisions through Cloudflare's API, comes with a later part of the installer. Recorded | asked with `tunnel` |
+| `TUNNEL_TOKEN_FILE` | With `PROXY=tunnel`: the path of a file holding the tunnel's connector token, root's, mode 600 or stricter, with one link, named directly (not through a link). Needed at the first install, and by `tunnel-provision`; a later install run needs none, and refuses another token. The installer copies it and never deletes your file | asked at the first install with `tunnel` |
 | `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
 | `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
-| `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. Recorded | `yes` |
+| `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. Recorded | `yes` |
 | `PUBLIC_HOSTNAMES` | For a public path only: exactly the installation's host names, separated by spaces. Checked on every run | none |
 | `PROXY_CA_FILE` | With `PROXY=existing`: a PEM file of the CA your proxy's certificate chains to, only if that is a private CA, for the readiness check. Verification stays on | the system's CAs |
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
@@ -356,12 +361,14 @@ secret.
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
 | `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. Prints your routes' origin settings. Nothing is opened. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
+| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. Never removes a fence. Skipped while the owner is pending. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
 
 **Re-runs and interruptions.** Run it again after any failure or interruption:
 - A step already done is verified again. One whose inputs changed, such as a limit, is done again.
@@ -576,7 +583,9 @@ unit by that name is already there (or systemd loads one from elsewhere, such as
 line, or adds drop-ins to it), when the way to the mount point goes through a link, when something
 it did not mount is mounted there, or when the empty mount point holds files. Such a unit or mount
 is never stopped or removed, by `later` or by a discard either: remove it yourself, then run the
-installer again. An interrupted run is picked up from the recorded name.
+installer again. Each such refusal also voids the report's reading of the transport, so an earlier
+run's *encrypted* never stands for a destination found changed. An interrupted run is picked up from
+the recorded name.
 
 Every install run verifies the unit and the live mount again, and records when it read it, also when
 a run fails: a mount it is about to change is reported as unread first, and a failed mount or one it
@@ -691,10 +700,17 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   transaction, it takes the migration runner's lock and an exclusive lock on the Account and owner
   tables. Nothing can add an Account or an owner, or start a migration, until PostgreSQL itself is
   removed. A write already under way finishes first, and is then counted.
+- **With `PROXY=tunnel`, it closes the tunnel's path first,** before anything is removed, exactly as
+  `tunnel-remove` does ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)): every
+  connection through the tunnel ends. It never touches Cloudflare: your tunnel and its routes remain
+  in your account, to delete or rotate there.
 - **The backup service is removed and a backup share unmounted,** and its unit and empty mount point
   removed, before the instance's directories are: nothing on the share is touched, so its
-  repositories stay there. It stops if either can't be done, or if the recorded unit is not one the
-  installation wrote.
+  repositories stay there. It stops if the service can't be removed. It stops, unmounting nothing,
+  if the recorded unit is not one the installation wrote, if systemd loads it from elsewhere or adds
+  drop-ins to it, or if something other than the share is mounted on top of the mount point; and it
+  stops if the share can't be unmounted. Whenever it stops there, the report's reading of the
+  share's transport is voided.
 - It keeps the image. Remove it with `docker image rm` once nothing uses it.
 - It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
   could let two runs both believe they hold it.
@@ -855,6 +871,11 @@ them; one that omits them uses the recorded ones.
   service of its own, and your proxy reaches that over a Unix socket, which only members of
   `PROXY_GROUP` can open. Nothing is published
   ([Behind a proxy on this host](#behind-a-proxy-on-this-host)).
+- **`PROXY=tunnel`, `TUNNEL=existing`: a Cloudflare Tunnel you made in Cloudflare's dashboard.** Its
+  connector reaches the same routing service, over HTTPS verified against the installation's CA,
+  through an exposure gate that keeps it closed until the installation is ready and its initial owner
+  exists. Nothing is published, and Cloudflare is never called
+  ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)).
 - **`ORIGINS=split`** serves the Dashboard on `DASHBOARD_HOSTNAME` and the API on `HOSTNAME`
   ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). The installer sets the
   identity settings ADR 0045 asks for.
@@ -1973,6 +1994,102 @@ docker network connect --ip 10.249.240.254 <project>_ingress <your proxy's conta
 The proxy's address must be fixed and never handed to anything else, which the dynamic range above
 ensures, as `compose.proxy.yaml` does for its own proxy.
 
+### An existing Cloudflare Tunnel
+
+`PROXY=tunnel` with `TUNNEL=existing` connects a tunnel you made in Cloudflare's dashboard, by its
+connector token alone (ADR 0104 §7, §12; ADR 0109 §7–§8; ADR 0113). The installer never calls
+Cloudflare and never needs an administrative credential: the tunnel, its public host names and their
+origin settings are yours, in your dashboard. A tunnel is public, so it needs `PRIVATE=no` and
+`PUBLIC_HOSTNAMES` naming exactly the installation's host names.
+
+**Before the first install,** in Cloudflare Zero Trust, under **Networks → Tunnels**, create a
+Cloudflared tunnel and copy its token into a file of root's, mode 600, such as `/root/tunnel-token`.
+Give its path as `TUNNEL_TOKEN_FILE`. The installer opens that file once and checks it through the
+opened file: a regular file, root's, mode 600 or stricter, one link, and the very file its path
+names, not a link. Each failure says which. It copies the token to
+`<ETC_ROOT>/<instance>/tunnel/connector/token` (root's, mode 400, in a directory only root can enter),
+and never reads it into a variable, an argument, the environment, a log or the record. It never
+deletes your file; once installed, you may delete it.
+
+**Your routes' settings.** At the end of the `tunnel` step and of every run, the installer prints
+the settings each public host name needs in the dashboard. It cannot read them back, so it never
+claims that origin verification is on. For each of the installation's host names (two, or three with
+`ORIGINS=split`):
+
+| Setting | Value |
+| --- | --- |
+| Service | `https://tunnel-gate:8443` |
+| Origin Server Name | the host name itself |
+| CA Pool | `/etc/ekklesia/ca.crt` (the installation's CA, mounted read-only in the connector) |
+| No TLS Verify | off |
+| HTTP Host Header | left empty |
+
+**How it is reached.** Nothing is published. The connector, the pinned `cloudflared` of
+`compose.tunnel.yaml`, runs on two networks of its own: `ekklesia-<instance>_tunnel` (internal),
+shared with the exposure gate alone, and `ekklesia-<instance>_tunnel-egress`, its way out. The gate
+forwards each connection, unchanged, to the routing service's tunnel listener on
+`ekklesia-<instance>_tunnel-origin` (internal, the gate and the routing service alone), port 8443:
+the same routes and certificate as `PROXY=other`, over HTTP/1.1 and HTTP/2. TLS runs from the
+connector to the routing service, verified against the installation's CA for the host name. The
+routing service takes `CF-Connecting-IP` only from the gate's address.
+
+**When it opens.** Only at `publish`, the last step, once Doctor's required checks have passed and
+the initial owner exists (ADR 0113 §1). Until then, and whenever the tunnel is closed, the path is
+closed:
+- **The clearance and the fence.** `<ETC_ROOT>/<instance>/tunnel/state/` holds `clear`, which
+  `publish` writes, and `fence`, which closing writes. The path is open only with a valid clearance
+  for this installation and generation **and** a fence genuinely absent. A fence that cannot be
+  looked up, or a directory that cannot be read, counts as closed.
+- **The guard** (`tunnel-guard`, no network) copies the token into a memory-only volume the
+  connector mounts, readable by the connector's user (uid 65532) alone, and renews a health lease,
+  only while it has itself evaluated the path open and this host matches the installation's
+  binding (its machine id, its hardware UUID where readable, and the instance's state directory).
+  Otherwise it empties that volume and renews nothing. A delayed evaluation never renews.
+- **The exposure gate** (`tunnel-gate`) admits a connection only while the path is open and the
+  guard's lease is current, by its own clock. The moment either stops, it ends every connection it
+  carries, WebSockets, event streams and downloads included: within 2 seconds of a close, and within
+  12 seconds of the guard's last renewal if the guard hangs or dies, with no installer run. Its init
+  process is a watchdog that kills it when its event loop stops for more than 2 seconds; its health
+  check only reports.
+
+Without a token the connector exits at once, and Docker starts it again, harmlessly, until `publish`.
+
+**Readiness,** four lines, none inferred from another:
+1. **Local readiness:** HTTPS through the gate, from where the connector stands, verified against
+   the installation's CA for each host name: the Dashboard names the API's origin, and the API is
+   ready.
+2. **Connector:** the connector's own `/ready`: its ready connections to Cloudflare's edge and its
+   connector id. Not checked at Cloudflare, which needs an administrative token.
+3. **Public DNS and TLS:** each host name resolved through public resolvers (1.1.1.1 and 8.8.8.8,
+   asked directly), then HTTPS to an address they returned, with public trust. A failure means *not
+   verified*, never that the installation failed.
+4. **Independent external accessibility:** always unverified. Check it from another network.
+
+**Exit statuses.** As every install: 3 while the initial owner is pending, with the gate closed. A run
+that finds the tunnel removed, or closed (its fence present, or a removal begun), completes the local
+close, starts no connector, publishes nothing, names `tunnel-provision`, and exits 0. A run on a host
+that does not match the installation's binding (a restore or a clone) starts nothing and exits 1.
+
+**Removing it here: `tunnel-remove`.** Strictly local. After you type the instance's name
+(`--confirm <name>` in a script), it writes the fence, removes the clearance, records the tunnel as
+closing, empties the connector's token volume and stops the connector, then reads all of that back:
+the gate ends every connection. It then deletes the stored token and records the tunnel removed. The
+fence stays. Your tunnel and its routes remain in your Cloudflare account: delete the tunnel there, or
+rotate its token, when it is no longer needed. Run again, it finishes an interrupted removal.
+
+**A new token, or reopening: `tunnel-provision`.** The only way to replace the token, or to reopen a
+removed or closed tunnel. Its answers file holds `TUNNEL_TOKEN_FILE` and `PUBLIC_HOSTNAMES`, and it
+asks you to type the instance's name. In order, it closes the path first, ending every connection;
+starts a new generation; stores the new token; verifies the new configuration (the journal and the
+gate agree, the stored token is the one given, the routing service's tunnel listener answers the
+gate); requires Doctor's checks and the initial owner again; and only then writes the clearance and
+removes the fence, last. Interrupted or failed, the path stays closed; running it again finishes it.
+An ordinary install run given another token is refused, naming `tunnel-provision`.
+
+**Restores and clones.** The connector's token is not backed up. A restored or cloned installation
+does not match its host binding, so it stays closed until a later slice rebinds it (ADR 0102 S12), or
+`tunnel-provision` connects a token you rotated in the dashboard.
+
 ### Fixed addresses on `edge`
 
 `compose.proxy.yaml` gives `edge` the subnet `10.249.250.0/24` and lets Docker assign dynamic
@@ -1986,10 +2103,28 @@ keeping the fixed addresses at the top and outside the dynamic range.
 ### Cloudflare Tunnel
 
 `compose.tunnel.yaml` runs `cloudflared` with a token, so the tunnel is managed in the Cloudflare
-dashboard. No Cloudflare API is called from here.
+dashboard. No Cloudflare API is called from here. The installer has its own tunnel path, with an
+exposure gate in front of the routing it adds:
+[An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel).
 
-1. In Cloudflare Zero Trust, under **Networks → Tunnels**, create a Cloudflared tunnel. Copy its
-   token into `/etc/ekklesia/tunnel.env` as `TUNNEL_TOKEN`.
+1. In Cloudflare Zero Trust, under **Networks → Tunnels**, create a Cloudflared tunnel. Put its
+   token in a file of its own, `/etc/ekklesia/tunnel/token`, which only root and the connector's
+   user (uid and gid 65532) can read. The connector reads it with `--token-file`, through its
+   directory, never from the environment (`TUNNEL_TOKEN` would take precedence over the file):
+
+   ```sh
+   sudo install -d -m 0750 -o root -g 65532 /etc/ekklesia/tunnel
+   sudo install -m 0440 -o root -g 65532 /dev/null /etc/ekklesia/tunnel/token.new
+   sudo sh -c 'cat > /etc/ekklesia/tunnel/token.new'   # paste the token, then Ctrl-D
+   sudo mv /etc/ekklesia/tunnel/token.new /etc/ekklesia/tunnel/token
+   ```
+
+   Keep group 65532 free of any other user on the host. Set `EKKLESIA_TUNNEL_TOKEN_DIR` to use
+   another directory.
+
+   **Coming from `tunnel.env`** (before ADR 0113): move the value of `TUNNEL_TOKEN` into the token
+   file as above, without the `TUNNEL_TOKEN=` prefix, recreate the connector with the new overlay
+   (`docker compose … up -d tunnel`), check that it connects, then delete `/etc/ekklesia/tunnel.env`.
 2. Add a **public hostname** (shown as a *published application route* in newer dashboards) for
    the Ekklesia hostname. Service type **HTTPS**, URL `proxy:443`.
 3. Under that hostname's **TLS** settings, set **Origin Server Name** to the same Ekklesia hostname,
@@ -2005,7 +2140,8 @@ challenge cannot reach the proxy through a tunnel, because Cloudflare terminates
 tunnel-only installation made this way therefore uses [DNS-01](#dns-01). A tunnel in itself does not
 need DNS-01 (ADR 0104 §7). Its origin may be an isolated internal HTTP origin, or an HTTPS origin the
 connector verifies against the installation's own CA (a route's *CA Pool*). The installer's tunnel
-path, a later part of S3a, uses one of those. Origin TLS verification is never turned off. An installation that also serves local displays should give the
+path uses the second ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Origin TLS
+verification is never turned off. An installation that also serves local displays should give the
 same hostnames a LAN path to the proxy (split-horizon DNS), so displays do not depend on the
 Internet link.
 
