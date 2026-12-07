@@ -1207,7 +1207,7 @@ while read -r version id; do
   release_id[$version]="$id"
 done < <(hrun jq -r '.releases | to_entries[] | "\(.key) \(.value)"' "${github_dir}/fixtures.json")
 read -r github_base github_side github_token < <(hrun jq -r '"\(.base) \(.side) \(.token)"' "${github_dir}/fixtures.json")
-[[ "${release_commit[0.9.23]:-}" =~ ^[0-9a-f]{40}$ && "${release_id[0.9.0]:-}" =~ ^[0-9]+$ &&
+[[ "${release_commit[0.9.25]:-}" =~ ^[0-9a-f]{40}$ && "${release_id[0.9.0]:-}" =~ ^[0-9]+$ &&
   "$github_base" =~ ^[0-9a-f]{40}$ && "$github_side" =~ ^[0-9a-f]{40}$ && -n "$github_token" ]] ||
   fail "the test GitHub's releases are incomplete."
 # From here, the harness is on the test's network: GitHub's names are the test's GitHub.
@@ -1221,7 +1221,7 @@ github_release() { # github_release <version>: `<draft> <prerelease> <immutable>
 [[ "$(github_release 0.9.7)" == "false false false" ]] || fail "release 0.9.7 is not a mutable release on the test GitHub."
 [[ "$(github_release 0.9.21)" == "false false true" ]] ||
   fail "release 0.9.21 is not flagged as a full release on the test GitHub."
-pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 24 release cases of Ekklesia, 4 of a module in Signage's repository, and the pinned verifier's own release"
+pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 4 of a module in Signage's repository, and the pinned verifier's own release"
 
 # --- Release composition (S2a; ADR 0108 §18) ------------------------------------------------------
 
@@ -1292,6 +1292,16 @@ refused_authorization recreated-repository 0.9.17 "AUTHORIZATION_MISMATCH"
 refused_authorization other-manifest 0.9.18 "AUTHORIZATION_REFUSED"
 refused_authorization unprotected-manifest 0.9.19 "MANIFEST_UNPROTECTED"
 refused_authorization incomplete 0.9.20 "AUTHORIZATION_MISMATCH"
+refused_authorization other-trigger 0.9.24 "AUTHORIZATION_MISMATCH: the signing certificate names another trigger"
+refused_authorization partial-train 0.9.25 "AUTHORIZATION_MISMATCH"
+expect_output "a partial train" "the release manifest does not name exactly ZayinSoftware/Ekklesia's 9 packages, each once"
+# Its Git answers with a redirect to Ekklesia's. Followed, its tag would be found there, and the run
+# would go on to ask for a release this repository does not have.
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n' |
+  sed 's#^RELEASE_REPOSITORY=.*#RELEASE_REPOSITORY=https://github.com/ZayinSoftware/Redirected#' |
+  put "${stage}/answers/r-redirected.env"
+release_refused r-redirected "${stage}/answers/r-redirected.env" "the release repository could not be read over verified HTTPS"
 refusal flagged-full 0.9.21 "${release_commit[0.9.21]}" \
   "release v0.9.21 is a prerelease, as its signed release manifest says: installing it needs PRERELEASE=yes"
 refusal parent-not-base 0.9.22 "${release_commit[0.9.22]}" \
@@ -1304,8 +1314,50 @@ release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n' | sed 's/^COMPOSITION=rel
 release_refused r-development-on-release "${stage}/answers/r-development-on-release.env" \
   "this checkout is release 0.9.0, not a development line"
 pass "refused before anything is made: no prerelease opt-in, no CA, a release server other than GitHub, the files' version, a tag only on this host, a tag or branch elsewhere, no release, a draft, a manifest for another commit, a mutable release"
-pass "refused before anything is made: a manifest malformed, oversized or missing; no authorization; a bad signature; another workflow, ref or runner; a re-created repository; an authorization for another manifest; an unprotected manifest; an incomplete composition"
+pass "refused before anything is made: a manifest malformed, oversized or missing; no authorization; a bad signature; another workflow, ref or runner; a re-created repository; an authorization for another manifest; an unprotected manifest; an incomplete composition; another trigger; a partial train; a repository whose Git redirects"
 pass "refused before anything is made: a prerelease GitHub flags as a full release, a release commit whose parent is not its base, a base not in main's history, and a development build of a release commit"
+
+step "Release composition: a first install's checkout, made by verify-release only once the release verified"
+# The release checkout's own copy of the installer stands for main's: the same code, run before any
+# checkout of the release it verifies exists.
+at_release "$r0"
+hrun mkdir -p "${stage}/verified"
+printf 'ETC_ROOT=%s\nRELEASE_CA_FILE=%s\nPRERELEASE=yes\n' "$etc_root" "$github_ca" | put "${stage}/answers/v.env"
+# verify_refused <name> <version> <answers file> <expected text>: refused, says nothing verified, and
+# leaves no checkout, no directory it cloned into, and no working directory.
+verify_refused() {
+  installer "v-$1" 1 verify-release --release "$2" --into "${stage}/verified/$1" --answers "$3"
+  expect_output "v-$1" "$4"
+  ! grep -qF "Release $2 verified" <<<"$output" || fail "v-$1: a refused release was said to verify."
+  hrun sh -c '! test -e "$1/$2" && [ -z "$(find "$1" -mindepth 1 -maxdepth 1 -name ".$2.verifying.*")" ] &&
+    [ -z "$(find "$3" -maxdepth 1 -name ".verify_release.release.*")" ]' x "${stage}/verified" "$1" "$etc_root" ||
+    fail "v-$1: the refused verify-release left a directory behind."
+}
+verify_refused no-tag 0.9.1 "${stage}/answers/v.env" "the release repository has no tag v0.9.1"
+verify_refused mutable 0.9.7 "${stage}/answers/v.env" "release v0.9.7 is not immutable yet"
+verify_refused other-trigger 0.9.24 "${stage}/answers/v.env" \
+  "its release authorization did not verify (AUTHORIZATION_MISMATCH: the signing certificate names another trigger"
+verify_refused partial-train 0.9.25 "${stage}/answers/v.env" \
+  "the release manifest does not name exactly ZayinSoftware/Ekklesia's 9 packages, each once"
+hrun sh -c 'cat "$1"; echo RELEASE_REPOSITORY=https://github.com/ZayinSoftware/Redirected' x "${stage}/answers/v.env" |
+  put "${stage}/answers/v-redirected.env"
+verify_refused redirected 0.9.0 "${stage}/answers/v-redirected.env" "the release repository could not be read over verified HTTPS"
+hrun mkdir "${stage}/verified/exists"
+installer v-exists 1 verify-release --release 0.9.0 --into "${stage}/verified/exists" --answers "${stage}/answers/v.env"
+expect_output "an existing directory" "already exists: --into names a new directory"
+! grep -qF "Verifying release" <<<"$output" || fail "verify-release contacted GitHub for a directory that exists."
+installer v-verified 0 verify-release --release 0.9.0 --into "${stage}/verified/0.9.0" --answers "${stage}/answers/v.env"
+expect_output "verify-release" "Release 0.9.0 verified: its release authorization was signed by ZayinSoftware/Ekklesia's release workflow on main (run "
+expect_output "verify-release" "and its manifest, tag and release branch name commit ${r0}, whose only parent, ${github_base}, is in main's history; a prerelease."
+expect_output "verify-release" "/verified/0.9.0, at commit ${r0}. Install it with that checkout's own installer:"
+[[ "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.0" rev-parse HEAD)" == "$r0" &&
+  -z "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.0" status --porcelain)" ]] ||
+  fail "verify-release did not check the verified commit out, clean."
+hrun sh -c '[ -z "$(find "$1" -mindepth 1 -maxdepth 1 -name ".*.verifying.*")" ] &&
+  [ -z "$(find "$2" -maxdepth 1 -name ".verify_release.release.*")" ] && ! test -e "$2/$4" && ! test -e "$3/$4"' \
+  x "${stage}/verified" "$etc_root" "$state_root" "$r" || fail "verify-release left a working directory, or made an installation's."
+hrun rm -rf "${stage}/verified"
+pass "verify-release checks a release out only once it verified, at the verified commit, keeping nothing of an installation; no tag, a mutable release, another trigger, a partial train, a redirecting repository, and an existing directory are refused, leaving nothing"
 
 step "Release composition: release 0.9.0 installed, verified, and kept"
 at_release "$r0"
@@ -1367,6 +1419,38 @@ installer r-to-development 1 install --answers "${stage}/answers/r-to-developmen
 expect_output "a change of kind" "this installation is a release installation; it never becomes a development one"
 [[ "$(instance_state "$r")" == "$before" ]] || fail "a refused upgrade changed the installation."
 pass "another release, or a development build, on a release installation is refused as an upgrade"
+
+step "Release composition: the kept verifier and trust state fail closed"
+kept="${state_root}/${r}/release-verification"
+at_release "$r0"
+# kept_refused <name> <expected text>: refused before anything changes.
+kept_refused() {
+  installer "r-kept-$1" 1 install --answers "${stage}/answers/r.env"
+  expect_output "r-kept-$1" "this installation's kept release verifier and trust state (${kept}) $2. A run never starts them again by itself"
+  ! grep -qF "Release 0.9.0 verified" <<<"$output" || fail "r-kept-$1: the release was verified without its kept trust state."
+}
+hrun mv -T "$kept" "${stage}/kept-aside"
+kept_refused missing "are missing"
+hrun sh -c '! test -e "$1" && mv -T "$2" "$1"' x "$kept" "${stage}/kept-aside" || fail "a refused run made the kept directory again."
+hrun sh -c 'mv -T "$1/trust" "$2" && ln -s "$2" "$1/trust"' x "$kept" "${stage}/trust-aside"
+kept_refused symlink "hold a symbolic link as trust"
+hrun sh -c 'rm "$1/trust" && mv -T "$2" "$1/trust"' x "$kept" "${stage}/trust-aside"
+hrun chmod 755 "${kept}/verifier"
+kept_refused mode "hold verifier with another owner or mode than the release helpers' 700"
+hrun chmod 700 "${kept}/verifier"
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
+  fail "a run refused for its kept trust state changed the installation."
+# A keep interrupted before its record: a part half copied, another with the wrong mode. The record
+# was never written, so the next run keeps this run's own again, whole.
+hrun rm "${etc_root}/${r}/release-verification"
+hrun sh -c 'mkdir "$1/.trust.incoming" && chmod 755 "$1/verifier"' x "$kept"
+installer r-kept-again 3 install --answers "${stage}/answers/r.env"
+expect_output "a re-run that keeps them again" "Release 0.9.0 verified: its release authorization was signed"
+[[ "$(hrun sh -c 'cd "$1" && stat -c "%u:%g %a %n" . verifier trust && ls -A . && ls -A verifier' x "$kept")" == \
+  "0:0 700 ."$'\n'"65534:65534 700 verifier"$'\n'"65534:65534 700 trust"$'\n'"trust"$'\n'"verifier"$'\n'"${gh_file}" ]] ||
+  fail "an interrupted keep was not completed, whole, by the next run."
+hrun test -f "${etc_root}/${r}/release-verification" || fail "the next run did not record the kept trust state."
+pass "the kept verifier and trust state fail closed: missing, a symbolic link or another mode, a re-run refuses and changes nothing; an interrupted keep, never recorded, is kept again whole"
 harness_checkout="${stage}/src"
 
 # --- First modules (S2b; ADR 0108 §18) ------------------------------------------------------------

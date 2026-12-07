@@ -3,6 +3,7 @@
 # ekklesia-install: installs one named Ekklesia instance on this host, and reports on or discards it
 # (ADR 0102 §3, §5, §6; deploy/README.md, "The installer").
 #
+#   sudo deploy/ekklesia-install verify-release --release VERSION --into DIRECTORY [--answers FILE]
 #   sudo deploy/ekklesia-install install [--answers FILE] [--instance NAME]
 #   sudo deploy/ekklesia-install status  [--answers FILE] [--instance NAME]
 #   sudo deploy/ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
@@ -131,7 +132,8 @@ die() {
 }
 usage() {
   cat >&2 <<'EOF'
-Usage: ekklesia-install install [--answers FILE] [--instance NAME]
+Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--answers FILE]
+       ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install configure [--answers FILE] [--instance NAME] --password-breach-check VALUE
@@ -140,7 +142,8 @@ Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID --revoke
 
 An install that leaves the installation healthy but its initial owner pending (no password was
-given) exits 3; a later run resumes it.
+given) exits 3; a later run resumes it. verify-release, run from a clone of main, verifies a release
+and only then checks it out into a new DIRECTORY, for a first install (deploy/README.md).
 EOF
   exit "${1:-64}"
 }
@@ -2183,15 +2186,16 @@ resolve_composition() {
 }
 
 # git, for GitHub only: its own configuration ignored (no insteadOf, credential helper or TLS override
-# can apply), HTTPS only, certificates verified, no prompt, bounded in time. `ca` is a CA file for it,
-# or empty.
+# can apply), HTTPS only, certificates verified, never following a redirect (Git's default follows the
+# first request's, to any origin), no prompt, bounded in time. `ca` is a CA file for it, or empty.
 release_git() {
   local ca_file="$1" ca=()
   shift
   [[ -z "$ca_file" ]] || ca=(-c "http.sslCAInfo=${ca_file}")
   (cd / && without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
     GIT_ASKPASS= SSH_ASKPASS= timeout 120 git -c credential.helper= -c core.askPass= \
-    -c http.sslVerify=true "${ca[@]}" -c protocol.allow=never -c protocol.https.allow=always \
+    -c http.sslVerify=true "${ca[@]}" -c http.followRedirects=false -c protocol.allow=never \
+    -c protocol.https.allow=always \
     -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 "$@")
 }
 
@@ -2224,6 +2228,7 @@ helper_directory() {
 
 remove_run_files() {
   if [[ -n "$release_work" && -d "$release_work" ]]; then rm -rf -- "$release_work"; fi
+  if [[ -n "$verify_incoming" && -d "$verify_incoming" ]]; then rm -rf -- "$verify_incoming"; fi
 }
 
 # release_helper <docker run options...> -- <arguments...>: deploy/scripts/release-authorization.mjs,
@@ -2256,17 +2261,63 @@ refusal_of() {
 
 verification_directory() { printf '%s/release-verification' "$state_directory"; }
 
+# Written once the installation keeps its verifier and trust state, and never by anything else: from
+# then on a run uses only those, and refuses rather than start them again (ADR 0108 §18).
+verification_marker() { printf '%s/release-verification' "$etc_directory"; }
+
+# kept_verification_problem <directory>: what is wrong with a kept verifier and trust state, or
+# nothing. Nothing in the path is a symbolic link, both parts exist, and the directory is root's own,
+# mode 700, holding `verifier` and `trust`, each a real directory of the release helpers' user only,
+# mode 700.
+kept_verification_problem() {
+  local kept="$1" part
+  if [[ -L "$state_root" || -L "$state_directory" || -L "$kept" ]]; then
+    printf 'are reached through a symbolic link'
+    return 0
+  fi
+  if [[ ! -d "$kept" ]]; then
+    printf 'are missing'
+    return 0
+  fi
+  for part in verifier trust; do
+    if [[ -L "$kept/$part" ]]; then
+      printf 'hold a symbolic link as %s' "$part"
+      return 0
+    fi
+    if [[ ! -d "$kept/$part" ]]; then
+      printf 'have no %s' "$part"
+      return 0
+    fi
+  done
+  if [[ "$(stat -c '%u:%g %a' -- "$kept")" != "0:0 700" ]]; then
+    printf 'are in a directory with another owner or mode than root'"'"'s 700'
+    return 0
+  fi
+  for part in verifier trust; do
+    if [[ "$(stat -c '%u:%g %a' -- "$kept/$part")" != "65534:65534 700" ]]; then
+      printf 'hold %s with another owner or mode than the release helpers'"'"' 700' "$part"
+      return 0
+    fi
+  done
+}
+
 # The pinned verifier and its trust state (ADR 0108 §18): kept with the installation, so the next run
-# renews Sigstore's trust root from the last one it trusted; before the installation exists, this
-# run's own, kept once its directories do (keep_release_verification). The archive is the GitHub
-# CLI's, downloaded from its own release when it is not kept already, and checked against its pin
-# before every use. Sets `verifier_archive` and `trust_directory`.
+# renews Sigstore's trust root from the last one it trusted. Until the installation has kept them (its
+# first install, or one from before releases were verified), this run's own, starting from the pinned
+# verifier's embedded trust root, and kept once its directories exist (keep_release_verification).
+# Once kept, a run uses only those: if they are missing or unsafe it refuses, and never starts them
+# again by itself. `verify-release` never reads or keeps them. The archive is the GitHub CLI's,
+# downloaded from its own release when it is not kept already, and checked against its pin before
+# every use. Sets `verifier_archive` and `trust_directory`.
 release_verifier() {
-  local kept verifier_directory output ca=() mount=() file
+  local kept verifier_directory output ca=() mount=() file problem
   [[ -z "$verifier_archive" ]] || return 0
   ensure_release_work
   kept="$(verification_directory)"
-  if [[ -d "$kept/verifier" && ! -L "$kept/verifier" && -d "$kept/trust" && ! -L "$kept/trust" ]]; then
+  if [[ "$verify_only" != 1 && ( -e "$(verification_marker)" || -L "$(verification_marker)" ) ]]; then
+    problem="$(kept_verification_problem "$kept")"
+    [[ -z "$problem" ]] ||
+      die "this installation's kept release verifier and trust state (${kept}) ${problem}. A run never starts them again by itself: restore them from a backup of the installation, or, once you know why, remove $(verification_marker) so the next run starts them again from the pinned verifier's own trust root (deploy/README.md, \"The release verifier's trust state\"). Nothing was made or changed."
     verifier_directory="$kept/verifier"
     trust_directory="$kept/trust"
   else
@@ -2287,21 +2338,28 @@ release_verifier() {
 }
 
 # keep_release_verification: the verifier and its trust state, kept with the installation once its
-# directories exist, when this run verified a release before they did.
+# directories exist, when this run verified a release before they did. Anything an interrupted keep
+# left was never used, since only the marker makes a run use it: it is replaced by this run's own, and
+# the marker is written last, once both are in place.
 keep_release_verification() {
-  local kept part
+  local kept part leftover problem
   [[ -n "$verifier_archive" ]] || return 0
   kept="$(verification_directory)"
   [[ "$verifier_archive" != "$kept/verifier/"* ]] || return 0
+  [[ ! -L "$kept" ]] || die "${kept} is a symbolic link; the release verifier was not kept."
   [[ -d "$kept" ]] || install -d -m 700 -o root -g root -- "$kept"
   for part in verifier trust; do
-    [[ ! -e "$kept/$part" ]] || continue
-    if [[ -e "$kept/.${part}.incoming" ]]; then rm -rf -- "${kept:?}/.${part}.incoming"; fi
+    for leftover in "$kept/.${part}.incoming" "$kept/$part"; do
+      if [[ -e "$leftover" || -L "$leftover" ]]; then rm -rf -- "$leftover"; fi
+    done
     cp -R --no-dereference -- "$release_work/$part" "$kept/.${part}.incoming"
     chown -R --no-dereference 65534:65534 -- "$kept/.${part}.incoming"
     chmod 700 -- "$kept/.${part}.incoming"
     mv -T -- "$kept/.${part}.incoming" "$kept/$part"
   done
+  problem="$(kept_verification_problem "$kept")"
+  [[ -z "$problem" ]] || die "the kept release verifier and trust state (${kept}) ${problem}."
+  printf 'kept=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(verification_marker)" 600 root:root
 }
 
 # release_check <repository URL> <version> <CA file or empty> [<asset>...]: reads the published
@@ -2373,7 +2431,7 @@ release_history() {
 }
 
 verify_composition() {
-  local files_version refs tag_commit branch_commit verified status tag="v${release_version}"
+  local files_version
   files_version="$(checkout_version)" || die "the checkout's package.json states no version."
   if [[ "$composition_kind" == development ]]; then
     [[ "$files_version" == *-development ]] ||
@@ -2382,15 +2440,31 @@ verify_composition() {
   fi
   [[ "$files_version" == "$release_version" ]] ||
     die "the checkout's files state version ${files_version}, not ${release_version}: check out the release's commit."
+  verify_release_on_github
+}
+
+# verify_release_on_github: release_version from release_repository, as GitHub holds it, against the
+# commit in source_revision (ADR 0108 §18): its tag and release branch name that commit, its published,
+# immutable release's authorization verifies with the pinned verifier and names it, and its only parent
+# is the base, in main's history. Sets release_prerelease, release_manifest_sha256 and release_base.
+# `install` runs it on its checkout's commit; `verify-release` on the tag's, before any clone exists.
+verify_release_on_github() {
+  local refs tag_commit branch_commit verified status tag="v${release_version}" named="the checkout's commit"
   say "Verifying release ${release_version} from ${release_repository}: its release authorization, its tag, its release branch, and its base on main."
   refs="$(release_refs "$release_repository" "$tag" "$release_ca_file")" ||
     die "the release repository could not be read over verified HTTPS; nothing was made."
   read -r tag_commit branch_commit <<<"$refs"
   [[ "$tag_commit" != - ]] || die "the release repository has no tag ${tag}; nothing was made."
+  if ((verify_only)); then
+    # Nothing is checked out yet: the commit verified is the tag's, and only it is checked out after.
+    [[ "$tag_commit" =~ ^[0-9a-f]{40}$ ]] || die "the release repository's tag ${tag} names no commit; nothing was made."
+    source_revision="$tag_commit"
+    named="the tag's commit"
+  fi
   [[ "$tag_commit" == "$source_revision" ]] ||
     die "the release repository's tag ${tag} names commit ${tag_commit}, not the checkout's ${source_revision}; nothing was made."
   [[ "$branch_commit" == "$source_revision" ]] ||
-    die "the release repository's branch release/${tag} does not name the checkout's commit ${source_revision}; nothing was made."
+    die "the release repository's branch release/${tag} does not name ${named} ${source_revision}; nothing was made."
   verifier_ca_file="$release_ca_file"
   release_check "$release_repository" "$release_version" "$release_ca_file" || {
     case "$checked" in
@@ -2404,7 +2478,7 @@ verify_composition() {
   [[ "$(field_of "$verified" authorization)" == verified && "$(field_of "$verified" version)" == "$release_version" ]] ||
     die "release ${tag}'s authorization was not verified; nothing was made."
   [[ "$(field_of "$verified" commit)" == "$source_revision" ]] ||
-    die "release ${tag}'s verified manifest names another commit than the checkout's; nothing was made."
+    die "release ${tag}'s verified manifest names another commit than ${named%% commit}; nothing was made."
   # The classification is the signed manifest's, never GitHub's editable flag (ADR 0108 §19).
   release_prerelease="$(field_of "$verified" prerelease)"
   if [[ "$release_prerelease" == true && "${answers[PRERELEASE]}" != yes ]]; then
@@ -2421,7 +2495,69 @@ verify_composition() {
   4) die "release ${tag}'s base commit ${release_base} is not in main's history on GitHub; nothing was made." ;;
   *) die "release ${tag}'s history could not be read from GitHub over verified HTTPS; nothing was made." ;;
   esac
-  say "Release ${release_version} verified: its release authorization was signed by $(field_of "$verified" repository)'s release workflow on main (run $(field_of "$verified" run)), and its manifest, tag, release branch and checkout name commit ${source_revision}, whose only parent, ${release_base}, is in main's history$([[ "$release_prerelease" == true ]] && printf '; a prerelease')."
+  release_verified="Release ${release_version} verified: its release authorization was signed by $(field_of "$verified" repository)'s release workflow on main (run $(field_of "$verified" run)), and its manifest, $( ((verify_only)) && printf 'tag and release branch' || printf 'tag, release branch and checkout') name commit ${source_revision}, whose only parent, ${release_base}, is in main's history$([[ "$release_prerelease" == true ]] && printf '; a prerelease')."
+  ((verify_only)) || say "$release_verified"
+}
+
+# --- verify-release: a release checked out only once it verified ---------------------------------
+# A first install's checkout (deploy/README.md, "Before a first install"). Run from a clone of main,
+# whose installer and pins are the trust root, it verifies a release exactly as `install` does, before
+# any of the release's own code exists on the host, and only then checks the tag out into a new
+# directory, at the commit it verified. It reads and keeps nothing of any installation: its verifier
+# and trust state are this run's own, from the pinned verifier's embedded trust root. On any refusal
+# it leaves no directory behind and never says the release verified.
+command_verify_release() {
+  local parent incoming head
+  [[ -n "$verify_into" && -n "${answers[RELEASE]-}" ]] || usage
+  require_root
+  parent="$(dirname -- "$verify_into")"
+  [[ -d "$parent" && ! -L "$parent" ]] || die "--into's parent directory does not exist; nothing was contacted."
+  parent="$(cd -- "$parent" && pwd -P)"
+  verify_into="${parent}/$(basename -- "$verify_into")"
+  [[ ! -e "$verify_into" && ! -L "$verify_into" ]] ||
+    die "${verify_into} already exists: --into names a new directory, which only a verified release is checked out into; nothing was contacted."
+  answer RELEASE ""
+  release_version="${answers[RELEASE]}"
+  answer PRERELEASE "" no
+  answer RELEASE_REPOSITORY "" "$DEFAULT_RELEASE_REPOSITORY"
+  release_repository="${answers[RELEASE_REPOSITORY]}"
+  release_ca_file=""
+  if [[ -n "${answers[RELEASE_CA_FILE]+set}" ]]; then
+    answer RELEASE_CA_FILE ""
+    release_ca_file="${answers[RELEASE_CA_FILE]}"
+    [[ -f "$release_ca_file" && -r "$release_ca_file" ]] || die "RELEASE_CA_FILE cannot be read."
+  fi
+  answer ETC_ROOT "" /etc/ekklesia
+  etc_root="${answers[ETC_ROOT]}"
+  # Its own lock and working directory under the configuration root, where the Docker daemon sees the
+  # same paths, named so that no installation's can be the same: an instance name has no underscore.
+  instance=verify_release
+  lock_file="${etc_root}/.${instance}.lock"
+  state_root="" etc_directory="" state_directory=""
+  take_lock
+  verify_release_on_github
+  incoming="$(mktemp -d "${parent}/.$(basename -- "$verify_into").verifying.XXXXXXXX")" ||
+    die "a directory could not be made in ${parent}; nothing was checked out."
+  verify_incoming="$incoming"
+  release_git "$release_ca_file" clone --quiet --no-checkout --single-branch --branch "v${release_version}" \
+    "${release_repository}.git" "$incoming/checkout" >/dev/null 2>&1 ||
+    die "release v${release_version} could not be cloned from GitHub over verified HTTPS; nothing was checked out."
+  head="$(without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$incoming/checkout" \
+    -C "$incoming/checkout" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || head=""
+  [[ "$head" == "$source_revision" ]] ||
+    die "GitHub's tag v${release_version} named another commit when it was cloned than when it was verified; nothing was checked out."
+  # Its files are written only now, by Git alone: no configuration but the clone's own, and no hook.
+  without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$incoming/checkout" \
+    -c core.hooksPath=/dev/null -C "$incoming/checkout" checkout --quiet --detach "$source_revision" >/dev/null 2>&1 ||
+    die "release v${release_version}'s commit could not be checked out; nothing was checked out."
+  [[ ! -e "$verify_into" && ! -L "$verify_into" ]] ||
+    die "${verify_into} was made while the release was being verified; nothing was checked out."
+  mv -T -- "$incoming/checkout" "$verify_into"
+  rm -rf -- "$incoming"
+  verify_incoming=""
+  say "$release_verified"
+  say "Checked out at ${verify_into}, at commit ${source_revision}. Install it with that checkout's own installer:"
+  say "  sudo ${verify_into}/deploy/ekklesia-install install --answers <your answers file>"
 }
 
 # Refuses any other composition than the one recorded: that would be an upgrade (S9). Its identity is
@@ -2715,6 +2851,12 @@ release_checks=0
 module_ca_file=""
 verifier_archive=""
 verifier_ca_file=""
+# 1 for `verify-release`, which reads and keeps nothing of an installation; the directory it checks a
+# verified release out into, the one it clones into first, and what it says once it verified.
+verify_only=0
+verify_into=""
+verify_incoming=""
+release_verified=""
 trust_directory=""
 release_base=""
 checked=""
@@ -4561,13 +4703,13 @@ command_configure() {
 }
 
 main() {
-  local command="${1-}" answers_file="" instance_option="" option
+  local command="${1-}" answers_file="" instance_option="" release_option="" option
   # The operator's input on its own descriptor; every child gets /dev/null as its standard input.
   exec {operator_input}<&0 </dev/null
   [[ -n "$command" ]] || usage
   shift
   case "$command" in
-  install | status | discard | configure) ;;
+  install | status | discard | configure | verify-release) ;;
   confirm)
     [[ "${1-}" == storage-encryption ]] || usage
     shift
@@ -4596,8 +4738,16 @@ main() {
       answers_file="$2"
       shift
       ;;
+    --release | --into)
+      [[ "$command" == verify-release && $# -ge 2 && -n "$2" ]] || usage
+      case "$option" in
+      --release) release_option="$2" ;;
+      --into) verify_into="$2" ;;
+      esac
+      shift
+      ;;
     --instance)
-      [[ $# -ge 2 ]] || usage
+      [[ "$command" != verify-release && $# -ge 2 ]] || usage
       instance_option="$2"
       shift
       ;;
@@ -4633,6 +4783,16 @@ main() {
     shift
   done
   [[ -z "$answers_file" ]] || load_answers "$answers_file"
+  if [[ "$command" == verify-release ]]; then
+    [[ -n "$release_option" ]] || usage
+    [[ -z "${answers[RELEASE]+set}" || "${answers[RELEASE]}" == "$release_option" ]] ||
+      die "--release and the answers file name different releases."
+    answers[RELEASE]="$release_option"
+    verify_only=1
+    source_revision=""
+    command_verify_release
+    return 0
+  fi
   if [[ -n "$instance_option" ]]; then
     [[ -z "${answers[INSTANCE]+set}" || "${answers[INSTANCE]}" == "$instance_option" ]] ||
       die "--instance and the answers file name different instances."

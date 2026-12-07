@@ -286,7 +286,8 @@ be verified refuses (`TRUST_ROOT_UNAVAILABLE`). There is no option to supply ano
 check or name another identity.
 
 The verifier is never code from the release it verifies: the installed release's copy checks an
-upgrade, and a first install uses the copy and pins the installation guide gives
+upgrade, and a first install uses `main`'s, through `ekklesia-install verify-release`, which checks the
+release's tag out only once it verified
 ([deploy/README.md, "Before a first install"](../../deploy/README.md#before-a-first-install)).
 `pnpm test:release-authorization` proves it with the real pinned gh against bundles signed by a test
 Sigstore instance, which only the test's own copy of the verifier trusts; the shipped verifier is

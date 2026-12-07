@@ -205,7 +205,9 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
       "GIT_TERMINAL_PROMPT=0",
       "-c credential.helper=",
       "-c http.sslVerify=true",
-      "-c protocol.allow=never -c protocol.https.allow=always",
+      // Git follows the first request's redirect, to any origin, unless told not to.
+      "-c http.followRedirects=false -c protocol.allow=never",
+      "-c protocol.https.allow=always",
     ]) {
       expect(code).toContain(setting);
     }
@@ -507,6 +509,125 @@ describe("the installer's releases come from GitHub alone (ADR 0108 §11, §18)"
     expect(keep).toContain('install -d -m 700 -o root -g root -- "$kept"');
     expect(keep).toContain('chown -R --no-dereference 65534:65534 -- "$kept/.${part}.incoming"');
     expect(keep).toContain('mv -T -- "$kept/.${part}.incoming" "$kept/$part"');
+  });
+});
+
+describe("a first install's checkout: verify-release, from main (ADR 0108 §18)", () => {
+  it("needs a release and a new directory, and takes no instance", async () => {
+    for (const args of [
+      ["verify-release"],
+      ["verify-release", "--release", "0.2.11"],
+      ["verify-release", "--into", "/tmp/never"],
+      ["verify-release", "--release", "0.2.11", "--into", "/tmp/never", "--instance", "main"],
+      ["install", "--release", "0.2.11"],
+      ["install", "--into", "/tmp/never"],
+    ]) {
+      const { code, output } = await run(args);
+      expect(code, args.join(" ")).toBe(64);
+      expect(output).toContain(
+        "ekklesia-install verify-release --release VERSION --into DIRECTORY",
+      );
+    }
+  });
+
+  it("verifies before anything of the release is on the host, and checks out only the commit it verified", async () => {
+    const code = await installerCode();
+    const command = code.slice(
+      code.indexOf("command_verify_release() {"),
+      code.indexOf("\n}\n", code.indexOf("command_verify_release() {")),
+    );
+    const verified = command.indexOf("verify_release_on_github");
+    const cloned = command.indexOf("clone --quiet --no-checkout --single-branch");
+    expect(verified).toBeGreaterThan(0);
+    expect(cloned).toBeGreaterThan(verified);
+    expect(command.indexOf("take_lock")).toBeLessThan(verified);
+    // The clone's commit is compared with the verified one before any of its files is written.
+    const compared = command.indexOf('[[ "$head" == "$source_revision" ]]');
+    expect(compared).toBeGreaterThan(cloned);
+    expect(command.indexOf('checkout --quiet --detach "$source_revision"')).toBeGreaterThan(
+      compared,
+    );
+    expect(command.indexOf('mv -T -- "$incoming/checkout" "$verify_into"')).toBeGreaterThan(
+      compared,
+    );
+    // It says the release verified only once the checkout is in place.
+    expect(command.indexOf('say "$release_verified"')).toBeGreaterThan(
+      command.indexOf('mv -T -- "$incoming/checkout" "$verify_into"'),
+    );
+    // It reads and keeps nothing of an installation.
+    expect(command).not.toContain("keep_release_verification");
+    expect(command).not.toContain("resolve_instance");
+    expect(code).toContain('if [[ "$verify_only" != 1 && ( -e "$(verification_marker)"');
+    // Its lock and working directory can be no installation's: an instance name has no underscore.
+    expect(command).toContain("instance=verify_release");
+    // An unfinished checkout is removed however the run ends.
+    expect(code.slice(code.indexOf("remove_run_files() {"))).toContain(
+      'if [[ -n "$verify_incoming" && -d "$verify_incoming" ]]; then rm -rf -- "$verify_incoming"; fi',
+    );
+  });
+});
+
+describe("the kept release verifier and trust state fail closed (ADR 0108 §18)", () => {
+  const setup = [
+    'etc_root="$WORK/etc" state_root="$WORK/state" instance=t',
+    'etc_directory="$etc_root/t" state_directory="$state_root/t"',
+    'mkdir -p "$etc_directory" "$state_directory/release-verification/verifier" "$state_directory/release-verification/trust"',
+    'checkout="$WORK/no-checkout"',
+  ].join("\n");
+
+  it("refuses, before any helper runs, once kept trust state is missing or unsafe", async () => {
+    for (const [damage, problem] of [
+      ['rm -rf "$state_directory/release-verification"', "are missing"],
+      [
+        'mv "$state_directory/release-verification/trust" "$WORK/elsewhere" && ln -s "$WORK/elsewhere" "$state_directory/release-verification/trust"',
+        "hold a symbolic link as trust",
+      ],
+      [
+        'mv "$state_directory/release-verification" "$WORK/elsewhere" && ln -s "$WORK/elsewhere" "$state_directory/release-verification"',
+        "are reached through a symbolic link",
+      ],
+      ['rmdir "$state_directory/release-verification/verifier"', "have no verifier"],
+    ] as const) {
+      const { code, output } = await withInstaller(
+        `${setup}\nverify_only=0\necho kept=now >"$etc_directory/release-verification"\n${damage}\nrelease_verifier\necho HELPER-STEP-RAN`,
+      );
+      expect(code, damage).toBe(1);
+      expect(output).toContain("this installation's kept release verifier and trust state (");
+      expect(output).toContain(`/state/t/release-verification) ${problem}.`);
+      expect(output).toContain("A run never starts them again by itself");
+      expect(output).not.toContain("HELPER-STEP-RAN");
+    }
+  });
+
+  it("refuses kept trust state that is not root's and the helpers' own, mode 700", async () => {
+    const { code, output } = await withInstaller(
+      `${setup}\nchmod 700 "$state_directory/release-verification"\nverify_only=0\necho kept=now >"$etc_directory/release-verification"\nrelease_verifier`,
+    );
+    expect(code).toBe(1);
+    // Root's directory, holding the helpers' user's: a test run as anyone else is neither.
+    expect(output).toMatch(/with another owner or mode than/u);
+  });
+
+  it("starts this run's own, and never reads kept state, while nothing is recorded or for verify-release", async () => {
+    const code = await installerCode();
+    const verifier = code.slice(
+      code.indexOf("release_verifier() {"),
+      code.indexOf("keep_release_verification() {"),
+    );
+    expect(verifier).toMatch(
+      /else\s+verifier_directory="\$\(helper_directory verifier\)"\s+trust_directory="\$\(helper_directory trust\)"/u,
+    );
+    // The record is written last, once both parts are in place and checked.
+    const keep = code.slice(
+      code.indexOf("keep_release_verification() {"),
+      code.indexOf("release_check() {"),
+    );
+    expect(keep.indexOf('write_file "$(verification_marker)" 600 root:root')).toBeGreaterThan(
+      keep.indexOf('problem="$(kept_verification_problem "$kept")"'),
+    );
+    expect(keep.indexOf('problem="$(kept_verification_problem "$kept")"')).toBeGreaterThan(
+      keep.lastIndexOf('mv -T -- "$kept/.${part}.incoming" "$kept/$part"'),
+    );
   });
 });
 

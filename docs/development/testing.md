@@ -1899,10 +1899,20 @@ These need Docker and build images locally; nothing is pushed or published.
       missing; a missing bundle; a bad signature; another workflow, ref or runner (self-hosted); a
       re-created repository (another repository ID); an authorization signed for another manifest (a
       wrong digest); a manifest without `main`'s protection record; an incomplete composition; a
-      prerelease GitHub flags as a full release; a release commit whose parent is not its base; a
-      base commit not in `main`'s history; and a development build of a release commit.
+      run started by another trigger; a train missing a package; a repository whose Git redirects
+      (never followed); a prerelease GitHub flags as a full release; a release commit whose parent
+      is not its base; a base commit not in `main`'s history; and a development build of a release
+      commit.
+    - **`verify-release`**, run from a release checkout's own copy of the installer as `main`'s would
+      be: it checks the verified release's tag out into a new directory, at the verified commit,
+      clean, and keeps nothing of any installation. No tag, a mutable release, another trigger, a
+      partial train, a redirecting repository, and an `--into` that exists are each refused, without
+      saying the release verified and without leaving a directory or a working directory behind.
     - The release then installs, verified, labelled and recorded as that release, its verifier and
       trust state kept with it, and passes Doctor.
+    - **Its kept trust state fails closed:** missing, a symbolic link, or another mode, a re-run
+      refuses and changes nothing. With the record removed and a keep left half done, a re-run keeps
+      them again, whole.
     - A re-run verifies it again with the kept verifier and changes nothing. GitHub's prerelease flag
       changed after publication changes nothing either: the signed manifest classifies a release.
       Another release, or a change of kind, is refused as an upgrade.

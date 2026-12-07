@@ -214,7 +214,7 @@ for what it does.
 It installs one of two compositions, chosen by `COMPOSITION`:
 - **a release** ([Release compositions](#release-compositions)), from a clean checkout of a published
   release's commit, its release authorization verified on GitHub before anything is made
-  ([Before a first install](#before-a-first-install) says what to check first);
+  ([Before a first install](#before-a-first-install) says how to check it out, verified, from `main`);
 - **a development build** of a development line's checkout
   ([Development builds](#development-builds)), never presented as a release.
 
@@ -249,50 +249,43 @@ Run it from a clean git checkout. A checkout with uncommitted changes is refused
 
 #### Before a first install
 
-The installer is itself release code, so it cannot vouch for itself (ADR 0108 §18). Before its first
-run on a host, check the release with the pinned verifier, clone the release's tag, and check the
-clone's commit against the verified manifest. Then run the installer from that clone: it verifies
-everything again. This needs `curl`, `jq`, `git` and `sha256sum`, and no GitHub account.
+The installer is itself release code, so a release's own installer cannot vouch for that release (ADR
+0108 §18). A first install starts from `main` instead. Clone `main` from GitHub, and let its installer
+verify the release and check it out: `verify-release` verifies the release exactly as `install` does,
+with the same pinned verifier, identity and checks, before any of the release's code is on the host.
+Only then does it clone the release's tag into a new directory, at the commit it verified. Run the
+install from that checkout, which verifies everything again.
+
+**The trust root is `main` on GitHub,** as GitHub serves it over verified HTTPS: its installer, the
+verifier's pin and the signer's numeric repository and owner IDs in
+`deploy/scripts/release-authorization.mjs`, and the Node image `deploy/Dockerfile` pins. Nothing from
+the release is trusted until that installer has verified it.
 
 ```sh
+bash -euo pipefail <<'SCRIPT'
 V=0.2.11                                   # the release to install
-ARCH=amd64                                 # or arm64
-# 1. The pinned verifier, the GitHub CLI 2.105.0, checked against its pin before it is unpacked.
-curl -fsSLO "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_${ARCH}.tar.gz"
-grep " gh_2.105.0_linux_${ARCH}.tar.gz\$" <<'PINS' | sha256sum -c -
-79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f  gh_2.105.0_linux_amd64.tar.gz
-b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02  gh_2.105.0_linux_arm64.tar.gz
-PINS
-tar -xzf "gh_2.105.0_linux_${ARCH}.tar.gz"
-GH="./gh_2.105.0_linux_${ARCH}/bin/gh"
-# 2. The release's manifest and its release authorization, from the published release.
-for f in ekklesia-release-manifest.json ekklesia-release-authorization.sigstore.json; do
-  curl -fsSLO "https://github.com/ZayinSoftware/Ekklesia/releases/download/v${V}/${f}"
-done
-jq -e --arg v "$V" '.repository == "ZayinSoftware/Ekklesia" and .version == $v and .tag == "v" + $v' \
-  ekklesia-release-manifest.json
-BASE="$(jq -r .base ekklesia-release-manifest.json)"
-# 3. The authorization: signed by the release workflow on main, at the base commit, for this manifest.
-"$GH" attestation verify ekklesia-release-manifest.json \
-  --bundle ekklesia-release-authorization.sigstore.json --hostname github.com \
-  --repo ZayinSoftware/Ekklesia \
-  --signer-workflow github.com/ZayinSoftware/Ekklesia/.github/workflows/release.yml@refs/heads/main \
-  --cert-oidc-issuer https://token.actions.githubusercontent.com --source-ref refs/heads/main \
-  --source-digest "$BASE" --signer-digest "$BASE" --deny-self-hosted-runners \
-  --predicate-type https://github.com/ZayinSoftware/Ekklesia/release-authorization/v1 \
-  --digest-alg sha256 --format json >verified.json
-# The repository and its owner by their numeric IDs, so a renamed or re-created repository fails.
-jq -e 'length == 1 and (.[0].verificationResult.signature.certificate
-  | .sourceRepositoryIdentifier == "1482789428" and .sourceRepositoryOwnerIdentifier == "364608089")' \
-  verified.json
-# 4. The tag, cloned, at the verified release commit.
-git clone --quiet --branch "v${V}" https://github.com/ZayinSoftware/Ekklesia.git ekklesia
-test "$(git -C ekklesia rev-parse HEAD)" = "$(jq -r .commit ekklesia-release-manifest.json)" && echo verified
+main="$(mktemp -d)"
+# main, from GitHub over HTTPS only, following no redirect, with this host's Git configuration ignored.
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.followRedirects=false \
+  -c protocol.allow=never -c protocol.https.allow=always \
+  clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git "$main"
+sudo "$main/deploy/ekklesia-install" verify-release --release "$V" --into "$PWD/ekklesia-$V" </dev/null
+SCRIPT
 ```
 
-Every command must succeed, and the last must print `verified`. Otherwise stop, install nothing, and
-report it. The pins are the installer's own (`deploy/scripts/release-authorization.mjs`): a new
-verifier version changes both, in a reviewed change to `main`.
+The block must succeed, and print `Release <version> verified:` and `Checked out at`. Otherwise stop,
+install nothing, and report it. A refusal says why, leaves no checkout behind, and never says the
+release verified. A prerelease needs `PRERELEASE=yes`, and another release repository, CA file or
+configuration root needs its answer: give them with `--answers`, as your install will.
+`verify-release` reads and keeps nothing of any installation. Its verifier and trust state are its
+own, from the pinned verifier's embedded trust root, and are removed when it ends. Like the installer,
+it needs root, Docker and git.
+
+Then install from the checkout it made:
+
+```sh
+sudo "ekklesia-0.2.11/deploy/ekklesia-install" install --answers answers.env
+```
 
 The image is built locally from exactly that commit: an archive of it, never the working tree, so
 nothing ignored or uncommitted can reach it. It is labelled with the commit. The build runs in a
@@ -656,6 +649,19 @@ the two directories inside it owned by the unprivileged user the verifier runs a
 renews Sigstore's trust root from the last one it trusted. It reaches only `tuf-repo-cdn.sigstore.dev`
 for that. A verifier that cannot be obtained, or a trust root that cannot be renewed, refuses the
 run. Nothing in the answers can skip, weaken or replace a check, the trust root or the identity.
+
+#### The release verifier's trust state
+
+Once an installation has kept its verifier and trust state, `<ETC_ROOT>/<instance>/release-verification`
+records it, and every later run uses only those. A run refuses, and changes nothing, when they are
+missing, reached through a symbolic link, or not root's `700` directory holding `verifier` and
+`trust`, each the unprivileged user's own with mode `700`. It never starts them again by itself: a
+trust state started again trusts the pinned verifier's embedded root, not the last one this
+installation renewed to. Restore them from a backup of the installation. Only once you know why they
+were lost, remove that record, and the next run starts them again from the pinned verifier's own
+trust root and keeps them.
+
+A run interrupted while it kept them has written no record yet. The next run replaces what it left.
 
 Each refusal says why, from a fixed list: no published release, not yet immutable, a file missing,
 repeated, unfinished or too large, a signature or identity that does not verify
