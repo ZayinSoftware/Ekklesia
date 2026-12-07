@@ -29,6 +29,7 @@ import {
   planRelease,
   provenanceProblems,
   pullEvidence,
+  trustedEvidenceSha256,
   pushEvidence,
   RELEASE_MANIFEST,
   type ReleaseEnvironment,
@@ -185,6 +186,31 @@ const draftsFor = (tag: string) =>
   repositoryState().releases.filter((release) => release.tagName === tag && release.draft);
 const serverRefs = () =>
   runGit(repositoryState().gitDir, ["for-each-ref", "--format=%(refname) %(objectname)"]);
+
+/** What anyone with Write can do to a draft's file by hand (ADR 0108 §17): delete it. */
+async function deleteDraftAsset(state: Pick<ReleaseState, "tag">, name: string): Promise<void> {
+  const asset = draftsFor(state.tag)[0]?.assets.find((entry) => entry.name === name);
+  expect(asset, name).toBeDefined();
+  const response = await fetch(
+    `${bench.origins.api}/repos/${REPOSITORY}/releases/assets/${asset?.id}`,
+    { headers: { Authorization: `Bearer ${bench.admin}` }, method: "DELETE" },
+  );
+  expect(response.status).toBe(204);
+}
+
+/** ...or put other bytes in its place, under the same name. */
+async function replaceDraftAsset(
+  state: Pick<ReleaseState, "tag">,
+  name: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  await deleteDraftAsset(state, name);
+  const response = await fetch(
+    `${bench.origins.uploads}/repos/${REPOSITORY}/releases/${draftsFor(state.tag)[0]?.id}/assets?name=${encodeURIComponent(name)}`,
+    { body: bytes, headers: { Authorization: `Bearer ${bench.admin}` }, method: "POST" },
+  );
+  expect(response.status).toBe(201);
+}
 
 describe("who may release, and from where", () => {
   it("reads a maintainers file: one login a line, comments and blanks ignored", () => {
@@ -1709,17 +1735,61 @@ describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
 
   it("is kept, read back, replaced only by a later copy of itself, and never lost", async () => {
     const { state } = await recorded();
-    expect(await pullEvidence(appEnv(), state)).toBeUndefined();
+    expect(await pullEvidence(appEnv(), state, undefined)).toBeUndefined();
     const first = evidence(state, ["@ekklesia/contracts"]);
     expect(await pushEvidence(appEnv(), state, first)).toBe("attached");
-    expect(Buffer.from((await pullEvidence(appEnv(), state)) as Uint8Array)).toEqual(first);
+    expect(Buffer.from((await pullEvidence(appEnv(), state, sha256(first))) as Uint8Array)).toEqual(
+      first,
+    );
     expect(await pushEvidence(appEnv(), state, first)).toBe("unchanged");
     const later = evidence(state, ["@ekklesia/contracts", "@ekklesia/design-tokens"]);
     expect(await pushEvidence(appEnv(), state, later)).toBe("replaced");
-    expect(Buffer.from((await pullEvidence(appEnv(), state)) as Uint8Array)).toEqual(later);
+    expect(Buffer.from((await pullEvidence(appEnv(), state, sha256(later))) as Uint8Array)).toEqual(
+      later,
+    );
     expect(await refusal(pushEvidence(appEnv(), state, evidence(state, ["@ekklesia/ui"])))).toMatch(
       /leaves out @ekklesia\/contracts, @ekklesia\/design-tokens/u,
     );
+  });
+
+  it("uses the draft's evidence only at the SHA-256 the earlier run's summary states (§9, §17)", async () => {
+    const { state } = await recorded();
+    const kept = evidence(state, ["@ekklesia/contracts", "@ekklesia/design-tokens"]);
+    await pushEvidence(appEnv(), state, kept);
+    // Without the earlier run's digest, evidence on the draft is never imported.
+    expect(await refusal(pullEvidence(appEnv(), state, undefined))).toMatch(
+      /holds staging-evidence\.json from an earlier run\. .*run again with Staging evidence set to it/u,
+    );
+    // Someone with Write swaps one stage ID for another well-formed one: same train, same bytes
+    // sealed, same digests. Nothing it says is staged on or recommended, whatever it names.
+    const swapped = Buffer.from(
+      kept.toString("utf8").replace('"stage-1"', '"0f0e0d0c-0b0a-4090-8070-605040302010"'),
+    );
+    expect(swapped.equals(kept)).toBe(false);
+    await replaceDraftAsset(state, "staging-evidence.json", swapped);
+    expect(await refusal(pullEvidence(appEnv(), state, sha256(kept)))).toMatch(
+      /is not the one the earlier run kept: its SHA-256 is not the one given\. Nothing was staged/u,
+    );
+    expect(await refusal(pullEvidence(appEnv(), state, undefined))).toMatch(/from an earlier run/u);
+    // A digest that is not one the summary could state is refused before anything is read.
+    expect(await refusal(pullEvidence(appEnv(), state, "A".repeat(64)))).toMatch(
+      /64 lowercase hexadecimal characters/u,
+    );
+    // Evidence removed from the draft when a digest was given is refused, not taken as "none".
+    await deleteDraftAsset(state, "staging-evidence.json");
+    expect(await refusal(pullEvidence(appEnv(), state, sha256(kept)))).toMatch(
+      /holds no staging-evidence\.json, but its SHA-256 was given/u,
+    );
+    expect(await pullEvidence(appEnv(), state, undefined)).toBeUndefined();
+  });
+
+  it("takes the SHA-256 from the copy this run kept before the maintainer's input, which a rerun cannot change", () => {
+    const kept = Buffer.from("kept by an earlier attempt\n");
+    expect(trustedEvidenceSha256(kept, "a".repeat(64))).toBe(sha256(kept));
+    expect(trustedEvidenceSha256(kept, undefined)).toBe(sha256(kept));
+    expect(trustedEvidenceSha256(undefined, "a".repeat(64))).toBe("a".repeat(64));
+    expect(trustedEvidenceSha256(undefined, "")).toBeUndefined();
+    expect(trustedEvidenceSha256(undefined, undefined)).toBeUndefined();
   });
 
   it("refuses evidence of another train", async () => {
