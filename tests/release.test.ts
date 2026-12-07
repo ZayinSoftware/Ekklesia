@@ -2372,6 +2372,60 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(manifests?.[0]?.digest).toBe(`sha256:${first.state.releaseManifest.sha256}`);
   });
 
+  /** A recorded draft of 0.2.11, signed, with main's record of it agreeing with npm. */
+  async function authorizedDraft() {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    const records = await publishTrain(prepared);
+    // Only the authorization is in question here: nothing of the version is public.
+    bench.registry.reset();
+    await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
+    return { authorized: await authorize(prepared, records), prepared };
+  }
+  const abandoned = () => refusal(abandonRelease(appEnv(), "0.2.11", ACTORS));
+  const NEVER_ABANDONED =
+    /v0\.2\.11 has a release authorization, so it is never abandoned or withdrawn: finish it by re-running/u;
+
+  it("never abandons or withdraws an authorized version: the store, the draft and the kept copy each refuse", async () => {
+    const { authorized, prepared } = await authorizedDraft();
+    // Signed, and the run stopped: only GitHub's attestation store holds it, found by a draft file.
+    await storeAttestation(authorized.bundle.bytes);
+    const stored = await abandoned();
+    expect(stored).toMatch(NEVER_ABANDONED);
+    expect(stored).toContain(
+      "GitHub's attestation store holds one for a file on the draft release of v0.2.11.",
+    );
+    // A bundle on the draft, and the kept copy, each say so too.
+    const response = await fetch(
+      `${bench.origins.uploads}/repos/${REPOSITORY}/releases/${draftsFor("v0.2.11")[0]?.id}/assets?name=${AUTHORIZATION_BUNDLE}`,
+      {
+        body: authorized.bundle.bytes,
+        headers: { Authorization: `Bearer ${bench.admin}` },
+        method: "POST",
+      },
+    );
+    expect(response.status).toBe(201);
+    await keepAuthorization(appEnv(), prepared.state, authorized.files, authorized.bundle, ACTORS);
+    const everywhere = await abandoned();
+    expect(everywhere).toContain(`${keptRef} keeps one.`);
+    expect(everywhere).toContain(`The draft release of v0.2.11 carries ${AUTHORIZATION_BUNDLE}.`);
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
+
+  it("refuses on the kept copy alone, and abandons a version none of them holds", async () => {
+    const { authorized, prepared } = await authorizedDraft();
+    // Signed but never stored or kept, as when actions/attest failed: nothing holds it.
+    await expect(abandonRelease(appEnv(), "0.2.11", ACTORS)).resolves.toMatchObject({
+      deleted: 1,
+    });
+    // The kept copy outlasts the draft and the store.
+    await keepAuthorization(appEnv(), prepared.state, authorized.files, authorized.bundle, ACTORS);
+    const kept = await abandoned();
+    expect(kept).toMatch(NEVER_ABANDONED);
+    expect(kept).toContain(`${keptRef} keeps one.`);
+    expect(kept).not.toContain("attestation store");
+  });
+
   it("takes a handed-on authorization only for the release manifest prepare sealed", async () => {
     const prepared = await prepare();
     const records = await publishTrain(prepared);

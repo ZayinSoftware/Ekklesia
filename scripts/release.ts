@@ -2360,8 +2360,26 @@ export interface EarlierAuthorization extends AuthorizationClaim {
   readonly bundle: Uint8Array;
 }
 
-/** Store pages read per digest; more is a refusal, never a listing silently cut short. */
-const STORE_PAGES = 10;
+/**
+ * Attestations read per subject: GitHub's largest page. The store pages only by cursor, so a full
+ * page is a refusal, never a listing silently cut short.
+ */
+const STORE_PAGE = 100;
+
+/**
+ * The first page of GitHub's attestation store for one subject; none is an empty listing, and an
+ * unreadable store refuses. `authorize` reads it with the job's token, which may read attestations;
+ * `record` and `abandon` with the App's, which GitHub lets read a public repository's attestations.
+ */
+async function storeListing(environment: ReleaseEnvironment, digest: string): Promise<unknown[]> {
+  const body = await api<{ attestations?: unknown }>(
+    environment,
+    "GET",
+    `/attestations/sha256:${digest}?per_page=${STORE_PAGE}`,
+    { accept404: true },
+  );
+  return Array.isArray(body?.attestations) ? body.attestations : [];
+}
 
 /**
  * Every authorization of this version signed so far (§20): the kept copy first, then GitHub's
@@ -2388,29 +2406,20 @@ export async function earlierAuthorizations(
   const seen = new Set<string>();
   const digests = new Set([state.releaseManifest.sha256, ...state.artifacts.map((a) => a.sha256)]);
   for (const digest of digests) {
-    for (let page = 1; ; page += 1) {
-      if (page > STORE_PAGES) {
-        throw new ReleaseRefusal([
-          `GitHub's attestation store holds more attestations of one of ${state.tag}'s files than can be read.`,
-        ]);
-      }
-      const body = await api<{ attestations?: unknown }>(
-        environment,
-        "GET",
-        `/attestations/sha256:${digest}?per_page=100&page=${page}`,
-        { accept404: true },
-      );
-      const listed = Array.isArray(body?.attestations) ? body.attestations : [];
-      for (const entry of listed) {
-        const bundle = isRecord(entry) ? entry.bundle : undefined;
-        const claim = claimOf(bundle, state.version);
-        if (claim === undefined) continue;
-        const bytes = Buffer.from(`${JSON.stringify(bundle)}\n`);
-        if (seen.has(sha256(bytes))) continue;
-        seen.add(sha256(bytes));
-        found.push({ ...claim, bundle: bytes, where: "attestation store" });
-      }
-      if (listed.length < 100) break;
+    const listed = await storeListing(environment, digest);
+    if (listed.length >= STORE_PAGE) {
+      throw new ReleaseRefusal([
+        `GitHub's attestation store holds more attestations of one of ${state.tag}'s files than one page shows.`,
+      ]);
+    }
+    for (const entry of listed) {
+      const bundle = isRecord(entry) ? entry.bundle : undefined;
+      const claim = claimOf(bundle, state.version);
+      if (claim === undefined) continue;
+      const bytes = Buffer.from(`${JSON.stringify(bundle)}\n`);
+      if (seen.has(sha256(bytes))) continue;
+      seen.add(sha256(bytes));
+      found.push({ ...claim, bundle: bytes, where: "attestation store" });
     }
   }
   return found;
@@ -2623,16 +2632,53 @@ async function manifestAuthorized(
 ): Promise<boolean> {
   const ref = authorizationRef(version);
   if ((await remoteRefs(environment, [ref])).has(ref)) return true;
-  const body = await api<{ attestations?: unknown }>(
-    environment,
-    "GET",
-    `/attestations/sha256:${manifestSha256}?per_page=100`,
-    { accept404: true },
-  );
-  const listed = Array.isArray(body?.attestations) ? body.attestations : [];
-  // A full page is more than one page can show: counted as authorized, never as not.
-  if (listed.length >= 100) return true;
+  return storeAuthorizes(environment, version, manifestSha256);
+}
+
+/**
+ * Whether GitHub's attestation store holds an authorization of the version with this subject. A full
+ * page is more than one page can show: counted as one, never as none. An unreadable store refuses.
+ */
+async function storeAuthorizes(
+  environment: ReleaseEnvironment,
+  version: string,
+  digest: string,
+): Promise<boolean> {
+  const listed = await storeListing(environment, digest);
+  if (listed.length >= STORE_PAGE) return true;
   return listed.some((entry) => isRecord(entry) && claimOf(entry.bundle, version) !== undefined);
+}
+
+/**
+ * Where an authorization of the version is held (§20): the copy kept beyond Write's reach, a
+ * draft's bundle, or GitHub's attestation store, read by the SHA-256 of every file on the version's
+ * drafts. Each place that holds one is named; none means none was found in any of them.
+ */
+export async function heldAuthorizations(
+  environment: ReleaseEnvironment,
+  version: string,
+  drafts: readonly ReleaseObject[],
+): Promise<string[]> {
+  const tag = `v${version}`;
+  const held: string[] = [];
+  const ref = authorizationRef(version);
+  if ((await remoteRefs(environment, [ref])).has(ref)) held.push(`${ref} keeps one.`);
+  const digests = new Set<string>();
+  let bundled = false;
+  for (const draft of drafts) {
+    for (const asset of draft.assets) {
+      bundled ||= asset.name === AUTHORIZATION_BUNDLE;
+      digests.add(await assetSha256(environment, asset));
+    }
+  }
+  if (bundled) held.push(`The draft release of ${tag} carries ${AUTHORIZATION_BUNDLE}.`);
+  for (const digest of digests) {
+    if (await storeAuthorizes(environment, version, digest)) {
+      held.push(`GitHub's attestation store holds one for a file on the draft release of ${tag}.`);
+      break;
+    }
+  }
+  return held;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2947,6 +2993,14 @@ export async function abandonRelease(
   const forTag = releasesForTag(releases, tag);
   if (forTag.published !== undefined) {
     problems.push(`${tag} is published; a published release is never abandoned or withdrawn.`);
+  }
+  // A version whose release authorization was signed is never abandoned or withdrawn (§20).
+  const held = await heldAuthorizations(environment, version, forTag.drafts);
+  if (held.length > 0) {
+    problems.push(
+      `${tag} has a release authorization, so it is never abandoned or withdrawn: finish it by re-running the failed jobs of the run that authorized it, or record it "unavailable" (see docs/development/releases.md, "An authorized release that is gone").`,
+      ...held,
+    );
   }
   if (problems.length > 0) throw new ReleaseRefusal(problems);
   const stagedSubmissions: { name: string; stageId: string }[] = [];
