@@ -41,6 +41,7 @@ import {
   STAGE_TOKEN_VARIABLE,
   type StagingEvidence,
   stagePackageTrain,
+  stagingSourceProblem,
   tagDecision,
   tagsSettled,
   tarballPackageJson,
@@ -898,6 +899,47 @@ describe("staging", () => {
     expect(again.packages.slice(0, 8)).toEqual(first.packages.slice(0, 8));
   });
 
+  it("stages nothing from a run at another commit than the release's base (ADR 0108 §6)", async () => {
+    const { npm, options } = await stagingSetup();
+    const base = "b".repeat(40);
+    const other = "c".repeat(40);
+    const inActions = (commit?: string) => ({
+      ...options.environment,
+      GITHUB_ACTIONS: "true",
+      ...(commit === undefined ? {} : { GITHUB_SHA: commit }),
+    });
+    // In GitHub Actions, with provenance, the base is required and must be the run's own commit.
+    for (const [label, attempt] of [
+      ["no base", { ...options, environment: inActions(base) }],
+      ["another commit", { ...options, base, environment: inActions(other) }],
+      ["no commit", { ...options, base, environment: inActions() }],
+      ["not a commit", { ...options, base: "main", environment: inActions(base) }],
+    ] as const) {
+      await expect(stagePackageTrain(attempt), label).rejects.toMatchObject({
+        code: "INVALID_OPTIONS",
+      });
+    }
+    await expect(
+      stagePackageTrain({ ...options, base, environment: inActions(other) }),
+    ).rejects.toThrow(/not the release's base/u);
+    expect(npm.calls()).toHaveLength(0);
+
+    const staged = await stagePackageTrain({ ...options, base, environment: inActions(base) });
+    expect(staged.packages.every((entry) => entry.state === "staged")).toBe(true);
+    // A resume that has nothing left to stage signs nothing, so its commit does not matter.
+    const resumed = await stagePackageTrain({
+      ...options,
+      base,
+      environment: inActions(other),
+      evidence: staged,
+    });
+    expect(resumed.packages).toEqual(staged.packages);
+    expect(npm.calls()).toHaveLength(9);
+    // Without provenance (a disposable registry only) nothing is signed, so nothing is checked.
+    expect(stagingSourceProblem({ base, provenance: false }, inActions(other))).toBeUndefined();
+    expect(stagingSourceProblem({}, {})).toBeUndefined();
+  });
+
   it("refuses evidence of another train, registry, tag or bytes, and resumes nothing from it", async () => {
     const { directory, options } = await stagingSetup();
     const train = await loadReleaseTrain(directory, { revision: REVISION, version: VERSION });
@@ -1512,9 +1554,11 @@ describe("when the real registry can be written to", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
     const publish = release.jobs.publish;
     expect(publish?.if).toContain("github.ref == 'refs/heads/main'");
-    const steps = (publish?.steps ?? []).filter((entry) =>
-      JSON.stringify(entry).includes("scripts/publish-package-train.ts"),
-    );
+    // publish stages and waits, verify reads the registry anonymously, finalize promotes: each only
+    // after publish, so only from main.
+    const steps = ["publish", "verify", "finalize"]
+      .flatMap((name) => release.jobs[name]?.steps ?? [])
+      .filter((entry) => JSON.stringify(entry).includes("scripts/publish-package-train.ts"));
     // Only the steps that stage and promote hold the stage-only token; waiting and verifying need none.
     for (const step of steps) {
       const holds = step.env?.[STAGE_TOKEN_VARIABLE];

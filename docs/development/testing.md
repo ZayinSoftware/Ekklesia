@@ -1728,9 +1728,14 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
   command the workflow runs, whatever its variables), an `unavailable` record refused until the
   tooling can verify authorizations, no credential sent off GitHub's API hosts, and the workflow's
-  own guarantees (manual start only, read-only `prepare`, the npm token in
-  the staging and promoting steps only, the classification from the sealed manifest, inputs never in
-  shell text, the order that records before staging and publishes the release last).
+  own guarantees (manual start only, read-only `prepare` and `verify`, no job with write access of
+  its own, the release App's token minted only in `publish`, `finalize` and `abandon` and given only
+  to the release tool's writing steps, the `release` environment only in those jobs, the npm token in
+  the staging and promoting steps only, only the pinned npm and the allowed actions pinned by commit,
+  no install or cache after `prepare`, every handed-on file checked at the digest its job reported
+  before use, no staging from a run that is not at the base, the classification from the sealed
+  manifest, inputs never in shell text, and the order that records before staging, verifies before
+  promoting, and publishes the release last).
 - `pnpm test:release-automation` (the CI `release-automation` job) runs every phase as real processes,
   in a checkout of the committed tree, against the fake GitHub and the npm staging shim in front of a
   disposable Verdaccio, with the real npm 11.21.3 (`tests/release.integration.ts`). It proves that
@@ -1741,8 +1746,10 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   recorded commit with trusted publishing and the notes a maintainer wrote, an unresolved version
   stops every other one (a deleted draft changes nothing) until the maintainer's record on `main`
   resolves it, an abandoned version is spent, a version someone published by hand is never
-  overwritten and is withdrawn only once deprecated, and a minor line is released from its reviewed
-  change.
+  overwritten and is withdrawn only once deprecated, a later job refuses files that are not the ones
+  an earlier job reported, and a minor line is released from its reviewed change. The disposable
+  registry has no Sigstore, so the provenance record stands in for `scripts/verify-provenance.ts`'s,
+  which its own tests prove against signed bundles.
 
 ## The generic platform image and the reference deployment
 

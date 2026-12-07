@@ -16,6 +16,7 @@ import {
   fetchMain,
   finalizeRelease,
   git,
+  handedOnProblems,
   maintainersFromFile,
   makeLatest,
   makeReleaseCommit,
@@ -23,8 +24,10 @@ import {
   PLAN_FORMAT,
   type PlanInput,
   PROMOTION_RECORD,
+  PROVENANCE_RECORD,
   PUBLICATION_RECORD,
   planRelease,
+  provenanceProblems,
   pullEvidence,
   pushEvidence,
   RELEASE_MANIFEST,
@@ -1363,10 +1366,12 @@ async function publishTrain(
   const records = await mkdtemp(path.join(root, "records-"));
   const publication = path.join(records, PUBLICATION_RECORD);
   const promotion = path.join(records, PROMOTION_RECORD);
+  const provenance = path.join(records, PROVENANCE_RECORD);
   await writeFile(
     publication,
     JSON.stringify({ packageTrain: identity(prepared.state), publicationRecord: 2 }),
   );
+  await writeFile(provenance, JSON.stringify(provenanceRecord(prepared.state)));
   await writeFile(
     promotion,
     JSON.stringify({
@@ -1375,7 +1380,23 @@ async function publishTrain(
       promotionRecord: 1,
     }),
   );
-  return { promotion, publication };
+  return { promotion, provenance, publication };
+}
+
+/** What `scripts/verify-provenance.ts` writes for a release whose every package verified. */
+function provenanceRecord(state: ReleaseState, release: Record<string, string> = {}) {
+  return {
+    auditSignatures: "passed",
+    packages: Array.from({ length: 9 }, (_, index) => ({ name: `package-${index}` })),
+    provenanceRecord: 1,
+    release: {
+      base: state.parent,
+      commit: state.commit,
+      releaseManifestSha256: state.releaseManifest.sha256,
+      version: state.version,
+      ...release,
+    },
+  };
 }
 
 const noWait = { attempts: 2, intervalMs: 0 };
@@ -1746,10 +1767,14 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, []));
     return prepared;
   }
-  const finalize = (prepared: Prepared, records: { publication: string; promotion: string }) =>
+  const finalize = (
+    prepared: Prepared,
+    records: { publication: string; promotion: string; provenance: string },
+  ) =>
     finalizeRelease(appEnv(), prepared.state, prepared.out, {
       actors: ACTORS,
       promotionRecord: records.promotion,
+      provenanceRecord: records.provenance,
       publicationRecord: records.publication,
       settle: noWait,
     });
@@ -1770,9 +1795,12 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
         RELEASE_MANIFEST,
         STAGING_EVIDENCE,
         PUBLICATION_RECORD,
-        PROMOTION_RECORD,
+        PROVENANCE_RECORD,
       ].sort(),
     );
+    // The promotion record is written after the authorization is signed, so it is never a release
+    // asset: the run keeps it in its report.
+    expect(published[0]?.assets.map((asset) => asset.name)).not.toContain(PROMOTION_RECORD);
     // A pre-release never becomes GitHub's latest release.
     expect(repositoryState().latestReleaseId).toBeNull();
     // The manifest anyone downloads is the sealed one.
@@ -1836,6 +1864,28 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     );
   });
 
+  it("refuses a provenance record of another release, or one whose audit did not pass", async () => {
+    const prepared = await ready();
+    const records = await publishTrain(prepared);
+    for (const record of [
+      provenanceRecord(prepared.state, { base: "f".repeat(40) }),
+      provenanceRecord(prepared.state, { releaseManifestSha256: "e".repeat(64) }),
+      { ...provenanceRecord(prepared.state), auditSignatures: "failed" },
+      { ...provenanceRecord(prepared.state), packages: [] },
+      { ...provenanceRecord(prepared.state), provenanceRecord: 2 },
+    ]) {
+      await writeFile(records.provenance, JSON.stringify(record));
+      expect(await refusal(finalize(prepared, records))).toMatch(
+        /provenance-record\.json does not verify the provenance of 0\.2\.11/u,
+      );
+    }
+    await rm(records.provenance);
+    expect(await refusal(finalize(prepared, records))).toMatch(
+      /provenance-record\.json is missing/u,
+    );
+    expect(repositoryState().releases.every((release) => release.draft)).toBe(true);
+  });
+
   it("refuses without the staging evidence on the draft", async () => {
     const prepared = await prepare();
     await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
@@ -1884,6 +1934,67 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     expect(tagsProblem("p", { latest: "0.2.11", next: "0.2.11" }, "0.2.11", false)).toMatch(
       /next tag names the release 0\.2\.11; only latest may/u,
     );
+  });
+});
+
+describe("artifacts: every job checks what it received before using it (ADR 0108 §2, §8)", () => {
+  it("accepts the sealed release and records at the SHA-256s their jobs reported", async () => {
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const staged = path.join(path.dirname(records.publication), STAGING_EVIDENCE);
+    await writeFile(staged, evidence(prepared.state, ["@ekklesia/contracts"]));
+    const files = async () =>
+      [
+        ["staging-evidence", staged],
+        ["publication-record", records.publication],
+        ["provenance-record", records.provenance],
+      ].map(async ([kind, file]) => ({
+        kind: kind as "staging-evidence" | "publication-record" | "provenance-record",
+        path: file as string,
+        sha256: sha256(await readFile(file as string)),
+      }));
+    const handed = await Promise.all(await files());
+    const manifest = prepared.state.releaseManifest.sha256;
+    expect(await handedOnProblems(prepared.state, prepared.out, manifest, handed)).toEqual([]);
+
+    // Another file than the job reported, a record of another release, a missing digest or file,
+    // and a manifest other than the sealed one: each refused.
+    await writeFile(records.publication, JSON.stringify({ publicationRecord: 2 }));
+    expect(await handedOnProblems(prepared.state, prepared.out, manifest, handed)).toEqual([
+      "publication-record.json is not the file the job that wrote it reported.",
+    ]);
+    const other = {
+      ...handed[1],
+      sha256: sha256(await readFile(records.publication)),
+    } as (typeof handed)[number];
+    expect(await handedOnProblems(prepared.state, prepared.out, manifest, [other])).toEqual([
+      expect.stringMatching(/publication-record\.json does not belong to 0\.2\.11/u),
+    ]);
+    expect(
+      await handedOnProblems(prepared.state, prepared.out, manifest, [
+        { ...(handed[2] as (typeof handed)[number]), sha256: undefined },
+        { kind: "staging-evidence", path: path.join(root, "nothing.json"), sha256: "0".repeat(64) },
+      ]),
+    ).toEqual([
+      "No SHA-256 was handed on for provenance-record.json.",
+      "nothing.json was not handed on.",
+    ]);
+    expect(await handedOnProblems(prepared.state, prepared.out, "0".repeat(64), [])).toEqual([
+      `${RELEASE_MANIFEST} is not the one the prepare job sealed.`,
+    ]);
+    expect(await handedOnProblems(prepared.state, prepared.out, undefined, [])).toEqual([
+      "RELEASE_MANIFEST_SHA256 must name the release manifest prepare sealed.",
+    ]);
+  });
+
+  it("reads a provenance record only as the verification of this release", async () => {
+    const { state } = await prepare();
+    const bytes = (record: unknown) => Buffer.from(JSON.stringify(record));
+    expect(provenanceProblems(bytes(provenanceRecord(state)), state, "it")).toEqual([]);
+    expect(provenanceProblems(Buffer.from("{"), state, "it")).toEqual(["it is not JSON."]);
+    expect(
+      provenanceProblems(bytes(provenanceRecord(state, { commit: "a".repeat(40) })), state, "it"),
+    ).toEqual([expect.stringMatching(/^it does not verify the provenance of 0\.2\.11/u)]);
   });
 });
 

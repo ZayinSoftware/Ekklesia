@@ -104,6 +104,7 @@ export const BUNDLE_FILE = "release.bundle";
 export const RELEASE_MANIFEST = "ekklesia-release-manifest.json";
 export const PUBLICATION_RECORD = "publication-record.json";
 export const PROMOTION_RECORD = "promotion-record.json";
+export const PROVENANCE_RECORD = "provenance-record.json";
 export const STAGING_EVIDENCE = "staging-evidence.json";
 export const RELEASE_STATE_FORMAT = 2;
 export const PLAN_FORMAT = 2;
@@ -1826,6 +1827,90 @@ export function belongsProblems(
 const EVIDENCE_FORMAT = { key: "stagingEvidence", value: 1 } as const;
 const PUBLICATION_FORMAT = { key: "publicationRecord", value: 2 } as const;
 const PROMOTION_FORMAT = { key: "promotionRecord", value: 1 } as const;
+/** `scripts/verify-provenance.ts`'s record (its `PROVENANCE_RECORD_FORMAT`). */
+const PROVENANCE_FORMAT = { key: "provenanceRecord", value: 1 } as const;
+
+/**
+ * The provenance record the `verify` job wrote (ADR 0108 §6) belongs to this release: its version,
+ * its release commit and base, the release manifest `prepare` sealed, and a passed audit.
+ */
+export function provenanceProblems(data: Uint8Array, state: ReleaseState, where: string): string[] {
+  let record: unknown;
+  try {
+    record = JSON.parse(Buffer.from(data).toString("utf8"));
+  } catch {
+    return [`${where} is not JSON.`];
+  }
+  const release = isRecord(record) && isRecord(record.release) ? record.release : undefined;
+  if (
+    !isRecord(record) ||
+    record[PROVENANCE_FORMAT.key] !== PROVENANCE_FORMAT.value ||
+    release === undefined ||
+    release.version !== state.version ||
+    release.commit !== state.commit ||
+    release.base !== state.parent ||
+    release.releaseManifestSha256 !== state.releaseManifest.sha256 ||
+    record.auditSignatures !== "passed" ||
+    !Array.isArray(record.packages) ||
+    record.packages.length !== PUBLIC_PACKAGES.length
+  ) {
+    return [
+      `${where} does not verify the provenance of ${state.version} at ${state.commit.slice(0, 8)}.`,
+    ];
+  }
+  return [];
+}
+
+/** A file one job hands to a later one (ADR 0108 §2, §8): its SHA-256 is the earlier job's output. */
+export interface HandedOnFile {
+  readonly kind: "staging-evidence" | "publication-record" | "provenance-record";
+  readonly path: string;
+  readonly sha256: string | undefined;
+}
+
+/**
+ * Every file a job received from an earlier one, checked before it is used: the release `prepare`
+ * sealed (`artifactProblems`), and each record at the SHA-256 the job that wrote it reported, and
+ * belonging to this release.
+ */
+export async function handedOnProblems(
+  state: ReleaseState,
+  outDirectory: string,
+  expectedManifestSha256: string | undefined,
+  files: readonly HandedOnFile[],
+): Promise<string[]> {
+  const problems = [...(await artifactProblems(state, outDirectory, expectedManifestSha256))];
+  if (expectedManifestSha256 === undefined) {
+    problems.push("RELEASE_MANIFEST_SHA256 must name the release manifest prepare sealed.");
+  }
+  for (const file of files) {
+    const name = path.basename(file.path);
+    const data = await readFile(file.path).catch(() => undefined);
+    if (data === undefined) {
+      problems.push(`${name} was not handed on.`);
+      continue;
+    }
+    if (file.sha256 === undefined || !/^[0-9a-f]{64}$/u.test(file.sha256)) {
+      problems.push(`No SHA-256 was handed on for ${name}.`);
+      continue;
+    }
+    if (sha256(data) !== file.sha256) {
+      problems.push(`${name} is not the file the job that wrote it reported.`);
+      continue;
+    }
+    problems.push(
+      ...(file.kind === "provenance-record"
+        ? provenanceProblems(data, state, name)
+        : belongsProblems(
+            data,
+            state,
+            name,
+            file.kind === "staging-evidence" ? EVIDENCE_FORMAT : PUBLICATION_FORMAT,
+          )),
+    );
+  }
+  return problems;
+}
 
 /** The packages an evidence file names. */
 function evidencePackages(data: Uint8Array): string[] {
@@ -2010,18 +2095,18 @@ async function keepOrAttach(
   release: ReleaseObject,
   name: string,
   localPath: string,
-  state: ReleaseState,
-  format: { readonly key: string; readonly value: number },
+  check: (data: Uint8Array, where: string) => string[],
 ): Promise<LocalFile> {
   const existing = release.assets.find((asset) => asset.name === name);
   if (existing === undefined) {
-    const data = await readFile(localPath);
-    const problems = belongsProblems(data, state, `This run's ${name}`, format);
+    const data = await readFile(localPath).catch(() => undefined);
+    if (data === undefined) throw new ReleaseRefusal([`${name} is missing.`]);
+    const problems = check(data, `This run's ${name}`);
     if (problems.length > 0) throw new ReleaseRefusal(problems);
     return { name, path: localPath, sha256: sha256(data), size: data.length };
   }
   const stored = await assetBytes(environment, existing.id);
-  const problems = belongsProblems(stored, state, `${name} on the release`, format);
+  const problems = check(stored, `${name} on the release`);
   if (problems.length > 0) throw new ReleaseRefusal(problems);
   return { name, path: localPath, sha256: sha256(stored), size: stored.length };
 }
@@ -2029,6 +2114,9 @@ async function keepOrAttach(
 export interface FinalizeOptions {
   readonly actors: Actors;
   readonly publicationRecord: string;
+  readonly provenanceRecord: string;
+  /** Checked against the manifest's classification, and kept in the run's report, never attached:
+   * it is written after the release authorization is signed, which covers every asset. */
   readonly promotionRecord: string;
   readonly expectedManifestSha256?: string | undefined;
   /** How long to wait for GitHub to report the release published and immutable. */
@@ -2098,7 +2186,7 @@ export async function finalizeRelease(
     }
   }
 
-  // 3. Every asset, the evidence and both records are on the release, unchanged.
+  // 3. Every asset, the evidence and the verification records are on the release, unchanged.
   const { draft, published } = await theDraft(environment, state);
   const release = published ?? draft;
   if (release === undefined)
@@ -2124,16 +2212,14 @@ export async function finalizeRelease(
       release,
       PUBLICATION_RECORD,
       options.publicationRecord,
-      state,
-      PUBLICATION_FORMAT,
+      (data, where) => belongsProblems(data, state, where, PUBLICATION_FORMAT),
     ),
     await keepOrAttach(
       environment,
       release,
-      PROMOTION_RECORD,
-      options.promotionRecord,
-      state,
-      PROMOTION_FORMAT,
+      PROVENANCE_RECORD,
+      options.provenanceRecord,
+      (data, where) => provenanceProblems(data, state, where),
     ),
   ];
   const ready = await ensureAssets(environment, release.id, files);
@@ -2397,7 +2483,7 @@ async function ignoreOutputDirectory(environment: ReleaseEnvironment): Promise<v
 }
 
 const USAGE =
-  "usage: node scripts/release.ts <actors|plan|commit|module-ranges|seal|record|evidence pull --out <file>|evidence push --file <file>|finalize --publication-record <file> --promotion-record <file>|abandon> (other inputs come from the environment)";
+  "usage: node scripts/release.ts <actors|plan|commit|module-ranges|seal|record|evidence pull --out <file>|evidence push --file <file>|artifacts [--staging-evidence <file>] [--publication-record <file>] [--provenance-record <file>]|finalize --publication-record <file> --provenance-record <file> --promotion-record <file>|abandon> (other inputs come from the environment)";
 
 async function main(argv: readonly string[]): Promise<void> {
   const command = argv[0];
@@ -2466,6 +2552,7 @@ async function main(argv: readonly string[]): Promise<void> {
         `Sealed ${state.tag} (${state.prerelease ? "pre-release" : "release"}): ${state.artifacts.length} artifacts, train manifest ${state.manifestSha256}, release manifest ${state.releaseManifest.sha256}.\n`,
       );
       await writeOutputs({
+        base: state.parent,
         commit: state.commit,
         manifest_sha256: state.manifestSha256,
         prerelease: String(state.prerelease),
@@ -2516,12 +2603,38 @@ async function main(argv: readonly string[]): Promise<void> {
       }
       break;
     }
+    case "artifacts": {
+      // Read-only and with no credential: every job checks what it received before using it.
+      const state = await readState(out);
+      const files: HandedOnFile[] = [];
+      for (const [option, kind, digest] of [
+        ["--staging-evidence", "staging-evidence", "STAGING_EVIDENCE_SHA256"],
+        ["--publication-record", "publication-record", "PUBLICATION_RECORD_SHA256"],
+        ["--provenance-record", "provenance-record", "PROVENANCE_RECORD_SHA256"],
+      ] as const) {
+        if (flag(option) !== undefined) {
+          files.push({ kind, path: required(option), sha256: variable(digest) });
+        }
+      }
+      const problems = await handedOnProblems(
+        state,
+        out,
+        variable("RELEASE_MANIFEST_SHA256"),
+        files,
+      );
+      if (problems.length > 0) throw new ReleaseRefusal(problems);
+      process.stdout.write(
+        `What ${state.tag}'s earlier jobs handed on is what they reported: the sealed release${files.map((file) => `, ${path.basename(file.path)}`).join("")}.\n`,
+      );
+      break;
+    }
     case "finalize": {
       const state = await readState(out);
       const report = await finalizeRelease(environment, state, out, {
         actors: actorsFromProcess(),
         expectedManifestSha256: variable("RELEASE_MANIFEST_SHA256"),
         promotionRecord: required("--promotion-record"),
+        provenanceRecord: required("--provenance-record"),
         publicationRecord: required("--publication-record"),
         settle: settleFromProcess(),
       });
