@@ -662,6 +662,33 @@ describe("the installer's renewal: failed renewal", () => {
   });
 });
 
+describe("the daily certificate task, as a caller that holds the lock runs it (S6's schedule)", () => {
+  it("returns, and says through certificate_problems whether someone is needed", async () => {
+    // The sourced installer runs under its own set -Eeuo pipefail: the calls are plain, as S6 makes them.
+    const installation = await Installation.create();
+    const output = await installation.ok(`${PLANT}
+      step_recorded_inputs() { printf 'recorded'; }
+      maintenance_certificates >/dev/null 2>&1
+      echo "valid $certificate_problems"
+      ${plantLeaf(installation.tls, "object-storage", -70, 20)}
+      mv "$etc_directory/tls/ca.key" "$WORK/ca.key.offline"
+      maintenance_certificates >/dev/null 2>&1
+      echo "keyless $certificate_problems"
+      mv "$WORK/ca.key.offline" "$etc_directory/tls/ca.key"
+      maintenance_certificates >/dev/null 2>&1
+      echo "renewed $certificate_problems"
+      step_recorded_inputs() { :; }
+      maintenance_certificates >/dev/null 2>&1
+      echo "not installed $certificate_problems"`);
+    expect(output.trim().split("\n")).toEqual([
+      "valid 0",
+      "keyless 1",
+      "renewed 0",
+      "not installed 1",
+    ]);
+  });
+});
+
 describe("the installer's renewal: interrupted renewal", () => {
   it.each([
     ["certificates:stage", "none"],

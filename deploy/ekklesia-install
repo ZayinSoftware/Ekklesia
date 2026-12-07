@@ -3778,27 +3778,32 @@ command_ca_rotate() {
 # exits 1 when a renewal failed, material is damaged, or the CA is within CA_ERROR_DAYS of its end
 # (each needs the operator), and 0 otherwise, its warnings printed. `--reissue <name>` is the
 # operator's explicit step that issues a new pair for a server certificate that is missing or damaged.
-
-command_maintenance() {
-  local problems name
-  [[ "$maintenance_subject" == certificates ]] || usage
-  require_root
-  take_lock
-  set_installation_id "$(installation_id)"
-  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
-    die "no installation named ${instance} under ${etc_root}."
-  [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
+#
+# maintenance_certificates [<server certificate to reissue>]: the task itself, for a caller that
+# already holds the instance's lock and has set the installation id: this command, and S6's
+# `maintenance due`, which runs it once a local day after the nightly backup. It asks nothing. It
+# returns 0, and leaves certificate_problems 1 when someone is needed and 0 when nothing is, so a
+# caller under `set -e` calls it plainly, never in an `if` or `||` that would turn errexit off inside
+# it. Where the installer cannot go on safely it ends the run, as every step does.
+maintenance_certificates() {
+  local reissue="${1-}" problems name
+  certificate_problems=0
+  if [[ -z "$(step_recorded_inputs tls)" ]]; then
+    note "instance ${instance} has no TLS material yet: run the installer first."
+    certificate_problems=1
+    return 0
+  fi
   add_ingress_overlay
   tls_acted=1
   say "Certificates of instance ${instance}, $(date -u +%Y-%m-%dT%H:%M:%SZ):"
   resume_certificate_replacements
-  if [[ -n "$maintenance_reissue" ]]; then
+  if [[ -n "$reissue" ]]; then
     case " $(internal_leaves | tr '\n' ' ') " in
-    *" ${maintenance_reissue} "*) ;;
+    *" ${reissue} "*) ;;
     *) die "--reissue names one of this installation's server certificates: $(internal_leaves | tr '\n' ' ')" ;;
     esac
-    say "    ${maintenance_reissue}: issuing a new key and certificate from the installation CA, as asked."
-    renew_leaf "$maintenance_reissue" || true
+    say "    ${reissue}: issuing a new key and certificate from the installation CA, as asked."
+    renew_leaf "$reissue" || true
   fi
   problems="$(damaged_material)"
   if [[ -n "$problems" ]]; then
@@ -3810,9 +3815,21 @@ command_maintenance() {
   write_certificates_report
   if ((certificate_problems)); then
     say "Certificates need the operator: see above."
-    exit 1
+  else
+    say "Certificates: nothing needs the operator."
   fi
-  say "Certificates: nothing needs the operator."
+}
+
+command_maintenance() {
+  [[ "$maintenance_subject" == certificates ]] || usage
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
+  maintenance_certificates "$maintenance_reissue"
+  ((certificate_problems == 0)) || exit 1
 }
 
 # --- Step: secrets -------------------------------------------------------------------------------
