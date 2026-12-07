@@ -10,7 +10,8 @@
     "vitest.config.ts",
     "vitest.migrations.integration.config.ts",
     "vitest.packages.integration.config.ts",
-    "vitest.release.integration.config.ts"
+    "vitest.release.integration.config.ts",
+    "vitest.release-authorization.integration.config.ts"
   ],
   "exclude": ["node_modules", "tests/fixtures"]
 }
