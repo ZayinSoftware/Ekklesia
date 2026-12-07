@@ -141,6 +141,11 @@ import {
   unavailableAccountIdentifierChecks,
 } from "./account-identifier-checks.js";
 import { type BuildIdentity, describeBuildIdentity } from "./build-identity.js";
+import {
+  type CertificatesCheckId,
+  certificatesCheck,
+  unreadableCertificatesCheck,
+} from "./certificates-check.js";
 import { dashboardMailStateCheck, mailRefusalWords } from "./mail-checks.js";
 import {
   type DatabaseRoleCheckId,
@@ -202,6 +207,7 @@ export type DoctorCheckId =
   | "outbound-email.configuration"
   | "security.encryption"
   | StorageEncryptionCheckId
+  | CertificatesCheckId
   | SecurityAuditCheckId
   | EventLogCheckId
   | AccountIdentifierCheckId
@@ -2283,17 +2289,21 @@ export async function diagnoseEkklesia(
     }
   }
 
-  // The installer's last recorded inspection of the host's storage (ADR 0102 §16): read from its
-  // report, never measured here, since this process can't see the host's block devices.
+  // The installer's last recorded inspection of the host's storage (ADR 0102 §16) and of the
+  // installation's own certificates (ADR 0112 §8): read from its report, never measured here, since
+  // this process can't see the host's block devices or the TLS directory. The report is read once,
+  // for both.
   let storageEncryption: DoctorCheck;
+  let certificates: DoctorCheck;
   try {
-    storageEncryption = storageEncryptionCheck(
-      await (dependencies.readInstallationReport ?? readInstallationReportFile)(
-        options.installationReportFile,
-      ),
+    const reading = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
+      options.installationReportFile,
     );
+    storageEncryption = storageEncryptionCheck(reading);
+    certificates = certificatesCheck(reading);
   } catch {
     storageEncryption = unreadableStorageEncryptionCheck();
+    certificates = unreadableCertificatesCheck();
   }
 
   return publishReport([
@@ -2322,6 +2332,7 @@ export async function diagnoseEkklesia(
     mailCheck,
     encryptionActivationCheck(),
     storageEncryption,
+    certificates,
     ...auditChecks,
     inventoryCheck,
     ...eventChecks,

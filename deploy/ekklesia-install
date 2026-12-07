@@ -7,6 +7,8 @@
 #   sudo deploy/ekklesia-install status  [--answers FILE] [--instance NAME]
 #   sudo deploy/ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install confirm storage-encryption [--instance NAME] --location ID --by NAME --how TEXT
+#   sudo deploy/ekklesia-install maintenance certificates [--instance NAME] [--reissue NAME]
+#   sudo deploy/ekklesia-install ca-rotate [--instance NAME] [--confirm NAME] [--finish]
 #
 # It installs one of two compositions (ADR 0102 §4), chosen by COMPOSITION:
 #   - release: a published release, from a clean checkout of its commit. Before anything is made, the
@@ -135,9 +137,14 @@ Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID
                         --by NAME --how TEXT [--replace]
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID --revoke
+       ekklesia-install maintenance certificates [--answers FILE] [--instance NAME] [--reissue NAME]
+       ekklesia-install ca-rotate [--answers FILE] [--instance NAME]
+       ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --confirm NAME
+       ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --finish --confirm NAME
 
 An install that leaves the installation healthy but its initial owner pending (no password was
-given) exits 3; a later run resumes it.
+given) exits 3; a later run resumes it. `maintenance certificates`, the daily task, exits 1 when a
+certificate needs the operator.
 EOF
   exit "${1:-64}"
 }
@@ -2825,58 +2832,893 @@ verify_modules() {
   }
 }
 
-# --- Step: tls -----------------------------------------------------------------------------------
+# --- Internal certificates (ADR 0112 §8) ---------------------------------------------------------
+# The installation-private CA signs three server certificates: `postgres`, `object-storage`, and, with
+# PROXY=other, the routing service's. Each is renewed, from ca.key, for exactly the same names, once
+# less than a third of its lifetime is left, or when its key or its CA no longer matches, by every
+# install run's tls step and by `ekklesia-install maintenance certificates` (the daily task S6's
+# schedule runs). A leaf never outlives the CA that signs it (server-certificate.sh).
+#
+# A renewal is a replacement in three moves: the new pair staged beside the old, committed by a
+# journal and renamed over it (server-certificate.sh), then the owning service restarted (a file
+# mounted into a container is the file it was started with; a restart is what makes it read the new
+# one) and verified, from where its clients connect, to serve exactly the new certificate, by name and
+# chain against the installation's trust (tls-check.mjs). Only then does the renewal count as done.
+# Interrupted anywhere, the next run finishes it. When the service refuses the new pair, the previous
+# one is put back, the service restarted with it, and the failure reported at once. Nothing here ever
+# weakens TLS: no service is ever started without it, nor any verification turned off.
+#
+# The CA's end is reported on every run, by `status`, Doctor (through the installation report) and the
+# daily task: a warning from CA_WARNING_DAYS before it, an error from CA_ERROR_DAYS before. Nothing is
+# ever stopped for it: rotating the CA is the operator's attended step, `ekklesia-install ca-rotate`,
+# which brings in a new CA with overlapping trust (below).
 
-# With PROXY=other the step also issues the routing service's certificate (issue-routing-certificate.sh).
-# For every other installation its inputs are what they always were.
+readonly CA_WARNING_DAYS=365
+readonly CA_ERROR_DAYS=90
+# The normal lifetime of a server certificate (server-certificate.sh): once the CA has less left,
+# leaves end with it, and rotation is due.
+readonly SERVER_CERTIFICATE_DAYS=825
+# How long a service may take to be healthy again after a restart.
+readonly CERTIFICATE_SERVICE_SECONDS=120
+
+tls_directory() { printf '%s/tls' "$etc_directory"; }
+certificate_log() { printf '%s/logs/certificates.log' "$state_directory"; }
+# The last renewal that failed, until that certificate is renewed or found valid: `<name> <reason> <at>`.
+certificate_failure_file() { printf '%s/certificates.failure' "$state_directory"; }
+
+# Whether this run's tls step acted: a renewal it tried and reported does not fail its verification.
+tls_acted=0
+# Set by any renewal that failed in this run, or damaged material found by maintenance.
+certificate_problems=0
+
+# has_routing_service: the installation runs its own routing service, whose certificate is one of its
+# leaves. From the answers in an install run; from the record in any other command.
+has_routing_service() { [[ "${answers[PROXY]:-$(recorded_network proxy)}" == other ]]; }
+
+# internal_leaves: the installation's server certificates, by name.
+internal_leaves() {
+  printf '%s\n' postgres object-storage
+  if has_routing_service; then printf '%s\n' routing; fi
+}
+
+# leaf_hostnames: the routing certificate's names: the installation's host names.
+leaf_hostnames() {
+  if [[ -n "${answers[HOSTNAME]:-}" ]]; then
+    installation_hostnames
+  else
+    recorded_network hostnames | tr ' ' '\n' | sed '/^$/d'
+  fi
+}
+
+# leaf_spec <name>: where a leaf is, whose its key is, the service that serves it, and its names.
+leaf_spec() {
+  case "$1" in
+  postgres | object-storage)
+    leaf_directory="$(tls_directory)"
+    leaf_service="$1"
+    leaf_common_name="$1"
+    leaf_names=("$1")
+    leaf_owner=70
+    [[ "$1" == postgres ]] || leaf_owner=1000
+    ;;
+  routing)
+    leaf_directory="$(routing_directory)"
+    leaf_service=routing
+    leaf_common_name="Ekklesia routing service"
+    mapfile -t leaf_names < <(leaf_hostnames)
+    leaf_owner=0
+    ;;
+  *) die "leaf_spec: no certificate named $1." ;;
+  esac
+}
+
+# certificate_script <arguments...>: server-certificate.sh. When a fault the tests injected kills it,
+# the installer goes with it, as a power loss would take both.
+certificate_script() {
+  local status=0
+  without_lock sh "$scripts_directory/server-certificate.sh" "$@" || status=$?
+  if ((status == 137)) && [[ "${EKKLESIA_INSTALL_FAULT:-}" == certificates:* ]]; then
+    kill -KILL "$$" "$BASHPID"
+  fi
+  return "$status"
+}
+
+# leaf_check <name>: server-certificate.sh's `<state> <reason> <not before> <not after>` for it.
+leaf_check() {
+  leaf_spec "$1"
+  certificate_script check "$(tls_directory)" "$leaf_directory" "$1" "${leaf_names[@]}"
+}
+
+authority_check() { certificate_script authority "$(tls_directory)"; }
+
+# days_until <RFC 3339 time>: whole days from now, negative once it has passed.
+days_until() {
+  local end
+  end="$(date -u -d "$1" +%s 2>/dev/null)" || return 1
+  printf '%s' $(((end - $(date -u +%s)) / 86400))
+}
+
+# record_certificate_failure <name> <reason>: reported at once, and kept for status and Doctor until
+# that certificate is renewed.
+record_certificate_failure() {
+  certificate_problems=1
+  printf '%s %s %s\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
+    write_file "$(certificate_failure_file)" 600 root:root
+}
+
+clear_certificate_failure() {
+  local recorded
+  recorded="$(cut -d ' ' -f 1 "$(certificate_failure_file)" 2>/dev/null || true)"
+  [[ "$recorded" == "$1" ]] || return 0
+  rm -f -- "$(certificate_failure_file)"
+  sync -- "$state_directory"
+}
+
+# service_container <service>: its running container, or nothing.
+service_container() {
+  compose ps --quiet --status running "$1" 2>/dev/null | head -n 1
+}
+
+# wait_healthy <service>...: until each is running and healthy, or CERTIFICATE_SERVICE_SECONDS passed.
+wait_healthy() {
+  local waited=0 service
+  until healthy "$@"; do
+    ((waited < CERTIFICATE_SERVICE_SECONDS)) || return 1
+    # A service that cannot start with what it was given exits, and Docker restarts it: past its first
+    # seconds, that is its answer.
+    if ((waited >= 10)); then
+      for service in "$@"; do
+        case "$(compose ps --all --format '{{.State}}' "$service" 2>/dev/null)" in
+        restarting* | exited* | dead*) return 1 ;;
+        esac
+      done
+    fi
+    without_lock sleep 2
+    waited=$((waited + 2))
+  done
+}
+
+restart_service() {
+  compose restart --timeout 30 "$1" >>"$(certificate_log)" 2>&1 && wait_healthy "$1"
+}
+
+# certificate_fingerprint <file>: its SHA-256 fingerprint, as tls-check.mjs prints it.
+certificate_fingerprint() {
+  openssl x509 -noout -fingerprint -sha256 -in "$1" 2>/dev/null | sed 's/^[^=]*=//'
+}
+
+# verify_served <name> [CA file]: the service serves exactly the certificate on disk, verified by name
+# and chain against the installation's trust (tls/ca.crt, or the file given) and nothing else, from
+# where its clients connect: the database and object storage from the API's own network, the routing
+# service through its socket. Status 2 when it cannot be checked now (the API is not running, or the
+# installation's image is gone).
+verify_served() {
+  local name="$1" trust="${2:-$(tls_directory)/ca.crt}" expected target output api
+  local network=() user=() mounts=()
+  leaf_spec "$name"
+  expected="$(certificate_fingerprint "$leaf_directory/$name.crt")"
+  [[ -n "$expected" ]] || return 1
+  docker image inspect "$image_tag" >/dev/null 2>&1 || return 2
+  mounts=(-v "$scripts_directory/tls-check.mjs:/check/tls-check.mjs:ro" -v "${trust}:/check/ca.crt:ro")
+  case "$name" in
+  postgres | object-storage)
+    api="$(service_container api)"
+    [[ -n "$api" ]] || return 2
+    network=(--network "container:${api}")
+    target=postgres:postgres:5432
+    [[ "$name" == postgres ]] || target=https:object-storage:8443
+    ;;
+  routing)
+    network=(--network none)
+    user=(--user 0:0)
+    mounts+=(-v "$(routing_endpoint_directory):/check/endpoint:ro")
+    target="socket:/check/endpoint/${ROUTING_SOCKET_NAME}:${leaf_names[0]}"
+    ;;
+  esac
+  output="$(docker run --rm "${network[@]}" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" "${user[@]}" \
+    --entrypoint node "$image_tag" /check/tls-check.mjs /check/ca.crt "$target" 2>/dev/null)" || {
+    printf '%s: %s\n' "$name" "$output" >>"$(certificate_log)"
+    return 1
+  }
+  [[ "$output" == "ok ${target} ${expected}" ]]
+}
+
+# activate_leaf <name>: a committed replacement put in service: its service restarted and verified to
+# serve it. Refused, the previous pair is put back and served again, and the failure reported.
+activate_leaf() {
+  local name="$1" container status=0
+  leaf_spec "$name"
+  container="$(service_container "$leaf_service")"
+  if [[ -z "$container" ]]; then
+    certificate_script settle "$leaf_directory" "$name"
+    say "    ${name}: renewed. ${leaf_service} is not running; it serves the new certificate when it starts."
+    clear_certificate_failure "$name"
+    return 0
+  fi
+  fault_point certificates restart
+  if restart_service "$leaf_service"; then
+    verify_served "$name" || status=$?
+  else
+    status=1
+  fi
+  if ((status == 0 || status == 2)); then
+    certificate_script settle "$leaf_directory" "$name"
+    clear_certificate_failure "$name"
+    if ((status == 0)); then
+      say "    ${name}: renewed; ${leaf_service} restarted and serves it, verified by name and chain."
+    else
+      say "    ${name}: renewed, and ${leaf_service} restarted; not verified from its clients now (the API is not running)."
+    fi
+    return 0
+  fi
+  note "${name}: ${leaf_service} did not serve the renewed certificate, verified by name and chain. The previous certificate is put back."
+  if certificate_script rollback "$leaf_directory" "$name" >>"$(certificate_log)" 2>&1; then
+    restart_service "$leaf_service" ||
+      note "${leaf_service} did not become healthy again with its previous certificate either; see $(certificate_log)."
+  else
+    note "the previous certificate of ${name} was not kept, so it could not be put back; see $(certificate_log)."
+  fi
+  certificate_script settle "$leaf_directory" "$name"
+  record_certificate_failure "$name" refused
+  return 1
+}
+
+# renew_leaf <name>: a new key and certificate for it, from the CA that signs, replacing the pair in
+# use only once both exist, then put in service. Reports a failure at once, leaving the pair in use.
+renew_leaf() {
+  local name="$1" reason
+  leaf_spec "$name"
+  if ! certificate_script stage "$(tls_directory)" "$leaf_directory" "$name" "$leaf_owner" "$leaf_common_name" \
+    "${leaf_names[@]}" >>"$(certificate_log)" 2>&1; then
+    reason=issue
+    [[ -f "$(tls_directory)/ca.key" ]] || reason=authority-key
+    note "${name}'s certificate could not be renewed: $(tail -n 1 -- "$(certificate_log)" | sed 's/^server-certificate: //') The certificate in use is unchanged."
+    record_certificate_failure "$name" "$reason"
+    return 1
+  fi
+  certificate_script commit "$leaf_directory" "$name" >>"$(certificate_log)" 2>&1 || {
+    note "${name}'s renewed certificate could not be put in place; the certificate in use is unchanged. See $(certificate_log)."
+    record_certificate_failure "$name" issue
+    return 1
+  }
+  activate_leaf "$name"
+}
+
+# resume_certificate_replacements: whatever an interrupted run left half-done is finished first: a
+# staged pair never committed is removed, a committed one put in service, a roll-back completed.
+resume_certificate_replacements() {
+  local name state
+  for name in $(internal_leaves); do
+    leaf_spec "$name"
+    [[ -d "$leaf_directory" ]] || continue
+    state="$(certificate_script resume "$leaf_directory" "$name" 2>>"$(certificate_log)")" ||
+      die "an interrupted replacement of ${name}'s certificate in ${leaf_directory} could not be finished; see $(certificate_log). Nothing more was changed."
+    case "$state" in
+    installed)
+      say "    ${name}: finishing a renewal an earlier run began."
+      activate_leaf "$name" || true
+      ;;
+    rolled-back)
+      say "    ${name}: finishing the return to its previous certificate, which an earlier run began."
+      [[ -z "$(service_container "$leaf_service")" ]] || restart_service "$leaf_service" ||
+        note "${leaf_service} did not become healthy with its previous certificate; see $(certificate_log)."
+      certificate_script settle "$leaf_directory" "$name"
+      [[ -f "$(certificate_failure_file)" ]] || record_certificate_failure "$name" refused
+      ;;
+    esac
+  done
+}
+
+# damaged_material: lines describing the installation's TLS material that is missing or damaged, and is
+# never made again here; nothing when there is none. ca.key alone missing is not among them: what is
+# issued keeps serving, and only renewals wait for it.
+damaged_material() {
+  local line state reason name directory
+  line="$(authority_check)" || line="damaged unreadable-certificate"
+  read -r state reason _ <<<"$line"
+  directory="$(tls_directory)"
+  if [[ "$state" == damaged ]]; then
+    case "$reason" in
+    missing-certificate | unreadable-certificate)
+      printf 'the installation CA'"'"'s certificate (%s/ca.crt) is missing or cannot be read. Restore it from a backup of %s; its text is also in %s/env/ekklesia.env, as EKKLESIA_DATABASE_CA\n' "$directory" "$directory" "$etc_directory"
+      ;;
+    *)
+      printf 'the installation CA'"'"'s key (%s/ca.key) cannot be read, or is not the key of the CA in ca.crt. Restore this installation'"'"'s own ca.key from a backup\n' "$directory"
+      ;;
+    esac
+    return 0
+  fi
+  for name in postgres object-storage; do
+    read -r state reason _ <<<"$(leaf_check "$name")"
+    [[ "$state" != damaged ]] ||
+      printf '%s'"'"'s certificate or key (%s/%s.crt, .key) is missing or cannot be read (%s). Restore both from a backup of %s; or, since the installation CA is intact, have a new pair issued from it: ekklesia-install maintenance certificates --instance %s --reissue %s\n' \
+        "$name" "$directory" "$name" "$reason" "$directory" "$instance" "$name"
+  done
+}
+
+# renew_due_certificates: every leaf checked, and each one due renewed. The routing service's is issued
+# again when missing or damaged too: it is never part of any setting, and the CA is its only trust.
+renew_due_certificates() {
+  local name line state reason
+  for name in $(internal_leaves); do
+    line="$(leaf_check "$name")" || line="damaged unreadable-certificate"
+    read -r state reason _ <<<"$line"
+    case "$state" in
+    valid) clear_certificate_failure "$name" ;;
+    due)
+      say "    ${name}: $(due_words "$reason"); renewing it from the installation CA."
+      renew_leaf "$name" || true
+      ;;
+    damaged)
+      if [[ "$name" == routing ]]; then
+        say "    routing: no usable certificate (${reason}); issuing one from the installation CA."
+        renew_leaf "$name" || true
+      fi
+      ;;
+    esac
+  done
+}
+
+due_words() {
+  case "$1" in
+  expired) printf 'expired' ;;
+  last-third) printf 'less than a third of its lifetime is left' ;;
+  beyond-authority) printf 'it would outlive the CA that signs it' ;;
+  key-mismatch) printf 'it is not for its key' ;;
+  untrusted) printf 'it does not chain to the installation CA' ;;
+  issuer) printf 'the CA that signs is now another' ;;
+  names) printf 'its names are not the ones it must have' ;;
+  *) printf 'due' ;;
+  esac
+}
+
+# authority_summary: the CA's state, as `<level> <sentence>`, the level ok, warning or error.
+authority_summary() {
+  local line state reason end days phase
+  line="$(authority_check)" || line="damaged unreadable-certificate - - 0"
+  read -r state reason _ end _ <<<"$line"
+  phase="$(rotation_phase)"
+  case "$state" in
+  damaged)
+    printf 'error The installation CA is damaged (%s): no certificate can be renewed.' "$reason"
+    return 0
+    ;;
+  keyless)
+    printf "warning The installation CA's key (ca.key) is not in %s: no certificate can be renewed until it is back." "$(tls_directory)"
+    return 0
+    ;;
+  esac
+  days="$(days_until "$end")" || {
+    printf 'error The installation CA'"'"'s end date could not be read.'
+    return 0
+  }
+  if ((days < 0)); then
+    printf 'error The installation CA ended on %s. Rotate it: ekklesia-install ca-rotate.' "$end"
+  elif ((days < CA_ERROR_DAYS)); then
+    printf 'error The installation CA ends on %s, in %s days. Rotate it now: ekklesia-install ca-rotate.' "$end" "$days"
+  elif ((days < CA_WARNING_DAYS)); then
+    printf 'warning The installation CA ends on %s, in %s days. Rotate it before then: ekklesia-install ca-rotate.' "$end" "$days"
+  elif ((days < SERVER_CERTIFICATE_DAYS)); then
+    printf 'ok The installation CA ends on %s, in %s days; server certificates are now issued only up to then, and its rotation is due before it.' "$end" "$days"
+  else
+    printf 'ok The installation CA ends on %s, in %s days.' "$end" "$days"
+  fi
+  [[ "$phase" == none ]] || printf ' %s' "$(rotation_words "$phase")"
+}
+
+# report_certificates: the CA's end, and any renewal that failed, as a run, status and the daily
+# task say them.
+report_certificates() {
+  local summary level name reason at
+  summary="$(authority_summary)"
+  level="${summary%% *}"
+  case "$level" in
+  error) say "    ERROR: ${summary#* }" ;;
+  warning) say "    WARNING: ${summary#* }" ;;
+  *) say "    ${summary#* }" ;;
+  esac
+  [[ "$level" != error ]] || certificate_problems=1
+  if [[ -f "$(certificate_failure_file)" ]]; then
+    read -r name reason at <"$(certificate_failure_file)"
+    say "    WARNING: the last renewal of ${name}'s certificate failed at ${at} ($(failure_words "$reason")); the certificate it had is still in use."
+  fi
+}
+
+failure_words() {
+  case "$1" in
+  refused) printf 'its service did not serve the renewed one, so the previous one was put back' ;;
+  authority-key) printf "the installation CA's key is not on this server" ;;
+  *) printf 'it could not be issued' ;;
+  esac
+}
+
+# certificates_section: the installation report's `certificates` section (installation-report.ts), one
+# line of JSON: when it was inspected, the CA that signs, each server certificate, and the last renewal
+# that failed. Dates and fixed words only.
+certificates_section() {
+  local line state reason start end name first=1 at
+  printf '{"inspectedAt":"%s",' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  line="$(authority_check 2>/dev/null)" || line="damaged unreadable-certificate - - 0"
+  read -r state reason start end _ <<<"$line"
+  printf '"authority":{"state":"%s"' "$state"
+  [[ "$state" == valid ]] || printf ',"reason":"%s"' "$reason"
+  [[ "$start" == - || "$end" == - ]] || printf ',"notBefore":"%s","notAfter":"%s"' "$start" "$end"
+  printf ',"rotation":"%s"},"servers":[' "$(rotation_phase)"
+  for name in $(internal_leaves); do
+    line="$(leaf_check "$name" 2>/dev/null)" || line="damaged unreadable-certificate - -"
+    read -r state reason start end <<<"$line"
+    ((first)) || printf ','
+    first=0
+    printf '{"id":"%s","state":"%s"' "$name" "$state"
+    [[ "$state" == valid ]] || printf ',"reason":"%s"' "$reason"
+    [[ "$start" == - || "$end" == - ]] || printf ',"notBefore":"%s","notAfter":"%s"' "$start" "$end"
+    printf '}'
+  done
+  printf ']'
+  if [[ -f "$(certificate_failure_file)" ]]; then
+    read -r name reason at <"$(certificate_failure_file)"
+    if [[ "$name" =~ ^(postgres|object-storage|routing)$ && "$reason" =~ ^(refused|authority-key|issue)$ &&
+      "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+      printf ',"renewalFailure":{"id":"%s","reason":"%s","at":"%s"}' "$name" "$reason" "$at"
+    fi
+  fi
+  printf '}'
+}
+
+# report_content <report>: an installation report with the certificates section added. Every report
+# the installer writes goes through here.
+report_content() {
+  local section=""
+  [[ ! -d "$(tls_directory)" ]] || section="$(certificates_section)" || section=""
+  if [[ -z "$section" ]]; then
+    printf '%s' "$1"
+    return 0
+  fi
+  printf '%s,"certificates":%s}' "${1%\}}" "$section"
+}
+
+# write_certificates_report: the report again, its storage-encryption part exactly as the last
+# transition left it (nothing, while one is under way), and the certificates section as it is now.
+write_certificates_report() {
+  local rendered report=""
+  [[ -d "$(report_directory)" ]] || return 0
+  if [[ ! -e "$(storage_pending_file)" ]] && rendered="$(storage_rendered)"; then
+    report="$(rendered_value report "$rendered")" || report=""
+  fi
+  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$(report_content "${report:-$EMPTY_REPORT}")"
+}
+
+# certificates_status: what `status` shows of the CA and each server certificate.
+certificates_status() {
+  local name line state reason start end
+  say "Certificates (the installation's own CA, ADR 0112 §8):"
+  report_certificates
+  for name in $(internal_leaves); do
+    line="$(leaf_check "$name" 2>/dev/null)" || line="damaged unreadable-certificate - -"
+    read -r state reason start end <<<"$line"
+    case "$state" in
+    valid) say "    $(printf '%-15s' "$name") valid until ${end}" ;;
+    due) say "    $(printf '%-15s' "$name") renewal due: $(due_words "$reason") (until ${end}); the next install run or daily task renews it" ;;
+    *) say "    $(printf '%-15s' "$name") missing or damaged (${reason})" ;;
+    esac
+  done
+}
+
+# --- Step: tls -----------------------------------------------------------------------------------
+# The CA and the two server certificates are made once, by init-tls.sh, and the routing service's
+# (PROXY=other) when it is first needed. From then on the CA is never replaced except by rotation
+# (`ca-rotate`), and a server certificate is reissued only by renewal, from the CA in use (ADR 0112
+# §8, which amends ADR 0044's rule that an existing certificate is never reissued). The step tells
+# three states apart: valid; expired or due, which it renews; and missing or damaged, which stops the
+# run with what to restore, and never advises discarding an installation whose CA can still renew.
+
 inputs_tls() {
   if [[ "${answers[PROXY]:-none}" == other ]]; then
     {
       file_digest "$scripts_directory/init-tls.sh"
-      file_digest "$scripts_directory/issue-routing-certificate.sh"
+      file_digest "$scripts_directory/server-certificate.sh"
       installation_hostnames
     } | digest_of
   else
-    file_digest "$scripts_directory/init-tls.sh"
+    { file_digest "$scripts_directory/init-tls.sh"; file_digest "$scripts_directory/server-certificate.sh"; } | digest_of
   fi
 }
 
 act_tls() {
-  # Once recorded, the CA and keys exist and are in use: missing ones are never made again. The routing
-  # certificate is not among them: it is issued again whenever it no longer verifies, and renewed.
-  if [[ -n "$(step_recorded_inputs tls)" ]] && ! verify_tls_material; then
-    die "this installation's TLS material in ${etc_directory}/tls is missing or damaged. It is never made again: a new CA would no longer match the one its settings and services trust. Restore it, or discard this instance and install again."
+  local problems
+  tls_acted=1
+  resume_certificate_replacements
+  # Once recorded, the CA and the server certificates are in use: what is missing or damaged is never
+  # made again here. An expired certificate is neither; it is renewed below.
+  if [[ -n "$(step_recorded_inputs tls)" ]]; then
+    problems="$(damaged_material)"
+    [[ -z "$problems" ]] ||
+      die "this installation's TLS material is not as it must be, and is never made again here: ${problems//$'\n'/; }. Nothing was changed, and nothing needs to be discarded: once it is restored, run the installer again."
   fi
-  without_lock sh "$scripts_directory/init-tls.sh" "$etc_directory/tls" >"$state_directory/logs/tls.log" 2>&1 || {
+  without_lock sh "$scripts_directory/init-tls.sh" "$(tls_directory)" >"$state_directory/logs/tls.log" 2>&1 || {
     tail -n 5 -- "$state_directory/logs/tls.log" >&2
     die "init-tls.sh failed."
   }
-  if [[ "${answers[PROXY]}" == other ]]; then
-    ensure_directory 700 root:root "$(routing_directory)"
-    # shellcheck disable=SC2046 # one argument per host name
-    without_lock sh "$scripts_directory/issue-routing-certificate.sh" "$etc_directory/tls" "$(routing_directory)" \
-      $(installation_hostnames) >>"$state_directory/logs/tls.log" 2>&1 || {
-      tail -n 3 -- "$state_directory/logs/tls.log" >&2
-      die "the routing service's certificate could not be issued (issue-routing-certificate.sh)."
-    }
-  fi
+  ! has_routing_service || ensure_directory 700 root:root "$(routing_directory)"
+  renew_due_certificates
+  report_certificates
 }
 
+# verify_tls: the material is intact (every certificate chains to the installation's trust and is for
+# its key, whatever its dates), owned as each service needs it, and nothing is left due that this run
+# has not already tried to renew and reported.
 verify_tls() {
-  verify_tls_material && { [[ "${answers[PROXY]}" != other ]] || verify_routing_certificate; }
+  local name state
+  [[ -z "$(damaged_material)" ]] || return 1
+  [[ "$(stat -c '%u %a' -- "$(tls_directory)/postgres.key")" == "70 600" ]] || return 1
+  [[ "$(stat -c '%u %a' -- "$(tls_directory)/object-storage.key")" == "1000 600" ]] || return 1
+  if has_routing_service; then
+    [[ "$(stat -c '%u %a' -- "$(routing_directory)/routing.key" 2>/dev/null)" == "0 600" ]] || return 1
+  fi
+  for name in $(internal_leaves); do
+    leaf_spec "$name"
+    [[ ! -e "$leaf_directory/$name.renewal" ]] || return 1
+    read -r state _ <<<"$(leaf_check "$name")"
+    case "$state" in
+    valid) ;;
+    due) ((tls_acted)) || return 1 ;;
+    *) return 1 ;;
+    esac
+  done
 }
 
-verify_tls_material() {
-  local directory="$etc_directory/tls"
-  [[ -f "$directory/ca.crt" && -f "$directory/postgres.key" && -f "$directory/object-storage.key" ]] &&
-    openssl verify -CAfile "$directory/ca.crt" "$directory/postgres.crt" "$directory/object-storage.crt" >/dev/null 2>&1 &&
-    [[ "$(stat -c '%u %a' -- "$directory/postgres.key")" == "70 600" ]] &&
-    [[ "$(stat -c '%u %a' -- "$directory/object-storage.key")" == "1000 600" ]]
-}
-
-# The CA certificate as one env value, exactly as init-tls.sh prints it. Public, not a secret.
+# The trust bundle as one env value, exactly as init-tls.sh prints it: the CA's certificate, or during a
+# rotation the old and the new. Public, not a secret.
 database_ca_value() {
-  printf '"%s"' "$(awk 'BEGIN { ORS = "\\n" } { print }' "$etc_directory/tls/ca.crt")"
+  printf '"%s"' "$(awk 'BEGIN { ORS = "\\n" } { print }' "$(tls_directory)/ca.crt")"
+}
+
+# --- CA rotation (ADR 0112 §8) -------------------------------------------------------------------
+# `ekklesia-install ca-rotate` brings in a new installation CA without a moment in which any verifier
+# lacks the trust it needs. It is attended, because verifiers outside the installation trust the CA
+# too: an operator's proxy (PROXY=existing or other), through the copy of ca.crt it reads. Four phases,
+# each resumable by running the same command again:
+#
+#   1. begin (`ca-rotate`): the new CA is made in <tls>/rotation/, and the trust bundle, the old CA and
+#      the new, becomes ca.crt and is given to every verifier the installation controls: the database
+#      CA in the API's, the audit worker's and migrations' settings, the copies its routes and routing
+#      endpoint hold, and the services that read them, restarted. Every server is verified again by name
+#      and chain against the bundle. It lists the verifiers outside the installation that must take it.
+#   2. confirm (`ca-rotate --confirm <instance>`): the operator types the instance's name to say that
+#      every verifier listed now uses the bundle. Then
+#   3. reissue: the new CA's key becomes ca.key, and every server certificate is reissued from it,
+#      exactly as a renewal does, and verified by name and chain.
+#   4. finish (`ca-rotate --finish --confirm <instance>`), no sooner than ROTATION_OVERLAP_SECONDS
+#      after the reissue: the old CA leaves the bundle everywhere, and is archived, root-only, in
+#      <tls>/archive/.
+#
+# Trust is never narrowed before every certificate that needs the new CA exists, never wider than the
+# old CA and the new, and verification by name and chain is never turned off. Rotation after a
+# compromise is S12's, with the same mechanism and no overlap.
+
+readonly ROTATION_OVERLAP_SECONDS=86400
+
+rotation_directory() { printf '%s/rotation' "$(tls_directory)"; }
+rotation_state_file() { printf '%s/state' "$(rotation_directory)"; }
+rotation_get() { marker_get "$(rotation_state_file)" "$1"; }
+
+# rotation_phase: none, begun, confirmed, reissued or finishing.
+rotation_phase() {
+  local phase
+  if [[ ! -d "$(rotation_directory)" ]]; then
+    printf 'none'
+    return 0
+  fi
+  phase="$(rotation_get phase)"
+  case "$phase" in
+  begun | confirmed | reissued | finishing) printf '%s' "$phase" ;;
+  *) printf 'begun' ;;
+  esac
+}
+
+rotation_words() {
+  case "$1" in
+  begun) printf 'A rotation of the CA is under way: the new CA is trusted beside the old one; once every verifier outside the installation uses the bundle, confirm it (ekklesia-install ca-rotate --confirm <instance>).' ;;
+  confirmed) printf 'A rotation of the CA was confirmed, and is reissuing the server certificates: run ekklesia-install ca-rotate --confirm <instance> again to finish that.' ;;
+  reissued) printf 'A rotation of the CA has reissued every server certificate; the old CA is still trusted until it is finished (ekklesia-install ca-rotate --finish --confirm <instance>).' ;;
+  finishing) printf 'A rotation of the CA was finishing: run ekklesia-install ca-rotate --finish --confirm <instance> again to complete it.' ;;
+  esac
+}
+
+# write_rotation_state <phase>: the state file, with every recorded value kept and the phase set.
+write_rotation_state() {
+  local key value content=""
+  for key in begun previous next reissued; do
+    value="$(rotation_get "$key")"
+    [[ -z "$value" ]] || content+="${key}=${value}"$'\n'
+  done
+  content+="phase=$1"
+  [[ "$1" != reissued || -n "$(rotation_get reissued)" ]] || content+=$'\n'"reissued=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  write_if_changed "$(rotation_state_file)" 600 root:root "$content"
+}
+
+# trust_copies: every file outside <tls> the installation keeps a copy of the trust bundle in, for a
+# verifier: the routes an operator's proxy reads (PROXY=existing), the routing endpoint's (PROXY=other).
+trust_copies() {
+  case "${answers[PROXY]:-$(recorded_network proxy)}" in
+  existing) [[ ! -f "$(routes_directory)/ca.crt" ]] || printf '%s\n' "$(routes_directory)/ca.crt" ;;
+  other) [[ ! -f "$(routing_endpoint_directory)/ca.crt" ]] || printf '%s\n' "$(routing_endpoint_directory)/ca.crt" ;;
+  esac
+}
+
+# external_verifiers: who outside the installation verifies it against the CA, one per line.
+external_verifiers() {
+  case "${answers[PROXY]:-$(recorded_network proxy)}" in
+  existing) printf 'your proxy, which verifies the installation against %s/ca.crt\n' "$(routes_directory)" ;;
+  other) printf 'your proxy on this host, which verifies the routing endpoint against %s/ca.crt\n' "$(routing_endpoint_directory)" ;;
+  esac
+}
+
+# publish_trust: tls/ca.crt as it now is, given to every verifier the installation controls, and the
+# services that read it restarted, then every server verified against it.
+publish_trust() {
+  local file key value content copy services=() service failed=""
+  value="$(database_ca_value)"
+  for file in ekklesia audit migrations; do
+    file="$etc_directory/env/${file}.env"
+    [[ -f "$file" ]] || continue
+    [[ "$(env_get "$file" EKKLESIA_DATABASE_CA)" != "$value" ]] || continue
+    content="$(env_set EKKLESIA_DATABASE_CA "$value" <"$file")"
+    printf '%s\n' "$content" | write_file "$file" 600 root:root
+  done
+  content=""
+  while IFS= read -r copy; do
+    [[ -n "$copy" ]] || continue
+    copy_if_changed "$(tls_directory)/ca.crt" "$copy" 644 root:root
+  done < <(trust_copies)
+  fault_point ca-rotate published
+  for service in api audit routing; do
+    [[ "$service" != routing ]] || has_routing_service || continue
+    [[ -z "$(service_container "$service")" ]] || services+=("$service")
+  done
+  if ((${#services[@]})); then
+    compose_up ca-rotate --no-deps --force-recreate "${services[@]}" ||
+      die "the services that verify against the installation CA (${services[*]}) did not become healthy again with the new trust; run ekklesia-install ca-rotate again. Nothing else was changed."
+  fi
+  verify_all_served "$(tls_directory)/ca.crt" || failed=1
+  [[ -z "$failed" ]] ||
+    die "not every server verified by name and chain against the installation's trust; see $(certificate_log). Run ekklesia-install ca-rotate again once that is fixed."
+}
+
+# verify_all_served [CA file]: every running server serves its certificate, verified by name and chain.
+verify_all_served() {
+  local name status failed=0
+  for name in $(internal_leaves); do
+    leaf_spec "$name"
+    [[ -n "$(service_container "$leaf_service")" ]] || continue
+    status=0
+    verify_served "$name" "${1-}" || status=$?
+    case "$status" in
+    0) say "    ${name}: verified by name and chain." ;;
+    2) say "    ${name}: not verified now (the API is not running)." ;;
+    *)
+      note "${name}: not served as it must be, verified by name and chain."
+      failed=1
+      ;;
+    esac
+  done
+  return "$failed"
+}
+
+# bundle_of <certificate file>...: their certificates, in order, as one PEM file's content.
+bundle_of() { cat -- "$@"; }
+
+rotation_begin() {
+  local tls rotation work line state signer_count
+  tls="$(tls_directory)"
+  rotation="$(rotation_directory)"
+  work="${tls}/.rotation.installing"
+  if [[ ! -d "$rotation" ]]; then
+    line="$(authority_check)"
+    read -r state _ _ _ signer_count <<<"$line"
+    [[ "$state" == valid ]] ||
+      die "the installation CA is not usable as it is (${line%% - *}), so a rotation cannot begin from it. Nothing was changed."
+    [[ "$signer_count" == 1 ]] ||
+      die "${tls}/ca.crt holds ${signer_count} certificates, and no rotation is recorded as under way: restore it from a backup. Nothing was changed."
+    if [[ -e "$work" ]]; then
+      [[ -d "$work" && ! -L "$work" ]] || die "${work} is not a directory this installer made."
+      rm -rf -- "${work:?}"
+    fi
+    install -d -m 700 -o root -g root -- "$work"
+    without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$work" \
+      "Ekklesia installation CA $(date -u +%Y-%m-%d)" >>"$(certificate_log)" 2>&1 || die "the new CA could not be made."
+    cp -- "$tls/ca.crt" "$work/previous.crt"
+    {
+      printf 'begun=%s\nprevious=%s\nnext=%s\nphase=begun\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "$(certificate_fingerprint "$work/previous.crt")" "$(certificate_fingerprint "$work/ca.crt")"
+    } | write_file "$work/state" 600 root:root
+    sync -- "$work"/*
+    mv -T -- "$work" "$rotation"
+    sync -- "$tls"
+    say "    A new installation CA is made, beside the one in use."
+  fi
+  # The bundle: the old CA, then the new.
+  bundle_of "$rotation/previous.crt" "$rotation/ca.crt" >"$tls/ca.crt.bundle"
+  if ! cmp -s -- "$tls/ca.crt.bundle" "$tls/ca.crt"; then
+    write_file "$tls/ca.crt" 644 root:root <"$tls/ca.crt.bundle"
+  fi
+  rm -f -- "$tls/ca.crt.bundle"
+  say "    The trust bundle, the old CA and the new, is in ${tls}/ca.crt; giving it to every verifier the installation controls."
+  publish_trust
+  write_certificates_report
+}
+
+rotation_reissue() {
+  local tls rotation name state reason
+  tls="$(tls_directory)"
+  rotation="$(rotation_directory)"
+  [[ "$(rotation_phase)" == confirmed ]] || write_rotation_state confirmed
+  # The new CA's key signs from here on. The old key is kept, root-only, until the rotation is finished.
+  if [[ "$(openssl pkey -pubout -in "$tls/ca.key" 2>/dev/null)" != "$(openssl pkey -pubout -in "$rotation/ca.key" 2>/dev/null)" ]]; then
+    [[ -e "$rotation/previous.key" ]] || { ln -f -- "$tls/ca.key" "$rotation/previous.key" && sync -- "$rotation"; }
+    write_file "$tls/ca.key" 600 root:root <"$rotation/ca.key"
+    say "    The new CA now signs."
+  fi
+  fault_point ca-rotate signer
+  for name in $(internal_leaves); do
+    read -r state reason _ <<<"$(leaf_check "$name")"
+    [[ "$state" == due ]] || continue
+    say "    ${name}: reissuing it from the new CA."
+    renew_leaf "$name" ||
+      die "${name} could not be reissued from the new CA; the rotation stays where it is, with the old CA still trusted. Fix what is reported above, and run ekklesia-install ca-rotate --confirm ${instance} again."
+  done
+  for name in $(internal_leaves); do
+    read -r state reason _ <<<"$(leaf_check "$name")"
+    [[ "$state" == valid ]] ||
+      die "${name} is not issued by the new CA as it must be (${reason}); run ekklesia-install ca-rotate --confirm ${instance} again."
+  done
+  verify_all_served "$rotation/ca.crt" ||
+    die "not every server verifies by name and chain against the new CA alone; see $(certificate_log). Run ekklesia-install ca-rotate --confirm ${instance} again."
+  write_rotation_state reissued
+}
+
+rotation_finish() {
+  local tls rotation archive destination
+  tls="$(tls_directory)"
+  rotation="$(rotation_directory)"
+  if [[ "$(rotation_phase)" != finishing ]]; then
+    write_rotation_state finishing
+  fi
+  if ! cmp -s -- "$rotation/ca.crt" "$tls/ca.crt"; then
+    write_file "$tls/ca.crt" 644 root:root <"$rotation/ca.crt"
+  fi
+  say "    The old CA leaves the trust bundle: ${tls}/ca.crt is the new CA alone."
+  publish_trust
+  fault_point ca-rotate narrowed
+  archive="$tls/archive"
+  [[ -d "$archive" ]] || install -d -m 700 -o root -g root -- "$archive"
+  destination="${archive}/$(rotation_get begun | tr -d ':-')"
+  [[ ! -e "$destination" ]] || destination+="-$(date -u +%s)"
+  # The new CA's key is ca.key now: only the old CA, its key and the record of the rotation are archived.
+  rm -f -- "${rotation:?}/ca.key"
+  chmod 700 "$rotation"
+  mv -T -- "$rotation" "$destination"
+  sync -- "$tls" "$archive"
+  write_certificates_report
+  say "    The old CA is archived, root-only, in ${destination}."
+}
+
+# command_ca_rotate: the attended rotation, phase by phase (above).
+command_ca_rotate() {
+  local phase reissued remaining verifier
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
+  add_ingress_overlay
+  tls_acted=1
+  resume_certificate_replacements
+  phase="$(rotation_phase)"
+  if [[ -n "$rotate_confirm" && "$rotate_confirm" != "$instance" ]]; then
+    die "the name typed does not match the instance (${instance}); nothing was changed."
+  fi
+  if ((rotate_finish)); then
+    case "$phase" in
+    none) die "no rotation of the installation CA is under way; nothing was changed." ;;
+    begun | confirmed) die "the rotation is not confirmed and reissued yet, so the old CA cannot leave the trust: confirm it first (ekklesia-install ca-rotate --confirm ${instance}). Nothing was changed." ;;
+    esac
+    [[ -n "$rotate_confirm" ]] ||
+      die "finishing removes the old CA from every verifier's trust: type the instance's name (--confirm ${instance}). Nothing was changed."
+    if [[ "$phase" == reissued ]]; then
+      reissued="$(date -u -d "$(rotation_get reissued)" +%s 2>/dev/null)" || reissued=""
+      [[ -n "$reissued" ]] || die "the rotation's record has no time of its reissue; run ekklesia-install ca-rotate --confirm ${instance} again."
+      remaining=$((reissued + ROTATION_OVERLAP_SECONDS - $(date -u +%s)))
+      ((remaining <= 0)) ||
+        die "the old CA stays trusted for $((ROTATION_OVERLAP_SECONDS / 3600)) hours after the reissue, until $(date -u -d "@$((reissued + ROTATION_OVERLAP_SECONDS))" +%Y-%m-%dT%H:%M:%SZ). Finish it after that; nothing was changed."
+    fi
+    say "Finishing the rotation of instance ${instance}'s CA."
+    rotation_finish
+    say ""
+    say "The rotation is finished. Every server certificate is the new CA's, and only the new CA is trusted."
+    while IFS= read -r verifier; do
+      [[ -z "$verifier" ]] || say "  ${verifier}: it may now drop the old CA, and must keep the new one."
+    done < <(external_verifiers)
+    return 0
+  fi
+  if [[ -n "$rotate_confirm" ]]; then
+    case "$phase" in
+    none) die "no rotation of the installation CA is under way to confirm: begin one with ekklesia-install ca-rotate. Nothing was changed." ;;
+    reissued | finishing) die "this rotation is already confirmed and reissued; finish it with ekklesia-install ca-rotate --finish --confirm ${instance}." ;;
+    esac
+    say "Confirmed: every verifier outside the installation uses the trust bundle. Reissuing every server certificate from the new CA."
+    rotation_reissue
+    reissued="$(date -u -d "$(rotation_get reissued)" +%s)"
+    say ""
+    say "Every server certificate is issued by the new CA, and verified by name and chain. The old CA stays trusted"
+    say "until $(date -u -d "@$((reissued + ROTATION_OVERLAP_SECONDS))" +%Y-%m-%dT%H:%M:%SZ) at least; after that, finish the rotation:"
+    say "  ekklesia-install ca-rotate --instance ${instance} --finish --confirm ${instance}"
+    return 0
+  fi
+  case "$phase" in
+  confirmed) die "this rotation was confirmed and is reissuing the server certificates: run ekklesia-install ca-rotate --confirm ${instance} again to finish that." ;;
+  reissued | finishing) die "this rotation has reissued every server certificate: finish it with ekklesia-install ca-rotate --finish --confirm ${instance}." ;;
+  esac
+  say "Beginning a rotation of instance ${instance}'s installation CA (ADR 0112 §8)."
+  rotation_begin
+  say ""
+  say "The new CA is trusted beside the old one everywhere the installation controls, and every server still"
+  say "verifies by name and chain. Before the certificates are reissued, give the bundle,"
+  say "$(tls_directory)/ca.crt, to every verifier outside the installation:"
+  if [[ -z "$(external_verifiers)" ]]; then
+    say "  none: nothing outside this installation verifies it."
+  else
+    while IFS= read -r verifier; do say "  ${verifier}"; done < <(external_verifiers)
+  fi
+  say "Then confirm that each of them uses it, by typing the instance's name:"
+  say "  ekklesia-install ca-rotate --instance ${instance} --confirm ${instance}"
+}
+
+# --- Daily certificate maintenance (ADR 0112 §6, §8) ---------------------------------------------
+# `ekklesia-install maintenance certificates` is the daily task S6's maintenance schedule runs (the
+# maintainer's B4): unattended, with no question asked, under the instance's own lock, so it never
+# overlaps an install run, a backup or a restore check. It finishes any interrupted replacement, renews
+# what is due, reports the CA's end, and writes the installation report's certificates section. It
+# exits 1 when a renewal failed, material is damaged, or the CA is within CA_ERROR_DAYS of its end
+# (each needs the operator), and 0 otherwise, its warnings printed. `--reissue <name>` is the
+# operator's explicit step that issues a new pair for a server certificate that is missing or damaged.
+
+command_maintenance() {
+  local problems name
+  [[ "$maintenance_subject" == certificates ]] || usage
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
+  add_ingress_overlay
+  tls_acted=1
+  say "Certificates of instance ${instance}, $(date -u +%Y-%m-%dT%H:%M:%SZ):"
+  resume_certificate_replacements
+  if [[ -n "$maintenance_reissue" ]]; then
+    case " $(internal_leaves | tr '\n' ' ') " in
+    *" ${maintenance_reissue} "*) ;;
+    *) die "--reissue names one of this installation's server certificates: $(internal_leaves | tr '\n' ' ')" ;;
+    esac
+    say "    ${maintenance_reissue}: issuing a new key and certificate from the installation CA, as asked."
+    renew_leaf "$maintenance_reissue" || true
+  fi
+  problems="$(damaged_material)"
+  if [[ -n "$problems" ]]; then
+    certificate_problems=1
+    while IFS= read -r name; do note "$name"; done <<<"$problems"
+  fi
+  renew_due_certificates
+  report_certificates
+  write_certificates_report
+  if ((certificate_problems)); then
+    say "Certificates need the operator: see above."
+    exit 1
+  fi
+  say "Certificates: nothing needs the operator."
 }
 
 # --- Step: secrets -------------------------------------------------------------------------------
@@ -3560,7 +4402,7 @@ keep_storage_voids() {
 # earlier result in it. The voids an interrupted transition's inspection found are kept first.
 storage_transition_begin() {
   ensure_directory 755 root:root "$(report_directory)"
-  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$EMPTY_REPORT"
+  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$(report_content "$EMPTY_REPORT")"
   printf 'since %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(storage_pending_file)" 600 root:root
   refresh_record_storage_encryption
   keep_storage_voids
@@ -3574,7 +4416,7 @@ storage_transition_commit() {
   keep_storage_voids
   fault_point storage-encryption verified
   if rendered="$(storage_rendered)"; then report="$(rendered_value report "$rendered")" || report=""; fi
-  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "${report:-$EMPTY_REPORT}"
+  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$(report_content "${report:-$EMPTY_REPORT}")"
   fault_point storage-encryption reported
   rm -f -- "$(storage_pending_file)"
   sync -- "$state_directory"
@@ -3615,7 +4457,7 @@ void_storage_attestations() {
 ensure_installation_report() {
   ensure_directory 755 root:root "$(report_directory)"
   [[ -f "$(report_directory)/$REPORT_NAME" ]] ||
-    write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$EMPTY_REPORT"
+    write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$(report_content "$EMPTY_REPORT")"
 }
 
 # refresh_record_storage_encryption: the record's storage-encryption line, rebuilt in place, for a
@@ -3962,6 +4804,10 @@ command_status() {
   say "Compose:       docker compose ${compose_args[*]}"
   say ""
   storage_encryption_status
+  if [[ -n "$(step_recorded_inputs tls 2>/dev/null || true)" ]]; then
+    say ""
+    certificates_status
+  fi
   say ""
   compose ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Health}}' 2>/dev/null || true
   if [[ -z "$pending_steps" ]]; then
@@ -4319,7 +5165,11 @@ main() {
   [[ -n "$command" ]] || usage
   shift
   case "$command" in
-  install | status | discard | configure) ;;
+  install | status | discard | configure | ca-rotate) ;;
+  maintenance)
+    [[ "${1-}" == certificates ]] || usage
+    shift
+    ;;
   confirm)
     [[ "${1-}" == storage-encryption ]] || usage
     shift
@@ -4339,7 +5189,12 @@ main() {
   confirm_how=""
   confirm_replace=0
   confirm_revoke=0
+  maintenance_subject=""
+  maintenance_reissue=""
+  rotate_confirm=""
+  rotate_finish=0
   [[ "$command" != confirm ]] || confirm_subject=storage-encryption
+  [[ "$command" != maintenance ]] || maintenance_subject=certificates
   while (($# > 0)); do
     option="$1"
     case "$option" in
@@ -4354,8 +5209,18 @@ main() {
       shift
       ;;
     --confirm)
-      [[ "$command" == discard && $# -ge 2 ]] || usage
+      [[ ("$command" == discard || "$command" == ca-rotate) && $# -ge 2 ]] || usage
       confirm_name="$2"
+      rotate_confirm="$2"
+      shift
+      ;;
+    --finish)
+      [[ "$command" == ca-rotate ]] || usage
+      rotate_finish=1
+      ;;
+    --reissue)
+      [[ "$command" == maintenance && $# -ge 2 ]] || usage
+      maintenance_reissue="$2"
       shift
       ;;
     --password-breach-check)
@@ -4398,6 +5263,8 @@ main() {
   discard) command_discard ;;
   configure) command_configure ;;
   confirm) command_confirm ;;
+  maintenance) command_maintenance ;;
+  ca-rotate) command_ca_rotate ;;
   esac
 }
 
