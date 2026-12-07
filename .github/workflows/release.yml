@@ -1,9 +1,10 @@
 name: Release Ekklesia
 
 # PUBLISHING IS NOT ENABLED ON GITHUB YET. The release tooling speaks GitHub's release API and npm's
-# staged publishing (ADR 0108), but the release App, the `release` environment, the attestations and
-# the verifier (§4, §6, §19) land in later changes, and the maintainer enables publishing only after
-# that. Until then the first step of every job that starts a run refuses it, dry runs included.
+# staged publishing (ADR 0108), with the release App's token, the `release` environment, the pinned
+# npm and the read-only verify job (§1, §2, §4, §6, §8). The release authorization (§19) lands in a
+# later change, and the maintainer enables publishing only after that. Until then the first step of
+# every job that starts a run refuses it, dry runs included.
 
 # One manually started workflow makes a whole release (ADR 0070, ADR 0082, ADR 0108,
 # docs/development/releases.md): it checks the version against the release tags, the releases made
@@ -32,10 +33,18 @@ name: Release Ekklesia
 #   * `publish` records first: the complete draft release, then release/v<version> and the tag, all
 #     before anything reaches npm. The tag makes the release commit's source public at once. It then
 #     stages the nine packages and waits while the maintainer approves them on npm; each approved
-#     version is public from that moment, so nine packages are never published atomically. It
-#     publishes the immutable release only once every package verifies. A failed run is finished by
+#     version is public from that moment, so nine packages are never published atomically.
+#   * `verify` has no secret and no ID token. It reads every package anonymously, checks its bytes
+#     against the seal and verifies its npm provenance (§6).
+#   * `finalize` moves the release's dist-tag forward only once `verify` passed, and publishes the
+#     immutable release only once every package and asset verifies. A failed run is finished by
 #     running it again with the same version. One that cannot be finished is resolved by the
 #     maintainer's attended recovery (ADR 0108 §20), which ends with the abandon input (below).
+#   * No job can write to the repository with its own token (`contents: read` everywhere). The only
+#     write credential is the release App's one-hour token, minted in `publish`, `finalize` and
+#     `abandon` from a secret of the `release` environment, which admits only main (§2, §4).
+#   * The jobs with credentials install nothing and restore no cache. They run main's reviewed
+#     scripts, actions pinned by commit, and only the npm checked against its published sha512 (§8).
 #   * Runs never overlap, and a started release is never cancelled part way.
 #
 # Inputs, as the run form shows them:
@@ -46,22 +55,24 @@ name: Release Ekklesia
 #                    release and npm's tags follow the manifest, never later edits. A pre-release
 #                    moves `next`, never `latest` (ADR 0108 §7, option A).
 #   Dry run          checks and builds everything, changes nothing.
-#   Allow modules    normally empty. Names first-party modules (Owner/Repo, comma-separated) that may be
-#                    left unable to run on this release; empty refuses such a release (#153).
 #   Abandon          the last step of the attended recovery (ADR 0108 §20), once main's
 #                    .github/unfinished-releases.txt records the version as abandoned or withdrawn:
 #                    deletes the draft release, keeps the tag, branch and packages (the version is
 #                    spent), and lists the staged submissions to reject on npm. Nothing else runs.
 #
-# Credentials (see docs/development/releases.md):
-#   NPM_STAGE_TOKEN                  the first publication only (ADR 0108 §7): the one-day, stage-only
-#                                    npm token. Only the staging and promoting steps receive it. Every
-#                                    later release uses npm trusted publishing, with no token at all.
-#   EKKLESIA_RELEASE_TOKEN           optional until the release App replaces it (ADR 0108 §4): a token
-#                                    that may write releases and create the release branch and tag,
-#                                    used instead of the job token when the job token cannot. It is
-#                                    never given push access to main, and the workflow never writes to
-#                                    main.
+# Credentials and settings (docs/development/releases.md, "Settings the release needs"):
+#   vars.EKKLESIA_RELEASE_APP_ID     the release App's numeric ID, by which `plan` and `record` find
+#                                    it among the rulesets' bypass actors.
+#   vars.EKKLESIA_RELEASE_APP_CLIENT_ID
+#                                    the release App's client ID, to mint its token.
+#   EKKLESIA_RELEASE_APP_PRIVATE_KEY a secret of the `release` environment: the App's private key.
+#                                    Its token may write this repository's contents and nothing else,
+#                                    and is never given push access to main: the workflow never writes
+#                                    to main.
+#   NPM_STAGE_TOKEN                  a secret of the `release` environment, for the first publication
+#                                    only (ADR 0108 §5): the one-day, stage-only npm token. Only the
+#                                    staging and promoting steps receive it. Every later release uses
+#                                    npm trusted publishing, with no token at all.
 
 on:
   workflow_dispatch:
@@ -125,6 +136,7 @@ jobs:
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       version: ${{ steps.plan.outputs.version }}
+      base: ${{ steps.seal.outputs.base }}
       commit: ${{ steps.seal.outputs.commit }}
       manifest_sha256: ${{ steps.seal.outputs.manifest_sha256 }}
       release_manifest_sha256: ${{ steps.seal.outputs.release_manifest_sha256 }}
@@ -157,6 +169,7 @@ jobs:
           RELEASE_NOTES: ${{ inputs.notes }}
           RELEASE_PRERELEASE: ${{ inputs.prerelease }}
           RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_APP_ID: ${{ vars.EKKLESIA_RELEASE_APP_ID }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: node scripts/release.ts plan
@@ -229,16 +242,22 @@ jobs:
     if: needs.prepare.outputs.mode == 'release' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The release environment admits only main (ADR 0108 §2). It holds the release App's key and,
+    # for the first publication only, the stage-only npm token.
+    environment: release
     permissions:
-      contents: write
-      # npm trusted publishing signs in with the job's own ID token.
+      contents: read
+      # npm signs each package's provenance, and trusted publishing signs in, with the job's own
+      # ID token.
       id-token: write
+    outputs:
+      evidence_sha256: ${{ steps.staged.outputs.evidence_sha256 }}
     env:
       MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
       TRAIN_VERSION: ${{ needs.prepare.outputs.version }}
       TRAIN_REVISION: ${{ needs.prepare.outputs.commit }}
-      # The classification the release manifest sealed, never an input or editable release metadata.
-      CLASSIFICATION: ${{ needs.prepare.outputs.prerelease == 'true' && 'prerelease' || 'release' }}
+      # npm's provenance names this run's commit, and verify requires the release's base (§6).
+      RELEASE_BASE: ${{ needs.prepare.outputs.base }}
     steps:
       # Trusted scripts from main. The release commit differs from main only by the version edit,
       # which `record` verifies again before it pushes anything.
@@ -266,12 +285,45 @@ jobs:
           name: release-prepared
           path: release-prepared/
 
+      # A rerun keeps the run's first inputs, so the staging evidence an earlier attempt of this run
+      # kept comes from the run's own artifact, which nothing outside the run can write (§9). There is
+      # none on a first attempt, or before an attempt staged anything.
+      - name: Receive the staging evidence this run kept
+        if: github.run_attempt != '1'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-staging-kept
+          path: release-staging-kept/
+
+      # Every file against the release manifest prepare sealed, before anything uses it (§8).
+      - name: Check what the earlier jobs handed on
+        env:
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+        run: node scripts/release.ts artifacts
+
+      # The only npm this job runs: npm's own tarball, checked against its published sha512 (§8).
+      - name: Fetch the pinned npm
+        id: npm
+        run: bash scripts/fetch-pinned-npm.sh "$RUNNER_TEMP/pinned-npm"
+
+      # The only write credential: the release App's token, for this repository's contents only,
+      # revoked when the job ends (§2, §4).
+      - name: Mint the release App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.EKKLESIA_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.EKKLESIA_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
       # Revalidates the actors, the artifact against prepare's outputs, main and every earlier
       # release, then creates the complete draft release, release/v<version> and the tag, all before
       # anything reaches npm. The tag makes the release commit's source public.
       - name: Record the release on GitHub
         env:
-          RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_APP_ID: ${{ vars.EKKLESIA_RELEASE_APP_ID }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
@@ -279,22 +331,27 @@ jobs:
 
       # The staging evidence lives in the draft release (§9), so a new run resumes where the last
       # one stopped instead of staging anything twice. Anyone with Write can change the draft, so its
-      # evidence is used only at the SHA-256 the maintainer gives from the earlier run's summary,
-      # which only that run wrote; without it, or at other bytes, nothing is staged.
+      # evidence is used only at a SHA-256 the draft cannot set: that of the copy an earlier attempt
+      # of this run kept, or else the one the maintainer gives from the earlier run's summary, which
+      # only that run wrote. Without one, or at other bytes, nothing is staged.
       - name: Restore the staging evidence
+        id: restore
         env:
-          RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           EARLIER_EVIDENCE_SHA256: ${{ inputs.evidence_sha256 }}
+          RUN_KEPT_EVIDENCE: release-staging-kept/staging-evidence.json
         run: node scripts/release.ts evidence pull --out staging-evidence.json
 
       # Staged publishing (§5 to §9). The tool validates the whole train against its manifest, that
       # manifest against the gate's, its version against the request, and its revision against the
       # release commit, before it sends anything. It stages only what is neither published nor
-      # already staged, and never replaces a package. Nothing is public after this step.
+      # already staged, never replaces a package, and stages nothing from a run whose commit is not
+      # the release's base. Nothing is public after this step.
       - name: Stage the packages
         env:
           NPM_STAGE_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
-          EARLIER_EVIDENCE_SHA256: ${{ inputs.evidence_sha256 }}
+          NPM_CLI: ${{ steps.npm.outputs.npm_cli }}
+          RESTORED_EVIDENCE_SHA256: ${{ steps.restore.outputs.sha256 }}
         run: |
           train=(
             --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)"
@@ -307,17 +364,27 @@ jobs:
           if [ -n "$NPM_STAGE_TOKEN" ]; then auth=(--auth token); else auth=(--auth oidc); fi
           earlier=()
           if [ -f staging-evidence.json ]; then
-            earlier=(--evidence staging-evidence.json --evidence-sha256 "$EARLIER_EVIDENCE_SHA256")
+            earlier=(--evidence staging-evidence.json --evidence-sha256 "$RESTORED_EVIDENCE_SHA256")
           fi
           node scripts/publish-package-train.ts stage "${train[@]}" "${auth[@]}" "${earlier[@]}" \
-            --out staging-evidence.json
+            --base "$RELEASE_BASE" --npm-cli "$NPM_CLI" --out staging-evidence.json
 
       # Whatever staging did, what it staged is kept before anything else can fail.
       - name: Keep the staging evidence
         if: (success() || failure()) && hashFiles('staging-evidence.json') != ''
         env:
-          RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
         run: node scripts/release.ts evidence push --file staging-evidence.json
+
+      - name: Keep the staging evidence in this run
+        if: (success() || failure()) && hashFiles('staging-evidence.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-staging-kept
+          path: staging-evidence.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 90
 
       # The maintainer approves each package on npmjs.com with two-factor authentication; each one
       # is public from its approval. A run still waiting ends with exit 75 and resumes when run again.
@@ -332,14 +399,222 @@ jobs:
       - name: Keep the staging evidence after approval
         if: (success() || failure()) && hashFiles('staging-evidence.json') != ''
         env:
-          RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
         run: node scripts/release.ts evidence push --file staging-evidence.json
 
-      # Every package byte for byte, read anonymously; then one tag moves forward only: `latest` for
-      # a release, `next` for a pre-release, which never holds `latest` (ADR 0108 §7, option A).
-      - name: Verify and promote the packages
+      - name: Keep the staging evidence in this run after approval
+        if: (success() || failure()) && hashFiles('staging-evidence.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-staging-kept
+          path: staging-evidence.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 90
+
+      # Every package is approved: the evidence goes to verify, by its SHA-256 as a job output.
+      - name: Hand the staging evidence on
+        id: staged
+        run: |
+          mkdir release-staged
+          cp staging-evidence.json release-staged/staging-evidence.json
+          echo "evidence_sha256=$(sha256sum release-staged/staging-evidence.json | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
+
+      - name: Keep the staging evidence for the later jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-staged
+          path: release-staged/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Say how to finish a failed release
+        if: failure()
+        run: |
+          echo "The release did not finish. Nothing was overwritten or deleted."
+          echo "Run Release Ekklesia again with the same version: it verifies what exists and resumes."
+          echo "A new run after packages were staged needs Staging evidence: the last SHA-256 this run's summary states for it."
+          echo "See docs/development/releases.md, 'When a release fails'."
+
+  # Read-only, with no secret and no ID token (§1, §6): every package is read anonymously, checked
+  # against the seal, and its npm provenance verified. Nothing moves and nothing is authorized
+  # unless every check passes.
+  verify:
+    needs: [prepare, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      publication_record_sha256: ${{ steps.verified.outputs.publication_record_sha256 }}
+      provenance_record_sha256: ${{ steps.verified.outputs.provenance_record_sha256 }}
+    env:
+      MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
+      TRAIN_VERSION: ${{ needs.prepare.outputs.version }}
+      TRAIN_REVISION: ${{ needs.prepare.outputs.commit }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Check who started this attempt
+        env:
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: node scripts/release.ts actors
+
+      - name: Receive the release the gate proved
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepared
+          path: release-prepared/
+
+      - name: Receive the staging evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-staged
+          path: release-staged/
+
+      - name: Check what the earlier jobs handed on
+        env:
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          STAGING_EVIDENCE_SHA256: ${{ needs.publish.outputs.evidence_sha256 }}
+        run: node scripts/release.ts artifacts --staging-evidence release-staged/staging-evidence.json
+
+      - name: Fetch the pinned npm
+        id: npm
+        run: bash scripts/fetch-pinned-npm.sh "$RUNNER_TEMP/pinned-npm"
+
+      # Every package byte for byte, read anonymously.
+      - name: Verify the published packages
+        run: |
+          mkdir release-verified
+          node scripts/publish-package-train.ts verify \
+            --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)" \
+            --registry "$EKKLESIA_PACKAGES_REGISTRY" --version "$TRAIN_VERSION" \
+            --revision "$TRAIN_REVISION" --manifest-sha256 "$MANIFEST_SHA256" \
+            --out release-verified/publication-record.json
+
+      # Each package's Sigstore bundle and signer, by the pinned npm's own Sigstore libraries, and
+      # `npm audit signatures` over the nine (§6).
+      - name: Verify the packages' provenance
+        env:
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          NPM_CLI: ${{ steps.npm.outputs.npm_cli }}
+        run: |
+          node scripts/verify-provenance.ts \
+            --release-manifest release-prepared/ekklesia-release-manifest.json \
+            --release-manifest-sha256 "$RELEASE_MANIFEST_SHA256" \
+            --evidence release-staged/staging-evidence.json \
+            --registry "$EKKLESIA_PACKAGES_REGISTRY" --npm-cli "$NPM_CLI" \
+            --out release-verified/provenance-record.json
+
+      - name: Hand the verification on
+        id: verified
+        run: |
+          for record in publication-record provenance-record; do
+            digest="$(sha256sum "release-verified/$record.json" | cut -d ' ' -f 1)"
+            echo "${record//-/_}_sha256=$digest" >>"$GITHUB_OUTPUT"
+            echo "Verified $record.json: SHA-256 \`$digest\`" >>"$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Keep the verification for the later jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-verified
+          path: release-verified/
+          if-no-files-found: error
+          retention-days: 90
+
+  finalize:
+    needs: [prepare, publish, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      # npm trusted publishing moves the dist-tag with the job's own ID token.
+      id-token: write
+    env:
+      MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
+      TRAIN_VERSION: ${{ needs.prepare.outputs.version }}
+      TRAIN_REVISION: ${{ needs.prepare.outputs.commit }}
+      # The classification the release manifest sealed, never an input or editable release metadata.
+      CLASSIFICATION: ${{ needs.prepare.outputs.prerelease == 'true' && 'prerelease' || 'release' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Check who started this attempt
+        env:
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: node scripts/release.ts actors
+
+      - name: Receive the release the gate proved
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepared
+          path: release-prepared/
+
+      - name: Receive the staging evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-staged
+          path: release-staged/
+
+      - name: Receive the verification
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-verified
+          path: release-verified/
+
+      - name: Check what the earlier jobs handed on
+        env:
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          STAGING_EVIDENCE_SHA256: ${{ needs.publish.outputs.evidence_sha256 }}
+          PUBLICATION_RECORD_SHA256: ${{ needs.verify.outputs.publication_record_sha256 }}
+          PROVENANCE_RECORD_SHA256: ${{ needs.verify.outputs.provenance_record_sha256 }}
+        run: >-
+          node scripts/release.ts artifacts
+          --staging-evidence release-staged/staging-evidence.json
+          --publication-record release-verified/publication-record.json
+          --provenance-record release-verified/provenance-record.json
+
+      - name: Fetch the pinned npm
+        id: npm
+        run: bash scripts/fetch-pinned-npm.sh "$RUNNER_TEMP/pinned-npm"
+
+      - name: Mint the release App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.EKKLESIA_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.EKKLESIA_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # One tag moves forward only: `latest` for a release, `next` for a pre-release, which never
+      # holds `latest` (ADR 0108 §7, option A). Nothing moves unless every package is still published
+      # with the sealed bytes.
+      - name: Promote the packages
         env:
           NPM_STAGE_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+          NPM_CLI: ${{ steps.npm.outputs.npm_cli }}
         run: |
           train=(
             --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)"
@@ -355,21 +630,23 @@ jobs:
             auth=(--auth oidc)
             placeholders=()
           fi
-          node scripts/publish-package-train.ts verify "${train[@]}" --out publication-record.json
           node scripts/publish-package-train.ts promote "${train[@]}" "${auth[@]}" \
-            --classification "$CLASSIFICATION" "${placeholders[@]}" --out promotion-record.json
+            --classification "$CLASSIFICATION" "${placeholders[@]}" --npm-cli "$NPM_CLI" \
+            --out promotion-record.json
 
-      # Checks every package and asset again, attaches the records, publishes the release as the
-      # manifest classified it, and succeeds only once anyone can read it, immutable and complete.
+      # Checks every package and asset again, attaches the verification records, publishes the
+      # release as the manifest classified it, and succeeds only once anyone can read it, immutable
+      # and complete. The promotion record stays in the run's report.
       - name: Publish the release and verify it
         env:
-          RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
         run: >-
           node scripts/release.ts finalize
-          --publication-record publication-record.json
+          --publication-record release-verified/publication-record.json
+          --provenance-record release-verified/provenance-record.json
           --promotion-record promotion-record.json
 
       - name: Keep the release report
@@ -378,8 +655,9 @@ jobs:
           name: release-report
           path: |
             release-prepared/release-report.json
-            staging-evidence.json
-            publication-record.json
+            release-staged/staging-evidence.json
+            release-verified/publication-record.json
+            release-verified/provenance-record.json
             promotion-record.json
           if-no-files-found: error
           retention-days: 90
@@ -389,15 +667,17 @@ jobs:
         run: |
           echo "The release did not finish. Nothing was overwritten or deleted."
           echo "Run Release Ekklesia again with the same version: it verifies what exists and resumes."
-          echo "If packages were staged, set Staging evidence to the last SHA-256 this run's summary states for it."
+          echo "A new run after packages were staged needs Staging evidence: the last SHA-256 this run's summary states for it."
           echo "See docs/development/releases.md, 'When a release fails'."
 
   abandon:
     if: ${{ inputs.abandon && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Deleting a draft needs the release App's token, from the release environment (§2, §20).
+    environment: release
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Publishing is not enabled on GitHub yet
         run: |
@@ -415,13 +695,21 @@ jobs:
         with:
           node-version-file: .node-version
 
+      - name: Mint the release App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.EKKLESIA_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.EKKLESIA_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
       # Step 5 of the attended recovery (ADR 0108 §20): refused unless main's
       # .github/unfinished-releases.txt records the version and every record agrees with npm. Deletes
       # the draft; the tag, branch and packages stay, and the version is spent. The output names the
       # staged submissions its evidence records, each to be rejected on npm.
       - name: Abandon the version
         env:
-          RELEASE_TOKEN: ${{ secrets.EKKLESIA_RELEASE_TOKEN || github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
