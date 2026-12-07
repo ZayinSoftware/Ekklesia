@@ -1568,12 +1568,13 @@ for entry in "api 805306368 1000000000" "audit 268435456 500000000" "postgres 10
   host limits "$a" "$service" "$memory" "$cpus"
 done
 host peaks "${etc_root}/${a}" "$a"
+# publish waits for the owner (ADR 0113 §1): it stays pending with it, on every path.
 hrun jq -e '.composition.kind == "development"
-  and ([.steps[] | select(.name != "owner") | .state] | all(. == "done"))
-  and ([.steps[] | select(.name == "owner") | .state] == ["pending"])
+  and ([.steps[] | select(.name != "owner" and .name != "publish") | .state] | all(. == "done"))
+  and ([.steps[] | select(.name == "owner" or .name == "publish") | [.name, .state]] == [["owner", "pending"], ["publish", "pending"]])
   and (.history | length == 1)' "${state_root}/${a}/installation.json" >/dev/null ||
-  fail "the record does not say a development build with every step done but its pending owner."
-pass "the record is valid JSON: a development composition, every step done but the pending owner, one install in its history"
+  fail "the record does not say a development build with every step done but its pending owner and publish."
+pass "the record is valid JSON: a development composition, every step done but the pending owner and the publish step that waits for it, one install in its history"
 host secrets-absent "${etc_root}/${a}" "${stage}/superuser-a" "${stage}/runs" "${stage}/answers" \
   "${state_root}/${a}" "${etc_root}/${a}/compose.env" "${etc_root}/${a}/resources.yaml"
 
