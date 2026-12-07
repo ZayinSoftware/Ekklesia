@@ -1236,7 +1236,8 @@ t_download="$(S3_ACCESS_KEY="$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/$
   --add-host "object-storage:$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${t}_ingress\").IPAddress}}" "$(t_container object-storage)")" \
   -e NODE_EXTRA_CA_CERTS=/check/ca.crt -v "${etc_root}/${t}/tls/ca.crt:/check/ca.crt:ro" \
   -v "${stage}/src/scripts/lib/tunnel-streams.mjs:/check/tunnel-streams.mjs:ro" \
-  --entrypoint node "$t_image" /check/tunnel-streams.mjs prepare)" || fail "the download's object could not be put in T's object storage."
+  --entrypoint node "$t_image" /check/tunnel-streams.mjs prepare)" ||
+  fail "the download's object could not be put in T's object storage (${t_download})."
 [[ "$t_download" == /* ]] || fail "the download's object has no signed path."
 # t_measure <name> <bound in ms> <closed|guard|reopens|restarts> <close command...>: two keep-alive
 # sessions and a download read slowly, held through T's gate from where the connector stands
