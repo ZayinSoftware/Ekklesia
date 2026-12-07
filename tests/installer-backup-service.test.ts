@@ -232,6 +232,52 @@ describe("the backup service", () => {
     expect(interrupted.output).toContain("NOT-VERIFIED");
   });
 
+  it("tells the server which share its gate requires", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(SERVICE)).code).toBe(0);
+    expect(await installation.lines("etc/backup/compose.env")).toContain(
+      `EKKLESIA_BACKUP_SHARE=${SHARE}`,
+    );
+  });
+
+  it("makes a key and certificate that are not one pair again whole, so an interrupted run converges", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(SERVICE)).code).toBe(0);
+    const valid = "backup_ca_valid && backup_tls_valid && echo VALID || echo INVALID";
+    const newKey =
+      'openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$WORK/new.key" 2>/dev/null';
+    for (const [damage, script] of [
+      // Interrupted between the server's key and its certificate.
+      ["server key", `${newKey}; cp "$WORK/new.key" "$WORK/etc/backup/service/tls/server.key"`],
+      // A certificate from the CA, but for another name.
+      [
+        "server name",
+        [
+          'b="$WORK/etc/backup"; t="$(mktemp -d)"',
+          'openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$t/k" -out "$t/r" -subj /CN=other 2>/dev/null',
+          `printf 'subjectAltName=DNS:other\n' >"$t/x"`,
+          'openssl x509 -req -in "$t/r" -CA "$b/ca/ca.crt" -CAkey "$b/ca/ca.key" -days 400 -extfile "$t/x" -out "$b/service/tls/server.crt" 2>/dev/null',
+          'cp "$t/k" "$b/service/tls/server.key"',
+        ].join("; "),
+      ],
+      // Interrupted between the CA's key and its certificate.
+      ["CA key", `${newKey}; cp "$WORK/new.key" "$WORK/etc/backup/ca/ca.key"`],
+    ] as const) {
+      const damaged = await installation.run(
+        `${script}\n${valid}\nverify_backup_service || echo NOT-VERIFIED`,
+      );
+      expect(damaged.output, damage).toContain("INVALID");
+      expect(damaged.output, damage).toContain("NOT-VERIFIED");
+      const again = await installation.run(`${SERVICE}\n${valid}`);
+      expect(again.code, `${damage}: ${again.output}`).toBe(0);
+      expect(again.output).toContain("SERVICE-VERIFIED");
+      expect(again.output).toContain("VALID");
+      expect(again.output).not.toContain("INVALID");
+    }
+    // Each repair changed what the server reads at start, so it was started again each time.
+    expect(await installation.lines("starts")).toHaveLength(4);
+  });
+
   it("makes new credentials only until the repositories are recorded, replacing a stale password entry", async () => {
     const installation = await Installation.create();
     expect((await installation.run(SERVICE)).code).toBe(0);
@@ -328,6 +374,86 @@ describe("the backup repositories", () => {
     expect(status.output).toContain(
       "/church-server/ekklesia: DOES NOT OPEN with this installation's key",
     );
+  });
+
+  it("never record a repository its credentials open in place of the recorded one, and keep the record", async () => {
+    for (const replaced of ["church-server", "church-server-anchors"]) {
+      const installation = await Installation.create();
+      expect((await installation.run(`${SERVICE}\n${REPOSITORIES}`)).code).toBe(0);
+      const recorded = await installation.read("etc/backup/repositories");
+      // Another repository at the same path, made with the same key: it opens, but is not the one made.
+      await writeFile(
+        path.join(installation.work, SHARE_DIRECTORY, replaced, "ekklesia", "config"),
+        "a".repeat(64),
+      );
+      const verify = await installation.run("verify_backup_repositories || echo NOT-VERIFIED");
+      expect(verify.output).toContain("NOT-VERIFIED");
+      const result = await installation.run(REPOSITORIES);
+      expect(result.code, replaced).not.toBe(0);
+      expect(result.output).toContain("is not the one this installation made");
+      expect(result.output).toContain("the record of the original was kept");
+      expect(await installation.read("etc/backup/repositories")).toBe(recorded);
+      expect(await installation.lines("inits")).toHaveLength(2);
+    }
+  });
+
+  it("refuse a repository the key doesn't open before making any", async () => {
+    const installation = await Installation.create();
+    const foreign = path.join(
+      installation.work,
+      SHARE_DIRECTORY,
+      "church-server-anchors",
+      "ekklesia",
+    );
+    await mkdir(path.join(foreign, "keys"), { recursive: true });
+    await writeFile(path.join(foreign, "config"), "e".repeat(64));
+    await writeFile(path.join(foreign, "keys", "f".repeat(64)), "0".repeat(64));
+    const result = await installation.run(`${SERVICE}\n${REPOSITORIES}`);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(
+      "/church-server-anchors/ekklesia that this installation's key doesn't open",
+    );
+    // Not even the data repository, which could have been made, was.
+    expect(await installation.exists("inits")).toBe(false);
+    expect(await installation.exists("etc/backup/repositories")).toBe(false);
+  });
+
+  it("keep each repository made when a run is interrupted between them, or before recording one", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(SERVICE)).code).toBe(0);
+    // Interrupted after the data repository is made and recorded, before the anchors repository.
+    const between = await installation.run(
+      [
+        `eval "$(declare -f restic_run | sed '1s/restic_run/real_restic_run/')"`,
+        'restic_run() { [[ "$1 $2" != "anchors init" ]] || exit 9; real_restic_run "$@"; }',
+        "act_backup_repositories",
+      ].join("\n"),
+    );
+    expect(between.code).toBe(9);
+    const partial = await installation.read("etc/backup/repositories");
+    expect(partial).toMatch(/^computer=church-server\ndata=[0-9a-f]{64}\n$/u);
+    const resumed = await installation.run(REPOSITORIES);
+    expect(resumed.code, resumed.output).toBe(0);
+    expect(await installation.read("etc/backup/repositories")).toMatch(
+      new RegExp(`^${partial}anchors=[0-9a-f]{64}\n$`, "u"),
+    );
+    expect(await installation.lines("inits")).toHaveLength(2);
+
+    // Interrupted after a repository is made, before it is recorded: it opens with this
+    // installation's own key, so the next run records it instead of making another.
+    const second = await Installation.create();
+    expect((await second.run(SERVICE)).code).toBe(0);
+    const unrecorded = await second.run(
+      "record_backup_repository() { exit 9; }\nact_backup_repositories",
+    );
+    expect(unrecorded.code).toBe(9);
+    expect(await second.exists("etc/backup/repositories")).toBe(false);
+    const recorded = await second.run(REPOSITORIES);
+    expect(recorded.code, recorded.output).toBe(0);
+    expect(await second.lines("inits")).toEqual([
+      "init /church-server/ekklesia",
+      "init /church-server-anchors/ekklesia",
+    ]);
   });
 
   it("never replace a recorded repository that is gone from the share", async () => {

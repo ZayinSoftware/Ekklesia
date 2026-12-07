@@ -1,6 +1,9 @@
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
@@ -15,6 +18,7 @@ interface ComposeService {
   cap_add?: string[];
   cap_drop?: string[];
   command?: string[];
+  entrypoint?: string[];
   env_file?: (string | { path: string; required?: boolean })[];
   environment?: Record<string, string>;
   healthcheck?: { disable?: boolean; test?: string[] };
@@ -337,6 +341,83 @@ describe("the backup service (ADR 0102 §11, §12)", () => {
       read_only: true,
       bind: { create_host_path: false },
     });
+  });
+
+  it("starts the server only through its gate, which requires the share at /data over SMB 3 with seal", async () => {
+    const server = (await compose("compose.backup.yaml")).services?.["rest-server"];
+    expect(server?.environment).toEqual({
+      EKKLESIA_BACKUP_SHARE: expect.stringMatching(/^\$\{EKKLESIA_BACKUP_SHARE:\?/u),
+    });
+    const entrypoint = server?.entrypoint ?? [];
+    expect(entrypoint).toHaveLength(4);
+    expect(entrypoint.slice(0, 2)).toEqual(["/bin/sh", "-euc"]);
+    expect(entrypoint[3]).toBe("rest-server");
+    // The gate as Compose passes it ($$ is a literal $), reading a mount table of the test's own.
+    const work = await mkdtemp(path.join(tmpdir(), "ekklesia-backup-gate-"));
+    try {
+      const gate = (entrypoint[2] ?? "")
+        .replaceAll("$$", "$")
+        .replace("/proc/self/mountinfo", path.join(work, "mountinfo"));
+      expect(gate.trimEnd().split("\n").at(-1)).toBe('exec rest-server "$@"');
+      await writeFile(path.join(work, "rest-server"), '#!/bin/sh\necho "STARTED $*"\n');
+      await chmod(path.join(work, "rest-server"), 0o755);
+      const SEALED =
+        "rw,vers=3.1.1,cache=strict,username=backup,uid=0,forceuid,gid=0,forcegid,addr=192.0.2.10,seal,rsize=4194304";
+      const start = async (mountLine: string, share = "//nas.example.org/Backups") => {
+        await writeFile(
+          path.join(work, "mountinfo"),
+          `22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n${mountLine}\n`,
+        );
+        try {
+          const { stdout } = await promisify(execFile)(
+            "sh",
+            ["-euc", gate, "rest-server", "--path=/data", "--append-only"],
+            {
+              env: {
+                PATH: `${work}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                EKKLESIA_BACKUP_SHARE: share,
+              },
+            },
+          );
+          return { code: 0, output: stdout };
+        } catch (error) {
+          const failure = error as { code?: number; stderr?: string };
+          return { code: failure.code, output: failure.stderr ?? "" };
+        }
+      };
+      const at = (fstype: string, source: string, options: string) =>
+        `100 25 0:50 /ekklesia-backups /data rw,nosuid,nodev,noexec,relatime - ${fstype} ${source} ${options}`;
+      // The share, over SMB 3 with seal: the server starts, with its arguments.
+      expect(await start(at("cifs", "//NAS.example.org/backups", SEALED))).toEqual({
+        code: 0,
+        output: "STARTED --path=/data --append-only\n",
+      });
+      expect(
+        (await start(at("smb3", "//nas.example.org/backups", SEALED.replace("3.1.1", "3")))).code,
+      ).toBe(0);
+      // Anything else: the server never starts.
+      for (const [line, share] of [
+        [at("cifs", "//nas.example.org/backups", SEALED.replace(",seal", "")), undefined],
+        [
+          at("cifs", "//nas.example.org/backups", SEALED.replace("vers=3.1.1", "vers=2.1")),
+          undefined,
+        ],
+        [at("cifs", "//other.example.org/backups", SEALED), undefined],
+        [at("ext4", "/dev/sda1", "rw,seal,vers=3"), undefined],
+        ["30 22 8:1 /var/lib/ekklesia /data rw - ext4 /dev/sda1 rw", undefined],
+        ["", undefined],
+        [at("cifs", "//nas.example.org/backups", SEALED), ""],
+      ] as const) {
+        const result = await start(line, share);
+        expect(result.code, line).toBe(78);
+        expect(result.output).toContain(
+          "/data is not the backup share mounted over SMB 3 with encryption required by the client",
+        );
+        expect(result.output).not.toContain("STARTED");
+      }
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   });
 
   it("gives the restic client its credentials only as files, never as values", async () => {

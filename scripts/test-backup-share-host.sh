@@ -17,13 +17,20 @@
 #      and BACKUP_SHARE=later then leaves no unit behind;
 #   3. the transport is read from the live mount: the same server mounted by hand without `seal` is
 #      judged not encrypted, and with `seal`, encrypted;
-#   4. the backup service runs on that share, from the pinned images: TLS from its own CA (a client
+#   4. nothing the installation did not make is taken over: a share mounted by hand where the
+#      instance's share belongs is refused and left mounted, and a unit by the instance's unit name
+#      that the installation did not write is refused, and left as it is by BACKUP_SHARE=later and
+#      by a discard's removal;
+#   5. the backup service runs on that share, from the pinned images: TLS from its own CA (a client
 #      given another CA is refused), append-only (a snapshot cannot be forgotten), each REST user
 #      confined to its own repository, on an internal network with no published port; the data and
 #      anchors repositories are made there and recorded once; a re-run verifies them again without
-#      restarting the server; another installation that names the same computer is refused and leaves
-#      them untouched; and removing the service and the mount leaves the repositories on the share;
-#   5. the recovery keys and records (an operator's typing and terminal stood in for by files): R and
+#      restarting the server; every start of the server, as Docker's restart policy or a reboot makes
+#      it, goes through its gate, which refuses the host's own disk where the share belongs and a
+#      share mounted without `seal`; another installation that names the same computer is refused
+#      and leaves them untouched; and removing the service and the mount leaves the repositories on
+#      the share;
+#   6. the recovery keys and records (an operator's typing and terminal stood in for by files): R and
 #      R′ are added to the real repositories and K's keys repository is made through the real server,
 #      with the audit signing key in it; no value reaches the output, a file, or the server's log; and
 #      with the share mounted read-only by hand and no server or network at all, R, R′ and K each open
@@ -191,7 +198,34 @@ umount "$manual"
   fail "an empty mount point was not judged not mounted."
 pass "the transport is read from the live mount: without seal not encrypted, with seal encrypted, another share refused, nothing mounted reported as such"
 
-# 4. The backup service on the encrypted share, from the pinned images.
+# 4. What the installation did not make: never taken over, stopped or removed.
+foreign="$work/ekklesia-backup-share/.backup/foreign"
+mkdir -p "$foreign"
+mount -t cifs //127.0.0.1/backups "$foreign" -o "credentials=$work/share.credentials,vers=3.1.1,seal"
+if output="$(installer foreign //127.0.0.1/backups "$step" 2>&1)"; then
+  fail "a share mounted by hand where the instance's share belongs was taken over."
+fi
+[[ "$output" == *"something this installation did not mount is mounted at"* ]] || fail "the refusal does not say why: ${output}"
+findmnt -rn --mountpoint "$foreign" >/dev/null || fail "the share mounted by hand was unmounted."
+[[ ! -e "$work/etc/foreign/backup/destination" ]] || fail "a share mounted by hand was recorded."
+umount "$foreign"
+stranger_unit="$(installer stranger later 'backup_mount_unit')"
+printf '[Unit]\nDescription=Not the installation'"'"'s\n' >"/etc/systemd/system/$stranger_unit"
+before="$(cat "/etc/systemd/system/$stranger_unit")"
+if output="$(installer stranger //127.0.0.1/backups "$step" 2>&1)"; then
+  fail "a unit the installation did not write was taken over."
+fi
+[[ "$output" == *"exists that this installation did not write"* ]] || fail "the refusal does not say why: ${output}"
+installer stranger later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later failed beside another unit."
+! installer stranger later 'remove_backup_mount "$(backup_mount_unit)"' >/dev/null 2>&1 ||
+  fail "a discard's removal removed a unit the installation did not write."
+[[ "$(cat "/etc/systemd/system/$stranger_unit" 2>/dev/null)" == "$before" ]] || fail "a unit the installation did not write was changed."
+! findmnt -rn --mountpoint "$work/ekklesia-backup-share/.backup/stranger" >/dev/null || fail "something was mounted through another unit."
+rm -f -- "/etc/systemd/system/$stranger_unit"
+systemctl daemon-reload
+pass "a share mounted by hand where the instance's belongs is refused and left mounted, and a unit the installation did not write is refused, kept by later and by a discard's removal"
+
+# 5. The backup service on the encrypted share, from the pinned images.
 steps="act_backup_destination && verify_backup_destination && act_backup_service && verify_backup_service && act_backup_repositories && verify_backup_repositories"
 output="$(installer service //127.0.0.1/backups "$steps" 2>&1)" || fail "the backup service and its repositories were not made: ${output}"
 server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
@@ -248,6 +282,42 @@ installer service //127.0.0.1/backups "$steps" >/dev/null 2>&1 || fail "a re-run
 [[ "$(cat "$work/etc/service/backup/repositories")" == "$recorded" ]] || fail "a re-run changed the recorded repositories."
 pass "a re-run verifies the service and the repositories again without restarting the server"
 
+# The server's gate, on every start however it is started: with the share gone and the host's own
+# disk in its place, or a share mounted without seal, the server exits and writes nothing there.
+service_point="$work/ekklesia-backup-share/.backup/service"
+service_unit="$(installer service //127.0.0.1/backups 'recorded_backup unit')"
+gate_refuses() {
+  local waited=0
+  docker start "$server" >/dev/null 2>&1 || true
+  until [[ "$(docker inspect --format '{{.State.ExitCode}}' "$server")" == 78 ]]; do
+    ((waited++ < 60)) || fail "$1"
+    sleep 0.5
+  done
+  docker stop "$server" >/dev/null
+  [[ "$(docker logs "$server" 2>&1)" == *"/data is not the backup share mounted over SMB 3 with encryption required by the client"* ]] ||
+    fail "the server stopped for another reason than its gate."
+}
+docker stop "$server" >/dev/null
+systemctl stop "$service_unit"
+! findmnt -rn --mountpoint "$service_point" >/dev/null || fail "the share is still mounted."
+mkdir "$service_point/ekklesia-backups"
+gate_refuses "the server started on the host's own disk where the share belongs."
+[[ -z "$(ls -A "$service_point/ekklesia-backups")" ]] || fail "the server wrote to the host's own disk."
+rmdir "$service_point/ekklesia-backups"
+mount -t cifs //127.0.0.2/backups "$service_point" -o "credentials=$work/share.credentials,vers=3.1.1"
+mkdir -p "$service_point/ekklesia-backups"
+gate_refuses "the server started on a share mounted without seal."
+umount "$service_point"
+systemctl start "$service_unit"
+docker start "$server" >/dev/null
+waited=0
+until installer service //127.0.0.1/backups 'restic_reaches data' >/dev/null 2>&1; do
+  ((waited++ < 30)) || fail "the server did not start again on the encrypted share."
+  sleep 1
+done
+[[ "$(snapshots)" == 1 ]] || fail "the repository changed while the server was refused."
+pass "every start of the server goes through its gate: the host's own disk and a share mounted without seal are refused, and it starts again on the encrypted share"
+
 # Another installation naming the same computer: refused, and the repositories are as they were.
 config="$(docker exec "${servers[0]}" sha256sum /srv/backups/ekklesia-backups/church-server/ekklesia/config)"
 if output="$(computer=church-server installer other //127.0.0.1/backups "$steps" 2>&1)"; then
@@ -260,7 +330,7 @@ fi
   "$(snapshots)" == 1 ]] || fail "the other installation changed this one's repository."
 pass "another installation that names the same computer is refused, records nothing and leaves the repositories untouched"
 
-# 5. The recovery keys and records, through the real server, and read without it (ADR 0102 §12, §13).
+# 6. The recovery keys and records, through the real server, and read without it (ADR 0102 §12, §13).
 # An operator stands in: what they type is a file, and so is the terminal the records are shown on.
 mkdir -p "$work/etc/service/audit-key"
 openssl genpkey -algorithm ed25519 -out "$work/etc/service/audit-key/signing-key.pem" 2>/dev/null
