@@ -527,16 +527,27 @@ describe("the installer's renewal: expired certificates (#126) and ones due", ()
 
     const damaged = await installation.ok(`
       rm "$etc_directory/tls/postgres.key"
-      damaged_material
-      cp "$etc_directory/tls/ca.crt" "$WORK/ca.crt.kept"
-      openssl ecparam -name prime256v1 -genkey -noout -out "$etc_directory/tls/ca.key"
       damaged_material`);
     expect(damaged).toContain("postgres's certificate or key (");
     expect(damaged).toContain(
       "ekklesia-install maintenance certificates --instance main --reissue postgres",
     );
-    expect(damaged).toContain("Restore this installation's own ca.key from a backup");
-    expect(damaged).not.toMatch(/discard/iu);
+    // The tls step of an installation that recorded it stops on that, and says the same.
+    const stopped = await installation.run(`
+      step_recorded_inputs() { printf 'recorded'; }
+      act_tls`);
+    expect(stopped.code).toBe(1);
+    expect(stopped.stderr).toContain("is never made again here");
+    expect(stopped.stderr).toContain("--reissue postgres");
+
+    const authority = await installation.ok(`
+      cp "$etc_directory/tls/ca.crt" "$WORK/ca.crt.kept"
+      openssl ecparam -name prime256v1 -genkey -noout -out "$etc_directory/tls/ca.key"
+      damaged_material`);
+    expect(authority).toContain("Restore this installation's own ca.key from a backup");
+    for (const said of [damaged, stopped.stdout, stopped.stderr, authority]) {
+      expect(said).not.toMatch(/discard/iu);
+    }
   });
 
   it("issues the routing service's certificate again when it is missing, for the installation's names", async () => {

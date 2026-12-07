@@ -3409,7 +3409,7 @@ act_tls() {
   if [[ -n "$(step_recorded_inputs tls)" ]]; then
     problems="$(damaged_material)"
     [[ -z "$problems" ]] ||
-      die "this installation's TLS material is not as it must be, and is never made again here: ${problems//$'\n'/; }. Nothing was changed, and nothing needs to be discarded: once it is restored, run the installer again."
+      die "this installation's TLS material is not as it must be, and is never made again here: ${problems//$'\n'/; }. Nothing was changed, and the installation is kept as it is: once it is restored or reissued, run the installer again."
   fi
   without_lock sh "$scripts_directory/init-tls.sh" "$(tls_directory)" >"$state_directory/logs/tls.log" 2>&1 || {
     tail -n 5 -- "$state_directory/logs/tls.log" >&2
