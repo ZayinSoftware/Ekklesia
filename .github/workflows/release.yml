@@ -104,6 +104,11 @@ on:
         required: false
         default: false
         type: boolean
+      evidence_sha256:
+        description: Staging evidence, when running again after packages were staged (the last SHA-256 the earlier run's summary states for it)
+        required: false
+        default: ""
+        type: string
 
 permissions: {}
 
@@ -280,6 +285,17 @@ jobs:
           name: release-prepared
           path: release-prepared/
 
+      # A rerun keeps the run's first inputs, so the staging evidence an earlier attempt of this run
+      # kept comes from the run's own artifact, which nothing outside the run can write (§9). There is
+      # none on a first attempt, or before an attempt staged anything.
+      - name: Receive the staging evidence this run kept
+        if: github.run_attempt != '1'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-staging-kept
+          path: release-staging-kept/
+
       # Every file against the release manifest prepare sealed, before anything uses it (§8).
       - name: Check what the earlier jobs handed on
         env:
@@ -314,10 +330,16 @@ jobs:
         run: node scripts/release.ts record
 
       # The staging evidence lives in the draft release (§9), so a new run resumes where the last
-      # one stopped instead of staging anything twice.
+      # one stopped instead of staging anything twice. Anyone with Write can change the draft, so its
+      # evidence is used only at a SHA-256 the draft cannot set: that of the copy an earlier attempt
+      # of this run kept, or else the one the maintainer gives from the earlier run's summary, which
+      # only that run wrote. Without one, or at other bytes, nothing is staged.
       - name: Restore the staging evidence
+        id: restore
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          EARLIER_EVIDENCE_SHA256: ${{ inputs.evidence_sha256 }}
+          RUN_KEPT_EVIDENCE: release-staging-kept/staging-evidence.json
         run: node scripts/release.ts evidence pull --out staging-evidence.json
 
       # Staged publishing (§5 to §9). The tool validates the whole train against its manifest, that
@@ -329,6 +351,7 @@ jobs:
         env:
           NPM_STAGE_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
           NPM_CLI: ${{ steps.npm.outputs.npm_cli }}
+          RESTORED_EVIDENCE_SHA256: ${{ steps.restore.outputs.sha256 }}
         run: |
           train=(
             --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)"
@@ -340,7 +363,9 @@ jobs:
           # The first publication holds the stage-only token; every later one uses trusted publishing.
           if [ -n "$NPM_STAGE_TOKEN" ]; then auth=(--auth token); else auth=(--auth oidc); fi
           earlier=()
-          if [ -f staging-evidence.json ]; then earlier=(--evidence staging-evidence.json); fi
+          if [ -f staging-evidence.json ]; then
+            earlier=(--evidence staging-evidence.json --evidence-sha256 "$RESTORED_EVIDENCE_SHA256")
+          fi
           node scripts/publish-package-train.ts stage "${train[@]}" "${auth[@]}" "${earlier[@]}" \
             --base "$RELEASE_BASE" --npm-cli "$NPM_CLI" --out staging-evidence.json
 
@@ -350,6 +375,16 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
         run: node scripts/release.ts evidence push --file staging-evidence.json
+
+      - name: Keep the staging evidence in this run
+        if: (success() || failure()) && hashFiles('staging-evidence.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-staging-kept
+          path: staging-evidence.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 90
 
       # The maintainer approves each package on npmjs.com with two-factor authentication; each one
       # is public from its approval. A run still waiting ends with exit 75 and resumes when run again.
@@ -366,6 +401,16 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
         run: node scripts/release.ts evidence push --file staging-evidence.json
+
+      - name: Keep the staging evidence in this run after approval
+        if: (success() || failure()) && hashFiles('staging-evidence.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-staging-kept
+          path: staging-evidence.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 90
 
       # Every package is approved: the evidence goes to verify, by its SHA-256 as a job output.
       - name: Hand the staging evidence on
@@ -388,6 +433,7 @@ jobs:
         run: |
           echo "The release did not finish. Nothing was overwritten or deleted."
           echo "Run Release Ekklesia again with the same version: it verifies what exists and resumes."
+          echo "A new run after packages were staged needs Staging evidence: the last SHA-256 this run's summary states for it."
           echo "See docs/development/releases.md, 'When a release fails'."
 
   # Read-only, with no secret and no ID token (§1, §6): every package is read anonymously, checked
@@ -621,6 +667,7 @@ jobs:
         run: |
           echo "The release did not finish. Nothing was overwritten or deleted."
           echo "Run Release Ekklesia again with the same version: it verifies what exists and resumes."
+          echo "A new run after packages were staged needs Staging evidence: the last SHA-256 this run's summary states for it."
           echo "See docs/development/releases.md, 'When a release fails'."
 
   abandon:

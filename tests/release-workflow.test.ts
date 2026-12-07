@@ -18,6 +18,7 @@ interface Step {
   if?: string;
   env?: Record<string, string>;
   with?: Record<string, unknown>;
+  "continue-on-error"?: boolean;
 }
 interface Job {
   needs?: string | string[];
@@ -56,7 +57,7 @@ describe("who can start a release, and from where", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
   });
 
-  it("takes the version (required) and optional title, notes, pre-release, dry-run and abandon inputs", async () => {
+  it("takes the version (required) and optional title, notes, pre-release, dry-run, abandon and staging evidence inputs", async () => {
     const inputs = (await workflow()).on.workflow_dispatch?.inputs ?? {};
     expect(Object.keys(inputs)).toEqual([
       "version",
@@ -65,7 +66,10 @@ describe("who can start a release, and from where", () => {
       "prerelease",
       "dry_run",
       "abandon",
+      "evidence_sha256",
     ]);
+    // A first run gives none: the draft's evidence is used only at a SHA-256 the maintainer gives.
+    expect(inputs.evidence_sha256?.default).toBe("");
     // Abandoning is never the default: a version is given up only when someone ticks it.
     expect(inputs.abandon?.default).toBe(false);
     expect(inputs.version?.required).toBe(true);
@@ -294,7 +298,7 @@ describe("inputs are data, never shell text", () => {
       }
     }
     const text = await workflowText();
-    for (const input of ["version", "title", "notes", "prerelease", "dry_run"]) {
+    for (const input of ["version", "title", "notes", "prerelease", "dry_run", "evidence_sha256"]) {
       expect(text).toContain(`\${{ inputs.${input} }}`);
     }
   });
@@ -368,6 +372,7 @@ describe("the order that keeps a release consistent", () => {
       "Set up Node.js",
       "Check who started this attempt",
       "Receive the release the gate proved",
+      "Receive the staging evidence this run kept",
       "Check what the earlier jobs handed on",
       "Fetch the pinned npm",
       "Mint the release App's token",
@@ -375,8 +380,10 @@ describe("the order that keeps a release consistent", () => {
       "Restore the staging evidence",
       "Stage the packages",
       "Keep the staging evidence",
+      "Keep the staging evidence in this run",
       "Wait for the maintainer's approval on npm",
       "Keep the staging evidence after approval",
+      "Keep the staging evidence in this run after approval",
       "Hand the staging evidence on",
       "Keep the staging evidence for the later jobs",
       "Say how to finish a failed release",
@@ -464,6 +471,61 @@ describe("the order that keeps a release consistent", () => {
     expect(stage.run).toContain("--evidence staging-evidence.json");
   });
 
+  it("resumes only from the draft's evidence at a SHA-256 the draft cannot set (§9)", async () => {
+    // The draft can be changed by anyone with Write (§17). Its evidence is used only at the digest
+    // of the copy an earlier attempt of this run kept, or else the one the maintainer gives from the
+    // earlier run's summary, which only that run wrote: never on the draft's word.
+    const publish = (await workflow()).jobs.publish as Job;
+    const restore = publish.steps.find((entry) => entry.name === "Restore the staging evidence");
+    expect(restore?.id).toBe("restore");
+    expect(restore?.env?.EARLIER_EVIDENCE_SHA256).toBe("${{ inputs.evidence_sha256 }}");
+    expect(restore?.env?.RUN_KEPT_EVIDENCE).toBe("release-staging-kept/staging-evidence.json");
+    expect(restore?.run).toBe("node scripts/release.ts evidence pull --out staging-evidence.json");
+    // Staging takes the earlier evidence only at the SHA-256 the restore checked.
+    const stage = publish.steps.find((entry) => entry.name === "Stage the packages") as Step;
+    expect(stage.env?.RESTORED_EVIDENCE_SHA256).toBe("${{ steps.restore.outputs.sha256 }}");
+    expect(JSON.stringify(stage)).not.toContain("inputs.");
+    const evidence = (stage.run ?? "").match(/--evidence [^\n)]*/gu) ?? [];
+    expect(evidence).toEqual([
+      '--evidence staging-evidence.json --evidence-sha256 "$RESTORED_EVIDENCE_SHA256"',
+    ]);
+  });
+
+  it("keeps each attempt's staging evidence as the run's own artifact, which a rerun reads (§9)", async () => {
+    // A rerun keeps the run's first inputs, so it cannot be given the SHA-256 an earlier attempt
+    // stated. That attempt's copy, which only the run can write, decides instead.
+    const publish = (await workflow()).jobs.publish as Job;
+    const received = publish.steps.find(
+      (entry) => entry.name === "Receive the staging evidence this run kept",
+    ) as Step;
+    expect(received.if).toBe("github.run_attempt != '1'");
+    expect(received["continue-on-error"]).toBe(true);
+    expect(received.uses).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/u);
+    expect(received.with).toEqual({ name: "release-staging-kept", path: "release-staging-kept/" });
+    for (const name of [
+      "Keep the staging evidence in this run",
+      "Keep the staging evidence in this run after approval",
+    ]) {
+      const at = publish.steps.findIndex((entry) => entry.name === name);
+      const step = publish.steps[at] as Step;
+      // Right after the draft's copy is kept, whatever the steps before did.
+      expect(publish.steps[at - 1]?.run, name).toBe(
+        "node scripts/release.ts evidence push --file staging-evidence.json",
+      );
+      expect(step.if, name).toBe(
+        "(success() || failure()) && hashFiles('staging-evidence.json') != ''",
+      );
+      expect(step.uses, name).toMatch(/^actions\/upload-artifact@[0-9a-f]{40}$/u);
+      expect(step.with, name).toEqual({
+        "if-no-files-found": "error",
+        name: "release-staging-kept",
+        overwrite: true,
+        path: "staging-evidence.json",
+        "retention-days": 90,
+      });
+    }
+  });
+
   it("stages and promotes the exact train the gate proved, classified as the release manifest sealed it", async () => {
     const { jobs } = await workflow();
     const train = {
@@ -544,7 +606,7 @@ describe("the order that keeps a release consistent", () => {
       const downloads = job.steps
         .map((step, index) => [step, index] as const)
         .filter(([step]) => step.uses?.startsWith("actions/download-artifact"));
-      expect(downloads.length, name).toBe({ finalize: 3, publish: 1, verify: 2 }[name]);
+      expect(downloads.length, name).toBe({ finalize: 3, publish: 2, verify: 2 }[name]);
       for (const [, index] of downloads) expect(index, name).toBeLessThan(at);
       expect(at, name).toBe(downloads.length + 3);
     }
@@ -635,6 +697,8 @@ describe("artifacts and actions", () => {
     expect(text.match(/name: release-prepared/gu)).toHaveLength(4);
     expect(text.match(/name: release-staged/gu)).toHaveLength(3);
     expect(text.match(/name: release-verified/gu)).toHaveLength(2);
+    // The run's own copy of its staging evidence: kept after each change, read by a rerun.
+    expect(text.match(/name: release-staging-kept/gu)).toHaveLength(3);
     expect(text).toContain("name: release-report");
   });
 

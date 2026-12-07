@@ -1933,19 +1933,48 @@ async function theDraft(
   return { draft: forTag.drafts[0], published: forTag.published };
 }
 
-/** This release's staging evidence from its draft, or undefined when no run has kept any yet. */
+/**
+ * This release's staging evidence from its draft, or undefined when no run has kept any yet.
+ *
+ * Anyone with Write can change the draft (ADR 0108 §17), so its evidence is never taken on the
+ * draft's word: it is used only at `trustedSha256`, the SHA-256 the earlier run's summary states
+ * for the evidence it kept last, which only that run wrote and which the maintainer gives when
+ * running again (§9). Evidence on the draft without that SHA-256, or with other bytes, is refused,
+ * so nothing it says is staged on, and no later run states a SHA-256 for it.
+ */
 export async function pullEvidence(
   environment: ReleaseEnvironment,
   state: ReleaseState,
+  trustedSha256: string | undefined,
 ): Promise<Uint8Array | undefined> {
+  if (trustedSha256 !== undefined && !/^[0-9a-f]{64}$/u.test(trustedSha256)) {
+    throw new ReleaseRefusal([
+      "The staging evidence's SHA-256 must be the 64 lowercase hexadecimal characters the earlier run's summary states.",
+    ]);
+  }
   const { draft, published } = await theDraft(environment, state);
   const release = draft ?? published;
   if (release === undefined) {
     throw new ReleaseRefusal([`There is no release prepared for ${state.tag}. Record it first.`]);
   }
   const asset = release.assets.find((entry) => entry.name === STAGING_EVIDENCE);
-  if (asset === undefined) return undefined;
+  if (asset === undefined) {
+    if (trustedSha256 === undefined) return undefined;
+    throw new ReleaseRefusal([
+      `${state.tag}'s draft holds no ${STAGING_EVIDENCE}, but its SHA-256 was given, so someone removed it. Nothing was staged. Look at the draft before running again.`,
+    ]);
+  }
   const data = await assetBytes(environment, asset.id);
+  if (trustedSha256 === undefined) {
+    throw new ReleaseRefusal([
+      `${state.tag}'s draft holds ${STAGING_EVIDENCE} from an earlier run. Anyone with Write can change the draft, so it is used only at the SHA-256 that run's summary states last: run again with Staging evidence set to it (ADR 0108 §9). Nothing was staged.`,
+    ]);
+  }
+  if (sha256(data) !== trustedSha256) {
+    throw new ReleaseRefusal([
+      `${STAGING_EVIDENCE} in ${state.tag}'s draft is not the one the earlier run kept: its SHA-256 is not the one given. Nothing was staged. Look at the draft before running again.`,
+    ]);
+  }
   const problems = belongsProblems(
     data,
     state,
@@ -1954,6 +1983,20 @@ export async function pullEvidence(
   );
   if (problems.length > 0) throw new ReleaseRefusal(problems);
   return data;
+}
+
+/**
+ * The SHA-256 a run's restored staging evidence must have (ADR 0108 §9): that of the copy an earlier
+ * attempt of this run kept as the run's own artifact, which nothing outside the run can write, or
+ * else the one the maintainer gives from the earlier run's summary. A rerun keeps the run's first
+ * inputs, so its own copy decides; undefined when neither exists.
+ */
+export function trustedEvidenceSha256(
+  kept: Uint8Array | undefined,
+  given: string | undefined,
+): string | undefined {
+  if (kept !== undefined) return sha256(kept);
+  return given === undefined || given === "" ? undefined : given;
 }
 
 /**
@@ -2483,7 +2526,7 @@ async function ignoreOutputDirectory(environment: ReleaseEnvironment): Promise<v
 }
 
 const USAGE =
-  "usage: node scripts/release.ts <actors|plan|commit|module-ranges|seal|record|evidence pull --out <file>|evidence push --file <file>|artifacts [--staging-evidence <file>] [--publication-record <file>] [--provenance-record <file>]|finalize --publication-record <file> --provenance-record <file> --promotion-record <file>|abandon> (other inputs come from the environment)";
+  "usage: node scripts/release.ts <actors|plan|commit|module-ranges|seal|record|evidence pull --out <file> (RUN_KEPT_EVIDENCE, EARLIER_EVIDENCE_SHA256)|evidence push --file <file>|artifacts [--staging-evidence <file>] [--publication-record <file>] [--provenance-record <file>]|finalize --publication-record <file> --provenance-record <file> --promotion-record <file>|abandon> (other inputs come from the environment)";
 
 async function main(argv: readonly string[]): Promise<void> {
   const command = argv[0];
@@ -2581,14 +2624,32 @@ async function main(argv: readonly string[]): Promise<void> {
       const state = await readState(out);
       if (argv[1] === "pull") {
         const target = required("--out");
-        const data = await pullEvidence(environment, state);
+        // The copy an earlier attempt of this run kept, if any; else the maintainer's input, from
+        // the earlier run's summary, which is empty when nothing was staged.
+        const keptPath = process.env.RUN_KEPT_EVIDENCE;
+        const kept =
+          keptPath === undefined || keptPath === ""
+            ? undefined
+            : await readFile(keptPath).catch(() => undefined);
+        const trusted = trustedEvidenceSha256(kept, process.env.EARLIER_EVIDENCE_SHA256);
+        const data = await pullEvidence(environment, state, trusted);
         if (data !== undefined) await writeFile(target, data);
+        const source =
+          kept === undefined ? "the earlier run's, as given" : "the copy this run kept earlier";
         process.stdout.write(
           data === undefined
             ? `No staging evidence is kept for ${state.tag} yet.\n`
-            : `Staging evidence for ${state.tag} restored from the draft.\n`,
+            : `Staging evidence for ${state.tag} restored from the draft at ${source}.\n`,
         );
-        await writeOutputs({ present: String(data !== undefined) });
+        if (data !== undefined) {
+          await writeSummary([
+            `Resumed from the staging evidence of ${state.tag} at ${source}: SHA-256 \`${sha256(data)}\``,
+          ]);
+        }
+        await writeOutputs({
+          present: String(data !== undefined),
+          sha256: data === undefined ? "" : sha256(data),
+        });
       } else if (argv[1] === "push") {
         const data = await readFile(required("--file"));
         const outcome = await pushEvidence(environment, state, data);

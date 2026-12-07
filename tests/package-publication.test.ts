@@ -1,8 +1,11 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
@@ -64,6 +67,7 @@ import {
  */
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const execFileAsync = promisify(execFile);
 const VERSION = "0.1.2";
 const REVISION = "86ae907f59458508e3277666cdd214f5bd7c1078";
 const REGISTRY = "https://registry.example/npm/";
@@ -521,6 +525,13 @@ describe("the registry and its credentials", () => {
       ]).values.classification,
     ).toBe("prerelease");
     expect(parsePublishArguments(["status", ...train]).phase).toBe("status");
+    expect(
+      parsePublishArguments([
+        "stage",
+        ...train,
+        ...["--auth", "oidc", "--out", "e", "--evidence", "e", "--evidence-sha256", "a".repeat(64)],
+      ]).values.evidenceSha256,
+    ).toBe("a".repeat(64));
     const refused = [
       ["publish", ...train],
       [...train],
@@ -535,6 +546,24 @@ describe("the registry and its credentials", () => {
       ["verify", ...train, "--out", "r", "--auth", "token"],
       ["stage", "--release", "r", "--auth", "token", "--out", "e"],
       ["stage", ...train, "--auth", "token", "--auth", "oidc", "--out", "e"],
+      // Earlier evidence only with the SHA-256 the earlier run's summary states, and only both.
+      ["stage", ...train, "--auth", "token", "--out", "e", "--evidence", "e"],
+      ["stage", ...train, "--auth", "token", "--out", "e", "--evidence-sha256", "a".repeat(64)],
+      [
+        "stage",
+        ...train,
+        ...[
+          "--auth",
+          "token",
+          "--out",
+          "e",
+          "--evidence",
+          "e",
+          "--evidence-sha256",
+          "A".repeat(64),
+        ],
+      ],
+      ["await", ...train, "--evidence", "e", "--out", "e", "--evidence-sha256", "a".repeat(64)],
     ];
     for (const argv of refused) {
       expect(() => parsePublishArguments(argv), argv.join(" ")).toThrow(PublicationError);
@@ -767,6 +796,41 @@ const ORDER = [
 ];
 
 describe("staging", () => {
+  it("stages nothing from earlier evidence other than the one at the SHA-256 the earlier run stated (§9)", async () => {
+    // The draft holding the evidence can be changed by anyone with Write (ADR 0108 §17): a
+    // well-formed stage ID swapped in, with the same train and digests, is refused before the
+    // train is opened or npm runs, and no evidence is written for it.
+    const directory = await mkdtemp(path.join(tmpdir(), "earlier-evidence-"));
+    try {
+      const kept =
+        '{"stagingEvidence":1,"packages":[{"stageId":"00000000-0000-4000-8000-000000000001"}]}\n';
+      const swapped = kept.replace("000000000001", "000000000002");
+      await writeFile(path.join(directory, "evidence.json"), swapped);
+      const out = path.join(directory, "out.json");
+      const refused = await execFileAsync(process.execPath, [
+        path.join(repositoryRoot, "scripts/publish-package-train.ts"),
+        ...["stage", "--release", directory, "--registry", REGISTRY, "--version", VERSION],
+        ...["--auth", "oidc", "--out", out, "--evidence", path.join(directory, "evidence.json")],
+        ...["--evidence-sha256", createHash("sha256").update(kept).digest("hex")],
+      ]).then(
+        () => ({ code: 0, stderr: "" }),
+        (error: { code: number; stderr: string }) => error,
+      );
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toMatch(
+        /The earlier evidence is not the one the earlier run kept: its SHA-256 is not the one given\. Nothing was staged\./u,
+      );
+      expect(
+        await readFile(out).then(
+          () => true,
+          () => false,
+        ),
+      ).toBe(false);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
   it("stages every package in dependency order, by absolute path, with provenance, and keeps each stage ID at once", async () => {
     const { directory, evidence, npm, options } = await stagingSetup();
     const result = await stagePackageTrain(options);
