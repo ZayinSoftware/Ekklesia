@@ -397,6 +397,23 @@ async function mainFile(
   return git(environment, ["show", `${commit}:${file}`]).catch(() => "");
 }
 
+/** A file's exact bytes as `main` holds it at `commit`, or undefined when it has none. */
+async function mainFileBytes(
+  environment: ReleaseEnvironment,
+  commit: string,
+  file: string,
+): Promise<Uint8Array | undefined> {
+  return execFileAsync("git", ["show", `${commit}:${file}`], {
+    cwd: environment.workdir,
+    encoding: "buffer",
+    env: { ...(process.env as Record<string, string>), GIT_TERMINAL_PROMPT: "0" },
+    maxBuffer: 16 * 1024 * 1024,
+  }).then(
+    ({ stdout }) => stdout,
+    () => undefined,
+  );
+}
+
 /**
  * Who may release (§2): the user who started the run and the user who triggered this attempt must
  * both be listed, so a writer who re-runs a maintainer's job is refused.
@@ -438,6 +455,10 @@ export interface UnfinishedRelease {
 /** Where `main` keeps an `unavailable` version's authorization bundle, for good (§20). */
 export const recordedAuthorizationPath = (version: string) =>
   `.github/release-authorizations/v${version}.sigstore.json`;
+
+/** Where `main` keeps the release manifest an `unavailable` version's authorization covers (ADR 0116). */
+export const recordedManifestPath = (version: string) =>
+  `.github/release-authorizations/v${version}.manifest.json`;
 
 /**
  * The maintainer's record, `<version> abandoned|withdrawn <YYYY-MM-DD> <reason>` or `<version>
@@ -596,10 +617,10 @@ export function releaseStates(facts: DurableFacts): {
  * Every `unavailable` record checked against the evidence (ADR 0108 §20), on every run that reads
  * the record:
  *
- * - `main` holds the version's authorization bundle, and it verifies with the pinned verifier over
- *   the release manifest the record names. That manifest is read from the copy kept beyond Write's
- *   reach, or from a draft of the version: its SHA-256 is the record's, so where it comes from
- *   changes nothing;
+ * - `main` holds the version's authorization bundle and the release manifest it authorized, whose
+ *   SHA-256 is the record's, and the bundle verifies with the pinned verifier over that manifest
+ *   (ADR 0116). Both are read from `main` only, never from a draft or a branch Write can delete, so
+ *   removing a draft (§20 step 3) changes nothing about the record;
  * - the manifest's packages are the recorded version, and each one on npm has the sha512 it names.
  *
  * Anything it cannot read or verify is a problem: the record then resolves nothing.
@@ -607,9 +628,8 @@ export function releaseStates(facts: DurableFacts): {
 export async function unavailableProblems(
   environment: ReleaseEnvironment,
   records: readonly UnfinishedRelease[],
-  releases: readonly ReleaseObject[],
   registry: RegistryFacts,
-  readMain: (file: string) => Promise<string>,
+  readMain: (file: string) => Promise<Uint8Array | undefined>,
 ): Promise<string[]> {
   const problems: string[] = [];
   const verify = environment.authorizationVerifier ?? pinnedAuthorizationVerifier;
@@ -620,40 +640,31 @@ export async function unavailableProblems(
     const where = `${UNFINISHED_RELEASES_FILE} records ${version} as unavailable`;
     const bundlePath = recordedAuthorizationPath(version);
     const bundle = await readMain(bundlePath);
-    if (bundle === "") {
+    if (bundle === undefined || bundle.length === 0) {
       problems.push(
         `${where}, but main has no ${bundlePath}: add a copy of its authorization bundle there in the same pull request (ADR 0108 §20).`,
       );
       continue;
     }
-    // The manifest it signed, by its SHA-256: the kept copy's, else a draft's.
-    let manifest: Uint8Array | undefined;
-    try {
-      const kept = (await readKeptCopy(environment, version))?.files.get(RELEASE_MANIFEST);
-      if (kept !== undefined && sha256(kept) === digest) manifest = kept;
-      for (const draft of releasesForTag(releases, `v${version}`).drafts) {
-        for (const asset of draft.assets) {
-          if (manifest !== undefined || asset.name !== RELEASE_MANIFEST) continue;
-          const bytes = await assetBytes(environment, asset.id);
-          if (sha256(bytes) === digest) manifest = bytes;
-        }
-      }
-    } catch {
+    // The manifest it signed, kept on main beside the bundle (ADR 0116), and only that copy.
+    const manifestPath = recordedManifestPath(version);
+    const manifest = await readMain(manifestPath);
+    if (manifest === undefined || manifest.length === 0) {
       problems.push(
-        `${where}, but the copy of its release manifest could not be read, so its authorization is not verified.`,
+        `${where}, but main has no ${manifestPath}: add the ${RELEASE_MANIFEST} its authorization covers there in the same pull request (ADR 0116).`,
       );
       continue;
     }
-    if (manifest === undefined) {
+    if (sha256(manifest) !== digest) {
       problems.push(
-        `${where}, but no copy of the ${RELEASE_MANIFEST} it names (sha256:${digest}) is kept on ${authorizationRef(version)} or on a draft of v${version}, so its authorization cannot be verified.`,
+        `${where}, but ${manifestPath} on main is not the release manifest it names (sha256:${digest}), so it resolves nothing.`,
       );
       continue;
     }
     let verified: VerifiedAuthorization;
     try {
       verified = await verify({
-        bundle: Buffer.from(bundle, "utf8"),
+        bundle: Buffer.from(bundle),
         manifest,
         repository: environment.repository,
         version,
@@ -963,8 +974,8 @@ export async function planRelease(
   });
   problems.push(...states.problems);
   problems.push(
-    ...(await unavailableProblems(environment, unfinished.records, releases, registry, (file) =>
-      readListedFile(environment, file),
+    ...(await unavailableProblems(environment, unfinished.records, registry, (file) =>
+      readFile(path.join(environment.workdir, file)).catch(() => undefined),
     )),
   );
   const blocking = states.unresolved.filter((entry) => entry !== version);
@@ -1913,8 +1924,8 @@ export async function recordRelease(
   });
   problems.push(...states.problems);
   problems.push(
-    ...(await unavailableProblems(environment, unfinished.records, releases, registry, (file) =>
-      mainFile(environment, mainCommit, file),
+    ...(await unavailableProblems(environment, unfinished.records, registry, (file) =>
+      mainFileBytes(environment, mainCommit, file),
     )),
   );
   const blocking = states.unresolved.filter((entry) => entry !== state.version);
@@ -3383,8 +3394,8 @@ export async function abandonRelease(
   // `unavailable` one must also verify with the pinned verifier.
   problems.push(...states.problems);
   problems.push(
-    ...(await unavailableProblems(environment, unfinished.records, releases, registry, (file) =>
-      mainFile(environment, mainCommit, file),
+    ...(await unavailableProblems(environment, unfinished.records, registry, (file) =>
+      mainFileBytes(environment, mainCommit, file),
     )),
   );
   const forTag = releasesForTag(releases, tag);

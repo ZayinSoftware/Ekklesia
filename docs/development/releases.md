@@ -567,23 +567,37 @@ impossible to publish
 - it was authorized but never published, and its authorized files are lost and cannot be rebuilt
   byte for byte.
 
-The version is then recorded `unavailable`: one line,
-`<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>`, in
-`.github/unfinished-releases.txt`, with a copy of its authorization bundle as
-`.github/release-authorizations/v<version>.sigstore.json`, in one reviewed pull request. Nothing is
-deprecated, unpublished, signed again or tagged again, and the next version ships as usual. Its
-authorization stays as it was, and no installer can install the version.
+The version is then recorded `unavailable`, in one reviewed pull request that adds three files
+([ADR 0116](../architecture/decisions/0116-unavailable-record-keeps-the-authorized-manifest.md)):
+
+- one line, `<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>`, in
+  `.github/unfinished-releases.txt`;
+- a copy of its authorization bundle, as `.github/release-authorizations/v<version>.sigstore.json`;
+- a copy of the release manifest it authorized, byte for byte, as
+  `.github/release-authorizations/v<version>.manifest.json`.
+
+Take the bundle and the manifest from wherever a copy survives: the copy kept on
+`release-authorization/v<version>`, the draft, the `release-prepared` artifact of the run that sealed
+it (kept for 90 days), or a copy anyone kept. Any copy of the manifest whose SHA-256 is the
+authorization's is the authorized one. Nothing is deprecated, unpublished, signed again or tagged
+again, and the next version ships as usual. Its authorization stays as it was, and no installer can
+install the version.
+
+If no copy of the manifest survives, the version cannot be recorded, because its record cannot be
+checked. It stays unresolved and stops every release, and no run withdraws, abandons or signs it
+again. The maintainer decides how to resolve it in a new ADR (ADR 0116).
 
 Every run that reads the record (`plan`, `record` and `abandon`) checks an `unavailable` line
 against the evidence, and the record resolves nothing until every check passes:
 
+- `main` holds `.github/release-authorizations/v<version>.manifest.json`, and its SHA-256 is the
+  line's.
 - `main` holds `.github/release-authorizations/v<version>.sigstore.json`, and it verifies with the
-  pinned verifier, as an installer verifies an authorization, over the release manifest the line
-  names. Only the checks that need the release's other files are left out. The run fetches the
-  verifier at its pin, and the verifier reaches only Sigstore's TUF origin (ADR 0115).
-- That release manifest is read by its SHA-256 from the copy kept on
-  `release-authorization/v<version>`, or from a draft of the version. Its digest is the line's, so
-  where it comes from changes nothing. If neither holds it, the record is refused.
+  pinned verifier, as an installer verifies an authorization, over that manifest. Only the checks
+  that need the release's other files are left out. The run fetches the verifier at its pin, and the
+  verifier reaches only Sigstore's TUF origin (ADR 0115).
+- Both are read from `main` only, never from the kept copy or a draft, so deleting the draft changes
+  nothing about the record.
 - The manifest's packages are the recorded version, and each one on npm has the sha512 it names.
 - No published release names the tag. If one appears, every run stops until the maintainer has
   looked at it.

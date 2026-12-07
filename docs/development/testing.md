@@ -1757,9 +1757,11 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   immutable release that carries exactly the authorized files and the bundle, the
   module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
   command the workflow runs, whatever its variables), an `unavailable` record resolving its version
-  only once main's bundle verifies over the release manifest it names (read from the kept copy or a
-  draft), its packages on npm are the authorized ones and no release was published for it, and then
-  refused by `plan` and `finalize` and abandoned by deleting the draft alone (the pinned verifier is
+  only once main's bundle verifies over the release manifest main keeps beside it at the digest the
+  line names (never read from the kept copy or a draft, and refused when missing or altered), its
+  packages on npm are the authorized ones and no release was published for it, and then refused by
+  `plan` and `finalize` and abandoned by deleting the draft alone, a version signed but never kept
+  still resolved once that draft, its only other copy, is deleted (ADR 0116) (the pinned verifier is
   stood in for here, and proved by `pnpm test:release-authorization`), no credential sent off
   GitHub's API hosts, and the workflow's
   own guarantees (manual start only, read-only `prepare` and `verify`, no job with write access to
