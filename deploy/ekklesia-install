@@ -4934,7 +4934,12 @@ act_backup_job() {
   [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
   ensure_backup_storage_identity
   ensure_directory 700 root:root "$(backup_directory)/storage"
-  write_if_changed "$(backup_identities_file)" 600 root:root "$(backup_identities_content)"
+  # Object storage's image drops to its own user, uid 1000 (`seaweed`), which must read the file:
+  # SeaweedFS stops at start when it can't. Root's directories above it keep it from anyone else.
+  if ! cmp -s -- "$(backup_identities_file)" <(backup_identities_content) ||
+    [[ "$(stat -c '%u %a' -- "$(backup_identities_file)")" != "1000 600" ]]; then
+    backup_identities_content | write_file "$(backup_identities_file)" 600 1000:1000
+  fi
   ensure_restic_binary
   write_if_changed "$(backup_overlay_file)" 600 root:root "$(backup_overlay_content)"
   add_backup_overlay
@@ -4949,6 +4954,7 @@ verify_backup_job() {
     return
   fi
   [[ "$(stat -c '%u %a' -- "$(backup_storage_credentials_file)" 2>/dev/null)" == "1000 400" ]] || return 1
+  [[ "$(stat -c '%u %a' -- "$(backup_identities_file)" 2>/dev/null)" == "1000 600" ]] || return 1
   cmp -s -- "$(backup_identities_file)" <(backup_identities_content) || return 1
   cmp -s -- "$(backup_overlay_file)" <(backup_overlay_content) || return 1
   [[ "$(cat -- "$(backup_restic_binary).source" 2>/dev/null)" == "$(pinned_restic_image) $(file_digest "$(backup_restic_binary)")" ]] || return 1
@@ -6365,6 +6371,7 @@ command_install() {
     backup-service) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup service: append-only, private repositories, TLS from its own CA")" ;;
     backup-repositories) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the data and anchors repositories, with their unattended keys")" ;;
     backup-job) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup job: object storage's read-only backup identity, and restic for the job")" ;;
+    backup-schedule) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the nightly backup's timer, at ${answers[BACKUP_TIME]} this host's local time")" ;;
     doctor)
       # Not a step: reported, never required, and never recorded as done.
       current_step=""

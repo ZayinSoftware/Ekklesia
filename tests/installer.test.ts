@@ -449,6 +449,19 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(steps.indexOf("backup-job")).toBe(steps.indexOf("backup-repositories") + 1);
     // The nightly timer once the job it starts is set up, and before Doctor reads the schedule.
     expect(steps.indexOf("backup-schedule")).toBe(steps.indexOf("backup-job") + 1);
+    // Every step has its case in the install run's loop: one without is silently never run (the
+    // backup-schedule step, on CI's install runs, before this was checked).
+    const loop = code.slice(
+      code.indexOf('  for step in "${STEPS[@]}"; do\n    case "$step" in'),
+      code.indexOf(
+        "\n    esac\n  done\n",
+        code.indexOf('  for step in "${STEPS[@]}"; do\n    case "$step" in'),
+      ),
+    );
+    expect(loop.length).toBeGreaterThan(0);
+    for (const step of steps) {
+      expect(loop, step).toMatch(new RegExp(`\\n    ${step}\\)[ \\n]`, "u"));
+    }
     // Doctor's step stops the run when a required check fails, so the owner step is never reached.
     expect(code).toContain(
       'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}).',

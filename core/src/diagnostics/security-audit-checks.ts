@@ -1,5 +1,4 @@
 import { describeSecurityAuditAnchorIndependence } from "../audit/assurance.js";
-import { SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ } from "../audit/checkpoint-file.js";
 import type { SecurityAuditDiagnosis } from "../audit/diagnosis.js";
 import { describeSecurityAuditIntegrityProblem } from "../audit/integrity.js";
 import { securityAuditFindingIsExpectedTruncation } from "../audit/restore-classification.js";
@@ -345,17 +344,12 @@ function checkpointsCheck(diagnosis: SecurityAuditDiagnosis): SecurityAuditCheck
   if (diagnosis.fileComparison === "ahead" || diagnosis.fileComparison === "disagrees") {
     const fileNewest = host?.file?.status === "ok" ? host.file.file.checkpoints.at(-1) : undefined;
     const fileGap = covering.get(anchorKey(fileNewest));
-    // The verification's findings for the file decide when it lists any.
-    const fileLabel = verification?.anchors.find(
+    // The verification's findings for the file decide when it has any: every one of them is counted
+    // on its anchor's report, listed or not (#59).
+    const fileFindings = verification?.anchors.find(
       (anchor) => anchor.kind === "host-checkpoint-file",
-    )?.label;
-    const decided =
-      fileLabel !== undefined &&
-      verification?.findings.some(
-        (finding) =>
-          (finding.kind === "rewritten" || finding.kind === "truncated") &&
-          finding.anchor === fileLabel,
-      ) === true;
+    )?.findings;
+    const decided = fileFindings !== undefined && fileFindings.starts.length > 0;
     const line =
       diagnosis.fileComparison === "ahead"
         ? "This server's checkpoint file reaches beyond the database's head: links it covers are not in the database (a restore gap, or a rewrite)."
@@ -383,32 +377,33 @@ function checkpointsCheck(diagnosis: SecurityAuditDiagnosis): SecurityAuditCheck
         `${plural(verification.checkpoints.invalid, "checkpoint")} or anchors have a signature that fails against a trusted key. Run pnpm audit:verify.`,
       );
     }
-    const newestOf = new Map(
-      verification.anchors.map((anchor) => [anchor.label, anchorKey(anchor.newest)]),
-    );
+    // Classified from every finding each anchor showed, never from the findings the report lists:
+    // an anchor finding is one per lost checkpoint, and a restore from a backup a day old can lose
+    // more than the listing holds (#59). Each is decided by where it starts, as before.
     let expected = 0;
     let unresolved = 0;
     let uncovered = 0;
-    for (const finding of verification.findings) {
-      if (finding.kind !== "rewritten" && finding.kind !== "truncated") {
+    let fromAnchors = 0;
+    for (const anchor of verification.anchors) {
+      const starts = anchor.findings.starts;
+      fromAnchors += starts.length;
+      if (starts.length === 0) {
         continue;
       }
-      const gap =
-        finding.evidence === "anchor" && finding.anchor !== undefined
-          ? covering.get(newestOf.get(finding.anchor) ?? "")
-          : undefined;
-      if (gap === undefined) {
-        uncovered += 1;
-      } else if (securityAuditFindingIsExpectedTruncation(finding.fromSeq, gap.databaseHead)) {
-        expected += 1;
-      } else {
-        unresolved += 1;
+      const gap = covering.get(anchorKey(anchor.newest));
+      for (const fromSeq of starts) {
+        if (gap === undefined) {
+          uncovered += 1;
+        } else if (securityAuditFindingIsExpectedTruncation(fromSeq, gap.databaseHead)) {
+          expected += 1;
+        } else {
+          unresolved += 1;
+        }
       }
     }
-    // Findings beyond the listed ones are counted but not listed, so they cannot be classified:
-    // they fail, as findings no acknowledgement covers.
+    // The rest came from the store's own checkpoints, which no acknowledgement covers.
     const anchored = verification.counts.rewritten + verification.counts.truncated;
-    uncovered += Math.max(0, anchored - (expected + unresolved + uncovered));
+    uncovered += Math.max(0, anchored - fromAnchors);
     if (expected > 0) {
       warnings.push(
         `${plural(expected, "finding")} from anchors remain after an acknowledged restore gap: links lost after the database's head when the restore was found, the expected truncation. Acknowledging changes no evidence: pnpm audit:verify still reports the range.`,
@@ -432,27 +427,22 @@ function checkpointsCheck(diagnosis: SecurityAuditDiagnosis): SecurityAuditCheck
   // acknowledgement made before this release, or with no anchor file to compare, stays unresolved
   // until one is checked.
   //
-  // Every limit fails closed. What is recorded against a gap is read whatever acknowledgement it
-  // names, so a disagreement, a classification that cannot be read, or one that names another anchor
-  // or head fails the gap even when its acknowledgement is beyond the ones Doctor lists. Only a match
-  // can be ignored for naming an acknowledgement Doctor does not list, and then nothing downgrades.
-  // When more acknowledgement files exist than are read, or the directory that holds them cannot be
-  // read at all, none counts as checked.
+  // What is recorded against a gap is read whatever acknowledgement it names, so a disagreement, a
+  // classification that cannot be read, or one that names another anchor or head fails the gap.
+  // Doctor reads every restore record, every acknowledgement of each, and every file in the audit
+  // directory's `acknowledged/` (#59), so a later acknowledgement's checked match counts too. When
+  // the directory cannot be read at all, none counts as checked; when the records read are fewer
+  // than the audit holds, the rest count as unresolved.
   const classifications = host?.classifications;
-  if (classifications?.truncated === true) {
-    failures.push(
-      `The audit directory holds more acknowledgement files than Doctor reads (${SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ} of each kind), so a recorded disagreement could go unread: no acknowledgement counts as checked.`,
-    );
-  }
   if (classifications?.unavailable === true) {
     failures.push(
       "The audit directory's acknowledgement records cannot be read, so a recorded disagreement could go unread: no acknowledgement counts as checked. Check the directory's permissions and that it is a directory.",
     );
   }
-  const unusable = classifications?.truncated === true || classifications?.unavailable === true;
+  const unusable = classifications?.unavailable === true;
   if (diagnosis.restoreRecordCount > diagnosis.restoreGaps.length) {
     failures.push(
-      `The audit holds ${plural(diagnosis.restoreRecordCount, "restore record")}, and Doctor reads only the newest ${diagnosis.restoreGaps.length}: the others cannot be checked here, so they count as unresolved.`,
+      `The audit holds ${plural(diagnosis.restoreRecordCount, "restore record")}, and Doctor read ${diagnosis.restoreGaps.length} (one was added while it read): the others cannot be checked here, so they count as unresolved. Run Doctor again.`,
     );
   }
   const onThisServer = new Set(

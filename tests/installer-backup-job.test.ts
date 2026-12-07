@@ -476,6 +476,15 @@ describe("the backup-job step", () => {
     });
     expect(await installation.mode("etc/backup/storage/identities.json")).toBe("600");
     expect(await installation.lines("compose-up")).toEqual(["backup-job object-storage"]);
+    // Object storage's image runs as its own user, uid 1000, which must read the file: SeaweedFS
+    // stops at start when it can't (CI's real run, before this was so).
+    const owned = await installation.run(
+      `${STEP_STUBS}\nrm "$WORK/etc/backup/storage/identities.json"\nchown() { printf "%s\\n" "$*" >>"$WORK/chowns"; }\nact_backup_job`,
+    );
+    expect(owned.code, owned.output).toBe(0);
+    expect(await installation.lines("chowns")).toContain(
+      `1000:1000 ${path.join(installation.work, "etc", "backup", "storage", "identities.json.next")}`,
+    );
 
     // Made once: a re-run keeps the same identity.
     const again = await installation.run(`${STEP_STUBS}\nact_backup_job`);
