@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# restic, faked for the installer's backup tests: what the installer asks of restic 0.20.0 through the
+# REST server, with its exit statuses (10 no repository, 12 no key opens it, 1 refused). A repository
+# is a directory under the backup share's directory, laid out as restic's own: `config` (here its
+# identifier), `keys/<id>` (here the SHA-256 of its password), `snapshots/<id>`. The server's rules
+# are applied as rest-server would: the REST user's password against the password file, and each
+# user to its own path. Its arguments are logged to $WORK/restic-calls.
+set -u
+printf '%s\n' "$*" >>"$WORK/restic-calls"
+digest() { sha256sum | cut -c1-64; }
+new_id() { printf '%s %s %s' "$RANDOM$RANDOM" "$$" "$(date +%s%N)" | digest; }
+password_file="${RESTIC_PASSWORD_FILE-}" json=0 arguments=()
+while (($#)); do
+  case "$1" in
+  --no-cache | --quiet | --no-lock) ;;
+  --json) json=1 ;;
+  --password-file)
+    password_file="$2"
+    shift
+    ;;
+  *) arguments+=("$1") ;;
+  esac
+  shift
+done
+set -- "${arguments[@]}"
+url="$(cat "$RESTIC_REPOSITORY_FILE")"
+rest="${url#rest:https://}"
+user="${rest%%:*}"
+rest="${rest#*:}"
+rest_password="${rest%%@*}"
+path="${rest#*@backup:8000}"
+path="${path%/}"
+if ! grep -qxF "${user}:\$stub\$$(printf '%s' "$rest_password" | digest)" "$WORK/etc/backup/service/htpasswd" ||
+  [[ "$path" != "/${user}/"* ]]; then
+  echo "unexpected HTTP response (401): 401 Unauthorized" >&2
+  exit 1
+fi
+repository="$WORK/state-root/.backup/main/ekklesia-backups${path}"
+password="$(cat "$password_file")"
+hash="$(printf '%s' "$password" | digest)"
+# open: the key the password opens, as `current`.
+current=""
+open() {
+  local key
+  [[ -f "$repository/config" ]] || exit 10
+  for key in "$repository"/keys/*; do
+    [[ ! -f "$key" || "$(cat "$key")" != "$hash" ]] || current="$(basename "$key")"
+  done
+  [[ -n "$current" ]] || {
+    echo "Fatal: wrong password or no key found" >&2
+    exit 12
+  }
+}
+case "$1 ${2-}" in
+"cat config")
+  open
+  printf '{\n  "version": 2,\n  "id": "%s",\n  "chunker_polynomial": "3c657535c4d6f5"\n}\n' "$(cat "$repository/config")"
+  ;;
+init*)
+  [[ ! -f "$repository/config" ]] || {
+    echo "Fatal: config file already exists" >&2
+    exit 1
+  }
+  mkdir -p "$repository/keys" "$repository/snapshots"
+  new_id >"$repository/config"
+  printf '%s' "$hash" >"$repository/keys/$(new_id)"
+  echo "init ${path}" >>"$WORK/inits"
+  ;;
+"key list")
+  open
+  printf '['
+  first=1
+  for key in "$repository"/keys/*; do
+    ((first)) || printf ','
+    first=0
+    id="$(basename "$key")"
+    printf '{"current":%s,"id":"%s","userName":"root","hostName":"x","created":"2026-12-06 00:00:00"}' \
+      "$([[ "$id" == "$current" ]] && echo true || echo false)" "$id"
+  done
+  printf ']\n'
+  ;;
+"key add")
+  open
+  shift 2
+  new_password_file=""
+  while (($#)); do
+    [[ "$1" != --new-password-file ]] || new_password_file="$2"
+    shift
+  done
+  id="$(new_id)"
+  cat "$new_password_file" | digest | tr -d '\n' >"$repository/keys/$id"
+  echo "saved new key with ID ${id}"
+  ;;
+"snapshots "*)
+  open
+  printf '['
+  first=1
+  for snapshot in "$repository"/snapshots/*; do
+    [[ -f "$snapshot" ]] || continue
+    ((first)) || printf ','
+    first=0
+    printf '{"id":"%s"}' "$(basename "$snapshot")"
+  done
+  printf ']\n'
+  ;;
+"backup "*)
+  open
+  id="$(new_id)"
+  cat >"$repository/snapshots/$id"
+  ((!json)) || printf '{"message_type":"summary","snapshot_id":"%s"}\n' "$id"
+  ;;
+*)
+  echo "fake restic: not faked: $*" >&2
+  exit 1
+  ;;
+esac

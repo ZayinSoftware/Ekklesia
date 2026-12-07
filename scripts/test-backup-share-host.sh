@@ -22,7 +22,13 @@
 #      confined to its own repository, on an internal network with no published port; the data and
 #      anchors repositories are made there and recorded once; a re-run verifies them again without
 #      restarting the server; another installation that names the same computer is refused and leaves
-#      them untouched; and removing the service and the mount leaves the repositories on the share.
+#      them untouched; and removing the service and the mount leaves the repositories on the share;
+#   5. the recovery keys and records (an operator's typing and terminal stood in for by files): R and
+#      R′ are added to the real repositories and K's keys repository is made through the real server,
+#      with the audit signing key in it; no value reaches the output, a file, or the server's log; and
+#      with the share mounted read-only by hand and no server or network at all, R, R′ and K each open
+#      their repository directly, K restoring the signing key; a re-run verifies it all again; and
+#      discard refuses an instance with a backup.
 #
 # Needs: Docker (it builds a small image, runs two containers and the backup service's, pulls the
 # pinned images, and removes them), systemd, mount.cifs (cifs-utils), and a kernel with the cifs file
@@ -253,6 +259,60 @@ fi
 [[ "$(docker exec "${servers[0]}" sha256sum /srv/backups/ekklesia-backups/church-server/ekklesia/config)" == "$config" &&
   "$(snapshots)" == 1 ]] || fail "the other installation changed this one's repository."
 pass "another installation that names the same computer is refused, records nothing and leaves the repositories untouched"
+
+# 5. The recovery keys and records, through the real server, and read without it (ADR 0102 §12, §13).
+# An operator stands in: what they type is a file, and so is the terminal the records are shown on.
+mkdir -p "$work/etc/service/audit-key"
+openssl genpkey -algorithm ed25519 -out "$work/etc/service/audit-key/signing-key.pem" 2>/dev/null
+values=()
+for _ in 1 2 3 4; do values+=("$(openssl rand 25 | base32 -w 0)"); done
+printf '%s\n' "${values[@]}" >"$work/values"
+printf '%s\n' "" "${values[0]}" "${values[1]}" "${values[0]}" "${values[1]}" \
+  "" "${values[2]}" "${values[3]}" "${values[2]}" "${values[3]}" >"$work/typed"
+attended='exec {operator_input}<"$work/typed"; recovery_attended() { :; }; recovery_terminal_path="$work/terminal"
+  new_recovery_value() { local n; n=$(($(cat "$work/values-used" 2>/dev/null || echo 0) + 1)); echo "$n" >"$work/values-used"; sed -n "${n}p" "$work/values" | tr -d "\n"; }'
+output="$(installer service //127.0.0.1/backups "${attended}; act_backup_recovery && verify_backup_recovery && backup_recovery_status" 2>&1)" ||
+  fail "the recovery keys and records were not made: ${output}"
+[[ "$output" == *"R, R′ and the keys repository made"* && "$output" == *"signing key         backed up in the keys repository"* &&
+  "$output" != *"does not name"* ]] || fail "status does not say the recovery keys were made: ${output}"
+[[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/terminal")" == 2 ]] || fail "the two records were not shown on the terminal."
+server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
+logs="$(docker logs "$server" 2>&1)"
+for value in "${values[@]}" "$password"; do
+  [[ "$output" != *"$value"* && "$logs" != *"$value"* ]] || fail "a recovery value reached the output or the server's log."
+  ! grep -rqF --exclude=typed --exclude=values --exclude=terminal --exclude=share.credentials -- "$value" "$work/etc" "$work/values-used" ||
+    fail "a recovery value was written to a file."
+done
+[[ "$(cut -d: -f1 "$work/etc/service/backup/service/htpasswd")" == $'church-server\nchurch-server-anchors\nchurch-server-keys' ]] ||
+  fail "the keys repository's REST user was not given to the server."
+docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server-keys/ekklesia/config ||
+  fail "the keys repository is not on the share's server."
+pass "the recovery keys are added through the real server and the signing key backed up in its own repository, with no value in the output, a file, or the server's log"
+
+# Read with the records alone: the share mounted read-only by hand, restic with no network.
+mkdir -p "$work/read-only"
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+restic_image="$(sed -n 's/^[[:space:]]*image: \(restic\/restic:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$repository_root/deploy/compose.backup.yaml")"
+read_directly() {
+  printf '%s' "$1" | docker run --rm -i --pull missing --network none --read-only --volume "$work/read-only:/share:ro" \
+    "$restic_image" --no-lock --no-cache --password-file /dev/stdin -r "/share/ekklesia-backups/$2" "${@:3}"
+}
+[[ "$(read_directly "${values[0]}" church-server/ekklesia snapshots --json | jq length)" == 1 ]] ||
+  fail "R does not open the data repository read directly from the share."
+read_directly "${values[1]}" church-server-anchors/ekklesia cat config >/dev/null ||
+  fail "R′ does not open the anchors repository read directly from the share."
+cmp -s <(read_directly "${values[3]}" church-server-keys/ekklesia dump latest signing-key.pem) "$work/etc/service/audit-key/signing-key.pem" ||
+  fail "K does not restore the signing key from the keys repository read directly from the share."
+umount -- "$work/read-only"
+pass "with the share mounted read-only and no server or network, R, R′ and K open their repositories, and K restores the signing key"
+
+# A re-run verifies everything again; discard refuses, the data repository having a backup.
+installer service //127.0.0.1/backups "$steps && verify_backup_recovery" >/dev/null 2>&1 ||
+  fail "a re-run did not verify the recovery keys again."
+output="$(installer service //127.0.0.1/backups refuse_discard_with_backups 2>&1)" && fail "discard did not refuse an instance with a backup."
+[[ "$output" == *"has backups in its data repository. It is never discarded"* ]] || fail "discard refused for another reason: ${output}"
+pass "a re-run verifies the recovery keys again, and discard refuses an instance with a backup"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do

@@ -420,8 +420,9 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       /readonly STEPS=\(([^)]*)\)/u.exec(code)?.[1]?.split(/\s+/u).filter(Boolean) ?? [];
     expect(steps.indexOf("modules")).toBe(steps.indexOf("image") + 1);
     expect(steps.indexOf("modules")).toBeLessThan(steps.indexOf("migrations"));
-    expect(steps.at(-2)).toBe("doctor");
-    expect(steps.at(-1)).toBe("owner");
+    expect(steps.indexOf("owner")).toBe(steps.indexOf("doctor") + 1);
+    // The attended backup-recovery step after the owner: neither stops the run when pending.
+    expect(steps.indexOf("backup-recovery")).toBe(steps.indexOf("owner") + 1);
     // Doctor's step stops the run when a required check fails, so the owner step is never reached.
     expect(code).toContain(
       'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}).',

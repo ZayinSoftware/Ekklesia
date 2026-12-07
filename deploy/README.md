@@ -354,6 +354,7 @@ secret.
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
+| `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
 
 **Re-runs and interruptions.** Run it again after any failure or interruption:
 - A step already done is verified again. One whose inputs changed, such as a limit, is done again.
@@ -630,7 +631,86 @@ alone. The repositories are then made, and recorded by their identifiers in
 Every install run verifies the server again, through its CA, with each user. `status` shows whether
 it is running and whether each repository opens. The repositories hold no backup until the backup
 job's slice; the recovery keys, the keys repository for the audit signing key, and the recovery
-records you keep off this host come before it.
+records you keep off this host come before it ([Recovery keys and records](#recovery-keys-and-records)).
+
+#### Recovery keys and records
+
+The keys this host holds open its backups only while this host exists. The `backup-recovery` step,
+the last, makes what opens them without it (ADR 0102 §12), once, with you at a terminal:
+
+- **R and R′,** recovery keys for the data and anchors repositories, added beside the host's own
+  unattended keys;
+- **the keys repository,** `/<computer>-keys/ekklesia` on the share, with a REST user of its own,
+  `<computer>-keys`, and its own key **K.** It holds the audit signing key alone, backed up into it
+  once. The host never keeps its REST password or K: the server keeps only a bcrypt hash of the
+  password, and nothing runs as that user unattended;
+- **two recovery records,** which you write down. **Record 1** has the share, its account and
+  password, the data and anchors repositories, R and R′: with the share, it reads every backup and
+  every secret in them. **Record 2** has the keys repository, its REST password and K, and not the
+  share's account. No credential is on both.
+
+Each value is 40 characters, in groups of five, of the letters A to Z and the digits 2 to 7 (no 0, 1,
+8 or 9 to mistake for a letter), with a six-character check code beside it.
+
+**How it runs.** The installer shows record 1 alone. Write it down twice, on paper, and press Enter.
+The screen and its scrollback are cleared, and you type each value back from the first copy, then
+from the second. What is checked is what you wrote down, not a code read off the screen. A value that
+doesn't match shows the record again, so you can correct that copy, and asks only for what didn't
+match; a value that matched isn't asked again. After three showings it stops: nothing was added, the
+values are thrown away, and the next run makes new ones. Record 2 follows the same way. Typing is
+forgiving: lower case, spaces and hyphens are fine, and 0, 1 and 8 are read as O, I and B. Only then
+are R and R′ added, the keys REST user given to the server, and the keys repository made with the
+signing key in it. The host keeps only their identifiers, in
+`<ETC_ROOT>/<instance>/backup/recovery`, the record and `status`.
+
+Keep each record's two copies in different places, apart from the other record's, and never on this
+computer. Where is your decision. Whoever holds record 1 and reaches the share can read everything
+the installation holds.
+
+**Where the records go, and where they don't.** The records and the prompts are written to the
+terminal itself (`/dev/tty`), never to standard output or standard error, so a run whose output is
+redirected, piped through `tee`, or kept in a log has none of them. Nothing of a record is written to
+a file, an argument, or the environment. The step runs only when its input is a terminal: without one,
+as from a script, it makes nothing and stays **pending**; the run goes on, exits with status 3, and
+`status` says so. Run the installer again at a terminal to finish it. It refuses to run with shell
+tracing on (`bash -x`), which would write every value to its trace.
+
+**What clearing the screen can't do.** It sends the terminal's clear-screen and clear-scrollback
+sequences, which most terminal emulators honour; some keep their scrollback anyway. Clearing never
+reaches anything that recorded the screen while the record was on it:
+- a terminal recorder (`script`, asciinema), or an SSH client's or terminal emulator's own session log;
+- a terminal multiplexer's history: in tmux or screen, clear it afterwards (`tmux clear-history`) or
+  close that window;
+- a shared or recorded screen, or a remote console (a server's KVM or IPMI) that records;
+- a camera.
+
+Run the step where nothing records the screen, and close the terminal when it is done. The values you
+type back appear on the screen as you type them, and are cleared with the rest.
+
+**If it's interrupted.** Until both records are confirmed, nothing was added: a run interrupted then
+makes new values. Once they are confirmed, the host keeps each value's check code, never the value,
+in `<ETC_ROOT>/<instance>/backup/recovery.pending`, and `status` says the step was interrupted. The
+next run at a terminal asks for only the values it still needs, typed from your records, and accepts
+each only when it matches its check code. A key an interrupted run already added is found, and
+recorded, never added again. Nothing confirmed is ever replaced, so no repository is left with a
+recovery key that your records don't hold. If you no longer have the records of an interrupted run,
+don't remove anything: replacing recovery keys is attended maintenance that comes with a later slice.
+
+**Afterwards.** Every install run verifies that R and R′ are still in their repositories, that the
+keys repository's key and the signing key's backup are on the share, and that the signing key is the
+one backed up. It stops if the signing key changed: backing up a new one needs record 2, with key
+rotation in a later slice. `status` names any key in a repository that the record doesn't, such as
+one an interrupted run added before its records were lost. Removing one is attended maintenance.
+
+**Reading the backups without this host or its server** (ADR 0102 §13). Mount the share read-only
+on any computer with restic, and open a repository directly with its recovery key, which restic asks
+for:
+
+```bash
+sudo mount -t cifs //nas.example.org/backups /mnt/backups -o ro,vers=3.1.1,seal,username=backup
+restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>/ekklesia snapshots           # R
+restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snapshots      # K
+```
 
 #### Discard
 
@@ -638,6 +718,10 @@ records you keep off this host come before it.
 name (`--confirm <name>` in a script). It is how to start again after a failed install.
 - It refuses once the instance has an owner or any Account (ADR 0102 §5). Such an installation is
   the one an upgrade starts from, and is never discarded.
+- It refuses, too, once the instance has a backup (ADR 0102 §5): a snapshot in its data or anchors
+  repository, or its audit signing key backed up in its keys repository. When that can't be
+  established, because the share isn't mounted with encryption or the backup service doesn't answer,
+  it refuses as well. It decides this first, before anything is held or removed.
 - It also refuses when that can't be established, for example:
   - the database volume exists but PostgreSQL won't start;
   - migrations have run but one of the Account or owner tables is missing;
@@ -1673,9 +1757,9 @@ docker compose run --rm migrations node core/dist/cli/permission-records.js --ac
 
 The installer configures the backup destination, an encrypted SMB 3 share, and records its storage's
 protections ([The backup destination](#the-backup-destination); ADR 0102 §11, ADR 0103), and runs
-the backup service and makes its repositories there ([The backup service](#the-backup-service)).
-The recovery keys, the scheduled backup job and restore come with the rest of ADR 0102's slices S6
-and S8. Until then, take a `pg_dump`, a copy of every bucket, and a
+the backup service and makes its repositories there ([The backup service](#the-backup-service)),
+and, at a terminal, their recovery keys and records ([Recovery keys and records](#recovery-keys-and-records)).
+The scheduled backup job and restore come with the rest of ADR 0102's slices S6 and S8. Until then, take a `pg_dump`, a copy of every bucket, and a
 copy of module storage before each upgrade by hand.
 
 **Restoring with the database roles (ADR 0084 §7).** `pg_dump` carries no roles. Restore in this
