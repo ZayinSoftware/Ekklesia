@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { parseInstallationReport } from "../core/src/diagnostics/installation-report.ts";
 
 /**
  * PROXY=other with a proxy on another machine (ADR 0104 §13, as ADR 0114 amends it; slice S3a part 2c),
@@ -15,7 +14,8 @@ import { parseInstallationReport } from "../core/src/diagnostics/installation-re
  * overlay unchanged), the comparison of the attended check with the configuration now (the maintainer's
  * decision V1), the installation report's section, and when the listener may open. The listener's
  * configuration and the gate are proved by tests/remote-exposure.test.ts, the whole installer by
- * scripts/test-installer.sh.
+ * scripts/test-installer.sh. Doctor's own parser reads exactly the section this asserts
+ * (core/tests/remote-proxy-check.test.ts, "reads the installer's own section").
  */
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -569,7 +569,7 @@ describe("when the listener may open, and what the report says (ADR 0104 §13; A
     );
   });
 
-  it("writes a section Core reads, with no address, version or certificate in it", async () => {
+  it("writes exactly the section Core reads, with no address, version or certificate in it", async () => {
     const result = await withInstaller(
       [
         setup(true),
@@ -592,18 +592,31 @@ describe("when the listener may open, and what the report says (ADR 0104 §13; A
     const [first, second] = result.output.split("\n").filter((line) => line !== "");
     for (const line of [first, second]) {
       expect(line).not.toMatch(/192\.168|29\.9|sha256|edge1/u);
-      expect(parseInstallationReport(JSON.parse(line ?? "")).kind).toBe("read");
     }
-    expect(JSON.parse(first ?? "").remoteProxy).toMatchObject({
-      verification: "revalidate",
-      listener: "open",
-      hold: null,
-      verifiedAt: "2026-12-07T09:30:00Z",
+    // Exactly the shape core/tests/remote-proxy-check.test.ts reads with Doctor's parser: every key, and
+    // nothing else, beside the report's own.
+    const checkedAt = expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u);
+    expect(JSON.parse(first ?? "")).toEqual({
+      format: "ekklesia-installation-report",
+      version: 1,
+      remoteProxy: {
+        verification: "revalidate",
+        listener: "open",
+        hold: null,
+        checkedAt,
+        verifiedAt: "2026-12-07T09:30:00Z",
+      },
     });
-    expect(JSON.parse(second ?? "").remoteProxy).toMatchObject({
-      verification: "invalidated",
-      listener: "closed",
-      hold: "invalidated",
+    expect(JSON.parse(second ?? "")).toEqual({
+      format: "ekklesia-installation-report",
+      version: 1,
+      remoteProxy: {
+        verification: "invalidated",
+        listener: "closed",
+        hold: "invalidated",
+        checkedAt,
+        verifiedAt: "2026-12-07T09:30:00Z",
+      },
     });
     expect(second?.match(/remoteProxy/gu)).toHaveLength(1);
   });

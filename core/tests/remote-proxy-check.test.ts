@@ -65,6 +65,31 @@ describe("the installation report's remoteProxy section", () => {
     });
   });
 
+  it("reads the installer's own section, byte for byte as it writes it", () => {
+    // The two reports tests/installer-remote.test.ts has the installer write ("writes exactly the section
+    // Core reads"), with their time fixed: a Docker version change, then an invalidating change.
+    const written = [
+      '{"format":"ekklesia-installation-report","version":1,"remoteProxy":{"verification":"revalidate","listener":"open","hold":null,"checkedAt":"2026-12-07T14:29:44Z","verifiedAt":"2026-12-07T09:30:00Z"}}',
+      '{"format":"ekklesia-installation-report","version":1,"remoteProxy":{"verification":"invalidated","listener":"closed","hold":"invalidated","checkedAt":"2026-12-07T14:29:44Z","verifiedAt":"2026-12-07T09:30:00Z"}}',
+    ];
+    expect(written.map((line) => read(JSON.parse(line)))).toEqual([
+      {
+        verification: "revalidate",
+        listener: "open",
+        hold: null,
+        checkedAt: "2026-12-07T14:29:44Z",
+        verifiedAt: VERIFIED_AT,
+      },
+      {
+        verification: "invalidated",
+        listener: "closed",
+        hold: "invalidated",
+        checkedAt: "2026-12-07T14:29:44Z",
+        verifiedAt: VERIFIED_AT,
+      },
+    ]);
+  });
+
   it("reads every state the installer writes", () => {
     const states: Entry[] = [
       { verification: "unverified", listener: "closed", verifiedAt: null },
