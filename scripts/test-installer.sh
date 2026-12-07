@@ -1800,10 +1800,18 @@ remote_measure() {
   docker rm --force "$holder" >/dev/null
   echo $((ended - ${applied##*$'\n'}))
 }
-remote_close() { hrun sh -c 'printf "closed\n" >"$1.next" && mv -f "$1.next" "$1"' close "${h_routing}/gate/state" && date +%s%3N; }
-# remote_signal <guard|enforcer> <signal>: from the host's process namespace, as a crash or a hang is.
+# Each of these prints the moment it acted, taken just before it did, so a bound is never counted from a
+# moment after what it measures (as 2b's t_signal).
+remote_close() {
+  local at
+  at="$(date +%s%3N)"
+  hrun sh -c 'printf "closed\n" >"$1.next" && mv -f "$1.next" "$1"' close "${h_routing}/gate/state" && echo "$at"
+}
+# remote_signal <guard|enforcer> <signal>: from the host's process namespace, as a crash or a hang is. In
+# the installation's image, as root with only CAP_KILL: its node takes the system clock's time just
+# before the signal, the clock the holder's times come from.
 remote_signal() {
-  docker run --rm --pid host --network none --cap-drop ALL --cap-add KILL "${label[@]}" --entrypoint sh "$postgres_image" -c '
+  docker run --rm --pid host --network none --user 0:0 --cap-drop ALL --cap-add KILL "${label[@]}" --entrypoint sh "$(image_of "$h")" -c '
     pid="$1"
     if [ "$2" = guard ]; then
       pid=""
@@ -1814,8 +1822,9 @@ remote_signal() {
         tr "\0" " " <"/proc/${candidate}/cmdline" 2>/dev/null | grep -q "remote-guard.sh *$" && pid="$candidate"
       done
     fi
-    [ -n "$pid" ] && kill "-$3" "$pid"' signal "$(docker inspect --format '{{.State.Pid}}' "$rr")" "$1" "$2" || return 1
-  date +%s%3N
+    [ -n "$pid" ] || exit 1
+    exec node -e "const at = Date.now(); process.kill(Number(process.argv[1]), process.argv[2]); console.log(at);" "$pid" "SIG$3"' \
+    signal "$(docker inspect --format '{{.State.Pid}}' "$rr")" "$1" "$2"
 }
 took="$(remote_measure "closed" remote_close)"
 echo "     closed bound: every held connection ended ${took} ms after the record said closed"
