@@ -51,7 +51,7 @@ describe("who can start a release, and from where", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
   });
 
-  it("takes the version (required) and optional title, notes, pre-release, dry-run and abandon inputs", async () => {
+  it("takes the version (required) and optional title, notes, pre-release, dry-run, abandon and staging evidence inputs", async () => {
     const inputs = (await workflow()).on.workflow_dispatch?.inputs ?? {};
     expect(Object.keys(inputs)).toEqual([
       "version",
@@ -60,7 +60,10 @@ describe("who can start a release, and from where", () => {
       "prerelease",
       "dry_run",
       "abandon",
+      "evidence_sha256",
     ]);
+    // A first run gives none: the draft's evidence is used only at a SHA-256 the maintainer gives.
+    expect(inputs.evidence_sha256?.default).toBe("");
     // Abandoning is never the default: a version is given up only when someone ticks it.
     expect(inputs.abandon?.default).toBe(false);
     expect(inputs.version?.required).toBe(true);
@@ -225,7 +228,7 @@ describe("inputs are data, never shell text", () => {
       }
     }
     const text = await workflowText();
-    for (const input of ["version", "title", "notes", "prerelease", "dry_run"]) {
+    for (const input of ["version", "title", "notes", "prerelease", "dry_run", "evidence_sha256"]) {
       expect(text).toContain(`\${{ inputs.${input} }}`);
     }
   });
@@ -330,6 +333,22 @@ describe("the order that keeps a release consistent", () => {
     }
     const stage = publish.steps.find((entry) => entry.name === "Stage the packages") as Step;
     expect(stage.run).toContain("--evidence staging-evidence.json");
+  });
+
+  it("resumes only from the draft's evidence at the SHA-256 the maintainer gives from the earlier run's summary (§9)", async () => {
+    // The draft can be changed by anyone with Write (§17). Its evidence is used only at the digest
+    // the earlier run's summary states, which only that run wrote: never on the draft's word, and
+    // never given a new SHA-256 in this run's summary without it.
+    const publish = (await workflow()).jobs.publish as Job;
+    const restore = publish.steps.find((entry) => entry.name === "Restore the staging evidence");
+    expect(restore?.env?.EARLIER_EVIDENCE_SHA256).toBe("${{ inputs.evidence_sha256 }}");
+    expect(restore?.run).toBe("node scripts/release.ts evidence pull --out staging-evidence.json");
+    const stage = publish.steps.find((entry) => entry.name === "Stage the packages") as Step;
+    expect(stage.env?.EARLIER_EVIDENCE_SHA256).toBe("${{ inputs.evidence_sha256 }}");
+    const evidence = (stage.run ?? "").match(/--evidence [^\n)]*/gu) ?? [];
+    expect(evidence).toEqual([
+      '--evidence staging-evidence.json --evidence-sha256 "$EARLIER_EVIDENCE_SHA256"',
+    ]);
   });
 
   it("stages and promotes the exact train the gate proved, classified as the release manifest sealed it", async () => {
