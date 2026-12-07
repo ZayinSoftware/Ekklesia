@@ -41,6 +41,27 @@ async function run(args: readonly string[]): Promise<{ code: number; output: str
   }
 }
 
+/** Runs a script with the installer's functions loaded (its final `main "$@"` dropped). */
+async function withInstaller(script: string): Promise<{ code: number; output: string }> {
+  const work = await mkdtemp(path.join(tmpdir(), "ekklesia-installer-"));
+  const functions = path.join(work, "installer.sh");
+  const lines = (await installer()).split("\n");
+  while (lines.at(-1) === "") lines.pop();
+  expect(lines.at(-1)).toBe('main "$@"');
+  await writeFile(functions, `${lines.slice(0, -1).join("\n")}\n`);
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      "bash",
+      ["-c", `source ${JSON.stringify(functions)}\nWORK=${JSON.stringify(work)}\n${script}`],
+      { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+    );
+    return { code: 0, output: stdout + stderr };
+  } catch (error) {
+    const failure = error as { code?: number; stdout?: string; stderr?: string };
+    return { code: failure.code ?? 1, output: (failure.stdout ?? "") + (failure.stderr ?? "") };
+  }
+}
+
 async function answersFile(content: string): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "installer-test-"));
   const file = path.join(directory, "answers.env");
@@ -175,7 +196,7 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     }
   });
 
-  it("verifies a release against the release server, never local references or configuration (S2a)", async () => {
+  it("verifies a release from GitHub alone, never local references or configuration (S2a, ADR 0108 §18)", async () => {
     const code = await installerCode();
     for (const setting of [
       "GIT_CONFIG_GLOBAL=/dev/null",
@@ -187,14 +208,26 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     ]) {
       expect(code).toContain(setting);
     }
-    expect(code).toContain('ls-remote "${release_repository}.git"');
-    // The helper runs in the Node image deploy/Dockerfile pins, with no credential and no write access.
-    expect(code).toContain("release-metadata.mjs:/run/release/release-metadata.mjs:ro");
-    expect(code).toMatch(/docker run --rm --network host --read-only --cap-drop ALL/u);
+    // The tag and the release branch, as GitHub's Git holds them; then the history, commits only.
+    expect(code).toContain('release_git "$3" ls-remote "${repository}.git"');
+    expect(code).toContain("--bare --no-tags --single-branch --branch main --filter=tree:0");
+    expect(code).toContain('rev-list --parents -n 1 "${commit}^{commit}"');
+    expect(code).toContain('[[ "$parents" == "${commit} ${base}" ]] || return 3');
+    expect(code).toContain('merge-base --is-ancestor "$base" refs/heads/main');
+    // The release authorization, by the pinned verifier, in the Node image deploy/Dockerfile pins:
+    // unprivileged, with no capability, no credential and the scripts read-only.
+    expect(code).toMatch(
+      /docker run --rm --network "\$RELEASE_HELPER_NETWORK" --read-only --cap-drop ALL \\\n\s+--security-opt no-new-privileges --user 65534:65534/u,
+    );
+    expect(code).toContain('-v "${scripts_directory}:/run/release/scripts:ro"');
+    expect(code).toContain("/run/release/scripts/release-authorization.mjs");
+    // Whether it is a prerelease is the signed manifest's to say, never GitHub's editable flag.
+    expect(code).toContain('release_prerelease="$(field_of "$verified" prerelease)"');
     // Verification, and the comparison with the recorded composition, come before anything is made.
     const install = code.slice(code.indexOf("command_install() {"));
     const verified = install.indexOf("verify_composition");
     expect(verified).toBeGreaterThan(0);
+    expect(install.indexOf("fetch_modules")).toBeGreaterThan(verified);
     expect(install.indexOf("refuse_unintended_upgrade")).toBeGreaterThan(verified);
     expect(install.indexOf("refuse_foreign_directories")).toBeGreaterThan(verified);
     expect(install.indexOf("run_step")).toBeGreaterThan(verified);
@@ -382,6 +415,97 @@ describe("the installer refuses before it needs root", () => {
     const result = await run(["status"]);
     expect(result.code).toBe(1);
     expect(result.output).toContain("INSTANCE is required");
+  });
+});
+
+describe("the installer's releases come from GitHub alone (ADR 0108 §11, §18)", () => {
+  it("accepts a release or module repository only as https://github.com/<owner>/<repository>", async () => {
+    const sha256 = "a".repeat(64);
+    const result = await withInstaller(
+      [
+        'for r in https://github.com/ZayinSoftware/Ekklesia https://github.com/a.b/c_d-e; do valid_github_repository "$r" || echo "refused? $r"; done',
+        'for r in http://github.com/a/b https://github.com/a/b.git https://git.example.org/a/b https://github.com/a https://github.com/a/b/c https://github.com/a/.. https://github.com/./b "https://github.com/a/b " https://github.com:443/a/b https://user@github.com/a/b https://api.github.com/a/b; do valid_github_repository "$r" && echo "accepted? $r"; done',
+        `pin="example 0.1.0 any https://github.com/ZayinSoftware/Signage ${sha256}"`,
+        'valid_module_pin "$pin" || echo "refused? pin"',
+        'valid_module_pin "$pin prerelease" || echo "refused? prerelease pin"',
+        'valid_module_pin "${pin/github.com/git.example.org}" && echo "accepted? another server"',
+        'valid_module_pin "${pin/Signage /Signage.git }" && echo "accepted? .git"',
+        "valid_answer RELEASE_REPOSITORY https://git.example.org/a/b || true",
+        "echo done",
+      ].join("\n"),
+    );
+    expect(result).toEqual({
+      code: 0,
+      output:
+        "RELEASE_REPOSITORY must be a repository on GitHub, https://github.com/<owner>/<repository>: no other release server is trusted.\ndone\n",
+    });
+  });
+
+  it("reports a release helper's refusal as its code and reasons only, never its other output", async () => {
+    const result = await withInstaller(
+      [
+        "refusal_of $'release-authorization: AUTHORIZATION_MISMATCH\\nrelease-authorization: the authorization does not cover example-0.1.2-any.tar.gz'; echo",
+        "refusal_of $'TypeError: boom\\n    at /run/release/scripts/release-authorization.mjs:1:1'; echo",
+        "refusal_of $'release-authorization: RELEASE_NOT_FOUND'; echo",
+      ].join("\n"),
+    );
+    expect(result).toEqual({
+      code: 0,
+      output:
+        "AUTHORIZATION_MISMATCH: the authorization does not cover example-0.1.2-any.tar.gz\nFAILED\nRELEASE_NOT_FOUND\n",
+    });
+  });
+
+  it("ships its release helpers on the host's network, and the verifier with Sigstore's own trust root", async () => {
+    // The installer test changes exactly these two lines in its own copy, and nothing else
+    // (scripts/lib/installer-github.ts): the shipped installer never names a trust root of its own.
+    const source = await installer();
+    expect(source.match(/^readonly RELEASE_HELPER_NETWORK=host$/gmu)).toHaveLength(1);
+    expect(source).not.toContain("custom-trusted-root");
+    const helper = await readFile(
+      path.join(repositoryRoot, "deploy", "scripts", "release-authorization.mjs"),
+      "utf8",
+    );
+    expect(helper).not.toContain("custom-trusted-root");
+    expect(helper.match(/"--format",\s*"json",/gu)).toHaveLength(1);
+    await expect(
+      readFile(path.join(repositoryRoot, "deploy", "scripts", "test-trusted-root.jsonl")),
+    ).rejects.toThrow();
+  });
+
+  it("pins a release identity for every repository in the reviewed module catalog", async () => {
+    const { SIGNERS } = await import("../deploy/scripts/release-authorization.mjs");
+    const firstParty = (
+      await readFile(path.join(repositoryRoot, ".github", "first-party-modules.txt"), "utf8")
+    )
+      .split("\n")
+      .filter((line) => line.trim() !== "" && !line.startsWith("#"));
+    const catalog = (await readFile(path.join(repositoryRoot, "deploy", "module-catalog"), "utf8"))
+      .split("\n")
+      .filter((line) => line.trim() !== "" && !line.startsWith("#"));
+    expect(catalog.length).toBeGreaterThan(0);
+    for (const line of catalog) {
+      const [, repository] = line.split(" ");
+      const name = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/u.exec(repository ?? "")?.[1];
+      expect(name, line).toBeDefined();
+      expect(Object.hasOwn(SIGNERS, name as string), line).toBe(true);
+      expect(firstParty, line).toContain(name);
+    }
+  });
+
+  it("keeps the verifier and its trust state with the installation, once its directories exist", async () => {
+    const code = await installerCode();
+    const directories = code.slice(code.indexOf("    directories)"));
+    expect(directories.indexOf("keep_release_verification")).toBeGreaterThan(
+      directories.indexOf("claim_hostnames"),
+    );
+    const keep = code.slice(
+      code.indexOf("keep_release_verification() {"),
+      code.indexOf("release_check() {"),
+    );
+    expect(keep).toContain('install -d -m 700 -o root -g root -- "$kept"');
+    expect(keep).toContain('chown -R --no-dereference 65534:65534 -- "$kept/.${part}.incoming"');
+    expect(keep).toContain('mv -T -- "$kept/.${part}.incoming" "$kept/$part"');
   });
 });
 
@@ -759,27 +883,6 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
 });
 
 describe("the installer's networking checks, with Docker and the host stubbed (ADR 0104)", () => {
-  /** Runs a script with the installer's functions loaded (its final `main "$@"` dropped). */
-  async function withInstaller(script: string): Promise<{ code: number; output: string }> {
-    const work = await mkdtemp(path.join(tmpdir(), "ekklesia-networking-"));
-    const functions = path.join(work, "installer.sh");
-    const lines = (await installer()).split("\n");
-    while (lines.at(-1) === "") lines.pop();
-    expect(lines.at(-1)).toBe('main "$@"');
-    await writeFile(functions, `${lines.slice(0, -1).join("\n")}\n`);
-    try {
-      const { stdout, stderr } = await execFileAsync(
-        "bash",
-        ["-c", `source ${JSON.stringify(functions)}\nWORK=${JSON.stringify(work)}\n${script}`],
-        { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
-      );
-      return { code: 0, output: stdout + stderr };
-    } catch (error) {
-      const failure = error as { code?: number; stdout?: string; stderr?: string };
-      return { code: failure.code ?? 1, output: (failure.stdout ?? "") + (failure.stderr ?? "") };
-    }
-  }
-
   it("tells private addresses from public ones", async () => {
     const result = await withInstaller(
       [

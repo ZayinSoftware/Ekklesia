@@ -195,17 +195,35 @@ archive. A new version is a reviewed change to `main`, here and in `release-auth
 | Linux Arm64 | `gh_2.105.0_linux_arm64.tar.gz` | `b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02` |
 
 ```bash
-node deploy/scripts/release-authorization.mjs acquire gh.tar.gz
-node deploy/scripts/release-authorization.mjs verify --verifier gh.tar.gz \
+node deploy/scripts/release-authorization.mjs acquire <verifier directory> [<CA file>]
+node deploy/scripts/release-authorization.mjs verify --verifier <archive> \
   --trust-state <directory kept between runs> --repository ZayinSoftware/Ekklesia \
   --version 0.2.11 --manifest ekklesia-release-manifest.json \
   --bundle ekklesia-release-authorization.sigstore.json [--asset <file the caller uses>]...
+node deploy/scripts/release-authorization.mjs release --verifier <archive> \
+  --trust-state <directory kept between runs> --repository ZayinSoftware/Ekklesia \
+  --version 0.2.11 --out <new, empty directory> [--ca <CA file>] [--asset <release asset>]...
 ```
 
-`acquire` downloads this machine's archive from the GitHub CLI's release, through GitHub's fixed
-release origins only (§11), and keeps it only if its SHA-256 is the pinned one. `verify` checks the
-archive against its pin again before every use, unpacks it into a private directory, and runs it
-with `--bundle`, so no GitHub sign-in is used. Every item must hold, or it refuses:
+`acquire` keeps this machine's archive in the verifier directory. One already there is kept if its
+SHA-256 is the pinned one; otherwise it is downloaded from the GitHub CLI's release, through GitHub's
+fixed release origins only (§11), and moved into place only if its SHA-256 is the pinned one. It
+prints the archive's file name. `verify` checks the archive against its pin again before every use,
+unpacks it into a private directory, and runs it with `--bundle`, so no GitHub sign-in is used.
+
+`release` is what the installer runs, for Core and for a first-party module alike. It reads the
+release from `https://api.github.com/repos/<repository>/releases/tags/v<version>`, anonymously, at
+most 1 MiB, and refuses it unless it is published and immutable, with the manifest, the bundle and
+each named asset listed exactly once, uploaded, with GitHub's SHA-256 and within its limit (1 MiB
+for the manifest, the bundle's own, 256 MiB for an asset). A draft is invisible to it, and GitHub's
+editable pre-release flag is never read. It downloads each file only from
+`https://github.com/<repository>/releases/download/v<version>/<file>`, following one redirect to
+GitHub's asset hosts, into the output directory, and refuses a file whose SHA-256 is not the one
+GitHub listed. Then it runs `verify` on them, and prints the same lines with an `asset=<name>
+<SHA-256>` line for each named asset. A stale or failed read is refused, never retried. `--ca`
+replaces the system's CAs, for a GitHub reached through a private CA; verification stays on.
+
+Every item must hold, or `verify` refuses:
 
 1. **Signature.** gh verifies the bundle against Sigstore's public-good trust root: the certificate
    chain and its certificate timestamp, the transparency log entry and its signed time, and the
@@ -235,7 +253,11 @@ tag, commit, base commit, classification, manifest SHA-256 and the signing run) 
 caller still checks what only it can: that the tag, the release branch and its checkout name the
 release commit, whose only parent is the base commit, in `main`'s history. On a refusal it prints
 `release-authorization: <CODE>` and the reasons, never a path or gh's own output, and exits 1 (64 for
-a usage error).
+a usage error). `release` refuses as `verify` does, and with `RELEASE_NOT_FOUND`,
+`RELEASE_IS_DRAFT`, `RELEASE_NOT_IMMUTABLE`, `ASSET_MISSING`, `ASSET_DUPLICATED`,
+`ASSET_INCOMPLETE`, `ASSET_UNDIGESTED`, `TOO_LARGE`, `ASSET_DIGEST_MISMATCH`,
+`TLS_VERIFICATION_FAILED` or `RATE_LIMITED` for the release it read, each naming the asset where
+there is one.
 
 **Its trust root** is Sigstore's public-good root. The pinned gh embeds the bootstrap root, so that
 root is authenticated by the archive's SHA-256. gh renews it through TUF from
@@ -247,7 +269,8 @@ be verified refuses (`TRUST_ROOT_UNAVAILABLE`). There is no option to supply ano
 check or name another identity.
 
 The verifier is never code from the release it verifies: the installed release's copy checks an
-upgrade, and a first install uses the copy and pins the installation guide gives.
+upgrade, and a first install uses the copy and pins the installation guide gives
+([deploy/README.md, "Before a first install"](../../deploy/README.md#before-a-first-install)).
 `pnpm test:release-authorization` proves it with the real pinned gh against bundles signed by a test
 Sigstore instance, which only the test's own copy of the verifier trusts; the shipped verifier is
 shown to refuse the same bundles.

@@ -62,6 +62,23 @@ export type { Origins } from "./rest.ts";
 export type Role = keyof Origins;
 const ROLES: readonly Role[] = ["api", "uploads", "web", "objects", "actions"];
 
+/** GitHub's own host names, and the host each serves: for `FakeGitHubOptions.githubHostNames`. */
+export const GITHUB_HOST_NAMES: Readonly<Record<string, Role>> = Object.freeze({
+  "api.github.com": "api",
+  "uploads.github.com": "uploads",
+  "github.com": "web",
+  "objects.githubusercontent.com": "objects",
+  "release-assets.githubusercontent.com": "objects",
+  "token.actions.githubusercontent.com": "actions",
+});
+const GITHUB_ORIGINS: Origins = Object.freeze({
+  api: "https://api.github.com",
+  uploads: "https://uploads.github.com",
+  web: "https://github.com",
+  objects: "https://release-assets.githubusercontent.com",
+  actions: "https://token.actions.githubusercontent.com",
+});
+
 export type Fault =
   /** Answer with this status and a GitHub-shaped body, without doing anything. */
   | { readonly kind: "status"; readonly status: number; readonly message?: string }
@@ -128,6 +145,13 @@ export interface FakeGitHubOptions {
   readonly root?: string;
   /** Serve HTTPS with this key and certificate instead of HTTP. */
   readonly tls?: { readonly key: string | Buffer; readonly cert: string | Buffer };
+  /**
+   * Serve every host on this one listener instead, under GitHub's own host names, told apart by the
+   * request's Host header (`GITHUB_HOST_NAMES`): for a client that reaches GitHub only by its real
+   * names, through a name resolution and a CA the test controls (the installer's tests, ADR 0108
+   * §15). Needs `tls`, whose certificate must name every one of them.
+   */
+  readonly githubHostNames?: { readonly address: string; readonly port: number };
 }
 
 /** The control methods reachable over `/_fake/control/<method>`. */
@@ -236,7 +260,27 @@ export class FakeGitHub {
 
   async start(): Promise<Origins> {
     const origins: Partial<Record<Role, string>> = {};
-    for (const role of ROLES) {
+    const named = this.#options.githubHostNames;
+    if (named !== undefined) {
+      const tls = this.#options.tls;
+      if (tls === undefined) throw new Error("GitHub's host names need TLS");
+      const server = createHttpsServer({ key: tls.key, cert: tls.cert }, (request, response) => {
+        const host = (request.headers.host ?? "").replace(/:443$/u, "").toLowerCase();
+        const role = Object.hasOwn(GITHUB_HOST_NAMES, host) ? GITHUB_HOST_NAMES[host] : undefined;
+        if (role === undefined) {
+          response.writeHead(421).end();
+          return;
+        }
+        this.#handle(role, request, response).catch(() => {
+          if (!response.headersSent) response.writeHead(500);
+          response.end();
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(named.port, named.address, resolve));
+      this.#servers.set("api", server);
+      Object.assign(origins, GITHUB_ORIGINS);
+    }
+    for (const role of named === undefined ? ROLES : []) {
       const handler = (request: IncomingMessage, response: ServerResponse) => {
         this.#handle(role, request, response).catch(() => {
           if (!response.headersSent) response.writeHead(500);

@@ -9,11 +9,12 @@
 #   sudo deploy/ekklesia-install confirm storage-encryption [--instance NAME] --location ID --by NAME --how TEXT
 #
 # It installs one of two compositions (ADR 0102 §4), chosen by COMPOSITION:
-#   - release: a published release, from a clean checkout of its commit. Before anything is made, the
-#     release server (never a local git reference) must show the tag v<version> and the branch
-#     release/v<version> at that commit, and a published, non-draft release whose package-train
-#     manifest names it. A prerelease needs PRERELEASE=yes. Releases are not independently signed:
-#     trust ends at the release server and its TLS (#204);
+#   - release: a published release, from a clean checkout of its commit. Before anything is made, its
+#     release authorization must verify (ADR 0108 §18): a published, immutable release on GitHub whose
+#     manifest, signed through Sigstore by the repository's own release workflow on main, names that
+#     commit; GitHub's Git (never a local reference) must show the tag v<version> and the branch
+#     release/v<version> at it, and its only parent must be the base commit, in main's history. A
+#     prerelease, as its signed manifest says, needs PRERELEASE=yes;
 #   - development: a DEVELOPMENT BUILD of a development line's checkout, never a release, labelled
 #     `org.ekklesia.build=development`; Doctor reports it as such. A release commit is refused here.
 # Either image is built locally from exactly the commit (`git archive`), in a buildx builder whose
@@ -28,8 +29,10 @@
 #     (storage-encryption.sh, read-only, and storage-encryption-report.sh, which builds the report);
 #   - the image's own commands, through Compose (migrations, Doctor);
 #   - Compose itself, on a copy of this checkout's compose.yaml and pg_hba.conf;
-#   - for a release, `git ls-remote` against the release server, and scripts/release-metadata.mjs in
-#     the Node image deploy/Dockerfile pins, which reads the release and its manifest;
+#   - for a release or a first module, `git ls-remote` and a fetch of commits only from GitHub, and
+#     scripts/release-authorization.mjs in the Node image deploy/Dockerfile pins, which reads the
+#     release from GitHub's fixed origins and verifies its release authorization with the pinned
+#     verifier, the GitHub CLI's `gh attestation verify`;
 #   - writing its own files: the instance's env files, Compose settings, record and installation
 #     report.
 #
@@ -293,14 +296,20 @@ valid_root() {
     [[ "/$value/" != */../* && "/$value/" != */./* ]]
 }
 
+# valid_github_repository <address>: a repository on GitHub, the only server releases come from (ADR
+# 0108 §11): exactly https://github.com/<owner>/<repository>.
+valid_github_repository() {
+  [[ "$1" =~ ^https://github\.com/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$ ]] &&
+    [[ "$1" != */. && "$1" != */.. && "$1" != */./* && "$1" != */../* && "$1" != *.git ]]
+}
+
 # valid_module_pin <pin>: <id> <version> <target> <repository> <sha256> [prerelease].
 valid_module_pin() {
   local id version target repository sha256 flag extra
   read -r id version target repository sha256 flag extra <<<"$1"
   [[ "$id" =~ ^[a-z][a-z0-9-]{0,63}$ && "$version" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(-[0-9A-Za-z.]{1,40})?$ &&
-    "$target" =~ ^[a-z0-9][a-z0-9-]{0,63}$ &&
-    "$repository" =~ ^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$ &&
-    "$sha256" =~ ^[0-9a-f]{64}$ && (-z "$flag" || "$flag" == prerelease) && -z "$extra" ]]
+    "$target" =~ ^[a-z0-9][a-z0-9-]{0,63}$ && "$sha256" =~ ^[0-9a-f]{64}$ &&
+    (-z "$flag" || "$flag" == prerelease) && -z "$extra" ]] && valid_github_repository "$repository"
 }
 
 # valid_answer <key> <value>: says why not, without repeating the value.
@@ -399,8 +408,8 @@ valid_answer() {
     }
     ;;
   RELEASE_REPOSITORY)
-    [[ "$value" =~ ^https://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$ ]] || {
-      echo "RELEASE_REPOSITORY must be the repository's https address, such as https://git.example.org/owner/repository."
+    valid_github_repository "$value" || {
+      echo "RELEASE_REPOSITORY must be a repository on GitHub, https://github.com/<owner>/<repository>: no other release server is trusted."
       return 1
     }
     ;;
@@ -412,7 +421,7 @@ valid_answer() {
     ;;
   MODULE_[1-9])
     valid_module_pin "$value" || {
-      echo "${key} must be '<module id> <version> <target> <repository https address> <SHA-256 of the package> [prerelease]'."
+      echo "${key} must be '<module id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>> <SHA-256 of the package> [prerelease]'."
       return 1
     }
     ;;
@@ -1779,7 +1788,7 @@ record_content() {
         "$(json_string "$release_version")" "$(json_string "$release_repository")" \
         "$(json_string "$release_manifest_sha256")" "$(as_installed="$(recorded_composition installed-as-prerelease || true)"
           printf '%s' "${as_installed:-null}")"
-      printf '    "note": "A published release, its tag, release branch and package-train manifest verified against the release server over HTTPS. Releases are not independently signed: trust ends at the release server and its TLS (#204).",\n'
+      printf '    "note": "A published, immutable release on GitHub. Its release authorization, signed through Sigstore by the release workflow on main of its repository, verified with the pinned verifier; its manifest, tag, release branch and checkout name its commit, whose only parent is its base commit, in the history of main (ADR 0108 §18).",\n'
     else
       printf '    "note": "A development build of a checkout, not a release (ADR 0102 S1).",\n'
     fi
@@ -2074,13 +2083,19 @@ verify_directories() {
 }
 
 # --- Composition: what is installed, verified before anything is made -----------------------------
-# A release composition (ADR 0102 §4) is a published, non-draft release whose tag, release branch and
-# package-train manifest all name the checkout's own commit, read from the release server, never from
-# local git references. A development composition is a checkout of a development line, labelled as
-# such. Either is resolved and verified before any directory, volume, network or builder exists.
-# Releases are not independently signed: trust ends at the release server and its TLS (#204).
+# A release composition (ADR 0102 §4) is a published, immutable release on GitHub whose release
+# authorization verifies (ADR 0108 §18): signed through Sigstore by its repository's own release
+# workflow on main, for a release manifest whose commit is the checkout's own, as are the tag and the
+# release branch GitHub holds; the release commit's only parent is the base commit the workflow ran
+# from, which is in main's history. A development composition is a checkout of a development line,
+# labelled as such. Either is resolved and verified before any directory, volume, network or builder
+# exists.
 
 readonly DEFAULT_RELEASE_REPOSITORY="https://github.com/ZayinSoftware/Ekklesia"
+# The only server releases come from (ADR 0108 §11): GitHub, read at its fixed origins.
+readonly RELEASE_HOST_PREFIX="https://github.com/"
+# Release helpers run on the host's own network: the view git has.
+readonly RELEASE_HELPER_NETWORK=host
 # How long a run waits for a builder another installation is using: less than any CI job's limit, so
 # a lock that is never released fails with this installer's own message.
 readonly BUILDER_LOCK_WAIT_SECONDS=1200
@@ -2148,36 +2163,193 @@ resolve_composition() {
   set_image_tag
 }
 
-# git, for the release server only: its own configuration ignored (no insteadOf, credential helper or
-# TLS override can apply), HTTPS only, certificates verified, no prompt, bounded in time.
+# git, for GitHub only: its own configuration ignored (no insteadOf, credential helper or TLS override
+# can apply), HTTPS only, certificates verified, no prompt, bounded in time. `ca` is a CA file for it,
+# or empty.
 release_git() {
-  local ca=()
-  [[ -z "$release_ca_file" ]] || ca=(-c "http.sslCAInfo=${release_ca_file}")
+  local ca_file="$1" ca=()
+  shift
+  [[ -z "$ca_file" ]] || ca=(-c "http.sslCAInfo=${ca_file}")
   (cd / && without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
     GIT_ASKPASS= SSH_ASKPASS= timeout 120 git -c credential.helper= -c core.askPass= \
     -c http.sslVerify=true "${ca[@]}" -c protocol.allow=never -c protocol.https.allow=always \
     -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 "$@")
 }
 
-# The release's metadata (scripts/release-metadata.mjs), read in the Node image deploy/Dockerfile
-# already pins by digest, on the host's network: the same view git has. No credential reaches it.
-release_metadata() {
-  local node_image mount=() ca=()
+# release_name <repository URL>: `<owner>/<repository>`, as GitHub and the release authorization name
+# it. Answers and the module catalog only ever hold GitHub's addresses.
+release_name() { printf '%s' "${1#"$RELEASE_HOST_PREFIX"}"; }
+
+# This run's working directory for release reads: beside the configuration root, where the Docker
+# daemon sees the same path (as the Docker probe's is), and removed when the run ends, whatever ends
+# it. One a killed run left is removed first: this run holds the instance's lock. Never called in a
+# subshell, so the directory and its removal belong to the run itself.
+ensure_release_work() {
+  local stale
+  [[ -z "$release_work" ]] || return 0
+  for stale in "${etc_root}/.${instance}.release."*; do
+    if [[ -e "$stale" ]]; then rm -rf -- "$stale"; fi
+  done
+  release_work="$(mktemp -d "${etc_root}/.${instance}.release.XXXXXXXX")" ||
+    die "a working directory for the release check could not be made in ${etc_root}."
+  chmod 711 -- "$release_work"
+  trap remove_run_files EXIT
+}
+
+# helper_directory <name>: a directory of this run's own that only the release helpers' unprivileged
+# user writes.
+helper_directory() {
+  install -d -m 700 -o 65534 -g 65534 -- "$release_work/$1"
+  printf '%s' "$release_work/$1"
+}
+
+remove_run_files() {
+  if [[ -n "$release_work" && -d "$release_work" ]]; then rm -rf -- "$release_work"; fi
+}
+
+# release_helper <docker run options...> -- <arguments...>: deploy/scripts/release-authorization.mjs,
+# in the Node image deploy/Dockerfile pins by digest, on the host's network (the view git has), as an
+# unprivileged user, with no capability, no credential and a read-only root. Its /tmp is its own, for
+# the verifier it unpacks there. It reaches only GitHub's fixed origins and Sigstore's TUF repository
+# (ADR 0108 §11).
+release_helper() {
+  local node_image options=()
   node_image="$(sed -n 's/^FROM \(node:[^[:space:]]*@sha256:[0-9a-f]\{64\}\).*/\1/p' "$checkout/deploy/Dockerfile" | sed -n 1p)"
   [[ "$node_image" == node:*@sha256:* ]] || die "deploy/Dockerfile names no pinned Node image."
-  if [[ -n "$release_ca_file" ]]; then
-    mount=(-v "${release_ca_file}:/run/release/ca.pem:ro")
+  while [[ "$1" != -- ]]; do
+    options+=("$1")
+    shift
+  done
+  shift
+  docker run --rm --network "$RELEASE_HELPER_NETWORK" --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --user 65534:65534 --memory 512m --pids-limit 128 \
+    --tmpfs /tmp:rw,nosuid,nodev,exec,size=192m -v "${scripts_directory}:/run/release/scripts:ro" \
+    "${options[@]}" --entrypoint node "$node_image" /run/release/scripts/release-authorization.mjs "$@"
+}
+
+# refusal_of <output>: a helper's sanitized refusal, `CODE` and its reasons, on one line.
+refusal_of() {
+  local code reasons
+  code="$(printf '%s\n' "$1" | sed -n 's/^release-authorization: \([A-Z_]*\)$/\1/p' | sed -n 1p)"
+  reasons="$(printf '%s\n' "$1" | sed -n 's/^release-authorization: \([^A-Z].*\)$/\1/p' | head -n 5 | paste -sd ';' - | sed 's/;/; /g')"
+  printf '%s%s' "${code:-FAILED}" "${reasons:+: ${reasons}}"
+}
+
+verification_directory() { printf '%s/release-verification' "$state_directory"; }
+
+# The pinned verifier and its trust state (ADR 0108 §18): kept with the installation, so the next run
+# renews Sigstore's trust root from the last one it trusted; before the installation exists, this
+# run's own, kept once its directories do (keep_release_verification). The archive is the GitHub
+# CLI's, downloaded from its own release when it is not kept already, and checked against its pin
+# before every use. Sets `verifier_archive` and `trust_directory`.
+release_verifier() {
+  local kept verifier_directory output ca=() mount=() file
+  [[ -z "$verifier_archive" ]] || return 0
+  ensure_release_work
+  kept="$(verification_directory)"
+  if [[ -d "$kept/verifier" && ! -L "$kept/verifier" && -d "$kept/trust" && ! -L "$kept/trust" ]]; then
+    verifier_directory="$kept/verifier"
+    trust_directory="$kept/trust"
+  else
+    verifier_directory="$(helper_directory verifier)"
+    trust_directory="$(helper_directory trust)"
+  fi
+  if [[ -n "$verifier_ca_file" ]]; then
+    mount=(-v "${verifier_ca_file}:/run/release/ca.pem:ro")
     ca=(/run/release/ca.pem)
   fi
-  docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --user 65534:65534 --memory 256m --pids-limit 64 \
-    -v "${scripts_directory}/release-metadata.mjs:/run/release/release-metadata.mjs:ro" "${mount[@]}" \
-    --entrypoint node "$node_image" /run/release/release-metadata.mjs \
-    "$release_repository" "v${release_version}" "${ca[@]}"
+  output="$(release_helper -v "${verifier_directory}:/run/release/verifier" "${mount[@]}" -- \
+    acquire /run/release/verifier "${ca[@]}" 2>&1)" ||
+    die "the pinned release verifier could not be obtained ($(refusal_of "$output")); nothing was made."
+  file="$(printf '%s\n' "$output" | sed -n 's/^archive=\(gh_[0-9.]*_linux_[a-z0-9]*\.tar\.gz\)$/\1/p')"
+  [[ -n "$file" && -f "$verifier_directory/$file" ]] ||
+    die "the pinned release verifier could not be obtained; nothing was made."
+  verifier_archive="$verifier_directory/$file"
+}
+
+# keep_release_verification: the verifier and its trust state, kept with the installation once its
+# directories exist, when this run verified a release before they did.
+keep_release_verification() {
+  local kept part
+  [[ -n "$verifier_archive" ]] || return 0
+  kept="$(verification_directory)"
+  [[ "$verifier_archive" != "$kept/verifier/"* ]] || return 0
+  [[ -d "$kept" ]] || install -d -m 700 -o root -g root -- "$kept"
+  for part in verifier trust; do
+    [[ ! -e "$kept/$part" ]] || continue
+    if [[ -e "$kept/.${part}.incoming" ]]; then rm -rf -- "${kept:?}/.${part}.incoming"; fi
+    cp -R --no-dereference -- "$release_work/$part" "$kept/.${part}.incoming"
+    chown -R --no-dereference 65534:65534 -- "$kept/.${part}.incoming"
+    chmod 700 -- "$kept/.${part}.incoming"
+    mv -T -- "$kept/.${part}.incoming" "$kept/$part"
+  done
+}
+
+# release_check <repository URL> <version> <CA file or empty> [<asset>...]: reads the published
+# release from GitHub's fixed origins, downloads its manifest, its authorization's bundle and each named
+# asset into a directory of this run's own, and verifies the authorization with the pinned verifier.
+# Sets `checked` to the helper's `name=value` lines, and its directory last as `directory=<path>`; on
+# a refusal, to the sanitized refusal, and fails. Never called in a subshell.
+release_check() {
+  local repository="$1" version="$2" ca_file="$3" out output asset mount=() options=()
+  shift 3
+  release_verifier
+  release_checks=$((release_checks + 1))
+  out="$(helper_directory "release-${release_checks}")"
+  if [[ -n "$ca_file" ]]; then
+    mount=(-v "${ca_file}:/run/release/ca.pem:ro")
+    options=(--ca /run/release/ca.pem)
+  fi
+  for asset in "$@"; do options+=(--asset "$asset"); done
+  checked=""
+  output="$(release_helper -v "$(dirname -- "$verifier_archive"):/run/release/verifier:ro" \
+    -v "${trust_directory}:/run/release/trust" -v "${out}:/run/release/out" "${mount[@]}" -- \
+    release --verifier "/run/release/verifier/$(basename -- "$verifier_archive")" \
+    --trust-state /run/release/trust --repository "$(release_name "$repository")" --version "$version" \
+    --out /run/release/out "${options[@]}" 2>&1)" || {
+    checked="$(refusal_of "$output")"
+    return 1
+  }
+  checked="$(printf '%s\n' "$output" | grep -E '^(authorization|repository|version|tag|commit|base|prerelease|manifest-sha256|run|asset)=')"
+  checked+=$'\n'"directory=${out}"
+}
+
+# field_of <lines> <name>: one `name=value` line's value.
+field_of() { printf '%s\n' "$1" | KEY="$2" awk -F= '$1 == ENVIRON["KEY"] { print substr($0, length($1) + 2); exit }'; }
+
+# release_refs <repository URL> <tag> <CA file or empty>: `<tag commit> <branch commit>` as GitHub's
+# Git holds them, the tag peeled; either is `-` when it does not exist.
+release_refs() {
+  local repository="$1" tag="$2" refs tag_commit branch_commit
+  refs="$(release_git "$3" ls-remote "${repository}.git" "refs/tags/${tag}" "refs/tags/${tag}^{}" \
+    "refs/heads/release/${tag}")" || return 1
+  tag_commit="$(printf '%s\n' "$refs" | TAG="$tag" awk -F'\t' '$2 == "refs/tags/" ENVIRON["TAG"] "^{}" { peeled = $1 }
+    $2 == "refs/tags/" ENVIRON["TAG"] { direct = $1 } END { print (peeled != "" ? peeled : direct) }')"
+  branch_commit="$(printf '%s\n' "$refs" | TAG="$tag" awk -F'\t' '$2 == "refs/heads/release/" ENVIRON["TAG"] { print $1 }')"
+  printf '%s %s\n' "${tag_commit:--}" "${branch_commit:--}"
+}
+
+# release_history <repository URL> <tag> <commit> <base> <CA file or empty>: the release commit's only
+# parent is the base commit, and the base commit is in main's history, as Git reads them from GitHub
+# (ADR 0108 §18, item 5). Fetches commits only, never a tree or a file, into a bare repository of this
+# run's own, and runs nothing it fetched. Fails with 2 when they cannot be read, 3 when the parent is
+# not the base, and 4 when the base is not in main's history.
+release_history() {
+  local repository="$1" tag="$2" commit="$3" base="$4" ca_file="$5" git_dir parents
+  ensure_release_work
+  release_checks=$((release_checks + 1))
+  git_dir="${release_work}/history-${release_checks}"
+  release_git "$ca_file" clone --quiet --bare --no-tags --single-branch --branch main --filter=tree:0 \
+    "${repository}.git" "$git_dir" >/dev/null 2>&1 || return 2
+  release_git "$ca_file" -C "$git_dir" fetch --quiet --no-tags origin "+refs/tags/${tag}:refs/tags/${tag}" \
+    >/dev/null 2>&1 || return 2
+  parents="$(git -C "$git_dir" rev-list --parents -n 1 "${commit}^{commit}" 2>/dev/null)" || return 2
+  [[ "$parents" == "${commit} ${base}" ]] || return 3
+  git -C "$git_dir" merge-base --is-ancestor "$base" refs/heads/main 2>/dev/null || return 4
 }
 
 verify_composition() {
-  local files_version refs tag_commit branch_commit metadata value tag="v${release_version}"
+  local files_version refs tag_commit branch_commit verified status tag="v${release_version}"
   files_version="$(checkout_version)" || die "the checkout's package.json states no version."
   if [[ "$composition_kind" == development ]]; then
     [[ "$files_version" == *-development ]] ||
@@ -2186,42 +2358,46 @@ verify_composition() {
   fi
   [[ "$files_version" == "$release_version" ]] ||
     die "the checkout's files state version ${files_version}, not ${release_version}: check out the release's commit."
-  say "Verifying release ${release_version} against ${release_repository}: its tag, its release branch and its package-train manifest."
-  refs="$(release_git ls-remote "${release_repository}.git" "refs/tags/${tag}" "refs/tags/${tag}^{}" \
-    "refs/heads/release/${tag}")" ||
+  say "Verifying release ${release_version} from ${release_repository}: its release authorization, its tag, its release branch, and its base on main."
+  refs="$(release_refs "$release_repository" "$tag" "$release_ca_file")" ||
     die "the release repository could not be read over verified HTTPS; nothing was made."
-  tag_commit="$(printf '%s\n' "$refs" | TAG="$tag" awk -F'\t' '$2 == "refs/tags/" ENVIRON["TAG"] "^{}" { peeled = $1 }
-    $2 == "refs/tags/" ENVIRON["TAG"] { direct = $1 } END { print (peeled != "" ? peeled : direct) }')"
-  branch_commit="$(printf '%s\n' "$refs" | TAG="$tag" awk -F'\t' '$2 == "refs/heads/release/" ENVIRON["TAG"] { print $1 }')"
-  [[ -n "$tag_commit" ]] || die "the release repository has no tag ${tag}; nothing was made."
+  read -r tag_commit branch_commit <<<"$refs"
+  [[ "$tag_commit" != - ]] || die "the release repository has no tag ${tag}; nothing was made."
   [[ "$tag_commit" == "$source_revision" ]] ||
     die "the release repository's tag ${tag} names commit ${tag_commit}, not the checkout's ${source_revision}; nothing was made."
   [[ "$branch_commit" == "$source_revision" ]] ||
     die "the release repository's branch release/${tag} does not name the checkout's commit ${source_revision}; nothing was made."
-  metadata="$(release_metadata 2>&1)" || {
-    value="$(printf '%s\n' "$metadata" | sed -n 's/^release-metadata: \([A-Z_]*\)$/\1/p' | sed -n 1p)"
-    case "$value" in
-    RELEASE_NOT_FOUND) die "no published release ${tag} exists (a draft is never installable); nothing was made." ;;
-    RELEASE_IS_DRAFT) die "release ${tag} is a draft, which is never installable; nothing was made." ;;
-    TLS_VERIFICATION_FAILED) die "the release server's certificate could not be verified; nothing was made." ;;
-    *) die "release ${tag}'s metadata could not be read or was refused (${value:-FAILED}); nothing was made." ;;
+  verifier_ca_file="$release_ca_file"
+  release_check "$release_repository" "$release_version" "$release_ca_file" || {
+    case "$checked" in
+    RELEASE_NOT_FOUND*) die "no published release ${tag} exists (a draft is never installable); nothing was made." ;;
+    RELEASE_NOT_IMMUTABLE*) die "release ${tag} is not immutable yet: a release is installable only once GitHub has published it and locked it. If it was published moments ago, run the installer again later; nothing was made." ;;
+    TLS_VERIFICATION_FAILED*) die "GitHub's certificate could not be verified; nothing was made." ;;
+    *) die "release ${tag} was refused: its release authorization did not verify (${checked}). Nothing was made." ;;
     esac
   }
-  meta() { printf '%s\n' "$metadata" | KEY="$1" awk -F= '$1 == ENVIRON["KEY"] { print substr($0, length($1) + 2) }'; }
-  [[ "$(meta draft)" == false ]] || die "release ${tag} is a draft, which is never installable; nothing was made."
-  release_prerelease="$(meta prerelease)"
+  verified="$checked"
+  [[ "$(field_of "$verified" authorization)" == verified && "$(field_of "$verified" version)" == "$release_version" ]] ||
+    die "release ${tag}'s authorization was not verified; nothing was made."
+  [[ "$(field_of "$verified" commit)" == "$source_revision" ]] ||
+    die "release ${tag}'s verified manifest names another commit than the checkout's; nothing was made."
+  # The classification is the signed manifest's, never GitHub's editable flag (ADR 0108 §19).
+  release_prerelease="$(field_of "$verified" prerelease)"
   if [[ "$release_prerelease" == true && "${answers[PRERELEASE]}" != yes ]]; then
-    die "release ${tag} is a prerelease: installing it needs PRERELEASE=yes; nothing was made."
+    die "release ${tag} is a prerelease, as its signed release manifest says: installing it needs PRERELEASE=yes; nothing was made."
   fi
-  [[ "$(meta manifest-version)" == "$release_version" ]] ||
-    die "release ${tag}'s package-train manifest is for another version; nothing was made."
-  [[ "$(meta manifest-revision)" == "$source_revision" ]] ||
-    die "release ${tag}'s package-train manifest names another commit than the checkout's; nothing was made."
-  [[ "$(meta manifest-modified)" == false ]] ||
-    die "release ${tag}'s package-train manifest says it was built from modified source; nothing was made."
-  release_manifest_sha256="$(meta manifest-sha256)"
+  release_manifest_sha256="$(field_of "$verified" manifest-sha256)"
   [[ "$release_manifest_sha256" =~ ^[0-9a-f]{64}$ ]] || die "release ${tag}'s manifest digest is missing; nothing was made."
-  say "Release ${release_version} verified: tag, branch and manifest name commit ${source_revision}$([[ "$release_prerelease" == true ]] && printf ', a prerelease'). Releases are not independently signed: trust ends at the release server and its TLS."
+  release_base="$(field_of "$verified" base)"
+  status=0
+  release_history "$release_repository" "$tag" "$source_revision" "$release_base" "$release_ca_file" || status=$?
+  case "$status" in
+  0) ;;
+  3) die "release ${tag}'s commit ${source_revision} does not have the base commit ${release_base} as its only parent; nothing was made." ;;
+  4) die "release ${tag}'s base commit ${release_base} is not in main's history on GitHub; nothing was made." ;;
+  *) die "release ${tag}'s history could not be read from GitHub over verified HTTPS; nothing was made." ;;
+  esac
+  say "Release ${release_version} verified: its release authorization was signed by $(field_of "$verified" repository)'s release workflow on main (run $(field_of "$verified" run)), and its manifest, tag, release branch and checkout name commit ${source_revision}, whose only parent, ${release_base}, is in main's history$([[ "$release_prerelease" == true ]] && printf '; a prerelease')."
 }
 
 # Refuses any other composition than the one recorded: that would be an upgrade (S9). Its identity is
@@ -2479,6 +2655,16 @@ verify_image() {
 
 module_pins=()
 module_downloads=""
+# Release reads (verify_composition, fetch_modules): this run's working directory, how many checks it
+# made, the pinned verifier and its trust state, and the last check's lines.
+release_work=""
+release_checks=0
+module_ca_file=""
+verifier_archive=""
+verifier_ca_file=""
+trust_directory=""
+release_base=""
+checked=""
 
 modules_file() { printf '%s/modules' "$etc_directory"; }
 
@@ -2511,62 +2697,64 @@ resolve_modules() {
   done
 }
 
-# module_helper <metadata|download> <pin>: scripts/module-package.mjs in the pinned Node image, on the
-# host's network, with no credential, read-only.
-module_helper() {
-  local mode="$1" id version target repository node_image mount=() ca=()
-  read -r id version target repository _ <<<"$2"
-  node_image="$(sed -n 's/^FROM \(node:[^[:space:]]*@sha256:[0-9a-f]\{64\}\).*/\1/p' "$checkout/deploy/Dockerfile" | sed -n 1p)"
-  [[ "$node_image" == node:*@sha256:* ]] || die "deploy/Dockerfile names no pinned Node image."
-  if [[ -n "${answers[MODULE_CA_FILE]+set}" ]]; then
-    mount=(-v "${answers[MODULE_CA_FILE]}:/run/release/ca.pem:ro")
-    ca=(/run/release/ca.pem)
-  fi
-  docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --user 65534:65534 --memory 256m --pids-limit 64 \
-    -v "${scripts_directory}/release-metadata.mjs:/run/release/release-metadata.mjs:ro" \
-    -v "${scripts_directory}/module-package.mjs:/run/release/module-package.mjs:ro" "${mount[@]}" \
-    --entrypoint node "$node_image" /run/release/module-package.mjs "$mode" \
-    "$repository" "v${version}" "${id}-${version}-${target}.tar.gz" "${ca[@]}"
-}
-
-# Before anything is made: each pinned package, fetched and checked against its pin's SHA-256.
+# Before anything is made: each pinned package, from its module's published, immutable release on
+# GitHub, whose release authorization verifies (ADR 0108 §18): signed by that module's own release
+# workflow on its main, and covering the package. Whether it is a prerelease is its signed manifest's
+# to say. The release's tag and branch name the verified commit, whose only parent is its base, in its
+# main's history. The package's SHA-256 must be the operator's pin as well.
 fetch_modules() {
-  local pin id version target sha256 flag file metadata value
+  local pin id version target repository sha256 flag file tag verified refs tag_commit branch_commit commit base status
   ((${#module_pins[@]} > 0)) || return 0
   # A step done needs no package: its modules are installed, and verified where they are.
   [[ -z "$(step_recorded_inputs modules 2>/dev/null || true)" ]] || return 0
   if [[ -n "${answers[MODULE_CA_FILE]+set}" ]]; then
     answer MODULE_CA_FILE ""
     [[ -f "${answers[MODULE_CA_FILE]}" && -r "${answers[MODULE_CA_FILE]}" ]] || die "MODULE_CA_FILE cannot be read."
+    module_ca_file="${answers[MODULE_CA_FILE]}"
   fi
-  module_downloads="$(mktemp -d)"
-  chmod 755 "$module_downloads"
-  trap remove_module_downloads EXIT
+  [[ -n "$verifier_ca_file" ]] || verifier_ca_file="$module_ca_file"
+  ensure_release_work
+  module_downloads="${release_work}/modules"
+  install -d -m 755 -o root -g root -- "$module_downloads"
   for pin in "${module_pins[@]}"; do
-    read -r id version target _ sha256 flag <<<"$pin"
+    read -r id version target repository sha256 flag <<<"$pin"
     file="${id}-${version}-${target}.tar.gz"
-    say "Fetching module ${id} ${version} (${target}) from its release, and checking it against its pinned SHA-256."
-    metadata="$(module_helper metadata "$pin" 2>&1)" || {
-      value="$(printf '%s\n' "$metadata" | sed -n 's/^module-package: \([A-Z_]*\)$/\1/p' | sed -n 1p)"
-      die "module ${id} ${version}'s release could not be read or was refused (${value:-FAILED}); a draft is never installable. Nothing was made."
+    tag="v${version}"
+    say "Fetching module ${id} ${version} (${target}) from its release: its release authorization verified, then its pinned SHA-256 checked."
+    release_check "$repository" "$version" "$module_ca_file" "$file" || {
+      case "$checked" in
+      RELEASE_NOT_FOUND*) die "module ${id} has no published release ${tag} (a draft is never installable); nothing was made." ;;
+      RELEASE_NOT_IMMUTABLE*) die "module ${id}'s release ${tag} is not immutable yet: a release is installable only once GitHub has published it and locked it. Nothing was made." ;;
+      TLS_VERIFICATION_FAILED*) die "module ${id} ${version}'s release could not be read: GitHub's certificate could not be verified. Nothing was made." ;;
+      *) die "module ${id} ${version}'s release was refused: its release authorization did not verify (${checked}). Nothing was made." ;;
+      esac
     }
-    if [[ "$(printf '%s\n' "$metadata" | sed -n 's/^prerelease=//p')" == true && "$flag" != prerelease ]]; then
-      die "module ${id} ${version} is a prerelease: installing it needs 'prerelease' at the end of its pin. Nothing was made."
+    verified="$checked"
+    [[ "$(field_of "$verified" authorization)" == verified && "$(field_of "$verified" version)" == "$version" ]] ||
+      die "module ${id} ${version}'s release authorization was not verified; nothing was made."
+    if [[ "$(field_of "$verified" prerelease)" == true && "$flag" != prerelease ]]; then
+      die "module ${id} ${version} is a prerelease, as its signed release manifest says: installing it needs 'prerelease' at the end of its pin. Nothing was made."
     fi
-    module_helper download "$pin" >"$module_downloads/$file" 2>"$module_downloads/$file.error" || {
-      value="$(sed -n 's/^module-package: \([A-Z_]*\)$/\1/p' "$module_downloads/$file.error" | sed -n 1p)"
-      die "module ${id} ${version}'s package could not be downloaded (${value:-FAILED}); nothing was made."
-    }
+    commit="$(field_of "$verified" commit)"
+    base="$(field_of "$verified" base)"
+    refs="$(release_refs "$repository" "$tag" "$module_ca_file")" ||
+      die "module ${id}'s repository could not be read over verified HTTPS; nothing was made."
+    read -r tag_commit branch_commit <<<"$refs"
+    [[ "$tag_commit" == "$commit" && "$branch_commit" == "$commit" ]] ||
+      die "module ${id}'s tag ${tag} and branch release/${tag} do not both name its verified release commit ${commit}; nothing was made."
+    status=0
+    release_history "$repository" "$tag" "$commit" "$base" "$module_ca_file" || status=$?
+    case "$status" in
+    0) ;;
+    3) die "module ${id} ${version}'s release commit does not have its base commit ${base} as its only parent; nothing was made." ;;
+    4) die "module ${id} ${version}'s base commit ${base} is not in its main's history on GitHub; nothing was made." ;;
+    *) die "module ${id} ${version}'s history could not be read from GitHub over verified HTTPS; nothing was made." ;;
+    esac
+    install -m 644 -o root -g root -- "$(field_of "$verified" directory)/$file" "$module_downloads/$file"
     [[ "$(sha256sum -- "$module_downloads/$file" | awk '{ print $1 }')" == "$sha256" ]] ||
       die "module ${id} ${version}'s package does not have its pinned SHA-256; nothing was opened or made."
-    chmod 644 "$module_downloads/$file"
+    say "    Module ${id} ${version} verified: its release authorization was signed by $(field_of "$verified" repository)'s release workflow on main (run $(field_of "$verified" run))$([[ "$(field_of "$verified" prerelease)" == true ]] && printf '; a prerelease')."
   done
-}
-
-# The downloads live only for this run, whatever ends it.
-remove_module_downloads() {
-  if [[ -n "$module_downloads" && -d "$module_downloads" ]]; then rm -rf -- "$module_downloads"; fi
 }
 
 inputs_modules() { printf '%s\n' "${module_pins[@]}" | digest_of; }
@@ -3889,6 +4077,7 @@ command_install() {
       run_step "$step" "creating ${etc_directory} and ${state_directory}"
       write_first_use
       claim_hostnames
+      keep_release_verification
       ;;
     image) run_step "$step" "the development image" ;;
     modules) run_step "$step" "first modules ($((${#module_pins[@]})) pinned), verified by the image's own verifier" ;;

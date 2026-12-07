@@ -11,9 +11,12 @@ export declare const GITHUB_HOSTED: "github-hosted";
 export declare const PUBLIC_GOOD_ORGANIZATION: "sigstore.dev";
 export declare const SIGSTORE_TUF_HOST: "tuf-repo-cdn.sigstore.dev";
 export declare const RELEASE_MANIFEST_FORMAT: 1;
+export declare const RELEASE_MANIFEST_NAME: "ekklesia-release-manifest.json";
+export declare const AUTHORIZATION_BUNDLE_NAME: "ekklesia-release-authorization.sigstore.json";
 export declare const LIMITS: Readonly<{
   manifestBytes: number;
   bundleBytes: number;
+  assetBytes: number;
   verifierOutputBytes: number;
   verifierArchiveBytes: number;
   verifierMs: number;
@@ -138,6 +141,10 @@ export declare function acquireVerifier(
   out: string,
   options?: Readonly<{ ca?: string | Buffer }>,
 ): Promise<VerifierArchive>;
+export declare function ensureVerifier(
+  directory: string,
+  options?: Readonly<{ ca?: string | Buffer }>,
+): Promise<VerifierArchive>;
 export declare function parseVerifyArguments(argv: readonly string[]): {
   assets: string[];
   verifierArchive: string;
@@ -146,4 +153,28 @@ export declare function parseVerifyArguments(argv: readonly string[]): {
   version: string;
   manifestPath: string;
   bundlePath: string;
+};
+export interface FetchedRelease extends VerifiedRelease {
+  readonly assets: readonly NamedDigest[];
+}
+export declare function fetchRelease(
+  options: Readonly<{
+    verifierArchive: string;
+    trustState: string;
+    repository: string;
+    version: string;
+    out: string;
+    ca?: string | Buffer;
+    assets?: readonly string[];
+    deadlineMs?: number;
+  }>,
+): Promise<FetchedRelease>;
+export declare function parseReleaseArguments(argv: readonly string[]): {
+  assets: string[];
+  verifierArchive: string;
+  trustState: string;
+  repository: string;
+  version: string;
+  out: string;
+  ca?: string;
 };
