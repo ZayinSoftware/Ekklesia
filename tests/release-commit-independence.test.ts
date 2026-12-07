@@ -37,6 +37,9 @@ const FILES = [
   "vitest.config.ts",
   "tsconfig.json",
   "deploy/README.md",
+  // The release authorization's one definition, which the release tool signs and verifies (R5a).
+  "deploy/scripts/release-authorization.mjs",
+  "deploy/scripts/github-release.mjs",
   "packages/contracts/src/versions.ts",
 ];
 
