@@ -3182,6 +3182,36 @@ damaged_material() {
   done
 }
 
+# restored_trust_problems: for a restore (ADR 0112 §7; S8 runs it once the configuration directory is
+# back): what of the installation's restored trust is not whole, one line each, nothing when it is. The
+# installation CA must be there with its key, and every server certificate must be for its key, chain
+# to that CA, and be for its names. An expired or nearly expired one is not a problem: renewal handles
+# it. A restore that finds any never makes new trust silently: it stops, and the operator restores the
+# files, or re-establishes trust through the attended rotation (ca-rotate). Backups keep every file of
+# it: nothing in <ETC_ROOT>/<instance>/tls/ or routing/routing.* is ever excluded.
+restored_trust_problems() {
+  local line state reason name
+  line="$(authority_check)" || line="damaged unreadable-certificate"
+  read -r state reason _ <<<"$line"
+  case "$state" in
+  valid) ;;
+  keyless) printf "the installation CA's key (ca.key) was not restored: no certificate can be renewed\n" ;;
+  *)
+    printf 'the installation CA was not restored whole (%s)\n' "$reason"
+    return 0
+    ;;
+  esac
+  for name in $(internal_leaves); do
+    line="$(leaf_check "$name")" || line="damaged unreadable-certificate"
+    read -r state reason _ <<<"$line"
+    case "${state}:${reason}" in
+    damaged:* | due:key-mismatch | due:untrusted | due:issuer | due:names)
+      printf "%s's certificate was not restored whole (%s)\n" "$name" "$reason"
+      ;;
+    esac
+  done
+}
+
 # renew_due_certificates: every leaf checked, and each one due renewed. The routing service's is issued
 # again when missing or damaged too: it is never part of any setting, and the CA is its only trust.
 renew_due_certificates() {

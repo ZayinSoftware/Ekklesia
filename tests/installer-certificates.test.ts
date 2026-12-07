@@ -38,7 +38,10 @@ function bash(script: string, env: Record<string, string> = {}): Promise<Run> {
     execFile(
       "bash",
       ["-c", script],
-      { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env }, maxBuffer: 16 * 1024 * 1024 },
+      {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
+        maxBuffer: 16 * 1024 * 1024,
+      },
       (error, stdout, stderr) => {
         const failure = error as (Error & { code?: number; signal?: string }) | null;
         resolve({
@@ -549,6 +552,33 @@ describe("the installer's renewal: expired certificates (#126) and ones due", ()
     expect(await installation.calls()).toEqual([
       "restart routing",
       "verify routing against tls/ca.crt",
+    ]);
+  });
+});
+
+describe("the installer's trust after a restore (ADR 0112 §7)", () => {
+  it("finds restored trust whole, expired certificates included, and names what was not restored", async () => {
+    const installation = await Installation.create("other");
+    const output = await installation.ok(`${PLANT}
+      mkdir -p "$(routing_directory)"
+      renew_due_certificates >/dev/null
+      ${plantLeaf(installation.tls, "postgres", -400, -1)}
+      echo "[$(restored_trust_problems)]"
+      cp "$etc_directory/tls/object-storage.key" "$etc_directory/tls/postgres.key"
+      rm "$(routing_directory)/routing.crt"
+      restored_trust_problems
+      mv "$etc_directory/tls/ca.key" "$WORK/ca.key.offline"
+      restored_trust_problems
+      openssl ecparam -name prime256v1 -genkey -noout -out "$etc_directory/tls/ca.key"
+      restored_trust_problems`);
+    expect(output.trim().split("\n")).toEqual([
+      "[]",
+      "postgres's certificate was not restored whole (key-mismatch)",
+      "routing's certificate was not restored whole (missing-certificate)",
+      "the installation CA's key (ca.key) was not restored: no certificate can be renewed",
+      "postgres's certificate was not restored whole (key-mismatch)",
+      "routing's certificate was not restored whole (missing-certificate)",
+      "the installation CA was not restored whole (key-mismatch)",
     ]);
   });
 });
