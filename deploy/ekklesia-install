@@ -5379,7 +5379,7 @@ backup_run() {
   [[ "$database" =~ ^[0-9a-f]{64}$ && "$entries" =~ ^[1-9][0-9]*$ ]] ||
     die "the database's snapshot could not be read back (run ${run})."
   say "Backup run ${run}: object storage, configuration and module storage."
-  install -d -m 700 -o 1000 -g 1000 -- "$staging/objects"
+  ensure_directory 700 1000:1000 "$staging/objects"
   compose --profile backup run --rm --no-deps -T --volume "$staging/objects:/export" "$BACKUP_EXPORT_SERVICE" ||
     die "object storage could not be exported through the backup's read-only identity (run ${run})."
   chown -R root:root -- "$staging/objects"
@@ -5469,7 +5469,7 @@ backup_now() {
       note "removed the staging a crashed run left behind: ${leftover}."
       printf '%s' "$leftover" >"${result}.leftover"
     fi
-    install -d -m 700 -o root -g root -- "${staging_root}/${run}"
+    ensure_directory 700 root:root "${staging_root}/${run}"
     backup_run "$run" "$started" "${staging_root}/${run}" "$result"
   )
   status=$?
