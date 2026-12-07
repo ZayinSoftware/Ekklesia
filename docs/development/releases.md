@@ -5,8 +5,10 @@
 > ([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)) as
 > far as it is built: the release tool speaks GitHub's release API and npm's staged publishing, with
 > the release App's token, the `release` environment, the pinned npm and the read-only `verify` job.
-> The release attestations and their verifier land in later changes, and the maintainer enables
-> publishing only after that. Versions continue from the releases
+> The `authorize` job that signs each release's authorization lands in a later change, and the
+> maintainer enables publishing only after that. The authorization's verifier is built
+> ([below](#verifying-a-release-authorization)); the installer requires it from a later change.
+> Versions continue from the releases
 > made on Gitea, recorded in `.github/earlier-releases.txt`, which the release tool reads; the first
 > release is 0.2.11, and the 0.3.0 gates are unchanged.
 
@@ -124,6 +126,152 @@ option A). A new run of a recorded release seals
 its own manifest; while the release is a draft it replaces the earlier run's only when both describe
 exactly the same release (version, commits, classification, files, packages and images), and is
 refused otherwise.
+
+### The release authorization
+
+A release is authentic only when its workflow's `authorize` job signed its **release authorization**
+([ADR 0108 §18](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md),
+§19 requirement 4), after `verify` passed. It is the only statement an installer, and the
+module-ranges gate for a first-party module, accepts as the authority for a release. npm's
+provenance, GitHub's build provenance and GitHub's own release attestation are refused in its place.
+[`deploy/scripts/release-authorization.mjs`](../../deploy/scripts/release-authorization.mjs) is its
+one definition: `authorize` builds it with `authorizationStatement`, and every verifier checks it
+with `verifyReleaseAuthorization`.
+
+- It is an in-toto v1 statement of the predicate type
+  `https://github.com/ZayinSoftware/Ekklesia/release-authorization/v1`, used for nothing else. It is
+  signed through Sigstore's public-good instance with the `authorize` job's GitHub Actions identity
+  and recorded in its transparency log. The release carries the Sigstore bundle as an asset, so
+  verifying it needs no GitHub sign-in.
+- Its **subjects** are the release manifest and every other release asset it covers, each by name and
+  SHA-256, and never the bundle itself.
+- Its **predicate**:
+
+```json
+{
+  "releaseAuthorization": 1,
+  "repository": "ZayinSoftware/Ekklesia",
+  "version": "0.2.11",
+  "tag": "v0.2.11",
+  "commit": "<release commit>",
+  "base": "<base commit>",
+  "prerelease": false,
+  "manifest": { "name": "ekklesia-release-manifest.json", "sha256": "<hex>" },
+  "assets": [{ "name": "SHA256SUMS", "sha256": "<hex>" }],
+  "packages": [
+    {
+      "name": "@ekklesia/contracts",
+      "version": "0.2.11",
+      "integrity": "sha512-<base64>",
+      "provenance": { "bundleSha256": "<hex>", "transparencyLogIndex": "<index>" }
+    }
+  ],
+  "verification": [
+    { "check": "published-bytes", "result": "pass" },
+    { "check": "npm-provenance", "result": "pass" },
+    { "check": "npm-audit-signatures", "result": "pass" }
+  ],
+  "run": { "id": "<run id>", "attempt": "<attempt>" }
+}
+```
+
+| Field | What it binds |
+| --- | --- |
+| `repository`, `version`, `tag`, `commit`, `base`, `prerelease` | The release, exactly as its manifest states it: the composition and the pre-release classification |
+| `manifest` | The release manifest, by name and SHA-256 |
+| `assets` | Every other asset the authorization covers, by name and SHA-256, sorted by name: each asset the manifest seals, and the evidence files. Never the manifest or the bundle |
+| `packages` | The publication evidence: the manifest's packages in its order, each with the SHA-256 of its npm provenance bundle and that bundle's transparency log index ([Provenance verification](#provenance-verification)). For Ekklesia, exactly the nine public packages (ADR 0053), each once |
+| `verification` | Every `verify` result, each once, by name. All must be `pass`, and every check the repository requires must be there (below) |
+| `run` | The run that signed it, which its certificate also names |
+
+A first-party module's release authorization has the same type and predicate, and its signer
+identity tells them apart: its own repository's `release.yml` on its `main`. Its release manifest
+carries the fields the verifier reads, with the same meaning as Core's: `releaseManifest`,
+`repository`, `version`, `tag`, `commit`, `base`, `prerelease`, `assets`, `packages` and `main`. It
+publishes nothing to npm, so its `packages` must be empty, and `verification` names its own checks.
+
+The checks each repository's authorization must record, each a pass, are pinned in the verifier
+with its identity. A repository whose checks are not defined there authorizes nothing.
+
+| Repository | Required checks |
+| --- | --- |
+| `ZayinSoftware/Ekklesia` | `published-bytes` (npm serves the sealed bytes), `npm-provenance` (each package's provenance, [Provenance verification](#provenance-verification)), `npm-audit-signatures` |
+| `ZayinSoftware/Signage` | `release-commit` (its pull request gate, on the release commit), `module-package` (the package validates and names the version and release commit), `integration` (installed and run in the pinned Ekklesia), `corresponding-source` (built and verified), `published-bytes` (the draft holds exactly the sealed files) |
+
+Signage's release workflow records these when it signs its own authorization (ADR 0108 §14).
+Renaming one is a change to every installer that verifies Signage, so a check is only ever added.
+
+### Verifying a release authorization
+
+The verifier is the GitHub CLI's `gh attestation verify`, one pinned version (ADR 0108 §18, D16).
+Each archive is pinned by SHA-256, taken from that release's checksums file and checked against the
+archive. A new version is a reviewed change to `main`, here and in `release-authorization.mjs`:
+
+| Platform | Archive | SHA-256 |
+| --- | --- | --- |
+| Linux x86-64 | `gh_2.105.0_linux_amd64.tar.gz` | `79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f` |
+| Linux Arm64 | `gh_2.105.0_linux_arm64.tar.gz` | `b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02` |
+
+```bash
+node deploy/scripts/release-authorization.mjs acquire gh.tar.gz
+node deploy/scripts/release-authorization.mjs verify --verifier gh.tar.gz \
+  --trust-state <directory kept between runs> --repository ZayinSoftware/Ekklesia \
+  --version 0.2.11 --manifest ekklesia-release-manifest.json \
+  --bundle ekklesia-release-authorization.sigstore.json [--asset <file the caller uses>]...
+```
+
+`acquire` downloads this machine's archive from the GitHub CLI's release, through GitHub's fixed
+release origins only (§11), and keeps it only if its SHA-256 is the pinned one. `verify` checks the
+archive against its pin again before every use, unpacks it into a private directory, and runs it
+with `--bundle`, so no GitHub sign-in is used. Every item must hold, or it refuses:
+
+1. **Signature.** gh verifies the bundle against Sigstore's public-good trust root: the certificate
+   chain and its certificate timestamp, the transparency log entry and its signed time, and the
+   statement's signature. The certificate must be issued by Sigstore's public-good authority, and
+   its time must come from the transparency log.
+2. **Signer.** From the certificate gh verified, never from the predicate: issuer
+   `https://token.actions.githubusercontent.com`; signer and build workflow
+   `<repository>/.github/workflows/release.yml@refs/heads/main`, both at the manifest's base commit;
+   source repository by name and by its numeric repository and owner IDs; source ref
+   `refs/heads/main` and source commit equal to the base commit; trigger `workflow_dispatch`; a
+   GitHub-hosted runner; and a run of that repository. gh checks most of them by its flags, and the
+   verifier checks the rest. The repositories and their IDs are pinned in the verifier: Ekklesia
+   and each module in [`.github/first-party-modules.txt`](../../.github/first-party-modules.txt).
+3. **Statement.** gh accepts only the release authorization's predicate type, and only a statement
+   whose subjects include the manifest's SHA-256. The subjects must be exactly the manifest and the
+   assets the predicate lists.
+4. **Agreement.** The predicate must agree with the verified manifest: the same version, tag,
+   commits, classification and manifest digest; every asset the manifest seals, at the same SHA-256;
+   exactly the packages the repository publishes, each once (Ekklesia's nine, none for a module),
+   each with its provenance; every `verify` result a pass, with every check the repository requires
+   present (above); and the run its certificate names. Every file the caller uses (`--asset`) must be listed at the
+   SHA-256 it read. The manifest must be for the requested version, and record `main`'s protection
+   and CI evidence.
+
+The manifest and the bundle are each read once, and gh verifies a private copy of those bytes, so
+what was judged is what was verified. On success it prints what the verified release is
+(`name=value` lines: the repository, version, tag, commit, base commit, classification, manifest
+SHA-256 and the signing run, then `asset=<name> <SHA-256>` for each file the caller uses, as it was
+verified) and exits 0. A caller uses a file only with that SHA-256. A
+caller still checks what only it can: that the tag, the release branch and its checkout name the
+release commit, whose only parent is the base commit, in `main`'s history. On a refusal it prints
+`release-authorization: <CODE>` and the reasons, never a path or gh's own output, and exits 1 (64 for
+a usage error).
+
+**Its trust root** is Sigstore's public-good root. The pinned gh embeds the bootstrap root, so that
+root is authenticated by the archive's SHA-256. gh renews it through TUF from
+`tuf-repo-cdn.sigstore.dev`, where each new root must be signed by a threshold of the previous root's
+keys and expired metadata is refused, into `--trust-state`. Keep that directory with the
+installation, so the next run renews from the last trusted root. gh reaches no other host: every
+other connection it would open goes to a proxy that does not exist. A renewal that fails or cannot
+be verified refuses (`TRUST_ROOT_UNAVAILABLE`). There is no option to supply another root, skip a
+check or name another identity.
+
+The verifier is never code from the release it verifies: the installed release's copy checks an
+upgrade, and a first install uses the copy and pins the installation guide gives.
+`pnpm test:release-authorization` proves it with the real pinned gh against bundles signed by a test
+Sigstore instance, which only the test's own copy of the verifier trusts; the shipped verifier is
+shown to refuse the same bundles.
 
 ### Where versions come from
 

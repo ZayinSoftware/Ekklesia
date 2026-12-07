@@ -31,3 +31,5 @@
 /deploy/ekklesia-install @jpeet1218
 /deploy/scripts/release-metadata.mjs @jpeet1218
 /deploy/scripts/module-package.mjs @jpeet1218
+/deploy/scripts/release-authorization.mjs @jpeet1218
+/deploy/scripts/github-release.mjs @jpeet1218
