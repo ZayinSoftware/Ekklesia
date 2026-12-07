@@ -53,6 +53,14 @@
 #      complete run's dump into a disposable PostgreSQL of its own, as the owner role between two
 #      provisionings, finds the migration plan against it empty, records it, and leaves nothing: no
 #      container, volume, network or data, and the installation's own database as it was.
+#  10. a quiesced backup (slice S6c): the installation's real API and audit worker are stopped for the
+#      run, which names the audit checkpoint it was taken at, and the same containers start again,
+#      healthy;
+#  11. attended pruning (decision B4, slice S6c): with R typed and the instance's name confirmed,
+#      restic on the data repository directly on the share removes every run but the newest complete
+#      one, whole, and the incomplete ones, prunes and checks; a snapshot that belongs to no run is
+#      left, the anchors and keys repositories are untouched, an unconfirmed prune or R′ in place of R
+#      removes nothing, and R reaches neither the output nor the server's log.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -682,6 +690,76 @@ data snapshots --json --tag "ekklesia-run=${quiesced_run}" |
   fail "the quiesced run's snapshots are not tagged with its kind."
 umount -- "$work/read-only"
 pass "a quiesced backup stops the API and the audit worker, takes the run, names the audit checkpoint it was taken at, and starts the same containers again, healthy"
+
+# 11. Attended pruning (ADR 0102 §11, decision B4; slice S6c). The data repository holds this
+# computer's complete runs of sections 7, 8 and 10, any parts section 8's failed run left, and section
+# 5's snapshot, which belongs to no run. Retention is set to one day, no weeks or months, so the plan
+# keeps section 10's quiesced run alone, whatever the clock says.
+prune_status="$work/ekklesia-backup-share/service/backup-prune-status"
+sed -i 's/^keep-daily=.*/keep-daily=1/; s/^keep-weekly=.*/keep-weekly=0/; s/^keep-monthly=.*/keep-monthly=0/' \
+  "$work/etc/service/backup/schedule"
+grep -qx 'keep-daily=1' "$work/etc/service/backup/schedule" || fail "the schedule records no retention."
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+before="$(data snapshots --json)"
+umount -- "$work/read-only"
+runs_of() {
+  jq '[.[] | (.tags // []) as $t | ($t[] | select(startswith("ekklesia-run=")) | ltrimstr("ekklesia-run=")) as $r |
+    {run: $r, part: ([$t[] | select(startswith("ekklesia-part=")) | ltrimstr("ekklesia-part=")] | .[0])}] |
+    group_by(.run) | map({run: .[0].run, parts: (map(.part) | unique | length)})'
+}
+older="$(runs_of <<<"$before" | jq --arg keep "$quiesced_run" '[.[] | select(.parts == 3 and .run != $keep)] | length')"
+incomplete="$(runs_of <<<"$before" | jq '[.[] | select(.parts < 3)] | length')"
+unowned="$(jq '[.[] | select((.tags // []) | any(startswith("ekklesia-run=")) | not)] | length' <<<"$before")"
+((older >= 2 && unowned >= 1)) || fail "the repository does not hold the runs this section prunes: ${before}"
+protected() {
+  docker exec "${servers[0]}" sh -c 'cd /srv/backups/ekklesia-backups && find church-server-anchors church-server-keys -type f | sort | xargs sha256sum'
+}
+protected_before="$(protected)"
+prune_attended='exec {operator_input}<"$work/prune-typed"; recovery_attended() { :; }; recovery_terminal_path="$work/prune-terminal"'
+prune() { installer service //127.0.0.1/backups "${prune_attended}; command_maintenance_prune" 2>&1; }
+count_now() {
+  mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+    fail "the share could not be mounted read-only by hand."
+  data snapshots --json | jq length
+  umount -- "$work/read-only"
+}
+
+# R′ in place of R, and a plan not confirmed: nothing is removed.
+printf '%s\n' "${values[1]}" service >"$work/prune-typed"
+output="$(prune)" && fail "a prune with R′ in place of R succeeded."
+[[ "$output" == *"R does not open the data repository on the share; nothing was pruned."* ]] ||
+  fail "a prune with R′ was refused for another reason: ${output}"
+printf '%s\n' "${values[0]}" no >"$work/prune-typed"
+output="$(prune)" && fail "a prune that was not confirmed succeeded."
+[[ "$output" == *"not confirmed; nothing was removed."* && "$output" == *"${quiesced_run}  daily"* ]] ||
+  fail "an unconfirmed prune did not show its plan and stop: ${output}"
+[[ "$(count_now)" == "$(jq length <<<"$before")" && ! -e "$prune_status" ]] || fail "a prune that was not confirmed removed something."
+pass "a prune with R′ in place of R, or not confirmed, removes nothing"
+
+# R, typed as a record shows it (groups of five, here in lowercase), and the instance's name.
+printf '%s\n' "$(printf '%s' "${values[0]}" | tr '[:upper:]' '[:lower:]' | sed 's/...../&-/g; s/-$//')" service >"$work/prune-typed"
+output="$(prune)" || fail "the prune failed: ${output}"
+[[ "$output" == *"Pruned: 1 complete run(s) kept, ${older} older and ${incomplete} incomplete removed, and the data repository checked."* ]] ||
+  fail "the prune did not say what it removed: ${output}"
+grep -qx 'kept=1' "$prune_status" && grep -qx "removed=${older}" "$prune_status" && grep -qx "incomplete=${incomplete}" "$prune_status" ||
+  fail "the prune is not recorded: $(cat "$prune_status")"
+[[ ! -e "$work/ekklesia-backup-share/service/backup-prune/work" ]] || fail "the prune left its work directory behind."
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+after="$(data snapshots --json)"
+[[ "$(runs_of <<<"$after" | jq -c 'map(.run)')" == "[\"${quiesced_run}\"]" &&
+  "$(runs_of <<<"$after" | jq '.[0].parts')" == 3 ]] || fail "the prune did not leave the newest complete run alone, whole: ${after}"
+[[ "$(jq '[.[] | select((.tags // []) | any(startswith("ekklesia-run=")) | not)] | length' <<<"$after")" == "$unowned" ]] ||
+  fail "the prune removed a snapshot that belongs to no run."
+data dump "$(sed -n 's/^manifest=//p' "$status_file")" /manifest.json >/dev/null || fail "the kept run's manifest cannot be read."
+umount -- "$work/read-only"
+[[ "$(protected)" == "$protected_before" ]] || fail "the prune changed the anchors or keys repository."
+server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
+for value in "${values[0]}" "$(printf '%s' "${values[0]}" | tr '[:upper:]' '[:lower:]')"; do
+  [[ "$output" != *"$value"* && "$(docker logs "$server" 2>&1)" != *"$value"* ]] || fail "R reached the prune's output or the server's log."
+done
+pass "with R and the instance's name, a prune keeps the newest complete run, removes the others and the incomplete ones whole, prunes and checks, and leaves what belongs to no run and the anchors and keys repositories as they were"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do
