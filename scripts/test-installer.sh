@@ -1343,7 +1343,8 @@ t_signal() {
         [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$status" 2>/dev/null)" = "$1" ] || continue
         candidate="${status#/proc/}"
         candidate="${candidate%/status}"
-        [ "$(cat "/proc/${candidate}/comm" 2>/dev/null)" = node ] && pid="$candidate"
+        # Node names its main thread MainThread: the command line names the program.
+        [ "$(tr '"'\\000'"' '"'\\n'"' <"/proc/${candidate}/cmdline" 2>/dev/null | head -n 1)" = node ] && pid="$candidate"
       done
     fi
     [ -n "$pid" ] && kill "-$2" "$pid"' signal "$(docker inspect --format '{{.State.Pid}}' "$(t_container "$1")")" "$2" "${3:-}" ||
