@@ -102,8 +102,15 @@
     same and split origins, host names of their own, and explicit public exposure;
   - part 2a adds the installation's own routing service and `PROXY=other`, a proxy on the host
     reaching it over a group-only Unix socket;
-  - part 2b (an existing Cloudflare Tunnel), S3b (the managed proxy, with ACME) and S3c (a tunnel
-    provisioned through Cloudflare's API, ADR 0109) follow.
+  - part 2b adds `PROXY=tunnel` with `TUNNEL=existing`
+    ([ADR 0113](../architecture/decisions/0113-existing-cloudflare-tunnel-c1.md)): a tunnel made in
+    Cloudflare's dashboard, connected by its token file, reaching the routing service over HTTPS
+    verified against the installation CA, through ADR 0109's exposure gate, guard and lease, and
+    opened only at the final `publish` step, after Doctor and the initial owner. Local
+    `tunnel-remove` and `tunnel-provision` close it and replace its token; Cloudflare is never
+    called;
+  - the remote proxy (part 2c), S3b (the managed proxy, with ACME) and S3c (a tunnel provisioned
+    through Cloudflare's API, ADR 0109) follow.
 
   **Slice S10, storage encryption, is complete,** each part with `main`'s CI passing at its merge:
   - S10a, the check, judged on a real kernel by the required check `storage-encryption` (PR #87,
