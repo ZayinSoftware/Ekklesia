@@ -1724,7 +1724,8 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   of unfinished releases (never a draft), the state a version is in (fresh, resumable, recorded, or
   refused), the release commit being exactly the version edit, the sealed release
   manifest, recording the draft, branch and tag before npm (concurrently, and with a ruleset that
-  would stop it), the staging evidence kept in the draft, finalizing to an immutable release, the
+  would stop it), the staging evidence kept in the draft and used again only at the SHA-256 the
+  earlier run's summary states (never one swapped in, nor one removed), finalizing to an immutable release, the
   module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
   command the workflow runs, whatever its variables), an `unavailable` record refused until the
   tooling can verify authorizations, no credential sent off GitHub's API hosts, and the workflow's
@@ -1736,7 +1737,9 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   disposable Verdaccio, with the real npm 11.21.3 (`tests/release.integration.ts`). It proves that
   a push to `main` is refused, every refusal and a dry run change nothing, a credential that cannot
   write leaves nothing behind, the first publication with the stage-only token survives an
-  interrupted stage and a new job (resuming from the evidence in the draft), the release is published
+  interrupted stage and a new job (resuming from the evidence in the draft, only at the SHA-256 the
+  earlier run's summary states: a draft copy with one stage ID swapped stages nothing and gets no
+  SHA-256 in the summary), the release is published
   immutable only after the maintainer's approval, a lost run is finished by a new one from the
   recorded commit with trusted publishing and the notes a maintainer wrote, an unresolved version
   stops every other one (a deleted draft changes nothing) until the maintainer's record on `main`

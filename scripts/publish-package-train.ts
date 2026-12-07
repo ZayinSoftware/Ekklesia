@@ -1485,6 +1485,7 @@ const VALUE_OPTIONS = Object.freeze({
   "--auth": "auth",
   "--classification": "classification",
   "--evidence": "evidence",
+  "--evidence-sha256": "evidenceSha256",
   "--interval-seconds": "intervalSeconds",
   "--manifest-sha256": "manifestSha256",
   "--npm-cli": "npmCli",
@@ -1507,7 +1508,16 @@ const FLAG_OPTIONS = Object.freeze({
 const PHASE_OPTIONS: Readonly<Record<Phase, readonly string[]>> = Object.freeze({
   await: ["evidence", "out", "timeoutSeconds", "intervalSeconds", "stagingTag"],
   promote: ["auth", "classification", "deprecatePlaceholders", "npmCli", "out"],
-  stage: ["auth", "evidence", "restage", "npmCli", "out", "stagingTag", "noProvenance"],
+  stage: [
+    "auth",
+    "evidence",
+    "evidenceSha256",
+    "restage",
+    "npmCli",
+    "out",
+    "stagingTag",
+    "noProvenance",
+  ],
   status: ["out"],
   verify: ["out"],
 });
@@ -1521,7 +1531,7 @@ const COMMON_OPTIONS = [
 ];
 
 const USAGE = `Usage: node scripts/publish-package-train.ts <${PHASES.join("|")}> --release <directory> --registry <url> --version <version> [--revision <commit>] [--manifest-sha256 <hex>] [phase options]
-  stage    --auth token|oidc --out <evidence> [--evidence <earlier evidence>] [--restage <name,...>] [--npm-cli <npm-cli.js>]
+  stage    --auth token|oidc --out <evidence> [--evidence <earlier evidence> --evidence-sha256 <its SHA-256 from the earlier run's summary>] [--restage <name,...>] [--npm-cli <npm-cli.js>]
   await    --evidence <evidence> --out <evidence> [--timeout-seconds <n>] [--interval-seconds <n>]
   verify   --out <publication record>
   promote  --auth token|oidc --classification release|prerelease --out <promotion record> [--deprecate-placeholders] [--npm-cli <npm-cli.js>]
@@ -1589,6 +1599,17 @@ export function parsePublishArguments(argv: readonly string[]): {
   if (flags.noProvenance === true && flags.allowHttp !== true) {
     throw new PublicationError("INVALID_OPTIONS", USAGE);
   }
+  // Earlier evidence comes from a draft that anyone with Write can change, so `stage` takes it only
+  // with the SHA-256 the earlier run's summary states for it, and that only with the evidence.
+  if (
+    phase === "stage" &&
+    (values.evidence === undefined) !== (values.evidenceSha256 === undefined)
+  ) {
+    throw new PublicationError("INVALID_OPTIONS", USAGE);
+  }
+  if (values.evidenceSha256 !== undefined && !/^[0-9a-f]{64}$/u.test(values.evidenceSha256)) {
+    throw new PublicationError("INVALID_OPTIONS", USAGE);
+  }
   return { flags, phase, values };
 }
 
@@ -1613,10 +1634,23 @@ async function main(argv: readonly string[]): Promise<number> {
       values.auth === "token"
         ? { kind: "token", token: process.env[STAGE_TOKEN_VARIABLE] ?? "" }
         : { kind: "oidc" };
-    const readEvidence = async (): Promise<unknown> => {
+    /** The evidence file, only as the bytes `expectedSha256` names when it is given. */
+    const readEvidence = async (expectedSha256?: string): Promise<unknown> => {
       if (values.evidence === undefined) return undefined;
+      const bytes = await readFile(values.evidence).catch(() => {
+        throw new PublicationError("INVALID_EVIDENCE", "The evidence file is not readable JSON.");
+      });
+      if (
+        expectedSha256 !== undefined &&
+        createHash("sha256").update(bytes).digest("hex") !== expectedSha256
+      ) {
+        throw new PublicationError(
+          "INVALID_EVIDENCE",
+          "The earlier evidence is not the one the earlier run kept: its SHA-256 is not the one given. Nothing was staged.",
+        );
+      }
       try {
-        return JSON.parse(await readFile(values.evidence, "utf8"));
+        return JSON.parse(bytes.toString("utf8"));
       } catch {
         throw new PublicationError("INVALID_EVIDENCE", "The evidence file is not readable JSON.");
       }
@@ -1637,7 +1671,9 @@ async function main(argv: readonly string[]): Promise<number> {
           ...(values.restage === undefined
             ? {}
             : { restage: values.restage.split(",").filter((name) => name !== "") }),
-          ...(values.evidence === undefined ? {} : { evidence: await readEvidence() }),
+          ...(values.evidence === undefined
+            ? {}
+            : { evidence: await readEvidence(values.evidenceSha256) }),
         });
         await save(evidence);
         const staged = evidence.packages.filter((entry) => entry.state === "staged").length;
