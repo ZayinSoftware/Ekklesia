@@ -676,6 +676,29 @@ describe("the installer's renewal: failed renewal", () => {
     expect(await installation.calls()).toEqual([]);
   });
 
+  it("restarts the audit worker after the database, so it takes its claims again at once", async () => {
+    const installation = await Installation.create();
+    const output = await installation.ok(`
+      eval "$(sed -n '/^restart_service() {/,/^}/p' "$WORK/installer.sh")"
+      compose() { record "compose $*"; }
+      wait_healthy() { record "healthy $*"; }
+      restart_service postgres && echo postgres-restarted
+      restart_service object-storage && echo object-storage-restarted
+      touch "$WORK/fake/stopped-audit"
+      restart_service postgres && echo postgres-alone`);
+    expect(output).toBe("postgres-restarted\nobject-storage-restarted\npostgres-alone\n");
+    expect(await installation.calls()).toEqual([
+      "compose restart --timeout 30 postgres",
+      "healthy postgres",
+      "compose restart --timeout 30 audit",
+      "healthy audit",
+      "compose restart --timeout 30 object-storage",
+      "healthy object-storage",
+      "compose restart --timeout 30 postgres",
+      "healthy postgres",
+    ]);
+  });
+
   it("restarts nothing and reports nothing for a service that is not running", async () => {
     const installation = await Installation.create();
     await installation.fake("stopped-postgres");
