@@ -7,6 +7,13 @@
 # Cloudflare dashboard: each hostname's service is `https://proxy:443` with the matching origin
 # server name and TLS verification left on (deploy/README.md, "Cloudflare Tunnel").
 #
+# The token is read from a file alone (ADR 0104 §7-§8, ADR 0113 §7): `token` in
+# EKKLESIA_TUNNEL_TOKEN_DIR (default /etc/ekklesia/tunnel), root's and the connector's group's (65532),
+# mode 0440, in a directory of the same owner and group, mode 0750, so only root and the connector's
+# user read it. The directory is mounted, never the file, so a token replaced by rename is the one read.
+# Nothing goes in the environment: cloudflared lets TUNNEL_TOKEN (and --token) take precedence over
+# --token-file, so no TUNNEL_* variable is ever set here.
+#
 # The connector has a fixed address on `edge`. The Caddyfile trusts a client-address header
 # (CF-Connecting-IP) only from that address, so no other peer can choose its own client address.
 
@@ -19,10 +26,16 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # The image's entrypoint is `cloudflared --no-autoupdate`; the token comes from TUNNEL_TOKEN.
-    command: ["tunnel", "run"]
-    env_file:
-      - ${EKKLESIA_ENV_DIR:-/etc/ekklesia}/tunnel.env
+    # The image's entrypoint is `cloudflared --no-autoupdate`. Its metrics server would listen on every
+    # address by default: it is kept on the container's loopback.
+    command: ["tunnel", "--metrics", "127.0.0.1:20241", "run", "--token-file", "/run/ekklesia-tunnel/token"]
+    volumes:
+      - type: bind
+        source: ${EKKLESIA_TUNNEL_TOKEN_DIR:-/etc/ekklesia/tunnel}
+        target: /run/ekklesia-tunnel
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       edge:
         ipv4_address: ${EKKLESIA_TUNNEL_ADDRESS:-10.249.250.253}

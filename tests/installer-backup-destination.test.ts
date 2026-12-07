@@ -71,7 +71,7 @@ class Installation {
         'is-enabled) [[ -e "$WORK/enabled" ]] ;;',
         'restart) : >"$WORK/mountinfo"; [[ ! -e "$WORK/fake/mount-fails" ]] || exit 1; cat "$WORK/fake/mountline" >"$WORK/mountinfo" ;;',
         'stop) [[ -e "$WORK/fake/stuck" ]] || : >"$WORK/mountinfo" ;;',
-        'disable) rm -f "$WORK/enabled"; [[ -e "$WORK/fake/stuck" ]] || : >"$WORK/mountinfo" ;;',
+        'disable) [[ ! -e "$WORK/fake/disable-fails" ]] || exit 1; rm -f "$WORK/enabled"; [[ -e "$WORK/fake/stuck" ]] || : >"$WORK/mountinfo" ;;',
         // What systemd loads for a unit: the file in its directory, unless the test says another
         // file (an fstab line's generated unit) or drop-ins.
         "show)",
@@ -597,6 +597,46 @@ describe("what this installation did not make", () => {
     expect(await local.changes()).toEqual([]);
   });
 
+  it("voids the report's encrypted reading when a configured destination is found not as it made it", async () => {
+    for (const kind of [
+      "another share mounted there",
+      "drop-ins added",
+      "its unit replaced",
+    ] as const) {
+      const installation = await Installation.create();
+      expect((await installation.run(STEP)).code, kind).toBe(0);
+      expect((await installation.report()).backups?.transport, kind).toMatchObject({
+        state: "encrypted",
+      });
+      await rm(path.join(installation.work, "systemctl-calls"));
+      if (kind === "another share mounted there") {
+        await installation.mounted("//elsewhere.example.org/other");
+      } else if (kind === "drop-ins added") {
+        await installation.fake("dropins", "/etc/systemd/system/backup.mount.d/override.conf\n");
+      } else {
+        await writeFile(
+          (await installation.unit()).file,
+          "[Mount]\nWhat=//elsewhere.example.org/other\n",
+        );
+      }
+      const mounted = await installation.read("mountinfo");
+      const result = await installation.run(STEP);
+      expect(result.code, kind).not.toBe(0);
+      // The report no longer says what an earlier run read; the record's line follows it.
+      expect((await installation.report()).backups?.transport, kind).toBeUndefined();
+      expect(
+        ((await installation.record()).backups as Record<string, unknown>).transport,
+        kind,
+      ).toBeUndefined();
+      // What it found is left exactly as it is.
+      expect(await installation.read("mountinfo"), kind).toBe(mounted);
+      expect(
+        (await installation.changes()).some((call) => /^(stop|restart|disable|enable)/u.test(call)),
+        kind,
+      ).toBe(false);
+    }
+  });
+
   it("picks up a run interrupted after its claim, and after its unit, as its own", async () => {
     for (const stage of ["claim", "unit"] as const) {
       const installation = await Installation.create();
@@ -742,6 +782,55 @@ describe("discarding an installation with a backup share", () => {
     expect(removed.output).toContain("ours");
     expect((await installation.run(`[[ ! -e "$WORK/${UNIT}" ]]`)).code).toBe(0);
     expect(await installation.exists("etc/backup/mount-unit")).toBe(false);
+  });
+
+  it("never stops its own unit while systemd adds to it, or while something else is mounted on top of the share", async () => {
+    for (const kind of [
+      "drop-ins",
+      "another share on top",
+      "another kind of file system",
+    ] as const) {
+      const installation = await Installation.create();
+      expect((await installation.run(STEP)).code, kind).toBe(0);
+      await rm(path.join(installation.work, "systemctl-calls"));
+      const line = (source: string, fstype = "cifs") =>
+        `100 25 0:50 / ${installation.work}/state-root/.backup/main rw,nosuid,nodev,noexec,relatime - ${fstype} ${source} ${SEALED}`;
+      if (kind === "drop-ins") {
+        await installation.fake("dropins", "/etc/systemd/system/backup.mount.d/override.conf\n");
+      } else if (kind === "another share on top") {
+        // Mounted over the share: `systemctl stop` would unmount it, not the share.
+        await writeFile(
+          path.join(installation.work, "mountinfo"),
+          `${line(SHARE)}\n${line("//elsewhere.example.org/other")}\n`,
+        );
+      } else {
+        await writeFile(path.join(installation.work, "mountinfo"), `${line(SHARE, "nfs4")}\n`);
+      }
+      const mounted = await installation.read("mountinfo");
+      const removal = await installation.run('remove_backup_mount "$(recorded_backup unit)"');
+      expect(removal.code, kind).not.toBe(0);
+      expect(removal.output, kind).toContain(
+        kind === "drop-ins"
+          ? "adds drop-ins to it; it was not stopped, and nothing more was removed"
+          : "something this installation did not mount is mounted at",
+      );
+      expect(await installation.read("mountinfo"), kind).toBe(mounted);
+      expect(await installation.changes(), kind).toEqual([]);
+      expect((await installation.run(`[[ -f "$WORK/${UNIT}" ]]`)).code, kind).toBe(0);
+      expect((await installation.report()).backups?.transport, kind).toBeUndefined();
+    }
+  });
+
+  it("voids the report's reading when its own unit cannot be stopped, and removes nothing more", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(STEP)).code).toBe(0);
+    await installation.fake("disable-fails");
+    const removal = await installation.run('remove_backup_mount "$(recorded_backup unit)"');
+    expect(removal.code).not.toBe(0);
+    expect(removal.output).toContain("could not be stopped; nothing more was removed");
+    expect((await installation.report()).backups?.transport).toBeUndefined();
+    expect((await installation.run(`[[ -f "$WORK/${UNIT}" ]]`)).code).toBe(0);
+    expect(await installation.exists("etc/backup/mount-unit")).toBe(true);
   });
 
   it("stops before removing anything while the share is still mounted", async () => {

@@ -2,6 +2,11 @@
   "name": "@ekklesia/contracts",
   "version": "0.2.0-development",
   "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ZayinSoftware/Ekklesia.git",
+    "directory": "packages/contracts"
+  },
   "type": "module",
   "files": [
     "dist"

@@ -264,7 +264,26 @@ describe("reference deployment compose files", () => {
 
     const tunnel = (await compose("compose.tunnel.yaml")).services?.tunnel;
     expect(tunnel?.networks?.edge?.ipv4_address).toBe("${EKKLESIA_TUNNEL_ADDRESS:-10.249.250.253}");
-    expect(tunnel?.env_file).toEqual(["${EKKLESIA_ENV_DIR:-/etc/ekklesia}/tunnel.env"]);
+    // The token from a file alone, through its directory, never the environment (ADR 0113 §7).
+    expect(tunnel?.env_file).toBeUndefined();
+    expect(tunnel?.environment).toBeUndefined();
+    expect(tunnel?.command).toEqual([
+      "tunnel",
+      "--metrics",
+      "127.0.0.1:20241",
+      "run",
+      "--token-file",
+      "/run/ekklesia-tunnel/token",
+    ]);
+    expect(tunnel?.volumes).toEqual([
+      {
+        type: "bind",
+        source: "${EKKLESIA_TUNNEL_TOKEN_DIR:-/etc/ekklesia/tunnel}",
+        target: "/run/ekklesia-tunnel",
+        read_only: true,
+        bind: { create_host_path: false },
+      },
+    ]);
   });
 
   it("routes only the API's own paths, overwrites the forwarding header, and never ships local_certs", async () => {
@@ -705,7 +724,6 @@ describe("reference deployment env examples", () => {
       ["env/migrations.env.example", ["EKKLESIA_DATABASE_CA"]],
       ["env/audit.env.example", ["EKKLESIA_DATABASE_CA"]],
       ["env/object-storage.env.example", ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]],
-      ["env/tunnel.env.example", ["TUNNEL_TOKEN"]],
     ]);
     for (const [file, keys] of secretKeys) {
       const assignments = envAssignments(await text(file));
