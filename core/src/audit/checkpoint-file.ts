@@ -214,8 +214,6 @@ export async function writeSecurityAuditPublicKeyFile(
 
 /** Where acknowledged restore gaps are marked on the host, one file per `audit.restore.detected`. */
 export const SECURITY_AUDIT_ACKNOWLEDGED_DIRECTORY = "acknowledged";
-/** The most marker files, and separately the most classification files, read from it. */
-export const SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ = 1_000;
 const acknowledgementPattern =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/u;
 
@@ -263,8 +261,9 @@ export async function writeSecurityAuditGapAcknowledgement(
 
 /**
  * The restore records acknowledged on this host, each with the `audit.gap.acknowledge` record its
- * marker names (at most 1 000 markers, each at most 4 KiB, are read). A marker that does not parse
- * names no record, and so acknowledges nothing.
+ * marker names. Every marker is read, at most 4 KiB of each (#59): there is one per restore record
+ * acknowledged, and an unread one would keep the audit worker from resuming. A marker that does not
+ * parse names no record, and so acknowledges nothing.
  */
 export async function readSecurityAuditGapAcknowledgements(
   directory: string,
@@ -277,9 +276,7 @@ export async function readSecurityAuditGapAcknowledgements(
     return new Map();
   }
   const markers = new Map<string, string | null>();
-  for (const entry of entries
-    .filter((name) => acknowledgementPattern.test(name))
-    .slice(0, SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ)) {
+  for (const entry of entries.filter((name) => acknowledgementPattern.test(name))) {
     const match = acknowledgementPattern.exec(entry);
     if (match?.[1] === undefined) {
       continue;
@@ -435,9 +432,6 @@ export interface SecurityAuditGapClassificationsRead {
   /** By restore record: how many of its classification files could not be read or did not parse.
    * Such a file might record a disagreement, so Doctor counts it against the gap. */
   readonly unreadable: ReadonlyMap<string, number>;
-  /** More marker or classification files exist than are read: one left unread might record a
-   * disagreement, so none may count as checked. */
-  readonly truncated: boolean;
   /** The directory exists but could not be listed (permissions, not a directory, an I/O error): what
    * it holds is unknown, so none may count as checked. An absent directory is not this: it simply
    * holds nothing yet. */
@@ -445,9 +439,10 @@ export interface SecurityAuditGapClassificationsRead {
 }
 
 /**
- * The classifications recorded on this host (at most `SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ` files,
- * each at most 4 KiB). It never filters by acknowledgement: which of a gap's acknowledgements count
- * is Doctor's to decide, and a recorded disagreement must reach it whatever acknowledgement names it.
+ * The classifications recorded on this host: every file, at most 4 KiB of each (#59), so a recorded
+ * disagreement always reaches Doctor, and so does a later acknowledgement's checked match. It never
+ * filters by acknowledgement: which of a gap's acknowledgements count is Doctor's to decide, and a
+ * recorded disagreement must reach it whatever acknowledgement names it.
  */
 export async function readSecurityAuditGapClassifications(
   directory: string,
@@ -459,13 +454,12 @@ export async function readSecurityAuditGapClassifications(
   } catch (error) {
     // Absent: no acknowledgement was ever marked here. Anything else is unexpected, and fails closed.
     const absent = (error as { code?: unknown }).code === "ENOENT";
-    return { byRecord: new Map(), unreadable: new Map(), truncated: false, unavailable: !absent };
+    return { byRecord: new Map(), unreadable: new Map(), unavailable: !absent };
   }
   const named = entries.filter((name) => classificationPattern.test(name));
-  const markers = entries.filter((name) => acknowledgementPattern.test(name)).length;
   const found = new Map<string, SecurityAuditGapClassificationRecord[]>();
   const unreadable = new Map<string, number>();
-  for (const entry of named.slice(0, SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ)) {
+  for (const entry of named) {
     const match = classificationPattern.exec(entry);
     if (match?.[1] === undefined || match[2] === undefined) {
       continue;
@@ -496,9 +490,6 @@ export async function readSecurityAuditGapClassifications(
   return {
     byRecord: found,
     unreadable,
-    truncated:
-      named.length > SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ ||
-      markers > SECURITY_AUDIT_ACKNOWLEDGED_FILES_READ,
     unavailable: false,
   };
 }
