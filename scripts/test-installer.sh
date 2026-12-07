@@ -1597,6 +1597,15 @@ remote_answers "${listen_ip}:${remote_port}" "$listed_source" | put "${stage}/an
 rr="ekklesia-${h}-routing-remote-1"
 h_routing="${etc_root}/${h}/routing"
 
+# remote_unchanged <before>: H's files and containers are as they were, or what differs, on stderr.
+remote_unchanged() {
+  local after
+  after="$(instance_state "$h" "$short_state_root")"
+  [[ "$after" == "$1" ]] && return 0
+  diff <(printf '%s\n' "$1") <(printf '%s\n' "$after") >&2 || true
+  return 1
+}
+
 # Refused before anything is made: each form ADR 0114 §2 refuses, and the IPv6 form, deferred.
 h_before="$(instance_state "$h" "$short_state_root")"
 for refusal in \
@@ -1613,7 +1622,7 @@ for refusal in \
   installer h-remote-refused 1 install --answers "${stage}/answers/h-refused.env"
   expect_output "PROXY_LISTEN=${refused_listen} PROXY_CLIENTS=${refused_clients}" "$message"
 done
-[[ "$(instance_state "$h" "$short_state_root")" == "$h_before" ]] || fail "a refused PROXY_LISTEN or PROXY_CLIENTS changed H."
+remote_unchanged "$h_before" || fail "a refused PROXY_LISTEN or PROXY_CLIENTS changed H."
 pass "PROXY_CLIENTS naming loopback, PROXY_LISTEN's own address, an address in a Docker network or multicast, PROXY_LISTEN on 0.0.0.0 or on another host's address, and either in IPv6 (deferred) are refused, changing nothing"
 
 # H gains the listener: published on exactly PROXY_LISTEN, and closed, since no attended check exists.
@@ -1792,7 +1801,10 @@ h_before="$(instance_state "$h" "$short_state_root")"
 installer h-remote-again 0 install --answers "${stage}/answers/h-remote.env"
 expect_output "H, remote, again" "publish: done, and verified again"
 expect_output "H, remote, again" "remote client address: verified from another machine on"
-[[ "$(instance_state "$h" "$short_state_root")" == "$h_before" ]] || fail "a re-run of H with its listener open changed its files or containers."
+remote_unchanged "$h_before" || {
+  printf '%s\n' "$output" | tail -n 60 >&2
+  fail "a re-run of H with its listener open changed its files or containers."
+}
 docker restart "$rr" >/dev/null
 for _ in $(seq 1 60); do remote_listening 2>/dev/null && break; sleep 1; done
 remote_listening || fail "routing-remote did not listen again after a restart."
