@@ -69,9 +69,19 @@ class Installation {
         "daemon-reload) ;;",
         'enable) : >"$WORK/enabled" ;;',
         'is-enabled) [[ -e "$WORK/enabled" ]] ;;',
-        'restart) [[ ! -e "$WORK/fake/mount-fails" ]] || exit 1; cat "$WORK/fake/mountline" >"$WORK/mountinfo" ;;',
+        'restart) : >"$WORK/mountinfo"; [[ ! -e "$WORK/fake/mount-fails" ]] || exit 1; cat "$WORK/fake/mountline" >"$WORK/mountinfo" ;;',
         'stop) [[ -e "$WORK/fake/stuck" ]] || : >"$WORK/mountinfo" ;;',
         'disable) rm -f "$WORK/enabled"; [[ -e "$WORK/fake/stuck" ]] || : >"$WORK/mountinfo" ;;',
+        // What systemd loads for a unit: the file in its directory, unless the test says another
+        // file (an fstab line's generated unit) or drop-ins.
+        "show)",
+        "  for unit; do :; done",
+        '  case "$2" in',
+        '  --property=FragmentPath) if [[ -e "$WORK/fake/fragment" ]]; then cat "$WORK/fake/fragment"; elif [[ -f "$WORK/systemd/$unit" ]]; then printf "%s\\n" "$WORK/systemd/$unit"; else echo; fi ;;',
+        '  --property=DropInPaths) cat "$WORK/fake/dropins" 2>/dev/null || echo ;;',
+        "  *) echo ;;",
+        "  esac",
+        "  ;;",
         "*) exit 1 ;;",
         "esac",
         "",
@@ -178,8 +188,27 @@ class Installation {
     return JSON.parse((await this.read("state/installation.json")) ?? "{}");
   }
 
+  /** Mounts `source` at the mount point, as something other than a run of the installer would. */
+  async mounted(source: string, options = SEALED): Promise<void> {
+    await writeFile(
+      path.join(this.work, "mountinfo"),
+      `100 25 0:50 / ${this.work}/state-root/.backup/main rw,nosuid,nodev,noexec,relatime - cifs ${source} ${options}`,
+    );
+  }
+
+  /** The name of the instance's mount unit, and its file. */
+  async unit(): Promise<{ name: string; file: string }> {
+    const name = (await this.run("backup_mount_unit")).output.trim();
+    return { name, file: path.join(this.work, "systemd", name) };
+  }
+
   async calls(): Promise<string[]> {
     return ((await this.read("systemctl-calls")) ?? "").split("\n").filter((line) => line !== "");
+  }
+
+  /** What it asked systemd to do, rather than to show. */
+  async changes(): Promise<string[]> {
+    return (await this.calls()).filter((call) => !call.startsWith("show "));
   }
 }
 
@@ -358,6 +387,64 @@ describe("mounting the backup share", () => {
     expect(await installation.read("etc/backup/destination")).toContain(`share=${SHARE}\n`);
   });
 
+  it("says a refused share could not be unmounted when it could not, and reports it as it is", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(STEP)).code).toBe(0);
+    // The share is found mounted without seal, and stopping it fails.
+    const unsealed = SEALED.replace(",seal", "");
+    await installation.serve(SHARE, unsealed);
+    await installation.mounted(SHARE, unsealed);
+    await installation.fake("stuck");
+    const result = await installation.run(STEP);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("so it was refused, but it could not be unmounted");
+    expect(result.output).not.toContain("refused and unmounted");
+    expect((await installation.report()).backups).toMatchObject({
+      transport: { state: "not-encrypted" },
+    });
+    expect((await installation.record()).backups).toMatchObject({
+      transport: { state: "not-encrypted" },
+    });
+  });
+
+  it("reports a share that can no longer be mounted as it is now, never as the encrypted mount it was", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(STEP)).code).toBe(0);
+    expect((await installation.report()).backups).toMatchObject({
+      transport: { state: "encrypted" },
+    });
+    // The share is gone from the mount table, and mounting it again fails.
+    await writeFile(path.join(installation.work, "mountinfo"), "");
+    await installation.fake("mount-fails");
+    const result = await installation.run(STEP);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("the backup share could not be mounted");
+    expect((await installation.report()).backups).toMatchObject({
+      transport: { state: "not-mounted" },
+    });
+    // A verification alone reports what it read, too.
+    await installation.unfake("mount-fails");
+    await writeFile(path.join(installation.work, "mountinfo"), "");
+    expect((await installation.run("verify_backup_destination")).code).not.toBe(0);
+    expect((await installation.report()).backups).toMatchObject({
+      transport: { state: "not-mounted" },
+    });
+  });
+
+  it("voids the report's reading before it changes the mount, so an interrupted change is never reported as encrypted", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(STEP)).code).toBe(0);
+    await writeFile(path.join(installation.work, "mountinfo"), "");
+    // Interrupted while the mount changes: systemctl restart never returns.
+    const interrupted = await installation.run(
+      'timeout() { [[ "$2 $3" != "systemctl restart" ]] || exit 9; shift; "$@"; }; act_backup_destination',
+    );
+    expect(interrupted.code).toBe(9);
+    const backups = (await installation.report()).backups;
+    expect(backups).toMatchObject({ destination: "share" });
+    expect(backups?.transport).toBeUndefined();
+  });
+
   it("never changes a recorded destination, whatever a later run's answers say", async () => {
     const installation = await Installation.create();
     expect((await installation.run(STEP)).code).toBe(0);
@@ -401,6 +488,118 @@ describe("mounting the backup share", () => {
     expect((await installation.run(detail)).output).toContain(
       '{"id":"backup-share","result":"cannot-be-confirmed","detail":"not-local"}',
     );
+  });
+});
+
+describe("what this installation did not make", () => {
+  it("refuses a unit by its unit's name that it did not write, and leaves it as it is", async () => {
+    for (const kind of ["another unit", "its own header without its claim", "a link"] as const) {
+      const installation = await Installation.create();
+      const { file } = await installation.unit();
+      if (kind === "another unit") {
+        await writeFile(file, "[Mount]\nWhat=//elsewhere.example.org/other\nWhere=/srv/other\n");
+      } else if (kind === "a link") {
+        await writeFile(path.join(installation.work, "elsewhere.mount"), "[Mount]\n");
+        await symlink(path.join(installation.work, "elsewhere.mount"), file);
+      } else {
+        await writeFile(file, `${(await installation.run("backup_unit_content")).output}`);
+      }
+      const before = await readFile(file, "utf8");
+      const result = await installation.run(STEP);
+      expect(result.code, kind).not.toBe(0);
+      expect(result.output).toContain("exists that this installation did not write");
+      expect(await readFile(file, "utf8")).toBe(before);
+      expect(await installation.changes(), kind).toEqual([]);
+      expect(await installation.exists("etc/backup/mount-unit")).toBe(false);
+      // Neither later nor a discard's removal stops or removes it.
+      expect((await installation.run(STEP, "later")).code).toBe(0);
+      const removal = await installation.run('remove_backup_mount "$(backup_mount_unit)"');
+      expect(removal.code).not.toBe(0);
+      expect(removal.output).toContain(
+        "is not a unit this installation wrote; it was left as it is",
+      );
+      expect(await readFile(file, "utf8")).toBe(before);
+      expect(await installation.changes(), kind).toEqual([]);
+    }
+  });
+
+  it("refuses a unit systemd loads from elsewhere, or adds drop-ins to", async () => {
+    const installation = await Installation.create();
+    await installation.fake("fragment", "/run/systemd/generator/backup.mount\n");
+    const generated = await installation.run(STEP);
+    expect(generated.code).not.toBe(0);
+    expect(generated.output).toContain("exists that this installation did not write");
+    expect((await installation.run(`[[ ! -e "$WORK/${UNIT}" ]]`)).code).toBe(0);
+    await installation.unfake("fragment");
+    await installation.fake("dropins", "/etc/systemd/system/backup.mount.d/override.conf\n");
+    const dropins = await installation.run(STEP);
+    expect(dropins.code).not.toBe(0);
+    expect(dropins.output).toContain("adds drop-ins to it; nothing was mounted");
+    expect((await installation.changes()).some((call) => /^(enable|restart)/u.test(call))).toBe(
+      false,
+    );
+    expect(await installation.exists("etc/backup/destination")).toBe(false);
+  });
+
+  it("refuses a mount it did not make, and leaves it mounted", async () => {
+    const installation = await Installation.create();
+    await installation.mounted(SHARE);
+    const before = await installation.read("mountinfo");
+    const result = await installation.run(STEP);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("something this installation did not mount is mounted at");
+    expect(await installation.read("mountinfo")).toBe(before);
+    expect(await installation.changes()).toEqual([]);
+
+    // Once the unit is its own, another file system mounted over the share is still not its own.
+    const configured = await Installation.create();
+    expect((await configured.run(STEP)).code).toBe(0);
+    await rm(path.join(configured.work, "systemctl-calls"));
+    await configured.mounted("//elsewhere.example.org/other");
+    const replaced = await configured.run(STEP);
+    expect(replaced.code).not.toBe(0);
+    expect(replaced.output).toContain("something this installation did not mount is mounted at");
+    expect(await configured.read("mountinfo")).toContain("//elsewhere.example.org/other");
+    expect((await configured.changes()).some((call) => /^(stop|restart|disable)/u.test(call))).toBe(
+      false,
+    );
+  });
+
+  it("refuses a mount point reached through a link, or one that holds files while nothing is mounted", async () => {
+    const linked = await Installation.create();
+    await mkdir(path.join(linked.work, "elsewhere"));
+    await symlink(
+      path.join(linked.work, "elsewhere"),
+      path.join(linked.work, "state-root", ".backup"),
+    );
+    const throughLink = await linked.run(STEP);
+    expect(throughLink.code).not.toBe(0);
+    expect(throughLink.output).toContain("its path goes through a symbolic link");
+    expect(await linked.changes()).toEqual([]);
+
+    const local = await Installation.create();
+    await mkdir(path.join(local.work, "state-root", ".backup", "main"), { recursive: true });
+    await writeFile(path.join(local.work, "state-root", ".backup", "main", "data"), "local\n");
+    const holding = await local.run(STEP);
+    expect(holding.code).not.toBe(0);
+    expect(holding.output).toContain("holds files while nothing is mounted there");
+    expect(await local.changes()).toEqual([]);
+  });
+
+  it("picks up a run interrupted after its claim, and after its unit, as its own", async () => {
+    for (const stage of ["claim", "unit"] as const) {
+      const installation = await Installation.create();
+      const { name } = await installation.unit();
+      const partial = [
+        'mkdir -p "$WORK/etc/backup"',
+        `printf '%s\n' ${JSON.stringify(name)} >"$WORK/etc/backup/mount-unit"`,
+        stage === "unit" ? 'backup_unit_content >"$WORK/systemd/$(backup_mount_unit)"' : ":",
+      ].join("; ");
+      expect((await installation.run(partial)).code).toBe(0);
+      const resumed = await installation.run(STEP);
+      expect(resumed.code, `${stage}: ${resumed.output}`).toBe(0);
+      expect(await installation.read("etc/backup/destination")).toContain(`share=${SHARE}\n`);
+    }
   });
 });
 
@@ -519,6 +718,19 @@ describe("discarding an installation with a backup share", () => {
     expect(await installation.exists("state-root/.backup/main")).toBe(false);
     expect((await installation.run(`[[ ! -e "$WORK/${UNIT}" ]]`)).code).toBe(0);
     expect((await installation.calls()).at(-2)).toMatch(/^disable --now --quiet /u);
+  });
+
+  it("removes the unit of a run that never recorded a destination, and nothing that is not its own", async () => {
+    const installation = await Installation.create();
+    await installation.serve(SHARE, SEALED.replace(",seal", ""));
+    expect((await installation.run(STEP)).code).not.toBe(0);
+    const discard =
+      'state="$(backup_unit_state "$(backup_mount_unit)")"; echo "$state"; [[ "$state" != ours ]] || remove_backup_mount "$(backup_mount_unit)"';
+    const removed = await installation.run(discard);
+    expect(removed.code, removed.output).toBe(0);
+    expect(removed.output).toContain("ours");
+    expect((await installation.run(`[[ ! -e "$WORK/${UNIT}" ]]`)).code).toBe(0);
+    expect(await installation.exists("etc/backup/mount-unit")).toBe(false);
   });
 
   it("stops before removing anything while the share is still mounted", async () => {

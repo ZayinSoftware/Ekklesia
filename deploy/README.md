@@ -561,7 +561,18 @@ With a share, the host needs systemd and cifs-utils (`mount.cifs`). The installe
   install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out. Until
   then, a corrected answer simply replaces a share that failed, and `later` removes what it left.
 
-Every install run verifies the unit and the live mount again, and records when it read it. The
+**It takes over nothing it did not make.** Before it writes the unit, it records the unit's name in
+`<ETC_ROOT>/<instance>/backup/mount-unit`, and the unit's first line names the instance and the
+installation; only a unit with both is the installation's. It refuses, and changes nothing, when a
+unit by that name is already there (or systemd loads one from elsewhere, such as an `/etc/fstab`
+line, or adds drop-ins to it), when the way to the mount point goes through a link, when something
+it did not mount is mounted there, or when the empty mount point holds files. Such a unit or mount
+is never stopped or removed, by `later` or by a discard either: remove it yourself, then run the
+installer again. An interrupted run is picked up from the recorded name.
+
+Every install run verifies the unit and the live mount again, and records when it read it, also when
+a run fails: a mount it is about to change is reported as unread first, and a failed mount or one it
+could not unmount is reported as it is, never as the encrypted mount it was. The
 record and the report carry a `backups` section. Doctor's `backup.storage` shows the transport as
 *verified* (a share found mounted without encryption is a **failure**), and each protection below.
 `status` shows the same, read from the live mount.
@@ -660,7 +671,8 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   removed. A write already under way finishes first, and is then counted.
 - **The backup service is removed and a backup share unmounted,** and its unit and empty mount point
   removed, before the instance's directories are: nothing on the share is touched, so its
-  repositories stay there. It stops if either can't be done.
+  repositories stay there. It stops if either can't be done, or if the recorded unit is not one the
+  installation wrote.
 - It keeps the image. Remove it with `docker image rm` once nothing uses it.
 - It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
   could let two runs both believe they hold it.

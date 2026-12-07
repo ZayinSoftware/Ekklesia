@@ -3756,6 +3756,12 @@ backup_transport_file() { printf '%s/backup-transport' "$state_directory"; }
 # Outside the instance's directories, so nothing that removes them can reach into the share.
 backup_mount_point() { printf '%s/.backup/%s' "$state_root" "$instance"; }
 backup_mount_unit() { systemd-escape --path --suffix=mount -- "$(backup_mount_point)"; }
+# The installation's claim on its mount unit: the unit's name, written before the unit is, so a run
+# that was interrupted can tell its own unit from one that was there before.
+backup_unit_claim_file() { printf '%s/mount-unit' "$(backup_directory)"; }
+backup_unit_header() {
+  printf '# Written by ekklesia-install for instance %s (installation %s). Do not edit.' "$instance" "$install_id"
+}
 recorded_backup() { marker_get "$(backup_destination_file)" "$1"; }
 backup_configured() { [[ -n "$(recorded_backup share)" ]]; }
 
@@ -3824,7 +3830,7 @@ check_share_credentials() {
 # refuses a server that will not encrypt; the share's files are root's alone, and nothing on it runs.
 # It waits for the network, and mounts at boot with the remote file systems.
 backup_unit_content() {
-  printf '# Written by ekklesia-install for instance %s (installation %s). Do not edit.\n' "$instance" "$install_id"
+  printf '%s\n' "$(backup_unit_header)"
   printf '[Unit]\nDescription=Backup destination of Ekklesia instance %s\n' "$instance"
   printf 'Wants=network-online.target\nAfter=network-online.target\n\n'
   printf '[Mount]\nWhat=%s\nWhere=%s\nType=cifs\n' "${answers[BACKUP_SHARE]}" "$(backup_mount_point)"
@@ -3833,17 +3839,22 @@ backup_unit_content() {
   printf 'TimeoutSec=%s\n\n[Install]\nWantedBy=remote-fs.target\n' "$BACKUP_MOUNT_SECONDS"
 }
 
-# backup_transport: what is mounted at the mount point now, as the kernel reports it (the last mount
-# there is the one in use): `encrypted` (the share, over SMB 3 with `seal`), `not-encrypted` (anything
-# else), or `not-mounted`.
-backup_transport() {
-  local found fstype source options share
-  found="$(POINT="$(backup_mount_point)" awk '
+# backup_mount_line: what is mounted at the mount point now, as the kernel reports it (the last mount
+# there is the one in use): `<fstype> <source> <options>`, or nothing.
+backup_mount_line() {
+  POINT="$(backup_mount_point)" awk '
     $5 == ENVIRON["POINT"] {
       for (i = 7; i <= NF; i++) if ($i == "-") break
       line = $(i + 1) " " $(i + 2) " " $(i + 3)
     }
-    END { print line }' "$mountinfo_file" 2>/dev/null)" || found=""
+    END { print line }' "$mountinfo_file" 2>/dev/null || true
+}
+
+# backup_transport: what is mounted at the mount point now: `encrypted` (the share, over SMB 3 with
+# `seal`), `not-encrypted` (anything else), or `not-mounted`.
+backup_transport() {
+  local found fstype source options share
+  found="$(backup_mount_line)"
   if [[ -z "$found" ]]; then
     printf 'not-mounted'
     return 0
@@ -3868,20 +3879,84 @@ check_backup_transport() {
   printf '%s' "$transport"
 }
 
-# remove_backup_mount <unit>: stops and removes the unit, and the empty mount point. Nothing on the
-# share is touched: it is unmounted first, and the mount point is only ever removed empty.
+# backup_unit_state <unit>: whose the unit by that name is. `ours`: this installation's claim names
+# it, and the file in systemd's directory is a regular file that starts with this installation's
+# header. `absent`: there is no such file and systemd loads no unit by that name from anywhere else.
+# `foreign`: anything else (a unit that was there before, a link, an fstab line or a unit elsewhere),
+# which this installation never changes, starts, stops or removes.
+backup_unit_state() {
+  local unit="$1" file="${systemd_directory:?}/${1:?}" first="" claim=""
+  claim="$(cat -- "$(backup_unit_claim_file)" 2>/dev/null)" || claim=""
+  if [[ -L "$file" ]]; then
+    printf 'foreign'
+  elif [[ -e "$file" ]]; then
+    [[ ! -f "$file" ]] || IFS= read -r first <"$file" || true
+    if [[ -f "$file" && "$first" == "$(backup_unit_header)" && "$claim" == "$unit" ]]; then
+      printf 'ours'
+    else
+      printf 'foreign'
+    fi
+  elif [[ -n "$(systemctl show --property=FragmentPath --value -- "$unit" 2>/dev/null)" ||
+    -n "$(systemctl show --property=SourcePath --value -- "$unit" 2>/dev/null)" ]]; then
+    printf 'foreign'
+  else
+    printf 'absent'
+  fi
+}
+
+# backup_unit_loaded <unit>: systemd loads the unit from this installation's file alone, with nothing
+# from anywhere else added to it.
+backup_unit_loaded() {
+  [[ "$(systemctl show --property=FragmentPath --value -- "$1" 2>/dev/null)" == "${systemd_directory}/$1" &&
+    -z "$(systemctl show --property=DropInPaths --value -- "$1" 2>/dev/null)" ]]
+}
+
+# check_backup_mount_point: the way to the mount point holds no link, and the mount point is a
+# directory; with nothing mounted there, an empty one, so nothing written there could pass for the
+# share's.
+check_backup_mount_point() {
+  local point path
+  point="$(backup_mount_point)"
+  [[ "$(realpath -m -- "$point")" == "$point" ]] ||
+    die "${point}: its path goes through a symbolic link or is not normalized; the backup share is mounted only where the installer names it directly. Nothing was changed."
+  for path in "${state_root}/.backup" "$point"; do
+    [[ ! -e "$path" || -d "$path" ]] ||
+      die "${path} is not a directory; the backup share is never mounted there. Nothing was changed."
+  done
+  [[ -n "$(backup_mount_line)" || ! -d "$point" || -z "$(ls -A -- "$point")" ]] ||
+    die "${point} holds files while nothing is mounted there; they are not the backup share's, so nothing was mounted over them. Nothing was changed."
+}
+
+# record_backup_failure <message>: the live mount read again and reported as it is now, so the report
+# never keeps a reading the failure made untrue; then the failure.
+record_backup_failure() {
+  check_backup_transport >/dev/null
+  write_backup_report
+  die "$1"
+}
+
+# remove_backup_mount <unit>: stops and removes this installation's unit, and the empty mount point.
+# Nothing on the share is touched: it is unmounted first, and the mount point is only ever removed
+# empty. A unit that is not this installation's is never stopped or removed.
 remove_backup_mount() {
   local unit="$1"
-  if [[ -f "${systemd_directory:?}/${unit:?}" ]]; then
+  case "$(backup_unit_state "$unit")" in
+  ours)
     timeout "$BACKUP_MOUNT_SECONDS" systemctl disable --now --quiet "$unit" ||
       die "the backup share's mount (${unit}) could not be stopped; nothing more was removed."
     rm -f -- "${systemd_directory:?}/${unit:?}"
     systemctl daemon-reload
-  fi
-  [[ "$(backup_transport)" == not-mounted ]] ||
+    ;;
+  foreign)
+    die "${unit} is not a unit this installation wrote; it was left as it is, and nothing more was removed."
+    ;;
+  esac
+  [[ -z "$(backup_mount_line)" ]] ||
     die "something is still mounted at $(backup_mount_point); nothing more was removed."
-  [[ ! -d "$(backup_mount_point)" ]] || rmdir -- "$(backup_mount_point)" ||
-    die "$(backup_mount_point) is not empty; it was not removed."
+  rm -f -- "$(backup_unit_claim_file)"
+  if [[ -d "$(backup_mount_point)" && ! -L "$(backup_mount_point)" ]]; then
+    rmdir -- "$(backup_mount_point)" || die "$(backup_mount_point) is not empty; it was not removed."
+  fi
 }
 
 inputs_backup_destination() {
@@ -3893,37 +3968,65 @@ inputs_backup_destination() {
 }
 
 act_backup_destination() {
-  local unit transport current credentials
+  local unit transport current credentials state found previous
   credentials="$(backup_credentials_file)"
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
-    # A share an earlier run began, but never verified, goes again.
+    # A share an earlier run began, but never verified, goes again; a unit that is not this
+    # installation's stays as it is.
     if command -v systemd-escape >/dev/null 2>&1; then
       unit="$(backup_mount_unit)"
-      [[ ! -f "${systemd_directory:?}/${unit:?}" ]] || remove_backup_mount "$unit"
+      case "$(backup_unit_state "$unit")" in
+      ours) remove_backup_mount "$unit" ;;
+      absent) rm -f -- "$(backup_unit_claim_file)" ;;
+      esac
     fi
     rm -f -- "${credentials:?}"
     write_backup_report
     return 0
+  fi
+  # Nothing this installation did not make is taken over: not a unit by its unit's name, not a link
+  # on the way to the mount point, and not a file system someone else mounted there.
+  unit="$(backup_mount_unit)"
+  state="$(backup_unit_state "$unit")"
+  [[ "$state" != foreign ]] ||
+    die "a unit named ${unit} exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere, such as an fstab line); it was left as it is. Remove it, then run the installer again."
+  check_backup_mount_point
+  found="$(backup_mount_line)"
+  if [[ -n "$found" ]]; then
+    read -r _ found _ <<<"$found"
+    previous="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
+    [[ "$state" == ours && "${found,,}" == "${previous,,}" ]] ||
+      die "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, and nothing was changed. Unmount it, then run the installer again."
   fi
   ensure_directory 700 root:root "$(backup_directory)"
   # The operator's file is read until the destination is recorded; from then on, only the copy.
   backup_configured || copy_if_changed "${answers[BACKUP_SHARE_CREDENTIALS]}" "$credentials" 600 root:root
   ensure_directory 700 root:root "${state_root}/.backup"
   ensure_directory 700 root:root "$(backup_mount_point)"
-  unit="$(backup_mount_unit)"
+  # The claim first, so the unit is this installation's whenever it exists.
+  write_if_changed "$(backup_unit_claim_file)" 600 root:root "$unit"
   current="$(cat -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
   write_if_changed "$systemd_directory/$unit" 644 root:root "$(backup_unit_content)"
   systemctl daemon-reload
+  backup_unit_loaded "$unit" ||
+    die "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; nothing was mounted. Remove the other unit or its drop-ins, then run the installer again."
   systemctl enable --quiet "$unit"
   if [[ "$current" != "$(backup_unit_content)" || "$(backup_transport)" != encrypted ]]; then
+    # The report's reading of the transport is void from here until the live mount is read again.
+    rm -f -- "$(backup_transport_file)"
+    write_backup_report
     timeout "$BACKUP_MOUNT_SECONDS" systemctl restart "$unit" ||
-      die "the backup share could not be mounted. Check BACKUP_SHARE, the share account's credentials, and that the server offers SMB 3 with encryption; \`journalctl -u ${unit}\` says why."
+      record_backup_failure "the backup share could not be mounted. Check BACKUP_SHARE, the share account's credentials, and that the server offers SMB 3 with encryption; \`journalctl -u ${unit}\` says why."
   fi
   transport="$(check_backup_transport)"
   if [[ "$transport" != encrypted ]]; then
     # Refused (ADR 0103 §4): nothing is ever written to a share mounted without encryption.
     timeout "$BACKUP_MOUNT_SECONDS" systemctl stop "$unit" || true
-    die "the backup share is mounted without SMB 3 encryption required by the client (${transport//-/ }), so it was refused and unmounted."
+    transport="$(check_backup_transport)"
+    write_backup_report
+    [[ "$transport" != not-mounted ]] ||
+      die "the backup share is mounted without SMB 3 encryption required by the client (not encrypted), so it was refused and unmounted."
+    die "the backup share is mounted without SMB 3 encryption required by the client (not encrypted), so it was refused, but it could not be unmounted: nothing is written there. Stop it (\`systemctl stop ${unit}\`), then run the installer again."
   fi
   if ! backup_configured; then
     printf 'share=%s\nmount-point=%s\nunit=%s\n' "${answers[BACKUP_SHARE]}" "$(backup_mount_point)" "$unit" |
@@ -3933,15 +4036,18 @@ act_backup_destination() {
 }
 
 verify_backup_destination() {
-  local unit
+  local unit transport
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
     ! backup_configured
     return
   fi
   unit="$(recorded_backup unit)"
-  [[ -n "$unit" && "$(cat -- "$systemd_directory/$unit" 2>/dev/null)" == "$(backup_unit_content)" ]] &&
+  transport="$(check_backup_transport)"
+  write_backup_report
+  [[ -n "$unit" && "$(backup_unit_state "$unit")" == ours ]] && backup_unit_loaded "$unit" &&
+    [[ "$(cat -- "$systemd_directory/$unit" 2>/dev/null)" == "$(backup_unit_content)" ]] &&
     [[ -O "$(backup_credentials_file)" && "$(stat -c '%a' -- "$(backup_credentials_file)")" == 600 ]] &&
-    systemctl is-enabled --quiet "$unit" && [[ "$(check_backup_transport)" == encrypted ]] && write_backup_report
+    systemctl is-enabled --quiet "$unit" && [[ "$transport" == encrypted ]]
 }
 
 # --- Backup storage: the operator's records, and the report's and the record's section -------------
@@ -4870,10 +4976,12 @@ command_discard() {
   [[ -z "$remaining" ]] || die "some of project ${project}'s Docker resources could not be removed; run discard again."
   # The backup share's mount goes first, so nothing removed below is ever on the share; the backup
   # service, which stores its repositories there, before it. The repositories stay on the share.
+  # A unit this installation did not write is never removed: with a destination recorded, it stops
+  # the discard; without one, it is left as it is.
   remove_backup_service
   if [[ -n "$(recorded_backup unit)" ]]; then
     remove_backup_mount "$(recorded_backup unit)"
-  elif command -v systemd-escape >/dev/null 2>&1 && [[ -f "$systemd_directory/$(backup_mount_unit)" ]]; then
+  elif command -v systemd-escape >/dev/null 2>&1 && [[ "$(backup_unit_state "$(backup_mount_unit)")" == ours ]]; then
     remove_backup_mount "$(backup_mount_unit)"
   fi
   for directory in "$(routing_endpoint_directory)" "${state_root}/.routing/.${instance}.installing" \
