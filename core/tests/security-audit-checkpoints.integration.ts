@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client, type Pool, type QueryResultRow } from "pg";
 import { afterAll, describe, expect, it } from "vitest";
+import { SECURITY_AUDIT_FINDINGS_LISTED } from "../src/audit/assurance.js";
 import {
   STORED_SECURITY_AUDIT_RECORD_COLUMNS,
   type StoredSecurityAuditRecord,
@@ -919,6 +920,109 @@ describe("what a database attacker cannot hide (ADR 0080 slice 3)", () => {
     }
   });
 
+  it("classifies a restore that lost more checkpoints than the report lists as the expected truncation (#59)", async () => {
+    const audit = await installation("many-lost");
+    const { key, path: keyPath } = await newKey();
+    const clock = new Clock();
+    try {
+      await appendRecords(audit, 5, 1);
+      await sealAll(audit);
+      const worker = checkpointer(audit, { key, clock });
+      expect(await worker.passNow()).toMatchObject({ status: "checkpointed" });
+      // A day and more of use: one checkpoint over each new link, 110 of them, more than the
+      // verification lists (SECURITY_AUDIT_FINDINGS_LISTED).
+      const lost = SECURITY_AUDIT_FINDINGS_LISTED + 10;
+      for (let index = 0; index < lost; index += 1) {
+        await appendRecords(audit, 1, 6 + index);
+        await sealAll(audit);
+        clock.advance(16);
+        expect(await worker.passNow()).toMatchObject({ status: "checkpointed" });
+      }
+      // Restored from a backup taken at head 5: every link after it, and the store's checkpoints, gone.
+      await tamper(audit, async () => {
+        await audit.admin.query(
+          `DELETE FROM ekklesia_core_security_audit WHERE id IN
+             (SELECT record_id FROM ekklesia_core_security_audit_link WHERE seq > 5)`,
+        );
+        await audit.admin.query("DELETE FROM ekklesia_core_security_audit_link WHERE seq > 5");
+        await audit.admin.query("DELETE FROM ekklesia_core_security_audit_checkpoint");
+      });
+      const gap = await worker.passNow();
+      expect(gap).toMatchObject({ status: "restore-gap", databaseHead: "5" });
+      const recordId = gap.status === "restore-gap" ? gap.recordId : "";
+      const found = await verifySecurityAudit(
+        audit.pool,
+        await hostEvidence(audit, `${keyPath}.pub`),
+      );
+      expect(found.counts.truncated).toBe(lost);
+      expect(found.findings.length).toBeLessThanOrEqual(SECURITY_AUDIT_FINDINGS_LISTED);
+      const file = found.anchors.find((anchor) => anchor.kind === "host-checkpoint-file");
+      expect(file?.findings).toMatchObject({ rewritten: 0, truncated: lost });
+      expect(file?.findings.starts).toEqual(Array.from({ length: lost }, () => "6"));
+
+      const acknowledgement = await acknowledgeSecurityAuditGap(audit.sealerPool, {
+        recordId,
+        reason: "restored-from-backup",
+        operator: { label: "ops", systemUser: "root" },
+        evidence: await hostEvidence(audit, `${keyPath}.pub`),
+      });
+      const checked = acknowledgement.classification;
+      expect(checked).toMatchObject({ result: "matches", databaseHead: 5, comparedThrough: "5" });
+      if (checked === null || !("compared" in checked)) {
+        throw new Error("The acknowledgement was not classified.");
+      }
+      await writeSecurityAuditGapAcknowledgement(audit.directory, recordId, {
+        reason: "restored-from-backup",
+        acknowledgementId: acknowledgement.acknowledgementId,
+      });
+      await writeSecurityAuditGapClassification(audit.directory, {
+        recordId,
+        acknowledgementId: acknowledgement.acknowledgementId,
+        reason: "restored-from-backup",
+        result: checked.result,
+        anchor: checked.anchor,
+        databaseHead: checked.databaseHead,
+        compared: checked.compared,
+        comparedThrough: checked.comparedThrough,
+      });
+      const doctor = async () =>
+        securityAuditChecks(
+          await readSecurityAuditDiagnosis(audit.pool, {
+            hostEvidence: await hostEvidence(audit, `${keyPath}.pub`),
+          }),
+        ).find((check) => check.id === "audit.checkpoints");
+      // Every lost checkpoint is after head 5: the expected truncation, a warning, never the
+      // permanent failure the listing's limit made of it.
+      const acknowledged = await doctor();
+      expect(acknowledged?.status).toBe("warning");
+      expect(acknowledged?.details.join(" ")).toContain(
+        `${lost} findings from anchors remain after an acknowledged restore gap`,
+      );
+      expect(acknowledged?.details.join(" ")).not.toContain("no acknowledgement covers");
+
+      // The worker resumes and new links reuse the lost numbers: those checkpoints now disagree
+      // (rewritten), the rest are still ahead, and all of them are after head 5.
+      await sealAll(audit);
+      clock.advance(1);
+      expect(await worker.passNow()).toMatchObject({ status: "checkpointed" });
+      await worker.stop();
+      await appendRecords(audit, 60, 1_000);
+      await sealAll(audit);
+      const grown = await verifySecurityAudit(
+        audit.pool,
+        await hostEvidence(audit, `${keyPath}.pub`),
+      );
+      const retained = grown.anchors.find((anchor) => anchor.label.startsWith("retained/"));
+      expect(retained?.findings.rewritten).toBeGreaterThan(0);
+      expect(retained?.findings.truncated).toBeGreaterThan(0);
+      expect(retained?.findings.starts.every((seq) => BigInt(seq) > 5n)).toBe(true);
+      expect(retained?.findings.starts).toHaveLength(lost);
+      expect((await doctor())?.status).toBe("warning");
+    } finally {
+      await audit.close();
+    }
+  });
+
   it("refuses restored-from-backup for a restore whose history differs at or before its head; investigated resumes the worker, and Doctor fails it as unresolved (ADR 0102 §15)", async () => {
     const audit = await installation("disagree");
     const { key, path: keyPath } = await newKey();
@@ -1202,6 +1306,20 @@ describe("what a database attacker cannot hide (ADR 0080 slice 3)", () => {
         "1 checkpoint(s) in forged.json have a signature that fails against a trusted key",
       );
       expect(await acknowledgements()).toBe("1");
+      // Nine more acknowledgements, none checked, so the one checked next is the eleventh. Doctor used
+      // to read only a gap's earliest ten, so its match never counted (#59); it reads every one now.
+      for (let index = 0; index < 9; index += 1) {
+        await appendSecurityAuditRecordWith(audit.sealerPool, {
+          action: "audit.gap.acknowledge",
+          actor: { kind: "operator" },
+          authority: "operator",
+          operatorLabel: { label: "ops", systemUser: "root" },
+          correlationId: `cli-more-${index}`,
+          causedBy: recordId,
+          metadata: { reason: "other", anchorSeq: 8 },
+        });
+      }
+      expect(await acknowledgements()).toBe("10");
       // With the true copy, the restored history agrees with it at and before 5: the expected truncation.
       const given = await acknowledge(["--anchors", kept]);
       expect(given.code ?? 0).toBe(0);
@@ -1209,7 +1327,7 @@ describe("what a database attacker cannot hide (ADR 0080 slice 3)", () => {
       expect(String(given.stdout)).toContain(
         "Checked: the anchor matches the database at 1 checkpoint(s) through sequence 4",
       );
-      expect(await acknowledgements()).toBe("2");
+      expect(await acknowledgements()).toBe("11");
       // Recorded on the host for the new acknowledgement; the marker still names the first.
       const recorded =
         (await readSecurityAuditGapClassifications(rebuilt)).byRecord.get(recordId) ?? [];
@@ -1227,20 +1345,8 @@ describe("what a database attacker cannot hide (ADR 0080 slice 3)", () => {
         "checked when acknowledged: its anchor matched the database at 1 checkpoint through sequence 4",
       );
 
-      // Doctor reads a gap's earliest ten acknowledgements. Eleven, and then a twelfth that records
-      // a disagreement (investigated, with the forged copy): the earlier match must not stand.
-      for (let index = 0; index < 9; index += 1) {
-        await appendSecurityAuditRecordWith(audit.sealerPool, {
-          action: "audit.gap.acknowledge",
-          actor: { kind: "operator" },
-          authority: "operator",
-          operatorLabel: { label: "ops", systemUser: "root" },
-          correlationId: `cli-more-${index}`,
-          causedBy: recordId,
-          metadata: { reason: "other", anchorSeq: 8 },
-        });
-      }
-      expect(await acknowledgements()).toBe("11");
+      // Then a twelfth acknowledgement records a disagreement (investigated, with the forged copy):
+      // the earlier match must not stand.
       const disagreed = await cli(
         "audit-acknowledge-gap.js",
         [
@@ -1275,11 +1381,11 @@ describe("what a database attacker cannot hide (ADR 0080 slice 3)", () => {
     }
   });
 
-  it("fails closed when the audit holds more restore records than Doctor reads", async () => {
+  it("reads every restore record, page after page, so the oldest open gap still fails (#59)", async () => {
     const audit = await installation("restores");
     try {
-      // The oldest: an anchor gap no one acknowledged. Then fifty newer cluster records, which
-      // anything holding the runtime role can append, push it out of the newest fifty Doctor reads.
+      // The oldest: an anchor gap no one acknowledged. Then 110 newer cluster records, which
+      // anything holding the runtime role can append: more than two pages of the reader's fifty.
       await appendSecurityAuditRecordWith(audit.pool, {
         action: "audit.restore.detected",
         actor: { kind: "system" },
@@ -1292,7 +1398,7 @@ describe("what a database attacker cannot hide (ADR 0080 slice 3)", () => {
           missingAtLeast: 4,
         },
       });
-      for (let index = 0; index < 50; index += 1) {
+      for (let index = 0; index < 110; index += 1) {
         await appendSecurityAuditRecordWith(audit.pool, {
           action: "audit.restore.detected",
           actor: { kind: "system" },
@@ -1302,18 +1408,17 @@ describe("what a database attacker cannot hide (ADR 0080 slice 3)", () => {
       const diagnosis = await readSecurityAuditDiagnosis(audit.pool, {
         hostEvidence: await hostEvidence(audit),
       });
-      expect(diagnosis.restoreRecordCount).toBe(51);
-      expect(diagnosis.restoreGaps).toHaveLength(50);
-      // The open anchor gap is not among those read...
-      expect(diagnosis.restoreGaps.some((gap) => gap.evidence === "anchor")).toBe(false);
-      // ...and Doctor fails rather than pass over it.
+      expect(diagnosis.restoreRecordCount).toBe(111);
+      expect(diagnosis.restoreGaps).toHaveLength(111);
+      expect(new Set(diagnosis.restoreGaps.map((gap) => gap.recordId)).size).toBe(111);
+      // Newest first: the open anchor gap is the last one read, and it is read.
+      expect(diagnosis.restoreGaps.at(-1)?.evidence).toBe("anchor");
       const check = securityAuditChecks(diagnosis).find(
         (entry) => entry.id === "audit.checkpoints",
       );
       expect(check?.status).toBe("failure");
-      expect(check?.details.join(" ")).toContain(
-        "The audit holds 51 restore records, and Doctor reads only the newest 50",
-      );
+      expect(check?.details.join(" ")).toContain("Records are missing after a restore");
+      expect(check?.details.join(" ")).not.toContain("restore records, and Doctor read");
     } finally {
       await audit.close();
     }
