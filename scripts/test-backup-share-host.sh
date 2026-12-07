@@ -571,7 +571,10 @@ done
 [[ "$(systemctl show -p TimersCalendar --value "${maintenance}.timer")" == *"OnCalendar=*-*-* *:00/15:00"* ]] ||
   fail "the timer does not tick every 15 minutes: $(systemctl show -p TimersCalendar --value "${maintenance}.timer")"
 [[ -n "$(systemctl show -p NextElapseUSecRealtime --value "${maintenance}.timer")" ]] || fail "the timer has no next tick."
-[[ "$(cat "$slot_file")" == "backup-slot=${now_slot}" ]] ||
+# The slots each part last ran for (the weekly check's, slice S6c, beside the night's).
+slot() { sed -n "s/^${1}-slot=//p" "$slot_file"; }
+night_missed() { sed -i 's/^backup-slot=.*/backup-slot=2000-01-01/' "$slot_file"; }
+[[ "$(slot backup)" == "$now_slot" && -n "$(slot check)" ]] ||
   fail "the schedule did not start from now: $(cat "$slot_file")"
 before="$(sed -n 's/^run=//p' "$status_file")"
 systemctl start "${maintenance}.service" || fail "a tick with nothing due failed."
@@ -579,13 +582,13 @@ systemctl start "${maintenance}.service" || fail "a tick with nothing due failed
 pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, and start from now"
 
 # A night since: the tick runs it, under systemd, and records it; the next tick finds nothing due.
-printf 'backup-slot=2000-01-01\n' >"$slot_file"
+night_missed
 systemctl start "${maintenance}.service" ||
   fail "the tick's run failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
 ticked="$(sed -n 's/^run=//p' "$status_file")"
 [[ "$ticked" != "$before" ]] && grep -qx 'result=succeeded' "$status_file" ||
   fail "the tick did not run the night's backup: $(cat "$status_file")"
-[[ "$(cat "$slot_file")" == "backup-slot=${now_slot}" ]] || fail "the tick did not record the night it ran."
+[[ "$(slot backup)" == "$now_slot" ]] || fail "the tick did not record the night it ran."
 journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Backed up: run ${ticked}, complete and checked" ||
   fail "the tick's journal does not say what it backed up."
 systemctl start "${maintenance}.service" || fail "a second tick failed."
@@ -593,9 +596,9 @@ systemctl start "${maintenance}.service" || fail "a second tick failed."
 pass "a tick runs the night's backup under systemd and records the night; the next tick finds nothing due"
 
 # While the instance's lock is held, a due tick does nothing, and leaves the night for the next tick.
-printf 'backup-slot=2000-01-01\n' >"$slot_file"
+night_missed
 flock "$work/etc/.service.lock" systemctl start "${maintenance}.service" || fail "a tick while the lock was held failed."
-[[ "$(sed -n 's/^run=//p' "$status_file")" == "$ticked" && "$(cat "$slot_file")" == "backup-slot=2000-01-01" ]] ||
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$ticked" && "$(slot backup)" == "2000-01-01" ]] ||
   fail "a tick ran, or recorded the night, while the instance's lock was held."
 journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "is busy" || fail "the busy tick did not say so."
 # A run that fails leaves the service failed, so systemd shows it; the night is not tried again.
