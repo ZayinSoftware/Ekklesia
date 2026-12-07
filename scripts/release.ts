@@ -2366,6 +2366,15 @@ function settleFromProcess(): FinalizeOptions["settle"] {
   };
 }
 
+/**
+ * Lines for the run's summary, which only the run writes: what the maintainer checks the draft's
+ * files against before inspecting staged packages (`scripts/inspect-staged.ts`, ADR 0108 §9).
+ */
+async function writeSummary(lines: readonly string[]): Promise<void> {
+  const file = process.env.GITHUB_STEP_SUMMARY;
+  if (file !== undefined && file !== "") await appendFile(file, `${lines.join("\n")}\n`);
+}
+
 async function writeOutputs(values: Record<string, string>): Promise<void> {
   const file = process.env.GITHUB_OUTPUT;
   const lines = Object.entries(values).map(([key, value]) => `${key}=${value}\n`);
@@ -2462,6 +2471,9 @@ async function main(argv: readonly string[]): Promise<void> {
         prerelease: String(state.prerelease),
         release_manifest_sha256: state.releaseManifest.sha256,
       });
+      await writeSummary([
+        `Release manifest of ${state.tag} (${RELEASE_MANIFEST}): SHA-256 \`${state.releaseManifest.sha256}\``,
+      ]);
       break;
     }
     case "record": {
@@ -2493,7 +2505,12 @@ async function main(argv: readonly string[]): Promise<void> {
       } else if (argv[1] === "push") {
         const data = await readFile(required("--file"));
         const outcome = await pushEvidence(environment, state, data);
-        process.stdout.write(`Staging evidence for ${state.tag}: ${outcome}.\n`);
+        process.stdout.write(
+          `Staging evidence for ${state.tag}: ${outcome}, SHA-256 ${sha256(data)}.\n`,
+        );
+        await writeSummary([
+          `Staging evidence of ${state.tag} kept in the draft (${STAGING_EVIDENCE}): SHA-256 \`${sha256(data)}\``,
+        ]);
       } else {
         throw new ReleaseRefusal([USAGE]);
       }

@@ -6,12 +6,13 @@
 // Verdaccio keeps every version for the whole suite, as npm's registry does, so each scenario
 // publishes a train of its own version, in an order that keeps `latest` meaningful.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { inspectStaged, maintainerNpm } from "../scripts/inspect-staged.ts";
+import { inspectStaged, maintainerNpm, RELEASE_REPOSITORY } from "../scripts/inspect-staged.ts";
 import { FakeGitHub } from "../scripts/lib/fake-github/server.ts";
 import { NpmStagingShim } from "../scripts/lib/npm-staging/shim.ts";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
@@ -641,13 +642,45 @@ describe("the maintainer's attended inspection (ADR 0108 §9)", () => {
     });
     const npm = await maintainerSession();
     const before = writes();
+    const train = await loadReleaseTrain(directory, { revision: REVISION, version });
+    // The release manifest the run sealed, and the evidence it kept, each with the SHA-256 the run's
+    // summary states for it. The shim stands in for npm, which only a test may name.
+    const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    const manifest = Buffer.from(
+      `${JSON.stringify({
+        assets: [{ name: "ekklesia-package-train.json", sha256: train.manifestSha256, size: 1 }],
+        base: "0".repeat(40),
+        commit: REVISION,
+        main: { ci: {}, rules: [{ type: "pull_request" }] },
+        packages: train.packages.map((local) => ({
+          integrity: local.entry.integrity,
+          name: local.entry.name,
+          version,
+        })),
+        prerelease: false,
+        releaseManifest: 1,
+        repository: RELEASE_REPOSITORY,
+        tag: `v${version}`,
+        version,
+      })}\n`,
+    );
+    const inspect = (kept: unknown, options: { session?: typeof npm } = {}) => {
+      const bytes = Buffer.from(`${JSON.stringify(kept)}\n`);
+      return inspectStaged({
+        evidence: bytes,
+        evidenceSha256: sha256(bytes),
+        manifest,
+        manifestSha256: sha256(manifest),
+        npm: options.session ?? npm,
+        registry,
+      });
+    };
 
-    const inspection = await inspectStaged({ evidence, npm });
+    const inspection = await inspect(evidence);
     expect(inspection.clean).toBe(true);
     expect(inspection.submissions.map((entry) => [entry.name, entry.verdict]).sort()).toEqual(
       NAMES.map((name) => [name, "approve"]).sort(),
     );
-    const train = await loadReleaseTrain(directory, { revision: REVISION, version });
     for (const entry of inspection.submissions) {
       const local = train.packages.find((candidate) => candidate.entry.name === entry.name);
       expect(entry.integrity, entry.name).toBe(local?.entry.integrity);
@@ -655,7 +688,24 @@ describe("the maintainer's attended inspection (ADR 0108 §9)", () => {
     // Inspection wrote nothing: no approval, no rejection.
     expect(writes()).toBe(before);
 
-    // Evidence that recorded other bytes says to reject; a rejected submission is no longer pending.
+    // Evidence that names another stage for a package: the real submission says to reject, and
+    // the recorded one is not pending. A rejected submission is no longer pending either.
+    const contracts = evidence.packages.find((entry) => entry.name === "@ekklesia/contracts");
+    const otherStage = {
+      ...evidence,
+      packages: evidence.packages.map((entry) =>
+        entry.name === "@ekklesia/contracts"
+          ? { ...entry, stageId: "00000000-0000-4000-8000-000000000000" }
+          : entry,
+      ),
+    };
+    const unrecorded = await inspect(otherStage);
+    expect(unrecorded.clean).toBe(false);
+    expect(unrecorded.submissions.find((entry) => entry.id === contracts?.stageId)?.verdict).toBe(
+      "reject",
+    );
+    expect(unrecorded.notPending).toEqual(["@ekklesia/contracts"]);
+    // Evidence that records other bytes than the sealed ones is refused outright.
     const tampered = {
       ...evidence,
       packages: evidence.packages.map((entry) =>
@@ -667,14 +717,10 @@ describe("the maintainer's attended inspection (ADR 0108 §9)", () => {
           : entry,
       ),
     };
-    const otherBytes = await inspectStaged({ evidence: tampered, npm });
-    expect(otherBytes.clean).toBe(false);
-    expect(
-      otherBytes.submissions.find((entry) => entry.name === "@ekklesia/contracts")?.verdict,
-    ).toBe("reject");
+    await expect(inspect(tampered)).rejects.toMatchObject({ code: "INVALID_EVIDENCE" });
     const ui = evidence.packages.find((entry) => entry.name === "@ekklesia/ui");
     expect(await decide(ui?.stageId as string, "reject")).toBe(200);
-    const afterReject = await inspectStaged({ evidence, npm });
+    const afterReject = await inspect(evidence);
     expect(afterReject.notPending).toEqual(["@ekklesia/ui"]);
     expect(afterReject.clean).toBe(false);
 
@@ -683,7 +729,7 @@ describe("the maintainer's attended inspection (ADR 0108 §9)", () => {
       HOME: await temporary("ekklesia-signed-out-"),
       PATH: process.env.PATH ?? "",
     });
-    await expect(inspectStaged({ evidence, npm: signedOut })).rejects.toThrow(/npm login/u);
+    await expect(inspect(evidence, { session: signedOut })).rejects.toThrow(/npm login/u);
 
     for (const entry of evidence.packages) {
       if (entry.name !== "@ekklesia/ui") await decide(entry.stageId as string, "reject");

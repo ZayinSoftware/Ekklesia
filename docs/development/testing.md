@@ -1681,7 +1681,9 @@ with the stage-only token, an interrupted run resumed from its evidence, a parti
 placeholders' deprecation, trusted publishing, `latest` moving forward only and never to a
 pre-release, the hard stop on a spent version, a submission the run did not record, the
 maintainer's attended inspection (`scripts/inspect-staged.ts`, which lists and downloads with the
-maintainer's own login and never approves), the release workflow's own invocation, and npm provenance
+maintainer's own login and never approves, and trusts the draft's release manifest and evidence only
+at the SHA-256 the run's summary states; only a test gives it a registry other than npm's), the
+release workflow's own invocation, and npm provenance
 verification (`scripts/verify-provenance.ts`) with the Sigstore libraries inside the pinned npm
 against a real provenance bundle npm made (`tests/fixtures/provenance/`), offline, with the trust root
 that npm embeds (`tests/package-publication.integration.ts`). The tool's own rules are unit-tested

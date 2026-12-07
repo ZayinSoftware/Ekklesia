@@ -6,25 +6,42 @@ import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { PUBLIC_PACKAGES } from "./package-release.ts";
 import { STAGING_EVIDENCE_FORMAT } from "./publish-package-train.ts";
 
 /**
  * The maintainer's attended inspection of a release's staged packages (ADR 0108 §9), steps 2 and 3
  * of the procedure in `docs/development/releases.md`: list the pending submissions on npm, download
  * each one of the release's packages, and compare its sha512 with what the release sealed. Run it
- * signed in to npm as yourself (`npm login`), with the staging evidence from the release's draft or
- * run summary:
+ * signed in to npm as yourself (`npm login`), with the release manifest and the staging evidence
+ * from the release's draft, and the SHA-256 of each as the run's summary states them:
  *
- *   node scripts/inspect-staged.ts --evidence staging-evidence.json [--npm-cli <npm-cli.js>]
+ *   node scripts/inspect-staged.ts --manifest ekklesia-release-manifest.json \
+ *     --manifest-sha256 <the run summary's> --evidence staging-evidence.json \
+ *     --evidence-sha256 <the run summary's> [--npm-cli <npm-cli.js>]
  *
- * It runs only `npm stage list` and `npm stage download`, with your own npm configuration, against
- * the registry the evidence names. It **never approves or rejects** anything: it says, for each
- * submission, whether it is this release's own, with the sealed bytes, and so may be approved, or
- * must be rejected. Approving and rejecting stay yours, on npmjs.com or with `npm stage approve` and
- * `npm stage reject`, with two-factor authentication.
+ * The draft can be changed by anyone with Write, so nothing in it is trusted until it matches the
+ * run's summary, which only the run itself wrote. The sealed bytes come from the release manifest,
+ * which must be Ekklesia's release of exactly its public train; the stage IDs from the evidence,
+ * which must be that release's. Both are inspected on npm itself, never a registry a file names.
+ *
+ * It runs only `npm stage list` and `npm stage download`, with your own npm configuration. It
+ * **never approves or rejects** anything: it says, for each submission, whether it is this
+ * release's own, with the sealed bytes, and so may be approved, or must be rejected. Approving and
+ * rejecting stay yours, on npmjs.com or with `npm stage approve` and `npm stage reject`, with
+ * two-factor authentication.
  */
 
 const execFileAsync = promisify(execFile);
+
+/** Where Ekklesia's packages are published, and so the only registry the command line inspects. */
+export const NPM_REGISTRY = "https://registry.npmjs.org/";
+/** The repository whose releases these are. */
+export const RELEASE_REPOSITORY = "ZayinSoftware/Ekklesia";
+/** The release manifest's format (`RELEASE_MANIFEST_FORMAT` in scripts/release.ts). */
+const RELEASE_MANIFEST_FORMAT = 1;
+/** The package train's manifest, which the release manifest seals by SHA-256. */
+const TRAIN_MANIFEST = "ekklesia-package-train.json";
 
 export type Verdict =
   /** This release staged it (the evidence records its stage ID) and its bytes are the sealed ones. */
@@ -60,7 +77,7 @@ export interface Inspection {
 }
 
 export class InspectionError extends Error {
-  readonly code: "INVALID_OPTIONS" | "INVALID_EVIDENCE" | "NPM_FAILED";
+  readonly code: "INVALID_OPTIONS" | "INVALID_MANIFEST" | "INVALID_EVIDENCE" | "NPM_FAILED";
   constructor(code: InspectionError["code"], message: string) {
     super(message);
     this.name = "InspectionError";
@@ -112,73 +129,167 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 const STAGE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+const HEX40 = /^[0-9a-f]{40}$/u;
+const HEX64 = /^[0-9a-f]{64}$/u;
+const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/u;
+
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 interface ExpectedPackage {
   readonly name: string;
   readonly version: string;
+  /** The sealed tarball's sha512, from the release manifest. */
   readonly integrity: string;
+  /** From the staging evidence: the submission this release staged, if any. */
   readonly stageId: string | undefined;
   readonly staged: boolean;
 }
 
-function readEvidence(evidence: unknown): {
-  version: string;
-  registry: string;
-  packages: Map<string, ExpectedPackage>;
-} {
-  if (!isRecord(evidence) || evidence.stagingEvidence !== STAGING_EVIDENCE_FORMAT) {
-    throw new InspectionError("INVALID_EVIDENCE", "The file is not a release's staging evidence.");
+interface SealedRelease {
+  readonly version: string;
+  readonly commit: string;
+  readonly trainSha256: string;
+  readonly packages: ReadonlyMap<string, string>;
+}
+
+/**
+ * The release manifest, once its bytes are the ones the run sealed: Ekklesia's release, of exactly
+ * its public train, each package once with its sha512.
+ */
+export function sealedRelease(bytes: Uint8Array, expectedSha256: string): SealedRelease {
+  const refused = (message: string) => new InspectionError("INVALID_MANIFEST", message);
+  if (!HEX64.test(expectedSha256)) {
+    throw refused("The release manifest's SHA-256 from the run's summary is not a SHA-256.");
   }
-  const train = isRecord(evidence.packageTrain) ? evidence.packageTrain : {};
-  const version = train.version;
-  const registry = evidence.registry;
-  if (typeof version !== "string" || typeof registry !== "string") {
-    throw new InspectionError(
-      "INVALID_EVIDENCE",
-      "The staging evidence names no version or registry.",
+  if (sha256(bytes) !== expectedSha256) {
+    throw refused(
+      "The release manifest is not the one the run sealed: its SHA-256 is not the run summary's.",
     );
   }
-  let url: URL;
+  let manifest: unknown;
   try {
-    url = new URL(registry);
+    manifest = JSON.parse(Buffer.from(bytes).toString("utf8"));
   } catch {
-    throw new InspectionError("INVALID_EVIDENCE", "The staging evidence names no registry URL.");
+    throw refused("The release manifest is not JSON.");
   }
-  if (url.protocol !== "https:" && url.hostname !== "127.0.0.1" && url.hostname !== "localhost") {
-    throw new InspectionError(
-      "INVALID_EVIDENCE",
-      "The staging evidence names a registry not reached over HTTPS.",
-    );
+  if (
+    !isRecord(manifest) ||
+    manifest.releaseManifest !== RELEASE_MANIFEST_FORMAT ||
+    manifest.repository !== RELEASE_REPOSITORY ||
+    typeof manifest.version !== "string" ||
+    manifest.tag !== `v${manifest.version}` ||
+    typeof manifest.commit !== "string" ||
+    !HEX40.test(manifest.commit)
+  ) {
+    throw refused(`The file is not a release manifest of ${RELEASE_REPOSITORY}.`);
   }
-  const packages = new Map<string, ExpectedPackage>();
-  for (const entry of Array.isArray(evidence.packages) ? evidence.packages : []) {
+  const version = manifest.version;
+  const train = (Array.isArray(manifest.assets) ? manifest.assets : []).filter(
+    (asset) => isRecord(asset) && asset.name === TRAIN_MANIFEST,
+  );
+  const trainSha256 = isRecord(train[0]) ? train[0].sha256 : undefined;
+  if (train.length !== 1 || typeof trainSha256 !== "string" || !HEX64.test(trainSha256)) {
+    throw refused(`The release manifest does not seal ${TRAIN_MANIFEST} once.`);
+  }
+  const packages = new Map<string, string>();
+  for (const entry of Array.isArray(manifest.packages) ? manifest.packages : []) {
     if (
       !isRecord(entry) ||
       typeof entry.name !== "string" ||
-      !/^@ekklesia\/[a-z0-9-]+$/u.test(entry.name) ||
       entry.version !== version ||
       typeof entry.integrity !== "string" ||
+      !INTEGRITY.test(entry.integrity) ||
       packages.has(entry.name)
     ) {
-      throw new InspectionError(
-        "INVALID_EVIDENCE",
-        "The staging evidence lists a package wrongly.",
-      );
+      throw refused("The release manifest lists a package wrongly.");
     }
-    const stageId =
-      typeof entry.stageId === "string" && STAGE_ID.test(entry.stageId) ? entry.stageId : undefined;
-    packages.set(entry.name, {
-      integrity: entry.integrity,
-      name: entry.name,
-      stageId,
-      staged: entry.state === "staged",
-      version,
+    packages.set(entry.name, entry.integrity);
+  }
+  const expectedNames = PUBLIC_PACKAGES.map((entry) => entry.name);
+  if (packages.size !== expectedNames.length || expectedNames.some((name) => !packages.has(name))) {
+    throw refused(
+      `The release manifest does not seal exactly the ${expectedNames.length} public packages, each once.`,
+    );
+  }
+  return { commit: manifest.commit, packages, trainSha256, version };
+}
+
+/**
+ * The staging evidence, once its bytes are the ones the run kept, and only as that release's: its
+ * train, its registry, and none but its packages, each at its sealed sha512. The sealed sha512 is
+ * the manifest's; the evidence adds only which submission the release staged.
+ */
+export function stagedPackages(
+  bytes: Uint8Array,
+  expectedSha256: string,
+  sealed: SealedRelease,
+  registry: string,
+): Map<string, ExpectedPackage> {
+  const refused = (message: string) => new InspectionError("INVALID_EVIDENCE", message);
+  if (!HEX64.test(expectedSha256)) {
+    throw refused("The staging evidence's SHA-256 from the run's summary is not a SHA-256.");
+  }
+  if (sha256(bytes) !== expectedSha256) {
+    throw refused(
+      "The staging evidence is not the one the run kept: its SHA-256 is not the run summary's.",
+    );
+  }
+  let evidence: unknown;
+  try {
+    evidence = JSON.parse(Buffer.from(bytes).toString("utf8"));
+  } catch {
+    throw refused("The staging evidence is not JSON.");
+  }
+  if (!isRecord(evidence) || evidence.stagingEvidence !== STAGING_EVIDENCE_FORMAT) {
+    throw refused("The file is not a release's staging evidence.");
+  }
+  const train = isRecord(evidence.packageTrain) ? evidence.packageTrain : {};
+  if (
+    train.version !== sealed.version ||
+    train.revision !== sealed.commit ||
+    train.manifestSha256 !== sealed.trainSha256
+  ) {
+    throw refused("The staging evidence is for another release or package train.");
+  }
+  if (evidence.registry !== registry) {
+    throw refused(`The staging evidence was not staged on ${registry}.`);
+  }
+  const packages = new Map<string, ExpectedPackage>();
+  for (const [name, integrity] of sealed.packages) {
+    packages.set(name, {
+      integrity,
+      name,
+      stageId: undefined,
+      staged: false,
+      version: sealed.version,
     });
   }
-  if (packages.size === 0) {
-    throw new InspectionError("INVALID_EVIDENCE", "The staging evidence lists no packages.");
+  const recorded = new Set<string>();
+  for (const entry of Array.isArray(evidence.packages) ? evidence.packages : []) {
+    const name = isRecord(entry) ? entry.name : undefined;
+    const expected = typeof name === "string" ? packages.get(name) : undefined;
+    if (
+      !isRecord(entry) ||
+      expected === undefined ||
+      recorded.has(expected.name) ||
+      entry.version !== sealed.version ||
+      entry.integrity !== expected.integrity ||
+      (entry.state !== "staged" && entry.state !== "published") ||
+      (entry.stageId !== undefined &&
+        (typeof entry.stageId !== "string" || !STAGE_ID.test(entry.stageId))) ||
+      (entry.state === "staged" && entry.stageId === undefined)
+    ) {
+      throw refused("The staging evidence lists a package the release did not seal, or wrongly.");
+    }
+    recorded.add(expected.name);
+    packages.set(expected.name, {
+      ...expected,
+      stageId: entry.stageId as string | undefined,
+      staged: entry.state === "staged",
+    });
   }
-  return { packages, registry, version };
+  if (recorded.size === 0) throw refused("The staging evidence lists no packages.");
+  return packages;
 }
 
 function npmFailure(what: string, result: { stderr: string }): InspectionError {
@@ -193,12 +304,23 @@ function npmFailure(what: string, result: { stderr: string }): InspectionError {
   );
 }
 
-/** Lists, downloads and compares; approves and rejects nothing. */
+/**
+ * Lists, downloads and compares; approves and rejects nothing. The manifest and the evidence are the
+ * draft's files, each checked against the SHA-256 the run's summary states.
+ */
 export async function inspectStaged(options: {
-  readonly evidence: unknown;
+  readonly manifest: Uint8Array;
+  readonly manifestSha256: string;
+  readonly evidence: Uint8Array;
+  readonly evidenceSha256: string;
   readonly npm: MaintainerNpm;
+  /** Tests only, for the npm staging shim. The command line always inspects `NPM_REGISTRY`. */
+  readonly registry?: string;
 }): Promise<Inspection> {
-  const { packages, registry, version } = readEvidence(options.evidence);
+  const registry = options.registry ?? NPM_REGISTRY;
+  const sealed = sealedRelease(options.manifest, options.manifestSha256);
+  const packages = stagedPackages(options.evidence, options.evidenceSha256, sealed, registry);
+  const { version } = sealed;
   const listed = await options.npm(
     ["stage", "list", "--json", "--registry", registry],
     process.cwd(),
@@ -317,25 +439,48 @@ export function report(inspection: Inspection): string[] {
 }
 
 const USAGE =
-  "Usage: node scripts/inspect-staged.ts --evidence <staging evidence> [--npm-cli <npm-cli.js>]";
+  "Usage: node scripts/inspect-staged.ts --manifest <release manifest> --manifest-sha256 <the run summary's> --evidence <staging evidence> --evidence-sha256 <the run summary's> [--npm-cli <npm-cli.js>]";
+
+const INSPECT_OPTIONS: Readonly<Record<string, string>> = Object.freeze({
+  "--evidence": "evidence",
+  "--evidence-sha256": "evidenceSha256",
+  "--manifest": "manifest",
+  "--manifest-sha256": "manifestSha256",
+  "--npm-cli": "npmCli",
+});
 
 export function parseInspectArguments(argv: readonly string[]): {
+  manifest: string;
+  manifestSha256: string;
   evidence: string;
+  evidenceSha256: string;
   npmCli?: string;
 } {
   const values: Record<string, string> = {};
   for (let index = 0; index < argv.length; index += 2) {
-    const key = { "--evidence": "evidence", "--npm-cli": "npmCli" }[argv[index] ?? ""];
+    const flag = argv[index] ?? "";
+    const key = Object.hasOwn(INSPECT_OPTIONS, flag) ? INSPECT_OPTIONS[flag] : undefined;
     const value = argv[index + 1];
     if (key === undefined || value === undefined || value.startsWith("--") || key in values) {
       throw new InspectionError("INVALID_OPTIONS", USAGE);
     }
     values[key] = value;
   }
-  if (values.evidence === undefined) throw new InspectionError("INVALID_OPTIONS", USAGE);
+  const { evidence, evidenceSha256, manifest, manifestSha256, npmCli } = values;
+  if (
+    manifest === undefined ||
+    manifestSha256 === undefined ||
+    evidence === undefined ||
+    evidenceSha256 === undefined
+  ) {
+    throw new InspectionError("INVALID_OPTIONS", USAGE);
+  }
   return {
-    evidence: values.evidence,
-    ...(values.npmCli === undefined ? {} : { npmCli: values.npmCli }),
+    evidence,
+    evidenceSha256: evidenceSha256.toLowerCase(),
+    manifest,
+    manifestSha256: manifestSha256.toLowerCase(),
+    ...(npmCli === undefined ? {} : { npmCli }),
   };
 }
 
@@ -344,17 +489,23 @@ export function parseInspectArguments(argv: readonly string[]): {
 async function main(argv: readonly string[]): Promise<number> {
   try {
     const options = parseInspectArguments(argv);
-    let evidence: unknown;
-    try {
-      evidence = JSON.parse(await readFile(options.evidence, "utf8"));
-    } catch {
-      throw new InspectionError(
-        "INVALID_EVIDENCE",
-        "The staging evidence could not be read as JSON.",
-      );
-    }
+    const read = async (file: string, code: "INVALID_MANIFEST" | "INVALID_EVIDENCE") => {
+      try {
+        return await readFile(file);
+      } catch {
+        throw new InspectionError(
+          code,
+          code === "INVALID_MANIFEST"
+            ? "The release manifest could not be read."
+            : "The staging evidence could not be read.",
+        );
+      }
+    };
     const inspection = await inspectStaged({
-      evidence,
+      evidence: await read(options.evidence, "INVALID_EVIDENCE"),
+      evidenceSha256: options.evidenceSha256,
+      manifest: await read(options.manifest, "INVALID_MANIFEST"),
+      manifestSha256: options.manifestSha256,
       npm: maintainerNpm(options.npmCli),
     });
     for (const line of report(inspection)) process.stdout.write(`${line}\n`);

@@ -222,15 +222,24 @@ entry into the notes, and remove it in a later pull request.
 Before you approve, check that what npm holds is what the release sealed
 ([ADR 0108 §9](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
 
-1. Read the run's summary, and download its `staging-evidence.json` (an asset of the draft release).
+1. Open the summary of the run you started. It states the SHA-256 of the release manifest the run
+   sealed, and of each staging evidence it kept in the draft; the last one is current. Only the run
+   writes its summary. Download `ekklesia-release-manifest.json` and `staging-evidence.json` from the
+   draft release, which anyone with Write can change, so neither is trusted until it matches.
 2. Signed in to npm as yourself (`npm login`), run, from a checkout of `main`:
 
    ```sh
-   node scripts/inspect-staged.ts --evidence staging-evidence.json
+   node scripts/inspect-staged.ts \
+     --manifest ekklesia-release-manifest.json --manifest-sha256 <the summary's> \
+     --evidence staging-evidence.json --evidence-sha256 <the summary's>
    ```
 
-   It lists the pending submissions (`npm stage list`), downloads each one of the release's packages
-   (`npm stage download <id>`), and compares its sha512 with the evidence. For each submission it says
+   It refuses a file whose SHA-256 is not the summary's, a manifest that is not Ekklesia's release of
+   exactly its nine public packages, and evidence of another release, train or registry, or that
+   records a digest the manifest did not seal. It always inspects npm itself
+   (`https://registry.npmjs.org/`), never a registry a file names. It then lists the pending
+   submissions (`npm stage list`), downloads each one of the release's packages
+   (`npm stage download <id>`), and compares its sha512 with the sealed one. For each submission it says
    **APPROVE** (this release staged it, with the sealed bytes), **REJECT** (other bytes, or a
    submission this release did not record), or **NOT THIS RELEASE** (another version). It also names
    any package the evidence says is staged that npm no longer lists as pending. It exits 0 only when
