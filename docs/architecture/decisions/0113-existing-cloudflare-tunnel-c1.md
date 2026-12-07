@@ -1,8 +1,8 @@
 # 0113: An existing Cloudflare Tunnel (C1) behind the exposure gate: when it opens, its token, and closing it without an administrative credential
 
-- Status: **Proposed** (2026-12-06). It records the maintainer's decisions C1-1 to C1-3 of
-  2026-12-06, approved with the clarifications below. It becomes Accepted when the maintainer approves
-  the pull request that implements it (S3a part 2b).
+- Status: **Accepted** (2026-12-07, when the maintainer approved the pull request that implements it,
+  S3a part 2b, #132). Proposed 2026-12-06 in that pull request. It records the maintainer's decisions
+  C1-1 to C1-3 of 2026-12-06, approved with the clarifications below.
 - Date: 2026-12-06
 - **Amends [0104](0104-installer-networking-proxy-paths-and-exposure.md):**
   - §2: the answer `TUNNEL_TOKEN_FILE`;
