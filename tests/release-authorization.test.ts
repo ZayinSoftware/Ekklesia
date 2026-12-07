@@ -15,6 +15,7 @@ import {
   parseReleaseManifest,
   parseVerifyArguments,
   SIGNERS,
+  signerOf,
   statementProblems,
   VERIFIER,
   verifiedProblems,
@@ -22,14 +23,18 @@ import {
   verifierArguments,
   verifierEnvironment,
 } from "../deploy/scripts/release-authorization.mjs";
+import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
 import {
   BASE,
   COMMIT,
   digests,
   MANIFEST_NAME,
+  MODULE_REPOSITORY,
+  moduleRelease,
   REPOSITORY,
   RUN,
   release,
+  resealed,
   statement,
   VERSION,
   verifiedOutput,
@@ -184,12 +189,142 @@ describe("the release manifest", () => {
       (manifest: Record<string, unknown>) => {
         manifest.packages = [{ integrity: "sha512-x", name: "@ekklesia/ui", version: VERSION }];
       },
+      // A package named twice, and one with no scoped npm name.
+      (manifest: Record<string, unknown>) => {
+        const packages = manifest.packages as unknown[];
+        manifest.packages = [...packages, packages[0]];
+      },
+      (manifest: Record<string, unknown>) => {
+        const packages = manifest.packages as { name: string }[];
+        manifest.packages = [{ ...packages[0], name: "../ui" }, ...packages.slice(1)];
+      },
     ]) {
       expect(code(() => parseReleaseManifest(release(change).manifestBytes))).toBe(
         "MANIFEST_MALFORMED",
       );
     }
     expect(code(() => parseReleaseManifest(Buffer.from("not json")))).toBe("MANIFEST_MALFORMED");
+  });
+});
+
+/** The certificate of `repository`'s own release workflow run. */
+const certificateOf = (repository: string) => ({
+  ...expectedCertificate(repository, BASE),
+  runInvocationURI: `https://github.com/${repository}/actions/runs/${RUN.id}/attempts/${RUN.attempt}`,
+});
+
+describe("what a release publishes", () => {
+  /** gh's result for `signed` over `changedSubject`, judged against `changedSubject`'s manifest. */
+  const judged = (changedSubject: ReturnType<typeof release>, repository = REPOSITORY) => {
+    const signed = resealed(
+      statement(repository === REPOSITORY ? subject : moduleRelease()),
+      changedSubject,
+    );
+    const manifest = changedSubject.manifest as { packages: { name: string }[] };
+    // The predicate records exactly the manifest's packages, so only the train is wrong.
+    signed.predicate.packages = manifest.packages.map((entry, index) => ({
+      ...entry,
+      provenance: { bundleSha256: "a".repeat(64), transparencyLogIndex: `${index}` },
+    }));
+    return verifiedProblems(
+      verifiedOutput(signed, repository === REPOSITORY ? {} : certificateOf(repository)),
+      {
+        assets: [],
+        manifest: parseReleaseManifest(changedSubject.manifestBytes),
+        manifestName: MANIFEST_NAME,
+        manifestSha256: digests([{ bytes: changedSubject.manifestBytes, name: MANIFEST_NAME }])[0]
+          ?.sha256 as string,
+        repository,
+      },
+    ).problems;
+  };
+  const exactly = `the release manifest does not name exactly ${REPOSITORY}'s 9 packages, each once`;
+
+  it("is Ekklesia's whole public train, the one scripts/package-release.ts builds", () => {
+    expect([...SIGNERS[REPOSITORY].packages].sort()).toEqual(
+      PUBLIC_PACKAGES.map((entry) => entry.name).sort(),
+    );
+    expect(SIGNERS[REPOSITORY].packages).toHaveLength(9);
+    expect(judged(subject)).toEqual([]);
+  });
+
+  it("refuses a Core release that leaves a package out, or names one of someone else's", () => {
+    const incomplete = release((manifest) => {
+      manifest.packages = (manifest.packages as unknown[]).slice(1);
+    });
+    expect(judged(incomplete)).toEqual([exactly]);
+    const foreign = release((manifest) => {
+      const packages = manifest.packages as { name: string }[];
+      manifest.packages = [{ ...packages[0], name: "@someone/module-sdk" }, ...packages.slice(1)];
+    });
+    expect(judged(foreign)).toEqual([exactly]);
+    const extra = release((manifest) => {
+      const packages = manifest.packages as { name: string }[];
+      manifest.packages = [...packages, { ...packages[0], name: "@ekklesia/extra" }];
+    });
+    expect(judged(extra)).toEqual([exactly]);
+    // authorize itself refuses to sign one.
+    expect(code(() => statement(incomplete))).toBe("AUTHORIZATION_INCONSISTENT");
+  });
+
+  it("is nothing for a first-party module, which records its own repository's checks", () => {
+    const module = moduleRelease();
+    expect(SIGNERS[MODULE_REPOSITORY].packages).toEqual([]);
+    expect(judged(module, MODULE_REPOSITORY)).toEqual([]);
+    const publishing = moduleRelease((manifest) => {
+      manifest.packages = [
+        {
+          integrity: (subject.manifest as { packages: { integrity: string }[] }).packages[0]
+            ?.integrity,
+          name: "@ekklesia/signage",
+          version: "0.4.0",
+        },
+      ];
+    });
+    expect(judged(publishing, MODULE_REPOSITORY)).toEqual([
+      `the release manifest names npm packages, which ${MODULE_REPOSITORY} never publishes`,
+    ]);
+    expect(code(() => statement(publishing))).toBe("AUTHORIZATION_INCONSISTENT");
+    // Core's checks are not Signage's: each repository's own must be recorded.
+    const signed = statement(module);
+    signed.predicate.verification = [
+      { check: "published-bytes", result: "pass" },
+      { check: "npm-provenance", result: "pass" },
+      { check: "npm-audit-signatures", result: "pass" },
+    ];
+    expect(
+      verifiedProblems(verifiedOutput(signed, certificateOf(MODULE_REPOSITORY)), {
+        assets: [],
+        manifest: parseReleaseManifest(module.manifestBytes),
+        manifestName: MANIFEST_NAME,
+        manifestSha256: digests([{ bytes: module.manifestBytes, name: MANIFEST_NAME }])[0]
+          ?.sha256 as string,
+        repository: MODULE_REPOSITORY,
+      }).problems,
+    ).toEqual([
+      "verify's release-commit check is not recorded",
+      "verify's module-package check is not recorded",
+      "verify's integration check is not recorded",
+      "verify's corresponding-source check is not recorded",
+    ]);
+  });
+
+  it("authorizes nothing for a signer whose packages or checks are not defined", () => {
+    const pinned = { ownerId: "364608089", repositoryId: "1" };
+    expect(code(() => signerOf("Someone/Module", { "Someone/Module": { ...pinned } }))).toBe(
+      "REPOSITORY_NOT_TRUSTED",
+    );
+    expect(
+      code(() =>
+        signerOf("Someone/Module", { "Someone/Module": { ...pinned, checks: [], packages: [] } }),
+      ),
+    ).toBe("REPOSITORY_NOT_TRUSTED");
+    expect(
+      code(() => signerOf("Someone/Module", { "Someone/Module": { ...pinned, checks: ["a"] } })),
+    ).toBe("REPOSITORY_NOT_TRUSTED");
+    for (const repository of Object.keys(SIGNERS)) {
+      expect(signerOf(repository).checks.length, repository).toBeGreaterThan(0);
+    }
   });
 });
 

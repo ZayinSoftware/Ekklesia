@@ -173,15 +173,26 @@ with `verifyReleaseAuthorization`.
 | `repository`, `version`, `tag`, `commit`, `base`, `prerelease` | The release, exactly as its manifest states it: the composition and the pre-release classification |
 | `manifest` | The release manifest, by name and SHA-256 |
 | `assets` | Every other asset the authorization covers, by name and SHA-256, sorted by name: each asset the manifest seals, and the evidence files. Never the manifest or the bundle |
-| `packages` | The publication evidence: the manifest's packages in its order, each with the SHA-256 of its npm provenance bundle and that bundle's transparency log index ([Provenance verification](#provenance-verification)) |
-| `verification` | Every `verify` result, each once, by name. All must be `pass` |
+| `packages` | The publication evidence: the manifest's packages in its order, each with the SHA-256 of its npm provenance bundle and that bundle's transparency log index ([Provenance verification](#provenance-verification)). For Ekklesia, exactly the nine public packages (ADR 0053), each once |
+| `verification` | Every `verify` result, each once, by name. All must be `pass`, and every check the repository requires must be there (below) |
 | `run` | The run that signed it, which its certificate also names |
 
 A first-party module's release authorization has the same type and predicate, and its signer
 identity tells them apart: its own repository's `release.yml` on its `main`. Its release manifest
 carries the fields the verifier reads, with the same meaning as Core's: `releaseManifest`,
 `repository`, `version`, `tag`, `commit`, `base`, `prerelease`, `assets`, `packages` and `main`. It
-publishes nothing to npm, so its `packages` is empty, and `verification` names its own checks.
+publishes nothing to npm, so its `packages` must be empty, and `verification` names its own checks.
+
+The checks each repository's authorization must record, each a pass, are pinned in the verifier
+with its identity. A repository whose checks are not defined there authorizes nothing.
+
+| Repository | Required checks |
+| --- | --- |
+| `ZayinSoftware/Ekklesia` | `published-bytes` (npm serves the sealed bytes), `npm-provenance` (each package's provenance, [Provenance verification](#provenance-verification)), `npm-audit-signatures` |
+| `ZayinSoftware/Signage` | `release-commit` (its pull request gate, on the release commit), `module-package` (the package validates and names the version and release commit), `integration` (installed and run in the pinned Ekklesia), `corresponding-source` (built and verified), `published-bytes` (the draft holds exactly the sealed files) |
+
+Signage's release workflow records these when it signs its own authorization (ADR 0108 §14).
+Renaming one is a change to every installer that verifies Signage, so a check is only ever added.
 
 ### Verifying a release authorization
 
@@ -224,14 +235,17 @@ with `--bundle`, so no GitHub sign-in is used. Every item must hold, or it refus
    assets the predicate lists.
 4. **Agreement.** The predicate must agree with the verified manifest: the same version, tag,
    commits, classification and manifest digest; every asset the manifest seals, at the same SHA-256;
-   each of the manifest's packages with its provenance; every `verify` result a pass, with those the
-   repository requires present (Core: `published-bytes`, `npm-provenance`, `npm-audit-signatures`);
-   and the run its certificate names. Every file the caller uses (`--asset`) must be listed at the
+   exactly the packages the repository publishes, each once (Ekklesia's nine, none for a module),
+   each with its provenance; every `verify` result a pass, with every check the repository requires
+   present (above); and the run its certificate names. Every file the caller uses (`--asset`) must be listed at the
    SHA-256 it read. The manifest must be for the requested version, and record `main`'s protection
    and CI evidence.
 
-On success it prints what the verified release is (`name=value` lines: the repository, version,
-tag, commit, base commit, classification, manifest SHA-256 and the signing run) and exits 0. A
+The manifest and the bundle are each read once, and gh verifies a private copy of those bytes, so
+what was judged is what was verified. On success it prints what the verified release is
+(`name=value` lines: the repository, version, tag, commit, base commit, classification, manifest
+SHA-256 and the signing run, then `asset=<name> <SHA-256>` for each file the caller uses, as it was
+verified) and exits 0. A caller uses a file only with that SHA-256. A
 caller still checks what only it can: that the tag, the release branch and its checkout name the
 release commit, whose only parent is the base commit, in `main`'s history. On a refusal it prints
 `release-authorization: <CODE>` and the reasons, never a path or gh's own output, and exits 1 (64 for
