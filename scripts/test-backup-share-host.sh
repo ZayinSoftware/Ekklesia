@@ -623,6 +623,9 @@ pass "removing the timer stops it and removes its units and claim"
 # tick's, section 8's: its failed run after it made no manifest. The installation's own PostgreSQL
 # is stopped (section 8), and stays so: the check never touches it.
 check_status="$work/ekklesia-backup-share/service/backup-check-status"
+# Section 7's module directory is only files to back up, not a module: provision, in the check as in
+# the installation, discovers the installed modules and refuses it. From here on, none is installed.
+rm -rf -- "$work/ekklesia-backup-share/service/modules/example"
 installation_volume="$(docker volume inspect --format '{{.CreatedAt}}' ekklesia-service_postgres-data)"
 output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
   fail "the restore check failed: ${output}"
