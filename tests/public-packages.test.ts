@@ -9,15 +9,17 @@ import {
   PACKAGE_TRAIN_MANIFEST,
   type PackageTrainManifest,
   PUBLIC_PACKAGE_DISTRIBUTION,
+  PUBLIC_PACKAGE_REPOSITORY_URL,
   PUBLIC_PACKAGES,
   packedManifestProblems,
   releaseDirectoryProblems,
   releaseSetProblems,
+  workspacePackages as releaseWorkspacePackages,
   serializeManifest,
   tarballFileProblems,
   tarballName,
-  workspacePackages as releaseWorkspacePackages,
 } from "../scripts/package-release.js";
+import { EKKLESIA_RELEASE_IDENTITY } from "../scripts/verify-provenance.ts";
 
 /**
  * The public module-development package boundary and its release train (ADR 0053): which packages
@@ -138,6 +140,20 @@ describe("the public package set", () => {
         }
       }
     }
+  });
+
+  it("names this repository and its own directory, as npm's provenance requires", async () => {
+    for (const entry of PUBLIC_PACKAGES) {
+      const manifest = await readJson<{ repository?: unknown }>(`${entry.directory}/package.json`);
+      expect(manifest.repository, entry.name).toEqual({
+        directory: entry.directory,
+        type: "git",
+        url: PUBLIC_PACKAGE_REPOSITORY_URL,
+      });
+    }
+    expect(PUBLIC_PACKAGE_REPOSITORY_URL).toBe(
+      `git+https://github.com/${EKKLESIA_RELEASE_IDENTITY.repository}.git`,
+    );
   });
 
   it("runs no monorepo-root command, or any other script, when a consumer installs or packs it", async () => {
@@ -297,6 +313,11 @@ describe("the tarball inspection", () => {
     files: ["dist"],
     license: "AGPL-3.0-or-later",
     name: "@ekklesia/module-sdk",
+    repository: {
+      directory: "packages/module-sdk",
+      type: "git",
+      url: PUBLIC_PACKAGE_REPOSITORY_URL,
+    },
     scripts: { build: "tsc" },
     version: "0.1.2",
   };
@@ -320,6 +341,15 @@ describe("the tarball inspection", () => {
       { ...good, devDependencies: { "@ekklesia/core": "0.1.2" } },
       // A registry is the publication step's configuration, never part of an artifact.
       { ...good, publishConfig: { registry: "https://registry.example/" } },
+      // npm accepts provenance only from the repository a package names (ADR 0108 §6).
+      { ...good, repository: undefined },
+      { ...good, repository: PUBLIC_PACKAGE_REPOSITORY_URL },
+      {
+        ...good,
+        repository: { ...good.repository, url: "git+https://github.com/example/fork.git" },
+      },
+      { ...good, repository: { ...good.repository, directory: "packages/ui" } },
+      { ...good, repository: { ...good.repository, type: "svn" } },
     ];
     for (const manifest of cases) {
       expect(packedManifestProblems(manifest, expected), JSON.stringify(manifest)).not.toEqual([]);
