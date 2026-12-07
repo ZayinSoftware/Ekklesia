@@ -15,7 +15,10 @@
 //   - it starts closed, and opens only after a full evaluation and a lease renewal seen since it started.
 //
 // Bounded: a cap on connections and on connections still being set up, a listen backlog, and pipes that
-// respect the streams' high-water marks, so nothing is buffered beyond them.
+// respect the streams' high-water marks, so nothing is buffered beyond them. A connection one side ends
+// normally is ended on the other side gracefully, after everything still queued for it, which then has
+// DRAIN_TIMEOUT_MS to finish; an error, a connection not made within CONNECT_TIMEOUT_MS, a drain past
+// its bound, and the path closing each reset both sides.
 //
 // Its container's init is lease-enforcer.sh, which kills it when the heartbeat it writes here (its
 // /proc/uptime reading, from its event loop, every HEARTBEAT_INTERVAL_MS) is more than 2 s stale: a gate
@@ -51,6 +54,7 @@ export const MAX_CONNECTIONS = 512;
 export const MAX_PENDING = 64;
 export const BACKLOG = 64;
 export const CONNECT_TIMEOUT_MS = 5_000;
+export const DRAIN_TIMEOUT_MS = 30_000;
 
 export const DEFAULT_PATHS = Object.freeze({
   state: "/run/ekklesia-tunnel/state",
@@ -102,6 +106,7 @@ export function createGate({
   maxPending = MAX_PENDING,
   backlog = BACKLOG,
   connectTimeoutMs = CONNECT_TIMEOUT_MS,
+  drainTimeoutMs = DRAIN_TIMEOUT_MS,
 }) {
   const lease = new LeaseObserver(leaseExpiryMs);
   const connections = new Set();
@@ -232,14 +237,17 @@ export function createGate({
     const upstream = net.connect({ host: upstreamHost, port: upstreamPort });
     let settled = false;
     let timeout;
+    let drain;
     const pair = {
       destroy() {
         reset(client);
         reset(upstream);
       },
     };
+    // An error, a connection not made in time, or a drain past its bound: both sides reset.
     const finish = () => {
       clearTimeout(timeout);
+      clearTimeout(drain);
       if (!settled) {
         settled = true;
         pending -= 1;
@@ -247,11 +255,30 @@ export function createGate({
       connections.delete(pair);
       pair.destroy();
     };
+    // One side closed. Closed normally once connected, the other side is ended gracefully, after
+    // everything still queued for it (a reset would discard the end of a response), within the drain
+    // bound; the pair stays counted, and reset if the path closes, until both sides are closed.
+    const closed = (hadError) => {
+      if (hadError || !settled) {
+        finish();
+        return;
+      }
+      if (client.destroyed && upstream.destroyed) {
+        clearTimeout(drain);
+        connections.delete(pair);
+        return;
+      }
+      if (drain === undefined) {
+        const other = client.destroyed ? upstream : client;
+        if (!other.writableEnded) other.end();
+        drain = setTimeout(finish, drainTimeoutMs);
+      }
+    };
     timeout = setTimeout(finish, connectTimeoutMs);
     client.on("error", finish);
     upstream.on("error", finish);
-    client.on("close", finish);
-    upstream.on("close", finish);
+    client.on("close", closed);
+    upstream.on("close", closed);
     upstream.on("connect", () => {
       clearTimeout(timeout);
       settled = true;

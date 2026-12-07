@@ -10,6 +10,7 @@ export declare const MAX_CONNECTIONS: number;
 export declare const MAX_PENDING: number;
 export declare const BACKLOG: number;
 export declare const CONNECT_TIMEOUT_MS: number;
+export declare const DRAIN_TIMEOUT_MS: number;
 export declare const DEFAULT_PATHS: Readonly<{
   state: string;
   config: string;
@@ -56,4 +57,5 @@ export declare function createGate(options: {
   maxPending?: number;
   backlog?: number;
   connectTimeoutMs?: number;
+  drainTimeoutMs?: number;
 }): Gate;
