@@ -50,6 +50,8 @@ async function configured(running = ["api", "audit"]): Promise<Installation> {
 const STUBS = [
   "add_ingress_overlay() { :; }; verify_backup_job() { :; }; check_backup_transport() { printf encrypted; }",
   "step_recorded_inputs() { printf 'sha256:x'; }; backup_recovery_enrolled() { :; }; sleep() { :; }",
+  // The anchors uploader (slice S7), its own tests in installer-backup-anchors.test.ts.
+  'take_anchors_lock() { :; }; anchors_upload() { echo anchors >>"$WORK/order"; anchors_uploaded="7 $(printf 5%.0s {1..64})"; }',
   "backup_compose() { :; }",
   "docker() {",
   '  case "$1 $2" in',
@@ -138,6 +140,7 @@ describe("a quiesced backup", () => {
     expect(await order(installation)).toEqual([
       "stop api",
       "stop audit",
+      "anchors",
       "database ",
       "export",
       "files ",
@@ -162,6 +165,8 @@ describe("a quiesced backup", () => {
       run: recorded.run,
       kind: "quiesced",
       auditCheckpoints: `sha256:${createHash("sha256").update(CHECKPOINTS).digest("hex")}`,
+      // The anchors' copy of that checkpoint file, made once the audit worker stopped (slice S7).
+      anchors: { through: "7", snapshot: "5".repeat(64) },
     });
     // Every part is tagged with the run's kind.
     expect(await installation.lines("environment")).toContain("EKKLESIA_BACKUP_KIND=quiesced");
@@ -173,6 +178,7 @@ describe("a quiesced backup", () => {
     expect(result.code, result.output).toBe(0);
     expect(await order(installation)).toEqual([
       "stop api",
+      "anchors",
       "database ",
       "export",
       "files ",
@@ -239,6 +245,7 @@ describe("a quiesced backup", () => {
     expect(await order(installation)).toEqual([
       "stop api",
       "stop audit",
+      "anchors",
       "database ",
       "start audit",
       "start api",

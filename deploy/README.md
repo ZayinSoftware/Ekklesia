@@ -371,7 +371,7 @@ secret.
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
-| `backup-schedule` | With a share: the nightly backup's systemd timer and service, written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
+| `backup-schedule` | With a share: the nightly backup's systemd timer and service, and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
@@ -821,7 +821,9 @@ encryption, the backup service up), in this order:
 1. **The API stops,** and every module with it: nothing writes the database or object storage.
 2. **The audit worker stops,** after its orderly-shutdown checkpoint. The manifest names the
    checkpoint file's digest (`auditCheckpoints`), so a restore can tell which off-host anchors reach
-   exactly this state.
+   exactly this state. **The anchors uploader copies that file once** ([Off-host anchors](#off-host-anchors)),
+   and the manifest names the copy (`anchors`: its newest checkpoint and its snapshot). If it can't,
+   nothing is backed up: a restore of the run would have nothing off this host to verify against.
 3. **No one-shot service** (`migrate`, `migrations`, `provision`) may be running, `docker compose
    run` ones included. This is checked before anything stops, and again after; if one is, nothing is
    backed up. The nightly timer's tick does nothing while the run holds the instance's lock.
@@ -961,6 +963,41 @@ It takes the instance's lock, so no backup, restore check or tick runs meanwhile
 `<STATE_ROOT>/<instance>/backup-prune-status`, and `status` shows the retention and the last prune.
 A prune interrupted part-way leaves the repository whole: run it again. As it holds the lock, it
 removes any lock an interrupted run left in the repository first.
+
+#### Off-host anchors
+
+The audit worker signs a checkpoint of the audit at most every 15 minutes, into its checkpoint file
+(`<STATE_ROOT>/<instance>/audit/checkpoints.json`, [The audit signing key and the audit
+directory](#the-audit-signing-key-and-the-audit-directory)). With a share, that file is copied **off
+this host**, to the anchors repository (`/<computer>-anchors/ekklesia`), apart from the database's
+backups (ADR 0102 §14):
+
+- **Every 5 minutes** (decision B4), its own timer, `ekklesia-<instance>-<installation>-anchors.timer`,
+  runs `ekklesia-install maintenance anchors`. When the file has changed since the last copy, one
+  snapshot takes it, with the signing key's public half. The file keeps its newest 512 checkpoints,
+  so each checkpoint reaches the repository, and again in every later copy. The copy is then read
+  back, and what the repository holds is what is recorded, since the audit worker may replace the
+  file while it is read.
+- **With the anchors credential alone,** through the backup service, the audit directory mounted
+  read-only. It never holds the data repository's credential, R or R′.
+- **A lock of its own,** never the instance's: a long backup or an install run never holds the
+  anchors back. It never starts or changes the backup service: while that is down, a copy fails, the
+  failure is recorded, and the next tick tries again.
+- **Never pruned,** and never restored into the audit directory: a restore reads them only as
+  evidence, with `audit:verify --anchors` (ADR 0102 §15).
+
+The result goes to `<STATE_ROOT>/<instance>/anchors-status`. `status` shows the last copy, and a
+failed try with why. The report gives Doctor's `audit.anchors` the last attempt, the last copy and the
+newest checkpoint in it, never a failure's reason. It **passes** only when no checkpoint older than 30
+minutes is missing from the last copy and the storage's deletion protection is confirmed
+(`confirm backup-storage --protection deletion-protection`), since root on this host could otherwise
+delete the copies. Even then it says *reported*: Doctor never reads the repository, and the copies
+are verified at a restore and in drills.
+
+```sh
+systemctl list-timers 'ekklesia-*-anchors.timer'          # when the next copy is tried
+sudo deploy/ekklesia-install maintenance anchors --instance main   # copy now, if the file changed
+```
 
 #### Discard
 

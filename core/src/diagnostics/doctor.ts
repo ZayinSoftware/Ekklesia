@@ -179,6 +179,7 @@ import {
   moduleInventoryCheck,
   type SecurityAuditCheckId,
   securityAuditChecks,
+  securityAuditOffHostAnchors,
   skippedSecurityAuditChecks,
   unavailableSecurityAuditChecks,
 } from "./security-audit-checks.js";
@@ -1871,6 +1872,17 @@ export async function diagnoseEkklesia(
     }
   }
 
+  // The installer's report (ADR 0102 §11, §14, §16; ADR 0103 §3), read once for every check that
+  // uses it: the audit's off-host anchors below, and the host's storage and backups further on.
+  let installationReport: InstallationReportReading | undefined;
+  try {
+    installationReport = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
+      options.installationReportFile,
+    );
+  } catch {
+    installationReport = undefined;
+  }
+
   // The security audit (ADR 0080 slice 1), only once PostgreSQL answered: its own read-only pool,
   // with the same validated transport as every other connection Doctor makes.
   let auditChecks: readonly DoctorCheck[];
@@ -1891,6 +1903,7 @@ export async function diagnoseEkklesia(
           },
           options.auditEvidence,
         ),
+        securityAuditOffHostAnchors(installationReport),
       );
     } catch {
       auditChecks = unavailableSecurityAuditChecks();
@@ -2296,23 +2309,19 @@ export async function diagnoseEkklesia(
   }
 
   // The installer's last recorded inspection of the host's storage (ADR 0102 §16) and of the backup
-  // destination (ADR 0103 §3) and its runs (ADR 0102 §11): read from its report, never measured
-  // here, since this process can't see the host's block devices or mounts. The report is read once,
-  // for all three.
+  // destination (ADR 0103 §3) and its runs (ADR 0102 §11): read from its report (above), never
+  // measured here, since this process can't see the host's block devices or mounts.
   let storageEncryption: DoctorCheck;
   let backupStorage: DoctorCheck;
   let backupRecent: DoctorCheck;
-  try {
-    const reading = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
-      options.installationReportFile,
-    );
-    storageEncryption = storageEncryptionCheck(reading);
-    backupStorage = backupStorageCheck(reading);
-    backupRecent = backupRecentCheck(reading, Date.now());
-  } catch {
+  if (installationReport === undefined) {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
     backupRecent = unreadableBackupRecentCheck();
+  } else {
+    storageEncryption = storageEncryptionCheck(installationReport);
+    backupStorage = backupStorageCheck(installationReport);
+    backupRecent = backupRecentCheck(installationReport, Date.now());
   }
 
   return publishReport([

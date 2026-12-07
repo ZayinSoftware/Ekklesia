@@ -146,6 +146,7 @@ Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install backup [--answers FILE] [--instance NAME] [--check | --quiesced]
        ekklesia-install maintenance due [--answers FILE] [--instance NAME]
        ekklesia-install maintenance prune [--answers FILE] [--instance NAME]
+       ekklesia-install maintenance anchors [--answers FILE] [--instance NAME]
 
 An install that leaves the installation healthy but its initial owner pending (no password was
 given) exits 3; a later run resumes it.
@@ -4227,6 +4228,7 @@ backup_section() {
     printf '"transport":{"state":"%s","checkedAt":"%s"},' "$transport" "$checked"
   fi
   backup_runs_json
+  backup_anchors_json
   printf '"protections":['
   lines="$(backup_protection_lines)"
   for id in "${BACKUP_PROTECTIONS[@]}"; do
@@ -4355,6 +4357,7 @@ backup_storage_status() {
   backup_service_status
   backup_recovery_status
   backup_runs_status
+  backup_anchors_lines
 }
 
 # backup_runs_status: the schedule, the last run and the last successful one, as status shows them.
@@ -4519,21 +4522,26 @@ backup_resources_content() {
   printf 'networks:\n  backup:\n    labels:\n%s\n' "$labels"
 }
 
-# restic_run [--within <seconds>] <repository> <restic arguments...>: a one-shot client on the backup
-# network, given that repository's credentials alone, read-only. restic retries a failed connection
-# (TLS refused, service away) for many minutes; --within ends it sooner, inside its container, so
-# Compose still removes it.
+# restic_run [--within <seconds>] [--read <host directory>:<target>] <repository> <restic arguments...>:
+# a one-shot client on the backup network, given that repository's credentials alone, read-only, and
+# with --read one directory of this host, read-only too. restic retries a failed connection (TLS
+# refused, service away) for many minutes; --within ends it sooner, inside its container, so Compose
+# still removes it.
 restic_run() {
-  local repository within="" limit=()
+  local repository within="" limit=() read=()
   if [[ "$1" == --within ]]; then
     within="$2"
     limit=(--entrypoint timeout)
     shift 2
   fi
+  if [[ "$1" == --read ]]; then
+    read=(--volume "${2}:ro")
+    shift 2
+  fi
   repository="$1"
   shift
   backup_compose --profile client run --rm --no-deps -T \
-    --volume "$(backup_credentials "$repository"):/credentials:ro" "${limit[@]}" restic \
+    --volume "$(backup_credentials "$repository"):/credentials:ro" "${read[@]}" "${limit[@]}" restic \
     ${within:+"$within" restic} --no-cache "$@"
 }
 
@@ -5054,6 +5062,9 @@ maintenance_record() {
 }
 # Named by the installation as well as the instance: two configuration roots may each have a `main`.
 maintenance_unit_base() { printf 'ekklesia-%s-%s-maintenance' "$instance" "${install_id:0:8}"; }
+readonly ANCHORS_TICK="*:0/5"
+anchors_unit_base() { printf 'ekklesia-%s-%s-anchors' "$instance" "${install_id:0:8}"; }
+anchors_claim_file() { printf '%s/anchors-units' "$(backup_directory)"; }
 
 readonly BACKUP_RETENTION_KEYS=(BACKUP_KEEP_DAILY BACKUP_KEEP_WEEKLY BACKUP_KEEP_MONTHLY BACKUP_KEEP_UPGRADE_DAYS)
 
@@ -5157,6 +5168,26 @@ maintenance_timer_content() {
   printf '[Install]\nWantedBy=timers.target\n'
 }
 
+# The anchors' pair (slice S7): every 5 minutes (decision B4), `maintenance anchors`, with a lock of
+# its own, so a long backup never holds the anchors back.
+anchors_service_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Off-host audit anchors of Ekklesia instance %s\n' "$instance"
+  printf 'Wants=network-online.target\nAfter=network-online.target docker.service %s\n\n' "$(recorded_backup unit)"
+  printf '[Service]\nType=oneshot\nUser=root\n'
+  printf 'ExecStart=%s maintenance anchors --answers %s\n' "$(systemd_path "$checkout/deploy/ekklesia-install")" \
+    "$(systemd_path "$(maintenance_answers_file)")"
+  printf 'Nice=5\nTimeoutStartSec=10min\n'
+}
+
+anchors_timer_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Off-host audit anchors of Ekklesia instance %s, copied every 5 minutes\n\n' "$instance"
+  printf '[Timer]\nOnCalendar=%s\nPersistent=true\nAccuracySec=30s\nUnit=%s.service\n\n' \
+    "$ANCHORS_TICK" "$(anchors_unit_base)"
+  printf '[Install]\nWantedBy=timers.target\n'
+}
+
 maintenance_answers_content() {
   printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
   printf 'INSTANCE=%s\nETC_ROOT=%s\nSTATE_ROOT=%s\n' "$instance" "$etc_root" "$state_root"
@@ -5169,14 +5200,16 @@ backup_schedule_content() {
     "${answers[BACKUP_KEEP_WEEKLY]}" "${answers[BACKUP_KEEP_MONTHLY]}" "${answers[BACKUP_KEEP_UPGRADE_DAYS]}"
 }
 
-# maintenance_units_state: whose the two units are. `ours`: the claim names them, and each that exists
-# is a regular file starting with this installation's header, which systemd loads from there alone.
-# `absent`: neither exists, and systemd loads neither from anywhere else. `foreign`: anything else,
-# which this installation never changes, starts, stops or removes.
-maintenance_units_state() {
-  local base suffix unit file first claim state=absent
-  base="$(maintenance_unit_base)"
-  claim="$(cat -- "$(maintenance_claim_file)" 2>/dev/null)" || claim=""
+# units_state <base> <claim file>: whose a timer and its service are. `ours`: the claim names them,
+# and each that exists is a regular file starting with this installation's header, which systemd
+# loads from there alone. `absent`: neither exists, and systemd loads neither from anywhere else.
+# `foreign`: anything else, which this installation never changes, starts, stops or removes.
+# maintenance_units_state and anchors_units_state: the nightly maintenance's pair, and the anchors'.
+maintenance_units_state() { units_state "$(maintenance_unit_base)" "$(maintenance_claim_file)"; }
+anchors_units_state() { units_state "$(anchors_unit_base)" "$(anchors_claim_file)"; }
+units_state() {
+  local base="$1" suffix unit file first claim state=absent
+  claim="$(cat -- "$2" 2>/dev/null)" || claim=""
   for suffix in service timer; do
     unit="${base}.${suffix}"
     file="${systemd_directory:?}/${unit}"
@@ -5200,20 +5233,28 @@ maintenance_units_state() {
   printf '%s' "$state"
 }
 
-# maintenance_units_loaded: systemd loads both from this installation's files alone.
-maintenance_units_loaded() {
+# units_loaded <base>: systemd loads both from this installation's files alone.
+units_loaded() {
   local suffix unit
   for suffix in service timer; do
-    unit="$(maintenance_unit_base).${suffix}"
+    unit="${1}.${suffix}"
     [[ "$(systemctl show --property=FragmentPath --value -- "$unit" 2>/dev/null)" == "${systemd_directory}/${unit}" &&
       -z "$(systemctl show --property=DropInPaths --value -- "$unit" 2>/dev/null)" ]] || return 1
   done
 }
 
+# remove_maintenance_units: both pairs, the nightly maintenance's and the anchors', each only if it
+# is this installation's.
 remove_maintenance_units() {
-  local base
-  base="$(maintenance_unit_base)"
-  case "$(maintenance_units_state)" in
+  remove_units "$(anchors_unit_base)" "$(anchors_claim_file)"
+  remove_units "$(maintenance_unit_base)" "$(maintenance_claim_file)"
+  rm -f -- "$(maintenance_answers_file)"
+}
+
+# remove_units <base> <claim file>
+remove_units() {
+  local base="$1"
+  case "$(units_state "$base" "$2")" in
   ours)
     systemctl disable --now --quiet "${base}.timer" 2>/dev/null || true
     rm -f -- "${systemd_directory:?}/${base}.timer" "${systemd_directory:?}/${base}.service"
@@ -5223,26 +5264,36 @@ remove_maintenance_units() {
     die "${base}.timer or .service is not a unit this installation wrote; it was left as it is, and nothing more was removed."
     ;;
   esac
-  rm -f -- "$(maintenance_claim_file)" "$(maintenance_answers_file)"
+  rm -f -- "$2"
 }
 
 inputs_backup_schedule() {
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
     printf 'later'
   else
-    { maintenance_service_content; maintenance_timer_content; backup_schedule_content; } | digest_of
+    {
+      maintenance_service_content
+      maintenance_timer_content
+      anchors_service_content
+      anchors_timer_content
+      backup_schedule_content
+    } | digest_of
   fi
 }
 
 act_backup_schedule() {
-  local base
+  local base named anchors claim
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
     ! command -v systemctl >/dev/null 2>&1 || remove_maintenance_units
     return 0
   fi
   base="$(maintenance_unit_base)"
-  [[ "$(maintenance_units_state)" != foreign ]] ||
-    die "a unit named ${base}.timer or .service exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
+  anchors="$(anchors_unit_base)"
+  for named in "$base" "$anchors"; do
+    if [[ "$named" == "$base" ]]; then claim="$(maintenance_claim_file)"; else claim="$(anchors_claim_file)"; fi
+    [[ "$(units_state "$named" "$claim")" != foreign ]] ||
+      die "a unit named ${named}.timer or .service exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
+  done
   # Called plainly, before anything is written: a die inside the units' $(...) would end only that.
   systemd_path "$checkout/deploy/ekklesia-install" >/dev/null
   systemd_path "$(maintenance_answers_file)" >/dev/null
@@ -5261,26 +5312,39 @@ act_backup_schedule() {
   write_if_changed "$(maintenance_claim_file)" 600 root:root "$base"
   write_if_changed "${systemd_directory}/${base}.service" 644 root:root "$(maintenance_service_content)"
   write_if_changed "${systemd_directory}/${base}.timer" 644 root:root "$(maintenance_timer_content)"
+  write_if_changed "$(anchors_claim_file)" 600 root:root "$anchors"
+  write_if_changed "${systemd_directory}/${anchors}.service" 644 root:root "$(anchors_service_content)"
+  write_if_changed "${systemd_directory}/${anchors}.timer" 644 root:root "$(anchors_timer_content)"
   systemctl daemon-reload
-  maintenance_units_loaded ||
-    die "systemd loads ${base}.timer or .service from somewhere other than this installation's files, or adds drop-ins to it; nothing was enabled. Remove the other unit or its drop-ins, then run the installer again."
+  for named in "$base" "$anchors"; do
+    units_loaded "$named" ||
+      die "systemd loads ${named}.timer or .service from somewhere other than this installation's files, or adds drop-ins to it; nothing was enabled. Remove the other unit or its drop-ins, then run the installer again."
+  done
   systemctl enable --now --quiet "${base}.timer" || die "the nightly backup's timer (${base}.timer) could not be started."
+  systemctl enable --now --quiet "${anchors}.timer" || die "the anchors' timer (${anchors}.timer) could not be started."
 }
 
 verify_backup_schedule() {
-  local base
+  local base anchors named
   base="$(maintenance_unit_base)"
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
-    ! command -v systemctl >/dev/null 2>&1 || [[ "$(maintenance_units_state)" == absent ]]
+    ! command -v systemctl >/dev/null 2>&1 ||
+      [[ "$(maintenance_units_state)" == absent && "$(anchors_units_state)" == absent ]]
     return
   fi
-  [[ "$(maintenance_units_state)" == ours ]] && maintenance_units_loaded || return 1
+  anchors="$(anchors_unit_base)"
+  [[ "$(maintenance_units_state)" == ours && "$(anchors_units_state)" == ours ]] &&
+    units_loaded "$base" && units_loaded "$anchors" || return 1
   cmp -s -- "$(backup_schedule_file)" <(backup_schedule_content) &&
     cmp -s -- "$(maintenance_answers_file)" <(maintenance_answers_content) &&
     cmp -s -- "${systemd_directory}/${base}.service" <(maintenance_service_content) &&
-    cmp -s -- "${systemd_directory}/${base}.timer" <(maintenance_timer_content) || return 1
-  [[ "$(systemctl is-enabled -- "${base}.timer" 2>/dev/null)" == enabled &&
-    "$(systemctl is-active -- "${base}.timer" 2>/dev/null)" == active ]]
+    cmp -s -- "${systemd_directory}/${base}.timer" <(maintenance_timer_content) &&
+    cmp -s -- "${systemd_directory}/${anchors}.service" <(anchors_service_content) &&
+    cmp -s -- "${systemd_directory}/${anchors}.timer" <(anchors_timer_content) || return 1
+  for named in "$base" "$anchors"; do
+    [[ "$(systemctl is-enabled -- "${named}.timer" 2>/dev/null)" == enabled &&
+      "$(systemctl is-active -- "${named}.timer" 2>/dev/null)" == active ]] || return 1
+  done
 }
 
 # --- Command: maintenance due (the timer's tick; slices S6b, S6c) ---------------------------------
@@ -5293,6 +5357,7 @@ command_maintenance() {
   case "$maintenance_subject" in
   due) maintenance_due ;;
   prune) command_maintenance_prune ;;
+  anchors) command_maintenance_anchors ;;
   *) usage ;;
   esac
 }
@@ -6088,7 +6153,8 @@ stage_configuration() {
 }
 
 # backup_manifest <run> <started> <database snapshot> <entries> <files snapshot> <files> <mail>: the
-# run's kind is backup_kind's; a quiesced run's also names the audit checkpoint file it was taken at.
+# run's kind is backup_kind's; a quiesced run's also names the audit checkpoint file it was taken at,
+# and the anchors' copy of it (slice S7).
 backup_manifest() {
   printf '{"format":1,"run":"%s","kind":"%s","installation":"%s","instance":"%s",' "$1" "$backup_kind" "$install_id" "$instance"
   if [[ "$backup_kind" == quiesced ]]; then
@@ -6096,6 +6162,12 @@ backup_manifest() {
       printf '"auditCheckpoints":"%s",' "$quiesced_checkpoints"
     else
       printf '"auditCheckpoints":null,'
+    fi
+    # The anchors' snapshot that holds that checkpoint file, and its newest checkpoint.
+    if [[ "${quiesced_anchors%% *}" =~ ^[0-9]{1,19}$ && "${quiesced_anchors#* }" =~ ^[0-9a-f]{64}$ ]]; then
+      printf '"anchors":{"through":"%s","snapshot":"%s"},' "${quiesced_anchors%% *}" "${quiesced_anchors#* }"
+    else
+      printf '"anchors":null,'
     fi
   fi
   printf '"composition":{"kind":%s,"version":%s,"revision":%s},' "$(json_text "$(recorded_composition kind)")" \
@@ -6202,6 +6274,8 @@ readonly QUIESCE_STOP_SECONDS=60
 readonly ONE_SHOT_SERVICES=(migrate migrations provision)
 quiesced_file() { printf '%s/quiesced' "$state_directory"; }
 quiesced_checkpoints=""
+# What the anchors uploader copied for a quiesced run: `<sequence> <snapshot>`; empty for no file.
+quiesced_anchors=""
 
 writer_title() {
   case "$1" in
@@ -6261,6 +6335,13 @@ quiesce_writers() {
   quiesced_checkpoints=none
   [[ ! -f "$state_directory/audit/checkpoints.json" ]] ||
     quiesced_checkpoints="$(file_digest "$state_directory/audit/checkpoints.json")"
+  # §5 step 4: the anchors uploader once, so the off-host anchors reach exactly the checkpoint this
+  # run is taken at. No copy, no run: its restore would have nothing off the host to verify against.
+  take_anchors_lock
+  anchors_upload ||
+    die "the off-host anchors could not be copied before the run ($(marker_get "$(anchors_status_file)" reason)); nothing was backed up."
+  release_anchors_lock
+  quiesced_anchors="$anchors_uploaded"
 }
 
 # start_quiesced_writers: what the record names, the audit worker before the API, each waited for
@@ -6630,6 +6711,212 @@ prune_now() {
   printf 'pruned=%s\nkept=%s\nremoved=%s\nincomplete=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${#kept[@]}" \
     "${#remove[@]}" "${#incomplete[@]}" | write_file "$(backup_prune_status_file)" 600 root:root
   say "Pruned: ${#kept[@]} complete run(s) kept, ${#remove[@]} older and ${#incomplete[@]} incomplete removed, and the data repository checked."
+}
+
+# --- Command: maintenance anchors (ADR 0102 §14; decision B4; slice S7) ---------------------------
+# The off-host anchors: the audit worker's signed checkpoint file, copied to the anchors repository
+# (`/<computer>-anchors/ekklesia`) on the backup share, through the backup service, with the anchors
+# REST user and U′ alone. Its own timer runs this every 5 minutes (decision B4). Whenever the file has
+# changed since the last copy, one snapshot takes it, with the signing key's public half beside it.
+# The worker makes a checkpoint at most every 15 minutes, and the file keeps its newest 512, so each
+# checkpoint reaches the repository, and again in every later copy. Nothing there is ever removed:
+# the service is append-only, and the prune is never given this repository.
+#   - The audit directory is mounted read-only into a client that holds only the anchors credential.
+#   - A lock of its own (`<STATE_ROOT>/<instance>/anchors.lock`), never the instance's: a long backup
+#     or an install run never holds the anchors back. A quiesced backup takes it, to copy the
+#     checkpoint its run is taken at (§5 step 4).
+#   - It never starts or changes the backup service: while that is down, a copy fails, is recorded,
+#     and the next tick tries again.
+#   - The result goes to `<STATE_ROOT>/<instance>/anchors-status`: the last attempt, and the last
+#     copy, with the newest checkpoint in it. The report (Doctor's audit.anchors) is rewritten when
+#     the instance's lock is free, and by every backup otherwise.
+
+readonly ANCHORS_UPLOAD_SECONDS=240
+readonly ANCHORS_LOCK_SECONDS=300
+anchors_status_file() { printf '%s/anchors-status' "$state_directory"; }
+anchors_lock_file() { printf '%s/anchors.lock' "$state_directory"; }
+audit_directory() { printf '%s/audit' "$state_directory"; }
+anchors_readback_file() { printf '%s/anchors-readback' "$state_directory"; }
+# What the last call of anchors_upload copied: `<sequence> <snapshot>`, `-` for a file with no
+# checkpoint yet; empty when there was no checkpoint file to copy.
+anchors_uploaded=""
+anchors_digest=""
+anchors_snapshot=""
+anchors_through=""
+anchors_at=""
+
+# checkpoint_head <file>: `<sequence> <time>` of the newest checkpoint in a checkpoint file, empty when
+# it has none. The file is canonical JSON (RFC 8785: members sorted by name), its checkpoints in
+# ascending order, so the last is the newest.
+checkpoint_head() {
+  { grep -o '"at":"[0-9T:.Z-]*","keyId":[^,]*,"linkHash":"[0-9a-f]*","seq":"[0-9]*"' -- "$1" 2>/dev/null || true; } |
+    tail -n 1 | sed -n 's/^"at":"\([^"]*\)",.*,"seq":"\([0-9]*\)"$/\2 \1/p'
+}
+
+# anchors_record <result> [reason]: the attempt, and on success the copy; the last copy and the last
+# success are carried forward through failures.
+anchors_record() {
+  local file now key value
+  file="$(anchors_status_file)"
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  {
+    printf 'attempted=%s\nresult=%s\n' "$now" "$1"
+    if [[ "$1" == succeeded ]]; then
+      printf 'digest=%s\nsnapshot=%s\nthrough=%s\ncheckpoint-at=%s\n' "$anchors_digest" "$anchors_snapshot" \
+        "${anchors_through:--}" "${anchors_at:--}"
+      printf 'last-success=%s %s %s\n' "$now" "${anchors_through:--}" "${anchors_at:--}"
+    else
+      printf 'reason=%s\n' "$2"
+      for key in digest snapshot through checkpoint-at last-success; do
+        value="$(marker_get "$file" "$key")"
+        [[ -z "$value" ]] || printf '%s=%s\n' "$key" "$value"
+      done
+    fi
+  } | write_file "$file" 600 root:root
+}
+
+# anchors_upload: one copy of the checkpoint file, when it changed since the last; sets
+# anchors_uploaded. Returns 1, recorded with why, when a copy was due and failed.
+anchors_upload() {
+  local file status digest output
+  local -a paths=(/audit/checkpoints.json)
+  anchors_uploaded=""
+  file="$(audit_directory)/checkpoints.json"
+  status="$(anchors_status_file)"
+  [[ -e "$file" || -L "$file" ]] || return 0
+  if [[ -L "$file" || ! -f "$file" ]]; then
+    anchors_record failed "the checkpoint file is not a regular file; nothing was copied."
+    return 1
+  fi
+  digest="$(file_digest "$file")"
+  if [[ "$digest" == "$(marker_get "$status" digest)" && "$(marker_get "$status" result)" == succeeded ]]; then
+    anchors_uploaded="$(marker_get "$status" through) $(marker_get "$status" snapshot)"
+    return 0
+  fi
+  if [[ "$(check_backup_transport)" != encrypted ]]; then
+    anchors_record failed "the backup share is not mounted with encryption required; nothing was copied."
+    return 1
+  fi
+  [[ -L "$(audit_directory)/signing-key.pub" || ! -f "$(audit_directory)/signing-key.pub" ]] ||
+    paths+=(/audit/signing-key.pub)
+  if ! output="$(restic_run --within "$ANCHORS_UPLOAD_SECONDS" --read "$(audit_directory):/audit" anchors \
+    backup --json --host "$(backup_computer)" --tag ekklesia-anchor "${paths[@]}" 2>/dev/null)"; then
+    anchors_record failed "the backup service did not take the copy (it may be stopped, or the share unreachable); the next tick tries again."
+    return 1
+  fi
+  anchors_snapshot="$(printf '%s\n' "$output" |
+    sed -n 's/^{"message_type":"summary",.*"snapshot_id":"\([0-9a-f]\{64\}\)".*/\1/p' | tail -n 1)"
+  if [[ -z "$anchors_snapshot" ]]; then
+    anchors_record failed "restic reported no snapshot of the copy; the next tick tries again."
+    return 1
+  fi
+  # What is recorded is what the repository holds, read back: the audit worker may have replaced the
+  # file (atomically, core/src/audit/checkpoint-file.ts) between the digest above and restic reading it.
+  if ! restic_run --within "$ANCHORS_UPLOAD_SECONDS" anchors dump "$anchors_snapshot" /audit/checkpoints.json \
+    >"$(anchors_readback_file)" 2>/dev/null; then
+    rm -f -- "$(anchors_readback_file)"
+    anchors_record failed "the copy could not be read back from the anchors repository; the next tick tries again."
+    return 1
+  fi
+  anchors_digest="$(file_digest "$(anchors_readback_file)")"
+  anchors_through="" anchors_at=""
+  read -r anchors_through anchors_at <<<"$(checkpoint_head "$(anchors_readback_file)")" || true
+  rm -f -- "$(anchors_readback_file)"
+  anchors_record succeeded
+  anchors_uploaded="${anchors_through:--} ${anchors_snapshot}"
+}
+
+# take_anchors_lock: waits for the anchors' lock, at most ANCHORS_LOCK_SECONDS, trying every 2
+# seconds (BusyBox's flock has no -w). Held until anchors_lock_fd is closed.
+take_anchors_lock() {
+  local waited=0
+  exec {anchors_lock_fd}>>"$(anchors_lock_file)"
+  until flock -n "$anchors_lock_fd"; do
+    ((waited < ANCHORS_LOCK_SECONDS)) || die "the off-host anchors are being copied by another run that does not end; nothing was done."
+    sleep 2
+    waited=$((waited + 2))
+  done
+}
+
+release_anchors_lock() {
+  [[ -z "${anchors_lock_fd-}" ]] || exec {anchors_lock_fd}>&-
+  anchors_lock_fd=""
+}
+
+command_maintenance_anchors() {
+  local status
+  require_root
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  exec {anchors_lock_fd}>>"$(anchors_lock_file)"
+  if ! flock -n "$anchors_lock_fd"; then
+    say "The off-host anchors are being copied by another run; the next tick tries again."
+    return 0
+  fi
+  # Nothing to do until the anchors repository is made (the backup-repositories step).
+  backup_configured && [[ -f "$(backup_repositories_file)" && -f "$(backup_credentials anchors)/key" ]] || return 0
+  set +e
+  (
+    set -e
+    anchors_upload
+  )
+  status=$?
+  set -e
+  anchors_report
+  if ((status != 0)); then
+    say "The off-host anchors were not copied: $(marker_get "$(anchors_status_file)" reason)"
+    exit 1
+  fi
+}
+
+# anchors_report: the report rewritten, only while no other run of the installer holds the instance's
+# lock; one that does writes it itself.
+anchors_report() {
+  local report_lock
+  exec {report_lock}>>"$lock_file"
+  if flock -n "$report_lock"; then
+    set +e
+    (
+      set -e
+      write_backup_report
+    )
+    set -e
+  fi
+  exec {report_lock}>&-
+}
+
+# The anchors as status shows them.
+backup_anchors_lines() {
+  local status read_at through at snapshot
+  status="$(anchors_status_file)"
+  read -r read_at through at <<<"$(marker_get "$status" last-success)" || true
+  snapshot="$(marker_get "$status" snapshot)"
+  if [[ -n "${read_at-}" ]]; then
+    say "  anchors             copied every 5 minutes when the checkpoint file changes; last copy ${read_at}: through checkpoint ${through} (${at}), snapshot ${snapshot:0:8}"
+  else
+    say "  anchors             copied every 5 minutes when the checkpoint file changes; none yet"
+  fi
+  [[ "$(marker_get "$status" result)" != failed ]] ||
+    say "  last anchors try    $(marker_get "$status" attempted): FAILED: $(marker_get "$status" reason)"
+}
+
+# backup_anchors_json: the anchors, as the report gives them: times, results and a sequence number.
+backup_anchors_json() {
+  local status attempted result read_at through
+  status="$(anchors_status_file)"
+  attempted="$(marker_get "$status" attempted)"
+  result="$(marker_get "$status" result)"
+  [[ "$attempted" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ && "$result" =~ ^(succeeded|failed)$ ]] ||
+    return 0
+  printf '"anchors":{"lastAttempt":{"result":"%s","at":"%s"}' "$result" "$attempted"
+  read -r read_at through _ <<<"$(marker_get "$status" last-success)" || true
+  if [[ "${read_at-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    printf ',"lastCopy":{"at":"%s"' "$read_at"
+    [[ ! "${through-}" =~ ^(0|[1-9][0-9]{0,18})$ ]] || printf ',"through":"%s"' "$through"
+    printf '}'
+  fi
+  printf '},'
 }
 
 # --- Step: doctor --------------------------------------------------------------------------------
@@ -7373,7 +7660,7 @@ main() {
     ;;
   backup) ;;
   maintenance)
-    [[ "${1-}" == due || "${1-}" == prune ]] || usage
+    [[ "${1-}" =~ ^(due|prune|anchors)$ ]] || usage
     subject="$1"
     shift
     ;;

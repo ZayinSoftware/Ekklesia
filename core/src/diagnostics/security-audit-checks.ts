@@ -2,6 +2,11 @@ import { describeSecurityAuditAnchorIndependence } from "../audit/assurance.js";
 import type { SecurityAuditDiagnosis } from "../audit/diagnosis.js";
 import { describeSecurityAuditIntegrityProblem } from "../audit/integrity.js";
 import { securityAuditFindingIsExpectedTruncation } from "../audit/restore-classification.js";
+import type {
+  BackupAnchors,
+  BackupProtectionRecord,
+  InstallationReportReading,
+} from "./installation-report.js";
 
 /**
  * `pnpm doctor`'s security audit checks (ADR 0080 §10; Stage 2 implementation plan, tasks 8 and 12).
@@ -11,9 +16,40 @@ import { securityAuditFindingIsExpectedTruncation } from "../audit/restore-class
  *
  * The limits ADR 0080 states are reported as facts on a passing check, never hidden and never
  * turned into a warning every installation would carry: the shared database role (§6 layer 3; ADR 0084
- * separates it in phases), modules' direct inserts (§11). `audit.anchors` never passes in this
- * release: Doctor sees only the anchors on this server, and off-host anchors are Stage 2.5's.
+ * separates it in phases), modules' direct inserts (§11). `audit.anchors` passes only with off-host
+ * anchors the installer reports (ADR 0102 §14, slice S7), and says *reported*, never more.
  */
+
+/**
+ * The off-host anchors as the installer's uploader last reported them (ADR 0102 §14; slice S7), from
+ * the installation report, and the operator's record of the share's deletion protection (ADR 0102
+ * §13, ADR 0103), when there is one. Doctor never reads the anchors repository.
+ */
+export interface SecurityAuditOffHostAnchors {
+  readonly anchors: BackupAnchors;
+  readonly deletionProtection?: BackupProtectionRecord | undefined;
+}
+
+/** The off-host anchors a usable report gives, with the deletion protection's record when an operator
+ * confirmed it; none for no report, an unusable one, backups not configured, or no copy tried yet. */
+export function securityAuditOffHostAnchors(
+  reading: InstallationReportReading | undefined,
+): SecurityAuditOffHostAnchors | undefined {
+  if (reading?.kind !== "read") return undefined;
+  const backups = reading.report.backups;
+  if (backups?.destination !== "share" || backups.anchors === undefined) return undefined;
+  const protection = backups.protections.find((entry) => entry.id === "deletion-protection");
+  return Object.freeze({
+    anchors: backups.anchors,
+    ...(protection?.state === "operator-confirmed" && protection.record !== undefined
+      ? { deletionProtection: protection.record }
+      : {}),
+  });
+}
+
+/** A checkpoint not copied off the host this long after it was made: the uploader, every 5 minutes
+ * (decision B4), has fallen behind. */
+export const SECURITY_AUDIT_ANCHOR_BEHIND_SECONDS = 30 * 60;
 
 export type SecurityAuditCheckId =
   | "audit.store"
@@ -86,6 +122,7 @@ export function unavailableSecurityAuditChecks(): readonly SecurityAuditCheck[] 
 
 export function securityAuditChecks(
   diagnosis: SecurityAuditDiagnosis,
+  offHost?: SecurityAuditOffHostAnchors,
 ): readonly SecurityAuditCheck[] {
   if (!diagnosis.installed) {
     return Object.freeze([
@@ -265,7 +302,7 @@ export function securityAuditChecks(
     sealing,
     chain,
     checkpointsCheck(diagnosis),
-    anchorsCheck(diagnosis),
+    anchorsCheck(diagnosis, offHost),
     privilegesCheck(diagnosis),
     workerCheck(diagnosis),
   ]);
@@ -593,11 +630,24 @@ function checkpointsCheck(diagnosis: SecurityAuditDiagnosis): SecurityAuditCheck
 }
 
 /**
- * `audit.anchors` (ADR 0080 §10). Never a failure: reduced assurance is reported, and never stops the
- * platform. It cannot pass in this release: Doctor sees only this server's checkpoint file, which is
- * never independent of the host, and off-host anchors are configured by Stage 2.5.
+ * `audit.anchors` (ADR 0080 §10; ADR 0102 §14). Never a failure: reduced assurance is reported, and
+ * never stops the platform.
+ *
+ * With off-host anchors reported (slice S7): **pass** once the newest checkpoint, or one made within
+ * {@link SECURITY_AUDIT_ANCHOR_BEHIND_SECONDS}, is in the last copy and the operator has confirmed the
+ * share's deletion protection, so the copies are independent of this server; **warning** while no
+ * copy is made, the uploader is behind, or that protection is unconfirmed. Either way it says
+ * *reported*: Doctor never reads the repository, and the copies are verified only at a restore and in
+ * drills (`audit:verify --anchors`).
+ *
+ * Without them, it cannot pass: Doctor sees only this server's checkpoint file, which is never
+ * independent of the host.
  */
-function anchorsCheck(diagnosis: SecurityAuditDiagnosis): SecurityAuditCheck {
+function anchorsCheck(
+  diagnosis: SecurityAuditDiagnosis,
+  offHost: SecurityAuditOffHostAnchors | undefined,
+): SecurityAuditCheck {
+  if (offHost !== undefined) return offHostAnchorsCheck(diagnosis, offHost);
   const verification =
     diagnosis.verification !== null && diagnosis.verification !== "too-large"
       ? diagnosis.verification
@@ -630,6 +680,76 @@ function anchorsCheck(diagnosis: SecurityAuditDiagnosis): SecurityAuditCheck {
     "No checkpoint file is readable here, so completeness cannot be established for any of the history.",
     ...advice,
   ]);
+}
+
+const OFF_HOST_REPORTED =
+  "As the installer's anchors uploader reported it: Doctor does not read the anchors repository. The copies are verified at a restore and in drills: pnpm audit:verify -- --anchors ….";
+const OFF_HOST_DATABASE =
+  "Independent of the database: the anchors repository is never in a database backup, and is never restored into the audit directory.";
+const OFF_HOST_WHY =
+  "`sudo deploy/ekklesia-install status` on the host says why the last copy failed.";
+
+function offHostAnchorsCheck(
+  diagnosis: SecurityAuditDiagnosis,
+  offHost: SecurityAuditOffHostAnchors,
+): SecurityAuditCheck {
+  const { lastAttempt, lastCopy } = offHost.anchors;
+  const failed = lastAttempt.result === "failed";
+  const failure = failed ? [`The last copy, tried ${lastAttempt.at}, failed. ${OFF_HOST_WHY}`] : [];
+  if (lastCopy === undefined) {
+    return check("audit.anchors", "warning", "No off-host anchor copied yet", [
+      ...failure,
+      "The audit's checkpoints reach the anchors repository on the backup share once the uploader has made its first copy, within 5 minutes of a checkpoint.",
+      OFF_HOST_REPORTED,
+    ]);
+  }
+  const newest = diagnosis.checkpoints.newest;
+  const through = lastCopy.through;
+  const copied =
+    through === undefined
+      ? `Copied ${lastCopy.at}, before the first checkpoint.`
+      : `Copied through checkpoint sequence ${through}, ${lastCopy.at}, to the anchors repository on the backup share.`;
+  const behind =
+    newest !== null &&
+    (through === undefined || BigInt(newest.seq) > BigInt(through)) &&
+    (diagnosis.checkpoints.newestAgeSeconds ?? 0) > SECURITY_AUDIT_ANCHOR_BEHIND_SECONDS;
+  if (behind) {
+    return check("audit.anchors", "warning", "Off-host anchors are behind", [
+      `The newest checkpoint, sequence ${newest?.seq ?? "?"}, is ${Math.floor((diagnosis.checkpoints.newestAgeSeconds ?? 0) / 60)} min old and not yet copied off this server.`,
+      copied,
+      ...failure,
+      OFF_HOST_REPORTED,
+    ]);
+  }
+  const protection = offHost.deletionProtection;
+  if (protection === undefined) {
+    return check(
+      "audit.anchors",
+      "warning",
+      "Off-host anchors reported; their independence of this server is unconfirmed",
+      [
+        copied,
+        ...failure,
+        "Root on this server can delete the share's contents. The copies are independent of this server only with the storage's deletion protection, which no operator has confirmed: sudo deploy/ekklesia-install confirm backup-storage --protection deletion-protection … (ADR 0102 §13, ADR 0103).",
+        OFF_HOST_DATABASE,
+        OFF_HOST_REPORTED,
+      ],
+    );
+  }
+  return check(
+    "audit.anchors",
+    "pass",
+    through === undefined
+      ? "Off-host anchors reported"
+      : `Off-host anchors reported through sequence ${through}`,
+    [
+      copied,
+      ...failure,
+      `Independent of this server through the storage's deletion protection, confirmed by ${protection.by} ${protection.recordedAt}: reported, never verified (ADR 0103).`,
+      OFF_HOST_DATABASE,
+      OFF_HOST_REPORTED,
+    ],
+  );
 }
 
 /**

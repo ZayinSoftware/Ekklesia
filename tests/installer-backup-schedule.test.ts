@@ -26,6 +26,7 @@ import {
 afterAll(removeScratch);
 
 const BASE = `ekklesia-main-${INSTALLATION.slice(0, 8)}-maintenance`;
+const ANCHORS = `ekklesia-main-${INSTALLATION.slice(0, 8)}-anchors`;
 const SYSTEMD = 'systemd_directory="$WORK/systemd"';
 
 /** systemctl as these tests need it: calls logged, and `show` answering from the unit files. */
@@ -276,6 +277,38 @@ describe("the schedule's answers", () => {
 });
 
 describe("the timer and its service", () => {
+  it("are joined by the anchors' own pair, every 5 minutes, claimed apart (slice S7)", async () => {
+    const installation = await scheduled();
+    const result = await installation.run(STEP);
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.read("etc/backup/anchors-units")).toBe(`${ANCHORS}\n`);
+    const service = (await installation.read(`systemd/${ANCHORS}.service`)) ?? "";
+    const timer = (await installation.read(`systemd/${ANCHORS}.timer`)) ?? "";
+    for (const unit of [service, timer]) {
+      expect(unit.split("\n")[0]).toBe(
+        `# Written by ekklesia-install for instance main (installation ${INSTALLATION}). Do not edit.`,
+      );
+    }
+    expect(service).toContain(
+      `ExecStart=${repositoryRoot}/deploy/ekklesia-install maintenance anchors --answers ${installation.work}/etc/backup/maintenance.answers\n`,
+    );
+    expect(service).toContain("Type=oneshot\nUser=root\n");
+    expect(timer).toContain("OnCalendar=*:0/5\nPersistent=true\n");
+    expect(timer).toContain(`Unit=${ANCHORS}.service\n`);
+    // A unit by the anchors' names this installation did not write stops the step too.
+    const foreign = await scheduled();
+    await writeFile(path.join(foreign.work, "systemd", `${ANCHORS}.timer`), "[Timer]\n");
+    const refused = await foreign.run(STEP);
+    expect(refused.code).not.toBe(0);
+    expect(refused.output).toContain(`a unit named ${ANCHORS}.timer or .service exists`);
+    // Removed with the nightly pair, and only when they are this installation's.
+    const removal = await installation.run(`${SYSTEMD}\nremove_maintenance_units && echo REMOVED`);
+    expect(removal.output).toContain("REMOVED");
+    expect(await installation.exists(`systemd/${ANCHORS}.timer`)).toBe(false);
+    expect(await installation.exists(`systemd/${ANCHORS}.service`)).toBe(false);
+    expect(await installation.exists("etc/backup/anchors-units")).toBe(false);
+  });
+
   it("are written with the claim first, run the tick every 15 minutes, and are enabled and verified", async () => {
     const installation = await scheduled();
     const result = await installation.run(STEP);
@@ -307,8 +340,11 @@ describe("the timer and its service", () => {
     expect(await calls(installation)).toEqual([
       "daemon-reload",
       `enable --now --quiet ${BASE}.timer`,
+      `enable --now --quiet ${ANCHORS}.timer`,
       `is-enabled -- ${BASE}.timer`,
       `is-active -- ${BASE}.timer`,
+      `is-enabled -- ${ANCHORS}.timer`,
+      `is-active -- ${ANCHORS}.timer`,
     ]);
     // A re-run with nothing changed verifies them again.
     const again = await installation.run(

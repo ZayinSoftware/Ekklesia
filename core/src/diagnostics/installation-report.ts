@@ -218,6 +218,24 @@ export interface BackupRuns {
   readonly lastCheckPass?: BackupCheckPass | undefined;
 }
 
+/**
+ * The off-host anchors (ADR 0102 §14; slice S7), as the installer's uploader last recorded them: the
+ * audit worker's checkpoint file, copied to the anchors repository on the backup share. Times,
+ * results and a sequence number only; why a copy failed stays on the host.
+ */
+export interface BackupAnchors {
+  /** The uploader's last attempt: a copy made, or one due that failed. */
+  readonly lastAttempt: { readonly result: "succeeded" | "failed"; readonly at: string };
+  /** The last copy made; absent before the first, carried forward through failures after it. */
+  readonly lastCopy?:
+    | {
+        readonly at: string;
+        /** The newest checkpoint's sequence number in that copy; absent for a file with none. */
+        readonly through?: string | undefined;
+      }
+    | undefined;
+}
+
 export type BackupsSection =
   | { readonly destination: "not-configured" }
   | {
@@ -226,6 +244,8 @@ export type BackupsSection =
       readonly transport?: BackupTransport | undefined;
       /** Absent until the installer has set up the nightly schedule. */
       readonly runs?: BackupRuns | undefined;
+      /** Absent until the anchors uploader has first tried a copy. */
+      readonly anchors?: BackupAnchors | undefined;
       /** Every protection, each exactly once, in {@link BACKUP_PROTECTIONS}' order. */
       readonly protections: readonly BackupProtection[];
     };
@@ -581,6 +601,34 @@ function backupRuns(value: unknown): BackupRuns {
   });
 }
 
+const ANCHOR_SEQUENCE_PATTERN = /^(?:0|[1-9]\d{0,18})$/u;
+
+/** The anchors, consistent with themselves: an attempt that succeeded is the last copy. */
+function backupAnchors(value: unknown): BackupAnchors {
+  const entry = exactObject(value, ["lastAttempt"], ["lastCopy"]);
+  const attempt = exactObject(entry.lastAttempt, ["result", "at"]);
+  const lastAttempt = Object.freeze({
+    result: oneOf(attempt.result, ["succeeded", "failed"], "backups"),
+    at: backupTimestamp(attempt.at),
+  });
+  let lastCopy: BackupAnchors["lastCopy"];
+  if (entry.lastCopy !== undefined) {
+    const copy = exactObject(entry.lastCopy, ["at"], ["through"]);
+    if (
+      copy.through !== undefined &&
+      (typeof copy.through !== "string" || !ANCHOR_SEQUENCE_PATTERN.test(copy.through))
+    ) {
+      invalid("backups");
+    }
+    lastCopy = Object.freeze({
+      at: backupTimestamp(copy.at),
+      ...(copy.through === undefined ? {} : { through: copy.through as string }),
+    });
+  }
+  if (lastAttempt.result === "succeeded" && lastCopy?.at !== lastAttempt.at) invalid("backups");
+  return Object.freeze({ lastAttempt, ...(lastCopy === undefined ? {} : { lastCopy }) });
+}
+
 function backupsSection(value: unknown): BackupsSection {
   if (!isRecord(value)) invalid("structure");
   if (value.destination === "not-configured") {
@@ -588,7 +636,11 @@ function backupsSection(value: unknown): BackupsSection {
     return Object.freeze({ destination: "not-configured" });
   }
   if (value.destination !== "share") invalid("backups");
-  const section = exactObject(value, ["destination", "protections"], ["transport", "runs"]);
+  const section = exactObject(
+    value,
+    ["destination", "protections"],
+    ["transport", "runs", "anchors"],
+  );
   let transport: BackupTransport | undefined;
   if (section.transport !== undefined) {
     const entry = exactObject(section.transport, ["state", "checkedAt"]);
@@ -614,6 +666,7 @@ function backupsSection(value: unknown): BackupsSection {
     destination: "share",
     ...(transport === undefined ? {} : { transport }),
     ...(section.runs === undefined ? {} : { runs: backupRuns(section.runs) }),
+    ...(section.anchors === undefined ? {} : { anchors: backupAnchors(section.anchors) }),
     protections: Object.freeze(protections),
   });
 }

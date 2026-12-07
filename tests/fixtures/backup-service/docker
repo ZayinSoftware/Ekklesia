@@ -5,7 +5,8 @@
 #     one, so a closed standard input can't pass unnoticed.
 #   - `compose up` starts the server when its configuration label differs from the running one.
 #   - `compose run ... restic` runs ./restic, the fake restic beside this file, as the container would:
-#     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, through
+#     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, any other
+#     mount (it must be read-only) as FAKE_READ=<host directory>:<target>, through
 #     `timeout` for --entrypoint timeout, and a script for --entrypoint sh, its /tmp a fresh
 #     directory standing in for the container's memory-backed one.
 #   - `create`, `cp` and `rm` are the pinned restic image's container the backup job's binary is
@@ -76,10 +77,17 @@ down)
   ;;
 run)
   volume="" entrypoint=restic
+  unset FAKE_READ
   while [[ "$1" != restic ]]; do
     case "$1" in
     --volume)
-      volume="$2"
+      # The repository's credentials; any other mount is one directory of the host, read-only.
+      if [[ "$2" == *:/credentials:ro ]]; then
+        volume="$2"
+      else
+        [[ "$2" == *:ro ]] || exit 1
+        export FAKE_READ="${2%:ro}"
+      fi
       shift
       ;;
     --entrypoint)
