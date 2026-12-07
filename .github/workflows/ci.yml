@@ -133,7 +133,7 @@ jobs:
     name: installer-part (${{ matrix.part }})
     needs: verify
     runs-on: ubuntu-24.04
-    # Each part took 9 to 12 minutes when timed; this leaves room for a slow runner.
+    # When timed, the parts took 6 (remote) to 23 (builder) minutes; this leaves room for a slow runner.
     timeout-minutes: 30
     strategy:
       fail-fast: false
