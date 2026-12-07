@@ -1500,6 +1500,9 @@ remote_source_directory() { printf '%s/remote' "$(routing_directory)"; }
 remote_check_directory() { printf '%s/check' "$(routing_directory)"; }
 source_record_file() { printf '%s/source-verified' "$(routing_directory)"; }
 remote_hold_file() { printf '%s/remote-hold' "$(routing_directory)"; }
+# revoke --check-key's copy: never in the check directory, which each verification container starts by
+# removing.
+revoked_key_copy_file() { printf '%s/.revoked-check.key' "$(routing_directory)"; }
 remote_assessment_file() { printf '%s/source-assessment' "$(routing_directory)"; }
 remote_scripts_directory() { printf '%s/compose/routing-remote' "$etc_directory"; }
 remote_network() { printf '%s_remote' "$project"; }
@@ -2453,6 +2456,7 @@ remote_cleanup() {
   local prior
   [[ -d "$(routing_directory)" ]] || return 0
   remove_remote_check || die "the leftover verification container could not be removed; nothing was changed."
+  rm -f -- "$(revoked_key_copy_file)"
   [[ -z "$(pin_lines probe)" ]] || lapse_pins probe
   if [[ "$(remote_hold)" == verification ]]; then
     prior="$(marker_get "$(remote_hold_file)" detail)"
@@ -2861,8 +2865,7 @@ command_proxy_client_revoke() {
   fault_point proxy-client regenerated
   # 4 and 5. Verified, with a real refused connection when the revoked certificate's key is given.
   if [[ -n "$proxy_client_check_key" ]]; then
-    key_copy="$(remote_check_directory)/revoked.key"
-    ensure_directory 700 root:root "$(remote_check_directory)"
+    key_copy="$(revoked_key_copy_file)"
     with_credential_file "$proxy_client_check_key" --check-key copy_check_key "$key_copy"
     certificate=""
     while read -r serial _; do

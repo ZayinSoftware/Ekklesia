@@ -645,6 +645,31 @@ describe("when the listener may open, and what the report says (ADR 0104 §13; A
   });
 });
 
+describe("revocation's refused connection (ADR 0104 §13, 'Revocation' step 4)", () => {
+  it("keeps the --check-key copy through the verification container's start, and removes a leftover one", async () => {
+    // Regression: the copy was in the check directory, which starting the verification container
+    // removes, so the refused connection was never made and revoke --check-key always failed.
+    const result = await withInstaller(
+      [
+        setup(true),
+        "docker() { :; }",
+        "write_remote_source() { :; }",
+        'mkdir -p "$(remote_check_directory)"',
+        'echo key >"$(revoked_key_copy_file)"',
+        "start_remote_check active probe",
+        'test -f "$(revoked_key_copy_file)" && echo kept',
+        "lapse_pins() { :; }",
+        "remote_cleanup >/dev/null",
+        'test ! -e "$(revoked_key_copy_file)" && echo removed',
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toBe("kept\nremoved\n");
+    const code = await readFile(installerFile, "utf8");
+    expect(code).toContain('key_copy="$(revoked_key_copy_file)"');
+  });
+});
+
 describe("closing first, and never a bypass (ADR 0104 §13; ADR 0114 §3)", () => {
   it("closes the listener first in discard, before anything is removed", async () => {
     const code = await readFile(installerFile, "utf8");
