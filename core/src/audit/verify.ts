@@ -423,8 +423,8 @@ export function securityAuditRestoreAnchorLink(idempotencyKey: string | null): s
   return match?.[1] ?? null;
 }
 
-/** The most restore records `readSecurityAuditRestoreGaps` returns, newest first. */
-export const SECURITY_AUDIT_RESTORE_RECORDS_READ = 50;
+/** How many restore records `readSecurityAuditRestoreGaps` reads per query; it reads them all. */
+export const SECURITY_AUDIT_RESTORE_RECORDS_PAGE = 50;
 
 /** How many restore records the audit holds, all of them: more than are read means some go unseen. */
 export async function countSecurityAuditRestoreRecords(
@@ -437,13 +437,19 @@ export async function countSecurityAuditRestoreRecords(
   return Number(rows.rows[0]?.count ?? "0");
 }
 
-/** The restores the audit has recorded, newest first (at most 50), each with its acknowledgement. */
+/**
+ * Every restore the audit has recorded, newest first, each with every acknowledgement of it, in the
+ * order they were made (#59). Read in pages, keyed by time and position, so a long history is read
+ * whole without one unbounded query; each restore is an operator's event, so there are few.
+ */
 export async function readSecurityAuditRestoreGaps(
   client: Pick<PoolClient, "query">,
 ): Promise<readonly SecurityAuditRestoreGap[]> {
-  const rows = await client.query<{
+  type Row = {
     id: string;
     occurred_at: string;
+    page_at: string;
+    page_position: string;
     evidence: string | null;
     database_head: string | null;
     anchor_seq: string | null;
@@ -452,34 +458,49 @@ export async function readSecurityAuditRestoreGaps(
     acknowledged_at: string | null;
     reason: string | null;
     acknowledgements: { id: string; at: string; reason: string | null }[] | null;
-  }>(
-    `SELECT d.id::text AS id,
-            to_char(d.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at,
-            d.metadata ->> 'evidence' AS evidence, d.metadata ->> 'databaseHead' AS database_head,
-            d.metadata ->> 'anchorSeq' AS anchor_seq, d.metadata ->> 'anchorAt' AS anchor_at,
-            d.idempotency_key,
-            to_char(k.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS acknowledged_at,
-            k.metadata ->> 'reason' AS reason,
-            (SELECT jsonb_agg(jsonb_build_object('id', x.id::text,
-                      'at', to_char(x.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-                      'reason', x.metadata ->> 'reason') ORDER BY x.occurred_at, x."position")
-               FROM (SELECT a.* FROM "ekklesia_core_security_audit" AS a
-                      WHERE a.action = 'audit.gap.acknowledge' AND a.outcome = 'succeeded'
-                        AND a.source = 'core' AND a.caused_by = d.id
-                      ORDER BY a.occurred_at, a."position" LIMIT 10) AS x) AS acknowledgements
-       FROM "ekklesia_core_security_audit" AS d
-       LEFT JOIN LATERAL (
-         SELECT a.occurred_at, a.metadata FROM "ekklesia_core_security_audit" AS a
-          WHERE a.action = 'audit.gap.acknowledge' AND a.outcome = 'succeeded' AND a.caused_by = d.id
-          ORDER BY a.occurred_at LIMIT 1) AS k ON true
-      WHERE d.action = 'audit.restore.detected' AND d.outcome = 'succeeded' AND d.source = 'core'
-      ORDER BY d.occurred_at DESC, d."position" DESC
-      LIMIT ${SECURITY_AUDIT_RESTORE_RECORDS_READ}`,
-  );
+  };
+  const rows: Row[] = [];
+  let after: { at: string; position: string } | null = null;
+  for (;;) {
+    const page: { rows: Row[] } = await client.query<Row>(
+      `SELECT d.id::text AS id,
+              to_char(d.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at,
+              to_char(d.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS page_at,
+              d."position"::text AS page_position,
+              d.metadata ->> 'evidence' AS evidence, d.metadata ->> 'databaseHead' AS database_head,
+              d.metadata ->> 'anchorSeq' AS anchor_seq, d.metadata ->> 'anchorAt' AS anchor_at,
+              d.idempotency_key,
+              to_char(k.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS acknowledged_at,
+              k.metadata ->> 'reason' AS reason,
+              (SELECT jsonb_agg(jsonb_build_object('id', a.id::text,
+                        'at', to_char(a.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                        'reason', a.metadata ->> 'reason') ORDER BY a.occurred_at, a."position")
+                 FROM "ekklesia_core_security_audit" AS a
+                WHERE a.action = 'audit.gap.acknowledge' AND a.outcome = 'succeeded'
+                  AND a.source = 'core' AND a.caused_by = d.id) AS acknowledgements
+         FROM "ekklesia_core_security_audit" AS d
+         LEFT JOIN LATERAL (
+           SELECT a.occurred_at, a.metadata FROM "ekklesia_core_security_audit" AS a
+            WHERE a.action = 'audit.gap.acknowledge' AND a.outcome = 'succeeded' AND a.caused_by = d.id
+            ORDER BY a.occurred_at LIMIT 1) AS k ON true
+        WHERE d.action = 'audit.restore.detected' AND d.outcome = 'succeeded' AND d.source = 'core'
+          AND ($1::timestamp IS NULL
+               OR (d.occurred_at AT TIME ZONE 'UTC', d."position") < ($1::timestamp, $2::bigint))
+        ORDER BY d.occurred_at DESC, d."position" DESC
+        LIMIT ${SECURITY_AUDIT_RESTORE_RECORDS_PAGE}`,
+      [after?.at ?? null, after?.position ?? null],
+    );
+    rows.push(...page.rows);
+    const last = page.rows[page.rows.length - 1];
+    if (page.rows.length < SECURITY_AUDIT_RESTORE_RECORDS_PAGE || last === undefined) {
+      break;
+    }
+    after = { at: last.page_at, position: last.page_position };
+  }
   const count = (value: string | null) =>
     value !== null && /^[0-9]{1,15}$/u.test(value) ? Number(value) : null;
   return Object.freeze(
-    rows.rows.map((row) =>
+    rows.map((row) =>
       Object.freeze({
         recordId: row.id,
         occurredAt: row.occurred_at,
