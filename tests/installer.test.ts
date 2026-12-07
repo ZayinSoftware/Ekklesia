@@ -58,6 +58,7 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     expect([...used].sort()).toEqual(
       [
         "account-fence.sh",
+        "client-certificate.sh",
         "create-audit-key.sh",
         "database-state.sh",
         "gen-secrets.sh",

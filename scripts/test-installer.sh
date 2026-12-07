@@ -44,7 +44,15 @@
 #     service's exact flags; on the deployed gate, held connections ended within 2 s of each closing and
 #     within 12 s of the guard's last renewal (measured and printed), the gate's watchdog, restarts, the
 #     host binding, interrupted runs, tunnel-remove, tunnel-provision and discard; and installations
-#     from before part 2b taking the new steps as no-ops.
+#     from before part 2b taking the new steps as no-ops;
+#   - a proxy on another machine (PROXY_LISTEN, ADR 0104 §13, ADR 0114), with stand-in sources holding
+#     TEST-ONLY documentation addresses inside the test's own containers, never a firewall change: the
+#     refusals of ADR 0114 §2; one binding on exactly PROXY_LISTEN; closed until the attended check;
+#     verify-source end to end (the listener names the stand-in's own address whatever X-Forwarded-For
+#     says, an unlisted stand-in is refused at the handshake with a valid certificate), failing and
+#     interrupted; this host refused at the handshake through the published port; held connections
+#     ended within 3 s of closed, a hung guard and a killed enforcer (measured and printed); a re-run
+#     changing nothing; restarts; revocation; and V1's Docker version and networking changes.
 
 set -Eeuo pipefail
 
@@ -146,6 +154,9 @@ cleanup() {
   # Exactly this run's instances: their Compose projects, and the images the installer built for them.
   for instance in "${instances[@]}"; do
     docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" |
+      xargs -r docker rm --force --volumes >/dev/null 2>&1 || status=1
+    # What the installer starts outside Compose: a proxy on another machine's verification container.
+    docker ps --all --quiet --filter "label=org.ekklesia.install.project=ekklesia-${instance}" |
       xargs -r docker rm --force --volumes >/dev/null 2>&1 || status=1
     docker network ls --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" |
       xargs -r docker network rm >/dev/null 2>&1 || status=1
@@ -1498,6 +1509,379 @@ t_ready || fail "discarding U disturbed T."
 docker rm --force "${project}-t-connector" >/dev/null
 harness_mounts=()
 pass "a tunnel installation's discard closes its path first and leaves nothing of it, never touching Cloudflare or the operator's token file; the other installations are as they were"
+
+fi # builder
+if runs_part builder; then
+
+# --- Networking: a proxy on another machine (PROXY=other with PROXY_LISTEN; ADR 0104 §13, ADR 0114) --
+
+step "A proxy on another machine (ADR 0114): closed until the attended check, then only for PROXY_CLIENTS with a pinned certificate"
+# H, a PROXY=other installation from before part 2c, gains the listener. Nothing here leaves this host,
+# and no firewall is changed. CI has no second machine, so the remote proxies are stand-ins: containers
+# on H's own remote network, each holding a TEST-ONLY documentation address (192.0.2.0/24) that only
+# exists inside its own network namespace. They connect to routing-remote directly on that network, and
+# an on-link route to their addresses, added inside routing-remote's own network namespace, carries the
+# answers back: the listener sees exactly the stand-in's address, with no Docker relay between. The
+# published port itself is checked from this host, which must be refused at the handshake. The
+# attended check from a real second machine (ADR 0114 §3) is the maintainer's, and is not this.
+remote_port=18443
+listed_source=192.0.2.10
+unlisted_source=192.0.2.11
+listen_ip="$(hrun ip -o -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+[[ "$listen_ip" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]] ||
+  fail "this host's address towards other machines (${listen_ip:-none}) is not a private IPv4 address, as H's PRIVATE=yes requires."
+# An address inside H's own ingress network: Docker's, never a remote machine's.
+docker_address="$(hrun sed -n 's/^ingress-subnet=\(.*\)\.0\/24$/\1/p' "${etc_root}/${h}/network").40"
+remote_answers() { # remote_answers <PROXY_LISTEN> <PROXY_CLIENTS>
+  other_answers "$h" "$h_group" "PROXY_LISTEN=$1"$'\n'"PROXY_CLIENTS=$2"$'\n'
+}
+remote_answers "${listen_ip}:${remote_port}" "$listed_source" | put "${stage}/answers/h-remote.env"
+rr="ekklesia-${h}-routing-remote-1"
+h_routing="${etc_root}/${h}/routing"
+
+# Refused before anything is made: each form ADR 0114 §2 refuses, and the IPv6 form, deferred.
+h_before="$(instance_state "$h" "$short_state_root")"
+for refusal in \
+  "${listen_ip}:${remote_port}|127.0.0.1|PROXY_CLIENTS cannot hold a loopback address (127.0.0.1)" \
+  "${listen_ip}:${remote_port}|${listen_ip}|PROXY_CLIENTS cannot hold PROXY_LISTEN's own address (${listen_ip})" \
+  "${listen_ip}:${remote_port}|${docker_address}|PROXY_CLIENTS cannot hold an address in a Docker network or its gateway (${docker_address}" \
+  "${listen_ip}:${remote_port}|224.0.0.251|PROXY_CLIENTS cannot hold a multicast address (224.0.0.251)" \
+  "0.0.0.0:${remote_port}|${listed_source}|never 0.0.0.0" \
+  "[::1]:${remote_port}|${listed_source}|PROXY_LISTEN's IPv6 form is deferred (ADR 0114)" \
+  "${listen_ip}:${remote_port}|2001:db8::10|PROXY_CLIENTS' IPv6 addresses are deferred (ADR 0114)" \
+  "192.0.2.99:${remote_port}|${listed_source}|PROXY_LISTEN's address, 192.0.2.99, is not one of this host's addresses"; do
+  IFS='|' read -r refused_listen refused_clients message <<<"$refusal"
+  remote_answers "$refused_listen" "$refused_clients" | put "${stage}/answers/h-refused.env"
+  installer h-remote-refused 1 install --answers "${stage}/answers/h-refused.env"
+  expect_output "PROXY_LISTEN=${refused_listen} PROXY_CLIENTS=${refused_clients}" "$message"
+done
+[[ "$(instance_state "$h" "$short_state_root")" == "$h_before" ]] || fail "a refused PROXY_LISTEN or PROXY_CLIENTS changed H."
+pass "PROXY_CLIENTS naming loopback, PROXY_LISTEN's own address, an address in a Docker network or multicast, PROXY_LISTEN on 0.0.0.0 or on another host's address, and either in IPv6 (deferred) are refused, changing nothing"
+
+# H gains the listener: published on exactly PROXY_LISTEN, and closed, since no attended check exists.
+installer h-remote 0 install --answers "${stage}/answers/h-remote.env"
+expect_output "H, remote" "for group ${h_group} alone, and the listener for proxies on other machines, published on ${listen_ip}:${remote_port} alone"
+expect_output "H, remote" "remote client address: unverified; the listener stays closed"
+expect_output "H, remote" "No proxy has a certificate yet"
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$rr")" == \
+  "{\"${remote_port}/tcp\":[{\"HostIp\":\"${listen_ip}\",\"HostPort\":\"${remote_port}\"}]}" ]] ||
+  fail "routing-remote publishes $(docker inspect --format '{{json .HostConfig.PortBindings}}' "$rr"), not ${listen_ip}:${remote_port} alone."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${h}"); do
+  name="$(docker inspect --format '{{.Name}}' "$id")"
+  [[ "$name" == "/${rr}" || "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$id")" == '{}' ]] ||
+    fail "${name} publishes a port."
+  [[ "$(docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' "$id")" != *client-ca* ]] || fail "${name} mounts the client CA."
+done
+[[ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' "$rr")" == \
+  'true [ALL] [no-new-privileges:true]' ]] || fail "routing-remote is not read-only, without capabilities and new privileges."
+[[ "$(hrun stat -c '%u %a' "${h_routing}/client-ca" "${h_routing}/client-ca/ca.key" | tr '\n' ' ')" == "0 700 0 600 " ]] ||
+  fail "the client CA is not root's alone."
+[[ "$(hrun cat "${h_routing}/gate/state")" == closed ]] || fail "H's gate record is not closed."
+remote_listening() { docker exec "$rr" sh -c 'cat /proc/net/tcp; cat /proc/net/tcp6 2>/dev/null; true' | awk -v port="$(printf '%04X' "$remote_port")" '$2 ~ ":" port "$" && $4 == "0A" { found = 1 } END { exit !found }'; }
+! remote_listening || fail "routing-remote listens before any attended check."
+jq -e '.remoteProxy == {"verification":"unverified","listener":"closed","hold":null,"checkedAt":.remoteProxy.checkedAt,"verifiedAt":null}' \
+  <<<"$(hrun cat "${short_state_root}/${h}/report/installation-report.json")" >/dev/null ||
+  fail "H's installation report does not say the client address is unverified and the listener closed."
+pass "an installation from before part 2c gains the listener: published on exactly PROXY_LISTEN by routing-remote alone, read-only and unprivileged, the client CA root's and in no container, and closed, reported unverified"
+
+# Certificates: one made here, one from a request whose subject and extensions are ignored.
+installer h-issue-edge1 0 proxy-client issue --answers "${stage}/answers/h-remote.env" --name edge1 --generate-key
+expect_output "issue edge1" "Issued edge1's certificate"
+expect_output "issue edge1" "The listener stays closed: remote client address: unverified"
+edge1_serial="$(hrun awk '$1 == "edge1" && $6 == "active" { print $2 }' "${h_routing}/clients.pins")"
+[[ "$edge1_serial" =~ ^[0-9a-f]+$ ]] || fail "edge1's certificate was not pinned."
+hrun sh -c 'cd "$1" && openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -subj "/CN=admin" \
+  -addext "basicConstraints=critical,CA:TRUE" -keyout edge2.key -out edge2.csr 2>/dev/null && chmod 600 edge2.key' csr "$stage" ||
+  fail "edge2's TEST-ONLY request could not be made."
+installer h-issue-edge2 0 proxy-client issue --answers "${stage}/answers/h-remote.env" --name edge2 --csr "${stage}/edge2.csr"
+edge2_serial="$(hrun awk '$1 == "edge2" && $6 == "active" { print $2 }' "${h_routing}/clients.pins")"
+[[ "$(hrun openssl x509 -noout -subject -ext basicConstraints,extendedKeyUsage -in "${h_routing}/clients/edge2/${edge2_serial}.crt" | tr '\n' ' ')" == \
+  *"CN=edge2"*"CA:FALSE"*"TLS Web Client Authentication"* ]] || fail "edge2's certificate took its request's subject or extensions."
+hrun test ! -e "${h_routing}/clients/edge2/${edge2_serial}.key" || fail "a key was kept for a certificate issued from a request."
+! remote_listening || fail "issuing a certificate opened the listener before the attended check."
+pass "certificates are issued for client authentication alone, under the installer's name, pinned; the listener stays closed until the attended check"
+
+# The stand-in sources, on H's remote network: every connection they make to it carries their address.
+remote_subnet="$(docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' "ekklesia-${h}_remote")"
+for source in "listed:${listed_source}" "unlisted:${unlisted_source}"; do
+  docker run --detach --name "${project}-source-${source%%:*}" "${label[@]}" --network "ekklesia-${h}_remote" \
+    --cap-drop ALL --cap-add NET_ADMIN --entrypoint sh "$postgres_image" \
+    -c "ip addr add ${source#*:}/32 dev eth0 && ip route replace ${remote_subnet} dev eth0 src ${source#*:} && exec sleep 3600" >/dev/null ||
+    fail "the ${source%%:*} stand-in source could not start."
+done
+# remote_routes: routing-remote's address now, and the on-link routes back to the stand-ins inside its
+# network namespace, which a restart makes afresh.
+remote_routes() {
+  rr_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${h}_remote\").IPAddress}}" "$rr")" || return 1
+  docker run --rm --network "container:${rr}" --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint sh "$postgres_image" -c '
+    device="$(ip -o -4 addr show | awk -v a="$1" "\$4 ~ \"^\" a \"/\" { print \$2 }")"
+    [ -n "$device" ] && ip route replace "$2/32" dev "$device" && ip route replace "$3/32" dev "$device"' \
+    routes "$rr_ip" "$listed_source" "$unlisted_source"
+}
+remote_routes || fail "the route back to the stand-ins could not be added in routing-remote's network namespace."
+h_ca="${etc_root}/${h}/tls/ca.crt"
+# remote_client <listed|unlisted> <certificate> <key> <remote-streams.mjs arguments...>
+remote_client() {
+  local source="$1" certificate="$2" key="$3"
+  shift 3
+  docker run --rm --network "container:${project}-source-${source}" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+    -v "${h_ca}:/check/ca.crt:ro" -v "${certificate}:/check/client.crt:ro" -v "${key}:/check/client.key:ro" \
+    -v "${stage}/src/scripts/lib/remote-streams.mjs:/check/remote-streams.mjs:ro" \
+    --entrypoint node "$(image_of "$h")" /check/remote-streams.mjs "$@"
+}
+# remote_handshake <listed|unlisted> <certificate> <key>: accepted or refused, by deploy/scripts/remote-check.mjs.
+remote_handshake() {
+  docker run --rm --network "container:${project}-source-$1" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+    -v "${h_ca}:/check/ca.crt:ro" -v "$2:/check/client.crt:ro" -v "$3:/check/client.key:ro" \
+    -v "${stage}/src/deploy/scripts:/check/scripts:ro" -e CHECK_CA_FILE=/check/ca.crt \
+    -e CHECK_CLIENT_CERT=/check/client.crt -e CHECK_CLIENT_KEY=/check/client.key \
+    --entrypoint node "$(image_of "$h")" /check/scripts/remote-check.mjs handshake "$rr_ip" "$remote_port" "${h}.installer.test"
+}
+# From this host, through the published port: refused at the handshake, with no server certificate.
+host_refused() {
+  local text
+  text="$(hrun sh -c 'openssl s_client -connect "$1" -servername "$2" </dev/null 2>&1' refused "${listen_ip}:${remote_port}" "${h}.installer.test")" || true
+  grep -q 'no peer certificate available' <<<"$text" && ! grep -q 'BEGIN CERTIFICATE' <<<"$text"
+}
+edge1_crt="${h_routing}/clients/edge1/${edge1_serial}.crt"
+edge1_key="${h_routing}/clients/edge1/${edge1_serial}.key"
+
+# The attended check (verify-source), run here against the stand-ins, its operator's answers through a
+# FIFO: the listener answers one route, naming the address it sees; the listed stand-in connects with
+# its own certificate and the verification one, with a forged X-Forwarded-For; the unlisted one is
+# refused at the handshake with the verification certificate.
+hrun sh -c 'rm -f "$1" && mkfifo -m 600 "$1"' fifo "${stage}/verify-input"
+verify_source() { # verify_source <name> <expected status>: in the background, its answers from the FIFO
+  runs=$((runs + 1))
+  run_log="${stage}/runs/$(printf '%03d' "$runs")-$1.log"
+  (
+    status=0
+    hrun bash -c 'deploy/ekklesia-install proxy-client verify-source --answers "$1" 2>&1 <>"$2" | tee "$RUN_LOG"; exit "${PIPESTATUS[0]}"' \
+      verify "${stage}/answers/h-remote.env" "${stage}/verify-input" >/dev/null </dev/null || status=$?
+    [[ "$status" == "$2" ]] || { echo "verify-source exited ${status}, not $2" >"${run_log}.status"; exit 1; }
+    : >"${run_log}.status"
+  ) &
+  verify_pid=$!
+  verify_log="$run_log"
+  run_log=""
+}
+verify_answer() { printf '%s' "$1" | hrun sh -c 'cat >"$1"' answer "${stage}/verify-input"; }
+verify_wait_for() { # verify_wait_for <fixed text>
+  for _ in $(seq 1 120); do
+    hrun grep -qF -- "$1" "$verify_log" 2>/dev/null && return 0
+    sleep 1
+  done
+  hrun tail -n 20 "$verify_log" >&2 || true
+  fail "verify-source never said '$1'."
+}
+verify_finished() { # verify_finished: its output, once it ended as expected
+  wait "$verify_pid" || { hrun cat "${verify_log}.status" "$verify_log" >&2 || true; fail "verify-source did not end as expected."; }
+  output="$(hrun cat "$verify_log")"
+}
+verify_source h-verify-source 0
+verify_wait_for "It must be refused during the handshake"
+verify_serial="$(hrun awk '$1 == "verify" && $6 == "verify" { print $2 }' "${h_routing}/clients.pins")"
+[[ "$verify_serial" =~ ^[0-9a-f]+$ ]] || fail "the verification certificate was not pinned for verify mode."
+verify_crt="${h_routing}/clients/verify/${verify_serial}.crt"
+verify_key="${h_routing}/clients/verify/${verify_serial}.key"
+[[ "$(hrun cut -d ' ' -f 1 "${h_routing}/gate/state")" == verify ]] || fail "the gate record is not in verify mode."
+seen="$(remote_client listed "$edge1_crt" "$edge1_key" get "$rr_ip" "$remote_port" "${h}.installer.test" 203.0.113.50)"
+[[ "$seen" == "peer ${listed_source} | certificate sha256:"* ]] || fail "the verify route answered '${seen}' to the listed stand-in, not its own address."
+seen="$(remote_client listed "$verify_crt" "$verify_key" get "$rr_ip" "$remote_port" "${h}.installer.test")"
+[[ "$seen" == "peer ${listed_source} | certificate sha256:"* ]] || fail "the verification certificate was not accepted from the listed stand-in."
+[[ "$(remote_handshake unlisted "$verify_crt" "$verify_key")" == refused ]] ||
+  fail "the unlisted stand-in was not refused at the handshake with a valid verification certificate."
+verify_answer $'\nyes\nyes\n'
+verify_finished
+expect_output "verify-source" "  ${listed_source} ${edge1_serial} edge1"
+expect_output "verify-source" "  ${listed_source} ${verify_serial} verify"
+expect_output "verify-source" "The listener is closed: it opens at the next install run, or with ekklesia-install proxy-client reopen."
+[[ "$(hrun awk '$1 == "verify" { print $6 }' "${h_routing}/clients.pins")" == revoked ]] && hrun test ! -e "$verify_key" ||
+  fail "the verification certificate was not revoked and its key deleted."
+[[ "$(hrun sed -n 's/^seen=//p' "${h_routing}/source-verified")" == "$listed_source" ]] ||
+  fail "the record does not hold the address the listener saw."
+for field in docker-version rootless userns listen clients listen-interface host-addresses docker-networks binding; do
+  [[ -n "$(hrun sed -n "s/^${field}=//p" "${h_routing}/source-verified")" ]] || fail "the record has no ${field}."
+done
+[[ "$(hrun cat "${h_routing}/gate/state")" == closed ]] || fail "the gate is not closed after the verification."
+pass "verify-source: the listener names the listed stand-in's own address whatever X-Forwarded-For says, refuses the unlisted one at the handshake even with the verification certificate, and records the result with Docker's version and the networking configuration; the verification certificate is revoked, its key deleted, and the listener left closed"
+
+# Opened: by reopen, which probes in the verification container first.
+installer h-reopen 0 proxy-client reopen --answers "${stage}/answers/h-remote.env"
+expect_output "reopen" "Verified in the verification container:"
+expect_output "reopen" "The listener is open on ${listen_ip}:${remote_port}, and refuses this host at the handshake."
+remote_listening || fail "routing-remote does not listen after reopen."
+[[ -z "$(docker ps --all --quiet --filter "name=^ekklesia-${h}-remote-check$")" ]] || fail "the verification container was left behind."
+host_refused || fail "this host was not refused at the handshake through the published port."
+ready="$(docker run --rm --network "container:${project}-source-listed" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+  -v "${stage}/src/deploy/scripts/ingress-check.mjs:/check/ingress-check.mjs:ro" -v "${h_ca}:/check/ca.crt:ro" \
+  -v "${edge1_crt}:/check/client.crt:ro" -v "${edge1_key}:/check/client.key:ro" \
+  -e "CHECK_API_ORIGIN=https://${h}.installer.test" -e "CHECK_DASHBOARD_ORIGIN=https://${h}.installer.test" \
+  -e "CHECK_ADDRESS=${rr_ip}" -e "CHECK_PORT=${remote_port}" -e CHECK_CA_FILE=/check/ca.crt \
+  -e CHECK_CLIENT_CERT=/check/client.crt -e CHECK_CLIENT_KEY=/check/client.key \
+  --entrypoint node "$(image_of "$h")" /check/ingress-check.mjs 2>&1)" || {
+  printf '%s\n' "$ready" >&2
+  fail "the listed stand-in with edge1's certificate did not reach H's Dashboard and API."
+}
+[[ "$(remote_handshake unlisted "$edge1_crt" "$edge1_key")" == refused ]] || fail "the unlisted stand-in was accepted with a pinned certificate."
+jq -e '.remoteProxy.verification == "verified" and .remoteProxy.listener == "open" and .remoteProxy.hold == null' \
+  <<<"$(hrun cat "${short_state_root}/${h}/report/installation-report.json")" >/dev/null ||
+  fail "H's installation report does not say the client address is verified and the listener open."
+pass "reopened after the verification container's probe: the listed stand-in reaches the Dashboard and the API with a pinned certificate; the unlisted one is refused at the handshake with the same certificate, and so is this host through the published port"
+
+# A re-run changes nothing, and an ordinary restart keeps the result.
+h_before="$(instance_state "$h" "$short_state_root")"
+installer h-remote-again 0 install --answers "${stage}/answers/h-remote.env"
+expect_output "H, remote, again" "publish: done, and verified again"
+expect_output "H, remote, again" "remote client address: verified from another machine on"
+[[ "$(instance_state "$h" "$short_state_root")" == "$h_before" ]] || fail "a re-run of H with its listener open changed its files or containers."
+docker restart "$rr" >/dev/null
+for _ in $(seq 1 60); do remote_listening 2>/dev/null && break; sleep 1; done
+remote_listening || fail "routing-remote did not listen again after a restart."
+remote_routes || fail "the route back to the stand-ins could not be added again."
+installer h-remote-status 0 status --answers "${stage}/answers/h-remote.env"
+expect_output "status after a restart" "listener open on ${listen_ip}:${remote_port}; remote client address: verified"
+pass "a re-run changes nothing; restarted, routing-remote listens again on the recorded verification, which an ordinary restart never invalidates"
+
+# The bounds on the deployed listener (ADR 0104 §13): held connections from the listed stand-in end
+# within 3 s of `closed`, of the guard hanging, and of the enforcer being killed.
+# remote_measure <name> <close command...>: prints the milliseconds from the command's moment (its
+# last line) to the last held connection's end.
+remote_measure() {
+  local name="$1" holder="${project}-remote-hold" log applied ended
+  shift
+  docker rm --force "$holder" >/dev/null 2>&1 || true
+  docker run --detach --name "$holder" --network "container:${project}-source-listed" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+    -v "${h_ca}:/check/ca.crt:ro" -v "${edge1_crt}:/check/client.crt:ro" -v "${edge1_key}:/check/client.key:ro" \
+    -v "${stage}/src/scripts/lib/remote-streams.mjs:/check/remote-streams.mjs:ro" \
+    --entrypoint node "$(image_of "$h")" /check/remote-streams.mjs hold "$rr_ip" "$remote_port" "${h}.installer.test" >/dev/null ||
+    fail "${name}: the held connections could not be started."
+  for _ in $(seq 1 60); do
+    log="$(docker logs "$holder" 2>&1)"
+    grep -q '^established 3$' <<<"$log" && break
+    sleep 0.25
+  done
+  grep -q '^established 3$' <<<"$log" || { printf '%s\n' "$log" >&2; fail "${name}: the connections were not established."; }
+  applied="$("$@")" || fail "${name}: the listener could not be closed."
+  [[ "$(docker wait "$holder")" == 0 ]] || { docker logs "$holder" >&2; fail "${name}: the held connections did not end."; }
+  ended="$(docker logs "$holder" 2>&1 | sed -n 's/^ended //p')"
+  docker rm --force "$holder" >/dev/null
+  echo $((ended - ${applied##*$'\n'}))
+}
+remote_close() { hrun sh -c 'printf "closed\n" >"$1.next" && mv -f "$1.next" "$1"' close "${h_routing}/gate/state" && date +%s%3N; }
+# remote_signal <guard|enforcer> <signal>: from the host's process namespace, as a crash or a hang is.
+remote_signal() {
+  docker run --rm --pid host --network none --cap-drop ALL --cap-add KILL "${label[@]}" --entrypoint sh "$postgres_image" -c '
+    pid="$1"
+    if [ "$2" = guard ]; then
+      pid=""
+      for status in /proc/[0-9]*/status; do
+        [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$status" 2>/dev/null)" = "$1" ] || continue
+        candidate="${status#/proc/}"
+        candidate="${candidate%/status}"
+        tr "\0" " " <"/proc/${candidate}/cmdline" 2>/dev/null | grep -q "remote-guard.sh *$" && pid="$candidate"
+      done
+    fi
+    [ -n "$pid" ] && kill "-$3" "$pid"' signal "$(docker inspect --format '{{.State.Pid}}' "$rr")" "$1" "$2" || return 1
+  date +%s%3N
+}
+took="$(remote_measure "closed" remote_close)"
+echo "     closed bound: every held connection ended ${took} ms after the record said closed"
+((took >= 0 && took <= 3000)) || fail "the held connections ended ${took} ms after closed, beyond 3000 ms."
+installer h-reopen-after-close 0 proxy-client reopen --answers "${stage}/answers/h-remote.env"
+took="$(remote_measure "the guard hung" remote_signal guard STOP)"
+echo "     hung guard: every held connection ended ${took} ms after the guard stopped"
+((took >= 0 && took <= 3000)) || fail "the held connections ended ${took} ms after the guard hung, beyond 3000 ms."
+! remote_listening || fail "routing-remote listened on with its guard hung."
+remote_signal guard CONT >/dev/null
+for _ in $(seq 1 30); do remote_listening && break; sleep 1; done
+remote_listening || fail "routing-remote did not listen again once its guard continued."
+restarts="$(docker inspect --format '{{.RestartCount}}' "$rr")"
+took="$(remote_measure "the enforcer killed" remote_signal enforcer KILL)"
+echo "     enforcer killed: every held connection ended ${took} ms after"
+((took >= 0 && took <= 3000)) || fail "the held connections ended ${took} ms after the enforcer was killed, beyond 3000 ms."
+for _ in $(seq 1 60); do [[ "$(docker inspect --format '{{.RestartCount}}' "$rr")" == "$((restarts + 1))" ]] && remote_listening 2>/dev/null && break; sleep 1; done
+remote_listening || fail "Docker did not start routing-remote again, listening, after its enforcer was killed."
+remote_routes || fail "the route back to the stand-ins could not be added again."
+pass "on the deployed listener, held connections end within 3 s of closed, of the guard hanging, and of the enforcer being killed; Docker starts it again on the recorded verification"
+
+# Revocation (ADR 0104 §13): closed first, persisted, regenerated, verified, reopened; edge1's
+# connections end, and its certificate is refused from then on, while edge2 is not.
+# The machine's own copies, as edge1 would still hold them.
+hrun cp "$edge1_crt" "${stage}/edge1.crt"
+hrun cp "$edge1_key" "${stage}/edge1.key"
+installer h-revoke-edge1 0 proxy-client revoke --answers "${stage}/answers/h-remote.env" --name edge1 \
+  --check-key "${stage}/edge1.key" --confirm "$h"
+expect_output "revoke edge1" "The listener is open on ${listen_ip}:${remote_port}"
+[[ "$(hrun awk -v s="$edge1_serial" '$2 == s { print $6 }' "${h_routing}/clients.pins")" == revoked ]] && hrun test ! -e "$edge1_key" ||
+  fail "edge1's certificate was not revoked, its key deleted."
+hrun test ! -e "${h_routing}/remote/pins/edge1-${edge1_serial}.pem" || fail "edge1's pin is still in the listener's configuration."
+[[ "$(remote_handshake listed "${stage}/edge1.crt" "${stage}/edge1.key")" == refused ]] || fail "a revoked certificate was accepted."
+[[ "$(remote_handshake listed "${h_routing}/clients/edge2/${edge2_serial}.crt" "${stage}/edge2.key")" == accepted ]] ||
+  fail "edge2 was refused after edge1's revocation."
+pass "revoking edge1 persists it, deletes its key, takes its pin from the listener and reopens it: edge1 is refused, edge2 accepted"
+
+# V1 (ADR 0114 §3): Docker's version changing keeps the listener open and asks for the check again,
+# never counting as verified; a networking change that invalidates the check closes it until
+# verify-source passes again. TEST-ONLY: the record is edited as such a change would leave it.
+hrun sed -i 's/^docker-version=.*/docker-version=0.0.0-test/' "${h_routing}/source-verified"
+installer h-docker-changed 0 status --answers "${stage}/answers/h-remote.env"
+expect_output "Docker's version changed" "verified under Docker 0.0.0-test, which has since changed to"
+expect_output "Docker's version changed" "The listener stays open; repeat the attended check"
+remote_listening || fail "a Docker version change closed the listener."
+jq -e '.remoteProxy.verification == "revalidate" and .remoteProxy.listener == "open"' \
+  <<<"$(hrun cat "${short_state_root}/${h}/report/installation-report.json")" >/dev/null ||
+  fail "the installation report does not ask for the check again after Docker's version changed."
+hrun sed -i 's/^listen-interface=.*/listen-interface=test0/' "${h_routing}/source-verified"
+installer h-interface-changed 0 status --answers "${stage}/answers/h-remote.env"
+expect_output "the listener's interface changed" "listener closed (invalidated)"
+for _ in $(seq 1 10); do remote_listening || break; sleep 0.5; done
+! remote_listening || fail "an invalidating change left the listener open."
+installer h-reopen-invalidated 1 proxy-client reopen --answers "${stage}/answers/h-remote.env"
+installer h-install-invalidated 0 install --answers "${stage}/answers/h-remote.env"
+expect_output "an install run after invalidation" "a change invalidated the attended check"
+! remote_listening || fail "an install run opened an invalidated listener."
+jq -e '.remoteProxy.verification == "invalidated" and .remoteProxy.listener == "closed" and .remoteProxy.hold == "invalidated"' \
+  <<<"$(hrun cat "${short_state_root}/${h}/report/installation-report.json")" >/dev/null ||
+  fail "the installation report does not say the check was invalidated and the listener closed."
+pass "Docker's version changing keeps the listener open, reported as due for the check again; an invalidating change closes it, held through reopen and install runs, until verify-source passes again"
+
+# verify-source that fails records nothing: the unlisted stand-in alone connects (with the verification
+# certificate it is refused, so nothing is seen), and a run interrupted in verify mode is closed by the
+# next command, its certificate revoked.
+verify_source h-verify-nothing 1
+verify_wait_for "It must be refused during the handshake"
+verify_serial="$(hrun awk '$1 == "verify" && $6 == "verify" { print $2 }' "${h_routing}/clients.pins")"
+[[ "$(remote_handshake unlisted "${h_routing}/clients/verify/${verify_serial}.crt" "${h_routing}/clients/verify/${verify_serial}.key")" == refused ]] ||
+  fail "the unlisted stand-in was accepted in verify mode."
+verify_answer $'\n'
+verify_finished
+expect_output "a verification that saw nothing" "no connection with the verification certificate was seen"
+[[ "$(hrun cat "${h_routing}/gate/state")" == closed && "$(hrun sed -n 's/^reason=//p' "${h_routing}/remote-hold")" == invalidated ]] ||
+  fail "a failed verification did not leave the listener closed and held as before."
+[[ "$(hrun awk -v s="$verify_serial" '$2 == s { print $6 }' "${h_routing}/clients.pins")" == revoked ]] || fail "the failed verification's certificate was not revoked."
+fault=proxy-client:verifying
+installer h-verify-killed 137 proxy-client verify-source --answers "${stage}/answers/h-remote.env"
+fault=""
+installer h-after-verify-killed 0 proxy-client list --answers "${stage}/answers/h-remote.env"
+expect_output "after an interrupted verification" "An attended verification was interrupted: its certificate is revoked and its key deleted, and the listener is closed."
+[[ "$(hrun cat "${h_routing}/gate/state")" == closed ]] || fail "an interrupted verification left the gate open."
+[[ -z "$(hrun awk '$6 == "verify"' "${h_routing}/clients.pins")" ]] || fail "an interrupted verification left its certificate pinned."
+pass "a verification that sees no connection records nothing and leaves the listener held closed; one interrupted in verify mode is closed by the next command, its certificate revoked"
+
+# The full check again reopens it.
+verify_source h-verify-again 0
+verify_wait_for "It must be refused during the handshake"
+verify_serial="$(hrun awk '$1 == "verify" && $6 == "verify" { print $2 }' "${h_routing}/clients.pins")"
+remote_client listed "${h_routing}/clients/edge2/${edge2_serial}.crt" "${stage}/edge2.key" get "$rr_ip" "$remote_port" "${h}.installer.test" >/dev/null
+remote_client listed "${h_routing}/clients/verify/${verify_serial}.crt" "${h_routing}/clients/verify/${verify_serial}.key" get "$rr_ip" "$remote_port" "${h}.installer.test" >/dev/null
+verify_answer $'\nyes\nyes\n'
+verify_finished
+installer h-install-verified 0 install --answers "${stage}/answers/h-remote.env"
+remote_listening || fail "the install run after a passing verification did not open the listener."
+host_refused || fail "this host was not refused at the handshake after the listener reopened."
+docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
+pass "verify-source passing again clears the hold, and the next install run opens the listener"
 
 fi # builder
 if runs_part lifecycle; then
