@@ -1701,7 +1701,9 @@ against a real provenance bundle npm made (`tests/fixtures/provenance/`), offlin
 that npm embeds (`tests/package-publication.integration.ts`). The tool's own rules are unit-tested
 with a stand-in npm and registry in `tests/package-publication.test.ts`, and the verifier's and the
 inspection's in `tests/verify-provenance.test.ts` and `tests/inspect-staged.test.ts`, all part of
-`pnpm verify`. Both scripts share `scripts/lib/npm-staging/registry.sh`, which fetches the pinned npm
+`pnpm verify`. The verifier's signer identity (the repository's numeric IDs, workflow, ref, trigger
+and runner) is built from the one definition the release authorization pins
+(`deploy/scripts/release-authorization.mjs`), and a test proves the two agree. Both scripts share `scripts/lib/npm-staging/registry.sh`, which fetches the pinned npm
 and starts Verdaccio.
 
 `pnpm test:npm-staging` (a step of the same CI job) proves the npm registry the GitHub-native release
