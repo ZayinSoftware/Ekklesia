@@ -25,6 +25,7 @@ export {
 export {
   describeSecurityAuditAnchorIndependence,
   type SecurityAuditAnchor,
+  type SecurityAuditAnchorFindings,
   type SecurityAuditAnchorKind,
   type SecurityAuditAnchorReport,
   type SecurityAuditChainReport,

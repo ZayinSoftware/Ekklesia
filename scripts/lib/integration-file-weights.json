@@ -71,7 +71,7 @@
   "core/tests/scoped-management.integration.ts": 5.5,
   "core/tests/security-audit-capture.integration.ts": 12.9,
   "core/tests/security-audit-checkpoints.integration.ts": 11.8,
-  "core/tests/security-audit-integrity.integration.ts": 47.8,
+  "core/tests/security-audit-integrity.integration.ts": 64.0,
   "core/tests/security-audit-privileges.integration.ts": 12.7,
   "core/tests/security-audit-restore.integration.ts": 15.9,
   "core/tests/security-audit-worker.integration.ts": 53.6,
