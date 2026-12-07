@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createServer } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -292,6 +293,34 @@ describe("server-certificate.sh: expired certificates and every other reason to 
       "damaged unreadable-key",
     );
     expect(await damaged(`rm ${q(tls)}/object-storage.key`)).toBe("damaged missing-key");
+  });
+});
+
+describe("tls-check.mjs: the installer's check of what a server serves", () => {
+  it("verifies an address by the server name it is given, and its chain, and prints the fingerprint", async () => {
+    const tls = await tlsDirectory();
+    const server = createServer({
+      key: await readFile(path.join(tls, "postgres.key")),
+      cert: await readFile(path.join(tls, "postgres.crt")),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      const script = path.join(repositoryRoot, "deploy", "scripts", "tls-check.mjs");
+      const run = await bash(
+        `node ${q(script)} ${q(path.join(tls, "ca.crt"))} tls:127.0.0.1:${port}:postgres tls:127.0.0.1:${port}:object-storage; echo "[$?]"
+        openssl x509 -noout -fingerprint -sha256 -in ${q(path.join(tls, "postgres.crt"))} | sed 's/^[^=]*=//'`,
+      );
+      const [served, misnamed, status, fingerprint] = run.stdout.trim().split("\n");
+      expect(served).toBe(`ok tls:127.0.0.1:${port}:postgres ${fingerprint}`);
+      expect(misnamed).toBe(
+        `failed tls:127.0.0.1:${port}:object-storage ERR_TLS_CERT_ALTNAME_INVALID`,
+      );
+      expect(status).toBe("[1]");
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
 
@@ -763,6 +792,29 @@ trust_holds() {
     rotate_confirm=""; rotate_finish=0; rotate_ca=installation
     ${args}
     command_ca_rotate`;
+
+  it("gives the tunnel's connector the bundle by restarting it, and verifies the routing service (PROXY=tunnel)", async () => {
+    const installation = await Installation.create("tunnel");
+    await installation.ok(`mkdir -p "$(routing_directory)"
+      renew_due_certificates >/dev/null`);
+    await installation.calls();
+    const begin = await installation.ok(
+      `${TRUST}\ncompose() { record "compose $*"; }\n${command("")}\ntrust_holds\nrotation_phase; echo`,
+    );
+    expect(begin).toContain("The tunnel's connector restarted, with the new trust.");
+    expect(begin).toMatch(/trust=2 ok\nbegun\n$/u);
+    expect(await installation.calls()).toEqual([
+      "recreate --no-deps --force-recreate api audit routing",
+      "compose restart --timeout 30 tunnel",
+      "verify postgres against tls/ca.crt",
+      "verify object-storage against tls/ca.crt",
+      "verify routing against tls/ca.crt",
+    ]);
+    // No connector running (the tunnel removed): nothing to restart.
+    await installation.fake("stopped-tunnel");
+    await installation.ok(`${command("")}`);
+    expect(await installation.calls()).not.toContain("compose restart --timeout 30 tunnel");
+  });
 
   it("begins with old and new trusted everywhere, reissues from the new CA, and finishes only after the overlap", async () => {
     const installation = await rotating();

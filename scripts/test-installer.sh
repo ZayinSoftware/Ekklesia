@@ -37,7 +37,14 @@
 #     installation from before the report gains it with no container recreated;
 #   - discard refuses a mistyped name and a run without one, refuses when a credential is missing,
 #     works after an install interrupted at three points, leaves nothing behind and the other instance
-#     untouched, and refuses once an owner exists.
+#     untouched, and refuses once an owner exists;
+#   - an existing Cloudflare Tunnel (PROXY=tunnel, ADR 0113), with TEST-ONLY tokens and a stand-in
+#     connector, never Cloudflare: its token file checked through its descriptor and never printed;
+#     nothing published before the owner, then publish last; the pinned cloudflared offline under the
+#     service's exact flags; on the deployed gate, held connections ended within 2 s of each closing and
+#     within 12 s of the guard's last renewal (measured and printed), the gate's watchdog, restarts, the
+#     host binding, interrupted runs, tunnel-remove, tunnel-provision and discard; and installations
+#     from before part 2b taking the new steps as no-ops.
 
 set -Eeuo pipefail
 
@@ -95,7 +102,10 @@ y="${base}-y"
 # PROXY=other's two installations, on two groups (ADR 0104 §12).
 h="${base}-h"
 k="${base}-k"
-instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$r" "$x" "$y")
+# PROXY=tunnel's two, each an existing Cloudflare Tunnel's (ADR 0113): T published, U discarded.
+t="${base}-t"
+u="${base}-u"
+instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$r" "$t" "$u" "$x" "$y")
 # The builders the installer creates (named, so a CI sweep finds them by this run's prefix): the shared
 # one, one too small to build with, and one a test plants without the installer's mark.
 builder="${project}-b"
@@ -175,7 +185,9 @@ trap cleanup EXIT INT TERM
 # `fault`, when set, and any further variables from `caller_environment` (`-e NAME=value` pairs). On
 # the Docker host's network, the view an installer on the host has: buildx fetches registry tokens on
 # the client's side of the build, and the release tests reach their server on the host's loopback.
+# `harness_mounts`, when set, adds mounts of the Docker host's own files.
 caller_environment=()
+harness_mounts=()
 harness_network=host
 # The checkout the installer runs from: the commit under test, or the release section's own clone.
 harness_checkout="${stage}/src"
@@ -184,7 +196,7 @@ hrun() {
     -v "${socket}:/var/run/docker.sock" -v "${stage}:${stage}" -v "${short_root}:${short_root}" -w "$harness_checkout" \
     -e EKKLESIA_INSTALL_FAULT="${fault:-}" -e EKKLESIA_CI_LABEL="$EKKLESIA_CI_LABEL" \
     -e EKKLESIA_TEST_PROJECT="$project" -e RUN_LOG="${run_log:-/dev/null}" \
-    "${caller_environment[@]}" "$harness_image" "$@"
+    "${harness_mounts[@]}" "${caller_environment[@]}" "$harness_image" "$@"
 }
 
 host() { hrun bash scripts/lib/installer-test-host.sh "$@"; }
@@ -346,7 +358,14 @@ network_refusal() {
   hrun test ! -e "${etc_root}/${d}" || fail "the refused ${name} install made a directory."
 }
 network_refusal caddy "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer" PROXY=caddy
-network_refusal tunnel "PROXY=tunnel comes with a later part of the installer" PROXY=tunnel
+network_refusal tunnel-kind "TUNNEL is required" PROXY=tunnel PRIVATE=no
+network_refusal tunnel-managed "TUNNEL=managed, a tunnel the installer provisions through Cloudflare's API, comes with a later part of the installer" \
+  PROXY=tunnel TUNNEL=managed PRIVATE=no
+network_refusal tunnel-private "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes" \
+  PROXY=tunnel TUNNEL=existing PRIVATE=yes
+network_refusal tunnel-elsewhere "TUNNEL is only for PROXY=tunnel." PROXY=existing TUNNEL=existing
+network_refusal tunnel-no-token "TUNNEL_TOKEN_FILE is required" PROXY=tunnel TUNNEL=existing PRIVATE=no \
+  "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
 network_refusal other-group-elsewhere "PROXY_GROUP is only for PROXY=other" PROXY=existing PROXY_GROUP=4242
 network_refusal other-root-group "PROXY_GROUP cannot be root's group" PROXY=other PROXY_GROUP=0
 network_refusal other-no-group "PROXY_GROUP is required" PROXY=other
@@ -359,7 +378,7 @@ network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this inst
   PROXY=existing PRIVATE=no "PUBLIC_HOSTNAMES=${d}.installer.test"
 network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
-pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, and a routing group that is root's, missing, or for another path"
+pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed, private, unnamed, for another path or without its token file"
 installer upgrade 64 upgrade --answers "${stage}/answers/d.env"
 expect_output "upgrade" "'upgrade' is not in this release"
 pass "a command from a later slice says it is not in this release"
@@ -442,17 +461,29 @@ expect_output "instance A" "Required checks passed: database.roles, database.pri
 expect_output "instance A" "a DEVELOPMENT build of ${revision}, not a release"
 a_doctor="$(grep -E '^ +Result:' <<<"$output")"
 pass "instance A converged: Doctor ${a_doctor##*Result: } with every required check passing"
-a_inspected="$(hrun head -n 1 "${state_root}/${a}/storage-encryption.inspection")"
+
+step "Instance A from before part 2b: the steps tunnel and publish change nothing"
+# An installation made before S3a part 2b never recorded the step tunnel (publish waits for its owner).
+a_containers_before_tunnel="$(instance_state "$a" | grep '^/')"
+hrun rm "${state_root}/${a}/steps/tunnel"
+installer a-before-the-tunnel 3 install --answers "${stage}/answers/a.env"
+expect_output "A, before part 2b" "tunnel: no tunnel (PROXY=none): nothing to do"
+expect_output "A, before part 2b" "publish: not yet: nothing is published before the initial owner exists"
+[[ "$(grep -c 'done, and verified again' <<<"$output")" == 14 ]] || fail "A's other steps were not verified again."
+[[ "$(instance_state "$a" | grep '^/')" == "$a_containers_before_tunnel" ]] ||
+  fail "the steps tunnel and publish recreated or restarted a container of A."
+pass "the next run takes the step tunnel as a no-op, verifies every other step again, and recreates no container"
 
 step "Instance A: a re-run changes nothing"
+a_inspected="$(hrun head -n 1 "${state_root}/${a}/storage-encryption.inspection")"
 before="$(instance_state "$a")"
 installer a-rerun 3 install --answers "${stage}/answers/a.env"
 a_rerun_output="$output"
 after="$(instance_state "$a")"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || fail "the re-run changed something."
-[[ "$(grep -c 'done, and verified again' <<<"$output")" == 14 ]] || fail "the re-run did not verify every step again."
+[[ "$(grep -c 'done, and verified again' <<<"$output")" == 15 ]] || fail "the re-run did not verify every step again."
 expect_output "instance A" "is installed and healthy, but has no initial owner yet"
-pass "every file, mode, owner, digest, container and volume is as it was; all 14 recorded steps verified again, the owner still pending"
+pass "every file, mode, owner, digest, container and volume is as it was; all 15 recorded steps verified again, the owner still pending"
 [[ "$(hrun cat "${etc_root}/${a}/modules")" == selection=0 ]] || fail "A's empty module selection was not recorded explicitly."
 hrun mkdir "${state_root}/${a}/modules/stray"
 installer a-stray-module 1 install --answers "${stage}/answers/a.env"
@@ -571,7 +602,7 @@ step "An installation from before the report: the next run adds it, and recreate
 a_containers="$(instance_state "$a" | grep '^/')"
 host before-the-report "${etc_root}/${a}" "${state_root}/${a}"
 installer a-before-the-report 3 install --answers "${stage}/answers/a.env"
-expect_output "an installation from before the report" "==> [7/16] compose: Compose files"
+expect_output "an installation from before the report" "==> [7/18] compose: Compose files"
 expect_output "an installation from before the report" "Storage encryption: 5 of 5 local locations not confirmed (last recorded inspection)"
 [[ "$(instance_state "$a" | grep '^/')" == "$a_containers" ]] || fail "adding the report recreated or restarted a container."
 host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
@@ -846,7 +877,7 @@ docker restart "ekklesia-${h}-routing-1" >/dev/null
 [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer after its routing service restarted."
 h_before="$(instance_state "$h" "$short_state_root")"
 installer h-again 0 install --answers "${stage}/answers/h.env"
-for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress owner; do
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel owner publish; do
   expect_output "H, again" "${step}: done, and verified again"
 done
 expect_output "H, again" "Local readiness: verified through the routing endpoint."
@@ -1087,6 +1118,602 @@ docker rm --force "${project}-caddy-h" >/dev/null
 pass "discarding an installation behind a proxy on this host removes its routing service, ingress network and endpoint, and leaves the other installation as it was"
 
 fi # builder
+if runs_part builder; then
+
+# --- Networking: an existing Cloudflare Tunnel (PROXY=tunnel, TUNNEL=existing) ---------------------
+
+step "An existing Cloudflare Tunnel (ADR 0113): closed until publish, and then only through the exposure gate"
+# Nothing real: no Cloudflare account, tunnel, token or DNS. The installer's own connector, the pinned
+# cloudflared, is given TEST-ONLY tokens that are one line, as the installer requires, but not a
+# connector token's base64: cloudflared refuses them at once and never leaves this host. It exits, and
+# Docker starts it again, harmlessly, as with no token. A stand-in connector run here carries the
+# tests' requests instead, as a connector would: started only when the token volume holds a token, on
+# the installation's tunnel network, to tunnel-gate:8443 over HTTPS verified against the installation
+# CA, with CF-Connecting-IP naming the visitor. Only the tests' own clients reach it.
+cloudflared_image="$(sed -n 's/^[[:space:]]*image: \(cloudflare\/cloudflared:[^[:space:]]*\)$/\1/p' deploy/compose.tunnel.yaml)"
+[[ "$cloudflared_image" == cloudflare/cloudflared:*@sha256:* ]] || fail "compose.tunnel.yaml's pinned cloudflared image was not found."
+# The stand-in is the pinned nginx of the PROXY=other section above, in this part too.
+[[ "$nginx_image" == nginx:*@sha256:* ]] || fail "the stand-in's pinned nginx image is not set."
+# The guard binds a tunnel to its host's machine id (ADR 0109 §7): the installer, in the harness,
+# reads the Docker host's, as on a host it reads its own.
+harness_mounts=(--mount type=bind,source=/etc/machine-id,target=/etc/machine-id,readonly)
+t_files="${stage}/tunnel"
+hrun install -d -m 700 "$t_files" "${stage}/t-saved"
+# TEST-ONLY tokens. Each answers file names its path; the installer reads the content alone, once.
+printf 'TEST-ONLY-connector-token-1\n' | put "${t_files}/token-1"
+printf 'TEST-ONLY-connector-token-2\n' | put "${t_files}/token-2"
+t_hosts="${t}.installer.test storage.${t}.installer.test"
+t_answers() { # t_answers <instance> [extra lines]
+  answers_for "$1" "PROXY=tunnel"$'\n'"TUNNEL=existing"$'\n'"PRIVATE=no"$'\n'"PUBLIC_HOSTNAMES=$1.installer.test storage.$1.installer.test"$'\n'"${2:-}"
+}
+t_answers "$t" "TUNNEL_TOKEN_FILE=${t_files}/token-1"$'\n' | put "${stage}/answers/t.env"
+t_answers "$t" | put "${stage}/answers/t-run.env"
+t_answers "$t" "TUNNEL_TOKEN_FILE=${t_files}/token-2"$'\n' | put "${stage}/answers/t-token-2.env"
+
+# The token file is checked through the descriptor it is read from (ADR 0109 §3): on this host's
+# kernel, not a stub.
+printf 'TEST-ONLY-connector-token-1\n' | put "${t_files}/loose"
+hrun chmod 644 "${t_files}/loose"
+hrun ln -s "${t_files}/token-1" "${t_files}/link"
+printf 'TEST-ONLY-connector-token-1\n' | put "${t_files}/foreign"
+hrun chown 1000 "${t_files}/foreign"
+for refusal in "loose:its mode is 644: it must be 600 or stricter" "link:its path is a symbolic link" \
+  "foreign:it is not root's: it must be owned by root"; do
+  name="${refusal%%:*}"
+  t_answers "$t" "TUNNEL_TOKEN_FILE=${t_files}/${name}"$'\n' | put "${stage}/answers/t-${name}.env"
+  installer "t-token-${name}" 1 install --answers "${stage}/answers/t-${name}.env"
+  expect_output "a ${name} token file" "${refusal#*:}"
+  grep -qF "TEST-ONLY-connector-token" <<<"$output" && fail "a refusal printed the token."
+  hrun test ! -e "${etc_root}/${t}" || fail "the refused ${name} token file let the install make a directory."
+done
+pass "a token file of another mode, behind a symbolic link, or not root's is refused before anything is made, without its content"
+
+# T, its owner pending: installed and healthy, and nothing is published.
+installer t-install 3 install --answers "${stage}/answers/t.env"
+expect_output "T" "tunnel: your Cloudflare Tunnel's connector token, its journal and the exposure gate, closed until publish"
+expect_output "T" "Your own file, ${t_files}/token-1, is never deleted by the installer: you may delete it now."
+expect_output "T" "publish: not yet: nothing is published before the initial owner exists"
+expect_output "T" "Local readiness: closed until the initial owner exists."
+t_prefix="$(hrun sed -n 's/^tunnel-subnet=\(.*\)\.0\/24$/\1/p' "${etc_root}/${t}/network")"
+[[ "$t_prefix" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "T's tunnel subnet was not recorded."
+t_gate="${t_prefix}.126"
+t_image="$(image_of "$t")"
+t_state="${etc_root}/${t}/tunnel/state"
+t_container() { printf 'ekklesia-%s-%s-1' "$t" "$1"; }
+# T's facts, for a re-run's comparison. Its connector, given a token it refuses, exits and is started
+# again by Docker all along: that container is compared by its identity alone.
+t_facts() { instance_state "$t" | sed "s#^\(/ekklesia-${t}-tunnel-1 [^ ]*\) .*#\1#"; }
+# What the connector's token volume holds: absent, or the copy's owner, mode and size.
+t_token_copy() {
+  docker run --rm --network none "${label[@]}" -v "ekklesia-${t}_tunnel-token:/volume:ro" --entrypoint sh "$postgres_image" \
+    -c 'if [ -e /volume/token ]; then stat -c "%u %a %s" /volume/token; else echo absent; fi'
+}
+# t_refuses: the gate refuses a connection, from where the connector stands (deploy/scripts/tunnel-check.mjs).
+t_refuses() {
+  docker run --rm --network "ekklesia-${t}_tunnel" --read-only --cap-drop ALL "${label[@]}" \
+    -v "${stage}/src/deploy/scripts:/check:ro" --entrypoint node "$t_image" \
+    /check/tunnel-check.mjs refuses "$t_gate" 8443 >/dev/null 2>&1
+}
+# t_ready: the Dashboard and the API's readiness through the gate, as the connector reaches them.
+t_ready() {
+  docker run --rm --network "ekklesia-${t}_tunnel" --read-only --cap-drop ALL "${label[@]}" \
+    -v "${stage}/src/deploy/scripts/ingress-check.mjs:/check/ingress-check.mjs:ro" \
+    -v "${etc_root}/${t}/tls/ca.crt:/check/ca.crt:ro" \
+    -e "CHECK_API_ORIGIN=https://${t}.installer.test" -e "CHECK_DASHBOARD_ORIGIN=https://${t}.installer.test" \
+    -e "CHECK_ADDRESS=${t_gate}" -e CHECK_PORT=8443 -e CHECK_CA_FILE=/check/ca.crt \
+    --entrypoint node "$t_image" /check/ingress-check.mjs >/dev/null 2>&1
+}
+t_wait_open() {
+  for _ in $(seq 1 60); do
+    t_ready && return 0
+    sleep 1
+  done
+  fail "T's path did not open again through its gate within 60 s ($1)."
+}
+t_wait_closed() {
+  for _ in $(seq 1 30); do
+    t_refuses && [[ "$(t_token_copy)" == absent ]] && return 0
+    sleep 1
+  done
+  fail "T's path did not close within 30 s, its gate refusing and the connector's token taken away ($1)."
+}
+[[ "$(t_token_copy)" == absent ]] || fail "T's connector was given its token before the owner existed."
+t_refuses || fail "T's exposure gate admitted a connection before the owner existed."
+hrun test ! -e "${t_state}/clear" || fail "T was cleared before its owner existed."
+[[ "$(hrun stat -c '%u:%g %a' "${etc_root}/${t}/tunnel/connector/token")" == "0:0 400" ]] &&
+  hrun cmp -s "${t_files}/token-1" "${etc_root}/${t}/tunnel/connector/token" ||
+  fail "T's stored token is not the one given, root's with mode 400."
+hrun test -f "${t_files}/token-1" || fail "the installer deleted the operator's token file."
+pass "T, its owner pending, exits 3: its token is stored, root's and mode 400, the operator's file kept; no clearance is written, the connector has no token, and the gate refuses"
+
+# Its networks: the connector with the gate alone and a way out of its own; the routing service on the
+# ingress network and the tunnel's origin network; the guard on none. Each bounded and hardened.
+t_networks() {
+  docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$(t_container "$1")"
+}
+[[ "$(t_networks tunnel)" == "ekklesia-${t}_tunnel ekklesia-${t}_tunnel-egress " ]] || fail "T's connector is on $(t_networks tunnel)."
+[[ "$(t_networks tunnel-gate)" == "ekklesia-${t}_tunnel ekklesia-${t}_tunnel-origin " ]] || fail "T's gate is on $(t_networks tunnel-gate)."
+[[ "$(t_networks routing)" == "ekklesia-${t}_ingress ekklesia-${t}_tunnel-origin " ]] || fail "T's routing service is on $(t_networks routing)."
+[[ "$(t_networks tunnel-guard)" == "none " ]] || fail "T's guard is on $(t_networks tunnel-guard)."
+for service in tunnel tunnel-gate tunnel-guard routing; do
+  facts="$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{json .HostConfig.PortBindings}}' "$(t_container "$service")")"
+  [[ "$facts" == 'true [ALL] [no-new-privileges:true] {}' ]] || fail "T's ${service} is not read-only, without capabilities and new privileges, and unpublished: ${facts}."
+  limits="$(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' "$(t_container "$service")")"
+  [[ "$limits" =~ ^[1-9][0-9]*\ [1-9][0-9]*\ [1-9][0-9]*$ ]] || fail "T's ${service} has no memory, CPU and process limits: ${limits}."
+done
+[[ "$(docker inspect --format '{{.HostConfig.CapAdd}}' "$(t_container tunnel-guard)")" =~ ^\[(CAP_)?CHOWN\]$ ]] ||
+  fail "T's guard holds another capability than CHOWN."
+[[ "$(docker inspect --format '{{json .Config.Env}}' "$(t_container tunnel)")" != *TUNNEL_TOKEN* ]] ||
+  fail "T's connector has TUNNEL_TOKEN in its environment, which would override its token file."
+mapfile -t t_command < <(docker inspect --format '{{range .Config.Cmd}}{{println .}}{{end}}' "$(t_container tunnel)" | sed '/^$/d')
+[[ "${t_command[*]}" == "tunnel --metrics ${t_prefix}.125:20241 run --token-file /run/ekklesia-tunnel/token" ]] ||
+  fail "T's connector runs '${t_command[*]}'."
+[[ "$(docker inspect --format '{{range .Mounts}}{{.Type}}:{{.Name}}:{{.Destination}}:{{.RW}} {{end}}' "$(t_container tunnel)")" == \
+  *"volume:ekklesia-${t}_tunnel-token:/run/ekklesia-tunnel:false "* ]] || fail "T's connector does not read its token volume read-only."
+[[ "$(docker inspect --format '{{index .Config.Healthcheck.Test 3}}' "$(t_container tunnel-gate)")" == --check ]] ||
+  fail "T's gate's health check is not the watchdog's report."
+pass "the connector shares a network with the gate alone, reads the token file from its volume, read-only, with no TUNNEL_TOKEN; the gate, guard, connector and routing service are each read-only, unprivileged and limited"
+
+# The real connector image, offline, exactly as the service runs it: its flags and its token volume,
+# in a network namespace holding the connector's address and no way out. With a TEST-ONLY token of the
+# right shape it starts the tunnel (Cloudflare unreachable, it then stops); with none it exits at once.
+fake_token="$(hrun sh -c 'printf "{\"a\":\"00000000000000000000000000000000\",\"t\":\"00000000-0000-4000-8000-000000000000\",\"s\":\"%s\"}" "$(head -c 32 /dev/zero | base64 -w0)" | base64 -w0')"
+docker volume create "${label[@]}" "${project}-t-token" >/dev/null
+docker run --rm --network none "${label[@]}" -v "${project}-t-token:/volume" --entrypoint sh "$postgres_image" \
+  -c 'printf "%s\n" "$1" >/volume/token && chown 65532:65532 /volume/token && chmod 400 /volume/token && chmod 711 /volume' \
+  token "$fake_token"
+docker run --detach --name "${project}-t-offline" --network none --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" \
+  --entrypoint sh "$postgres_image" -c "ip addr add ${t_prefix}.125/32 dev lo && exec sleep 300" >/dev/null
+sleep 1
+offline() { # offline <token volume>: the service's image, flags, user and mounts, without a network
+  timeout 60 docker run --rm --network "container:${project}-t-offline" --read-only --tmpfs /tmp --cap-drop ALL \
+    --security-opt no-new-privileges "${label[@]}" -v "$1:/run/ekklesia-tunnel:ro" \
+    -v "${etc_root}/${t}/tls/ca.crt:/etc/ekklesia/ca.crt:ro" "$cloudflared_image" "${t_command[@]}" 2>&1
+}
+cf_output="$(offline "${project}-t-token")" && fail "cloudflared ran on with no way to Cloudflare."
+grep -q "Starting tunnel tunnelID=00000000-0000-4000-8000-000000000000" <<<"$cf_output" &&
+  grep -q "Generated Connector ID: " <<<"$cf_output" || {
+  tail -n 20 <<<"$cf_output" >&2
+  fail "the pinned cloudflared did not start the tunnel from its token file under the service's flags, user and mounts."
+}
+grep -qF "$fake_token" <<<"$cf_output" && fail "cloudflared printed its token."
+cf_output="$(offline "ekklesia-${t}_tunnel-token")" && fail "cloudflared ran with no token."
+grep -q "Failed to read token file" <<<"$cf_output" || {
+  tail -n 5 <<<"$cf_output" >&2
+  fail "cloudflared did not stop for want of its token."
+}
+docker rm --force "${project}-t-offline" >/dev/null
+docker volume rm "${project}-t-token" >/dev/null
+pass "the pinned cloudflared, offline under the service's exact flags, user and mounts, starts the tunnel from a token of the right shape without printing it, and exits at once without one"
+
+# The stand-in connector: TEST-ONLY certificate for the visitors' side, the installation CA for the gate's.
+# Two networks for its visitors, as for the stand-ins on this host: the deploy smoke's sign-in check needs
+# a client address of its own, because its edge checks exhaust the sign-in limiter for theirs on purpose.
+t_clients="${project}-t-clients"
+docker network create --internal "${label[@]}" "$t_clients" >/dev/null || fail "the stand-in's clients' network could not be made."
+docker network create --internal "${label[@]}" "${t_clients}-s" >/dev/null ||
+  fail "the stand-in's second clients' network could not be made."
+# t_join_clients: the stand-in connector, started again, joins both of its visitors' networks.
+t_join_clients() {
+  docker network connect "$t_clients" "${project}-t-connector" &&
+    docker network connect "${t_clients}-s" "${project}-t-connector" ||
+    fail "the stand-in could not join its clients' networks."
+}
+hrun sh -c 'cd "$1" && openssl req -x509 -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -days 2 \
+  -subj "/CN=TEST-ONLY tunnel stand-in" -addext "subjectAltName=DNS:$2,DNS:storage.$2" -keyout t-connector.key -out t-connector.crt 2>/dev/null &&
+  chmod 644 t-connector.key t-connector.crt && cat t-connector.crt "$3" >t-client-ca.pem && chmod 644 t-client-ca.pem' \
+  tls "$stage" "${t}.installer.test" "${etc_root}/${t}/tls/ca.crt" || fail "the stand-in's TEST-ONLY certificate could not be made."
+{
+  printf 'worker_processes 1;\npid /tmp/nginx.pid;\nevents {}\nhttp {\n'
+  printf '  client_body_temp_path /tmp/client;\n  proxy_temp_path /tmp/proxy;\n  fastcgi_temp_path /tmp/fastcgi;\n'
+  printf '  uwsgi_temp_path /tmp/uwsgi;\n  scgi_temp_path /tmp/scgi;\n  access_log off;\n'
+  printf "  map \$http_upgrade \$connection_upgrade {\n    default upgrade;\n    '' close;\n  }\n"
+  printf '  server {\n    listen 443 ssl;\n    http2 on;\n    server_name %s.installer.test storage.%s.installer.test;\n' "$t" "$t"
+  printf '    ssl_certificate /etc/nginx/test.crt;\n    ssl_certificate_key /etc/nginx/test.key;\n    client_max_body_size 32m;\n'
+  printf '    location / {\n      proxy_pass https://tunnel-gate:8443;\n      proxy_http_version 1.1;\n'
+  printf '      proxy_buffering off;\n      proxy_request_buffering off;\n      proxy_read_timeout 1h;\n'
+  printf '      proxy_set_header Host $host;\n      proxy_set_header CF-Connecting-IP $remote_addr;\n'
+  printf '      proxy_set_header Upgrade $http_upgrade;\n      proxy_set_header Connection $connection_upgrade;\n'
+  printf '      proxy_ssl_server_name on;\n      proxy_ssl_name $host;\n      proxy_ssl_verify on;\n'
+  printf '      proxy_ssl_verify_depth 2;\n      proxy_ssl_trusted_certificate /etc/ekklesia/ca.crt;\n    }\n  }\n}\n'
+} | hrun sh -c 'cat >"$1" && chmod 644 "$1"' put "${stage}/t-connector.conf"
+t_stand_in() {
+  docker rm --force "${project}-t-connector" >/dev/null 2>&1 || true
+  docker run --detach --name "${project}-t-connector" "${label[@]}" --network "ekklesia-${t}_tunnel" \
+    --user 65532:65532 --read-only --tmpfs /tmp:uid=65532 --cap-drop ALL --security-opt no-new-privileges \
+    -v "ekklesia-${t}_tunnel-token:/run/ekklesia-tunnel:ro" -v "${etc_root}/${t}/tls/ca.crt:/etc/ekklesia/ca.crt:ro" \
+    -v "${stage}/t-connector.conf:/etc/nginx/nginx.conf:ro" -v "${stage}/t-connector.crt:/etc/nginx/test.crt:ro" \
+    -v "${stage}/t-connector.key:/etc/nginx/test.key:ro" --entrypoint sh "$nginx_image" -c '
+      if [ ! -r /run/ekklesia-tunnel/token ] || [ ! -s /run/ekklesia-tunnel/token ]; then
+        echo "no connector token: not started"
+        exit 1
+      fi
+      exec nginx -g "daemon off;"' >/dev/null
+}
+t_stand_in
+[[ "$(docker wait "${project}-t-connector")" == 1 && "$(docker logs "${project}-t-connector" 2>&1)" == *"no connector token"* ]] ||
+  fail "the stand-in connector started without a token."
+pass "the stand-in connector, like the real one, does not start while the token volume is empty"
+
+# The owner, then publish: the last step, now that Doctor's required checks have passed.
+t_password="$(openssl rand -hex 24)"
+installer_with_password t-owner 0 "$t_password" install --answers "${stage}/answers/t.env"
+expect_output "T, published" "publish: opening your tunnel's path, now that Doctor's required checks have passed and the initial owner exists"
+expect_output "T, published" "The path is open: the guard gave the connector its token, and the installation answers through the exposure gate."
+expect_output "T, published" "Local readiness: verified through the exposure gate, where your tunnel's connector reaches the installation."
+expect_output "T, published" "Connector: not connected to Cloudflare yet"
+expect_output "T, published" "Not checked at Cloudflare."
+expect_output "T, published" "Public DNS and TLS: not verified (which is not a failure of the installation):"
+expect_output "T, published" "Independent external accessibility: unverified."
+expect_output "T, published" "${t}.installer.test: service https://tunnel-gate:8443; Origin Server Name ${t}.installer.test; CA Pool /etc/ekklesia/ca.crt;"
+expect_output "T, published" "No TLS Verify off; HTTP Host Header left empty."
+[[ "$(grep -n 'publish: opening' <<<"$output" | cut -d: -f1)" -gt "$(grep -n 'owner: ' <<<"$output" | head -n 1 | cut -d: -f1)" ]] ||
+  fail "T was published before its owner step."
+[[ "$(t_token_copy)" == "65532 400 "* ]] || fail "the guard's copy of T's token is $(t_token_copy), not the connector's alone."
+hrun test -f "${t_state}/clear" -a ! -e "${t_state}/fence" || fail "T's clearance is not written, or its fence not removed."
+t_stand_in
+sleep 2
+t_join_clients
+# t_client <mode>: the deploy smoke's own client, through the stand-in by host name, from an address of
+# its own (the session check's on the second network), and on T's ingress network for the storage check,
+# which writes to object storage as the API does.
+t_client() {
+  local mode="$1" client="${project}-client-t-$1" storage_address network="$t_clients" t_stand_in_address
+  [[ "$mode" != session ]] || network="${t_clients}-s"
+  t_stand_in_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${network}\").IPAddress}}" "${project}-t-connector")" ||
+    fail "the stand-in's address could not be read."
+  storage_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${t}_ingress\").IPAddress}}" "$(t_container object-storage)")" ||
+    fail "T's object storage could not be inspected."
+  S3_ACCESS_KEY="$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/${t}/env/ekklesia.env")" \
+    S3_SECRET_KEY="$(hrun sed -n 's/^S3_SECRET_KEY=//p' "${etc_root}/${t}/env/ekklesia.env")" \
+    SMOKE_OWNER_PASSWORD="$t_password" \
+    docker create --name "$client" --read-only --cap-drop ALL --security-opt no-new-privileges "${label[@]}" \
+    -e S3_ACCESS_KEY -e S3_SECRET_KEY -e SMOKE_OWNER_PASSWORD --network "$network" \
+    --add-host "${t}.installer.test:${t_stand_in_address}" --add-host "storage.${t}.installer.test:${t_stand_in_address}" \
+    --add-host "object-storage:${storage_address}" \
+    -e NODE_EXTRA_CA_CERTS=/smoke/ca.pem -e "SMOKE_HOSTNAME=${t}.installer.test" \
+    -e "SMOKE_STORAGE_HOSTNAME=storage.${t}.installer.test" -e "SMOKE_OWNER_EMAIL=owner@${t}.installer.test" \
+    -v "${repository_root}/scripts/lib/deploy-smoke-client.mjs:/smoke/client.mjs:ro" \
+    -v "${stage}/t-client-ca.pem:/smoke/ca.pem:ro" \
+    --entrypoint node "$t_image" /smoke/client.mjs "$mode" >/dev/null || return 1
+  docker network connect "ekklesia-${t}_ingress" "$client" || return 1
+  docker start --attach "$client"
+  local status=$?
+  docker rm --force "$client" >/dev/null 2>&1
+  return "$status"
+}
+# The edge checks exhaust the sign-in limiter for their own client on purpose; the session's client,
+# another address, is not limited by them: the gate's CF-Connecting-IP names each visitor.
+for check in edge session; do
+  client_output="$(t_client "$check" 2>&1)" || {
+    tail -n 30 <<<"$client_output" >&2
+    docker logs --tail 20 "${project}-t-connector" >&2
+    fail "the deploy smoke's ${check} checks failed through the stand-in connector."
+  }
+done
+pass "published last, after Doctor and the owner: the guard gives the connector its token, and through a connector the deploy smoke's edge and sign-in checks pass, each visitor named by CF-Connecting-IP; the run reports its four readiness lines, none inferred, and the origin settings to give the route"
+
+# The token is never in an output, the answers, the record, a log, an argument or an environment.
+leaks="$(hrun sh -c 'grep -rlF "TEST-ONLY-connector-token" "$1" "$2" "$3" 2>/dev/null | grep -v "^$2/tunnel/connector/token\$" || true' \
+  leaks "${stage}/runs" "${etc_root}/${t}" "${state_root}/${t}")"
+[[ -z "$leaks" ]] || fail "T's token appears in ${leaks//$'\n'/, }."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${t}"); do
+  [[ "$(docker inspect --format '{{json .Config.Env}} {{json .Config.Cmd}} {{json .Args}}' "$id")" != *TEST-ONLY-connector-token* ]] ||
+    fail "T's token is in a container's environment or arguments."
+  [[ "$(docker logs "$id" 2>&1)" != *TEST-ONLY-connector-token* ]] || fail "T's token is in a container's log."
+done
+installer t-other-token 1 install --answers "${stage}/answers/t-token-2.env"
+expect_output "another token" "TUNNEL_TOKEN_FILE names another token than the one instance ${t} was installed with. An install run never replaces it: replace it with ekklesia-install tunnel-provision"
+hrun cmp -s "${t_files}/token-1" "${etc_root}/${t}/tunnel/connector/token" || fail "the refused run changed T's stored token."
+pass "the token appears in no output, answers file, record, state, log, argument or environment; another token is refused by an install run, naming tunnel-provision, and changes nothing"
+
+# The bounds, on the deployed gate (ADR 0109 §8, §10): held connections end within 2 s of a closing.
+# A 32 MiB object for the download, put in T's object storage as the API puts one.
+t_download="$(S3_ACCESS_KEY="$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/${t}/env/ekklesia.env")" \
+  S3_SECRET_KEY="$(hrun sed -n 's/^S3_SECRET_KEY=//p' "${etc_root}/${t}/env/ekklesia.env")" \
+  docker run --rm --network "ekklesia-${t}_ingress" --read-only --cap-drop ALL "${label[@]}" \
+  -e S3_ACCESS_KEY -e S3_SECRET_KEY -e "STORAGE_HOSTNAME=storage.${t}.installer.test" \
+  --add-host "object-storage:$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${t}_ingress\").IPAddress}}" "$(t_container object-storage)")" \
+  -e NODE_EXTRA_CA_CERTS=/check/ca.crt -v "${etc_root}/${t}/tls/ca.crt:/check/ca.crt:ro" \
+  -v "${stage}/src/scripts/lib/tunnel-streams.mjs:/check/tunnel-streams.mjs:ro" \
+  --entrypoint node "$t_image" /check/tunnel-streams.mjs prepare)" ||
+  fail "the download's object could not be put in T's object storage (${t_download})."
+[[ "$t_download" == /* ]] || fail "the download's object has no signed path."
+# t_measure <name> <bound in ms> <closed|guard|reopens|restarts> <close command...>: two keep-alive
+# sessions and a download read slowly, held through T's gate from where the connector stands
+# (scripts/lib/tunnel-streams.mjs); then the command closes the path, printing the moment it did as its
+# last line. Every connection must end within the bound, counted from that moment or, for `guard`,
+# from the lease's last renewal; then a new one is refused, unless the path reopens by itself
+# (`reopens`: tunnel-provision; `restarts`: Docker starting a gate its watchdog ended, where the gate's
+# own connections are counted: see tunnel-streams.mjs). Prints the time it took.
+t_measure() {
+  local name="$1" bound="$2" from="$3" holder="${project}-t-hold" scope=all applied log ended start took count
+  shift 3
+  [[ "$from" != restarts ]] || scope=gate
+  docker rm --force "$holder" >/dev/null 2>&1 || true
+  docker run --detach --name "$holder" "${label[@]}" --network "container:$(t_container tunnel-gate)" \
+    --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -v "ekklesia-${t}_tunnel-lease:/lease:ro" -v "${etc_root}/${t}/tls/ca.crt:/check/ca.crt:ro" \
+    -v "${stage}/src/scripts/lib/tunnel-streams.mjs:/check/tunnel-streams.mjs:ro" \
+    --entrypoint node "$t_image" /check/tunnel-streams.mjs hold "$t_gate" 8443 "${t}.installer.test" \
+    "storage.${t}.installer.test" "$t_download" /lease/lease "$scope" >/dev/null || fail "${name}: the streams could not be started."
+  for _ in $(seq 1 120); do
+    log="$(docker logs "$holder" 2>&1)"
+    grep -q '^\(established\|failed\) ' <<<"$log" && break
+    sleep 0.25
+  done
+  grep -q '^established ' <<<"$log" || {
+    printf '%s\n' "$log" >&2
+    fail "${name}: the streams were not established through T's gate."
+  }
+  count="$(sed -n 's/^established [0-9]* //p' <<<"$log")"
+  ((count >= 6)) || fail "${name}: only ${count} connections were established through the gate."
+  if [[ "$from" == guard ]]; then
+    # Counted from the lease's last renewal: the holder sees one (every 2 s) before the guard fails.
+    for _ in $(seq 1 40); do
+      log="$(docker logs "$holder" 2>&1)"
+      grep -q '^renewed ' <<<"$log" && break
+      sleep 0.25
+    done
+    grep -q '^renewed ' <<<"$log" || {
+      printf '%s\n' "$log" >&2
+      fail "${name}: the guard's lease was not seen renewed before it failed."
+    }
+  fi
+  applied="$("$@")" || fail "${name}: T's path could not be closed."
+  [[ "$(docker wait "$holder")" == 0 ]] || {
+    docker logs "$holder" >&2
+    fail "${name}: the connections through T's gate did not end."
+  }
+  log="$(docker logs "$holder" 2>&1)"
+  docker rm --force "$holder" >/dev/null
+  ended="$(sed -n 's/^ended //p' <<<"$log")"
+  if [[ "$from" == guard ]]; then
+    start="$(awk -v ended="$ended" '$1 == "renewed" && $2 <= ended { last = $2 } END { print last }' <<<"$log")"
+    [[ -n "$start" ]] || {
+      printf '%s\n' "$log" >&2
+      fail "${name}: the guard's lease was never seen renewed."
+    }
+  else
+    start="${applied##*$'\n'}"
+  fi
+  took=$((ended - start))
+  ((took >= 0 && took <= bound)) || fail "${name}: the connections through the gate ended ${took} ms after it, beyond ${bound} ms."
+  [[ "$from" == reopens || "$from" == restarts ]] || t_refuses || fail "${name}: T's gate admitted a new connection."
+  echo "$took"
+}
+# t_close <script>: as root, on T's state directory ($1) and a place to keep what it moves ($2). Prints
+# the moment just before the script ran, read by the same shell from the system clock the holder's
+# node reads, so the bound is counted from no later than the closing. Read after the harness's
+# container ended, it came after a gate quick enough to end the connections first (-5 ms).
+t_close() {
+  hrun bash -c 'script="$1"; shift; at="${EPOCHREALTIME//[!0-9]/}"; eval "$script" || exit 1; echo "$((at / 1000))"' \
+    close "$1" "$t_state" "${stage}/t-saved"
+}
+t_wait_open "before the closings"
+took="$(t_measure "the fence written" 2000 closed t_close 'printf "fenced TEST-ONLY" >"$1/fence"')"
+echo "     closed bound, the fence written: every connection ended ${took} ms after it"
+hrun rm "${t_state}/fence"
+t_wait_open "the fence removed"
+took="$(t_measure "the clearance removed" 2000 closed t_close 'mv "$1/clear" "$2/clear"')"
+echo "     closed bound, the clearance removed: every connection ended ${took} ms after it"
+hrun mv "${stage}/t-saved/clear" "${t_state}/clear"
+t_wait_open "the clearance put back"
+took="$(t_measure "the clearance damaged" 2000 closed t_close 'cp -p "$1/clear" "$2/clear" && printf "damaged\n" >"$1/clear"')"
+echo "     closed bound, the clearance damaged: every connection ended ${took} ms after it"
+hrun mv -f "${stage}/t-saved/clear" "${t_state}/clear"
+t_wait_open "the clearance mended"
+took="$(t_measure "the state unreadable" 2000 closed t_close 'chmod 000 "$1"')"
+echo "     closed bound, the state directory unreadable: every connection ended ${took} ms after it"
+hrun chmod 700 "$t_state"
+t_wait_open "the state readable"
+took="$(t_measure "the fence's lookup failing" 2000 closed t_close 'chmod 600 "$1"')"
+echo "     closed bound, the fence's lookup failing with EACCES: every connection ended ${took} ms after it"
+hrun chmod 700 "$t_state"
+t_wait_open "the state searchable"
+pass "on the deployed gate, two held sessions and a download in progress end within 2 s of each closing (the fence written, the clearance removed or damaged, the state unreadable, the fence's lookup failing), and a new connection is refused"
+
+# t_signal <service> <signal> [child]: a signal to the service's process, or to its node child, from
+# the host's process namespace, as a crash or a hang is: `docker kill` would count as stopping the
+# container by hand, which no restart policy undoes. Then the moment it was sent.
+t_signal() {
+  # In the installation's image, as root with only CAP_KILL: its node takes the system clock's time just
+  # before the signal, the clock the holder's times come from, so a bound is never counted from a
+  # moment after what it measures.
+  docker run --rm --pid host --network none --user 0:0 --cap-drop ALL --cap-add KILL "${label[@]}" --entrypoint sh "$t_image" -c '
+    pid="$1"
+    if [ "$3" = child ]; then
+      pid=""
+      for status in /proc/[0-9]*/status; do
+        [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$status" 2>/dev/null)" = "$1" ] || continue
+        candidate="${status#/proc/}"
+        candidate="${candidate%/status}"
+        # Node names its main thread MainThread: the command line names the program.
+        [ "$(tr '"'\\000'"' '"'\\n'"' <"/proc/${candidate}/cmdline" 2>/dev/null | head -n 1)" = node ] && pid="$candidate"
+      done
+    fi
+    [ -n "$pid" ] || exit 1
+    exec node -e "const at = Date.now(); process.kill(Number(process.argv[1]), process.argv[2]); console.log(at);" "$pid" "SIG$2"' \
+    signal "$(docker inspect --format '{{.State.Pid}}' "$(t_container "$1")")" "$2" "${3:-}"
+}
+# The guard fails: the gate ends every connection when its lease expires, 10 s after the last renewal,
+# within 12 s, with no installer run, even with the installer interrupted too.
+t_stop_guard() {
+  local stopped
+  stopped="$(t_signal tunnel-guard STOP)" || return 1
+  # The installer, interrupted: killed three seconds into a run.
+  hrun bash -c 'deploy/ekklesia-install install --answers "$1" >/dev/null 2>&1 & pid=$!; sleep 3; kill -KILL "$pid"; wait "$pid"; true' \
+    interrupted "${stage}/answers/t-run.env" >/dev/null 2>&1
+  echo "$stopped"
+}
+took="$(t_measure "the guard stopped" 12000 guard t_stop_guard)"
+echo "     guard bound, the guard stopped and the installer killed: every connection ended ${took} ms after the lease's last renewal"
+((took >= 9000)) || fail "the connections ended ${took} ms after the last renewal, before the lease could have expired: something else closed them."
+t_signal tunnel-guard CONT >/dev/null
+t_wait_open "the guard continued"
+t_kill_guard() { docker kill "$(t_container tunnel-guard)" >/dev/null && date +%s%3N; }
+took="$(t_measure "the guard killed" 12000 guard t_kill_guard)"
+echo "     guard bound, the guard killed and not restarted: every connection ended ${took} ms after the lease's last renewal"
+docker start "$(t_container tunnel-guard)" >/dev/null
+t_wait_open "the guard started again"
+pass "a guard stopped, with the installer killed too, or killed and not started again: the gate ends every connection within 12 s of the lease's last renewal, with no installer run"
+
+# The gate's watchdog (ADR 0113 §5): its init kills a gate whose event loop stops, within its bound,
+# and the container ends with its init. Docker starts it again, closed until it has evaluated the
+# state and seen a renewal.
+t_gate_restarts() { docker inspect --format '{{.RestartCount}}' "$(t_container tunnel-gate)"; }
+gate_restarts="$(t_gate_restarts)"
+took="$(t_measure "the gate stopped" 3000 restarts t_signal tunnel-gate STOP child)"
+echo "     watchdog: the stopped gate was killed, and every connection ended ${took} ms after it stopped"
+for _ in $(seq 1 30); do [[ "$(t_gate_restarts)" == "$((gate_restarts + 1))" ]] && break; sleep 1; done
+[[ "$(t_gate_restarts)" == "$((gate_restarts + 1))" ]] || fail "T's gate was not started again after its watchdog killed it."
+t_wait_open "the gate started again by Docker"
+took="$(t_measure "the watchdog killed" 2000 restarts t_signal tunnel-gate KILL)"
+echo "     watchdog: its init killed, the container ended, and every connection with it, ${took} ms after"
+for _ in $(seq 1 30); do [[ "$(t_gate_restarts)" == "$((gate_restarts + 2))" ]] && break; sleep 1; done
+[[ "$(t_gate_restarts)" == "$((gate_restarts + 2))" ]] || fail "T's gate was not started again after its init was killed."
+t_wait_open "the gate started again by Docker"
+pass "the gate's watchdog kills a gate whose event loop stopped within 3 s, and when the watchdog itself is killed the container ends at once; Docker starts the gate again, and it opens again only once it is evaluated open"
+
+# Restarts, the path open: each service comes back, and the path reopens through the gate.
+for service in tunnel-gate tunnel-guard routing tunnel; do
+  docker restart "$(t_container "$service")" >/dev/null || fail "T's ${service} could not be restarted."
+  t_wait_open "${service} restarted"
+done
+pass "the gate, the guard, the routing service and the connector each restarted: the path opens again through the gate"
+
+# The host binding (ADR 0109 §7), changed in the test's own journal edit, as a restore or clone to
+# another host leaves it: the guard closes the path, and an install run starts no connector, changes
+# nothing and exits 1. No answer or variable of the installer's can change the binding.
+hrun cp -p "${etc_root}/${t}/tunnel/journal" "${stage}/t-saved/journal"
+hrun sh -c 'sed "s/^binding-machine=.*/binding-machine=sha256:$2/" "$1" >"$1.edit" && chmod 600 "$1.edit" && mv -f "$1.edit" "$1"' \
+  bind "${etc_root}/${t}/tunnel/journal" "$(printf 'TEST-ONLY another host' | sha256sum | cut -d ' ' -f 1)"
+t_wait_closed "bound to another host"
+t_before="$(t_facts)"
+installer t-other-host 1 install --answers "${stage}/answers/t-run.env"
+expect_output "another host" "this installation's tunnel is bound to another host, or another state directory (ADR 0109 §7)"
+[[ "$(t_facts)" == "$t_before" ]] || fail "the refused run changed T."
+t_refuses && [[ "$(t_token_copy)" == absent ]] || fail "T's path opened on another host."
+hrun mv -f "${stage}/t-saved/journal" "${etc_root}/${t}/tunnel/journal"
+t_wait_open "bound to its host again"
+pass "bound to another host, the guard takes the connector's token away and the gate refuses; an install run changes nothing and exits 1"
+
+# Interrupted runs: killed after the tunnel step, and before and after the publish step, the next run
+# finishes; a re-run then changes nothing.
+for point in tunnel:after publish:before publish:after; do
+  hrun rm -f "${state_root}/${t}/steps/${point%%:*}"
+  fault="$point"
+  installer "t-fault-${point/:/-}" 137 install --answers "${stage}/answers/t-run.env"
+  expect_output "T, killed at ${point}" "fault injected at ${point}"
+  fault=""
+  installer "t-after-${point/:/-}" 0 install --answers "${stage}/answers/t-run.env"
+  expect_output "T, after an interrupted run" "Local readiness: verified through the exposure gate"
+done
+t_before="$(t_facts)"
+installer t-again 0 install --answers "${stage}/answers/t-run.env"
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel owner publish; do
+  expect_output "T, again" "${step}: done, and verified again"
+done
+[[ "$(t_facts)" == "$t_before" ]] || fail "a re-run of T changed its files or containers."
+pass "killed after its tunnel step, or before or after its publish step, the next run finishes; a re-run then verifies every step and changes nothing"
+
+# Replacing the token: tunnel-provision closes the path first, ending what it carries, then requires
+# the publication conditions again and removes the fence last.
+hrun sh -c 'grep -v "^PUBLIC_HOSTNAMES=" "$1" >"$2" && chmod 600 "$2"' names "${stage}/answers/t-token-2.env" "${stage}/answers/t-token-2-unnamed.env"
+installer t-provision-unnamed 1 tunnel-provision --answers "${stage}/answers/t-token-2-unnamed.env" --confirm "$t"
+expect_output "no PUBLIC_HOSTNAMES" "tunnel-provision makes the installation public again: authorize it with PUBLIC_HOSTNAMES"
+installer t-provision-misnamed 1 tunnel-provision --answers "${stage}/answers/t-token-2.env" --confirm "not-${t}"
+hrun cmp -s "${t_files}/token-1" "${etc_root}/${t}/tunnel/connector/token" || fail "a refused tunnel-provision changed T's token."
+t_provision() {
+  local started
+  started="$(date +%s%3N)"
+  hrun bash -c 'deploy/ekklesia-install tunnel-provision --answers "$1" --confirm "$2" >"$3" 2>&1' \
+    provision "${stage}/answers/t-token-2.env" "$t" "${stage}/runs/t-provision.log" || return 1
+  echo "$started"
+}
+took="$(t_measure "tunnel-provision" 300000 reopens t_provision)"
+output="$(hrun cat "${stage}/runs/t-provision.log")"
+echo "     tunnel-provision: every connection ended ${took} ms after the command began"
+expect_output "tunnel-provision" "The tunnel's path is closed: the fence is written, the clearance removed, the connector stopped with no token"
+expect_output "tunnel-provision" "The path is open: the guard gave the connector its token, and the installation answers through the exposure gate."
+[[ "$(hrun sed -n 's/^generation=//p' "${etc_root}/${t}/tunnel/journal")" == 2 ]] || fail "tunnel-provision did not start generation 2."
+hrun cmp -s "${t_files}/token-2" "${etc_root}/${t}/tunnel/connector/token" || fail "tunnel-provision did not store the new token."
+hrun test -f "${t_files}/token-1" -a -f "${t_files}/token-2" || fail "tunnel-provision deleted an operator's token file."
+t_stand_in
+sleep 2
+t_join_clients
+client_output="$(t_client edge 2>&1)" || {
+  tail -n 30 <<<"$client_output" >&2
+  fail "the deploy smoke's edge checks failed through the stand-in after tunnel-provision."
+}
+pass "tunnel-provision refuses without exactly the host names or the instance's name; given both, it ends every connection the gate carries, starts a new generation with the new token, and opens again once Doctor and the owner pass"
+
+# tunnel-remove: local, the fence kept, Cloudflare never contacted.
+installer t-remove-misnamed 1 tunnel-remove --answers "${stage}/answers/t-run.env" --confirm "not-${t}"
+t_wait_open "a refused tunnel-remove"
+installer t-remove 0 tunnel-remove --answers "${stage}/answers/t-run.env" --confirm "$t"
+expect_output "tunnel-remove" "The tunnel's path is closed"
+expect_output "tunnel-remove" "Cloudflare was not changed: your tunnel and its routes remain in your Cloudflare account."
+hrun test ! -e "${etc_root}/${t}/tunnel/connector/token" -a -f "${t_state}/fence" -a ! -e "${t_state}/clear" ||
+  fail "tunnel-remove left T's stored token or clearance, or no fence."
+[[ "$(hrun sed -n 's/^exposure=//p' "${etc_root}/${t}/tunnel/journal")" == removed ]] || fail "T's journal does not say removed."
+[[ "$(docker inspect --format '{{.State.Running}}' "$(t_container tunnel)")" == false ]] || fail "T's connector still runs."
+t_wait_closed "removed"
+hrun test -f "${t_files}/token-1" -a -f "${t_files}/token-2" || fail "tunnel-remove deleted an operator's token file."
+# Restarts, the path closed: it stays closed.
+for service in tunnel-gate tunnel-guard routing; do
+  docker restart "$(t_container "$service")" >/dev/null || fail "T's ${service} could not be restarted."
+done
+sleep 5
+t_refuses && [[ "$(t_token_copy)" == absent ]] || fail "T's path opened after its services restarted."
+installer t-removed-token 1 install --answers "${stage}/answers/t.env"
+expect_output "removed, with a token file" "reconnect it with ekklesia-install tunnel-provision"
+installer t-removed 0 install --answers "${stage}/answers/t-run.env"
+expect_output "removed" "Its tunnel was removed here (ekklesia-install tunnel-remove): no connector runs, nothing is published,"
+expect_output "removed" "publish: nothing: the tunnel is closed here"
+[[ "$(docker inspect --format '{{.State.Running}}' "$(t_container tunnel)")" == false ]] && t_refuses ||
+  fail "an install run after tunnel-remove started T's connector or opened its gate."
+pass "tunnel-remove closes the path, deletes the stored token and keeps the fence, never touching Cloudflare or the operator's files; restarted services keep it closed, and install runs start no connector"
+
+# Reopening: tunnel-provision, killed after its clearance, leaves the fence and the path closed; run
+# again, it finishes.
+fault=tunnel-provision:cleared
+installer t-provision-killed 137 tunnel-provision --answers "${stage}/answers/t.env" --confirm "$t"
+fault=""
+hrun test -f "${t_state}/fence" || fail "the interrupted tunnel-provision removed the fence."
+t_refuses || fail "the interrupted tunnel-provision opened the path."
+installer t-reprovision 0 tunnel-provision --answers "${stage}/answers/t.env" --confirm "$t"
+[[ "$(hrun sed -n 's/^generation=//p' "${etc_root}/${t}/tunnel/journal")" == 4 ]] ||
+  fail "T's journal is not at generation 4 after two provisions begun."
+t_wait_open "provisioned again"
+pass "tunnel-provision interrupted after writing its clearance leaves the fence and the path closed; run again, it opens the path"
+
+# An installation from before part 2b (H, PROXY=other): it never recorded the steps tunnel and
+# publish. The next run takes them, changing nothing, and recreates no container.
+h_containers="$(instance_state "$h" "$short_state_root" | grep '^/')"
+hrun rm -f "${short_state_root}/${h}/steps/tunnel" "${short_state_root}/${h}/steps/publish"
+installer h-before-the-tunnel 0 install --answers "${stage}/answers/h.env"
+expect_output "H, before part 2b" "tunnel: no tunnel (PROXY=other): nothing to do"
+expect_output "H, before part 2b" "publish: nothing to publish (PROXY=other)"
+[[ "$(grep -c 'done, and verified again' <<<"$output")" == 15 ]] || fail "H's other steps were not verified again."
+[[ "$(instance_state "$h" "$short_state_root" | grep '^/')" == "$h_containers" ]] || fail "the tunnel and publish steps recreated or restarted a container of H."
+pass "an installation from before part 2b takes the steps tunnel and publish as no-ops, recreating no container"
+
+# Discard: U, a second tunnel installation, its owner pending: its path is closed first, then it goes
+# with everything of its own; Cloudflare is not contacted, and T and H are as they were.
+t_answers "$u" "TUNNEL_TOKEN_FILE=${t_files}/token-2"$'\n' | put "${stage}/answers/u.env"
+installer u-install 3 install --answers "${stage}/answers/u.env"
+installer u-discard 0 discard --answers "${stage}/answers/u.env" --confirm "$u"
+expect_output "U's discard" "Cloudflare was not changed"
+nothing_left_of "$u" || fail "U's discard left something behind."
+hrun test -f "${t_files}/token-2" || fail "U's discard deleted the operator's token file."
+t_ready || fail "discarding U disturbed T."
+[[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "discarding U disturbed H."
+docker rm --force "${project}-t-connector" >/dev/null
+harness_mounts=()
+pass "a tunnel installation's discard closes its path first and leaves nothing of it, never touching Cloudflare or the operator's token file; the other installations are as they were"
+
+fi # builder
 if runs_part lifecycle; then
 
 # --- Instance B beside A -------------------------------------------------------------------------
@@ -1123,7 +1750,7 @@ output="$(host stub-docker "record-environment=${stage}/docker-environment-b" --
   fail "B's run with A's settings in its environment failed."
 }
 caller_environment=()
-expect_output "a changed limit" "==> [7/16] compose: Compose files"
+expect_output "a changed limit" "==> [7/18] compose: Compose files"
 seen="$(hrun cat "${stage}/docker-environment-b")"
 calls="$(grep -c '^---$' <<<"$seen")"
 ((calls > 10)) || fail "the recording stub saw only ${calls} docker commands."
@@ -1155,12 +1782,13 @@ for entry in "api 805306368 1000000000" "audit 268435456 500000000" "postgres 10
   host limits "$a" "$service" "$memory" "$cpus"
 done
 host peaks "${etc_root}/${a}" "$a"
+# publish waits for the owner (ADR 0113 §1): it stays pending with it, on every path.
 hrun jq -e '.composition.kind == "development"
-  and ([.steps[] | select(.name != "owner") | .state] | all(. == "done"))
-  and ([.steps[] | select(.name == "owner") | .state] == ["pending"])
+  and ([.steps[] | select(.name != "owner" and .name != "publish") | .state] | all(. == "done"))
+  and ([.steps[] | select(.name == "owner" or .name == "publish") | [.name, .state]] == [["owner", "pending"], ["publish", "pending"]])
   and (.history | length == 1)' "${state_root}/${a}/installation.json" >/dev/null ||
-  fail "the record does not say a development build with every step done but its pending owner."
-pass "the record is valid JSON: a development composition, every step done but the pending owner, one install in its history"
+  fail "the record does not say a development build with every step done but its pending owner and publish."
+pass "the record is valid JSON: a development composition, every step done but the pending owner and the publish step that waits for it, one install in its history"
 host secrets-absent "${etc_root}/${a}" "${stage}/superuser-a" "${stage}/runs" "${stage}/answers" \
   "${state_root}/${a}" "${etc_root}/${a}/compose.env" "${etc_root}/${a}/resources.yaml"
 
@@ -1766,7 +2394,7 @@ pass "through the operator's proxy at its address, over verified HTTPS: the Dash
 
 x_before="$(instance_state "$x")"
 installer x-again 0 install --answers "${stage}/answers/x-ca.env"
-for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress owner; do
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel owner publish; do
   expect_output "X, again" "${step}: done, and verified again"
 done
 [[ "$(instance_state "$x")" == "$x_before" ]] || fail "a re-run of X changed its files or containers."

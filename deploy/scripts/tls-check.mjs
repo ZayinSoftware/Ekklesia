@@ -11,6 +11,8 @@
 // A target is one of:
 //   postgres:<host>:<port>        PostgreSQL's TLS (its SSLRequest first), the name <host>;
 //   https:<host>:<port>           TLS straight away, the name <host>;
+//   tls:<address>:<port>:<server name>
+//                                 TLS straight away to an address, the name <server name>;
 //   socket:<path>:<server name>   TLS over a Unix socket, the name <server name>.
 //
 // One line per target, `ok <target> <fingerprint>` or `failed <target> <reason>`; exit 0 when every
@@ -93,6 +95,11 @@ function check(target) {
     return kind === "postgres"
       ? postgres(host, Number(port))
       : handshake({ host, port: Number(port), servername: host });
+  }
+  const named = /^tls:([0-9.]+|[a-z0-9.-]+):(\d{1,5}):([a-z0-9.-]+)$/u.exec(target);
+  if (named) {
+    const [, host, port, servername] = named;
+    return handshake({ host, port: Number(port), servername });
   }
   const socket = /^socket:(\/[^:]+):([a-z0-9.-]+)$/u.exec(target);
   if (socket) {
