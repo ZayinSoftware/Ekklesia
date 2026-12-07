@@ -50,9 +50,11 @@
     `639af65` (run 907). **Slice S1, the fresh install, is complete.** `deploy/ekklesia-install`
     installs development builds of a checkout. Its acceptance suite runs on every pull request as the
     `installer` job, a required check.
-  - **#331 must be resolved before slice S8** (the maintainer, 2026-12-01). Doctor's limits on the
-    findings, acknowledgements, classification files and restore records it reads fail closed, but
-    a restore that exceeds them can never reach `READY`.
+  - **#331 (GitHub #59) must be resolved before slice S8** (the maintainer, 2026-12-01). Doctor's
+    limits on the findings, acknowledgements, classification files and restore records it reads
+    failed closed, but a restore that exceeded them could never reach `READY`. The fix lifts all
+    four: Doctor classifies every finding from each anchor's own complete count, and reads every
+    acknowledgement, every acknowledgement file and every restore record.
 
   - **slice S2a, release compositions, is complete** (PR #341, merged as `9de6f24`). `main`'s CI
     passed at `9de6f24` (run 920). The maintainer split S2 into S2a and S2b and decided B1:
