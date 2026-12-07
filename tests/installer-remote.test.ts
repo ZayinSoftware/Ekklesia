@@ -79,6 +79,9 @@ const base = (recorded = "") =>
     `instance=main; project=ekklesia-main; install_id=${INSTALLATION}; source_revision=rev; image_tag=ekklesia-main:development-0f3c2a1b`,
     'etc_root="$WORK/etc"; state_root="$WORK/state"; etc_directory="$etc_root/main"; state_directory="$state_root/main"',
     'mkdir -p "$etc_directory/routing" "$state_directory/steps"',
+    // Unprivileged, as CI runs it: ownership is the host's, never what these tests prove.
+    "chown() { :; }",
+    'ensure_directory() { mkdir -p -- "$3"; }',
     recorded ? `printf '%b\\n' ${JSON.stringify(recorded)} >"$etc_directory/network"` : "",
     "routing_gid=33",
   ].join("\n");

@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { createHash, X509Certificate } from "node:crypto";
+import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   appendFile,
@@ -798,23 +798,53 @@ async function freePort(): Promise<number> {
   });
 }
 
+/**
+ * Each stand-in listener's own token, by port. A port chosen by freePort() is free only when it is
+ * chosen: once a listener has ended, another process on this machine (a parallel test file's server)
+ * can be given the same port. So a listener is shown to accept only when it answers with its own token.
+ */
+const listenerTokens = new Map<number, string>();
+
 function connectable(port: number): Promise<boolean> {
+  const token = listenerTokens.get(port);
   return new Promise((resolve) => {
     const socket = net.connect({ host: "127.0.0.1", port });
-    socket.once("connect", () => {
+    let received = "";
+    const done = (accepted: boolean) => {
       socket.destroy();
-      resolve(true);
+      resolve(accepted);
+    };
+    socket.once("connect", () => {
+      if (token === undefined) done(true);
     });
-    socket.once("error", () => resolve(false));
+    socket.on("data", (chunk) => {
+      received += chunk;
+      if (token !== undefined && received.includes(token)) done(true);
+    });
+    socket.setTimeout(2_000, () => done(false));
+    socket.once("error", () => done(false));
+    socket.once("close", () => done(false));
   });
 }
 
 /** An established connection, and when it ended. */
 async function establish(port: number): Promise<{ ended: Promise<number> }> {
+  const token = listenerTokens.get(port);
   const socket = net.connect({ host: "127.0.0.1", port });
+  let received = "";
+  // Read throughout, so the connection's end is seen the moment it comes.
+  socket.on("data", (chunk) => {
+    received += chunk;
+  });
   await new Promise<void>((resolve, reject) => {
-    socket.once("connect", () => resolve());
+    // Established with the stand-in itself: its token, when it has one.
+    if (token === undefined) socket.once("connect", () => resolve());
+    else
+      socket.on("data", () => {
+        if (received.includes(token)) resolve();
+      });
     socket.once("error", reject);
+    socket.once("close", () => reject(new Error("the connection ended before it was established")));
   });
   socket.on("error", () => {});
   cleanups.push(() => {
@@ -837,6 +867,12 @@ async function leaseValue(run: string): Promise<number | undefined> {
 async function childrenOf(pid: number): Promise<number[]> {
   const text = await readFile(`/proc/${pid}/task/${pid}/children`, "utf8").catch(() => "");
   return text.trim() === "" ? [] : text.trim().split(/\s+/u).map(Number);
+}
+
+/** A process's state letter (R, S, Z, ...), or "" once it is gone. */
+async function processState(pid: number): Promise<string> {
+  const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => "");
+  return /^\d+ \(.*\) ([A-Za-z]) /su.exec(stat)?.[1] ?? "";
 }
 
 async function commandLine(pid: number): Promise<string> {
@@ -875,7 +911,12 @@ async function gated(options: { guard?: string } = {}): Promise<Gated> {
   await writeFile(path.join(gate, "state"), "closed\n");
   const digest = await sourceDigest(source);
   const port = await freePort();
-  const listener = `const net = require("node:net"); const held = []; net.createServer((s) => { held.push(s); s.on("error", () => {}); }).listen(${port}, "127.0.0.1");`;
+  const token = randomBytes(16).toString("hex");
+  listenerTokens.set(port, token);
+  cleanups.push(() => {
+    listenerTokens.delete(port);
+  });
+  const listener = `const net = require("node:net"); const held = []; net.createServer((s) => { held.push(s); s.on("error", () => {}); s.write("${token}\\n"); }).listen(${port}, "127.0.0.1");`;
   let output = "";
   const child = spawn(
     "sh",
@@ -1126,6 +1167,10 @@ describe("the exposure gate (ADR 0104 §13): the listener runs only on a fresh l
     const container = await gated();
     await container.open();
     const connection = await establish(container.port);
+    const listenerPid = Number(
+      (await readFile(path.join(container.run, "listener.pid"), "utf8")).trim(),
+    );
+    expect(await processState(listenerPid)).toMatch(/^[RS]$/u);
     process.kill(await container.guard(), "SIGKILL");
     const killed = performance.now();
     const ended = (await connection.ended) - killed;
@@ -1136,6 +1181,8 @@ describe("the exposure gate (ADR 0104 §13): the listener runs only on a fresh l
     const { code, at } = await container.exited;
     expect(code).toBe(70);
     expect(at - killed).toBeLessThanOrEqual(CLOSE_BOUND_MS);
+    // The listener itself is gone (or a zombie no one reaps), not just unreachable.
+    expect(["", "Z"]).toContain(await processState(listenerPid));
     expect(await connectable(container.port)).toBe(false);
   });
 
@@ -1177,8 +1224,12 @@ describe("the exposure gate (ADR 0104 §13): the listener runs only on a fresh l
       );
     const guard = await container.guard();
     process.kill(guard, "SIGSTOP");
-    await until(async () => (await check()) === 1, 6_000);
+    // Past the guard's 3 s heartbeat bound. Before it, the check reports a stale lease only while the
+    // listener still runs: once the enforcer has killed it, half a second or so later, the guard's own
+    // bound is the one that reports (ADR 0104 §13, "The health check reports, nothing more").
+    await sleep(3_500);
     const snapshot = await files();
+    expect(await check()).toBe(1);
     expect(await check()).toBe(1);
     expect(await files()).toEqual(snapshot);
     process.kill(guard, "SIGCONT");
