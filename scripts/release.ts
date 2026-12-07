@@ -915,27 +915,55 @@ const RELEASE_AUTHOR = {
   GIT_COMMITTER_NAME: "Ekklesia release workflow",
 };
 
-/** The tree `base` would have with the version edit applied, built in a scratch worktree that is
+/**
+ * Checks `commit`'s files out into a scratch directory with an index of its own, hands them to
+ * `use`, and removes both again. `inTree` runs Git on that tree and index.
+ *
+ * Not `git worktree add`: every worktree is registered under the repository's shared
+ * `.git/worktrees`, and the `worktree remove` that empties it deletes it, so two runs sharing a
+ * checkout could fail each other's `worktree add` (#155). Nothing here is shared but the object
+ * store, which Git writes safely from many processes at once.
+ */
+async function withScratchTree<T>(
+  environment: ReleaseEnvironment,
+  commit: string,
+  prefix: string,
+  use: (tree: string, inTree: (args: readonly string[]) => Promise<string>) => Promise<T>,
+): Promise<T> {
+  const scratch = await mkdtemp(path.join(tmpdir(), prefix));
+  try {
+    const tree = path.join(scratch, "tree");
+    await mkdir(tree);
+    const gitDir = await git(environment, ["rev-parse", "--absolute-git-dir"]);
+    const env = {
+      GIT_DIR: gitDir,
+      GIT_INDEX_FILE: path.join(scratch, "index"),
+      GIT_WORK_TREE: tree,
+    };
+    const inTree = (args: readonly string[]) => git(environment, args, { cwd: tree, env });
+    await inTree(["read-tree", commit]);
+    await inTree(["checkout-index", "--all", "--index"]);
+    return await use(tree, inTree);
+  } finally {
+    await rm(scratch, { force: true, recursive: true });
+  }
+}
+
+/** The tree `base` would have with the version edit applied, built in a scratch tree that is
  * removed again. This is what a release commit's tree must equal, whoever made the commit. */
 export async function versionTree(
   environment: ReleaseEnvironment,
   base: string,
   version: string,
 ): Promise<{ tree: string; changed: readonly string[] }> {
-  const scratch = await mkdtemp(path.join(tmpdir(), "ekklesia-release-tree-"));
-  try {
-    await git(environment, ["worktree", "add", "--quiet", "--detach", scratch, base]);
+  return withScratchTree(environment, base, "ekklesia-release-tree-", async (scratch, inTree) => {
     // A tree the edit cannot be made on (a package off main's development version) is a refusal.
     const { changed } = await applyVersionBump(scratch, version).catch((error: unknown) => {
       throw error instanceof VersionEditError ? new ReleaseRefusal(error.problems) : error;
     });
-    await git(environment, ["add", "--all"], { cwd: scratch });
-    const tree = await git(environment, ["write-tree"], { cwd: scratch });
-    return { changed, tree };
-  } finally {
-    await git(environment, ["worktree", "remove", "--force", scratch]).catch(() => undefined);
-    await rm(scratch, { force: true, recursive: true });
-  }
+    await inTree(["add", "--all"]);
+    return { changed, tree: await inTree(["write-tree"]) };
+  });
 }
 
 /**
@@ -1005,23 +1033,18 @@ export async function releaseCommitProblems(
       `Release commit ${commit.slice(0, 8)} is not exactly its parent with the version edit applied: its tree differs from the expected one.`,
     );
   }
-  problems.push(...(await worktreeVersionProblems(environment, commit, version)));
+  problems.push(...(await checkedOutVersionProblems(environment, commit, version)));
   return problems;
 }
 
-async function worktreeVersionProblems(
+async function checkedOutVersionProblems(
   environment: ReleaseEnvironment,
   commit: string,
   version: string,
 ): Promise<string[]> {
-  const scratch = await mkdtemp(path.join(tmpdir(), "ekklesia-release-check-"));
-  try {
-    await git(environment, ["worktree", "add", "--quiet", "--detach", scratch, commit]);
-    return await versionedTreeProblems(scratch, version);
-  } finally {
-    await git(environment, ["worktree", "remove", "--force", scratch]).catch(() => undefined);
-    await rm(scratch, { force: true, recursive: true });
-  }
+  return withScratchTree(environment, commit, "ekklesia-release-check-", (scratch) =>
+    versionedTreeProblems(scratch, version),
+  );
 }
 
 /** That a commit is a release commit (its parent, in main's history, with the version edit applied
