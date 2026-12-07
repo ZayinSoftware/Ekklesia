@@ -206,7 +206,8 @@ archive. A new version is a reviewed change to `main`, here and in `release-auth
 | Linux Arm64 | `gh_2.105.0_linux_arm64.tar.gz` | `b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02` |
 
 ```bash
-node deploy/scripts/release-authorization.mjs acquire <verifier directory> [<CA file>]
+node deploy/scripts/release-authorization.mjs acquire <archive file>
+node deploy/scripts/release-authorization.mjs ensure <verifier directory> [<CA file>]
 node deploy/scripts/release-authorization.mjs verify --verifier <archive> \
   --trust-state <directory kept between runs> --repository ZayinSoftware/Ekklesia \
   --version 0.2.11 --manifest ekklesia-release-manifest.json \
@@ -216,10 +217,12 @@ node deploy/scripts/release-authorization.mjs release --verifier <archive> \
   --version 0.2.11 --out <new, empty directory> [--ca <CA file>] [--asset <release asset>]...
 ```
 
-`acquire` keeps this machine's archive in the verifier directory. One already there is kept if its
-SHA-256 is the pinned one; otherwise it is downloaded from the GitHub CLI's release, through GitHub's
-fixed release origins only (§11), and moved into place only if its SHA-256 is the pinned one. It
-prints the archive's file name. `verify` checks the archive against its pin again before every use,
+`acquire` downloads this machine's archive from the GitHub CLI's release, through GitHub's fixed
+release origins only (§11), and writes it to the file it is given only if its SHA-256 is the pinned
+one. The release workflow runs it. `ensure` keeps the archive in the verifier directory, for an
+installer: one already there is kept if its SHA-256 is the pinned one; otherwise it is downloaded as
+`acquire` downloads it and moved into place only if its SHA-256 is the pinned one. Both print the
+archive's file name. `verify` checks the archive against its pin again before every use,
 unpacks it into a private directory, and runs it with `--bundle`, so no GitHub sign-in is used.
 
 `release` is what the installer runs, for Core and for a first-party module alike. It reads the

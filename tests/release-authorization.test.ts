@@ -15,6 +15,7 @@ import {
   authorizationStatement,
   expectedCertificate,
   fetchRelease,
+  parseCommandLine,
   parseReleaseArguments,
   parseReleaseManifest,
   parseVerifyArguments,
@@ -631,6 +632,56 @@ describe("the pinned verifier", () => {
         "y",
       ]),
     ).toMatchObject({ assets: ["x", "y"], bundlePath: "b", manifestPath: "m" });
+  });
+
+  it("runs only the commands it names: acquire into one archive file, ensure in a directory, verify and release", () => {
+    // The release workflow runs `acquire <archive>` and verifies with that file; an installer runs
+    // `ensure <directory>`. Neither form is ever read as the other.
+    expect(parseCommandLine(["acquire", "gh.tgz"])).toEqual({
+      archive: "gh.tgz",
+      command: "acquire",
+    });
+    expect(parseCommandLine(["ensure", "verifier"])).toEqual({
+      ca: undefined,
+      command: "ensure",
+      directory: "verifier",
+    });
+    expect(parseCommandLine(["ensure", "verifier", "ca.pem"])).toEqual({
+      ca: "ca.pem",
+      command: "ensure",
+      directory: "verifier",
+    });
+    for (const argv of [
+      [],
+      ["acquire"],
+      ["acquire", "gh.tgz", "ca.pem"],
+      ["ensure"],
+      ["ensure", "verifier", "ca.pem", "more"],
+      ["fetch", "gh.tgz"],
+      ["verify", "--verifier", "gh.tgz"],
+      ["release", "--verifier", "gh.tgz"],
+    ]) {
+      expect(
+        code(() => parseCommandLine(argv)),
+        argv.join(" "),
+      ).toBe("USAGE");
+    }
+    const common = ["--verifier", "gh.tgz", "--trust-state", "t", "--repository", REPOSITORY];
+    expect(
+      parseCommandLine([
+        "verify",
+        ...common,
+        "--version",
+        VERSION,
+        "--manifest",
+        "m",
+        "--bundle",
+        "b",
+      ]),
+    ).toMatchObject({ command: "verify", options: { verifierArchive: "gh.tgz" } });
+    expect(
+      parseCommandLine(["release", ...common, "--version", VERSION, "--out", "o"]),
+    ).toMatchObject({ command: "release", options: { out: "o", verifierArchive: "gh.tgz" } });
   });
 
   it("trusts Ekklesia and exactly the first-party modules, each pinned by its numeric IDs", async () => {

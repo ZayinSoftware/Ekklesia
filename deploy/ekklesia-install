@@ -2278,7 +2278,7 @@ release_verifier() {
     ca=(/run/release/ca.pem)
   fi
   output="$(release_helper -v "${verifier_directory}:/run/release/verifier" "${mount[@]}" -- \
-    acquire /run/release/verifier "${ca[@]}" 2>&1)" ||
+    ensure /run/release/verifier "${ca[@]}" 2>&1)" ||
     die "the pinned release verifier could not be obtained ($(refusal_of "$output")); nothing was made."
   file="$(printf '%s\n' "$output" | sed -n 's/^archive=\(gh_[0-9.]*_linux_[a-z0-9]*\.tar\.gz\)$/\1/p')"
   [[ -n "$file" && -f "$verifier_directory/$file" ]] ||

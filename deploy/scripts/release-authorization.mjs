@@ -7,7 +7,8 @@
 // file is the one definition of what it says and of what a verifier requires of it; the installer,
 // the module-ranges gate and the release workflow all use it.
 //
-//   node release-authorization.mjs acquire <directory> [<CA file>]
+//   node release-authorization.mjs acquire <archive>
+//   node release-authorization.mjs ensure <directory> [<CA file>]
 //   node release-authorization.mjs verify --verifier <archive> --trust-state <directory>
 //     --repository <owner>/<repository> --version <version> --manifest <file> --bundle <file>
 //     [--asset <file>]...
@@ -15,8 +16,10 @@
 //     --repository <owner>/<repository> --version <version> --out <directory> [--ca <CA file>]
 //     [--asset <name>]...
 //
-// `acquire` keeps the pinned GitHub CLI's release archive for this machine in <directory>: the one
-// there when its SHA-256 is the pinned one, or else one it downloads, kept only if it is. `release` reads the published release from GitHub's fixed origins
+// `acquire` downloads the pinned GitHub CLI's release archive for this machine to <archive>, kept only
+// if its SHA-256 is the pinned one; the release workflow runs it. `ensure` keeps that archive in
+// <directory> for an installer: the one there when its SHA-256 is the pinned one, or else one it
+// downloads, kept only if it is. `release` reads the published release from GitHub's fixed origins
 // (github-release.mjs), downloads its manifest, its bundle and each named asset into <out>, and then
 // verifies them as `verify` does. `verify` checks the archive against its pin again, unpacks it into
 // a private directory, and runs `gh attestation verify` with `--bundle`, so no GitHub sign-in is used:
@@ -1050,6 +1053,29 @@ async function readCa(file) {
   return readBounded(file, LIMITS.manifestBytes, "CA_UNREADABLE");
 }
 
+/**
+ * The command line `main` runs, read without running anything. `acquire <archive>` writes the pinned
+ * archive to that file, as the release workflow gives it; `ensure <directory> [<CA file>]` keeps it in
+ * that directory, as an installer gives it; `verify` and `release` take their options. Anything else
+ * is USAGE. The release workflow's tests read its own invocations with this, so a command it gives
+ * that this file no longer accepts fails before a release does.
+ */
+export function parseCommandLine(argv) {
+  if (argv[0] === "acquire" && argv.length === 2) {
+    return { command: "acquire", archive: argv[1] };
+  }
+  if (argv[0] === "ensure" && (argv.length === 2 || argv.length === 3)) {
+    return { command: "ensure", directory: argv[1], ca: argv[2] };
+  }
+  if (argv[0] === "verify") {
+    return { command: "verify", options: parseVerifyArguments(argv.slice(1)) };
+  }
+  if (argv[0] === "release") {
+    return { command: "release", options: parseReleaseArguments(argv.slice(1)) };
+  }
+  throw new AuthorizationError("USAGE");
+}
+
 async function main(argv) {
   const report = (error) => {
     const code = error instanceof AuthorizationError ? error.code : "FAILED";
@@ -1060,25 +1086,26 @@ async function main(argv) {
     return code === "USAGE" ? 64 : 1;
   };
   try {
-    if (argv[0] === "acquire" && (argv.length === 2 || argv.length === 3)) {
-      const ca = argv[2] === undefined ? undefined : await readCa(argv[2]);
-      const archive = await ensureVerifier(argv[1], { ca });
+    const line = parseCommandLine(argv);
+    if (line.command === "acquire" || line.command === "ensure") {
+      const archive =
+        line.command === "acquire"
+          ? await acquireVerifier(line.archive)
+          : await ensureVerifier(line.directory, {
+              ca: line.ca === undefined ? undefined : await readCa(line.ca),
+            });
       console.log(
         `verifier=gh ${VERIFIER.version}\narchive=${archive.file}\nsha256=${archive.sha256}`,
       );
       return 0;
     }
-    if (argv[0] === "verify") {
-      console.log(describe(await verifyReleaseAuthorization(parseVerifyArguments(argv.slice(1)))));
+    if (line.command === "verify") {
+      console.log(describe(await verifyReleaseAuthorization(line.options)));
       return 0;
     }
-    if (argv[0] === "release") {
-      const options = parseReleaseArguments(argv.slice(1));
-      const ca = options.ca === undefined ? undefined : await readCa(options.ca);
-      console.log(describe(await fetchRelease({ ...options, ca })));
-      return 0;
-    }
-    throw new AuthorizationError("USAGE");
+    const ca = line.options.ca === undefined ? undefined : await readCa(line.options.ca);
+    console.log(describe(await fetchRelease({ ...line.options, ca })));
+    return 0;
   } catch (error) {
     return report(error);
   }

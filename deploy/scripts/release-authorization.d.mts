@@ -188,3 +188,10 @@ export declare function parseReleaseArguments(argv: readonly string[]): {
   out: string;
   ca?: string;
 };
+export declare function parseCommandLine(
+  argv: readonly string[],
+):
+  | { command: "acquire"; archive: string }
+  | { command: "ensure"; directory: string; ca: string | undefined }
+  | { command: "verify"; options: ReturnType<typeof parseVerifyArguments> }
+  | { command: "release"; options: ReturnType<typeof parseReleaseArguments> };
