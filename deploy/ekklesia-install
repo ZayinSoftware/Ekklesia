@@ -2317,6 +2317,11 @@ release_check() {
 # field_of <lines> <name>: one `name=value` line's value.
 field_of() { printf '%s\n' "$1" | KEY="$2" awk -F= '$1 == ENVIRON["KEY"] { print substr($0, length($1) + 2); exit }'; }
 
+# verified_digest <lines> <file>: the SHA-256 the release check verified <file> at, or nothing.
+verified_digest() {
+  printf '%s\n' "$1" | FILE="$2" awk '$1 == "asset=" ENVIRON["FILE"] && $2 ~ /^[0-9a-f]{64}$/ { print $2; exit }'
+}
+
 # release_refs <repository URL> <tag> <CA file or empty>: `<tag commit> <branch commit>` as GitHub's
 # Git holds them, the tag peeled; either is `-` when it does not exist.
 release_refs() {
@@ -2703,7 +2708,7 @@ resolve_modules() {
 # to say. The release's tag and branch name the verified commit, whose only parent is its base, in its
 # main's history. The package's SHA-256 must be the operator's pin as well.
 fetch_modules() {
-  local pin id version target repository sha256 flag file tag verified refs tag_commit branch_commit commit base status
+  local pin id version target repository sha256 flag file tag verified refs tag_commit branch_commit commit base status digest
   ((${#module_pins[@]} > 0)) || return 0
   # A step done needs no package: its modules are installed, and verified where they are.
   [[ -z "$(step_recorded_inputs modules 2>/dev/null || true)" ]] || return 0
@@ -2750,8 +2755,14 @@ fetch_modules() {
     4) die "module ${id} ${version}'s base commit ${base} is not in its main's history on GitHub; nothing was made." ;;
     *) die "module ${id} ${version}'s history could not be read from GitHub over verified HTTPS; nothing was made." ;;
     esac
+    digest="$(verified_digest "$verified" "$file")"
+    [[ -n "$digest" ]] || die "module ${id} ${version}'s package was not verified; nothing was made."
     install -m 644 -o root -g root -- "$(field_of "$verified" directory)/$file" "$module_downloads/$file"
-    [[ "$(sha256sum -- "$module_downloads/$file" | awk '{ print $1 }')" == "$sha256" ]] ||
+    # The copy is used only at the SHA-256 its authorization was verified at, and only if that is
+    # also the pin.
+    [[ "$(sha256sum -- "$module_downloads/$file" | awk '{ print $1 }')" == "$digest" ]] ||
+      die "module ${id} ${version}'s package changed after its release authorization was verified; nothing was opened or made."
+    [[ "$digest" == "$sha256" ]] ||
       die "module ${id} ${version}'s package does not have its pinned SHA-256; nothing was opened or made."
     say "    Module ${id} ${version} verified: its release authorization was signed by $(field_of "$verified" repository)'s release workflow on main (run $(field_of "$verified" run))$([[ "$(field_of "$verified" prerelease)" == true ]] && printf '; a prerelease')."
   done

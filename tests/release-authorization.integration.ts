@@ -7,15 +7,20 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as shipped from "../deploy/scripts/release-authorization.mjs";
 import {
+  AUTHORIZING_MODULE_RUN,
   AUTHORIZING_RUN,
   BASE,
   COMMIT,
   digests,
   MANIFEST_NAME,
+  MODULE_REPOSITORY,
+  MODULE_VERSION,
+  moduleRelease,
   REPOSITORY,
   type Release,
   RUN,
   release,
+  resealed,
   statement,
   VERSION,
 } from "./release-authorization-fixture.ts";
@@ -142,8 +147,10 @@ const run = (changes: Partial<WorkflowRun>): WorkflowRun => ({ ...AUTHORIZING_RU
 
 describe("the release authorization, verified by the pinned gh", () => {
   it("verifies the release workflow's authorization and reports the verified release", async () => {
+    const used = release().sealed.find((file) => file.name === "ekklesia-package-train.json");
     expect(await verify()).toEqual({
       verified: {
+        assets: digests(used === undefined ? [] : [used]),
         base: BASE,
         commit: COMMIT,
         manifestSha256: createHash("sha256").update(release().manifestBytes).digest("hex"),
@@ -306,6 +313,93 @@ describe("the release authorization, verified by the pinned gh", () => {
     expect(await verify({ signed: failed })).toMatchObject({
       code: "AUTHORIZATION_MISMATCH",
       problems: ["verify's npm-provenance check did not pass"],
+    });
+  });
+
+  it("requires exactly Ekklesia's nine packages, each once, signed or not", async () => {
+    // Each is signed by the release workflow over its own manifest, as a compromised or mistaken
+    // run would sign it, with the predicate recording exactly that manifest's packages.
+    const signedOver = (subject: Release) => {
+      const signed = resealed(statement(release()), subject);
+      signed.predicate.packages = (subject.manifest as { packages: object[] }).packages.map(
+        (entry, index) => ({
+          ...entry,
+          provenance: { bundleSha256: "a".repeat(64), transparencyLogIndex: `${700 + index}` },
+        }),
+      );
+      return signed;
+    };
+    const exactly = `the release manifest does not name exactly ${REPOSITORY}'s 9 packages, each once`;
+    const incomplete = release((manifest) => {
+      manifest.packages = (manifest.packages as unknown[]).slice(0, 8);
+    });
+    expect(await verify({ signed: signedOver(incomplete), subject: incomplete })).toMatchObject({
+      code: "AUTHORIZATION_MISMATCH",
+      problems: [exactly],
+    });
+    const foreign = release((manifest) => {
+      const packages = manifest.packages as { name: string }[];
+      manifest.packages = [...packages.slice(0, 8), { ...packages[8], name: "@someone/contracts" }];
+    });
+    expect(await verify({ signed: signedOver(foreign), subject: foreign })).toMatchObject({
+      code: "AUTHORIZATION_MISMATCH",
+      problems: [exactly],
+    });
+    // A package named twice is no train at all.
+    const duplicate = release((manifest) => {
+      const packages = manifest.packages as unknown[];
+      manifest.packages = [...packages, packages[0]];
+    });
+    expect(await verify({ signed: signedOver(duplicate), subject: duplicate })).toMatchObject({
+      code: "MANIFEST_MALFORMED",
+      problems: ["its packages are not each named once with this version and a sha512"],
+    });
+  });
+
+  it("verifies a first-party module's release by its own repository's identity and checks", async () => {
+    const module = moduleRelease();
+    const pair = module.sealed.map((file) => file.name);
+    const modules = {
+      repository: MODULE_REPOSITORY,
+      run: AUTHORIZING_MODULE_RUN,
+      use: pair,
+      version: MODULE_VERSION,
+    };
+    expect(await verify({ ...modules, subject: module })).toMatchObject({
+      verified: {
+        assets: digests(module.sealed),
+        repository: MODULE_REPOSITORY,
+        version: MODULE_VERSION,
+      },
+    });
+    // Signage's workflow never publishes an npm package, whatever it signed.
+    const publishing = moduleRelease((manifest) => {
+      manifest.packages = [
+        { ...(release().manifest as { packages: object[] }).packages[0], version: MODULE_VERSION },
+      ];
+    });
+    const signed = resealed(statement(module), publishing);
+    signed.predicate.packages = [
+      {
+        ...(publishing.manifest as { packages: object[] }).packages[0],
+        provenance: { bundleSha256: "a".repeat(64), transparencyLogIndex: "1" },
+      },
+    ];
+    expect(await verify({ ...modules, signed, subject: publishing })).toMatchObject({
+      code: "AUTHORIZATION_MISMATCH",
+      problems: [
+        `the release manifest names npm packages, which ${MODULE_REPOSITORY} never publishes`,
+      ],
+    });
+    // Core's checks are not the module's own.
+    const coreChecks = statement(module);
+    coreChecks.predicate.verification = statement(release()).predicate.verification;
+    expect(await verify({ ...modules, signed: coreChecks, subject: module })).toMatchObject({
+      code: "AUTHORIZATION_MISMATCH",
+    });
+    // Ekklesia's workflow never authorizes a module's release.
+    expect(await verify({ ...modules, run: AUTHORIZING_RUN, subject: module })).toMatchObject({
+      code: "AUTHORIZATION_REFUSED",
     });
   });
 

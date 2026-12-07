@@ -37,6 +37,7 @@ import {
   authorizationStatement,
   RELEASE_MANIFEST_NAME,
   SIGNERS,
+  signerOf,
   VERIFIER,
   verifierArchive,
 } from "../../deploy/scripts/release-authorization.mjs";
@@ -302,20 +303,14 @@ function statementOf(composition: Composition, manifestBytes: Buffer): Record<st
       },
     })),
     run: { attempt: "1", id: RUN_ID },
-    verification: core
-      ? [
-          { check: "published-bytes", result: "pass" },
-          { check: "npm-provenance", result: "pass" },
-          { check: "npm-audit-signatures", result: "pass" },
-        ]
-      : [{ check: "package", result: "pass" }],
+    // Every check the repository's signer requires, each a pass.
+    verification: SIGNERS[core ? CORE : SIGNAGE].checks.map((check) => ({ check, result: "pass" })),
   });
 }
 
 /** The release workflow's run that signs a release of `repository` from `base`. */
 function workflowRun(repository: string, base: string): WorkflowRun {
-  const signer = SIGNERS[repository];
-  if (signer === undefined) throw new Error(`no signer for ${repository}`);
+  const signer = signerOf(repository);
   return {
     commit: base,
     ownerId: signer.ownerId,
@@ -514,11 +509,12 @@ for (const [version, kind] of Object.entries(CASES)) {
 }
 await git(releaseCheckout, "push", "-q", pushUrl(CORE), ...refspecs);
 
+/** Ekklesia's whole public train, as its release seals it: a tarball for each package, and the sums. */
 const train = (version: string): Asset[] => [
-  {
-    bytes: Buffer.from(`contracts ${version} tarball\n`),
-    name: `ekklesia-contracts-${version}.tgz`,
-  },
+  ...SIGNERS[CORE].packages.map((name) => ({
+    bytes: Buffer.from(`${name} ${version} tarball\n`),
+    name: `${name.slice(1).replace("/", "-")}-${version}.tgz`,
+  })),
   { bytes: Buffer.from(`sums for ${version}\n`), name: "SHA256SUMS" },
 ];
 for (const [version, kind] of Object.entries(CASES)) {
@@ -529,15 +525,13 @@ for (const [version, kind] of Object.entries(CASES)) {
     base: kind.parent === "side" ? side : base,
     // 0.9.6's manifest names another commit than its tag, branch and checkout do.
     commit: version === "0.9.6" ? base : commit,
-    packages: [
-      {
-        integrity: `sha512-${createHash("sha512")
-          .update(sealed[0]?.bytes ?? "")
-          .digest("base64")}`,
-        name: "@ekklesia/contracts",
-        version,
-      },
-    ],
+    packages: SIGNERS[CORE].packages.map((name, index) => ({
+      integrity: `sha512-${createHash("sha512")
+        .update(sealed[index]?.bytes ?? "")
+        .digest("base64")}`,
+      name,
+      version,
+    })),
     prerelease: kind.prerelease === true,
     repository: CORE,
     sealed,

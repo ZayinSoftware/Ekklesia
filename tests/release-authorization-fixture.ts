@@ -4,6 +4,7 @@ import {
   authorizationStatement,
   expectedCertificate,
   type NamedDigest,
+  SIGNERS,
 } from "../deploy/scripts/release-authorization.mjs";
 import type { WorkflowRun } from "./test-sigstore.ts";
 
@@ -19,6 +20,9 @@ export const BASE = "5d41402abc4b2a76b9719d911017c592ae0f1c2e";
 export const COMMIT = "7c4a8d09ca3762af61e59520943dc26494f8941b";
 export const MANIFEST_NAME = "ekklesia-release-manifest.json";
 export const RUN = Object.freeze({ attempt: "1", id: "26312671957" });
+/** A release of Signage, a first-party module: it publishes no npm package. */
+export const MODULE_REPOSITORY = "ZayinSoftware/Signage";
+export const MODULE_VERSION = "0.4.0";
 
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const integrity = (bytes: Buffer) =>
@@ -38,13 +42,14 @@ export interface Release {
   readonly evidence: readonly ReleaseFile[];
 }
 
+/** Ekklesia's release: its whole public train, as the release workflow seals it. */
 export function release(
   manifestChanges: (manifest: Record<string, unknown>) => void = () => {},
 ): Release {
-  const tarballs = ["contracts", "module-sdk"].map((name) => ({
+  const tarballs = SIGNERS[REPOSITORY].packages.map((name) => ({
     bytes: Buffer.from(`${name} ${VERSION} tarball`),
-    name: `ekklesia-${name}-${VERSION}.tgz`,
-    package: `@ekklesia/${name}`,
+    name: `${name.slice(1).replace("/", "-")}-${VERSION}.tgz`,
+    package: name,
   }));
   const sealed: ReleaseFile[] = [
     ...tarballs.map(({ bytes, name }) => ({ bytes, name })),
@@ -89,6 +94,46 @@ export function release(
   };
 }
 
+/** A release of Signage: its Module Package pair, and no npm package. */
+export function moduleRelease(
+  manifestChanges: (manifest: Record<string, unknown>) => void = () => {},
+): Release {
+  const file = `signage-${MODULE_VERSION}-linux-x64-glibc.tar.gz`;
+  const bytes = Buffer.from(`signage ${MODULE_VERSION} module package`);
+  const sealed: ReleaseFile[] = [
+    { bytes, name: file },
+    { bytes: Buffer.from(`${sha256(bytes)}  ${file}\n`), name: `${file}.sha256` },
+  ];
+  const manifest: Record<string, unknown> = {
+    assets: sealed.map((entry) => ({
+      name: entry.name,
+      sha256: sha256(entry.bytes),
+      size: entry.bytes.length,
+    })),
+    base: BASE,
+    branch: `release/v${MODULE_VERSION}`,
+    commit: COMMIT,
+    main: {
+      ci: { checkedCommit: BASE, checks: [], commit: BASE, kind: "push" },
+      rules: [{ type: "pull_request" }, { type: "required_status_checks" }],
+    },
+    packages: [],
+    prerelease: false,
+    releaseManifest: 1,
+    repository: MODULE_REPOSITORY,
+    tag: `v${MODULE_VERSION}`,
+    version: MODULE_VERSION,
+    workflowRun: RUN.id,
+  };
+  manifestChanges(manifest);
+  return {
+    evidence: [],
+    manifest,
+    manifestBytes: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`),
+    sealed,
+  };
+}
+
 export const digests = (files: readonly ReleaseFile[]): NamedDigest[] =>
   files.map((file) => ({ name: file.name, sha256: sha256(file.bytes) }));
 
@@ -98,11 +143,20 @@ export const VERIFICATION = [
   { check: "npm-audit-signatures", result: "pass" },
 ];
 
+/** Every check Signage's release workflow proves, each a pass. */
+export const MODULE_VERIFICATION = SIGNERS[MODULE_REPOSITORY].checks.map((check) => ({
+  check,
+  result: "pass",
+}));
+
 /** The authorization `authorize` signs for `subject`. */
 export function statement(subject: Release = release()): Record<string, unknown> & {
   predicate: Record<string, unknown>;
 } {
-  const manifest = subject.manifest as { packages: { name: string; integrity: string }[] };
+  const manifest = subject.manifest as {
+    packages: { name: string; integrity: string }[];
+    repository: string;
+  };
   return authorizationStatement({
     assets: digests([...subject.sealed, ...subject.evidence]),
     manifestBytes: subject.manifestBytes,
@@ -116,8 +170,25 @@ export function statement(subject: Release = release()): Record<string, unknown>
       version: VERSION,
     })),
     run: RUN,
-    verification: VERIFICATION,
+    verification: manifest.repository === MODULE_REPOSITORY ? MODULE_VERIFICATION : VERIFICATION,
   });
+}
+
+/**
+ * `signed`, re-pointed at `subject`'s manifest: what a release workflow that sealed `subject` would
+ * sign, for a manifest `authorize` itself would refuse to build a statement for.
+ */
+export function resealed(
+  signed: ReturnType<typeof statement>,
+  subject: Release,
+): ReturnType<typeof statement> {
+  const digest = sha256(subject.manifestBytes);
+  const copy = structuredClone(signed);
+  const [manifest] = copy.subject as { digest: { sha256: string } }[];
+  if (manifest === undefined) throw new Error("the statement has no subject");
+  manifest.digest.sha256 = digest;
+  (copy.predicate.manifest as { sha256: string }).sha256 = digest;
+  return copy;
 }
 
 /** The release workflow's run that authorized it, as Fulcio would certify it. */
@@ -161,5 +232,12 @@ export function verifiedOutput(
     },
   ];
 }
+
+/** Signage's release workflow's run, as Fulcio would certify it. */
+export const AUTHORIZING_MODULE_RUN: WorkflowRun = Object.freeze({
+  ...AUTHORIZING_RUN,
+  repository: MODULE_REPOSITORY,
+  repositoryId: "1482795056",
+});
 
 export { AUTHORIZATION_PREDICATE_TYPE };

@@ -83,21 +83,40 @@ export const LIMITS = Object.freeze({
  * renamed, transferred or re-created repository fails. Ekklesia, and every first-party module in
  * `.github/first-party-modules.txt`. Changing this is a reviewed change to main.
  *
- * - `packages`: whether a release publishes npm packages, whose provenance the authorization records;
- * - `checks`: the `verify` results the authorization must record, each a pass.
+ * - `packages`: exactly the npm packages a release publishes, each once: Ekklesia's whole public train
+ *   (ADR 0053, `PUBLIC_PACKAGES` in scripts/package-release.ts), and none for a module;
+ * - `checks`: the `verify` results the authorization must record, each a pass. A signer whose checks
+ *   are not defined authorizes nothing.
  */
 export const SIGNERS = Object.freeze({
   "ZayinSoftware/Ekklesia": Object.freeze({
     repositoryId: "1482789428",
     ownerId: "364608089",
-    packages: true,
+    packages: Object.freeze([
+      "@ekklesia/module-sdk",
+      "@ekklesia/module-database",
+      "@ekklesia/module-ui-sdk",
+      "@ekklesia/design-tokens",
+      "@ekklesia/module-ui-build",
+      "@ekklesia/module-pack",
+      "@ekklesia/typescript-config",
+      "@ekklesia/ui",
+      "@ekklesia/contracts",
+    ]),
     checks: Object.freeze(["published-bytes", "npm-provenance", "npm-audit-signatures"]),
   }),
+  // What Signage's release workflow proves before it authorizes (Signage's `authorize`, SG1).
   "ZayinSoftware/Signage": Object.freeze({
     repositoryId: "1482795056",
     ownerId: "364608089",
-    packages: false,
-    checks: Object.freeze([]),
+    packages: Object.freeze([]),
+    checks: Object.freeze([
+      "release-commit",
+      "module-package",
+      "integration",
+      "corresponding-source",
+      "published-bytes",
+    ]),
   }),
 });
 
@@ -136,6 +155,7 @@ const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/u;
 const ASSET_NAME = /^[A-Za-z0-9._+-]{1,200}$/u;
 const CHECK = /^[a-z0-9]+(-[a-z0-9]+)*$/u;
 const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/u;
+const PACKAGE_NAME = /^@[a-z0-9][a-z0-9._-]{0,213}\/[a-z0-9][a-z0-9._-]{0,213}$/u;
 
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -146,9 +166,20 @@ export function verifierArchive(platform = process.platform, arch = process.arch
   return key === undefined ? undefined : VERIFIER.archives[key];
 }
 
-export function signerOf(repository) {
-  const signer = Object.hasOwn(SIGNERS, repository) ? SIGNERS[repository] : undefined;
-  if (signer === undefined) throw new AuthorizationError("REPOSITORY_NOT_TRUSTED");
+/**
+ * The pinned signer of `repository`. Refuses one that is not pinned, and one whose publication or
+ * `verify` results are not defined: it authorizes nothing until they are.
+ */
+export function signerOf(repository, signers = SIGNERS) {
+  const signer = Object.hasOwn(signers, repository) ? signers[repository] : undefined;
+  if (
+    signer === undefined ||
+    !Array.isArray(signer.packages) ||
+    !Array.isArray(signer.checks) ||
+    signer.checks.length === 0
+  ) {
+    throw new AuthorizationError("REPOSITORY_NOT_TRUSTED");
+  }
   return signer;
 }
 
@@ -205,12 +236,14 @@ export function parseReleaseManifest(bytes) {
       (entry) =>
         isRecord(entry) &&
         typeof entry.name === "string" &&
+        PACKAGE_NAME.test(entry.name) &&
         entry.version === manifest.version &&
         typeof entry.integrity === "string" &&
         INTEGRITY.test(entry.integrity),
-    )
+    ) ||
+    new Set(packages.map((entry) => entry.name)).size !== packages.length
   ) {
-    problems.push("its packages are not each named with this version and a sha512");
+    problems.push("its packages are not each named once with this version and a sha512");
   }
   if (problems.length > 0) throw new AuthorizationError("MANIFEST_MALFORMED", problems);
   if (
@@ -308,6 +341,24 @@ export function authorizationStatement({
   return statement;
 }
 
+/** The manifest's packages against its repository's: every one, each once, and no other. */
+function trainProblems(manifest, repository, signer) {
+  const names = manifest.packages.map((entry) => entry.name);
+  const expected = new Set(signer.packages);
+  if (
+    new Set(names).size !== names.length ||
+    names.length !== expected.size ||
+    names.some((name) => !expected.has(name))
+  ) {
+    return [
+      expected.size === 0
+        ? `the release manifest names npm packages, which ${repository} never publishes`
+        : `the release manifest does not name exactly ${repository}'s ${expected.size} packages, each once`,
+    ];
+  }
+  return [];
+}
+
 function subjectMap(subjects) {
   if (!Array.isArray(subjects)) return undefined;
   const map = new Map();
@@ -397,13 +448,19 @@ export function statementProblems(statement, expected) {
   ) {
     problems.push("the statement's subjects are not the release manifest and its listed assets");
   }
+  let signer;
+  try {
+    signer = signerOf(repository);
+  } catch {
+    return [...problems, "the repository's releases are not ones this verifier knows"];
+  }
+  // The composition: exactly the packages its repository publishes, each once.
+  problems.push(...trainProblems(manifest, repository, signer));
   // The publication evidence: the manifest's packages, each with its provenance.
-  const signer = SIGNERS[repository];
   const packages = Array.isArray(predicate.packages) ? predicate.packages : [];
   if (
     !Array.isArray(predicate.packages) ||
     packages.length !== manifest.packages.length ||
-    (signer?.packages === true && packages.length === 0) ||
     packages.some(
       (entry, index) =>
         !isRecord(entry) ||
@@ -432,7 +489,7 @@ export function statementProblems(statement, expected) {
     for (const entry of verification) {
       if (entry.result !== "pass") problems.push(`verify's ${entry.check} check did not pass`);
     }
-    for (const required of signer?.checks ?? []) {
+    for (const required of signer.checks) {
       if (!checks.includes(required)) problems.push(`verify's ${required} check is not recorded`);
     }
   }
@@ -681,7 +738,11 @@ function refusalCode(stderr) {
 
 /**
  * Verifies a release's authorization with the pinned verifier. `assets` are the paths of the other
- * release files the caller uses. Returns what the verified authorization and manifest say.
+ * release files the caller uses. Returns what the verified authorization and manifest say, with the
+ * SHA-256 of each asset as it was verified: a caller uses a file only with that SHA-256.
+ *
+ * The manifest and the bundle are each read once, and gh verifies a private copy of those bytes, so
+ * what was parsed is what was verified, whatever later happens to the paths it was given.
  */
 export async function verifyReleaseAuthorization({
   verifierArchive: archivePath,
@@ -694,7 +755,7 @@ export async function verifyReleaseAuthorization({
 }) {
   signerOf(repository);
   const manifestBytes = await readBounded(manifestPath, LIMITS.manifestBytes, "MANIFEST_MISSING");
-  await readBounded(bundlePath, LIMITS.bundleBytes, "BUNDLE_MISSING");
+  const bundleBytes = await readBounded(bundlePath, LIMITS.bundleBytes, "BUNDLE_MISSING");
   const manifest = parseReleaseManifest(manifestBytes);
   if (manifest.repository !== repository) {
     throw new AuthorizationError("MANIFEST_MISMATCH", [
@@ -711,17 +772,29 @@ export async function verifyReleaseAuthorization({
     const bytes = await readFile(asset).catch(() => {
       throw new AuthorizationError("ASSET_MISSING");
     });
-    used.push({ name: path.basename(asset), sha256: sha256(bytes) });
+    used.push(Object.freeze({ name: path.basename(asset), sha256: sha256(bytes) }));
   }
   await mkdir(trustState, { recursive: true, mode: 0o700 });
   const work = await mkdtemp(path.join(os.tmpdir(), "ekklesia-verifier-"));
   try {
     const home = path.join(work, "home");
     await mkdir(home, { mode: 0o700 });
+    // The bytes read above, in this run's own directory, under the manifest's own name.
+    const read = path.join(work, "release");
+    await mkdir(read, { mode: 0o700 });
+    const manifestCopy = path.join(read, path.basename(manifestPath));
+    const bundleCopy = path.join(work, "authorization.sigstore.json");
+    await writeFile(manifestCopy, manifestBytes, { flag: "wx", mode: 0o400 });
+    await writeFile(bundleCopy, bundleBytes, { flag: "wx", mode: 0o400 });
     const gh = await unpackVerifier(archivePath, work);
     const result = await run(
       gh,
-      verifierArguments({ base: manifest.base, bundlePath, manifestPath, repository }),
+      verifierArguments({
+        base: manifest.base,
+        bundlePath: bundleCopy,
+        manifestPath: manifestCopy,
+        repository,
+      }),
       {
         cwd: home,
         env: verifierEnvironment(home, trustState),
@@ -748,6 +821,7 @@ export async function verifyReleaseAuthorization({
       throw new AuthorizationError("AUTHORIZATION_MISMATCH", verdict.problems);
     }
     return Object.freeze({
+      assets: Object.freeze(used),
       base: manifest.base,
       commit: manifest.commit,
       manifestSha256: sha256(manifestBytes),
@@ -872,10 +946,13 @@ export async function fetchRelease({
     verifierArchive: archivePath,
     version,
   });
-  return Object.freeze({
-    ...verified,
-    assets: Object.freeze(assets.map((name) => Object.freeze({ name, sha256: saved.get(name) }))),
-  });
+  // What was verified is what was downloaded, at GitHub's digest; the caller uses only that.
+  if (verified.assets.some((asset) => saved.get(asset.name) !== asset.sha256)) {
+    throw new AuthorizationError("ASSET_DIGEST_MISMATCH", [
+      "a release asset changed between its download and its verification",
+    ]);
+  }
+  return verified;
 }
 
 /**

@@ -25,10 +25,15 @@ export declare const LIMITS: Readonly<{
 export interface Signer {
   readonly repositoryId: string;
   readonly ownerId: string;
-  readonly packages: boolean;
+  /** Exactly the npm packages its releases publish. */
+  readonly packages: readonly string[];
+  /** The `verify` results its authorization must record, each a pass. */
   readonly checks: readonly string[];
 }
-export declare const SIGNERS: Readonly<Record<string, Signer>>;
+export declare const SIGNERS: Readonly<{
+  "ZayinSoftware/Ekklesia": Signer;
+  "ZayinSoftware/Signage": Signer;
+}>;
 
 export interface VerifierArchive {
   readonly file: string;
@@ -83,7 +88,10 @@ export declare function verifierArchive(
   platform?: string,
   arch?: string,
 ): VerifierArchive | undefined;
-export declare function signerOf(repository: string): Signer;
+export declare function signerOf(
+  repository: string,
+  signers?: Readonly<Record<string, Partial<Signer>>>,
+): Signer;
 export declare function parseReleaseManifest(bytes: Uint8Array): ReleaseManifestFacts;
 export declare function authorizationStatement(
   options: Readonly<{
@@ -117,6 +125,8 @@ export declare function unpackVerifier(
   archive?: VerifierArchive,
 ): Promise<string>;
 export interface VerifiedRelease {
+  /** Each file the caller uses, by name, with the SHA-256 it was verified at. */
+  readonly assets: readonly NamedDigest[];
   readonly base: string;
   readonly commit: string;
   readonly manifestSha256: string;
