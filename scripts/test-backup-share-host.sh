@@ -403,7 +403,9 @@ pass "the recovery keys are added through the real server and the signing key ba
 mkdir -p "$work/read-only"
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
   fail "the share could not be mounted read-only by hand."
-restic_image="$(sed -n 's/^[[:space:]]*image: \(restic\/restic:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$repository_root/deploy/compose.backup.yaml")"
+# The client and the prune service name the one pinned image.
+restic_image="$(sed -n 's/^[[:space:]]*image: \(restic\/restic:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$repository_root/deploy/compose.backup.yaml" | sort -u)"
+[[ -n "$restic_image" && "$restic_image" != *$'\n'* ]] || fail "compose.backup.yaml does not pin one restic image."
 read_directly() {
   printf '%s' "$1" | docker run --rm -i --pull missing --network none --read-only --volume "$work/read-only:/share:ro" \
     "$restic_image" --no-lock --no-cache --password-file /dev/stdin -r "/share/ekklesia-backups/$2" "${@:3}"
