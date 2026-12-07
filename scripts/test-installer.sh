@@ -621,10 +621,12 @@ listing_has_line "buildx_buildkit_${orphan_builder}0_state" docker volume ls --f
 [[ -z "$(docker ps --all --quiet --filter "name=^buildx_buildkit_${orphan_builder}0\$")" ]] ||
   fail "the refused install made a builder over the orphaned cache."
 pass "refused before anything is made, and left as they are: a builder without the installer's mark, one marked for another configuration root, and a build cache without its builder"
+small_started=$SECONDS
 installer f-small-builder 1 install --answers "${stage}/answers/f-small.env"
+small_seconds=$((SECONDS - small_started))
 expect_output "a builder too small" "the build ran out of memory under BUILD_MEMORY=256M"
 host builder "$small_builder" 268435456 200000 "$etc_root"
-pass "the build runs within the builder's limits: 256 MiB is too little, and the build is stopped for memory"
+pass "the build runs within the builder's limits: 256 MiB is too little, and the build is stopped for memory, with no swap to page into (#68), in ${small_seconds} s"
 host builder-contention "${stage}/answers/f-small-replaced.env" "$etc_root" "$small_builder" \
   "${stage}/runs/builder-contention.log"
 host builder "$small_builder" 268435456 200000 "$etc_root"
