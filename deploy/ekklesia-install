@@ -5357,7 +5357,8 @@ command_backup() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   take_lock
-  backup_now || exit 1
+  backup_now
+  ((backup_failed == 0)) || exit 1
 }
 
 # backup_ready: what a run needs before it stages anything: the job set up, the recovery keys
@@ -5381,7 +5382,10 @@ backup_ready() {
 }
 
 # backup_now: one run, the instance's lock already held. Whatever happens after backups are found
-# configured, the run's result goes to the status file, with the last successful run carried forward.
+# configured, the run's result goes to the status file, with the last successful run carried forward,
+# and backup_failed says whether it failed. Call it plainly, never in an `if`, `&&` or `||`: there bash
+# ignores errexit for everything it calls, the run's own subshell included.
+backup_failed=0
 backup_now() {
   local run started status=0 leftover="" directory reason result completed manifest="" database files
   local last_success staging_root
@@ -5395,8 +5399,12 @@ backup_now() {
   # Beside the state directory's other files until staging exists: root's, read by nothing else.
   reason="${state_directory}/.backup-${run}.reason"
   result="${state_directory}/.backup-${run}.result"
-  # In a subshell of its own, so whatever stops it, staging is removed and the result recorded.
+  # In a subshell of its own, so whatever stops it, staging is removed and the result recorded. Run
+  # as a plain command with errexit on inside it: in an `||` list bash would ignore errexit for
+  # everything the run calls, and an unchecked failure (a file that could not be staged) would pass.
+  set +e
   (
+    set -e
     die() {
       printf '%s' "$*" >"$reason"
       printf 'ekklesia-install: %s\n' "$*" >&2
@@ -5415,7 +5423,9 @@ backup_now() {
     fi
     install -d -m 700 -o root -g root -- "${staging_root}/${run}"
     backup_run "$run" "$started" "${staging_root}/${run}" "$result"
-  ) || status=$?
+  )
+  status=$?
+  set -e
   rm -rf -- "${staging_root:?}/${run:?}"
   completed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   [[ ! -f "$result" ]] || read -r manifest database files <"$result" || true
@@ -5437,7 +5447,11 @@ backup_now() {
     [[ -z "$last_success" ]] || printf 'last-success=%s\n' "$last_success"
   } | write_file "$(backup_status_file)" 600 root:root
   rm -f -- "$reason" "$result" "${result}.leftover"
-  ((status == 0)) || return 1
+  backup_failed=0
+  if ((status != 0)); then
+    backup_failed=1
+    return 0
+  fi
   say "Backed up: run ${run}, complete and checked (manifest ${manifest:0:8})."
 }
 

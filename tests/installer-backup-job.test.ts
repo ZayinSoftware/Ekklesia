@@ -357,6 +357,21 @@ describe("a backup run", () => {
     }
   });
 
+  it("stops a run at any failure inside it, checked or not, and records it", async () => {
+    const installation = await configured();
+    // A configuration file that cannot be staged: nothing in the run checks this copy by hand.
+    const result = await installation.run(
+      `${STUBS}\ncp() { [[ "$*" != */etc/composition* ]] || return 1; command cp "$@"; }\ncommand_backup`,
+    );
+    expect(result.code).toBe(1);
+    const recorded = await status(installation);
+    expect(recorded.result).toBe("failed");
+    expect(recorded.reason).toBe("the run stopped before it completed");
+    expect(recorded.manifest).toBeUndefined();
+    expect(await installation.lines("order")).not.toContain("files");
+    expect(await readdir(path.join(installation.work, "state", "backup-staging"))).toEqual([]);
+  });
+
   it("carries the last successful run forward through the runs that fail after it", async () => {
     const installation = await configured();
     expect((await backup(installation)).code).toBe(0);
