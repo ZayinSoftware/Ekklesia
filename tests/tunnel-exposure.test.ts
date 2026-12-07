@@ -905,8 +905,9 @@ describe("the gate's watchdog, lease-enforcer.sh (ADR 0113 §5)", () => {
     const commands = await Promise.all(
       children.map((id) => readFile(`/proc/${id}/cmdline`, "utf8").catch(() => "")),
     );
-    const pid =
-      children[commands.findIndex((command) => command.startsWith(`${process.execPath}\0`))];
+    const pid = Number(
+      children[commands.findIndex((command) => command.startsWith(`${process.execPath}\0`))],
+    );
     expect(pid).toBeGreaterThan(0);
     process.kill(pid, "SIGSTOP");
     const stopped = performance.now();
