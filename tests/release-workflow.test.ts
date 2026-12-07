@@ -503,7 +503,12 @@ describe("the order that keeps a release consistent", () => {
     ];
     const find = step("Look for an earlier authorization of this version");
     expect(find.id).toBe("earlier");
-    for (const option of [...evidence, `--bundle ${BUNDLE}`]) expect(find.run).toContain(option);
+    for (const option of [
+      ...evidence,
+      `--bundle ${BUNDLE}`,
+      '--files "$RUNNER_TEMP/release-files"',
+    ])
+      expect(find.run).toContain(option);
     // Signed only when no authorization of the version exists, by the pinned action, as the
     // release authorization's own predicate type, over the subjects the release tool wrote.
     const sign = step("Sign the release authorization");
@@ -527,20 +532,23 @@ describe("the order that keeps a release consistent", () => {
     );
     const verify = step("Verify the authorization as an installer does");
     expect(verify.if).toBeUndefined();
+    // Every file the release will carry, from the one directory `find` wrote: this run's own, or
+    // the kept copy's once an earlier run of the version was authorized (R6c).
     for (const option of [
       "node deploy/scripts/release-authorization.mjs verify",
       '--repository "$GITHUB_REPOSITORY" --version "$TRAIN_VERSION"',
-      "--manifest release-prepared/ekklesia-release-manifest.json",
+      '--manifest "$RUNNER_TEMP/release-files/ekklesia-release-manifest.json"',
       `--bundle ${BUNDLE}`,
-      "find release-prepared/package-train -mindepth 2 -maxdepth 2 -type f",
-      "--asset release-staged/staging-evidence.json",
-      "--asset release-verified/publication-record.json",
-      "--asset release-verified/provenance-record.json",
+      'find "$RUNNER_TEMP/release-files" -mindepth 1 -maxdepth 1 -type f',
+      "! -name ekklesia-release-manifest.json",
     ]) {
       expect(verify.run).toContain(option);
     }
+    expect(verify.run).not.toContain("release-prepared");
+    expect(verify.run).not.toContain("release-verified");
     expect(authorize.outputs).toEqual({
       authorization_sha256: "${{ steps.authorized.outputs.authorization_sha256 }}",
+      authorized_manifest_sha256: "${{ steps.earlier.outputs.manifest_sha256 }}",
     });
   });
 
@@ -719,6 +727,7 @@ describe("the order that keeps a release consistent", () => {
       finalize: {
         ...digests,
         AUTHORIZATION_SHA256: "${{ needs.authorize.outputs.authorization_sha256 }}",
+        AUTHORIZED_MANIFEST_SHA256: "${{ needs.authorize.outputs.authorized_manifest_sha256 }}",
       },
       publish: { RELEASE_MANIFEST_SHA256: digests.RELEASE_MANIFEST_SHA256 },
       verify: {

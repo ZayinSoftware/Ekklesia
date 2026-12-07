@@ -25,6 +25,7 @@ import {
   git,
   handedOnProblems,
   heldFile,
+  type KeptCopy,
   keepAuthorization,
   keptCopyRuleProblems,
   maintainersFromFile,
@@ -50,6 +51,7 @@ import {
   recordRelease,
   releaseAuthorizationStatement,
   releaseCommitProblems,
+  releaseFiles,
   releaseStates,
   STAGING_EVIDENCE,
   sealRelease,
@@ -2364,7 +2366,7 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(
       await refusal(recordRelease(appEnv(), second.state, second.out, { actors: ACTORS })),
     ).toMatch(
-      /holds the ekklesia-release-manifest\.json that v0\.2\.11's release authorization signed\. It is never replaced/u,
+      /holds the ekklesia-release-manifest\.json that v0\.2\.11's release authorization signed, and the files it signed are not kept, so a new run cannot finish v0\.2\.11: re-run the failed jobs of the run that authorized it/u,
     );
     const manifests = draftsFor("v0.2.11")[0]?.assets.filter(
       (asset) => asset.name === RELEASE_MANIFEST,
@@ -2451,6 +2453,171 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(await handedOnProblems(prepared.state, prepared.out, manifest, [other])).toEqual([
       `${AUTHORIZATION_BUNDLE} does not authorize v0.2.11's sealed ${RELEASE_MANIFEST}.`,
     ]);
+    // A new run of a kept version hands on the authorization of the kept manifest, which authorize
+    // reports; finalize then publishes only the kept copy's files.
+    const reported = { ...other, manifestSha256: "e".repeat(64) };
+    expect(await handedOnProblems(prepared.state, prepared.out, manifest, [reported])).toEqual([]);
+    expect(
+      await handedOnProblems(prepared.state, prepared.out, manifest, [
+        { ...reported, manifestSha256: "d".repeat(64) },
+      ]),
+    ).toEqual([
+      `${AUTHORIZATION_BUNDLE} does not authorize the ${RELEASE_MANIFEST} authorize reported.`,
+    ]);
+  });
+
+  it("finishes a kept, authorized version from a new run with the kept release, not its own (§20)", async () => {
+    // The first run recorded the draft, kept its evidence there, was authorized and kept its
+    // authorization, then stopped before finalize published anything.
+    const first = await prepare({ runId: "42" });
+    await recordRelease(appEnv(), first.state, first.out, { actors: ACTORS });
+    await pushEvidence(appEnv(), first.state, evidence(first.state, []));
+    const records = await publishTrain(first);
+    const { bundle } = await authorizeAndKeep(first, records);
+    const kept = (await readKeptCopy(env(), "0.2.11")) as KeptCopy;
+    expect(kept).toBeDefined();
+
+    // A new run of the version: the same release commit, its own release manifest.
+    const second = await prepare({ runId: "43" });
+    expect(second.state.commit).toBe(first.state.commit);
+    expect(second.state.releaseManifest.sha256).not.toBe(first.state.releaseManifest.sha256);
+
+    // record leaves the authorized manifest on the draft, and only that one.
+    await recordRelease(appEnv(), second.state, second.out, { actors: ACTORS });
+    const manifests = () =>
+      draftsFor("v0.2.11")[0]?.assets.filter((asset) => asset.name === RELEASE_MANIFEST);
+    expect(manifests()?.map((asset) => asset.digest)).toEqual([
+      `sha256:${first.state.releaseManifest.sha256}`,
+    ]);
+
+    // Its staging evidence is the kept copy's, whatever the draft or the maintainer names.
+    const keptEvidence = kept.files.get(STAGING_EVIDENCE) as Uint8Array;
+    expect(sha256((await pullEvidence(appEnv(), second.state, undefined)) as Uint8Array)).toBe(
+      sha256(keptEvidence),
+    );
+    expect(await refusal(pullEvidence(appEnv(), second.state, "a".repeat(64)))).toMatch(
+      /not the evidence its release authorization covers, which refs\/heads\/release-authorization\/v0\.2\.11 keeps\. Nothing was staged/u,
+    );
+    expect(await pushEvidence(appEnv(), second.state, keptEvidence)).toBe("unchanged");
+    expect(
+      await refusal(pushEvidence(appEnv(), second.state, evidence(second.state, ["@ekklesia/ui"]))),
+    ).toMatch(
+      /is not the evidence v0\.2\.11's release authorization covers, .* Nothing was replaced/u,
+    );
+
+    // verify writes its records again, not byte for byte the kept ones. authorize hands on the
+    // kept authorization with the kept files: nothing new is signed.
+    const again = await publishTrain(second);
+    await writeFile(
+      again.publication,
+      JSON.stringify({ packageTrain: identity(second.state), publicationRecord: 2, again: 1 }),
+    );
+    const directory = path.join(second.out, "kept-authorization");
+    const files = await releaseFiles(
+      second.state,
+      second.out,
+      evidencePaths(again),
+      kept,
+      directory,
+    );
+    expect(files.from).toBe("kept copy");
+    expect(files.manifest.sha256).toBe(first.state.releaseManifest.sha256);
+    for (const file of [files.manifest, ...files.assets]) {
+      expect(sha256(kept.files.get(file.name) as Uint8Array), file.name).toBe(file.sha256);
+      expect(sha256(await readFile(file.path)), file.name).toBe(file.sha256);
+    }
+    const earlier = await earlierAuthorizations(env(), second.state, kept);
+    expect(authorizationDecision(second.state, files, earlier)).toMatchObject({ kind: "reuse" });
+    // Its own files, with nothing kept, would be another release manifest.
+    expect(
+      (await releaseFiles(second.state, second.out, evidencePaths(again), undefined, directory))
+        .from,
+    ).toBe("this run");
+
+    // finalize publishes the kept release: its manifest, its records and its authorization.
+    await writeFile(again.authorization, bundle.bytes);
+    await finalizeRelease(appEnv(), second.state, second.out, {
+      actors: ACTORS,
+      authorization: again.authorization,
+      promotionRecord: again.promotion,
+      provenanceRecord: again.provenance,
+      publicationRecord: again.publication,
+      settle: noWait,
+      stagingEvidence: again.staging,
+    });
+    const published = await pages<ReleaseObject>(env({ token: undefined }), "/releases", {
+      anonymous: true,
+    });
+    expect(published).toHaveLength(1);
+    expect(published[0]?.assets.map((asset) => asset.name).sort()).toEqual(
+      [...kept.files.keys()].sort(),
+    );
+    for (const asset of published[0]?.assets ?? []) {
+      expect(sha256(await anonymousBytes(env(), asset.browser_download_url)), asset.name).toBe(
+        sha256(kept.files.get(asset.name) as Uint8Array),
+      );
+    }
+  });
+
+  it("publishes nothing from a kept copy of another release, or with other files", async () => {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    const records = await publishTrain(prepared);
+    await authorizeAndKeep(prepared, records);
+    const kept = (await readKeptCopy(env(), "0.2.11")) as KeptCopy;
+    const second = await prepare({ runId: "43" });
+    const again = await publishTrain(second);
+    const directory = path.join(second.out, "kept-authorization");
+    const from = (files: Map<string, Uint8Array>) =>
+      refusal(
+        releaseFiles(second.state, second.out, evidencePaths(again), { ...kept, files }, directory),
+      );
+    const NOTHING_ELSE =
+      /It is never changed, and nothing else is published for v0\.2\.11: see docs\/development\/releases\.md, "One authorization per version"/u;
+
+    // A sealed file other than the one this run sealed.
+    const sealed = prepared.state.artifacts[0]?.name as string;
+    const changed = await from(new Map(kept.files).set(sealed, Buffer.from("other")));
+    expect(changed).toMatch(
+      new RegExp(
+        `keeps another ${sealed.replaceAll(".", "\\.")} than the one this run sealed`,
+        "u",
+      ),
+    );
+    expect(changed).toMatch(NOTHING_ELSE);
+    // A file this release does not carry, or one it does carry missing.
+    expect(await from(new Map(kept.files).set("extra.json", Buffer.from("{}")))).toMatch(
+      /holds other files than this release carries/u,
+    );
+    const lost = new Map(kept.files);
+    lost.delete(PUBLICATION_RECORD);
+    expect(await from(lost)).toMatch(/holds other files than this release carries/u);
+    // A manifest of another release, or none.
+    const manifest = JSON.parse(
+      Buffer.from(kept.files.get(RELEASE_MANIFEST) as Uint8Array).toString("utf8"),
+    ) as ReleaseManifest;
+    expect(
+      await from(
+        new Map(kept.files).set(
+          RELEASE_MANIFEST,
+          Buffer.from(JSON.stringify({ ...manifest, prerelease: !manifest.prerelease })),
+        ),
+      ),
+    ).toMatch(
+      /keeps another release \(its version, commit, classification, files or packages differ\)/u,
+    );
+    const none = new Map(kept.files);
+    none.delete(RELEASE_MANIFEST);
+    expect(await from(none)).toMatch(/holds no ekklesia-release-manifest\.json/u);
+    // A kept provenance record of another release manifest than the kept one.
+    expect(
+      await from(
+        new Map(kept.files).set(
+          PROVENANCE_RECORD,
+          Buffer.from(JSON.stringify(provenanceRecord(second.state, {}, prepared.manifest))),
+        ),
+      ),
+    ).toMatch(/The kept provenance-record\.json does not verify the provenance of 0\.2\.11/u);
   });
 });
 
