@@ -3883,9 +3883,12 @@ check_backup_transport() {
 # it, and the file in systemd's directory is a regular file that starts with this installation's
 # header. `absent`: there is no such file and systemd loads no unit by that name from anywhere else.
 # `foreign`: anything else (a unit that was there before, a link, an fstab line or a unit elsewhere),
-# which this installation never changes, starts, stops or removes.
+# which this installation never changes, starts, stops or removes. A file system mounted by hand at
+# the mount point leaves only the name systemd gives what it reads from the kernel's mount table
+# (its source /proc/self/mountinfo): that is no unit anyone wrote, so it is `absent`, and the mount
+# itself is what the callers refuse.
 backup_unit_state() {
-  local unit="$1" file="${systemd_directory:?}/${1:?}" first="" claim=""
+  local unit="$1" file="${systemd_directory:?}/${1:?}" first="" claim="" source=""
   claim="$(cat -- "$(backup_unit_claim_file)" 2>/dev/null)" || claim=""
   if [[ -L "$file" ]]; then
     printf 'foreign'
@@ -3896,11 +3899,14 @@ backup_unit_state() {
     else
       printf 'foreign'
     fi
-  elif [[ -n "$(systemctl show --property=FragmentPath --value -- "$unit" 2>/dev/null)" ||
-    -n "$(systemctl show --property=SourcePath --value -- "$unit" 2>/dev/null)" ]]; then
-    printf 'foreign'
   else
-    printf 'absent'
+    source="$(systemctl show --property=SourcePath --value -- "$unit" 2>/dev/null || true)"
+    [[ "$source" != /proc/self/mountinfo ]] || source=""
+    if [[ -n "$(systemctl show --property=FragmentPath --value -- "$unit" 2>/dev/null)" || -n "$source" ]]; then
+      printf 'foreign'
+    else
+      printf 'absent'
+    fi
   fi
 }
 
