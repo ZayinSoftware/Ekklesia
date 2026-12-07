@@ -739,16 +739,25 @@ promote)
   echo "ok   release ${version} promoted: no longer a prerelease"
   ;;
 
-# builder <name> <memory bytes> <CPU quota>: the builder's own container carries those limits and the
-# installer's mark.
+# builder <name> <memory bytes> <CPU quota>: the builder's own container carries those limits, with no
+# swap, and the installer's mark; the kernel applies them, read from the builder's own cgroup (#68).
 builder)
   name="$1" root="$4"
-  actual="$(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}' \
+  actual="$(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}}' \
     "buildx_buildkit_${name}0")"
-  [[ "$actual" == "$2 $3 100000" ]] || fail "the builder's limits are ${actual}, not $2 $3 100000."
+  [[ "$actual" == "$2 $2 $3 100000" ]] || fail "the builder's limits are ${actual}, not $2 $2 $3 100000."
+  # Memory, then the swap it may use beyond that: cgroup v2's files, else v1's.
+  effective="$(docker exec "buildx_buildkit_${name}0" sh -c '
+    if [ -f /sys/fs/cgroup/memory.max ]; then
+      echo "$(cat /sys/fs/cgroup/memory.max) $(cat /sys/fs/cgroup/memory.swap.max)"
+    else
+      memory="$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes)"
+      echo "$memory $(($(cat /sys/fs/cgroup/memory/memory.memsw.limit_in_bytes) - memory))"
+    fi')" || fail "the builder's cgroup could not be read."
+  [[ "$effective" == "$2 0" ]] || fail "the kernel gives the builder ${effective} (memory, then swap beyond it), not $2 0."
   environment="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "buildx_buildkit_${name}0")"
   grep -qxF "EKKLESIA_INSTALL_BUILDER=${root}" <<<"$environment" || fail "the builder carries no mark for its configuration root."
-  echo "ok   the builder's container is limited to $(($2 / 1048576)) MiB and $(($3 / 1000))% of a CPU per 100 ms period, and carries its root's mark"
+  echo "ok   the builder's container is limited to $(($2 / 1048576)) MiB with no swap, as the kernel applies it, and $(($3 / 1000))% of a CPU per 100 ms period, and carries its root's mark"
   ;;
 
 # builder-contention <answers> <etc root> <builder> <log>: while another installation holds the

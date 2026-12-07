@@ -291,6 +291,10 @@ export function createScopeDirectoryAccess(
   const begin = (): ScopeDirectorySession => {
     let deadline: Promise<typeof TIMED_OUT> | undefined;
     let startedAt: number | undefined;
+    // Set when the deadline's timer fires. Node runs timers on the event loop's cached time, which
+    // can be a little behind `Date.now()`, so once the timer has fired the deadline has passed,
+    // whatever the clock says (#112).
+    let expired = false;
     let questions = 0;
     // "yes", "no", or "unknown": not asked (the budget), failed, or past the deadline.
     const answers = new Map<string, Promise<"yes" | "no" | "unknown">>();
@@ -301,7 +305,10 @@ export function createScopeDirectoryAccess(
       if (deadline === undefined) {
         startedAt = Date.now();
         deadline = new Promise((resolve) => {
-          const timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
+          const timer = setTimeout(() => {
+            expired = true;
+            resolve(TIMED_OUT);
+          }, timeoutMs);
           timer.unref?.();
         });
       }
@@ -310,8 +317,10 @@ export function createScopeDirectoryAccess(
 
     /** One module call under the request's deadline. Never rejects; a late rejection is handled. */
     const bounded = (call: () => unknown): Promise<Outcome> => {
-      const expired = until();
-      if (startedAt !== undefined && Date.now() - startedAt >= timeoutMs) {
+      const timedOut = until();
+      // Past the deadline by either measure: the timer has fired, or the clock has reached it before
+      // the timer could run.
+      if (expired || (startedAt !== undefined && Date.now() - startedAt >= timeoutMs)) {
         return Promise.resolve(TIMED_OUT);
       }
       let pending: Promise<unknown>;
@@ -324,7 +333,7 @@ export function createScopeDirectoryAccess(
         (value): Outcome => ({ value }),
         (): Outcome => "failed",
       );
-      return Promise.race([settled, expired]);
+      return Promise.race([settled, timedOut]);
     };
 
     const note = (moduleId: string, scopeType: string, call: string, outcome: string): void => {
