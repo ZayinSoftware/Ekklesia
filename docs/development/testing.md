@@ -1719,7 +1719,9 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   manifest, recording the draft, branch and tag before npm (concurrently, and with a ruleset that
   would stop it), the staging evidence kept in the draft, finalizing to an immutable release, the
   module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
-  command the workflow runs, whatever its variables), an `unavailable` record refused until the
+  command the workflow runs, whatever its variables, with the pinned verifier), what the gate's
+  verifier requires of a module release before it reads the range from the package's own manifest
+  (`tests/release-module-verifier.test.ts`), an `unavailable` record refused until the
   tooling can verify authorizations, no credential sent off GitHub's API hosts, and the workflow's
   own guarantees (manual start only, read-only `prepare`, the npm token in
   the staging and promoting steps only, the classification from the sealed manifest, inputs never in
