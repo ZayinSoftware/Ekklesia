@@ -12,6 +12,7 @@ import {
   AuthorizationError,
   authorizationStatement,
   expectedCertificate,
+  parseCommandLine,
   parseReleaseManifest,
   parseVerifyArguments,
   SIGNERS,
@@ -627,6 +628,36 @@ describe("the pinned verifier", () => {
         "y",
       ]),
     ).toMatchObject({ assets: ["x", "y"], bundlePath: "b", manifestPath: "m" });
+  });
+
+  it("runs only the commands it names: acquire into one archive file, and verify", () => {
+    expect(parseCommandLine(["acquire", "gh.tgz"])).toEqual({
+      archive: "gh.tgz",
+      command: "acquire",
+    });
+    for (const argv of [[], ["acquire"], ["acquire", "gh.tgz", "ca.pem"], ["fetch", "gh.tgz"]]) {
+      expect(
+        code(() => parseCommandLine(argv)),
+        argv.join(" "),
+      ).toBe("USAGE");
+    }
+    expect(code(() => parseCommandLine(["verify", "--verifier", "gh.tgz"]))).toBe("USAGE");
+    const verify = parseCommandLine([
+      "verify",
+      "--verifier",
+      "gh.tgz",
+      "--trust-state",
+      "t",
+      "--repository",
+      REPOSITORY,
+      "--version",
+      VERSION,
+      "--manifest",
+      "m",
+      "--bundle",
+      "b",
+    ]);
+    expect(verify).toMatchObject({ command: "verify", options: { verifierArchive: "gh.tgz" } });
   });
 
   it("trusts Ekklesia and exactly the first-party modules, each pinned by its numeric IDs", async () => {
