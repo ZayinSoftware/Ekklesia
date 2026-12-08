@@ -259,13 +259,13 @@ describe("restore: K and the line, asked only where a restore proves the key", (
   const STUBS = [
     "fault_point() { :; }; pinned_restic_image() { echo restic; }",
     'restore_key() { echo "ASKED $1 record $3"; restore_key_value="KEY-$1"; }',
-    'restore_key_line() { echo "ASKED the line"; }',
+    'restore_key_line() { echo "ASKED the line"; }; restore_confirm_fenced() { echo "ASKED fencing"; }',
     "restore_choose_run() { :; }; restore_read_anchors() { :; }; restore_show_plan() { echo PLAN; }",
     "restore_now() { :; }; restore_cleanup() { :; }; restore_unmount() { :; }; restore_isolated() { :; }",
     'instance=restored; state_directory="$WORK/new/state/restored"',
   ].join("\n");
 
-  it("asks for K from record 2 and the line in a proof or takeover restore, never for a plan or in place", async () => {
+  it("asks for K from record 2 and the line in a proof or takeover restore, and a takeover's fencing, never for a plan or in place", async () => {
     for (const [settings, asked] of [
       [
         "restore_mode=proof; restore_plan=0",
@@ -273,7 +273,7 @@ describe("restore: K and the line, asked only where a restore proves the key", (
       ],
       [
         "restore_mode=takeover; restore_plan=0",
-        ["R record 1", "R′ record 1", "K record 2", "the line"],
+        ["R record 1", "R′ record 1", "K record 2", "the line", "fencing"],
       ],
       ["restore_mode=proof; restore_plan=1", ["R record 1", "R′ record 1"]],
       ["restore_mode=in-place; restore_plan=0", ["R record 1", "R′ record 1"]],
