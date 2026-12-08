@@ -86,6 +86,7 @@ describe("the installer suite's parts", () => {
     expect(partOf("Credentials, isolation and limits on instance A")).toBe("lifecycle");
     expect(partOf("Instance E:")).toBe("lifecycle");
     expect(partOf("The image builder:")).toBe("builder");
+    expect(partOf("Releases: a disposable GitHub")).toBe("releases");
     expect(partOf("Release composition: verified")).toBe("releases");
     expect(partOf("First modules:")).toBe("releases");
     expect(partOf("Networking:")).toBe("releases");
