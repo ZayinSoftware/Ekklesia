@@ -8469,6 +8469,11 @@ restore_run=""
 restore_plan=0
 restore_r=""
 restore_r_prime=""
+# K, from record 2, and the audit signing key's line kept off the server when the key was made: what a
+# proof or takeover restore proves the keys repository's copy of the key against (§15 step 4).
+restore_k=""
+restore_line_fingerprint=""
+restore_line_public=""
 restore_problem=""
 restore_passed_over=()
 declare -A restore_manifests=() restore_snapshots=() restore_found=()
@@ -8660,6 +8665,33 @@ restore_key() {
   recovery_clear
   [[ "$restore_key_value" =~ ^[A-Z2-7]{40}$ ]] ||
     die "what was typed for ${1} is not a recovery key: 40 letters and digits from 2 to 7, in groups of five, as record ${3} shows it. Nothing was changed."
+}
+
+# restore_key_line: the audit signing key's `ekklesia-audit-key-v1 <fingerprint> <public key>` line, kept
+# off the server when the key was made, typed or pasted at the terminal; or its fingerprint alone. Sets
+# restore_line_fingerprint, and restore_line_public when the line names the key. Neither is a secret.
+restore_key_line() {
+  local typed
+  local -a words=()
+  typed="$(recovery_ask "Type or paste the audit signing key's line, kept off the server when the key was made (ekklesia-audit-key-v1 <fingerprint> <public key>), or its fingerprint alone: ")"
+  read -r -a words <<<"$typed" || true
+  if [[ "${words[0]:-}" == ekklesia-audit-key-v1 ]]; then
+    restore_line_fingerprint="${words[1]:-}"
+    restore_line_public="${words[2]:-}"
+    ((${#words[@]} <= 3)) || restore_line_public="?"
+  else
+    restore_line_fingerprint="$(printf '%s' "$typed" | tr -d ' \t:' | tr '[:upper:]' '[:lower:]')"
+    restore_line_public=""
+  fi
+  [[ "$restore_line_fingerprint" =~ ^[0-9a-f]{64}$ && ("$restore_line_public" == "" || "$restore_line_public" =~ ^[A-Za-z0-9+/]{43}=$) ]] ||
+    die "what was typed is not the audit signing key's line: ekklesia-audit-key-v1, its fingerprint (64 hexadecimal characters) and its public key, as create-audit-key.sh printed them; or the fingerprint alone. Nothing was changed."
+}
+
+# restore_snapshot_ids: a restic snapshot listing (JSON) on standard input, its ids oldest first. Times
+# share the repository's zone.
+restore_snapshot_ids() {
+  { grep -o '"time":"[^"]*"\|"id":"[0-9a-f]\{64\}"' || true; } | paste - - |
+    sed -n 's/^"time":"\([^"]*\)"\t"id":"\([0-9a-f]\{64\}\)"$/\1 \2/p' | sort | cut -d ' ' -f 2
 }
 
 # restore_snapshots_listed: the data repository's snapshots of RESTORE_COMPUTER, with R: every run's
@@ -8861,6 +8893,13 @@ restore_show_plan() {
   say "  Database     snapshot ${restore_chosen[database]:0:8}: its dump read whole, ${restore_chosen[entries]} entries, as its manifest counted"
   say "  Files        snapshot ${restore_chosen[files]:0:8}: ${restore_chosen[files-count]} files (objects, configuration and module storage), as its manifest counted; ${mail}"
   say "  Anchors      ${anchors}"
+  if [[ "$restore_mode" != in-place ]]; then
+    if [[ -f "$(restore_repository_directory "$(restore_computer)-keys")/config" ]]; then
+      say "  Keys         a keys repository is there: without --plan, the restore asks for K (record 2) and the audit signing key's line kept when the key was made, and proves the key's copy by its fingerprint"
+    else
+      say "  Keys         the share holds no keys repository for this computer: a restore would stop at its audit-key step"
+    fi
+  fi
   for line in "${restore_passed_over[@]}"; do
     say "  Passed over  ${line}"
   done
@@ -8907,11 +8946,14 @@ restore_show_plan() {
 #     object storage as the installation's own storage identity (storage-import.js, slice S8-2a). Then
 #     the migration plan, which must be empty: nothing is migrated.
 #   - Nothing else is made: no ingress, tunnel, mail or backups. A restore takes PROXY=none and
-#     BACKUP_SHARE=later. Dashboard mail's settings and the audit signing key are not restored: the
-#     key's directory stays empty (§15 step 4: a proof never starts a signer with the live key).
+#     BACKUP_SHARE=later. Dashboard mail's settings are not restored.
+#   - The audit signing key (§15 step 4): the keys repository's copy, read with K from record 2, is
+#     proved by its fingerprint against the `ekklesia-audit-key-v1` line the operator kept off the
+#     server when the key was made, typed at the terminal. A proof never starts a signer with the live
+#     key: the key's directory stays empty (slice S8-4a).
 # Then, still with the share mounted, every copy in the anchors repository is read with R′, one restic
 # process each, into <STATE_ROOT>/<instance>/restore-anchors, where they stay with the instance: public
-# evidence, which names no secret. Then R and R′ are forgotten, what was staged is removed, and the
+# evidence, which names no secret. Then R, R′ and K are forgotten, what was staged is removed, and the
 # share is unmounted, before anything of the restored installation starts (§15). Steps 7 to 9 (slice
 # S8-3), isolated (above, the isolation overlay):
 #   - The check (§15 steps 6 to 8), before any service starts, so nothing has sealed a link of its own
@@ -8991,7 +9033,7 @@ restore_status() {
   case "$(recorded_restore result)" in
   in-progress) line+=": interrupted; run the restore again to continue it" ;;
   stopped) line+=": STOPPED, isolated; its audit history does not agree with the anchors ($(recorded_restore reason))" ;;
-  proved) line+=": proved $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies; isolated for good. Wipe it $(recorded_restore wipe)" ;;
+  proved) line+=": proved $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies, the signing key's copy proved (fingerprint $(recorded_restore key | cut -c 1-16)…); isolated for good. Wipe it $(recorded_restore wipe)" ;;
   *) line+=": $(recorded_restore result)" ;;
   esac
   say "Restore:       ${line}"
@@ -9321,19 +9363,70 @@ act_restore_migrations() {
   say "    The migration plan against the restored database is empty: nothing to migrate."
 }
 
-# --- Step: restore-audit-key (§15 step 4): a proof never holds the live key ---
-# The key's directory, which `audit` mounts, made by the directories step and kept empty: the isolation
-# overlay runs the audit worker without a key.
+# --- Step: restore-audit-key (§15 step 4): the keys repository's copy, proved; a proof never holds it ---
+# The keys repository, read with K, holds the audit signing key alone. Its copy is proved by computing
+# its fingerprint and comparing it with the `ekklesia-audit-key-v1` line the operator kept off the
+# server when the key was made: never with anything the share or the run holds. The private key passes
+# from restic to openssl through a pipe, never a file, an argument or the output. A proof keeps the
+# key's directory, which `audit` mounts, empty: the isolation overlay runs the audit worker without a
+# key. What was proved is kept in <STATE_ROOT>/<instance>/restore-key: the fingerprint and the
+# snapshot, neither a secret.
 
-inputs_restore_audit_key() { printf 'no key %s' "$restore_mode" | digest_of; }
+restore_key_file() { printf '%s/restore-key' "$state_directory"; }
+# What restore_signing_key read: the snapshot, and the key's public half and fingerprint.
+restore_key_snapshot=""
+restore_key_public=""
+restore_key_fingerprint=""
+
+# restore_signing_key: the newest copy of the signing key in RESTORE_COMPUTER's keys repository, read
+# with K; its public half and fingerprint set. Ed25519 only, as create-audit-key.sh makes it.
+restore_signing_key() {
+  local repository listing status=0 spki
+  repository="$(restore_computer)-keys"
+  [[ -f "$(restore_repository_directory "$repository")/config" ]] ||
+    die "the share holds no keys repository for computer $(restore_computer) (ekklesia-backups/${repository}/ekklesia), so the audit signing key cannot be proved. Nothing more was restored."
+  listing="$(restore_restic "$restore_k" "$repository" snapshots --json --host "$(restore_computer)" \
+    --tag signing-key 2>/dev/null)" || status=$?
+  case "$status" in
+  0) ;;
+  12) die "K does not open the keys repository on the share. Check it against record 2; nothing more was restored." ;;
+  *) die "the keys repository's copies could not be listed; nothing more was restored." ;;
+  esac
+  restore_key_snapshot="$(restore_snapshot_ids <<<"$listing" | tail -n 1)"
+  [[ "$restore_key_snapshot" =~ ^[0-9a-f]{64}$ ]] ||
+    die "the keys repository holds no copy of the audit signing key; nothing more was restored."
+  spki="$(restore_restic "$restore_k" "$repository" dump "$restore_key_snapshot" /signing-key.pem 2>/dev/null |
+    openssl pkey -pubout -outform DER 2>/dev/null | openssl base64 -A)" || spki=""
+  # An Ed25519 public key's DER: a fixed 12-byte header, then the 32-byte key.
+  [[ "$spki" =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]] ||
+    die "the keys repository's copy ${restore_key_snapshot:0:8} could not be read as an Ed25519 signing key; nothing more was restored."
+  restore_key_public="$(printf '%s' "$spki" | openssl base64 -d -A | tail -c 32 | openssl base64 -A)"
+  restore_key_fingerprint="$(printf '%s' "$spki" | openssl base64 -d -A | tail -c 32 | openssl dgst -sha256 -r | cut -d ' ' -f 1)"
+}
+
+# restore_prove_signing_key: the keys repository's copy against the line typed from the operator's own.
+restore_prove_signing_key() {
+  restore_signing_key
+  [[ "$restore_key_fingerprint" == "$restore_line_fingerprint" ]] ||
+    die "the keys repository's audit signing key (copy ${restore_key_snapshot:0:8}) has fingerprint ${restore_key_fingerprint}, not ${restore_line_fingerprint}, the one in the line typed. Check the line against the one kept when the key was made; nothing more was restored."
+  [[ -z "$restore_line_public" || "$restore_key_public" == "$restore_line_public" ]] ||
+    die "the line typed names fingerprint ${restore_line_fingerprint} with another public key than the keys repository's copy holds; nothing more was restored."
+}
+
+inputs_restore_audit_key() { printf 'key %s %s' "$restore_mode" "${restore_chosen[run]}" | digest_of; }
 
 act_restore_audit_key() {
   [[ -z "$(ls -A -- "$etc_directory/audit-key")" ]] ||
     die "${etc_directory}/audit-key is not empty: a proof restore never holds an audit signing key. Nothing more was changed."
+  restore_prove_signing_key
+  printf 'fingerprint=%s\nsnapshot=%s\nat=%s\n' "$restore_key_fingerprint" "$restore_key_snapshot" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_key_file)" 600 root:root
+  say "    The keys repository's copy ${restore_key_snapshot:0:8} is the key of the line kept off the server (fingerprint ${restore_key_fingerprint:0:16}…): proved, and never started."
 }
 
 verify_restore_audit_key() {
-  [[ -d "$etc_directory/audit-key" && ! -L "$etc_directory/audit-key" && -z "$(ls -A -- "$etc_directory/audit-key")" ]]
+  [[ -d "$etc_directory/audit-key" && ! -L "$etc_directory/audit-key" && -z "$(ls -A -- "$etc_directory/audit-key")" ]] &&
+    [[ "$(marker_get "$(restore_key_file)" fingerprint)" =~ ^[0-9a-f]{64}$ ]]
 }
 
 # --- Step: restore-anchors (§15 step 6's evidence, read while the share is mounted) ---
@@ -9361,9 +9454,7 @@ act_restore_anchors() {
     12) die "R′ does not open the anchors repository on the share. Check it against record 1; nothing of the restore was started." ;;
     *) die "the anchors repository's copies could not be listed; nothing of the restore was started." ;;
     esac
-    # Each copy's time, then its id; oldest first. Times share the repository's zone.
-    mapfile -t ids < <({ grep -o '"time":"[^"]*"\|"id":"[0-9a-f]\{64\}"' <<<"$listing" || true; } | paste - - |
-      sed -n 's/^"time":"\([^"]*\)"\t"id":"\([0-9a-f]\{64\}\)"$/\1 \2/p' | sort | cut -d ' ' -f 2)
+    mapfile -t ids < <(restore_snapshot_ids <<<"$listing")
   fi
   total=${#ids[@]}
   say "    ${total} copies in the anchors repository, read with R′, one at a time."
@@ -9491,7 +9582,7 @@ restore_now() {
     modules) run_step "$step" "the run's ${#module_pins[@]} module(s), from its module storage, checked by the image's own verifier" act_restore_modules ;;
     tls) run_step "$step" "the run's CA and server certificates, kept (init-tls.sh)" ;;
     secrets) run_step "$step" "the run's credentials and env files, restored, never generated" ;;
-    restore-audit-key) run_step "$step" "no audit signing key: a proof never starts a signer with the live key" ;;
+    restore-audit-key) run_step "$step" "the keys repository's copy of the audit signing key, read with K and proved by its fingerprint; a proof never starts a signer with it" ;;
     compose) run_step "$step" "Compose files, settings, resource limits and labels, and the restore's isolation" ;;
     data-services) run_step "$step" "starting postgres and object storage, empty" ;;
     cluster-isolation) run_step "$step" "connections limited to the installation's database (isolate-cluster.sh)" ;;
@@ -9528,6 +9619,7 @@ restore_isolated() {
   current_step=""
   checked="$(marker_get "$(restore_check_file)" result)"
   write_restore_record proved "checked=${checked}" "anchors=$(marker_get "$(restore_check_file)" anchors)" \
+    "key=$(marker_get "$(restore_key_file)" fingerprint)" \
     "wipe=once the proof is accepted: ekklesia-install discard --instance ${instance}"
   if [[ ! -f "$state_directory/history" ]]; then
     printf 'restore %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$state_directory/history" 600 root:root
@@ -9539,7 +9631,7 @@ restore_isolated() {
   *) words="it agrees with the anchors, which hold nothing of its newest links (an unanchored tail)" ;;
   esac
   say ""
-  say "Run ${restore_chosen[run]} is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; and Doctor reports READY."
+  say "Run ${restore_chosen[run]} is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; the keys repository's copy of its signing key proved by its fingerprint; and Doctor reports READY."
   say "A proof restore never leaves isolation: no outbound network, no mail, no backups, nothing published. Its data is real: once the proof is accepted, wipe it (ekklesia-install discard --instance ${instance}); its record says so."
   say "Proved: run ${restore_chosen[run]}"
 }
@@ -9562,6 +9654,11 @@ restore_mounted() {
   restore_r="$restore_key_value"
   restore_key R′ "the anchors repository's recovery key" 1
   restore_r_prime="$restore_key_value"
+  if ((!restore_plan)) && [[ "$restore_mode" != in-place ]]; then
+    restore_key K "the keys repository's key" 2
+    restore_k="$restore_key_value"
+    restore_key_line
+  fi
   restore_key_value=""
   say "Step 0: choosing the run, read directly from the share with R."
   restore_choose_run
@@ -9572,9 +9669,9 @@ restore_mounted() {
     return 0
   fi
   restore_now
-  # Before anything of the restored installation starts: R and R′ forgotten, what was staged removed,
+  # Before anything of the restored installation starts: R, R′ and K forgotten, what was staged removed,
   # and the share unmounted (§15).
-  restore_r="" restore_r_prime=""
+  restore_r="" restore_r_prime="" restore_k=""
   restore_cleanup
   restore_unmount ||
     die "the backup share could not be unmounted, so nothing of the restore was started. Unmount it, then run the restore again to continue it."
