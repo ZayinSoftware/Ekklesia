@@ -197,7 +197,7 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     }
   });
 
-  it("verifies a release against the release server, never local references or configuration (S2a)", async () => {
+  it("verifies a release from GitHub alone, never local references or configuration (S2a, ADR 0108 §18)", async () => {
     const code = await installerCode();
     for (const setting of [
       "GIT_CONFIG_GLOBAL=/dev/null",
@@ -205,18 +205,32 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
       "GIT_TERMINAL_PROMPT=0",
       "-c credential.helper=",
       "-c http.sslVerify=true",
-      "-c protocol.allow=never -c protocol.https.allow=always",
+      // Git follows the first request's redirect, to any origin, unless told not to.
+      "-c http.followRedirects=false -c protocol.allow=never",
+      "-c protocol.https.allow=always",
     ]) {
       expect(code).toContain(setting);
     }
-    expect(code).toContain('ls-remote "${release_repository}.git"');
-    // The helper runs in the Node image deploy/Dockerfile pins, with no credential and no write access.
-    expect(code).toContain("release-metadata.mjs:/run/release/release-metadata.mjs:ro");
-    expect(code).toMatch(/docker run --rm --network host --read-only --cap-drop ALL/u);
+    // The tag and the release branch, as GitHub's Git holds them; then the history, commits only.
+    expect(code).toContain('release_git "$3" ls-remote "${repository}.git"');
+    expect(code).toContain("--bare --no-tags --single-branch --branch main --filter=tree:0");
+    expect(code).toContain('rev-list --parents -n 1 "${commit}^{commit}"');
+    expect(code).toContain('[[ "$parents" == "${commit} ${base}" ]] || return 3');
+    expect(code).toContain('merge-base --is-ancestor "$base" refs/heads/main');
+    // The release authorization, by the pinned verifier, in the Node image deploy/Dockerfile pins:
+    // unprivileged, with no capability, no credential and the scripts read-only.
+    expect(code).toMatch(
+      /docker run --rm --network "\$RELEASE_HELPER_NETWORK" --read-only --cap-drop ALL \\\n\s+--security-opt no-new-privileges --user 65534:65534/u,
+    );
+    expect(code).toContain('-v "${scripts_directory}:/run/release/scripts:ro"');
+    expect(code).toContain("/run/release/scripts/release-authorization.mjs");
+    // Whether it is a prerelease is the signed manifest's to say, never GitHub's editable flag.
+    expect(code).toContain('release_prerelease="$(field_of "$verified" prerelease)"');
     // Verification, and the comparison with the recorded composition, come before anything is made.
     const install = code.slice(code.indexOf("command_install() {"));
     const verified = install.indexOf("verify_composition");
     expect(verified).toBeGreaterThan(0);
+    expect(install.indexOf("fetch_modules")).toBeGreaterThan(verified);
     expect(install.indexOf("refuse_unintended_upgrade")).toBeGreaterThan(verified);
     expect(install.indexOf("refuse_foreign_directories")).toBeGreaterThan(verified);
     expect(install.indexOf("run_step")).toBeGreaterThan(verified);
@@ -407,6 +421,245 @@ describe("the installer refuses before it needs root", () => {
   });
 });
 
+describe("the installer's releases come from GitHub alone (ADR 0108 §11, §18)", () => {
+  it("accepts a release or module repository only as https://github.com/<owner>/<repository>", async () => {
+    const sha256 = "a".repeat(64);
+    const result = await withInstaller(
+      [
+        'for r in https://github.com/ZayinSoftware/Ekklesia https://github.com/a.b/c_d-e; do valid_github_repository "$r" || echo "refused? $r"; done',
+        'for r in http://github.com/a/b https://github.com/a/b.git https://git.example.org/a/b https://github.com/a https://github.com/a/b/c https://github.com/a/.. https://github.com/./b "https://github.com/a/b " https://github.com:443/a/b https://user@github.com/a/b https://api.github.com/a/b; do valid_github_repository "$r" && echo "accepted? $r"; done',
+        `pin="example 0.1.0 any https://github.com/ZayinSoftware/Signage ${sha256}"`,
+        'valid_module_pin "$pin" || echo "refused? pin"',
+        'valid_module_pin "$pin prerelease" || echo "refused? prerelease pin"',
+        'valid_module_pin "${pin/github.com/git.example.org}" && echo "accepted? another server"',
+        'valid_module_pin "${pin/Signage /Signage.git }" && echo "accepted? .git"',
+        "valid_answer RELEASE_REPOSITORY https://git.example.org/a/b || true",
+        "echo done",
+      ].join("\n"),
+    );
+    expect(result).toEqual({
+      code: 0,
+      output:
+        "RELEASE_REPOSITORY must be a repository on GitHub, https://github.com/<owner>/<repository>: no other release server is trusted.\ndone\n",
+    });
+  });
+
+  it("reports a release helper's refusal as its code and reasons only, never its other output", async () => {
+    const result = await withInstaller(
+      [
+        "refusal_of $'release-authorization: AUTHORIZATION_MISMATCH\\nrelease-authorization: the authorization does not cover example-0.1.2-any.tar.gz'; echo",
+        "refusal_of $'TypeError: boom\\n    at /run/release/scripts/release-authorization.mjs:1:1'; echo",
+        "refusal_of $'release-authorization: RELEASE_NOT_FOUND'; echo",
+      ].join("\n"),
+    );
+    expect(result).toEqual({
+      code: 0,
+      output:
+        "AUTHORIZATION_MISMATCH: the authorization does not cover example-0.1.2-any.tar.gz\nFAILED\nRELEASE_NOT_FOUND\n",
+    });
+  });
+
+  it("ships its release helpers on the host's network, and the verifier with Sigstore's own trust root", async () => {
+    // The installer test changes exactly these two lines in its own copy, and nothing else
+    // (scripts/lib/installer-github.ts): the shipped installer never names a trust root of its own.
+    const source = await installer();
+    expect(source.match(/^readonly RELEASE_HELPER_NETWORK=host$/gmu)).toHaveLength(1);
+    expect(source).not.toContain("custom-trusted-root");
+    const helper = await readFile(
+      path.join(repositoryRoot, "deploy", "scripts", "release-authorization.mjs"),
+      "utf8",
+    );
+    expect(helper).not.toContain("custom-trusted-root");
+    expect(helper.match(/"--format",\s*"json",/gu)).toHaveLength(1);
+    await expect(
+      readFile(path.join(repositoryRoot, "deploy", "scripts", "test-trusted-root.jsonl")),
+    ).rejects.toThrow();
+  });
+
+  it("pins a release identity for every repository in the reviewed module catalog", async () => {
+    const { SIGNERS } = await import("../deploy/scripts/release-authorization.mjs");
+    const firstParty = (
+      await readFile(path.join(repositoryRoot, ".github", "first-party-modules.txt"), "utf8")
+    )
+      .split("\n")
+      .filter((line) => line.trim() !== "" && !line.startsWith("#"));
+    const catalog = (await readFile(path.join(repositoryRoot, "deploy", "module-catalog"), "utf8"))
+      .split("\n")
+      .filter((line) => line.trim() !== "" && !line.startsWith("#"));
+    expect(catalog.length).toBeGreaterThan(0);
+    for (const line of catalog) {
+      const [, repository] = line.split(" ");
+      const name = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/u.exec(repository ?? "")?.[1];
+      expect(name, line).toBeDefined();
+      expect(Object.hasOwn(SIGNERS, name as string), line).toBe(true);
+      expect(firstParty, line).toContain(name);
+    }
+  });
+
+  it("keeps the verifier and its trust state with the installation, once its directories exist", async () => {
+    const code = await installerCode();
+    const directories = code.slice(code.indexOf("    directories)"));
+    expect(directories.indexOf("keep_release_verification")).toBeGreaterThan(
+      directories.indexOf("claim_hostnames"),
+    );
+    const keep = code.slice(
+      code.indexOf("keep_release_verification() {"),
+      code.indexOf("release_check() {"),
+    );
+    expect(keep).toContain('install -d -m 700 -o root -g root -- "$kept"');
+    expect(keep).toContain('chown -R --no-dereference 65534:65534 -- "$kept/.${part}.incoming"');
+    expect(keep).toContain('mv -T -- "$kept/.${part}.incoming" "$kept/$part"');
+  });
+});
+
+describe("a first install's checkout: verify-release, from main (ADR 0108 §18)", () => {
+  it("needs a release and a new directory, and takes no instance", async () => {
+    for (const args of [
+      ["verify-release"],
+      ["verify-release", "--release", "0.2.11"],
+      ["verify-release", "--into", "/tmp/never"],
+      ["verify-release", "--release", "0.2.11", "--into", "/tmp/never", "--instance", "main"],
+      ["install", "--release", "0.2.11"],
+      ["install", "--into", "/tmp/never"],
+    ]) {
+      const { code, output } = await run(args);
+      expect(code, args.join(" ")).toBe(64);
+      expect(output).toContain(
+        "ekklesia-install verify-release --release VERSION --into DIRECTORY",
+      );
+    }
+  });
+
+  it("verifies before anything of the release is on the host, and checks out only the commit it verified", async () => {
+    const code = await installerCode();
+    const command = code.slice(
+      code.indexOf("command_verify_release() {"),
+      code.indexOf("\n}\n", code.indexOf("command_verify_release() {")),
+    );
+    const verified = command.indexOf("verify_release_on_github");
+    const cloned = command.indexOf("clone --quiet --no-checkout --single-branch");
+    expect(verified).toBeGreaterThan(0);
+    expect(cloned).toBeGreaterThan(verified);
+    expect(command.indexOf("take_lock")).toBeLessThan(verified);
+    // The clone's commit is compared with the verified one before any of its files is written.
+    const compared = command.indexOf('[[ "$head" == "$source_revision" ]]');
+    expect(compared).toBeGreaterThan(cloned);
+    expect(command.indexOf('checkout --quiet --detach "$source_revision"')).toBeGreaterThan(
+      compared,
+    );
+    expect(command.indexOf('mv -T -- "$incoming/checkout" "$verify_into"')).toBeGreaterThan(
+      compared,
+    );
+    // It says the release verified only once the checkout is in place.
+    expect(command.indexOf('say "$release_verified"')).toBeGreaterThan(
+      command.indexOf('mv -T -- "$incoming/checkout" "$verify_into"'),
+    );
+    // It reads and keeps nothing of an installation.
+    expect(command).not.toContain("keep_release_verification");
+    expect(command).not.toContain("resolve_instance");
+    expect(code).toContain('if [[ "$verify_only" != 1 && ( -e "$(verification_marker)"');
+    // Its lock and working directory can be no installation's: an instance name has no underscore.
+    expect(command).toContain("instance=verify_release");
+    // An unfinished checkout is removed however the run ends.
+    expect(code.slice(code.indexOf("remove_run_files() {"))).toContain(
+      'if [[ -n "$verify_incoming" && -d "$verify_incoming" ]]; then rm -rf -- "$verify_incoming"; fi',
+    );
+  });
+});
+
+describe("what a verified release is said to be", () => {
+  it("says it for a full release and a prerelease alike, under the installer's own errexit", async () => {
+    for (const [prerelease, verifyOnly, expected] of [
+      [
+        "false",
+        "0",
+        "tag, release branch and checkout name commit c0ffee, whose only parent, ba5e, is in main's history.",
+      ],
+      ["true", "0", "is in main's history; a prerelease."],
+      ["false", "1", "its manifest, tag and release branch name commit c0ffee"],
+    ] as const) {
+      const { code, output } = await withInstaller(
+        [
+          "set -Eeuo pipefail",
+          `release_version=1.2.3 source_revision=c0ffee release_base=ba5e release_prerelease=${prerelease} verify_only=${verifyOnly}`,
+          'release_verified="$(verified_summary ZayinSoftware/Ekklesia 42)"',
+          'printf "%s\\n" "$release_verified" "AFTER"',
+        ].join("\n"),
+      );
+      expect(code, `prerelease=${prerelease}`).toBe(0);
+      expect(output).toContain(
+        "Release 1.2.3 verified: its release authorization was signed by ZayinSoftware/Ekklesia's release workflow on main (run 42)",
+      );
+      expect(output).toContain(expected);
+      expect(output).toContain("AFTER");
+    }
+  });
+});
+
+describe("the kept release verifier and trust state fail closed (ADR 0108 §18)", () => {
+  const setup = [
+    'etc_root="$WORK/etc" state_root="$WORK/state" instance=t',
+    'etc_directory="$etc_root/t" state_directory="$state_root/t"',
+    'mkdir -p "$etc_directory" "$state_directory/release-verification/verifier" "$state_directory/release-verification/trust"',
+    'checkout="$WORK/no-checkout"',
+  ].join("\n");
+
+  it("refuses, before any helper runs, once kept trust state is missing or unsafe", async () => {
+    for (const [damage, problem] of [
+      ['rm -rf "$state_directory/release-verification"', "are missing"],
+      [
+        'mv "$state_directory/release-verification/trust" "$WORK/elsewhere" && ln -s "$WORK/elsewhere" "$state_directory/release-verification/trust"',
+        "hold a symbolic link as trust",
+      ],
+      [
+        'mv "$state_directory/release-verification" "$WORK/elsewhere" && ln -s "$WORK/elsewhere" "$state_directory/release-verification"',
+        "are reached through a symbolic link",
+      ],
+      ['rmdir "$state_directory/release-verification/verifier"', "have no verifier"],
+    ] as const) {
+      const { code, output } = await withInstaller(
+        `${setup}\nverify_only=0\necho kept=now >"$etc_directory/release-verification"\n${damage}\nrelease_verifier\necho HELPER-STEP-RAN`,
+      );
+      expect(code, damage).toBe(1);
+      expect(output).toContain("this installation's kept release verifier and trust state (");
+      expect(output).toContain(`/state/t/release-verification) ${problem}.`);
+      expect(output).toContain("A run never starts them again by itself");
+      expect(output).not.toContain("HELPER-STEP-RAN");
+    }
+  });
+
+  it("refuses kept trust state that is not root's and the helpers' own, mode 700", async () => {
+    const { code, output } = await withInstaller(
+      `${setup}\nchmod 700 "$state_directory/release-verification"\nverify_only=0\necho kept=now >"$etc_directory/release-verification"\nrelease_verifier`,
+    );
+    expect(code).toBe(1);
+    // Root's directory, holding the helpers' user's: a test run as anyone else is neither.
+    expect(output).toMatch(/with another owner or mode than/u);
+  });
+
+  it("starts this run's own, and never reads kept state, while nothing is recorded or for verify-release", async () => {
+    const code = await installerCode();
+    const verifier = code.slice(
+      code.indexOf("release_verifier() {"),
+      code.indexOf("keep_release_verification() {"),
+    );
+    expect(verifier).toMatch(
+      /else\s+verifier_directory="\$\(helper_directory verifier\)"\s+trust_directory="\$\(helper_directory trust\)"/u,
+    );
+    // The record is written last, once both parts are in place and checked.
+    const keep = code.slice(
+      code.indexOf("keep_release_verification() {"),
+      code.indexOf("release_check() {"),
+    );
+    expect(keep.indexOf('write_file "$(verification_marker)" 600 root:root')).toBeGreaterThan(
+      keep.indexOf('problem="$(kept_verification_problem "$kept")"'),
+    );
+    expect(keep.indexOf('problem="$(kept_verification_problem "$kept")"')).toBeGreaterThan(
+      keep.lastIndexOf('mv -T -- "$kept/.${part}.incoming" "$kept/$part"'),
+    );
+  });
+});
+
 describe("the installer's first use (ADR 0102 §8, S2b)", () => {
   it("gives the operator's input to the initial-owner command alone, and never reads a password itself", async () => {
     const code = await installerCode();
@@ -436,14 +689,15 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     }
   });
 
-  it("installs modules right after the image, and the owner only after Doctor", async () => {
+  it("installs modules right after the image, the owner only after Doctor, and publishes last", async () => {
     const code = await installerCode();
     const steps =
       /readonly STEPS=\(([^)]*)\)/u.exec(code)?.[1]?.split(/\s+/u).filter(Boolean) ?? [];
     expect(steps.indexOf("modules")).toBe(steps.indexOf("image") + 1);
     expect(steps.indexOf("modules")).toBeLessThan(steps.indexOf("migrations"));
-    expect(steps.at(-2)).toBe("doctor");
-    expect(steps.at(-1)).toBe("owner");
+    // Doctor, then the owner, then publish (ADR 0109 §12, ADR 0113 §1): nothing is published before
+    // the owner exists.
+    expect(steps.slice(-3)).toEqual(["doctor", "owner", "publish"]);
     // Doctor's step stops the run when a required check fails, so the owner step is never reached.
     expect(code).toContain(
       'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}).',

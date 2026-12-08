@@ -1,8 +1,13 @@
-import { readFile } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { AUTHORIZATION_PREDICATE_TYPE } from "../deploy/scripts/release-authorization.mjs";
+import {
+  AUTHORIZATION_PREDICATE_TYPE,
+  parseCommandLine,
+} from "../deploy/scripts/release-authorization.mjs";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
@@ -52,6 +57,31 @@ const APP_TOKEN = "${{ steps.app.outputs.token }}";
 const CREATE_APP_TOKEN = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc";
 const ATTEST = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6";
 const BUNDLE = "release-authorized/ekklesia-release-authorization.sigstore.json";
+const AUTHORIZATION_CLI = "deploy/scripts/release-authorization.mjs";
+
+/**
+ * The arguments a step's script gives `node`, each call's in order: the script runs in bash as a job
+ * runs it, in `cwd`, with a stand-in `node` that only records them.
+ */
+async function nodeCalls(script: string, cwd: string, env: Record<string, string>) {
+  const capture = await mkdtemp(path.join(tmpdir(), "release-node-calls-"));
+  try {
+    const shim = `calls=0\nnode() { calls=$((calls + 1)); printf '%s\\0' "$@" >"$CAPTURE/$calls"; }\n`;
+    execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", shim + script], {
+      cwd,
+      env: { PATH: process.env.PATH ?? "", CAPTURE: capture, ...env },
+      stdio: "pipe",
+    });
+    const calls = (await readdir(capture)).sort((a, b) => Number(a) - Number(b));
+    return await Promise.all(
+      calls.map(async (call) =>
+        (await readFile(path.join(capture, call), "utf8")).split("\0").slice(0, -1),
+      ),
+    );
+  } finally {
+    await rm(capture, { force: true, recursive: true });
+  }
+}
 
 describe("who can start a release, and from where", () => {
   it("is started only by hand: no pull request, push, schedule, or other workflow", async () => {
@@ -542,6 +572,70 @@ describe("the order that keeps a release consistent", () => {
     expect(authorize.outputs).toEqual({
       authorization_sha256: "${{ steps.authorized.outputs.authorization_sha256 }}",
     });
+  });
+
+  it("gives the release authorization's command line only commands it accepts, and verifies with the archive it acquired (ADR 0108 §18)", async () => {
+    // Every step that runs the release authorization's command line runs here as its job runs it,
+    // and that file's own parser reads what it gives. The real command line then runs each `verify`
+    // as given: it must get past its arguments to reading the release. So a command that file no
+    // longer accepts fails here, on whichever tree is tested, and never first in a release.
+    const root = await mkdtemp(path.join(tmpdir(), "release-cli-"));
+    try {
+      const runnerTemp = path.join(root, "runner-temp");
+      const work = path.join(root, "work");
+      const packages = path.join(work, "release-prepared/package-train/contracts");
+      await mkdir(packages, { recursive: true });
+      await mkdir(path.join(runnerTemp, "release-files"), { recursive: true });
+      await writeFile(path.join(packages, "ekklesia-contracts-0.2.11.tgz"), "");
+      await writeFile(path.join(runnerTemp, "release-files/SHA256SUMS"), "");
+      const env = {
+        GITHUB_OUTPUT: path.join(root, "output"),
+        GITHUB_REPOSITORY: "ZayinSoftware/Ekklesia",
+        GITHUB_STEP_SUMMARY: path.join(root, "summary"),
+        RUNNER_TEMP: runnerTemp,
+        TRAIN_VERSION: "0.2.11",
+      };
+      let verified = 0;
+      for (const [name, job] of Object.entries((await workflow()).jobs)) {
+        const acquired: string[] = [];
+        for (const step of job.steps) {
+          if (!step.run?.includes(AUTHORIZATION_CLI)) continue;
+          const where = `${name}: ${step.name}`;
+          const calls = await nodeCalls(step.run, work, env);
+          expect(calls.length, where).toBeGreaterThan(0);
+          for (const [script, ...argv] of calls) {
+            expect(script, where).toBe(AUTHORIZATION_CLI);
+            const line = parseCommandLine(argv);
+            if (line.command === "acquire") {
+              acquired.push(line.archive);
+              continue;
+            }
+            // `ensure` and `release` are an installer's commands; the release workflow only verifies.
+            expect(line.command, where).toBe("verify");
+            if (line.command !== "verify") continue;
+            // The archive it verifies with is the one an earlier step of the job acquired.
+            expect(acquired, where).toContain(line.options.verifierArchive);
+            const run = spawnSync(
+              process.execPath,
+              [path.join(repositoryRoot, AUTHORIZATION_CLI), ...argv],
+              {
+                cwd: work,
+                encoding: "utf8",
+                env: { PATH: process.env.PATH ?? "" },
+              },
+            );
+            expect(run.status, where).toBe(1);
+            expect(run.stderr.split("\n")[0], where).toBe(
+              "release-authorization: MANIFEST_MISSING",
+            );
+            verified += 1;
+          }
+        }
+      }
+      expect(verified).toBeGreaterThan(0);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it("keeps the authorization beyond Write's reach before anything moves, then publishes exactly what it covers", async () => {

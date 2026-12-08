@@ -1094,6 +1094,34 @@ describe("the release commit", () => {
     const two = await makeReleaseCommit(env(), await plan(), await out());
     expect(two.tree).toBe(one.tree);
   });
+
+  it("is made and checked without Git's shared worktree list, which another run in the checkout may delete (#155)", async () => {
+    // `git worktree remove` deletes `.git/worktrees` once it is empty, even while another run's
+    // `worktree add` is creating its entry there. With a file in its place no worktree can be added
+    // at all, so this passes only if making and checking the commit needs none.
+    const gitDir = await runGit(repository.checkout, ["rev-parse", "--absolute-git-dir"]);
+    await rm(path.join(gitDir, "worktrees"), { force: true, recursive: true });
+    await writeFile(path.join(gitDir, "worktrees"), "not a directory\n");
+    const head = await runGit(repository.checkout, ["rev-parse", "HEAD"]);
+    const result = await makeReleaseCommit(env(), await plan(), await out());
+    expect(result).toMatchObject({ created: true, parent: repository.main, source: "edit" });
+    expect(
+      await releaseCommitProblems(env(), result.commit, "0.2.11", { ancestorOf: repository.main }),
+    ).toEqual([]);
+    // The checkout's own index, files and HEAD are untouched.
+    expect(await runGit(repository.checkout, ["status", "--porcelain"])).toBe("");
+    expect(await runGit(repository.checkout, ["rev-parse", "HEAD"])).toBe(head);
+  });
+
+  it("is checked by many runs at once in one checkout", async () => {
+    const { commit } = await makeReleaseCommit(env(), await plan(), await out());
+    const checks = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        releaseCommitProblems(env(), commit, "0.2.11", { ancestorOf: repository.main }),
+      ),
+    );
+    expect(checks).toEqual(Array.from({ length: 8 }, () => []));
+  });
 });
 
 describe("a new minor line: a reviewed change moves main's development line, the workflow releases it", () => {
