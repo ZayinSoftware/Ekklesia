@@ -6542,7 +6542,8 @@ verify_backup_recovery() {
 # backup_recovery_status: the recovery keys and the signing key's backup, as status shows them, and
 # any key in a repository the record doesn't name.
 backup_recovery_status() {
-  local repository id named
+  local repository id named own
+  local -a ids
   [[ -f "$(backup_repositories_file)" ]] || return 0
   if [[ -f "$(backup_recovery_progress_file)" ]]; then
     say "  recovery            INTERRUPTED after the records of $(recovery_progress made) were confirmed; run the installer at a terminal"
@@ -6556,12 +6557,16 @@ backup_recovery_status() {
       say "  signing key         CHANGED since its backup in the keys repository"
     fi
   fi
+  # Listed first, then compared: a client run reads its caller's standard input (Compose attaches it to
+  # the container), so none runs inside a loop reading one, which it would empty after the first key.
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     named=" $(recorded_recovery "${repository}-key") "
-    while IFS= read -r id; do
-      [[ -n "$id" && "$id" != "$(repository_unattended_key "$repository")" && "$named" != *" ${id} "* ]] || continue
+    own="$(repository_unattended_key "$repository")"
+    mapfile -t ids <<<"$(repository_keys "$repository")"
+    for id in "${ids[@]}"; do
+      [[ -n "$id" && "$id" != "$own" && "$named" != *" ${id} "* ]] || continue
       say "  $(printf '%-19s' "$repository") a key the record does not name: ${id:0:8}. Removing it is attended maintenance."
-    done <<<"$(repository_keys "$repository")"
+    done
   done
 }
 
