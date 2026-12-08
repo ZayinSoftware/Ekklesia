@@ -1,0 +1,395 @@
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  INSTALLATION,
+  Installation,
+  removeScratch,
+  repositoryRoot,
+} from "./backup-test-support.js";
+
+/**
+ * A takeover restore (ADR 0102 §15; slice S8-4b1), each of the installer's own functions run with
+ * Docker, Compose and restic stubbed and the real openssl: the old host's fencing confirmed before
+ * anything is made; the installation's own host names; the keys repository's copy of the signing key
+ * restored, once proved the line's, as create-audit-key.sh leaves a key; the audit worker keeping it in
+ * isolation; the restore verified and left isolated; and an install run alone taking it over, leaving
+ * isolation. Backups after a takeover are slice S8-4b2.
+ */
+
+afterAll(removeScratch);
+
+const RUN = "20261207T023005Z-3c3c3c3c";
+const K = "KKKKKLLLLLMMMMMNNNNNOOOOOPPPPPQQQQQRRRRR";
+const COPY = "b2".repeat(32);
+
+function signingKey(): { pem: string; fingerprint: string; publicKey: string } {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const raw = publicKey.export({ format: "der", type: "spki" }).subarray(12);
+  return {
+    pem: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+    fingerprint: createHash("sha256").update(raw).digest("hex"),
+    publicKey: raw.toString("base64"),
+  };
+}
+
+const LIVE = signingKey();
+const OTHER = signingKey();
+
+/** The new instance, `restored`, a takeover of the run, K and the line held; restic stubbed. */
+function target(line: string = LIVE.fingerprint): string {
+  return [
+    'instance=restored; project=ekklesia-restored; etc_directory="$WORK/new/etc/restored"',
+    'state_directory="$WORK/new/state/restored"; restore_mode=takeover',
+    `restore_chosen[run]=${RUN}; restore_k=${K}; answers[RESTORE_COMPUTER]=church-server`,
+    `restore_line_fingerprint=${line}; restore_line_public=""`,
+    'mkdir -p "$etc_directory/audit-key" "$state_directory/steps" "$state_directory/logs"',
+    'chmod 700 "$etc_directory/audit-key"',
+    // What chown would have given the image's user reads as the image's user's.
+    'stat() { if [[ "$1 $2" == "-c %u %a" ]]; then command stat -c "1000 %a" "${@:3}"; else command stat "$@"; fi; }',
+    'restore_restic() { local key="$1" repository="$2"; shift 2; printf "%s %s\\n" "$repository" "$*" >>"$WORK/restic-calls";',
+    `  [[ "$key" == "${K}" ]] || return 12`,
+    '  case "$1" in snapshots) cat "$WORK/keys-snapshots.json" ;; dump) cat "$WORK/keys/$2.pem" ;; esac; }',
+  ].join("\n");
+}
+
+async function keysRepository(installation: Installation, pem: string): Promise<void> {
+  const repository = path.join(
+    installation.work,
+    "state-root/.restore/restored/ekklesia-backups/church-server-keys/ekklesia",
+  );
+  await mkdir(repository, { recursive: true });
+  await writeFile(path.join(repository, "config"), "encrypted\n");
+  await mkdir(path.join(installation.work, "keys"), { recursive: true });
+  await writeFile(path.join(installation.work, "keys", `${COPY}.pem`), pem);
+  await writeFile(
+    path.join(installation.work, "keys-snapshots.json"),
+    `${JSON.stringify([{ time: "2026-12-01T02:00:00.1+00:00", tags: ["signing-key"], id: COPY }])}\n`,
+  );
+}
+
+async function recorded(installation: Installation, lines: string): Promise<void> {
+  await mkdir(path.join(installation.work, "new/state/restored/steps"), { recursive: true });
+  await writeFile(
+    path.join(installation.work, "new/state/restored/restore"),
+    `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\n${lines}`,
+  );
+}
+
+const VERIFIED = `result=verified\nat=2026-12-08T04:00:00Z\nchecked=expected-truncation\nanchors=7\nkey=${LIVE.fingerprint}\n`;
+
+describe("takeover: the old host fenced first", () => {
+  it("shows what fencing is and goes on only when the instance's name is typed", async () => {
+    for (const [typed, code] of [
+      ["restored", 0],
+      ["yes", 1],
+      ["", 1],
+    ] as const) {
+      const installation = await Installation.create();
+      const result = await installation.run(
+        [
+          "instance=restored",
+          'exec {recovery_terminal}>"$recovery_terminal_path"',
+          "restore_confirm_fenced && echo CONFIRMED",
+        ].join("\n"),
+        { typed: [typed] },
+      );
+      expect(result.code, typed).toBe(code);
+      const terminal = (await installation.read("terminal")) ?? "";
+      expect(terminal).toContain("the share account's password changed on the storage server");
+      expect(terminal).toContain("every connection the old host holds to the share ended");
+      expect(terminal).toContain(
+        "Type the instance's name, restored, to confirm the old host is fenced:",
+      );
+      if (code === 0) {
+        expect(result.output).toContain("CONFIRMED");
+      } else {
+        expect(result.output).toContain(
+          "the old host's fencing was not confirmed (the name typed is not restored); nothing was changed.",
+        );
+      }
+    }
+  });
+});
+
+describe("takeover: the installation's own host names", () => {
+  async function names(
+    mode: string,
+    hostname: string,
+    storage: string,
+  ): Promise<{ code: number | null; output: string }> {
+    const installation = await Installation.create();
+    await mkdir(path.join(installation.work, "run/env"), { recursive: true });
+    await writeFile(
+      path.join(installation.work, "run/env/ekklesia.env"),
+      "EKKLESIA_IDENTITY_BASE_URL=https://www.example.org\nS3_DELIVERY_ENDPOINT=https://files.example.org\n",
+    );
+    return installation.run(
+      [
+        `restore_mode=${mode}; restore_chosen[run]=${RUN}`,
+        `answers[HOSTNAME]=${hostname}; answers[STORAGE_HOSTNAME]=${storage}`,
+        'restore_host_names "$WORK/run" && echo NAMES-TAKEN',
+      ].join("\n"),
+    );
+  }
+
+  it("keeps the run's names in a takeover, and refuses others", async () => {
+    let result = await names("takeover", "WWW.example.org", "files.example.org");
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("NAMES-TAKEN");
+    for (const [hostname, storage] of [
+      ["proof.example.org", "files.example.org"],
+      ["www.example.org", "storage.proof.example.org"],
+    ]) {
+      result = await names("takeover", hostname as string, storage as string);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(
+        `a takeover keeps the installation's own host names: HOSTNAME and STORAGE_HOSTNAME must be run ${RUN}'s (www.example.org and files.example.org).`,
+      );
+    }
+  });
+
+  it("still refuses the live names for a proof", async () => {
+    let result = await names("proof", "proof.example.org", "storage.proof.example.org");
+    expect(result.code, result.output).toBe(0);
+    result = await names("proof", "www.example.org", "storage.proof.example.org");
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "a proof restore never uses the live installation's host names",
+    );
+  });
+});
+
+describe("takeover: the signing key restored (§15 step 4)", () => {
+  it("writes the keys repository's copy as create-audit-key.sh leaves a key, once proved the line's", async () => {
+    const installation = await Installation.create();
+    await keysRepository(installation, LIVE.pem);
+    const result = await installation.run(
+      [target(), "act_restore_audit_key && verify_restore_audit_key && echo RESTORED"].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("RESTORED");
+    expect(result.output).toContain(
+      `The keys repository's copy b2b2b2b2 is the key of the line kept off the server (fingerprint ${LIVE.fingerprint.slice(0, 16)}…): restored, for this installation's audit worker.`,
+    );
+    expect(await installation.read("new/etc/restored/audit-key/signing-key.pem")).toBe(LIVE.pem);
+    expect(await installation.mode("new/etc/restored/audit-key/signing-key.pem")).toBe("600");
+    expect(await installation.mode("new/etc/restored/audit-key")).toBe("700");
+    expect(await readdir(path.join(installation.work, "new/etc/restored/audit-key"))).toEqual([
+      "signing-key.pem",
+    ]);
+    expect(await installation.read("new/state/restored/restore-key")).toMatch(
+      new RegExp(`^fingerprint=${LIVE.fingerprint}\\nsnapshot=${COPY}\\nat=\\S+Z\\n$`, "u"),
+    );
+    expect(result.output).not.toContain(LIVE.pem.split("\n")[1]);
+  });
+
+  it("keeps no part of a copy that is not the line's key, nor of one that is no key", async () => {
+    for (const [pem, refusal] of [
+      [
+        OTHER.pem,
+        `the keys repository's audit signing key (copy b2b2b2b2) has fingerprint ${OTHER.fingerprint}, not ${LIVE.fingerprint}, the one in the line typed.`,
+      ],
+      [
+        "not a key\n",
+        "the keys repository's copy b2b2b2b2 could not be read as an Ed25519 signing key",
+      ],
+    ] as const) {
+      const installation = await Installation.create();
+      await keysRepository(installation, pem);
+      const result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(refusal);
+      expect(await readdir(path.join(installation.work, "new/etc/restored/audit-key"))).toEqual([]);
+      expect(await installation.exists("new/state/restored/restore-key")).toBe(false);
+    }
+  });
+
+  it("keeps a key an interrupted run restored only while it is the line's, and refuses anything else there", async () => {
+    let installation = await Installation.create();
+    await keysRepository(installation, LIVE.pem);
+    await writeFile(
+      path.join(installation.work, "new/etc/restored/audit-key/signing-key.pem"),
+      LIVE.pem,
+    ).catch(async () => {
+      await mkdir(path.join(installation.work, "new/etc/restored/audit-key"), { recursive: true });
+      await writeFile(
+        path.join(installation.work, "new/etc/restored/audit-key/signing-key.pem"),
+        LIVE.pem,
+      );
+    });
+    await mkdir(path.join(installation.work, "new/state/restored"), { recursive: true });
+    await writeFile(
+      path.join(installation.work, "new/state/restored/restore-key"),
+      `fingerprint=${LIVE.fingerprint}\nsnapshot=${COPY}\nat=2026-12-08T03:00:00Z\n`,
+    );
+    let result = await installation.run(
+      [target(), "act_restore_audit_key && echo KEPT"].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("KEPT");
+    expect(await installation.exists("restic-calls")).toBe(false);
+
+    result = await installation.run(
+      [target(OTHER.fingerprint), "act_restore_audit_key"].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("holds a signing key that is not the one of the line typed");
+
+    installation = await Installation.create();
+    await keysRepository(installation, LIVE.pem);
+    await mkdir(path.join(installation.work, "new/etc/restored/audit-key"), { recursive: true });
+    await writeFile(path.join(installation.work, "new/etc/restored/audit-key/notes"), "x\n");
+    result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("holds files a takeover did not put there");
+  });
+
+  it("runs the audit worker with its key in isolation: only a proof's overlay takes it away", async () => {
+    const installation = await Installation.create();
+    const result = await installation.run([target(), "isolation_content"].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).not.toContain("EKKLESIA_AUDIT_SIGNING_KEY_FILE");
+    expect(result.output).toContain("networks:\n  egress:\n    internal: true\n");
+  });
+});
+
+describe("takeover: verified isolated, then taken over by an install run", () => {
+  it("records a verified takeover, isolated until an install run takes it over", async () => {
+    const installation = await Installation.create();
+    await recorded(installation, "result=in-progress\nat=2026-12-08T03:00:00Z\n");
+    await writeFile(
+      path.join(installation.work, "new/state/restored/restore-check"),
+      "result=expected-truncation\nanchors=7\ngaps=2\nat=2026-12-08T03:10:00Z\n",
+    );
+    await writeFile(
+      path.join(installation.work, "new/state/restored/restore-key"),
+      `fingerprint=${LIVE.fingerprint}\nsnapshot=${COPY}\nat=2026-12-08T03:01:00Z\n`,
+    );
+    const STUBS = [
+      'run_step() { echo "STEP $1"; }',
+      "inspect_and_report_storage_encryption() { :; }; write_record() { :; }",
+      "storage_encryption_rendered() { :; }; rendered_value() { echo not-confirmed; }",
+      'storage_inspection_file() { printf "%s/inspection" "$WORK"; }; echo "format 2026-12-08T03:11:00Z" >"$WORK/inspection"',
+    ].join("\n");
+    const result = await installation.run([target(), STUBS, "restore_isolated"].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "It stays isolated until you take it over: ekklesia-install install --answers <file>",
+    );
+    expect(result.output).toContain(`Verified: run ${RUN}`);
+    expect(result.output).not.toContain("Proved:");
+    expect(await installation.read("new/state/restored/restore")).toMatch(
+      new RegExp(
+        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\nresult=verified\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
+        "u",
+      ),
+    );
+  });
+
+  it("is taken over by install alone; configure waits, and a taken-over instance is any installation", async () => {
+    const installation = await Installation.create();
+    await recorded(installation, VERIFIED);
+    let result = await installation.run(
+      [
+        target(),
+        `install_id=${INSTALLATION}`,
+        "refuse_restored_instance install && echo INSTALL-TAKES-IT",
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("INSTALL-TAKES-IT");
+    result = await installation.run(
+      [target(), `install_id=${INSTALLATION}`, "refuse_restored_instance"].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `instance restored is a takeover of run ${RUN}, verified and still isolated: ekklesia-install install --answers <file> takes it over, leaving isolation.`,
+    );
+    result = await installation.run([target(), "restore_status"].join("\n"));
+    expect(result.output).toContain(
+      `Restore:       takeover restore of run ${RUN}: verified 2026-12-08T04:00:00Z, checked expected-truncation against 7 anchors copies, the signing key restored (fingerprint ${LIVE.fingerprint.slice(0, 16)}…); isolated until an install run takes it over`,
+    );
+
+    await recorded(
+      installation,
+      `result=taken-over\nat=2026-12-08T05:00:00Z\nchecked=expected-truncation\nanchors=7\nkey=${LIVE.fingerprint}\n`,
+    );
+    for (const command of ["refuse_restored_instance install", "refuse_restored_instance"]) {
+      result = await installation.run(
+        [target(), `install_id=${INSTALLATION}`, `${command} && echo ANY-INSTALLATION`].join("\n"),
+      );
+      expect(result.code, result.output).toBe(0);
+      expect(result.output).toContain("ANY-INSTALLATION");
+    }
+    result = await installation.run([target(), "restore_status"].join("\n"));
+    expect(result.output).toContain(
+      `Restore:       takeover restore of run ${RUN}: taken over 2026-12-08T05:00:00Z, checked expected-truncation against 7 anchors copies; the live installation`,
+    );
+    result = await installation.run(
+      [
+        target(),
+        `installation_id() { printf '%s' ${INSTALLATION}; }; list_project_resources() { :; }`,
+        'restore_run=""',
+        "restore_target_check",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `instance restored was already restored from run ${RUN}; it is never restored again.`,
+    );
+  });
+
+  it("leaves isolation: stops everything isolated, removes the overlay from every later command, and records the takeover", async () => {
+    const installation = await Installation.create();
+    await recorded(installation, VERIFIED);
+    await mkdir(path.join(installation.work, "new/etc/restored"), { recursive: true });
+    await writeFile(
+      path.join(installation.work, "new/etc/restored/isolation.yaml"),
+      "networks: {}\n",
+    );
+    const result = await installation.run(
+      [
+        target(),
+        'compose_args=(--project-name ekklesia-restored --file "$WORK/compose.yaml"); add_isolation_overlay',
+        'compose_args+=(--file "$WORK/backup.yaml")',
+        'compose() { echo "COMPOSE $* [${compose_args[*]##*/}]" >>"$WORK/compose-calls"; }',
+        "restore_leave_isolation",
+        'echo "ARGS ${compose_args[*]}"',
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `Taking over: instance restored, restored from run ${RUN} and verified isolated, leaves isolation and becomes the live installation.`,
+    );
+    expect(await installation.lines("compose-calls")).toEqual([
+      "COMPOSE down --remove-orphans [--project-name ekklesia-restored --file compose.yaml --file isolation.yaml --file backup.yaml]",
+    ]);
+    expect(result.output).toContain(
+      `ARGS --project-name ekklesia-restored --file ${installation.work}/compose.yaml --file ${installation.work}/backup.yaml`,
+    );
+    expect(await installation.exists("new/etc/restored/isolation.yaml")).toBe(false);
+    expect(await installation.read("new/state/restored/restore")).toMatch(
+      new RegExp(
+        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\nresult=taken-over\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
+        "u",
+      ),
+    );
+  });
+
+  it("leaves isolation where install runs it: after every refusal, before any step", async () => {
+    const source = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
+    const install = source.slice(
+      source.indexOf("command_install() {"),
+      source.indexOf("\n}\n", source.indexOf("command_install() {")),
+    );
+    const leaving = install.indexOf("restore_leave_isolation");
+    expect(install.indexOf("refuse_restored_instance install")).toBeGreaterThan(0);
+    expect(leaving).toBeGreaterThan(install.indexOf("refuse_interrupted_configure"));
+    expect(leaving).toBeLessThan(install.indexOf('for step in "${STEPS[@]}"'));
+    expect(install.slice(leaving - 120, leaving)).toContain(
+      '"$(recorded_restore result)" == verified',
+    );
+  });
+});
