@@ -71,15 +71,20 @@
 #      left unmounted first; R and R′ typed; the newest complete run chosen from the share directly,
 #      two newer runs that are not complete passed over with why, and refused when --run names one;
 #      R′ in place of R refused; and the share unmounted, nothing of the new instance made.
-#  14. a proof restore's steps 1 to 6 (ADR 0102 §15, slice S8-2b), with the backup service still
-#      stopped: section 10's quiesced run made a new instance beside the one it was taken from, from
-#      the share alone, by the real command. Interrupted before its objects, it is refused by install
-#      and continued by running it again, from the same run, verifying every step it had finished. Its
+#  14. a proof restore (ADR 0102 §15, slices S8-2b and S8-3), with the backup service still stopped:
+#      section 10's quiesced run made a new instance beside the one it was taken from, from the share
+#      alone, by the real command. Interrupted before its objects, it is refused by install and
+#      continued by running it again, from the same run, verifying every step it had finished. Its
 #      credentials and trust are the run's, its host names its own; its database has the same
 #      migration history; its object storage holds every object the run holds, read back through its
-#      own identity; its module storage and records are the run's; its migration plan is empty; nothing
-#      of it but its data services runs; it leaves no staged file and no mount, and R and R′ reach no
-#      output; and it is never restored twice, nor installed, until it leaves isolation (slice S8-3).
+#      own identity; its module storage and records are the run's; its migration plan is empty. Every
+#      anchors copy is read with R′, the share unmounted, and its audit history, checked against all of
+#      them before anything starts, is the expected truncation section 12 made, each gap acknowledged
+#      in its audit service; then it starts isolated, every network internal and no port published,
+#      its API reaching nothing off the host and its audit worker without a key; Doctor reports READY;
+#      it is recorded as proved, and R and R′ reach no output. It is never restored twice, nor
+#      installed; and discard removes it, Accounts and all, leaving the installation it was taken from
+#      untouched.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -1003,7 +1008,7 @@ restore_started="$(date +%s)"
 output="$(EKKLESIA_INSTALL_FAULT=restore-objects:before restore)" && fail "the interrupted restore did not stop: ${output}"
 grep -qx 'result=in-progress' "$restored_record" && grep -qx "run=${quiesced_run}" "$restored_record" &&
   grep -qx 'mode=proof' "$restored_record" || fail "the interrupted restore is not recorded as in progress: $(cat "$restored_record" 2>&1)"
-[[ "$output" == *"==> [11/14] restore-database: run ${quiesced_run}'s database, as the owner role; then the roles again"* ]] ||
+[[ "$output" == *"==> [12/19] restore-database: run ${quiesced_run}'s database, as the owner role; then the roles again"* ]] ||
   fail "the interrupted restore did not restore the database first: ${output}"
 output="$(bash "$installer" install --answers "$work/restore.answers" 2>&1)" && fail "install took an instance being restored."
 [[ "$output" == *"instance restored is being restored from run ${quiesced_run}, and that restore was interrupted"* ]] ||
@@ -1014,18 +1019,43 @@ output="$(restore)" || fail "the interrupted restore could not be continued: ${o
 for expected in "The share is still mounted, read-only, at ${restore_point} by a restore that was interrupted; it is unmounted first." \
   "an interrupted restore left ${work}/ekklesia-backup-share/.restore/restored.files" \
   "continuing its proof restore from run ${quiesced_run}" "restore-database: done, and verified again" \
-  "==> [12/14] restore-objects: run ${quiesced_run}'s objects, into the new object storage" \
-  "The migration plan against the restored database is empty: nothing to migrate." "Restored: run ${quiesced_run}"; do
+  "==> [13/19] restore-objects: run ${quiesced_run}'s objects, into the new object storage" \
+  "The migration plan against the restored database is empty: nothing to migrate." \
+  "==> [16/19] restore-anchors: every copy in the anchors repository, read with R′" \
+  "==> [17/19] restore-check: run ${quiesced_run}'s audit history, against every anchors copy, before anything starts" \
+  "EXPECTED TRUNCATION. An anchor holds links " "restore gap(s) in the audit service, as restored-from-backup" \
+  "==> [18/19] services: starting every service, isolated" "Result: READY" \
+  "A proof restore never leaves isolation" "Proved: run ${quiesced_run}"; do
   [[ "$output" == *"$expected"* ]] || fail "the continued restore did not say: ${expected}: ${output}"
 done
 say_time=$(($(date +%s) - restore_started))
-grep -qx 'result=restored' "$restored_record" || fail "the restore is not recorded as done: $(cat "$restored_record")"
+grep -qx 'result=proved' "$restored_record" && grep -qx 'checked=expected-truncation' "$restored_record" &&
+  grep -qx 'wipe=once the proof is accepted: ekklesia-install discard --instance restored' "$restored_record" ||
+  fail "the restore is not recorded as proved, by the expected truncation: $(cat "$restored_record")"
 [[ -z "$(restore_mounted)" && ! -e "$work/ekklesia-backup-share/.restore" ]] ||
   fail "the restore left the share mounted, or what it staged."
 for value in "${values[0]}" "${values[1]}"; do
   [[ "$output" != *"$value"* ]] || fail "R or R′ reached the restore's output."
 done
-pass "a proof restore interrupted before its objects is recorded as in progress and refused by install; run again, it continues from the same run, verifies what it had done, finishes, and leaves no mount or staged file (${say_time} s)"
+pass "a proof restore interrupted before its objects is recorded as in progress and refused by install; run again, it continues from the same run, verifies what it had done, checks every anchor, finds the expected truncation and acknowledges it, starts isolated, Doctor READY, and leaves no mount or staged file (${say_time} s)"
+
+# Every anchors copy, as the share held them, checked; each gap acknowledged where only the audit
+# service writes, checked against its anchor.
+restored_state="$work/ekklesia-backup-share/restored"
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+copies="$(anchors snapshots --json | jq length)"
+umount -- "$work/read-only"
+[[ "$(wc -l <"$restored_state/restore-anchors/copies")" -ge 2 && "$(wc -l <"$restored_state/restore-anchors/copies")" -le "$copies" ]] &&
+  grep -qx "anchors=$(wc -l <"$restored_state/restore-anchors/copies")" "$restored_record" ||
+  fail "B was not checked against every anchors copy the share held ($copies now): $(cat "$restored_record")"
+while read -r id; do
+  [[ -s "$restored_state/restore-anchors/${id:0:12}.json" ]] || fail "anchors copy ${id:0:12} was not kept with B."
+done <"$restored_state/restore-anchors/copies"
+gaps="$(sed -n 's/^gaps=//p' "$restored_state/restore-check")"
+[[ "$gaps" -ge 1 && "$(find "$restored_state/audit/acknowledged" -type f | wc -l)" -ge "$gaps" ]] ||
+  fail "B's restore gaps were not acknowledged in its audit directory: $(cat "$restored_state/restore-check")"
+pass "B was checked against every anchors copy the share held, kept with it, and each of its ${gaps} restore gap(s) acknowledged in its audit service"
 
 # B is the run's: its credentials and trust, its own host names, its records, its module storage.
 restored_etc="$work/etc/restored"
@@ -1041,12 +1071,37 @@ diff -r "$work/etc/service/tls" "$restored_etc/tls" >/dev/null || fail "B's CA a
 cmp -s "$work/etc/service/composition" "$restored_etc/composition" && cmp -s "$work/etc/service/modules" "$restored_etc/modules" &&
   cmp -s "$work/etc/service/first-use" "$restored_etc/first-use" || fail "B's records are not the run's."
 [[ -z "$(ls -A "$work/ekklesia-backup-share/restored/modules")" ]] || fail "B's module storage is not the run's (empty)."
-[[ ! -e "$restored_etc/audit-key/signing-key.pem" && ! -e "$restored_etc/backup" && ! -e "$restored_etc/backup-storage.yaml" ]] ||
-  fail "a restore's steps 1 to 6 restored the signing key or a backup's credentials."
-[[ "$(docker ps --filter label=com.docker.compose.project=ekklesia-restored --format '{{.Label "com.docker.compose.service"}}' | sort | tr '\n' ' ')" == "object-storage postgres " ]] ||
-  fail "B runs more than its data services, or not them."
+[[ -z "$(ls -A "$restored_etc/audit-key")" && ! -e "$restored_etc/backup" && ! -e "$restored_etc/backup-storage.yaml" &&
+  -z "$(ls -A "$restored_state/mail")" ]] ||
+  fail "a proof restore restored the signing key, a backup's credentials, or Dashboard mail's settings."
 [[ "$(service_container postgres)" == "$a_postgres" ]] || fail "the restore touched A's PostgreSQL."
-pass "B holds the run's credentials, CA and records with its own host names, no superuser password, no signing key or backup credentials, and runs only its data services; A is untouched"
+pass "B holds the run's credentials, CA and records with its own host names, no superuser password, no signing key, mail settings or backup credentials; A is untouched"
+
+# B runs isolated: every service, healthy, on internal networks alone, no port published; its API
+# reaches nothing off this host; its audit worker has no key, and its checkpoints are unsigned.
+restored_container() {
+  docker ps --quiet --filter label=com.docker.compose.project=ekklesia-restored --filter "label=com.docker.compose.service=$1"
+}
+[[ "$(docker ps --filter label=com.docker.compose.project=ekklesia-restored --filter health=healthy --format '{{.Label "com.docker.compose.service"}}' | sort | tr '\n' ' ')" == "api audit object-storage postgres " ]] ||
+  fail "B does not run every service, healthy."
+networks="$(docker network ls --quiet --filter label=com.docker.compose.project=ekklesia-restored)"
+[[ "$(wc -l <<<"$networks")" -ge 3 ]] || fail "B's networks are not all there."
+for network in $networks; do
+  [[ "$(docker network inspect --format '{{.Internal}}' "$network")" == true ]] ||
+    fail "B's network $(docker network inspect --format '{{.Name}}' "$network") has a route off this host."
+done
+[[ -z "$(docker ps --filter label=com.docker.compose.project=ekklesia-restored --format '{{.Ports}}' | grep -E '[0-9]->' || true)" ]] ||
+  fail "B publishes a port."
+probe='const s = require("node:net").connect(443, "1.1.1.1"); s.on("connect", () => process.exit(0)); s.on("error", () => process.exit(1)); setTimeout(() => process.exit(1), 5000);'
+docker exec "$(restored_container api)" node -e "$probe" 2>/dev/null && fail "B's API reached an address off this host."
+[[ "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(restored_container audit)" | grep '^EKKLESIA_AUDIT_SIGNING_KEY_FILE=')" == "EKKLESIA_AUDIT_SIGNING_KEY_FILE=" ]] ||
+  fail "B's audit worker was given a signing key."
+jq -e '(.checkpoints | length) > 0 and all(.checkpoints[]; .keyId == null and .signature == null) and .signingKeys == []' \
+  "$restored_state/audit/checkpoints.json" >/dev/null || fail "B's audit worker signed a checkpoint, or wrote none."
+output="$(bash "$installer" status --answers "$work/restore.answers" 2>&1)" || fail "status of B failed: ${output}"
+[[ "$output" == *"Restore:       proof restore of run ${quiesced_run}: proved "*", checked expected-truncation against "*"; isolated for good."* &&
+  "$output" == *"isolation.yaml"* ]] || fail "status does not show B's proof, or its isolation: ${output}"
+pass "B runs every service healthy, isolated: internal networks alone, no port, its API reaching nothing off this host, its audit worker without a key"
 
 # B's database has A's migration history, as the run held it; its object storage every object the run
 # holds, read back through B's own identity.
@@ -1078,14 +1133,30 @@ line="$(jq -c 'select(.key == "minutes/2026/annual-meeting.txt")' "$work/restore
   fail "an object, its content type or its metadata did not come back in B."
 pass "B's database has A's migration history and an empty migration plan; its object storage holds every object the run holds, with its content type and metadata, read back through B's own identity"
 
-# Restored once: never again, and never installed, until it leaves isolation (slice S8-3).
+# Proved: never restored again, never installed; discard removes it, Accounts and all, and nothing of
+# A's.
 output="$(restore)" && fail "a restored instance was restored again."
 [[ "$output" == *"instance restored was already restored from run ${quiesced_run}; it is never restored again."* ]] ||
   fail "restoring the restored instance again was refused for another reason: ${output}"
 output="$(bash "$installer" install --answers "$work/restore.answers" 2>&1)" && fail "install took a restored instance."
-[[ "$output" == *"instance restored was restored from run ${quiesced_run} and has not left isolation"* ]] ||
+[[ "$output" == *"instance restored is a proof restore of run ${quiesced_run}: it never leaves isolation"* ]] ||
   fail "install refused the restored instance for another reason: ${output}"
-pass "a restored instance is never restored again, and install refuses it until it leaves isolation"
+# B holds an Account, as a real installation's copy would: it is still discarded, being a proof's copy.
+openssl rand -hex 16 | tr -d '\n' | installer restored later "${installation}
+  add_isolation_overlay
+  compose run --rm --no-deps -T migrate node core/dist/cli/create-initial-owner.js --email owner@example.org" \
+  >"$work/restored-owner.log" 2>&1 || fail "an owner could not be created in B: $(tail -n 5 "$work/restored-owner.log")"
+output="$(bash "$installer" discard --answers "$work/restore.answers" --confirm restored 2>&1)" ||
+  fail "the proof restore could not be discarded: ${output}"
+[[ "$output" == *"it is a proof restore's copy of run ${quiesced_run}, and is discarded with them."* ]] ||
+  fail "discard did not say it removes the proof's copy with its Accounts: ${output}"
+[[ -z "$(docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-restored)" &&
+  -z "$(docker volume ls --quiet --filter label=com.docker.compose.project=ekklesia-restored)" &&
+  -z "$(docker network ls --quiet --filter label=com.docker.compose.project=ekklesia-restored)" &&
+  ! -e "$restored_etc" && ! -e "$restored_state" ]] || fail "discard left something of the proof restore."
+[[ "$(service_container postgres)" == "$a_postgres" && -n "$(service_container api)" ]] ||
+  fail "discarding the proof restore touched A."
+pass "a proof restore is never restored again or installed; discard removes it, its data and Accounts, and leaves A untouched"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do

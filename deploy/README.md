@@ -1032,8 +1032,9 @@ A restore rebuilds an installation from a complete backup run, isolated, and let
 only once its audit history agrees with the off-host anchors (ADR 0102 §15). Its first part is its
 plan: `restore --plan` reads the backup share **without the backup service or the host that made the
 backups**, chooses the run, and says what a restore would take. It changes nothing on the share or in
-any installation. Without `--plan`, a proof or takeover restore goes on to rebuild the installation
-([Restoring](#restoring)); an in-place restore comes with a later slice, and the command says so.
+any installation. Without `--plan`, a proof restore goes on to rebuild the installation
+([Restoring](#restoring)); a takeover or in-place restore comes with a later slice, and the command
+says so.
 
 - **Three modes.** `proof` (another machine, the original still live) and `takeover` (another
   machine, once the old host is fenced) restore onto a host where the instance does not exist: no
@@ -1062,12 +1063,12 @@ sudo deploy/ekklesia-install restore --mode in-place --answers answers.env --pla
 
 #### Restoring
 
-Without `--plan`, a `proof` or `takeover` restore rebuilds the chosen run as a new instance on this
-host (ADR 0102 §15 steps 1 to 6). It takes everything that matters from the run, never generating or
-fetching it, and starts nothing but the new instance's PostgreSQL and object storage. Starting it
-isolated, checking its audit history against every anchor and classifying it (steps 7 to 9) come with
-the next slice: until then, `install` and `configure` refuse the instance, so it never starts outside
-isolation. The answers file adds this host's own names to the share's: `HOSTNAME` and
+Without `--plan`, a `proof` restore rebuilds the chosen run as a new instance on this host, checks
+its audit history against every anchors copy, and starts it isolated (ADR 0102 §15). It takes
+everything that matters from the run, never generating or fetching it. A proof restore never leaves
+isolation: `install` and `configure` refuse the instance for good, and it is wiped once the proof is
+accepted. A `takeover` restore, which leaves isolation on the new host, comes with a later slice; the
+command says so. The answers file adds this host's own names to the share's: `HOSTNAME` and
 `STORAGE_HOSTNAME` (a proof restore refuses the live installation's), with `PROXY=none` and
 `BACKUP_SHARE=later`, which a restore takes and refuses to change.
 
@@ -1097,6 +1098,25 @@ isolation. The answers file adds this host's own names to the share's: `HOSTNAME
   object already there with the same size and checksum is kept; any other is refused, and nothing is
   overwritten or removed.
 - **The migration plan** against the restored database must be empty: nothing is migrated.
+- **Isolated from the start.** From its Compose step on, the instance runs with an overlay of its
+  own, `<ETC_ROOT>/<instance>/isolation.yaml` (mode 600), which every later command adds: its one
+  outbound network is internal too, so nothing of it reaches beyond this host, and nothing is
+  published. Its audit worker has no signing key: a proof never starts a signer with the live key, so
+  its checkpoints are unsigned. No mail, backups, ingress or tunnel exist for it.
+- **Every anchors copy.** Read with R′ from the anchors repository, oldest first, into
+  `<STATE_ROOT>/<instance>/restore-anchors` (each read whole before it is kept), and kept there as the
+  evidence the check used. Then the share is unmounted, before anything of the restore starts.
+- **The check, before anything starts.** `audit-verify.js --restore-check`, with every copy, compares
+  the restored database's audit history with the anchors (§15's table), before any restored service
+  can add a link to it. `verified` and `unanchored-tail` proceed. `expected-truncation` (the anchors
+  hold links written after the run) proceeds once each restore gap the check recorded is acknowledged,
+  as `restored-from-backup`, in the audit service, each checked against its anchor among the same
+  copies. Anything else **stops the restore for good**: the instance is recorded as stopped, never
+  started, never continued and never acknowledged; discard it and restore a run whose history agrees
+  with the anchors, or investigate. The whole report is in `logs/restore-check.log`.
+- **Started isolated, then Doctor.** Every service starts, isolated, and Doctor must report READY with
+  the checks an installation needs. The instance is then recorded as `proved`, with the check's result,
+  how many anchors copies it read, and that it is wiped once the proof is accepted; `status` shows it.
 - **Interrupted?** Run the same command again: it continues from the same run, in the same mode,
   verifying again every step it had finished. Its record is `<STATE_ROOT>/<instance>/restore`. An
   instance that was restored is never restored again; discard it first.
@@ -1110,7 +1130,9 @@ sudo deploy/ekklesia-install restore --mode proof --answers restore.env
 `discard` removes the instance's containers, networks, volumes and directories, after you type its
 name (`--confirm <name>` in a script). It is how to start again after a failed install.
 - It refuses once the instance has an owner or any Account (ADR 0102 §5). Such an installation is
-  the one an upgrade starts from, and is never discarded.
+  the one an upgrade starts from, and is never discarded. A proof restore's copy is the exception: its
+  Accounts are the copy's, and it is discarded with them once the proof is accepted, while the
+  installation it was taken from is not touched.
 - It refuses, too, once the instance has a backup (ADR 0102 §5): a snapshot in its data or anchors
   repository, or its audit signing key backed up in its keys repository. When that can't be
   established, because the share isn't mounted with encryption or the backup service doesn't answer,
