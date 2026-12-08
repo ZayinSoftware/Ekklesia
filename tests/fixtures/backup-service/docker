@@ -9,7 +9,8 @@
 #     mount (it must be read-only) as FAKE_READ=<host directory>:<target>, an argument naming a file in
 #     the credentials mount as that file on the host, through
 #     `timeout` for --entrypoint timeout, and a script for --entrypoint sh, its /tmp a fresh
-#     directory standing in for the container's memory-backed one.
+#     directory standing in for the container's memory-backed one. As Compose's attached standard
+#     input, a run that reads none of it still empties it.
 #   - `create`, `cp` and `rm` are the pinned restic image's container the backup job's binary is
 #     copied out of: `cp` streams a tar holding `restic`, a small script standing in for the binary.
 # Every call's arguments are logged to $WORK/docker-calls, so a test can show no secret was ever one.
@@ -114,6 +115,11 @@ run)
     set -- "${mapped[@]}"
   else
     unset RESTIC_REPOSITORY_FILE RESTIC_PASSWORD_FILE
+  fi
+  # Compose attaches the caller's standard input to the container whatever it runs, so a run that
+  # reads none of it still empties it.
+  if [[ "$entrypoint" != sh && " $* " != *" /dev/stdin "* ]]; then
+    cat >/dev/null
   fi
   case "$entrypoint" in
   restic) exec "$here/restic" "$@" ;;
