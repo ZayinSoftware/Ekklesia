@@ -1756,7 +1756,9 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   another sealed file or with files missing or added publishing nothing), finalizing to an
   immutable release that carries exactly the authorized files and the bundle, the
   module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
-  command the workflow runs, whatever its variables), an `unavailable` record resolving its version
+  command the workflow runs, whatever its variables, with the pinned verifier), what the gate's
+  verifier requires of a module release before it reads the range from the package's own manifest
+  (`tests/release-module-verifier.test.ts`), an `unavailable` record resolving its version
   only once main's bundle verifies over the release manifest main keeps beside it at the digest the
   line names (never read from the kept copy or a draft, and refused when missing or altered), its
   packages on npm are the authorized ones and no release was published for it, and then refused by
@@ -2015,14 +2017,16 @@ These need Docker and build images locally; nothing is pushed or published.
     It leaves nothing behind but the lock file after interruptions at four points, and refuses once
     an owner exists.
 
-  CI runs the suite in three parts at once, one `installer-part` job each, on its own runner:
+  CI runs the suite in four parts at once, one `installer-part` job each, on its own runner:
   `lifecycle` (the refusals, instance A killed at every step, B beside it, credentials and limits,
-  discard, and the damaged installation), `builder` (the image builder), and `releases` (release
+  discard, and the damaged installation), `builder` (the image builder, a proxy on this host, and
+  an existing Cloudflare Tunnel), `remote` (a proxy on another machine), and `releases` (release
   composition, first modules, first use, and networking). Each part makes every instance it uses.
-  The required check is `installer`, which passes only when all three parts have, so branch
+  The required check is `installer`, which passes only when every part has, so branch
   protection names one check. `EKKLESIA_INSTALLER_PART=builder pnpm test:installer` runs one part;
   without it, every part runs in one go, as CI ran it before the split. Each part prints its
-  duration and its number of installer runs, and the parts' runs add up to one full run's.
+  duration and its number of installer runs, and the parts' runs add up to one full run's, but for
+  H's install, which `remote` makes again when it runs without `builder`.
 
   It prints the services' memory peaks under their limits.
 - `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-encryption`, a required check:

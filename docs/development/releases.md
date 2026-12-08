@@ -397,10 +397,16 @@ reading the module's releases anonymously (ADR 0108 §12):
 
 - Its **latest release** is the highest `MAJOR.MINOR.PATCH`, never the most recently published one,
   and never a draft.
-- A **GitHub release** of the module counts only once its release authorization is verified, and its
-  range is then read from the verified manifest. Until the verifier is part of the release tooling, no
-  GitHub release of a module can be verified, so one at or above the reviewed record stops the gate:
-  it is neither trusted nor skipped.
+- A **GitHub release** of the module counts only once its release authorization is verified, exactly
+  as an installer verifies it ([Verifying a release authorization](#verifying-a-release-authorization)):
+  read from GitHub's fixed origins, published and immutable, signed by the module's own
+  `release.yml` on its `main` with the identity and checks pinned for its repository, and covering
+  its one Module Package (`<id>-<version>-<target>.tar.gz`) at the SHA-256 that was read. Its range
+  is then read from `<id>/ekklesia.module.json` inside those verified bytes, never from release
+  metadata (`scripts/release-module-verifier.ts`). The pinned verifier and Sigstore's trust state are
+  kept in a private directory of the run's own, and fetched only when a module has a GitHub release
+  to verify. A release that does not verify, at or above the reviewed record, stops the gate with its
+  reason: it is neither trusted nor skipped.
 - A module whose latest release was made **before the move to GitHub** is described by a reviewed
   record in [`.github/first-party-module-releases.json`](../../.github/first-party-module-releases.json):
   the module's version, its compatibility ranges, its manifest's SHA-256, and where and when the

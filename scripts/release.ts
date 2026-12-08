@@ -57,6 +57,7 @@ import {
   type ModuleRangeContracts,
   moduleReleaseRecordsFromFile,
 } from "./release-module-ranges.ts";
+import { pinnedModuleVerifier } from "./release-module-verifier.ts";
 import {
   applyVersionBump,
   compareVersions,
@@ -3903,9 +3904,15 @@ async function main(argv: readonly string[]): Promise<void> {
           : moduleReleaseRecordsFromFile(recordText);
       if (records.problems.length > 0) throw new ReleaseRefusal(records.problems);
       const version = (process.env.RELEASE_VERSION ?? "").trim();
+      // The pinned verifier and Sigstore's trust state, in a private directory of this run's own,
+      // fetched only if a module has a GitHub release to verify.
+      const verification = await mkdtemp(
+        path.join(process.env.RUNNER_TEMP || tmpdir(), "ekklesia-module-verification-"),
+      );
       const verdict = await firstPartyModuleRangeVerdict(environment, version, modules, contracts, {
         records: records.records,
-      });
+        verify: pinnedModuleVerifier({ directory: verification }),
+      }).finally(() => rm(verification, { force: true, recursive: true }));
       for (const line of verdict.basis) process.stdout.write(`${line}\n`);
       if (verdict.problems.length > 0) throw new ReleaseRefusal(verdict.problems);
       const listed = modules.length === 0 ? "none listed" : modules.join(", ");
