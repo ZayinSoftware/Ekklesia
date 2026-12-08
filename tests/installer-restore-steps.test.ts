@@ -37,6 +37,9 @@ const TARGET = [
   `restore_chosen[run]=${RUN}; restore_chosen[files]=${FILES}; restore_chosen[database]=${DATABASE}`,
   `restore_chosen[installation]=${INSTALLATION}; restore_r=${R}; answers[RESTORE_COMPUTER]=church-server`,
   'install() { local a=(); while (($#)); do case "$1" in -o | -g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; command install "${a[@]}"; }',
+  // chown is a no-op here (backup-test-support.ts), so what it would have given root reads as root's,
+  // whoever runs the test: CI runs it as an ordinary user.
+  'stat() { if [[ "$1 $2" == "-c %U %a" ]]; then command stat -c "root %a" "${@:3}"; else command stat "$@"; fi; }',
   'mkdir -p "$etc_directory" "$state_directory/steps" "$state_directory/logs" "$state_directory/modules"',
 ].join("\n");
 
