@@ -9015,7 +9015,7 @@ refuse_restored_instance() {
     die "instance ${instance}'s restore from run $(recorded_restore run) stopped: its audit history does not agree with the anchors ($(recorded_restore reason)). It stays isolated and is never started outside isolation (ADR 0102 §15); discard it and restore a run whose history agrees with them, or investigate. Nothing was changed."
     ;;
   proved)
-    die "instance ${instance} is a proof restore of run $(recorded_restore run): it never leaves isolation, and this command would start it outside isolation. Wipe it once the proof is accepted ($(recorded_restore wipe)). Nothing was changed."
+    die "instance ${instance} is a proof restore of run $(recorded_restore run): it never leaves isolation, and this command would start it outside isolation. Wipe it $(recorded_restore wipe). Nothing was changed."
     ;;
   esac
   die "instance ${instance} was restored from run $(recorded_restore run) and has not left isolation. This command would start it outside isolation; nothing was changed."

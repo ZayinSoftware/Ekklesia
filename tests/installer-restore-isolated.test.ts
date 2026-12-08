@@ -589,7 +589,7 @@ describe("restore: a proof, stopped or proved", () => {
       ],
       [
         PROVED,
-        "instance restored is a proof restore of run 20261207T023005Z-3c3c3c3c: it never leaves isolation, and this command would start it outside isolation. Wipe it once the proof is accepted (once the proof is accepted: ekklesia-install discard --instance restored).",
+        "instance restored is a proof restore of run 20261207T023005Z-3c3c3c3c: it never leaves isolation, and this command would start it outside isolation. Wipe it once the proof is accepted: ekklesia-install discard --instance restored. Nothing was changed.",
         "instance restored was already restored from run 20261207T023005Z-3c3c3c3c; it is never restored again.",
         "proved 2026-12-08T03:20:00Z, checked verified against 3 anchors copies, the signing key's copy proved (fingerprint c3c3c3c3c3c3c3c3…); isolated for good. Wipe it once the proof is accepted",
       ],
