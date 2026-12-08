@@ -28,6 +28,7 @@ const NEWER = "b2".repeat(32);
 const GAP_ONE = "6f1c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d";
 const GAP_TWO = "7a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9";
 const ANCHORS = "/var/lib/ekklesia/restore-anchors";
+const FINGERPRINT = "c3".repeat(32);
 
 /** The new instance, `restored`, its run chosen, R′ held. */
 const TARGET = [
@@ -105,10 +106,15 @@ describe("restore: the isolation overlay", () => {
 });
 
 describe("restore: no audit signing key (§15 step 4)", () => {
+  // The keys repository's copy, as tests/installer-restore-keys.test.ts reads and proves it.
+  const PROVED = `restore_prove_signing_key() { restore_key_snapshot=${"d4".repeat(32)}; restore_key_fingerprint=${FINGERPRINT}; }`;
+
   it("keeps the key's directory empty, and stops on one that holds anything", async () => {
     const installation = await Installation.create();
     let result = await installation.run(
-      [TARGET, "act_restore_audit_key && verify_restore_audit_key && echo NO-KEY"].join("\n"),
+      [TARGET, PROVED, "act_restore_audit_key && verify_restore_audit_key && echo NO-KEY"].join(
+        "\n",
+      ),
     );
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("NO-KEY");
@@ -117,7 +123,9 @@ describe("restore: no audit signing key (§15 step 4)", () => {
       "a key\n",
     );
     result = await installation.run(
-      [TARGET, "verify_restore_audit_key || echo UNVERIFIED", "act_restore_audit_key"].join("\n"),
+      [TARGET, PROVED, "verify_restore_audit_key || echo UNVERIFIED", "act_restore_audit_key"].join(
+        "\n",
+      ),
     );
     expect(result.code).toBe(1);
     expect(result.output).toContain("UNVERIFIED");
@@ -467,21 +475,22 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
 });
 
 describe("restore: started isolated, once the share is unmounted (§15 steps 7 to 9)", () => {
-  it("forgets R and R′, removes what it staged and unmounts the share before anything starts", async () => {
+  it("forgets R, R′ and K, removes what it staged and unmounts the share before anything starts", async () => {
     const installation = await Installation.create();
     const STUBS = [
       "fault_point() { :; }; pinned_restic_image() { echo restic; }",
       'restore_key() { restore_key_value="KEY-$1"; }',
+      `restore_key_line() { restore_line_fingerprint=${FINGERPRINT}; }`,
       "restore_choose_run() { :; }; restore_read_anchors() { :; }",
-      'restore_now() { echo "NOW ${restore_r} ${restore_r_prime}"; }',
+      'restore_now() { echo "NOW ${restore_r} ${restore_r_prime} ${restore_k} ${restore_line_fingerprint:0:4}"; }',
       "restore_cleanup() { echo CLEANUP; }",
-      'restore_unmount() { echo "UNMOUNT [${restore_r}${restore_r_prime}]"; [[ -z "${UNMOUNT_FAILS-}" ]]; }',
-      'restore_isolated() { echo "ISOLATED [${restore_r}${restore_r_prime}]"; }',
+      'restore_unmount() { echo "UNMOUNT [${restore_r}${restore_r_prime}${restore_k}]"; [[ -z "${UNMOUNT_FAILS-}" ]]; }',
+      'restore_isolated() { echo "ISOLATED [${restore_r}${restore_r_prime}${restore_k}]"; }',
     ].join("\n");
     let result = await installation.run([TARGET, STUBS, "restore_mounted"].join("\n"));
     expect(result.code, result.output).toBe(0);
     expect(result.output.split("\n").filter((line) => /^[A-Z]+ /u.test(line))).toEqual([
-      "NOW KEY-R KEY-R′",
+      "NOW KEY-R KEY-R′ KEY-K c3c3",
       "UNMOUNT []",
       "ISOLATED []",
     ]);
@@ -503,6 +512,10 @@ describe("restore: started isolated, once the share is unmounted (§15 steps 7 t
       path.join(installation.work, "new/state/restored/restore-check"),
       "result=expected-truncation\nanchors=7\ngaps=2\nat=2026-12-08T03:10:00Z\n",
     );
+    await writeFile(
+      path.join(installation.work, "new/state/restored/restore-key"),
+      `fingerprint=${FINGERPRINT}\nsnapshot=${"d4".repeat(32)}\nat=2026-12-08T03:01:00Z\n`,
+    );
     const STUBS = [
       'run_step() { echo "STEP $1 [${doctor_refusal_note}]"; }',
       "inspect_and_report_storage_encryption() { :; }; write_record() { :; }",
@@ -517,13 +530,13 @@ describe("restore: started isolated, once the share is unmounted (§15 steps 7 t
       "STEP doctor [: the restore stays isolated, and running it again checks again]",
     ]);
     expect(result.output).toContain(
-      "checked against all 7 anchors copies: it agrees with the anchors, which also hold what was written after the run (the expected truncation, acknowledged); and Doctor reports READY.",
+      "checked against all 7 anchors copies: it agrees with the anchors, which also hold what was written after the run (the expected truncation, acknowledged); the keys repository's copy of its signing key proved by its fingerprint; and Doctor reports READY.",
     );
     expect(result.output).toContain("A proof restore never leaves isolation");
     expect(result.output).toContain(`Proved: run ${RUN}`);
     expect(await installation.read("new/state/restored/restore")).toMatch(
       new RegExp(
-        `^mode=proof\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\nresult=proved\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nwipe=once the proof is accepted: ekklesia-install discard --instance restored\\n$`,
+        `^mode=proof\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\nresult=proved\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${FINGERPRINT}\\nwipe=once the proof is accepted: ekklesia-install discard --instance restored\\n$`,
         "u",
       ),
     );
@@ -564,8 +577,7 @@ describe("restore: a proof, stopped or proved", () => {
   }
   const STOPPED =
     "result=stopped\nat=2026-12-08T03:10:00Z\nreason=1 checkpoint(s) in b.json disagree with the restored database.\n";
-  const PROVED =
-    "result=proved\nat=2026-12-08T03:20:00Z\nchecked=verified\nanchors=3\nwipe=once the proof is accepted: ekklesia-install discard --instance restored\n";
+  const PROVED = `result=proved\nat=2026-12-08T03:20:00Z\nchecked=verified\nanchors=3\nkey=${FINGERPRINT}\nwipe=once the proof is accepted: ekklesia-install discard --instance restored\n`;
 
   it("is never started by install or configure, never continued, and shows why", async () => {
     for (const [lines, refusal, resume, status] of [
@@ -579,7 +591,7 @@ describe("restore: a proof, stopped or proved", () => {
         PROVED,
         "instance restored is a proof restore of run 20261207T023005Z-3c3c3c3c: it never leaves isolation, and this command would start it outside isolation. Wipe it once the proof is accepted (once the proof is accepted: ekklesia-install discard --instance restored).",
         "instance restored was already restored from run 20261207T023005Z-3c3c3c3c; it is never restored again.",
-        "proved 2026-12-08T03:20:00Z, checked verified against 3 anchors copies; isolated for good. Wipe it once the proof is accepted",
+        "proved 2026-12-08T03:20:00Z, checked verified against 3 anchors copies, the signing key's copy proved (fingerprint c3c3c3c3c3c3c3c3…); isolated for good. Wipe it once the proof is accepted",
       ],
     ] as const) {
       const installation = await recorded(lines);

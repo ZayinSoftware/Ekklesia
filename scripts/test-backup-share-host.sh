@@ -71,20 +71,22 @@
 #      left unmounted first; R and R′ typed; the newest complete run chosen from the share directly,
 #      two newer runs that are not complete passed over with why, and refused when --run names one;
 #      R′ in place of R refused; and the share unmounted, nothing of the new instance made.
-#  14. a proof restore (ADR 0102 §15, slices S8-2b and S8-3), with the backup service still stopped:
-#      section 10's quiesced run made a new instance beside the one it was taken from, from the share
-#      alone, by the real command. Interrupted before its objects, it is refused by install and
-#      continued by running it again, from the same run, verifying every step it had finished. Its
-#      credentials and trust are the run's, its host names its own; its database has the same
-#      migration history; its object storage holds every object the run holds, read back through its
-#      own identity; its module storage and records are the run's; its migration plan is empty. Every
-#      anchors copy is read with R′, the share unmounted, and its audit history, checked against all of
-#      them before anything starts, is the expected truncation section 12 made, each gap acknowledged
-#      in its audit service; then it starts isolated, every network internal and no port published,
-#      its API reaching nothing off the host and its audit worker without a key; Doctor reports READY;
-#      it is recorded as proved, and R and R′ reach no output. It is never restored twice, nor
-#      installed; and discard removes it, Accounts and all, leaving the installation it was taken from
-#      untouched.
+#  14. a proof restore (ADR 0102 §15, slices S8-2b, S8-3 and S8-4a), with the backup service still
+#      stopped: section 10's quiesced run made a new instance beside the one it was taken from, from
+#      the share alone, by the real command. The keys repository's copy of the signing key, read
+#      with K, is refused against a line that is not its own, then proved by its fingerprint against
+#      the line section 6 kept, and never kept. Interrupted before its objects, it is refused by
+#      install and continued by running it again, from the same run, verifying every step it had
+#      finished. Its credentials and trust are the run's, its host names its own; its database has
+#      the same migration history; its object storage holds every object the run holds, read back
+#      through its own identity; its module storage and records are the run's; its migration plan is
+#      empty. Every anchors copy is read with R′, the share unmounted, and its audit history,
+#      checked against all of them before anything starts, is the expected truncation section 12
+#      made, each gap acknowledged in its audit service; then it starts isolated, every network
+#      internal and no port published, its API reaching nothing off the host and its audit worker
+#      without a key; Doctor reports READY; it is recorded as proved, and R, R′, K and the key reach
+#      no output or file of B. It is never restored twice, nor installed; and discard removes it,
+#      Accounts and all, leaving the installation it was taken from untouched.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -407,6 +409,10 @@ pass "another installation that names the same computer is refused, records noth
 # An operator stands in: what they type is a file, and so is the terminal the records are shown on.
 mkdir -p "$work/etc/service/audit-key"
 openssl genpkey -algorithm ed25519 -out "$work/etc/service/audit-key/signing-key.pem" 2>/dev/null
+# The line create-audit-key.sh prints when it makes the key, which the operator keeps off the server.
+audit_key_raw() { openssl pkey -in "$work/etc/service/audit-key/signing-key.pem" -pubout -outform DER | tail -c 32; }
+audit_key_line="ekklesia-audit-key-v1 $(audit_key_raw | sha256sum | cut -d ' ' -f 1) $(audit_key_raw | openssl base64 -A)"
+audit_key_body="$(sed -n 2p "$work/etc/service/audit-key/signing-key.pem")"
 values=()
 for _ in 1 2 3 4; do values+=("$(openssl rand 25 | base32 -w 0)"); done
 printf '%s\n' "${values[@]}" >"$work/values"
@@ -1001,8 +1007,21 @@ restore() {
 }
 restored_record="$work/ekklesia-backup-share/restored/restore"
 a_postgres="$(service_container postgres)"
-printf '%s\n' "${values[0]}" "${values[1]}" >"$work/restore-typed"
 restore_started="$(date +%s)"
+
+# R, R′ and K, and a line that is not the key's: the keys repository's copy is read with K, and its
+# fingerprint refused before anything of B is composed (§15 step 4).
+wrong_line="ekklesia-audit-key-v1 $(openssl rand -hex 32)"
+printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" "$wrong_line" >"$work/restore-typed"
+output="$(restore)" && fail "a restore went on with a line that is not the signing key's: ${output}"
+[[ "$output" == *"==> [7/19] restore-audit-key: the keys repository's copy of the audit signing key, read with K and proved by its fingerprint"* &&
+  "$output" == *"has fingerprint $(cut -d ' ' -f 2 <<<"$audit_key_line"), not $(cut -d ' ' -f 2 <<<"$wrong_line"), the one in the line typed."* ]] ||
+  fail "the restore did not refuse the keys repository's copy against the line typed: ${output}"
+grep -qx 'result=in-progress' "$restored_record" && [[ ! -e "$work/etc/restored/isolation.yaml" ]] &&
+  [[ ! -e "$work/ekklesia-backup-share/restored/restore-key" ]] ||
+  fail "the refused key left more than an interrupted restore: $(cat "$restored_record" 2>&1)"
+pass "a restore reads the keys repository's copy of the signing key with K and refuses it against a line that is not its own, before anything of B is composed"
+printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" "$audit_key_line" >"$work/restore-typed"
 
 # Interrupted before its objects: recorded as in progress, and refused by install.
 output="$(EKKLESIA_INSTALL_FAULT=restore-objects:before restore)" && fail "the interrupted restore did not stop: ${output}"
@@ -1034,9 +1053,14 @@ grep -qx 'result=proved' "$restored_record" && grep -qx 'checked=expected-trunca
   fail "the restore is not recorded as proved, by the expected truncation: $(cat "$restored_record")"
 [[ -z "$(restore_mounted)" && ! -e "$work/ekklesia-backup-share/.restore" ]] ||
   fail "the restore left the share mounted, or what it staged."
-for value in "${values[0]}" "${values[1]}"; do
-  [[ "$output" != *"$value"* ]] || fail "R or R′ reached the restore's output."
+for value in "${values[0]}" "${values[1]}" "${values[3]}" "$audit_key_body"; do
+  [[ "$output" != *"$value"* ]] || fail "R, R′, K or the signing key reached the restore's output."
+  ! grep -rqF -- "$value" "$work/etc/restored" "$work/ekklesia-backup-share/restored" ||
+    fail "R, R′, K or the signing key was written to B's files."
 done
+grep -qx "fingerprint=$(cut -d ' ' -f 2 <<<"$audit_key_line")" "$work/ekklesia-backup-share/restored/restore-key" &&
+  grep -qx "key=$(cut -d ' ' -f 2 <<<"$audit_key_line")" "$restored_record" ||
+  fail "the signing key's proof is not recorded with its fingerprint."
 pass "a proof restore interrupted before its objects is recorded as in progress and refused by install; run again, it continues from the same run, verifies what it had done, checks every anchor, finds the expected truncation and acknowledges it, starts isolated, Doctor READY, and leaves no mount or staged file (${say_time} s)"
 
 # Every anchors copy, as the share held them, checked; each gap acknowledged where only the audit

@@ -5,6 +5,18 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## A restore proves the audit signing key's copy by its fingerprint (ADR 0102 §15, slice S8-4a)
+
+**For operators:** a proof restore (`ekklesia-install restore --mode proof`, without `--plan`) now
+asks, after R and R′, for K from recovery record 2 and for the audit signing key's
+`ekklesia-audit-key-v1` line that `create-audit-key.sh` printed when the key was made (or its
+fingerprint alone). It reads the newest copy of the key in the keys repository with K, computes its
+fingerprint without writing the key anywhere, and stops before anything of the new instance is
+composed unless it is the line's. The proof's record names the fingerprint; the key itself is never
+kept. Keep that line with the recovery records: a restore cannot go on without it. `--plan` says
+whether the share holds a keys repository, and never asks for K. No migration, permission, or
+contract changes.
+
 ## A proof restore, checked against every anchor and started isolated (ADR 0102 §15, slice S8-3)
 
 **For operators:** `ekklesia-install restore --mode proof --answers <file>` now finishes what S8-2b
