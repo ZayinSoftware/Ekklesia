@@ -71,6 +71,15 @@
 #      left unmounted first; R and R′ typed; the newest complete run chosen from the share directly,
 #      two newer runs that are not complete passed over with why, and refused when --run names one;
 #      R′ in place of R refused; and the share unmounted, nothing of the new instance made.
+#  14. a proof restore's steps 1 to 6 (ADR 0102 §15, slice S8-2b), with the backup service still
+#      stopped: section 10's quiesced run made a new instance beside the one it was taken from, from
+#      the share alone, by the real command. Interrupted before its objects, it is refused by install
+#      and continued by running it again, from the same run, verifying every step it had finished. Its
+#      credentials and trust are the run's, its host names its own; its database has the same
+#      migration history; its object storage holds every object the run holds, read back through its
+#      own identity; its module storage and records are the run's; its migration plan is empty; nothing
+#      of it but its data services runs; it leaves no staged file and no mount, and R and R′ reach no
+#      output; and it is never restored twice, nor installed, until it leaves isolation (slice S8-3).
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -114,6 +123,14 @@ cleanup() {
   docker volume rm ekklesia-service_postgres-data ekklesia-service_object-storage-data >/dev/null 2>&1 || true
   docker network rm ekklesia-service_data ekklesia-service_storage ekklesia-service_egress >/dev/null 2>&1 || true
   docker image rm ekklesia-service:development-0f3c2a1b >/dev/null 2>&1 || true
+  # Section 14's restored instance.
+  for kind in ps volume network; do
+    case "$kind" in
+    ps) docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-restored | xargs -r docker rm -f >/dev/null 2>&1 || true ;;
+    *) docker "$kind" ls --quiet --filter label=com.docker.compose.project=ekklesia-restored | xargs -r docker "$kind" rm >/dev/null 2>&1 || true ;;
+    esac
+  done
+  docker image rm ekklesia-restored:development-0f3c2a1b >/dev/null 2>&1 || true
   # Section 9's disposable PostgreSQL.
   docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker volume ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker volume rm >/dev/null 2>&1 || true
@@ -655,6 +672,10 @@ check_status="$work/ekklesia-backup-share/service/backup-check-status"
 # Section 7's module directory is only files to back up, not a module: provision, in the check as in
 # the installation, discovers the installed modules and refuses it. From here on, none is installed.
 rm -rf -- "$work/ekklesia-backup-share/service/modules/example"
+# As an install run records them: the selection (none), and the first use. Section 14 restores both.
+printf 'selection=0\n' >"$work/etc/service/modules"
+printf 'owner-email=owner@example.org\npassword-breach-check=off\n' >"$work/etc/service/first-use"
+chmod 600 "$work/etc/service/modules" "$work/etc/service/first-use"
 installation_volume="$(docker volume inspect --format '{{.CreatedAt}}' ekklesia-service_postgres-data)"
 output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
   fail "the restore check failed: ${output}"
@@ -954,6 +975,117 @@ output="$(plan)" && fail "a plan with R′ in place of R succeeded."
 [[ "$output" == *"R does not open the data repository on the share."* ]] || fail "R′ in place of R was refused for another reason: ${output}"
 [[ -z "$(restore_mounted)" && ! -e "$restore_point" ]] || fail "a refused plan left the share mounted."
 pass "a plan refuses the incomplete run --run names, and R′ in place of R, and leaves the share unmounted"
+
+# 14. A proof restore's steps 1 to 6 (ADR 0102 §15; slice S8-2b), with the backup service still
+# stopped: section 10's quiesced run, made instance `restored` (B) from the share alone, by the real
+# command, beside the installation it was taken from (A, `service`). B's image stands in for the build
+# an install run makes, which section 7 proves: A's, built from this commit, labelled as a build labels
+# B's composition and installation (the run's), so the image step verifies it and builds nothing.
+restored_image="ekklesia-restored:development-0f3c2a1b"
+printf 'FROM %s\n' "$ekklesia_image" | docker build --quiet --label "org.ekklesia.install.id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b" \
+  --label org.ekklesia.install.instance=restored --label org.ekklesia.install.project=ekklesia-restored \
+  --label org.ekklesia.build=development --label org.opencontainers.image.version= \
+  --label "org.opencontainers.image.revision=$(git -c safe.directory="$repository_root" -C "$repository_root" rev-parse HEAD)" \
+  --tag "$restored_image" - >/dev/null || fail "B's image could not be labelled."
+printf 'HOSTNAME=proof.example.org\nSTORAGE_HOSTNAME=storage.proof.example.org\n' >>"$work/restore.answers"
+restore() {
+  bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
+    recovery_attended() { :; }; recovery_terminal_path="$3"; shift 3; main restore "$@"' bash \
+    "$work/installer.sh" "$repository_root" "$work/restore-terminal" --mode proof --answers "$work/restore.answers" "$@" \
+    <"$work/restore-typed" 2>&1
+}
+restored_record="$work/ekklesia-backup-share/restored/restore"
+a_postgres="$(service_container postgres)"
+printf '%s\n' "${values[0]}" "${values[1]}" >"$work/restore-typed"
+restore_started="$(date +%s)"
+
+# Interrupted before its objects: recorded as in progress, and refused by install.
+output="$(EKKLESIA_INSTALL_FAULT=restore-objects:before restore)" && fail "the interrupted restore did not stop: ${output}"
+grep -qx 'result=in-progress' "$restored_record" && grep -qx "run=${quiesced_run}" "$restored_record" &&
+  grep -qx 'mode=proof' "$restored_record" || fail "the interrupted restore is not recorded as in progress: $(cat "$restored_record" 2>&1)"
+[[ "$output" == *"==> [11/14] restore-database: run ${quiesced_run}'s database, as the owner role; then the roles again"* ]] ||
+  fail "the interrupted restore did not restore the database first: ${output}"
+output="$(bash "$installer" install --answers "$work/restore.answers" 2>&1)" && fail "install took an instance being restored."
+[[ "$output" == *"instance restored is being restored from run ${quiesced_run}, and that restore was interrupted"* ]] ||
+  fail "install refused the instance being restored for another reason: ${output}"
+
+# Continued: from the same run, every finished step verified again.
+output="$(restore)" || fail "the interrupted restore could not be continued: ${output}"
+for expected in "The share is still mounted, read-only, at ${restore_point} by a restore that was interrupted; it is unmounted first." \
+  "an interrupted restore left ${work}/ekklesia-backup-share/.restore/restored.files" \
+  "continuing its proof restore from run ${quiesced_run}" "restore-database: done, and verified again" \
+  "==> [12/14] restore-objects: run ${quiesced_run}'s objects, into the new object storage" \
+  "The migration plan against the restored database is empty: nothing to migrate." "Restored: run ${quiesced_run}"; do
+  [[ "$output" == *"$expected"* ]] || fail "the continued restore did not say: ${expected}: ${output}"
+done
+say_time=$(($(date +%s) - restore_started))
+grep -qx 'result=restored' "$restored_record" || fail "the restore is not recorded as done: $(cat "$restored_record")"
+[[ -z "$(restore_mounted)" && ! -e "$work/ekklesia-backup-share/.restore" ]] ||
+  fail "the restore left the share mounted, or what it staged."
+for value in "${values[0]}" "${values[1]}"; do
+  [[ "$output" != *"$value"* ]] || fail "R or R′ reached the restore's output."
+done
+pass "a proof restore interrupted before its objects is recorded as in progress and refused by install; run again, it continues from the same run, verifies what it had done, finishes, and leaves no mount or staged file (${say_time} s)"
+
+# B is the run's: its credentials and trust, its own host names, its records, its module storage.
+restored_etc="$work/etc/restored"
+for key in DATABASE_URL EKKLESIA_IDENTITY_SECRET S3_ACCESS_KEY S3_SECRET_KEY S3_BUCKET_PREFIX; do
+  [[ "$(sed -n "s/^${key}=//p" "$restored_etc/env/ekklesia.env")" == "$(sed -n "s/^${key}=//p" "$work/etc/service/env/ekklesia.env")" ]] ||
+    fail "B's ${key} is not the run's."
+done
+grep -qx 'EKKLESIA_IDENTITY_BASE_URL=https://proof.example.org' "$restored_etc/env/ekklesia.env" &&
+  grep -qx 'S3_DELIVERY_ENDPOINT=https://storage.proof.example.org' "$restored_etc/env/ekklesia.env" ||
+  fail "B does not have its own host names."
+! grep -q '^POSTGRES_PASSWORD=' "$restored_etc/env/postgres.env" || fail "B's superuser password was not removed."
+diff -r "$work/etc/service/tls" "$restored_etc/tls" >/dev/null || fail "B's CA and server certificates are not the run's."
+cmp -s "$work/etc/service/composition" "$restored_etc/composition" && cmp -s "$work/etc/service/modules" "$restored_etc/modules" &&
+  cmp -s "$work/etc/service/first-use" "$restored_etc/first-use" || fail "B's records are not the run's."
+[[ -z "$(ls -A "$work/ekklesia-backup-share/restored/modules")" ]] || fail "B's module storage is not the run's (empty)."
+[[ ! -e "$restored_etc/audit-key/signing-key.pem" && ! -e "$restored_etc/backup" && ! -e "$restored_etc/backup-storage.yaml" ]] ||
+  fail "a restore's steps 1 to 6 restored the signing key or a backup's credentials."
+[[ "$(docker ps --filter label=com.docker.compose.project=ekklesia-restored --format '{{.Label "com.docker.compose.service"}}' | sort | tr '\n' ' ')" == "object-storage postgres " ]] ||
+  fail "B runs more than its data services, or not them."
+[[ "$(service_container postgres)" == "$a_postgres" ]] || fail "the restore touched A's PostgreSQL."
+pass "B holds the run's credentials, CA and records with its own host names, no superuser password, no signing key or backup credentials, and runs only its data services; A is untouched"
+
+# B's database has A's migration history, as the run held it; its object storage every object the run
+# holds, read back through B's own identity.
+ledger() {
+  installer "$1" later "${installation}
+    read -r owner name <<<\"\$(owner_role_and_database)\"
+    compose exec -T postgres psql --no-psqlrc --tuples-only --no-align --username \"\$owner\" --dbname \"\$name\" \
+      --command 'SELECT * FROM public.ekklesia_core_migrations ORDER BY 1'"
+}
+a_ledger="$(ledger service 2>&1)" && b_ledger="$(ledger restored 2>&1)" || fail "the migration histories could not be read: ${a_ledger} ${b_ledger:-}"
+[[ -n "$a_ledger" && "$a_ledger" == "$b_ledger" ]] || fail "B's migration history is not A's."
+install -d -m 700 -o 1000 -g 1000 "$work/restored-export"
+sed -n 's/^S3_ACCESS_KEY=//p; s/^S3_SECRET_KEY=//p' "$restored_etc/env/ekklesia.env" >"$work/restored-storage.credentials"
+chown 1000:1000 "$work/restored-storage.credentials"
+chmod 400 "$work/restored-storage.credentials"
+docker run --rm --network ekklesia-restored_storage --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --env-file "$restored_etc/env/ekklesia.env" --env NODE_EXTRA_CA_CERTS=/run/ekklesia/tls/ca.crt \
+  --env EKKLESIA_BACKUP_STORAGE_CREDENTIALS_FILE=/run/ekklesia/backup/credentials \
+  --volume "$restored_etc/tls/ca.crt:/run/ekklesia/tls/ca.crt:ro" \
+  --volume "$work/restored-storage.credentials:/run/ekklesia/backup/credentials:ro" \
+  --volume "$work/restored-export:/export" --entrypoint node "$restored_image" core/dist/cli/storage-export.js --to /export \
+  >"$work/restored-export.log" 2>&1 || fail "B's object storage could not be read back: $(cat "$work/restored-export.log")"
+diff <(jq -c '[.bucket, .key, .size, .sha256]' "$work/seeded.jsonl" | grep -v '"elsewhere-proof"' | sort) \
+  <(jq -c '[.bucket, .key, .size, .sha256]' "$work/restored-export/objects.jsonl" | sort) >/dev/null ||
+  fail "B's object storage does not hold the run's objects, and only those."
+line="$(jq -c 'select(.key == "minutes/2026/annual-meeting.txt")' "$work/restored-export/objects.jsonl")"
+[[ "$(cat "$work/restored-export/$(jq -r .file <<<"$line")")" == "Minutes of the meeting." &&
+  "$(jq -r '.contentType + " " + .metadata["uploaded-by"]' <<<"$line")" == "text/plain; charset=utf-8 proof" ]] ||
+  fail "an object, its content type or its metadata did not come back in B."
+pass "B's database has A's migration history and an empty migration plan; its object storage holds every object the run holds, with its content type and metadata, read back through B's own identity"
+
+# Restored once: never again, and never installed, until it leaves isolation (slice S8-3).
+output="$(restore)" && fail "a restored instance was restored again."
+[[ "$output" == *"instance restored was already restored from run ${quiesced_run}; it is never restored again."* ]] ||
+  fail "restoring the restored instance again was refused for another reason: ${output}"
+output="$(bash "$installer" install --answers "$work/restore.answers" 2>&1)" && fail "install took a restored instance."
+[[ "$output" == *"instance restored was restored from run ${quiesced_run} and has not left isolation"* ]] ||
+  fail "install refused the restored instance for another reason: ${output}"
+pass "a restored instance is never restored again, and install refuses it until it leaves isolation"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do

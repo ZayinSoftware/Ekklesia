@@ -1032,7 +1032,8 @@ A restore rebuilds an installation from a complete backup run, isolated, and let
 only once its audit history agrees with the off-host anchors (ADR 0102 §15). Its first part is its
 plan: `restore --plan` reads the backup share **without the backup service or the host that made the
 backups**, chooses the run, and says what a restore would take. It changes nothing on the share or in
-any installation; a restore itself comes with later slices, and without `--plan` the command says so.
+any installation. Without `--plan`, a proof or takeover restore goes on to rebuild the installation
+([Restoring](#restoring)); an in-place restore comes with a later slice, and the command says so.
 
 - **Three modes.** `proof` (another machine, the original still live) and `takeover` (another
   machine, once the old host is fenced) restore onto a host where the instance does not exist: no
@@ -1057,6 +1058,51 @@ any installation; a restore itself comes with later slices, and without `--plan`
 ```sh
 sudo deploy/ekklesia-install restore --mode proof --answers restore.env --plan
 sudo deploy/ekklesia-install restore --mode in-place --answers answers.env --plan --run 20261207T023005Z-1a2b3c4d
+```
+
+#### Restoring
+
+Without `--plan`, a `proof` or `takeover` restore rebuilds the chosen run as a new instance on this
+host (ADR 0102 §15 steps 1 to 6). It takes everything that matters from the run, never generating or
+fetching it, and starts nothing but the new instance's PostgreSQL and object storage. Starting it
+isolated, checking its audit history against every anchor and classifying it (steps 7 to 9) come with
+the next slice: until then, `install` and `configure` refuse the instance, so it never starts outside
+isolation. The answers file adds this host's own names to the share's: `HOSTNAME` and
+`STORAGE_HOSTNAME` (a proof restore refuses the live installation's), with `PROXY=none` and
+`BACKUP_SHARE=later`, which a restore takes and refuses to change.
+
+- **The run's files.** Restored with R into `<STATE_ROOT>/.restore/<instance>.files` (root's, mode
+  700), every file read back as restic writes it, as many as the manifest counted. That directory is
+  removed when the restore ends, whatever its result.
+- **The run's composition, installation and modules.** The new instance is the run's installation (its
+  id), of the run's composition: this installer's checkout must be the run's commit (and release), or
+  the restore stops, since only that gives an empty migration plan (an upgrade is S9). Its modules are
+  the run's selection, from the run's module storage, each checked by the image's own verifier against
+  the run's modules record; nothing is fetched. Its initial owner and breach check are the run's.
+  Answers may repeat any of these; one that differs is refused.
+- **Restored, never generated.** Every env file, so the credentials match the dump's roles, the
+  objects' identity and each other; and the installation CA with its server certificates, which must
+  be whole or the restore stops (trust is never made again silently). Only what this host's answers
+  decide is set again: its host names and the settings made from them, and a superuser password for the
+  new cluster alone, removed by its own step as an install run removes it. The storage-encryption
+  verifications come back and are voided at once: what was attested of the old host's storage says
+  nothing of this one's. Dashboard mail's settings, the audit signing key and the backup's credentials
+  are not restored.
+- **The database.** The roles provisioned; the run's dump streamed from the share into the empty
+  database as the owner role, in one transaction (`pg_restore --no-owner --no-privileges
+  --exit-on-error --single-transaction`), never written to a disk; the roles provisioned again. A
+  database that already holds tables is refused.
+- **The objects.** Imported into the new object storage as the installation's own storage identity
+  (`storage-import.js`), from a file only the image's user reads, removed when the import ends. An
+  object already there with the same size and checksum is kept; any other is refused, and nothing is
+  overwritten or removed.
+- **The migration plan** against the restored database must be empty: nothing is migrated.
+- **Interrupted?** Run the same command again: it continues from the same run, in the same mode,
+  verifying again every step it had finished. Its record is `<STATE_ROOT>/<instance>/restore`. An
+  instance that was restored is never restored again; discard it first.
+
+```sh
+sudo deploy/ekklesia-install restore --mode proof --answers restore.env
 ```
 
 #### Discard
