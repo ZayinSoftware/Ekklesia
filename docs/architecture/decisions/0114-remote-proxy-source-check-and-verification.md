@@ -1,8 +1,9 @@
 # 0114: A proxy on another machine: the source check at the handshake, IPv4 only, and an attended check of client addresses before it opens
 
-- Status: **Proposed** (2026-12-06). It records the maintainer's decisions R6, R7 and V1 of
-  2026-12-06. It becomes Accepted when the maintainer approves the pull request that implements it
-  (S3a part 2c).
+- Status: **Accepted** (2026-12-08, by the maintainer, in the review of the pull request that
+  implements it, S3a part 2c, #140). Proposed 2026-12-06 in that pull request. It records the
+  maintainer's decisions R6, R7 and V1 of 2026-12-06, and his decisions of 2026-12-08 on the
+  implementation (§4).
 - Date: 2026-12-06
 - **Amends [0104](0104-installer-networking-proxy-paths-and-exposure.md) §13:**
   - the table of checks on the listener;
@@ -192,6 +193,28 @@ current one:
 
 **Acceptance of the feature for operational use** needs this attended check to have passed on the
 maintainer's real machines (S11, or earlier with his authorization).
+
+### 4. The implementation's choices (maintainer, 2026-12-08)
+
+The maintainer accepted all six choices the implementing pull request (#140) put to him:
+
+1. **The listener opens for the first time only at the install run's `publish` step,** after
+   Doctor's required checks and the initial owner, as C1 does (§3, "Opening requires that record").
+2. **The test stand-in proxies hold documentation addresses** (192.0.2.0/24) as ordinary
+   `PROXY_CLIENTS` answers, inside the test's own containers. No production path admits a refused
+   address (Consequences).
+3. **`verify-source` shows each accepted connection's certificate as its serial and proxy name**
+   (§3, step 3). The verify route still answers with the certificate's fingerprint.
+4. **`<project>_remote` is not an `internal` network,** because Docker publishes a port only from a
+   non-internal network. Restricting the outbound access this leaves `routing-remote`, without
+   breaking the published listener, is a tracked follow-up (#168).
+5. **`PROXY_LISTEN` and `PROXY_CLIENTS` stay fixed after install,** like the installation's other
+   networking answers. A supported path to reconfigure networking answers is to come later (#169).
+6. **The verification container is not yet found by the CI sweeper** (`scripts/ci-sweep.sh`). The
+   installer and the installer suite remove it themselves. Covering it in the sweeper is a tracked
+   follow-up (#170).
+
+The attended check from a second machine (§3) stays mandatory before operational use.
 
 ## Consequences
 
