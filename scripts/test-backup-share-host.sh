@@ -1120,6 +1120,13 @@ probe='const s = require("node:net").connect(443, "1.1.1.1"); s.on("connect", ()
 docker exec "$(restored_container api)" node -e "$probe" 2>/dev/null && fail "B's API reached an address off this host."
 [[ "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(restored_container audit)" | grep '^EKKLESIA_AUDIT_SIGNING_KEY_FILE=')" == "EKKLESIA_AUDIT_SIGNING_KEY_FILE=" ]] ||
   fail "B's audit worker was given a signing key."
+# Its first pass writes the file once a checkpoint is due (the gaps acknowledged above are newer than
+# the run's last one); a pass runs every minute, so it is waited for, never assumed.
+waited=0
+until [[ -s "$restored_state/audit/checkpoints.json" ]]; do
+  ((waited++ < 75)) || fail "B's audit worker wrote no checkpoint file in 150 s: $(docker logs --tail 20 "$(restored_container audit)" 2>&1)"
+  sleep 2
+done
 jq -e '(.checkpoints | length) > 0 and all(.checkpoints[]; .keyId == null and .signature == null) and .signingKeys == []' \
   "$restored_state/audit/checkpoints.json" >/dev/null || fail "B's audit worker signed a checkpoint, or wrote none."
 output="$(bash "$installer" status --answers "$work/restore.answers" 2>&1)" || fail "status of B failed: ${output}"
