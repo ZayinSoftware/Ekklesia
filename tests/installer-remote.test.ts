@@ -528,6 +528,97 @@ describe("the attended check against the configuration now (ADR 0114 §3, decisi
   it("is unknown, never verified, when the configuration cannot be read", async () => {
     expect((await assess("docker_engine_version() { return 1; }")).output).toBe("unknown -\n");
     expect((await assess("host_ipv4_addresses() { return 1; }")).output).toBe("unknown -\n");
+    // Regression (review of 8a732ab): an unreadable binding was read as the word `unreadable`.
+    expect((await assess("remote_published_binding() { return 1; }")).output).toBe("unknown -\n");
+  });
+
+  it("never holds for a record without exactly the published binding, even while routing-remote is down", async () => {
+    // Regression (review of 8a732ab): a record holding `unreadable` matched an unreadable binding now.
+    for (const recorded of ["unreadable", "none", "0.0.0.0:9443/9443/tcp"]) {
+      const record = RECORD.replace("binding=192.168.1.10:9443/9443/tcp", `binding=${recorded}`);
+      expect((await assess("", record)).output, recorded).toBe("invalidated binding\n");
+      expect((await assess("remote_published_binding() { :; }", record)).output, recorded).toBe(
+        "invalidated binding\n",
+      );
+    }
+  });
+});
+
+describe("verify-source records only the configuration its probes ran against (ADR 0114 §3)", () => {
+  // The listener, Docker and the operator stood in for (the gate and the real commands are
+  // tests/remote-exposure.test.ts's and the installer suite's): every probe sees edge1's and the
+  // verification certificate, and the operator answers yes. $WORK/confirming exists from the first
+  // confirmation on, after the probes.
+  const verify = (change = "") =>
+    withInstaller(
+      [
+        setup(true),
+        stubs(),
+        "remote_published_binding() { echo 192.168.1.10:9443/9443/tcp; }",
+        "remote_command_setup() { :; }",
+        "regenerate_remote_close() { :; }",
+        "issue_pinned() { issued_serial=5a; }",
+        "write_remote_source() { :; }",
+        `source_digest() { echo "sha256:$(printf '%064d' 0)"; }`,
+        "wait_remote_open() { :; }",
+        "remote_host_refused() { :; }",
+        "remote_service_id() { echo routing-remote; }",
+        "docker() { :; }",
+        `remote_check() { cat >/dev/null; [[ "$1" == seen ]] && printf '192.168.1.20 4a edge1\\n192.168.1.20 5a verify\\n'; }`,
+        `pin_lines() { [[ " $* " != *" active "* ]] || echo "edge1 4a fp 2026-12-07T09:00:00Z 2027-12-07T09:00:00Z active"; }`,
+        "lapse_pins() { :; }",
+        "remote_record_assessment() { :; }",
+        `verification_read() { [[ "$1" != Is* ]] || touch "$WORK/confirming"; printf -v "$2" yes; }`,
+        change,
+        '(command_proxy_client_verify_source) 2>&1 | grep "^ekklesia-install: " || true',
+        'echo "gate=$(cat "$(remote_gate_file)")"',
+        'if [[ -f "$(source_record_file)" ]]; then echo "recorded $(marker_get "$(source_record_file)" listen-interface) $(marker_get "$(source_record_file)" binding)"; else echo "nothing recorded"; fi',
+      ].join("\n"),
+    );
+
+  it("records the configuration the probes ran against when nothing changed", async () => {
+    const result = await verify();
+    expect(result.output).toBe("gate=closed\nrecorded eth0 192.168.1.10:9443/9443/tcp\n");
+  });
+
+  it.each([
+    [
+      "PROXY_LISTEN's address moving to another interface between the probes and the confirmation",
+      `host_ipv4_addresses() { if [[ -e "$WORK/confirming" ]]; then printf '%b\\n' 'br0 192.168.1.10/24 192.168.1.255'; else printf '%b\\n' 'eth0 192.168.1.10/24 192.168.1.255'; fi; }`,
+      "changed during the verification",
+    ],
+    [
+      "the published binding changing between the probes and the confirmation",
+      `remote_published_binding() { if [[ -e "$WORK/confirming" ]]; then echo 0.0.0.0:9443/9443/tcp; else echo 192.168.1.10:9443/9443/tcp; fi; }`,
+      "no longer published on exactly 192.168.1.10:9443",
+    ],
+    [
+      "Docker's version changing between the probes and the confirmation",
+      `docker_engine_version() { if [[ -e "$WORK/confirming" ]]; then echo 30.0.1; else echo 29.9.3; fi; }`,
+      "changed during the verification",
+    ],
+    [
+      "the binding unreadable before the probes",
+      "remote_published_binding() { return 1; }",
+      "could not be read, or the listener is not published on exactly 192.168.1.10:9443",
+    ],
+    [
+      "the binding unreadable at the confirmation",
+      `remote_published_binding() { [[ ! -e "$WORK/confirming" ]] || return 1; echo 192.168.1.10:9443/9443/tcp; }`,
+      "could not be read, or the listener is no longer published",
+    ],
+    [
+      "PROXY_LISTEN's interface not found",
+      `host_ipv4_addresses() { printf '%b\\n' 'eth0 192.168.7.10/24 192.168.7.255'; }`,
+      "could not be read, or the listener is not published",
+    ],
+  ])("records nothing, and leaves the listener closed, for %s", async (_what, change, why) => {
+    // Regression (review of 8a732ab): the record was read only after the confirmation, with nothing
+    // compared, so it could name a configuration no probe ran against.
+    const result = await verify(change);
+    expect(result.output).toContain(why);
+    expect(result.output).toContain("Nothing was recorded; the listener is closed");
+    expect(result.output).toMatch(/gate=closed\nnothing recorded\n$/u);
   });
 });
 

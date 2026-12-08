@@ -129,7 +129,12 @@ No application route runs.
 4. **The operator confirms, by typing,** that:
    - the authorized machine's reported address is its own;
    - the unauthorized machine was refused.
-5. **Records the result** in `<ETC_ROOT>/<instance>/routing/source-verified`:
+5. **Records the result, for the configuration the probes ran against.** That configuration is read
+   once the verify listener runs and before any probe, and again after the confirmation. Either read
+   must succeed, with `PROXY_LISTEN`'s interface found and the binding exactly `PROXY_LISTEN`.
+   The two must agree on everything the comparison below uses: the answers, that interface, the
+   binding, the daemon's state and Docker's version. Otherwise nothing is recorded, and the listener
+   stays closed. The result goes in `<ETC_ROOT>/<instance>/routing/source-verified`:
    - the date;
    - the addresses seen;
    - the Docker engine's version;

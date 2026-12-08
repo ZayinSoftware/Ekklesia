@@ -1893,7 +1893,11 @@ sudo deploy/ekklesia-install proxy-client verify-source --instance main
    both certificates.
 4. You confirm, by typing `yes`, that each address shown is the authorized machine's own, as that
    machine reports it, and that the other machine was refused.
-5. It records the result in `<ETC_ROOT>/<instance>/routing/source-verified`: the date, the addresses
+5. It reads the configuration the result depends on twice: once the verify listener runs, before your
+   commands, and again after you confirm. If either read fails, or they differ (another interface for
+   `PROXY_LISTEN`, another published binding, or another Docker), it records nothing and the listener
+   stays closed: run it again. Otherwise it records the result in
+   `<ETC_ROOT>/<instance>/routing/source-verified`: the date, the addresses
    seen, the Docker engine's version, and the networking configuration the result depends on (the
    answers, this host's addresses and the interface holding `PROXY_LISTEN`, the daemon's rootless and
    user-namespace state, every Docker network's subnet and gateway, and the published binding). It

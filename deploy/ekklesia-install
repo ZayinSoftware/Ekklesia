@@ -1982,7 +1982,7 @@ remote_snapshot() {
   hosts="$(host_ipv4_addresses)" || return 1
   networks="$(docker_ipv4_networks)" || return 1
   interface="$(listen_interface "$(remote_address)" "$hosts")"
-  binding="$(remote_published_binding)" || binding="unreadable"
+  binding="$(remote_published_binding)" || return 1
   printf 'docker-version=%s\n' "$version"
   printf 'rootless=%s\nuserns=%s\n' "$(sed 's/.*rootless=\([a-z]*\).*/\1/' <<<"$security")" "$(sed 's/.*userns=\([a-z]*\).*/\1/' <<<"$security")"
   printf 'listen=%s\nclients=%s\n' "${answers[PROXY_LISTEN]}" "${answers[PROXY_CLIENTS]}"
@@ -1993,6 +1993,29 @@ remote_snapshot() {
 }
 
 snapshot_get() { KEY="$2" awk -F= '$1 == ENVIRON["KEY"] { print substr($0, length($1) + 2); exit }' <<<"$1"; }
+
+# What a verification's result depends on: the fields remote_assessment compares, and the answers. The
+# others in a snapshot (host-addresses, docker-networks) are recorded, never compared.
+readonly REMOTE_VERIFIED_FIELDS=(docker-version rootless userns listen clients listen-interface binding)
+
+# verification_configuration: the snapshot while the verify listener runs, with everything the result
+# depends on known: readable, PROXY_LISTEN's interface found, and published on exactly PROXY_LISTEN.
+# Fails otherwise, so a verification never records evidence that is missing or unreadable.
+verification_configuration() {
+  local snapshot
+  snapshot="$(remote_snapshot)" || return 1
+  [[ "$(snapshot_get "$snapshot" listen-interface)" != - &&
+    "$(snapshot_get "$snapshot" binding)" == "$(remote_expected_binding)" ]] || return 1
+  printf '%s\n' "$snapshot"
+}
+
+# verification_unchanged <before> <after>: what the result depends on is the same in both.
+verification_unchanged() {
+  local field
+  for field in "${REMOTE_VERIFIED_FIELDS[@]}"; do
+    [[ "$(snapshot_get "$1" "$field")" == "$(snapshot_get "$2" "$field")" ]] || return 1
+  done
+}
 
 # remote_published_binding: `<address>:<port>/tcp` for each port routing-remote publishes, sorted, or
 # nothing when it is not running.
@@ -2045,8 +2068,11 @@ remote_assessment() {
     echo "invalidated listen-interface"
     return 0
   }
+  # The record holds exactly the published binding (verify-source writes nothing else); now, routing-remote
+  # not running (an ordinary restart) leaves none.
   field="$(snapshot_get "$now" binding)"
-  [[ "$field" == none || "$field" == "$(marker_get "$record" binding)" ]] || {
+  [[ "$(marker_get "$record" binding)" == "$(remote_expected_binding)" &&
+    ("$field" == none || "$field" == "$(marker_get "$record" binding)") ]] || {
     echo "invalidated binding"
     return 0
   }
@@ -2948,7 +2974,7 @@ command_proxy_client_confirm() {
 # verify-source (ADR 0114 §3): the attended check, from another machine, that the listener sees each
 # remote machine's own address, and refuses one not in PROXY_CLIENTS that holds a valid certificate.
 command_proxy_client_verify_source() {
-  local hold prior serial digest started seen status=0 line typed record snapshot address port host
+  local hold prior serial digest started seen status=0 line typed record before after address port host
   remote_command_setup
   [[ -z "$remote_problem" ]] || die "${remote_problem} (ADR 0114 §2): fix that first. Nothing was changed."
   hold="$(remote_hold)"
@@ -2976,6 +3002,9 @@ command_proxy_client_verify_source() {
   fault_point proxy-client verifying
   wait_remote_open "$digest" || verification_failed "the listener did not start in its verify configuration within ${REMOTE_OPEN_WAIT_SECONDS} seconds"
   remote_host_refused || verification_failed "from this host, ${answers[PROXY_LISTEN]} did not refuse the handshake, as it must for an address not in PROXY_CLIENTS"
+  # What the result will depend on, read now, while the verify listener runs and before any probe.
+  before="$(verification_configuration)" ||
+    verification_failed "the configuration the result depends on could not be read, or the listener is not published on exactly ${answers[PROXY_LISTEN]}"
   # 2. The commands.
   say ""
   say "The listener runs its verify configuration: one route, answering with the address it sees and the certificate."
@@ -3011,10 +3040,14 @@ command_proxy_client_verify_source() {
   [[ "$typed" == yes ]] || verification_failed "the addresses seen were not confirmed as the machines' own"
   verification_read "Was the machine not in PROXY_CLIENTS refused during the handshake? Type yes" typed
   [[ "$typed" == yes ]] || verification_failed "the refusal of a machine not in PROXY_CLIENTS was not confirmed"
-  # 5. Recorded, then closed, the verification pin revoked and its key deleted.
-  snapshot="$(remote_snapshot)" || verification_failed "the configuration the result depends on could not be read"
+  # 5. The same configuration as the probes ran against, then recorded; then closed, the verification pin
+  # revoked and its key deleted.
+  after="$(verification_configuration)" ||
+    verification_failed "the configuration the result depends on could not be read, or the listener is no longer published on exactly ${answers[PROXY_LISTEN]}"
+  verification_unchanged "$before" "$after" ||
+    verification_failed "the configuration the result depends on changed during the verification (PROXY_LISTEN's interface, the published binding, or Docker): run this command again"
   record="$(printf 'verified-at=%s\nseen=%s\n%s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    "$(awk '{ print $1 }' <<<"$seen" | sort -u | paste -sd ' ' -)" "$snapshot")"
+    "$(awk '{ print $1 }' <<<"$seen" | sort -u | paste -sd ' ' -)" "$before")"
   write_if_changed "$(source_record_file)" 600 root:root "$record"
   fault_point proxy-client recorded
   write_remote_gate closed
