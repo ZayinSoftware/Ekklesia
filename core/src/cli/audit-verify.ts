@@ -48,7 +48,9 @@ import { resolveExecutableDatabaseTransport } from "./database-transport-environ
  * off-host evidence shows. Its public key file is still trusted. The report closes with §15's
  * classification (`classifySecurityAuditRestore`), its last line `Restore check: <result>`, and the
  * exit status is the classification's: 0 to proceed (`verified`, `expected-truncation`,
- * `unanchored-tail`), 1 to stop. It records what a verification records.
+ * `unanchored-tail`), 1 to stop. It records what a verification records, and names each restore gap
+ * it recorded (`Restore gap recorded: audit.restore.detected <id>, …`), which a restore acknowledges
+ * (step 8, slice S8-3); a gap it could not record makes it exit 1 whatever the classification.
  */
 
 async function recordFailure(pool: Pool, result: SecurityAuditVerification): Promise<void> {
@@ -61,13 +63,27 @@ async function recordFailure(pool: Pool, result: SecurityAuditVerification): Pro
   }
 }
 
-/** Records `audit.restore.detected` for each anchor that reaches beyond the head. Idempotent. */
-async function recordGaps(pool: Pool, result: SecurityAuditVerification): Promise<void> {
+/** A restore gap {@link recordGaps} recorded, or found already recorded: its record and its anchor. */
+interface RecordedGap {
+  readonly id: string;
+  readonly label: string;
+}
+
+/**
+ * Records `audit.restore.detected` for each anchor that reaches beyond the head. Idempotent: an anchor
+ * already recorded gives its existing record. Returns what was recorded, and how many could not be.
+ */
+async function recordGaps(
+  pool: Pool,
+  result: SecurityAuditVerification,
+): Promise<{ readonly recorded: readonly RecordedGap[]; readonly failed: number }> {
+  const recorded: RecordedGap[] = [];
+  let failed = 0;
   const ahead = result.anchors.filter(
     (anchor) => anchor.status === "ahead" && anchor.newest !== null,
   );
   if (ahead.length === 0) {
-    return;
+    return { recorded, failed };
   }
   const client = await pool.connect();
   try {
@@ -77,21 +93,24 @@ async function recordGaps(pool: Pool, result: SecurityAuditVerification): Promis
       }
       await client.query("BEGIN");
       try {
-        await recordSecurityAuditAnchorGap(client, report.newest, {
+        const id = await recordSecurityAuditAnchorGap(client, report.newest, {
           databaseHead: result.head === null ? null : BigInt(result.head),
           consistentThrough:
             report.verifiesThrough === null ? null : BigInt(report.verifiesThrough),
           anchorKind: report.kind,
         });
         await client.query("COMMIT");
+        recorded.push({ id, label: report.label });
       } catch {
         await client.query("ROLLBACK").catch(() => undefined);
         console.error("A detected restore gap could not be recorded in the security audit.");
+        failed += 1;
       }
     }
   } finally {
     client.release();
   }
+  return { recorded, failed };
 }
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
@@ -150,11 +169,21 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     if (host.publicKey.status === "invalid") {
       console.log(`  Not used: this server's public key file (${host.publicKey.code}).`);
     }
-    await recordGaps(pool, result);
+    const gaps = await recordGaps(pool, result);
     if (securityAuditVerificationFailed(result)) {
       await recordFailure(pool, result);
     }
     if (restoreCheck) {
+      // Each gap by its record, which a restore acknowledges (ADR 0102 §15 step 8): one it could not
+      // record could never be acknowledged, so the check cannot pass without it.
+      for (const gap of gaps.recorded) {
+        console.log(`  Restore gap recorded: audit.restore.detected ${gap.id}, for ${gap.label}.`);
+      }
+      if (gaps.failed > 0) {
+        console.log(
+          `  ${gaps.failed} restore gap(s) could not be recorded, so they could not be acknowledged: run the check again.`,
+        );
+      }
       const check = classifySecurityAuditRestore(result, {
         integrityOk: result.integrity.ok,
         legacyNotImported: result.legacyNotImported,
@@ -163,7 +192,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       for (const line of formatSecurityAuditRestoreCheck(check)) {
         console.log(line);
       }
-      process.exitCode = check.result === "stop" ? 1 : 0;
+      process.exitCode = check.result === "stop" || gaps.failed > 0 ? 1 : 0;
     } else if (securityAuditVerificationFailed(result) || supplied.problems.length > 0) {
       process.exitCode = 1;
     }

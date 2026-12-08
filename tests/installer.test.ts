@@ -363,17 +363,26 @@ describe("the installer refuses before it needs root", () => {
     }
   });
 
-  it("takes a restore with its mode and answers, and says an in-place restore is not in this release", async () => {
-    const result = await run(["restore", "--mode", "in-place", "--answers", "/nonexistent"]);
-    expect(result.code).toBe(64);
-    expect(result.output).toContain("an in-place restore is not in this release of the installer");
-    expect(result.output).toContain("--plan shows what one would take, and changes nothing");
-    // A proof or takeover restore is in this release: it goes on to read its answers.
-    for (const mode of ["proof", "takeover"]) {
-      const restore = await run(["restore", "--mode", mode, "--answers", "/nonexistent"]);
-      expect(restore.code, mode).not.toBe(64);
-      expect(restore.output, mode).not.toContain("is not in this release of the installer");
+  it("takes a restore with its mode and answers, and says only a proof restore is in this release", async () => {
+    for (const [mode, words] of [
+      ["in-place", "an in-place restore is not in this release of the installer"],
+      ["takeover", "a takeover restore is not in this release of the installer"],
+    ] as const) {
+      const result = await run(["restore", "--mode", mode, "--answers", "/nonexistent"]);
+      expect(result.code, mode).toBe(64);
+      expect(result.output, mode).toContain(words);
+      expect(result.output, mode).toContain(
+        "--plan shows what one would take, and changes nothing",
+      );
+      // Its plan is: it goes on to read its answers.
+      const plan = await run(["restore", "--mode", mode, "--plan", "--answers", "/nonexistent"]);
+      expect(plan.code, mode).not.toBe(64);
+      expect(plan.output, mode).not.toContain("is not in this release of the installer");
     }
+    // A proof restore is in this release: it goes on to read its answers.
+    const restore = await run(["restore", "--mode", "proof", "--answers", "/nonexistent"]);
+    expect(restore.code).not.toBe(64);
+    expect(restore.output).not.toContain("is not in this release of the installer");
     for (const args of [
       ["restore", "--plan", "--answers", "/nonexistent"],
       ["restore", "--mode", "proof", "--plan"],
@@ -492,7 +501,7 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(steps.at(-1)).toBe("publish");
     // Doctor's step stops the run when a required check fails, so the owner step is never reached.
     expect(code).toContain(
-      'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}).',
+      'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE})${doctor_refusal_note}.',
     );
     // Pins and packages are judged before anything is made, after the composition is verified.
     const install = code.slice(code.indexOf("command_install() {"));
