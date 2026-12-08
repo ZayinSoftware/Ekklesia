@@ -133,8 +133,10 @@ jobs:
     name: installer-part (${{ matrix.part }})
     needs: verify
     runs-on: ubuntu-24.04
-    # When timed, the parts took 6 (remote) to 23 (builder) minutes; this leaves room for a slow runner.
-    timeout-minutes: 30
+    # When timed, the remote part took 6 minutes, the lifecycle and releases parts 10 to 15, and the
+    # builder part 21 (with the tunnel section, #132; about 26 with the certificate section, #135). On a
+    # slow runner the builder part passed 30 minutes, so the limit leaves room for one.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
