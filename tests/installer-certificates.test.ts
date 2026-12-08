@@ -816,6 +816,28 @@ trust_holds() {
     ${args}
     command_ca_rotate`;
 
+  it("keeps the secrets step's record current, so the next install run verifies it again", async () => {
+    const installation = await rotating();
+    // The secrets step's inputs hold the database CA; the step recorded them as an install run does.
+    const SECRETS = `
+      answers[STORAGE_HOSTNAME]=storage.church.example
+      file_digest() { printf 'digest-of-%s\\n' "\${1##*/}"; }
+      step_recorded_inputs() {
+        if [[ "$1" == tls ]]; then printf recorded; else marker_get "$(step_marker "$1")" inputs; fi
+      }`;
+    const output = await installation.ok(`
+      mkdir -p "$state_directory/steps"
+      ${SECRETS}
+      mark_step secrets "$(inputs_secrets)"
+      before="$(inputs_secrets)"
+      ${command(SECRETS)} >/dev/null
+      [[ "$(step_recorded_inputs secrets)" == "$(inputs_secrets)" && "$before" != "$(inputs_secrets)" ]] && echo follows
+      mark_step secrets stale
+      ${command(`${SECRETS}; rotate_confirm=main`)} >/dev/null
+      [[ "$(step_recorded_inputs secrets)" == stale ]] && echo stale-kept`);
+    expect(output).toBe("follows\nstale-kept\n");
+  });
+
   it("gives the tunnel's connector the bundle by restarting it, and verifies the routing service (PROXY=tunnel)", async () => {
     const installation = await Installation.create("tunnel");
     await installation.ok(`mkdir -p "$(routing_directory)"

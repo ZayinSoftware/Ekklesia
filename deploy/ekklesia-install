@@ -4905,14 +4905,25 @@ installation_external_verifiers() {
 # publish_installation_trust: tls/ca.crt as it now is, given to every verifier the installation
 # controls, and the services that read it restarted, then every server verified against it.
 publish_installation_trust() {
-  local file value copy services=() service failed=""
+  local file value copy services=() service failed="" recorded previous before=""
   value="$(database_ca_value)"
+  # The secrets step's inputs hold the database CA (inputs_secrets). Writing it here does that step's
+  # work for it, so its record follows, and the next install run verifies it again instead of acting:
+  # only when the record was exactly the step's inputs before, and the answers to compute them given.
+  recorded="$(step_recorded_inputs secrets 2>/dev/null || true)"
+  if [[ -n "$recorded" && -n "${answers[HOSTNAME]:-}" && -n "${answers[STORAGE_HOSTNAME]:-}" &&
+    -f "$etc_directory/env/ekklesia.env" ]]; then
+    previous="$(env_get "$etc_directory/env/ekklesia.env" EKKLESIA_DATABASE_CA)"
+    # shellcheck disable=SC2329 # called by inputs_secrets, in this subshell alone
+    before="$(database_ca_value() { printf '%s' "$previous"; } && inputs_secrets)"
+  fi
   for file in ekklesia audit migrations; do
     file="$etc_directory/env/${file}.env"
     [[ -f "$file" ]] || continue
     [[ "$(env_get "$file" EKKLESIA_DATABASE_CA)" != "$value" ]] || continue
     env_set EKKLESIA_DATABASE_CA "$value" <"$file" | write_file "$file" 600 root:root
   done
+  [[ -z "$before" || "$before" != "$recorded" ]] || mark_step secrets "$(inputs_secrets)"
   while IFS= read -r copy; do
     [[ -n "$copy" ]] || continue
     copy_if_changed "$(tls_directory)/ca.crt" "$copy" 644 root:root
