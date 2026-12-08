@@ -613,130 +613,51 @@ peaks)
   done
   ;;
 
-# release-tls <directory>: a CA and a server certificate for 127.0.0.1, and a Caddyfile that serves the
-# disposable Gitea with them (scripts/lib/release-server.compose.yaml). The CA is the test's own.
-release-tls)
+# github-tls <directory>: a CA, the test's own, and a certificate signed by it for every name the
+# installer reaches GitHub by (ADR 0108 §11, §15): ca.crt, server.crt and server.key. The installer test's
+# GitHub (scripts/lib/installer-github.ts) serves them; the installer is given ca.crt as its CA file.
+github-tls)
   directory="$1"
-  install -d -m 755 "$directory/certs"
-  cd "$directory/certs"
+  install -d -m 755 "$directory"
+  cd "$directory"
   openssl req -x509 -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -keyout ca.key \
-    -out ca.crt -days 1 -subj "/CN=installer test release CA" 2>/dev/null
+    -out ca.crt -days 1 -subj "/CN=installer test GitHub CA" 2>/dev/null
   openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -keyout server.key \
-    -out server.csr -subj "/CN=127.0.0.1" 2>/dev/null
-  printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' >server.ext
+    -out server.csr -subj "/CN=github.com" 2>/dev/null
+  names="DNS:github.com,DNS:api.github.com,DNS:uploads.github.com,DNS:objects.githubusercontent.com"
+  names+=",DNS:release-assets.githubusercontent.com,DNS:token.actions.githubusercontent.com"
+  printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' "$names" >server.ext
   openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out server.crt -days 1 \
     -extfile server.ext 2>/dev/null
   chmod 644 ca.crt server.crt server.key
   rm -f ca.key server.csr server.ext ca.srl
-  printf ':8443 {\n\ttls /certs/server.crt /certs/server.key\n\treverse_proxy gitea:3000\n}\n' >"$directory/Caddyfile"
-  echo "ok   a test CA, and a certificate for the release server at 127.0.0.1"
+  echo "ok   a test CA, and a certificate for GitHub's names"
   ;;
 
-# release-fixtures <release checkout> <server URL> <CA file>: TEST HARNESS AUTHORITY, with
-# RELEASE_ADMIN_PASSWORD. Makes release commits (the release workflow's own version edit on a fresh
-# root, since a shallow clone cannot be pushed), publishes tags, branches and releases for every case
-# the test needs, and prints `<version>=<commit>` lines, plus `base=<commit>`.
-release-fixtures)
-  src="$1" url="$2" ca="$3"
-  node_image="$(sed -n 's/^FROM \(node:[^[:space:]]*@sha256:[0-9a-f]\{64\}\).*/\1/p' deploy/Dockerfile | sed -n 1p)"
-  g() { git -c safe.directory="$src" -C "$src" -c user.name="Release fixture" -c user.email=fixture@installer.test "$@"; }
-  g checkout -q --orphan fixture-base
-  g commit -q -m "Fixture base"
-  base="$(g rev-parse HEAD)"
-  declare -A commit=()
-  for version in 0.9.0 0.9.1 0.9.2 0.9.3 0.9.4 0.9.5 0.9.6 0.9.7 0.9.8 0.9.9 0.9.10 0.9.11; do
-    g checkout -q "$base"
-    docker run --rm --network none "${label[@]}" -v "$src:$src" -w "$src" --entrypoint node "$node_image" \
-      scripts/release-version.ts "$version" >/dev/null
-    g commit -q -a -m "Release ${version}"
-    commit[$version]="$(g rev-parse HEAD)"
-    g tag -a "v${version}" -m "Release ${version}" "${commit[$version]}"
-  done
-  # Cases whose remote refs differ from the release commit.
-  g tag -f -a v0.9.2 -m "a tag that names another commit" "$base" >/dev/null
-  refspecs=("${base}:refs/heads/main")
-  for version in 0.9.0 0.9.2 0.9.4 0.9.5 0.9.6 0.9.7 0.9.8 0.9.9 0.9.10 0.9.11; do
-    refspecs+=("refs/tags/v${version}:refs/tags/v${version}" "${commit[$version]}:refs/heads/release/v${version}")
-  done
-  refspecs+=("refs/tags/v0.9.3:refs/tags/v0.9.3" "${base}:refs/heads/release/v0.9.3")
-  # v0.9.1 stays a local tag only: the release server never hears of it.
-  authority="${url#https://}"
-  GIT_TERMINAL_PROMPT=0 git -c safe.directory="$src" -C "$src" -c http.sslCAInfo="$ca" \
-    push -q "https://ekklesia-admin:${RELEASE_ADMIN_PASSWORD:?}@${authority}/Zayin/Ekklesia.git" "${refspecs[@]}" \
-    >/dev/null 2>&1 || fail "the fixtures could not be pushed."
-  api() {
-    curl -fsS --cacert "$ca" -u "ekklesia-admin:${RELEASE_ADMIN_PASSWORD}" -H "Content-Type: application/json" \
-      -X "$1" "${url}/api/v1$2" ${3:+--data "$3"}
-  }
-  # Gitea handles a pushed tag asynchronously, and publishes a draft release whose tag it then sees: a
-  # draft made before the push is handled would not stay a draft. Wait for every pushed tag first.
-  for _ in $(seq 1 60); do
-    [[ "$(api GET /repos/Zayin/Ekklesia | jq -r .empty)" == false ]] &&
-      [[ "$(api GET '/repos/Zayin/Ekklesia/tags?limit=50' | jq length)" -ge 11 ]] && break
-    sleep 1
-  done
-  sleep 5
-  manifest() { # manifest <version> <revision> <modified>
-    jq -n --arg v "$1" --arg r "$2" --argjson m "$3" '{packageTrain: 1, version: $v,
-      source: {modified: $m, revision: $r}, packages: [{file: ("ekklesia-contracts-" + $v + ".tgz"),
-      integrity: "sha512-fixture", name: "@ekklesia/contracts", role: "implementation",
-      sha256: "0000000000000000000000000000000000000000000000000000000000000000", size: 1, version: $v}]}'
-  }
-  release() { # release <version> <prerelease> <draft> [manifest file]
-    local id
-    id="$(api POST /repos/Zayin/Ekklesia/releases \
-      "{\"tag_name\":\"v$1\",\"name\":\"$1\",\"prerelease\":$2,\"draft\":$3}" | jq -r .id)"
-    [[ "$id" =~ ^[0-9]+$ ]] || fail "release $1 could not be created."
-    if [[ -n "${4:-}" ]]; then
-      curl -fsS --cacert "$ca" -u "ekklesia-admin:${RELEASE_ADMIN_PASSWORD}" \
-        -F "attachment=@$4;filename=ekklesia-package-train.json" \
-        "${url}/api/v1/repos/Zayin/Ekklesia/releases/${id}/assets?name=ekklesia-package-train.json" >/dev/null ||
-        fail "release $1's manifest could not be uploaded."
-    fi
-  }
-  work="$(mktemp -d)"
-  manifest 0.9.0 "${commit[0.9.0]}" false >"$work/0.9.0.json"
-  manifest 0.9.5 "${commit[0.9.5]}" false >"$work/0.9.5.json"
-  manifest 0.9.6 "$base" false >"$work/0.9.6.json"
-  manifest 0.9.7 "${commit[0.9.7]}" true >"$work/0.9.7.json"
-  printf 'this is not a manifest\n' >"$work/0.9.8.json"
-  { manifest 0.9.9 "${commit[0.9.9]}" false; head -c 2097152 /dev/zero | tr '\0' ' '; } >"$work/0.9.9.json"
-  manifest 0.9.11 "${commit[0.9.11]}" false >"$work/0.9.11.json"
-  release 0.9.0 true false "$work/0.9.0.json"
-  release 0.9.5 false true "$work/0.9.5.json"
-  release 0.9.6 false false "$work/0.9.6.json"
-  release 0.9.7 false false "$work/0.9.7.json"
-  release 0.9.8 false false "$work/0.9.8.json"
-  release 0.9.9 false false "$work/0.9.9.json"
-  release 0.9.10 false false
-  release 0.9.11 false false "$work/0.9.11.json"
-  rm -rf "$work"
-  draft_id="$(api GET /repos/Zayin/Ekklesia/releases/tags/v0.9.5 | jq -r .id)"
-  api PATCH "/repos/Zayin/Ekklesia/releases/${draft_id}" '{"draft":true}' >/dev/null
-  [[ "$(api GET /repos/Zayin/Ekklesia/releases/tags/v0.9.5 | jq -r .draft)" == true ]] ||
-    fail "release 0.9.5 is not a draft."
-  printf 'base=%s\n' "$base"
-  for version in "${!commit[@]}"; do printf '%s=%s\n' "$version" "${commit[$version]}"; done
+# github-flag <CA file> <repository> <release id> <true|false>: TEST HARNESS AUTHORITY, with
+# GITHUB_FIXTURE_TOKEN, the test GitHub's writer. Sets a release's prerelease flag, as a maintainer
+# promotes a release on GitHub. On the test's network, where GitHub's names are the test's GitHub.
+github-flag)
+  ca="$1" repository="$2" id="$3" flag="$4"
+  [[ "$flag" == true || "$flag" == false ]] || fail "github-flag: the flag must be true or false."
+  printf 'header = "Authorization: Bearer %s"\n' "${GITHUB_FIXTURE_TOKEN:?}" |
+    curl -fsS --proto =https --cacert "$ca" --config - -H "Accept: application/vnd.github+json" \
+      -H "Content-Type: application/json" -X PATCH --data "{\"prerelease\":${flag}}" \
+      "https://api.github.com/repos/${repository}/releases/${id}" >/dev/null ||
+    fail "release ${id} of ${repository} could not be changed."
+  echo "ok   release ${id} of ${repository}: GitHub's prerelease flag is now ${flag}"
   ;;
 
-# assert-draft <server URL> <CA file> <version>: TEST HARNESS AUTHORITY. The release is a draft now, so
-# a refusal of it tests exactly that.
-assert-draft)
-  url="$1" ca="$2" version="$3"
-  draft="$(curl -fsS --cacert "$ca" -u "ekklesia-admin:${RELEASE_ADMIN_PASSWORD:?}" \
-    "${url}/api/v1/repos/Zayin/Ekklesia/releases/tags/v${version}" | jq -r .draft)"
-  [[ "$draft" == true ]] || fail "release ${version} is no longer a draft on the release server."
-  ;;
-
-# promote <server URL> <CA file> <version>: TEST HARNESS AUTHORITY. Unticks a release's prerelease
-# flag, as a maintainer promotes one.
-promote)
-  url="$1" ca="$2" version="$3"
-  id="$(curl -fsS --cacert "$ca" -u "ekklesia-admin:${RELEASE_ADMIN_PASSWORD:?}" \
-    "${url}/api/v1/repos/Zayin/Ekklesia/releases/tags/v${version}" | jq -r .id)"
-  curl -fsS --cacert "$ca" -u "ekklesia-admin:${RELEASE_ADMIN_PASSWORD}" -H "Content-Type: application/json" \
-    -X PATCH --data '{"prerelease":false}' "${url}/api/v1/repos/Zayin/Ekklesia/releases/${id}" >/dev/null
-  echo "ok   release ${version} promoted: no longer a prerelease"
+# github-release <CA file> <repository> <tag>: TEST HARNESS AUTHORITY, with GITHUB_FIXTURE_TOKEN.
+# Prints `<draft> <prerelease> <immutable>` for the release with that tag, as its writer sees it: a
+# draft is visible to a writer only, so a refusal of one tests exactly that.
+github-release)
+  ca="$1" repository="$2" tag="$3"
+  printf 'header = "Authorization: Bearer %s"\n' "${GITHUB_FIXTURE_TOKEN:?}" |
+    curl -fsS --proto =https --cacert "$ca" --config - -H "Accept: application/vnd.github+json" \
+      "https://api.github.com/repos/${repository}/releases?per_page=100" |
+    TAG="$tag" jq -r '.[] | select(.tag_name == env.TAG) | "\(.draft) \(.prerelease) \(.immutable)"' ||
+    fail "the releases of ${repository} could not be read."
   ;;
 
 # builder <name> <memory bytes> <CPU quota>: the builder's own container carries those limits, with no
@@ -883,29 +804,6 @@ builder-lock-spans-build)
   # 3: installed and healthy, its owner pending (no password was given).
   ((status == 3)) || fail "the install did not finish."
   echo "ok   the builder's lock was held for the whole build, and free once the image step was recorded, while the install went on"
-  ;;
-
-# module-release <release URL> <CA file> <package file> <second package file>: a disposable first-party
-# module repository on the disposable release server, Zayin/Example, whose releases v0.1.0 and v0.1.1,
-# both prereleases, carry the two packages. RELEASE_ADMIN_PASSWORD is the server's administrator's (the
-# test's own).
-module-release)
-  url="$1" ca="$2" package="$3" second="$4"
-  auth=(-u "ekklesia-admin:${RELEASE_ADMIN_PASSWORD:?}")
-  curl -fsS --cacert "$ca" "${auth[@]}" -H "Content-Type: application/json" -X POST \
-    --data '{"name":"Example","auto_init":true,"default_branch":"main","private":false}' \
-    "${url}/api/v1/orgs/Zayin/repos" >/dev/null || fail "the module repository could not be created."
-  for pair in "v0.1.0 ${package}" "v0.1.1 ${second}"; do
-    read -r tag file <<<"$pair"
-    release_id="$(curl -fsS --cacert "$ca" "${auth[@]}" -H "Content-Type: application/json" -X POST \
-      --data "{\"tag_name\":\"${tag}\",\"target_commitish\":\"main\",\"name\":\"${tag}\",\"prerelease\":true,\"draft\":false}" \
-      "${url}/api/v1/repos/Zayin/Example/releases" | jq -r .id)"
-    [[ "$release_id" =~ ^[0-9]+$ ]] || fail "module release ${tag} could not be created."
-    curl -fsS --cacert "$ca" "${auth[@]}" -X POST -F "attachment=@${file}" \
-      "${url}/api/v1/repos/Zayin/Example/releases/${release_id}/assets?name=$(basename "$file")" >/dev/null ||
-      fail "the module package could not be attached to release ${tag}."
-  done
-  echo "ok   a disposable module repository, Zayin/Example, whose releases v0.1.0 and v0.1.1 (prereleases) carry their packages"
   ;;
 
 # owner-password-absent <etc root> <state root> <runs> <answers> -- <instance>...: the initial owner's
