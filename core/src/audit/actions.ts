@@ -614,6 +614,23 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       reason: { kind: "enum", values: ["deactivated"] },
     },
   }),
+  // The host operator's reset of a platform owner's password at the server's terminal (ADR 0117 §7),
+  // through Better Auth's own reset: how many of the owner's sessions and outstanding reset tokens it
+  // ended, and why the operator ran it. Never the password, a hash, or a token.
+  "account.password.operator-reset": action({
+    action: "account.password.operator-reset",
+    category: "account",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "account",
+    subjectAccount: "required",
+    permission: "none",
+    metadata: {
+      sessions: { kind: "count" },
+      resetTokens: { kind: "count" },
+      reason: { kind: "enum", values: ["lost-access", "compromise"] },
+    },
+  }),
   "platform_owner.grant": action({
     action: "platform_owner.grant",
     category: "authorization",
@@ -701,6 +718,29 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     metadata: {
       cause: { kind: "enum", values: ["timeout", "unavailable", "invalid-response", "busy"] },
     },
+  }),
+  // Written by the capture triggers for Better Auth's own writes (ADR 0080 §5's table path), and by
+  // the operator's terminal reset (ADR 0117 §7), whose records describe those writes so the triggers
+  // stay silent about them: the actor is then the operator, never the owner or an anonymous requester.
+  "auth.password.changed": action({
+    action: "auth.password.changed",
+    category: "authentication",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "account",
+    subjectAccount: "required",
+    permission: "none",
+    metadata: {},
+  }),
+  "auth.password.reset.request": action({
+    action: "auth.password.reset.request",
+    category: "authentication",
+    actionVersion: 1,
+    retentionClass: "routine",
+    targetKind: "account",
+    subjectAccount: "required",
+    permission: "none",
+    metadata: {},
   }),
   "auth.token.refused": action({
     action: "auth.token.refused",
@@ -1307,30 +1347,12 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
  * The actions only the database writes, from the capture triggers of `0012_security_audit_capture`
  * (ADR 0080 §5's table path). Core's writer never appends them: they describe changes no Core service
  * attributed. They are listed so their schemas are stated, checked by tests, and read by verification.
+ * `auth.password.changed` and `auth.password.reset.request` are the triggers' too, but are listed with
+ * the writer's, because the operator's terminal reset also writes them (ADR 0117 §7).
  */
 export const TABLE_SECURITY_AUDIT_ACTIONS = Object.freeze({
   "auth.signin": action({
     action: "auth.signin",
-    category: "authentication",
-    actionVersion: 1,
-    retentionClass: "routine",
-    targetKind: "account",
-    subjectAccount: "required",
-    permission: "none",
-    metadata: {},
-  }),
-  "auth.password.changed": action({
-    action: "auth.password.changed",
-    category: "authentication",
-    actionVersion: 1,
-    retentionClass: "administrative",
-    targetKind: "account",
-    subjectAccount: "required",
-    permission: "none",
-    metadata: {},
-  }),
-  "auth.password.reset.request": action({
-    action: "auth.password.reset.request",
     category: "authentication",
     actionVersion: 1,
     retentionClass: "routine",

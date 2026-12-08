@@ -5,6 +5,23 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Resetting a platform owner's password at the server's terminal (ADR 0117, slice S12-1b)
+
+**For operators:** nothing to do. A new host command resets a platform owner's password when mail
+can't deliver a reset link, and in compromise recovery:
+`docker compose run --rm -it migrate node core/dist/cli/reset-owner-password.js --email <owner's address> --reason lost-access --operator "<name>"`
+(`pnpm accounts:reset-owner-password` in development).
+- It resets only a platform owner's password. Every other Account still resets through the emailed
+  link.
+- The new password is typed at the terminal without echo, never given as an argument, a variable or a
+  pipe, and checked by the same password policy as any reset.
+- It ends every session and reset link the owner had, signs nobody in, and needs only the database:
+  no mail and no running API.
+- It writes `auth.password.reset.request`, `auth.password.changed` and
+  `account.password.operator-reset`, all as the operator, so an audit review shows who reset it.
+
+No migration, no new route, and no module contract changes.
+
 ## Settings → General and Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c)
 
 **For operators:** nothing to do beyond applying S4a's migration `0025` (below). The platform owner

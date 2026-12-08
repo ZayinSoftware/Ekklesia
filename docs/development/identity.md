@@ -751,6 +751,43 @@ docker compose run --rm migrations node core/dist/cli/account-status.js --deacti
   revocation: it was authorized when it connected and may stay open up to five minutes from then.
   Traffic does not extend that, and its reconnect is refused (ADR 0088 §4).
 
+## Resetting a platform owner's password at the terminal (ADR 0117)
+
+```sh
+pnpm accounts:reset-owner-password -- --email owner@example.org --reason lost-access --operator "<name>"
+# reference deployment, from deploy/:
+docker compose run --rm -it migrate node core/dist/cli/reset-owner-password.js \
+  --email owner@example.org --reason lost-access --operator "<name>"
+```
+
+For an owner who has lost their password when mail can't deliver a reset link, and for compromise
+recovery after `accounts:invalidate-passwords` (`--reason compromise`). It needs only the database:
+no mail, no running API.
+
+- **A platform owner only.** An unrevoked owner, not deactivated, with a password sign-in. Any other
+  Account is refused before a password is asked for, and again inside the transaction, with nothing
+  changed. Other Accounts reset theirs with the emailed link.
+- **The host operator only.** It runs on the server, with the `migrate` service's connection, the
+  one `identity:create-initial-owner` uses. No route, API endpoint, or Dashboard action reaches it.
+- **At a terminal only.** The new password is typed without echo, checked by the policy straight
+  away (up to 3 attempts), and confirmed. It is never read from an argument (`--password` is refused),
+  an environment variable, a file, or a pipe. Run it with `-it` on the reference deployment.
+- **Better Auth's own reset, through the seam.** In one transaction, an in-process Better Auth
+  instance requests a reset for the owner, keeping the token in the process instead of mailing it, and
+  completes it. The policy runs on `/reset-password` as for any reset; a refused password changes
+  nothing.
+- **What it ends:** every session the owner holds and every outstanding password-reset token for them.
+  Nobody is signed in: the owner signs in normally afterwards. Better Auth's reset also deletes every
+  expired verification row, as each reset does.
+- **What it records:** `auth.password.reset.request`, `auth.password.changed`, and
+  `account.password.operator-reset` (with the counts and the reason), all as the `operator`, with the
+  `--operator` label and the operating-system user. No record names the owner as the actor.
+- **What it never changes:** another sign-in method, the Account, its address or verification state,
+  roles, or grants. Ekklesia has no two-factor authentication; when it does, its ADR decides how this
+  command treats a second factor.
+- **In a compromise,** run it with the API stopped or before the installation is published: a sign-in
+  already in progress can outlast the reset, as with an emailed reset.
+
 ## What is and is not operational
 
 Email/password sign-in, principal resolution, sign-out, the Dashboard's host-owned browser flow,
