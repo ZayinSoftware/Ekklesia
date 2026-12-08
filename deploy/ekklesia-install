@@ -9021,9 +9021,9 @@ restore_show_plan() {
 # (restore_leave_isolation). Until its backups continue after a takeover (slice S8-4b2), `main` takes a
 # takeover with --plan alone, as it does an in-place restore (slice S8-5).
 # The instance records its restore in <STATE_ROOT>/<instance>/restore: the mode, the run, the
-# installation and its result (in-progress, stopped, proved; a takeover's verified, then taken-over). An interrupted restore is continued by
-# running it again: it continues from the same run, in the same mode, verifying again every step it
-# finished, as an install run does.
+# installation and its result (in-progress, stopped, proved; a takeover's verified, then taken-over).
+# An interrupted restore is continued by running it again: it continues from the same run, in the same
+# mode, verifying again every step it finished, as an install run does.
 
 readonly RESTORE_STEPS=(directories restore-configuration image modules tls secrets restore-audit-key compose
   data-services cluster-isolation provision restore-database restore-objects migrations superuser-password
