@@ -363,26 +363,29 @@ describe("the installer refuses before it needs root", () => {
     }
   });
 
-  it("takes a restore with its mode and answers, and says only a proof restore is in this release", async () => {
-    for (const [mode, words] of [
-      ["in-place", "an in-place restore is not in this release of the installer"],
-      ["takeover", "a takeover restore is not in this release of the installer"],
-    ] as const) {
-      const result = await run(["restore", "--mode", mode, "--answers", "/nonexistent"]);
-      expect(result.code, mode).toBe(64);
-      expect(result.output, mode).toContain(words);
-      expect(result.output, mode).toContain(
-        "--plan shows what one would take, and changes nothing",
-      );
-      // Its plan is: it goes on to read its answers.
-      const plan = await run(["restore", "--mode", mode, "--plan", "--answers", "/nonexistent"]);
-      expect(plan.code, mode).not.toBe(64);
-      expect(plan.output, mode).not.toContain("is not in this release of the installer");
+  it("takes a restore with its mode and answers, and says an in-place restore is not in this release", async () => {
+    const result = await run(["restore", "--mode", "in-place", "--answers", "/nonexistent"]);
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("an in-place restore is not in this release of the installer");
+    expect(result.output).toContain("--plan shows what one would take, and changes nothing");
+    // Its plan is: it goes on to read its answers.
+    const plan = await run([
+      "restore",
+      "--mode",
+      "in-place",
+      "--plan",
+      "--answers",
+      "/nonexistent",
+    ]);
+    expect(plan.code).not.toBe(64);
+    expect(plan.output).not.toContain("is not in this release of the installer");
+    // Proof and takeover restores are in this release (slices S8-3, S8-4): each goes on to read its
+    // answers.
+    for (const mode of ["proof", "takeover"]) {
+      const restore = await run(["restore", "--mode", mode, "--answers", "/nonexistent"]);
+      expect(restore.code, mode).not.toBe(64);
+      expect(restore.output, mode).not.toContain("is not in this release of the installer");
     }
-    // A proof restore is in this release: it goes on to read its answers.
-    const restore = await run(["restore", "--mode", "proof", "--answers", "/nonexistent"]);
-    expect(restore.code).not.toBe(64);
-    expect(restore.output).not.toContain("is not in this release of the installer");
     for (const args of [
       ["restore", "--plan", "--answers", "/nonexistent"],
       ["restore", "--mode", "proof", "--plan"],

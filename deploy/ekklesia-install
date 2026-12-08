@@ -154,7 +154,7 @@ Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install maintenance due [--answers FILE] [--instance NAME]
        ekklesia-install maintenance prune [--answers FILE] [--instance NAME]
        ekklesia-install maintenance anchors [--answers FILE] [--instance NAME]
-       ekklesia-install restore --answers FILE --mode proof|takeover|in-place [--run RUN] --plan
+       ekklesia-install restore --answers FILE --mode proof|takeover|in-place [--run RUN] [--plan]
        ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
 
@@ -5336,6 +5336,12 @@ resolve_backup_answers() {
     [[ -z "${answers[BACKUP_COMPUTER]+set}" || "${answers[BACKUP_COMPUTER]}" == "$recorded" ]] ||
       die "BACKUP_COMPUTER differs from the name this installation's backup repositories were made under; an install run never changes it."
     answers[BACKUP_COMPUTER]="$recorded"
+  elif [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover ]]; then
+    # A takeover's backups continue in the repositories its run came from (ADR 0102 §13, §15).
+    recorded="$(recorded_restore computer)"
+    [[ -n "$recorded" && (-z "${answers[BACKUP_COMPUTER]+set}" || "${answers[BACKUP_COMPUTER]}" == "$recorded") ]] ||
+      die "a takeover's backups continue in the repositories its run came from: BACKUP_COMPUTER must be ${recorded:-the RESTORE_COMPUTER of the restore}, run $(recorded_restore run)'s. New repositories belong to recovery from a compromise (ADR 0102 §15), a later slice. Nothing was changed."
+    answers[BACKUP_COMPUTER]="$recorded"
   else
     answer BACKUP_COMPUTER "This computer's name in the backup repositories' paths (for example: church-server)"
   fi
@@ -5924,7 +5930,9 @@ backup_check_lines() {
 #
 # BACKUP_COMPUTER names this computer in those paths. It is recorded with the repositories, and no run
 # changes it afterwards. A repository already on the share that this installation's key doesn't open
-# is never touched: another computer's, or one whose credentials were lost.
+# is never touched: another computer's, or one whose credentials were lost. The one exception is a
+# takeover's (ADR 0102 §15): its backups continue in the repositories its run came from, which this
+# host's new keys join, added with R and R′ typed at a terminal (backup_adopt).
 
 readonly BACKUP_REPOSITORIES=(data anchors)
 readonly BACKUP_SERVICE_SECONDS=60
@@ -6246,9 +6254,18 @@ check_backup_repository() {
   10)
     [[ -z "$recorded" ]] ||
       die "the ${repository} repository this installation made ($(backup_repository_path "$repository")) is gone from the share. Nothing was made in its place; see deploy/README.md (Backups)."
+    [[ -z "$(backup_takeover_run)" ]] ||
+      die "a takeover's backups continue in the repositories run $(backup_takeover_run) came from, and the share holds no ${repository} repository at $(backup_repository_path "$repository"). Nothing was made; check BACKUP_SHARE."
     printf 'absent'
     ;;
-  12) die "the share already holds a repository at $(backup_repository_path "$repository") that this installation's key doesn't open: another computer's, or one whose credentials were lost. It was not touched; choose another BACKUP_COMPUTER." ;;
+  12)
+    # A takeover's: this host's new key is added with the recovery key (backup_adopt).
+    if [[ -z "$recorded" && -n "$(backup_takeover_run)" ]]; then
+      printf 'adopt'
+      return 0
+    fi
+    die "the share already holds a repository at $(backup_repository_path "$repository") that this installation's key doesn't open: another computer's, or one whose credentials were lost. It was not touched; choose another BACKUP_COMPUTER."
+    ;;
   *) die "the backup service could not be reached for the ${repository} repository (restic exit status ${status})." ;;
   esac
 }
@@ -6266,13 +6283,106 @@ record_backup_repository() {
   printf '%s%s=%s\n' "$content" "$1" "$2" | write_file "$file" 600 root:root
 }
 
+# backup_takeover_run: the run a takeover restored this instance from, until its recovery record is made
+# again (backup_adopt, act_backup_recovery); nothing otherwise. Its backups continue in the repositories
+# that run came from (ADR 0102 §13 step 4, §15: "new REST credentials and unattended keys", the old
+# host's keys removed in maintenance).
+backup_takeover_run() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover && ! -f "$(backup_recovery_file)" ]] || return 0
+  recorded_restore run
+}
+
+# backup_adoption_due: a takeover whose repositories don't all have this host's key yet, which an
+# operator adds at a terminal (backup_adopt).
+backup_adoption_due() {
+  local repository
+  [[ "${answers[BACKUP_SHARE]}" != later && -n "$(backup_takeover_run)" ]] || return 1
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    [[ -n "$(recorded_repository "$repository")" ]] || return 0
+  done
+  return 1
+}
+
+adopted_r=""
+adopted_r_prime=""
+
+# backup_adopted_key <repository>: its recovery key, typed from record 1 (R for the data repository, R′
+# for the anchors) and proved by opening the repository with it alone. Three tries.
+backup_adopted_key() {
+  local repository="$1" name="R" attempt value status
+  [[ "$repository" == data ]] || name="R′"
+  for attempt in 1 2 3; do
+    value="$(recovery_typed "$(recovery_ask "Type ${name}, the ${repository} repository's recovery key, from record 1 (its groups of five, hyphens optional): ")")"
+    if [[ "$value" =~ ^[A-Z2-7]{40}$ ]]; then
+      status=0
+      printf '%s' "$value" | restic_run --within "$BACKUP_REACH_SECONDS" "$repository" --password-file /dev/stdin cat config \
+        >/dev/null 2>&1 || status=$?
+      case "$status" in
+      0)
+        printf '%s' "$value"
+        return 0
+        ;;
+      12) ;;
+      *) die "the backup service could not be reached for the ${repository} repository (restic exit status ${status}); nothing was added." ;;
+      esac
+    fi
+    recovery_show "That is not ${name}: it does not open the ${repository} repository (attempt ${attempt} of 3)."
+  done
+  die "${name} was not typed as recorded: what was typed does not open the ${repository} repository. Nothing was added; run the installer again at a terminal."
+}
+
+# backup_adopt <repository>...: a takeover's backups continue in its run's repositories (ADR 0102 §13
+# step 4, §15). Each one this host's new unattended key doesn't open yet gets it, added with its recovery
+# key, typed from record 1 and proved first. Their check codes go to the recovery progress file before
+# any key is added, so a run interrupted after it is never taken for a first enrollment: the
+# backup-recovery step makes records 1 and 2 again with the same R, R′ and K (this host's share password
+# and keys REST password are new), and finds R and R′ already in their repositories. The values stay in
+# this run's memory alone, for that step.
+backup_adopt() {
+  local repository run
+  run="$(backup_takeover_run)"
+  recovery_attended ||
+    die "instance ${instance} is a takeover of run ${run}: its backups continue in the repositories that run came from, and this host's keys are added to them with R and R′ from record 1, typed at a terminal. Run the installer at a terminal; nothing was added."
+  [[ "$-" != *x* ]] ||
+    die "R and R′ are never typed with shell tracing on (it would write them to its trace); run the installer again without it."
+  exec {recovery_terminal}>>"$recovery_terminal_path"
+  recovery_show "" "Instance ${instance} is a takeover of run ${run}: its backups continue in the repositories that run came" \
+    "from. This host's new keys are added to them with the recovery keys in record 1."
+  for repository in "$@"; do
+    case "$repository" in
+    data) adopted_r="$(backup_adopted_key data)" || exit 1 ;;
+    anchors) adopted_r_prime="$(backup_adopted_key anchors)" || exit 1 ;;
+    esac
+  done
+  recovery_clear
+  if [[ ! -f "$(backup_recovery_progress_file)" ]]; then
+    printf 'adopted=%s\ndata-check=%s\nanchors-check=%s\n' "$run" "$(recovery_check "$adopted_r")" \
+      "$(recovery_check "$adopted_r_prime")" | write_file "$(backup_recovery_progress_file)" 600 root:root
+  fi
+  for repository in "$@"; do
+    if [[ "$repository" == data ]]; then
+      printf '%s' "$adopted_r"
+    else
+      printf '%s' "$adopted_r_prime"
+    fi | restic_run "$repository" --password-file /dev/stdin key add --new-password-file /credentials/key \
+      --host "$(backup_computer)" --user unattended >/dev/null 2>&1 ||
+      die "this host's key could not be added to the ${repository} repository; nothing else was changed. Run the installer again at a terminal."
+    restic_reaches "$repository" ||
+      die "the ${repository} repository does not open with this host's key, though it was added; nothing else was changed."
+  done
+  exec {recovery_terminal}>&-
+  say "    This host's keys are in the repositories run ${run} came from. The old host's keys stay in them until removed in attended maintenance (status lists them)."
+}
+
 act_backup_repositories() {
-  local repository id state
+  local repository id state adopt=()
   [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
   # Every repository is checked against the record before anything is made or recorded.
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     state="$(check_backup_repository "$repository")" || exit 1
+    [[ "$state" != adopt ]] || adopt+=("$repository")
   done
+  ((${#adopt[@]} == 0)) || backup_adopt "${adopt[@]}"
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     [[ -z "$(recorded_repository "$repository")" ]] || continue
     state="$(check_backup_repository "$repository")" || exit 1
@@ -7367,6 +7477,45 @@ keys_repository_write() {
   ' keys "$BACKUP_REACH_SECONDS" "$(backup_computer)"
 }
 
+# keys_repository_opens <REST password> <K>: restic's exit status opening the keys repository through
+# the server as its attended REST user (0 opens, 10 not there, 12 K doesn't open it). The credentials reach
+# the client on its standard input alone, as keys_repository_write's.
+keys_repository_opens() {
+  printf 'rest:https://%s-keys:%s@backup:8000/%s-keys/ekklesia/\n%s\n' "$(backup_computer)" "$1" "$(backup_computer)" "$2" |
+    backup_compose --profile client run --rm --no-deps -T --entrypoint sh restic -euc '
+    umask 077
+    IFS= read -r repository
+    IFS= read -r key
+    printf "%s\n" "$repository" >/tmp/repository
+    printf "%s" "$key" >/tmp/key
+    export RESTIC_REPOSITORY_FILE=/tmp/repository RESTIC_PASSWORD_FILE=/tmp/key
+    timeout "$1" restic --no-cache cat config >/dev/null 2>&1' keys "$BACKUP_REACH_SECONDS"
+}
+
+# adopted_keys_key <REST password>: a takeover's K, typed from record 2 and proved by opening the keys
+# repository it came with, before any record shows it. Three tries.
+adopted_keys_key() {
+  local attempt value status
+  for attempt in 1 2 3; do
+    value="$(recovery_typed "$(recovery_ask "Type K, the keys repository's key, from record 2 (its groups of five, hyphens optional): ")")"
+    if [[ "$value" =~ ^[A-Z2-7]{40}$ ]]; then
+      status=0
+      keys_repository_opens "$1" "$value" || status=$?
+      case "$status" in
+      0)
+        printf '%s' "$value"
+        return 0
+        ;;
+      10) die "the share holds no keys repository for computer $(backup_computer) (ekklesia-backups/$(backup_computer)-keys/ekklesia), which a takeover's signing key came from. Nothing more was added." ;;
+      12) ;;
+      *) die "the keys repository could not be reached (restic exit status ${status}); nothing more was added." ;;
+      esac
+    fi
+    recovery_show "That is not K: it does not open the keys repository (attempt ${attempt} of 3)."
+  done
+  die "K was not typed as recorded: what was typed does not open the keys repository. Nothing more was added; run the installer again at a terminal."
+}
+
 # set_keys_rest_user <password>: the keys repository's REST user's bcrypt entry, replacing any earlier
 # one, and the server started again with it.
 set_keys_rest_user() {
@@ -7397,7 +7546,7 @@ inputs_backup_recovery() {
 }
 
 act_backup_recovery() {
-  local made data anchors password key id output
+  local made data anchors password key id output keys_user_set=0
   [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
   if [[ -f "$(backup_recovery_file)" ]]; then
     [[ "$(file_digest "$(signing_key_file)")" == "$(recorded_recovery signing-key)" ]] ||
@@ -7413,7 +7562,7 @@ act_backup_recovery() {
   # Shell tracing would write every value to its trace: never with it on.
   [[ "$-" != *x* ]] ||
     die "the recovery keys are never made with shell tracing on (it would write them to its trace); run the installer again without it."
-  exec {recovery_terminal}>"$recovery_terminal_path"
+  exec {recovery_terminal}>>"$recovery_terminal_path"
   if [[ ! -f "$(backup_recovery_progress_file)" ]]; then
     made="$(date -u +%Y-%m-%d)"
     data="$(new_recovery_value)"
@@ -7427,6 +7576,26 @@ act_backup_recovery() {
     printf 'made=%s\ndata-check=%s\nanchors-check=%s\npassword-check=%s\nkey-check=%s\n' "$made" \
       "$(recovery_check "$data")" "$(recovery_check "$anchors")" "$(recovery_check "$password")" \
       "$(recovery_check "$key")" | write_file "$(backup_recovery_progress_file)" 600 root:root
+  elif [[ -z "$(recovery_progress made)" ]]; then
+    # A takeover's (backup_adopt): R, R′ and K are the run's and stay. This host's share password (fencing
+    # changed it) and its keys REST password are new, so both records are made again.
+    recovery_show "Instance ${instance} took over the repositories of run $(recovery_progress adopted). Records 1 and 2 are made again:" \
+      "the share's password and the keys repository's REST password are this host's; R, R′ and K stay as they are."
+    data="$adopted_r"
+    anchors="$adopted_r_prime"
+    if [[ -z "$data" ]]; then data="$(typed_value "R (record 1)" "$(recovery_progress data-check)")" || exit 1; fi
+    if [[ -z "$anchors" ]]; then anchors="$(typed_value "R′ (record 1)" "$(recovery_progress anchors-check)")" || exit 1; fi
+    password="$(new_recovery_value)"
+    set_keys_rest_user "$password"
+    keys_user_set=1
+    key="$(adopted_keys_key "$password")" || exit 1
+    made="$(date -u +%Y-%m-%d)"
+    recovery_show "Destroy the old copies of both records once the new ones are checked: they hold the same keys."
+    confirm_record show_record_data "$made" "$data" "$anchors" "R (data)" "R′ (anchors)"
+    confirm_record show_record_keys "$made" "$password" "$key" "the keys REST password" "K"
+    recovery_clear
+    printf 'made=%s\npassword-check=%s\nkey-check=%s\n' "$made" "$(recovery_check "$password")" "$(recovery_check "$key")" \
+      >>"$(backup_recovery_progress_file)"
   else
     recovery_show "An earlier run was interrupted after you confirmed its records ($(recovery_progress made))." \
       "What it did not finish needs values from them, typed here; nothing confirmed is replaced."
@@ -7449,7 +7618,7 @@ act_backup_recovery() {
     recovery_progress_add anchors-key "$id"
   fi
   if [[ -z "$(recovery_progress snapshot)" ]]; then
-    set_keys_rest_user "$password"
+    ((keys_user_set)) || set_keys_rest_user "$password"
     output="$(keys_repository_write "$password" "$key")" ||
       die "the keys repository could not be written$([[ "$output" == refused* ]] && printf ' (a keys repository is there that K does not open)'); run the installer again at a terminal."
     [[ "$output" =~ (^|$'\n')repository\ ([0-9a-f]{64}) ]] && recovery_progress_add keys-repository "${BASH_REMATCH[2]}"
@@ -7459,11 +7628,14 @@ act_backup_recovery() {
     recovery_progress_add signing-key "$(file_digest "$(signing_key_file)")"
   fi
   unset data anchors password key
+  adopted_r=""
+  adopted_r_prime=""
   exec {recovery_terminal}>&-
   {
     for field in made data-key anchors-key keys-repository keys-key snapshot signing-key; do
       printf '%s=%s\n' "$field" "$(recovery_progress "$field")"
     done
+    [[ -z "$(recovery_progress adopted)" ]] || printf 'adopted=%s\n' "$(recovery_progress adopted)"
   } | write_file "$(backup_recovery_file)" 600 root:root
   rm -f -- "$(backup_recovery_progress_file)"
   write_backup_report
@@ -7499,10 +7671,14 @@ verify_backup_recovery() {
 backup_recovery_status() {
   local repository id named
   [[ -f "$(backup_repositories_file)" ]] || return 0
-  if [[ -f "$(backup_recovery_progress_file)" ]]; then
+  if [[ -f "$(backup_recovery_progress_file)" && -z "$(recovery_progress made)" ]]; then
+    say "  recovery            TAKING OVER run $(recovery_progress adopted)'s repositories: records 1 and 2 are made again at a terminal run of the installer"
+  elif [[ -f "$(backup_recovery_progress_file)" ]]; then
     say "  recovery            INTERRUPTED after the records of $(recovery_progress made) were confirmed; run the installer at a terminal"
   elif [[ ! -f "$(backup_recovery_file)" ]]; then
     say "  recovery            PENDING: the recovery keys and records need a run of the installer at a terminal"
+  elif [[ -n "$(recorded_recovery adopted)" ]]; then
+    say "  recovery            R, R′ and the keys repository taken over with run $(recorded_recovery adopted)'s repositories; records made again $(recorded_recovery made), kept off this host"
   else
     say "  recovery            R, R′ and the keys repository made $(recorded_recovery made); the records are kept off this host"
     if [[ "$(file_digest "$(signing_key_file)")" == "$(recorded_recovery signing-key)" ]]; then
@@ -8962,7 +9138,7 @@ restore_show_plan() {
   esac
   case "$restore_mode" in
   proof) say "Nothing was changed: this is a plan. Without --plan, the proof restore rebuilds this run as instance ${instance}, checks it against every anchors copy, and starts it isolated." ;;
-  takeover) say "Nothing was changed: this is a plan. A takeover restore comes with a later slice of ADR 0102 §15." ;;
+  takeover) say "Nothing was changed: this is a plan. Without --plan, the takeover asks you to confirm the old host is fenced, rebuilds this run as instance ${instance}, checks it against every anchors copy, and starts it isolated; ekklesia-install install then takes it over." ;;
   in-place) say "Nothing was changed: this is a plan. An in-place restore comes with a later slice of ADR 0102 §15." ;;
   esac
   say "Restore plan: run ${restore_chosen[run]}"
@@ -9018,8 +9194,10 @@ restore_show_plan() {
 # A takeover (slice S8-4b) confirms the old host's fencing before anything is made, keeps the
 # installation's own host names, restores the signing key once proved, runs its audit worker with it in
 # isolation, and ends verified, still isolated: an install run alone takes it over, leaving isolation
-# (restore_leave_isolation). Until its backups continue after a takeover (slice S8-4b2), `main` takes a
-# takeover with --plan alone, as it does an in-place restore (slice S8-5).
+# (restore_leave_isolation). Its backups then continue in the run's repositories, which this host's new
+# unattended keys join, added with R and R′ typed at that install run's terminal, and records 1 and 2 are
+# made again with the same R, R′ and K (slice S8-4b2: backup_adopt). An in-place restore (slice S8-5)
+# takes --plan alone, until it comes.
 # The instance records its restore in <STATE_ROOT>/<instance>/restore: the mode, the run, the
 # installation and its result (in-progress, stopped, proved; a takeover's verified, then taken-over).
 # An interrupted restore is continued by running it again: it continues from the same run, in the same
@@ -9042,11 +9220,14 @@ restore_staged() { printf '%s/backup/%s' "$(restore_files_directory)" "$1"; }
 restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 
 # write_restore_record <result> [<line>...]: in-progress while the steps run, then stopped or proved,
-# with each further `key=value` line given.
+# with each further `key=value` line given. It names the computer whose repositories held the run: a
+# takeover's backups continue in them (backup_takeover_run).
 write_restore_record() {
+  local computer="${answers[RESTORE_COMPUTER]:-}"
+  [[ -n "$computer" || ! -f "$(restore_record_file)" ]] || computer="$(recorded_restore computer)"
   {
-    printf 'mode=%s\nrun=%s\ninstallation=%s\nresult=%s\nat=%s\n' "$restore_mode" "${restore_chosen[run]}" \
-      "$install_id" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'mode=%s\nrun=%s\ninstallation=%s\ncomputer=%s\nresult=%s\nat=%s\n' "$restore_mode" "${restore_chosen[run]}" \
+      "$install_id" "$computer" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     shift
     (($# == 0)) || printf '%s\n' "$@"
   } | write_file "$(restore_record_file)" 600 root:root
@@ -10047,6 +10228,11 @@ command_install() {
   else
     say "Instance ${instance} (installation ${install_id}): checking every step, and finishing any that is not done."
   fi
+  # A takeover's backups continue in its run's repositories, which this host's keys join with R and R′
+  # typed at a terminal (backup_adopt): without one, nothing is changed, isolation included.
+  if backup_adoption_due && ! recovery_attended; then
+    die "instance ${instance} is a takeover of run $(backup_takeover_run): its backups continue in the repositories that run came from, and this host's keys are added to them with R and R′ from record 1, typed at a terminal. Run the installer at a terminal (or with BACKUP_SHARE=later, to set backups up later); nothing was changed."
+  fi
   if [[ -f "$(restore_record_file)" && "$(recorded_restore result)" == verified ]]; then
     restore_leave_isolation
   fi
@@ -10084,7 +10270,15 @@ command_install() {
       fi
       ;;
     backup-service) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup service: append-only, private repositories, TLS from its own CA")" ;;
-    backup-repositories) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the data and anchors repositories, with their unattended keys")" ;;
+    backup-repositories)
+      if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+        run_step "$step" "none yet (BACKUP_SHARE=later)"
+      elif [[ -n "$(backup_takeover_run)" ]]; then
+        run_step "$step" "run $(backup_takeover_run)'s data and anchors repositories, taken over: this host's unattended keys added with R and R′"
+      else
+        run_step "$step" "the data and anchors repositories, with their unattended keys"
+      fi
+      ;;
     backup-job) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup job: object storage's read-only backup identity, and restic for the job")" ;;
     backup-schedule) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the nightly backup's timer, at ${answers[BACKUP_TIME]} this host's local time")" ;;
     doctor)
@@ -10742,9 +10936,8 @@ main() {
   done
   if [[ "$command" == restore ]]; then
     [[ -n "$restore_mode" && -n "$answers_file" ]] || usage
-    if ((!restore_plan)) && [[ "$restore_mode" != proof ]]; then
-      printf "ekklesia-install: a%s %s restore is not in this release of the installer; it comes with a later slice of ADR 0102 §15. --plan shows what one would take, and changes nothing.\n" \
-        "$([[ "$restore_mode" == in-place ]] && printf 'n')" "$restore_mode" >&2
+    if ((!restore_plan)) && [[ "$restore_mode" == in-place ]]; then
+      printf "ekklesia-install: an in-place restore is not in this release of the installer; it comes with a later slice of ADR 0102 §15. --plan shows what one would take, and changes nothing.\n" >&2
       exit 64
     fi
   fi

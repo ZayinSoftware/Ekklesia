@@ -88,7 +88,8 @@ init*)
     shift
   done
   id="$(new_id)"
-  cat "$new_password_file" | digest | tr -d '\n' >"$repository/keys/$id"
+  # restic trims a password file's surrounding white space, as it does --password-file's.
+  printf '%s' "$(cat "$new_password_file")" | digest | tr -d '\n' >"$repository/keys/$id"
   echo "saved new key with ID ${id}"
   ;;
 "snapshots "*)

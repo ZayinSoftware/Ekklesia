@@ -1032,9 +1032,9 @@ A restore rebuilds an installation from a complete backup run, isolated, and let
 only once its audit history agrees with the off-host anchors (ADR 0102 §15). Its first part is its
 plan: `restore --plan` reads the backup share **without the backup service or the host that made the
 backups**, chooses the run, and says what a restore would take. It changes nothing on the share or in
-any installation. Without `--plan`, a proof restore goes on to rebuild the installation
-([Restoring](#restoring)); a takeover or in-place restore comes with a later slice, and the command
-says so.
+any installation. Without `--plan`, a proof or takeover restore goes on to rebuild the installation
+([Restoring](#restoring), [Taking over](#taking-over)); an in-place restore comes with a later slice,
+and the command says so.
 
 - **Three modes.** `proof` (another machine, the original still live) and `takeover` (another
   machine, once the old host is fenced) restore onto a host where the instance does not exist: no
@@ -1069,10 +1069,10 @@ Without `--plan`, a `proof` restore rebuilds the chosen run as a new instance on
 its audit history against every anchors copy, and starts it isolated (ADR 0102 §15). It takes
 everything that matters from the run, never generating or fetching it. A proof restore never leaves
 isolation: `install` and `configure` refuse the instance for good, and it is wiped once the proof is
-accepted. A `takeover` restore, which leaves isolation on the new host, comes with a later slice; the
-command says so. The answers file adds this host's own names to the share's: `HOSTNAME` and
-`STORAGE_HOSTNAME` (a proof restore refuses the live installation's), with `PROXY=none` and
-`BACKUP_SHARE=later`, which a restore takes and refuses to change.
+accepted. A `takeover` restore runs the same steps, and is then taken over by `install`
+([Taking over](#taking-over)). The answers file adds this host's own names to the share's: `HOSTNAME`
+and `STORAGE_HOSTNAME` (a proof restore refuses the live installation's; a takeover requires them),
+with `PROXY=none` and `BACKUP_SHARE=later`, which a restore takes and refuses to change.
 
 - **The run's files.** Restored with R into `<STATE_ROOT>/.restore/<instance>.files` (root's, mode
   700), every file read back as restic writes it, as many as the manifest counted. That directory is
@@ -1132,6 +1132,46 @@ command says so. The answers file adds this host's own names to the share's: `HO
 
 ```sh
 sudo deploy/ekklesia-install restore --mode proof --answers restore.env
+```
+
+#### Taking over
+
+A `takeover` restore makes a verified backup run the live installation on this host, after a planned
+migration or the loss of the old host (ADR 0102 §15). It runs the proof's steps, with these
+differences, and then `install` takes it over.
+
+- **The old host fenced first.** Before anything is made, the restore lists what fencing is, and you
+  confirm it by typing the instance's name: the share account's password changed on the storage
+  server (and `RESTORE_SHARE_CREDENTIALS` holding the new one), every connection the old host holds to
+  the share ended there, the old host cut off from the network or stopped, and nothing of the
+  installation served by it (its DNS name, tunnel connector or ingress gone or moved). The installer
+  cannot see the storage server: this is your confirmation, and the restore stops without it.
+- **The installation's own names.** `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a takeover
+  becomes the installation. A new name is a change of its own, once the takeover is done.
+- **The live signing key.** Proved by its fingerprint as in a proof, then restored into
+  `<ETC_ROOT>/<instance>/audit-key` in the form the audit worker reads. The instance runs isolated
+  with it, so its checkpoints are signed, and the restore ends `verified`, still isolated.
+- **Taken over by `install`.** `sudo deploy/ekklesia-install install --answers <file>`, with the
+  installation's own answers: its `PROXY` and ingress, and its `BACKUP_SHARE` with
+  `BACKUP_SHARE_CREDENTIALS` holding the share's new password. The run stops the isolated services,
+  removes the isolation overlay, records the instance `taken-over`, and brings it onto the network
+  through its normal steps, under their normal authorization.
+- **Its backups continue in the run's repositories.** `BACKUP_COMPUTER` is the run's (another is
+  refused: new repositories belong to recovery from a compromise). The new backup service has new
+  REST credentials and unattended keys. At a terminal, the install run asks for R and R′ from record 1
+  and adds this host's keys to the data and anchors repositories with them, each proved by opening its
+  repository first; then K from record 2, proved against the keys repository before anything is shown;
+  then it makes records 1 and 2 again, with the same R, R′ and K, the share's new password and a new
+  keys REST password. Write each down twice and type it back, as at enrollment; then destroy the old
+  copies, which hold the same keys. Without a terminal, the install run changes nothing, isolation
+  included (or set `BACKUP_SHARE=later` to set backups up later).
+- **The old host's keys** stay in the repositories: `status` lists each as a key the record does not
+  name. Removing them is attended maintenance (a later slice); the share's new password is what keeps
+  the old host out.
+
+```sh
+sudo deploy/ekklesia-install restore --mode takeover --answers restore.env
+sudo deploy/ekklesia-install install --answers answers.env
 ```
 
 #### Discard

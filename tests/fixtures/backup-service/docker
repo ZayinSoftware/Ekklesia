@@ -6,7 +6,8 @@
 #   - `compose up` starts the server when its configuration label differs from the running one.
 #   - `compose run ... restic` runs ./restic, the fake restic beside this file, as the container would:
 #     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, any other
-#     mount (it must be read-only) as FAKE_READ=<host directory>:<target>, through
+#     mount (it must be read-only) as FAKE_READ=<host directory>:<target>, an argument naming a file in
+#     the credentials mount as that file on the host, through
 #     `timeout` for --entrypoint timeout, and a script for --entrypoint sh, its /tmp a fresh
 #     directory standing in for the container's memory-backed one.
 #   - `create`, `cp` and `rm` are the pinned restic image's container the backup job's binary is
@@ -104,6 +105,13 @@ run)
   }
   if [[ -n "$volume" ]]; then
     export RESTIC_REPOSITORY_FILE="${volume%%:*}/repository" RESTIC_PASSWORD_FILE="${volume%%:*}/key"
+    # An argument naming a file in the credentials mount names it on the host.
+    mapped=()
+    for argument in "$@"; do
+      [[ "$argument" != /credentials/* ]] || argument="${volume%%:*}/${argument#/credentials/}"
+      mapped+=("$argument")
+    done
+    set -- "${mapped[@]}"
   else
     unset RESTIC_REPOSITORY_FILE RESTIC_PASSWORD_FILE
   fi

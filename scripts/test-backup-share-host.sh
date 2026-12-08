@@ -87,6 +87,15 @@
 #      without a key; Doctor reports READY; it is recorded as proved, and R, R′, K and the key reach
 #      no output or file of B. It is never restored twice, nor installed; and discard removes it,
 #      Accounts and all, leaving the installation it was taken from untouched.
+#  15. a takeover (ADR 0102 §15, slices S8-4b and S8-4b2), as disaster recovery: the old installation's
+#      services stopped and the share's password changed, the old one refused; then the real
+#      `restore --mode takeover`, its fencing confirmed, makes the run a new instance on another host's
+#      roots with the live signing key, checked against the anchors and verified, still isolated; and the
+#      real `install` takes it over: it leaves isolation, its backups continue in the run's repositories
+#      (this host's new keys added with R and R′, K proved, records 1 and 2 made again with the same keys
+#      and the new passwords, no value in a file, the output or the server's log); its first backup is a
+#      whole run there, its anchors copy a checkpoint signed with the live key, and status names the old
+#      host's keys, left for attended maintenance.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -121,7 +130,7 @@ servers=(ekklesia-test-share-sealed ekklesia-test-share-plain)
 cleanup() {
   local unit project
   # The backup service's containers hold the share's mounts: they go first.
-  for project in ekklesia-service_backup ekklesia-other_backup; do
+  for project in ekklesia-service_backup ekklesia-other_backup ekklesia-taken_backup; do
     docker ps --all --quiet --filter "label=com.docker.compose.project=${project}" | xargs -r docker rm -f >/dev/null 2>&1 || true
     docker network rm "${project}_backup" >/dev/null 2>&1 || true
   done
@@ -130,20 +139,22 @@ cleanup() {
   docker volume rm ekklesia-service_postgres-data ekklesia-service_object-storage-data >/dev/null 2>&1 || true
   docker network rm ekklesia-service_data ekklesia-service_storage ekklesia-service_egress >/dev/null 2>&1 || true
   docker image rm ekklesia-service:development-0f3c2a1b >/dev/null 2>&1 || true
-  # Section 14's restored instance.
-  for kind in ps volume network; do
-    case "$kind" in
-    ps) docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-restored | xargs -r docker rm -f >/dev/null 2>&1 || true ;;
-    *) docker "$kind" ls --quiet --filter label=com.docker.compose.project=ekklesia-restored | xargs -r docker "$kind" rm >/dev/null 2>&1 || true ;;
-    esac
+  # Section 14's restored instance, and section 15's taken over.
+  for project in ekklesia-restored ekklesia-taken; do
+    for kind in ps volume network; do
+      case "$kind" in
+      ps) docker ps --all --quiet --filter "label=com.docker.compose.project=${project}" | xargs -r docker rm -f >/dev/null 2>&1 || true ;;
+      *) docker "$kind" ls --quiet --filter "label=com.docker.compose.project=${project}" | xargs -r docker "$kind" rm >/dev/null 2>&1 || true ;;
+      esac
+    done
+    docker image rm "${project}:development-0f3c2a1b" >/dev/null 2>&1 || true
   done
-  docker image rm ekklesia-restored:development-0f3c2a1b >/dev/null 2>&1 || true
   # Section 9's disposable PostgreSQL.
   docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker volume ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker volume rm >/dev/null 2>&1 || true
   docker network ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker network rm >/dev/null 2>&1 || true
-  # Section 8's timer, before anything it could start.
-  for unit in /etc/systemd/system/ekklesia-*-0f3c2a1b-maintenance.timer /etc/systemd/system/ekklesia-*-0f3c2a1b-maintenance.service; do
+  # Section 8's timers, and section 15's, before anything they could start.
+  for unit in /etc/systemd/system/ekklesia-*-0f3c2a1b-{maintenance,anchors}.timer /etc/systemd/system/ekklesia-*-0f3c2a1b-{maintenance,anchors}.service; do
     [[ -f "$unit" ]] || continue
     systemctl disable --now --quiet "$(basename -- "$unit")" 2>/dev/null || true
     rm -f -- "$unit"
@@ -1199,3 +1210,150 @@ done
 docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server/ekklesia/config ||
   fail "removing the service changed the share's repositories."
 pass "removing the backup service and the mount leaves the repositories on the share"
+
+# 15. A takeover (ADR 0102 §15; slices S8-4b and S8-4b2), as disaster recovery. The old host (A) is
+# fenced: its services stopped, and the share account's password changed on the share's server, with no
+# connection of the old one left. Section 10's quiesced run then becomes instance `taken` (C) on another
+# host, its own configuration and state roots, by the real commands: `restore --mode takeover` (the
+# fencing confirmed, R, R′, K and the signing key's line typed) checks it against every anchors copy,
+# restores the live signing key and starts it isolated, verified; then `install` takes it over. It leaves
+# isolation, and its backups continue in the run's repositories: this host's new keys added with R and
+# R′, typed; K proved; records 1 and 2 made again with the same keys and this host's new passwords.
+installer service later "${installation}; compose stop" >/dev/null 2>&1 || fail "the old host's services could not be stopped."
+[[ -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service)" ]] || fail "the old host still runs a service."
+new_password="$(openssl rand -hex 24)"
+printf '%s\n%s\n' "$new_password" "$new_password" | docker exec -i "${servers[0]}" smbpasswd -s backup >/dev/null ||
+  fail "the share account's password could not be changed."
+printf 'username=backup\npassword=%s\n' "$new_password" >"$work/share-new.credentials"
+chmod 600 "$work/share-new.credentials"
+[[ -z "$(findmnt -rn -t cifs -o TARGET | grep -F -- "$work" || true)" ]] || fail "a connection to the share is still open."
+if mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" 2>/dev/null; then
+  umount -- "$work/read-only"
+  fail "the old password still opens the share."
+fi
+pass "the old host is fenced: its services stopped, the share's password changed, and the old one refused"
+
+taken_root="$work/new-host"
+install -d -m 755 "$taken_root/etc" "$taken_root/state"
+taken_image="ekklesia-taken:development-0f3c2a1b"
+printf 'FROM %s\n' "$ekklesia_image" | docker build --quiet --label "org.ekklesia.install.id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b" \
+  --label org.ekklesia.install.instance=taken --label org.ekklesia.install.project=ekklesia-taken \
+  --label org.ekklesia.build=development --label org.opencontainers.image.version= \
+  --label "org.opencontainers.image.revision=$(git -c safe.directory="$repository_root" -C "$repository_root" rev-parse HEAD)" \
+  --tag "$taken_image" - >/dev/null || fail "C's image could not be labelled."
+printf 'INSTANCE=taken\nETC_ROOT=%s\nSTATE_ROOT=%s\nRESTORE_SHARE=//127.0.0.1/backups\nRESTORE_SHARE_CREDENTIALS=%s\nRESTORE_COMPUTER=church-server\nHOSTNAME=ekklesia.example.org\nSTORAGE_HOSTNAME=storage.ekklesia.example.org\n' \
+  "$taken_root/etc" "$taken_root/state" "$work/share-new.credentials" >"$work/taken.answers"
+# on_new_host <command> <arguments...>: the real command on C's host, its operator at a terminal stood
+# in for by files; the new keys REST password its records show is the one made here.
+keys_password="$(openssl rand 25 | base32 -w 0)"
+on_new_host() {
+  bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
+    recovery_attended() { :; }; recovery_terminal_path="$3"; keys_password="$4"
+    new_recovery_value() { printf "%s" "$keys_password"; }
+    shift 4; main "$@"' bash "$work/installer.sh" "$repository_root" "$work/taken-terminal" "$keys_password" "$@" \
+    <"$work/taken-typed" 2>&1
+}
+taken_state="$taken_root/state/taken"
+taken_etc="$taken_root/etc/taken"
+printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" "$audit_key_line" taken >"$work/taken-typed"
+takeover_started="$(date +%s)"
+output="$(on_new_host restore --mode takeover --answers "$work/taken.answers")" || fail "the takeover restore failed: ${output}"
+for expected in "A takeover makes this host the live installation" \
+  "[7/19] restore-audit-key: the keys repository's copy of the audit signing key, read with K, proved by its fingerprint, and restored" \
+  "EXPECTED TRUNCATION. An anchor holds links " "==> [18/19] services: starting every service, isolated" "Result: READY" \
+  "It stays isolated until you take it over" "Verified: run ${quiesced_run}"; do
+  [[ "$output$(cat "$work/taken-terminal")" == *"$expected"* ]] || fail "the takeover restore did not say: ${expected}: ${output}"
+done
+grep -qx 'mode=takeover' "$taken_state/restore" && grep -qx 'result=verified' "$taken_state/restore" &&
+  grep -qx 'computer=church-server' "$taken_state/restore" && grep -qx "run=${quiesced_run}" "$taken_state/restore" ||
+  fail "the takeover is not recorded as verified: $(cat "$taken_state/restore")"
+cmp -s "$taken_etc/audit-key/signing-key.pem" "$work/etc/service/audit-key/signing-key.pem" &&
+  [[ "$(stat -c '%u:%g %a' "$taken_etc/audit-key/signing-key.pem")" == "1000:1000 600" ]] ||
+  fail "C's signing key is not the live one, restored in the audit worker's form."
+[[ -f "$taken_etc/isolation.yaml" ]] || fail "C is not isolated before it is taken over."
+pass "a takeover restore, the old host's fencing confirmed, restores the run with the live signing key, checks it against the anchors, and ends verified, still isolated ($(($(date +%s) - takeover_started)) s)"
+
+# As a real installation's run would hold its owner (section 7 made none), C gets one while isolated,
+# so the install run that takes it over asks for no password.
+openssl rand -hex 16 | tr -d '\n' | bash -c '
+  source "$1"; work="$2"; instance=taken; project=ekklesia-taken
+  install_id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b
+  etc_root="$work/new-host/etc"; state_root="$work/new-host/state"
+  etc_directory="$etc_root/$instance"; state_directory="$state_root/$instance"; lock_file="$etc_root/.$instance.lock"
+  checkout="$3"; scripts_directory="$3/deploy/scripts"
+  exec {operator_input}</dev/null
+  eval "$4"
+  add_isolation_overlay
+  compose run --rm --no-deps -T migrate node core/dist/cli/create-initial-owner.js --email owner@example.org' \
+  bash "$work/installer.sh" "$work" "$repository_root" "$installation" >"$work/taken-owner.log" 2>&1 ||
+  fail "an owner could not be created in C: $(tail -n 5 "$work/taken-owner.log")"
+
+# The install run that takes it over: the operator's answers, now with the share and the new password.
+cp "$work/taken.answers" "$work/taken-install.answers"
+printf 'BACKUP_SHARE=//127.0.0.1/backups\nBACKUP_SHARE_CREDENTIALS=%s\nPASSWORD_BREACH_CHECK=off\n' \
+  "$work/share-new.credentials" >>"$work/taken-install.answers"
+printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" \
+  "" "${values[0]}" "${values[1]}" "${values[0]}" "${values[1]}" \
+  "" "$keys_password" "${values[3]}" "$keys_password" "${values[3]}" >"$work/taken-typed"
+: >"$work/taken-terminal"
+takeover_started="$(date +%s)"
+output="$(on_new_host install --answers "$work/taken-install.answers")" || fail "the install run did not take C over: ${output}"
+for expected in "Taking over: instance taken, restored from run ${quiesced_run} and verified isolated, leaves isolation and becomes the live installation." \
+  "backup-repositories: run ${quiesced_run}'s data and anchors repositories, taken over: this host's unattended keys added with R and R′" \
+  "This host's keys are in the repositories run ${quiesced_run} came from." \
+  "The recovery keys are in their repositories and the signing key is backed up."; do
+  [[ "$output" == *"$expected"* ]] || fail "the install run did not say: ${expected}: ${output}"
+done
+grep -qx 'result=taken-over' "$taken_state/restore" && [[ ! -e "$taken_etc/isolation.yaml" ]] ||
+  fail "C did not leave isolation: $(cat "$taken_state/restore")"
+for network in $(docker network ls --quiet --filter label=com.docker.compose.project=ekklesia-taken); do
+  [[ "$(docker network inspect --format '{{.Name}} {{.Internal}}' "$network")" != "ekklesia-taken_egress true" ]] ||
+    fail "C's egress network is still internal."
+done
+[[ "$(docker ps --filter label=com.docker.compose.project=ekklesia-taken --filter health=healthy --format '{{.Label "com.docker.compose.service"}}' | sort | tr '\n' ' ')" == "api audit object-storage postgres " ]] ||
+  fail "C does not run every service, healthy."
+# The run's repositories, kept: the same identifiers, R, R′ and K the same keys in them.
+for field in data anchors; do
+  [[ "$(sed -n "s/^${field}=//p" "$taken_etc/backup/repositories")" == "$(sed -n "s/^${field}=//p" "$work/etc/service/backup/repositories")" ]] ||
+    fail "C's ${field} repository is not the run's."
+done
+for field in data-key anchors-key keys-repository keys-key; do
+  [[ "$(sed -n "s/^${field}=//p" "$taken_etc/backup/recovery")" == "$(sed -n "s/^${field}=//p" "$work/etc/service/backup/recovery")" ]] ||
+    fail "C's recovery record does not name the run's ${field}."
+done
+grep -qx "adopted=${quiesced_run}" "$taken_etc/backup/recovery" || fail "C's recovery record does not say it was taken over."
+[[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/taken-terminal")" == 2 ]] && grep -qF "Share password:      ${new_password}" "$work/taken-terminal" &&
+  grep -qF "$(printf '%s' "$keys_password" | sed 's/...../&-/g; s/-$//')" "$work/taken-terminal" ||
+  fail "records 1 and 2 were not shown again with the new share and keys REST passwords."
+taken_server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-taken_backup --filter label=com.docker.compose.service=rest-server)"
+logs="$(docker logs "$taken_server" 2>&1)"
+for value in "${values[0]}" "${values[1]}" "${values[3]}" "$keys_password" "$audit_key_body"; do
+  [[ "$output" != *"$value"* && "$logs" != *"$value"* ]] || fail "a recovery value or the signing key reached the output or the server's log."
+  ! grep -rqF --exclude=signing-key.pem --exclude-dir=.backup -- "$value" "$taken_root" ||
+    fail "a recovery value or the signing key was written to C's files."
+done
+pass "install takes C over: it leaves isolation, its backups continue in the run's repositories with this host's keys, and records 1 and 2 are made again with the same keys, no value in a file, the output or the server's log ($(($(date +%s) - takeover_started)) s)"
+
+# Its first backup is in the run's data repository, read with R; its anchors tick copies a checkpoint
+# signed with the live key, read with R′; status names the old host's keys, still in the repositories.
+output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's first backup failed: ${output}"
+taken_run="$(sed -n 's/^run=//p' "$taken_state/backup-status")"
+[[ "$output" == *"Backed up: run ${taken_run}, complete and checked"* ]] || fail "C's first backup did not complete: ${output}"
+output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" || fail "C's anchors tick failed: ${output}"
+taken_anchor="$(sed -n 's/^snapshot=//p' "$taken_state/anchors-status")"
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-new.credentials" ||
+  fail "the share could not be mounted read-only with the new password."
+[[ "$(data snapshots --json --tag "ekklesia-run=${taken_run}" | jq -r '[.[] | .hostname] | unique | join(" ")')" == church-server &&
+  "$(data snapshots --json --tag "ekklesia-run=${taken_run}" | jq length)" == 3 ]] ||
+  fail "C's first backup is not a whole run in the run's data repository."
+[[ "$(data snapshots --json --tag "ekklesia-run=${quiesced_run}" | jq length)" == 3 ]] || fail "the run C was restored from is gone."
+[[ -n "$taken_anchor" ]] && anchors dump "$taken_anchor" /audit/checkpoints.json |
+  jq -e '.checkpoints[-1].keyId != null and .checkpoints[-1].signature != null' >/dev/null ||
+  fail "C's anchors copy is not of a checkpoint signed with the live key."
+umount -- "$work/read-only"
+output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
+[[ "$output" == *"R, R′ and the keys repository taken over with run ${quiesced_run}'s repositories"* &&
+  "$output" == *"data                a key the record does not name: "* &&
+  "$output" == *"anchors             a key the record does not name: "* ]] ||
+  fail "status does not show C's records taken over, or the old host's keys: ${output}"
+pass "C's first backup is a whole run in the run's data repository, its anchors copy a checkpoint signed with the live key, and status names the old host's keys for attended removal"
