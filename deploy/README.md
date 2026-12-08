@@ -213,7 +213,8 @@ for what it does.
 
 It installs one of two compositions, chosen by `COMPOSITION`:
 - **a release** ([Release compositions](#release-compositions)), from a clean checkout of a published
-  release's commit, verified against the release server before anything is made;
+  release's commit, its release authorization verified on GitHub before anything is made
+  ([Before a first install](#before-a-first-install) says how to check it out, verified, from `main`);
 - **a development build** of a development line's checkout
   ([Development builds](#development-builds)), never presented as a release.
 
@@ -252,6 +253,46 @@ It runs as root on the Docker host, and needs:
 - with a backup share (`BACKUP_SHARE`), systemd and cifs-utils.
 
 Run it from a clean git checkout. A checkout with uncommitted changes is refused.
+
+#### Before a first install
+
+The installer is itself release code, so a release's own installer cannot vouch for that release (ADR
+0108 §18). A first install starts from `main` instead. Clone `main` from GitHub, and let its installer
+verify the release and check it out: `verify-release` verifies the release exactly as `install` does,
+with the same pinned verifier, identity and checks, before any of the release's code is on the host.
+Only then does it clone the release's tag into a new directory, at the commit it verified. Run the
+install from that checkout, which verifies everything again.
+
+**The trust root is `main` on GitHub,** as GitHub serves it over verified HTTPS: its installer, the
+verifier's pin and the signer's numeric repository and owner IDs in
+`deploy/scripts/release-authorization.mjs`, and the Node image `deploy/Dockerfile` pins. Nothing from
+the release is trusted until that installer has verified it.
+
+```sh
+bash -euo pipefail <<'SCRIPT'
+V=0.2.11                                   # the release to install
+main="$(mktemp -d)"
+# main, from GitHub over HTTPS only, following no redirect, with this host's Git configuration ignored.
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.followRedirects=false \
+  -c protocol.allow=never -c protocol.https.allow=always \
+  clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git "$main"
+sudo "$main/deploy/ekklesia-install" verify-release --release "$V" --into "$PWD/ekklesia-$V" </dev/null
+SCRIPT
+```
+
+The block must succeed, and print `Release <version> verified:` and `Checked out at`. Otherwise stop,
+install nothing, and report it. A refusal says why, leaves no checkout behind, and never says the
+release verified. A prerelease needs `PRERELEASE=yes`, and another release repository, CA file or
+configuration root needs its answer: give them with `--answers`, as your install will.
+`verify-release` reads and keeps nothing of any installation. Its verifier and trust state are its
+own, from the pinned verifier's embedded trust root, and are removed when it ends. Like the installer,
+it needs root, Docker and git.
+
+Then install from the checkout it made:
+
+```sh
+sudo "ekklesia-0.2.11/deploy/ekklesia-install" install --answers answers.env
+```
 
 The image is built locally from exactly that commit: an archive of it, never the working tree, so
 nothing ignored or uncommitted can reach it. It is labelled with the commit. The build runs in a
@@ -325,14 +366,14 @@ secret.
 | `CONFIRM_MIGRATIONS` | `yes` applies the migration plan it has just shown; `no` stops there. Without it, it asks. | asked |
 | `COMPOSITION` | `release` or `development`. An existing installation keeps its own; it never changes kind. | asked for a new installation |
 | `RELEASE` | The release to install, such as `0.3.0` (a release composition only) | asked |
-| `PRERELEASE` | `yes` to install a release the server marks as a prerelease | `no` |
-| `RELEASE_REPOSITORY` | The release repository's https address. Part of the composition: never changed by a re-run | `https://github.com/ZayinSoftware/Ekklesia`, or the recorded one |
-| `RELEASE_CA_FILE` | A PEM file of the CAs that sign the release server's certificate, only for a server with a private CA. Validation stays on: these CAs replace the system's, for that server alone. | the system's CAs |
+| `PRERELEASE` | `yes` to install a release whose signed release manifest classifies it as a prerelease. GitHub's editable flag is never read | `no` |
+| `RELEASE_REPOSITORY` | The release repository on GitHub, exactly `https://github.com/<owner>/<repository>`: no other server is trusted. Part of the composition: never changed by a re-run | `https://github.com/ZayinSoftware/Ekklesia`, or the recorded one |
+| `RELEASE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them (an inspecting proxy). Validation stays on: these CAs replace the system's, for GitHub alone, and for fetching the pinned verifier | the system's CAs |
 | `BUILDER`, `BUILD_CPUS`, `BUILD_MEMORY` | The image builder's name and limits | `ekklesia-install`, `2`, `4G` |
 | `OWNER_EMAIL` | The address the initial owner is bootstrapped with. Recorded as the bootstrap's setting, which an install run keeps; it places no restriction on the owner's Account email afterwards | asked |
 | `PASSWORD_BREACH_CHECK` | `off`, `haveibeenpwned`, or your range server's `https://` address ([The password breach check](#the-password-breach-check-optional)). Recorded; an install run never changes it, `configure` does | asked on a terminal, after saying what it sends; otherwise `off` |
-| `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository> <SHA-256 of the package>`, and `prerelease` to accept one. Recorded once installed | none |
-| `MODULE_CA_FILE` | A PEM file of the CAs that sign the module repositories' certificates, only for a server with a private CA. Validation stays on | the system's CAs |
+| `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>> <SHA-256 of the package>`, and `prerelease` to accept one its signed release manifest classifies as a prerelease. Recorded once installed | none |
+| `MODULE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them, for the modules' releases. Validation stays on | the system's CAs |
 | `LIMIT_<SERVICE>_CPUS`, `LIMIT_<SERVICE>_MEMORY` | One service's limits, such as `LIMIT_OBJECT_STORAGE_MEMORY=1G` ([below](#resource-limits)) | the defaults |
 | `BACKUP_SHARE` | `later`, or the SMB 3 share backups go to, such as `//nas.example.org/backups` ([The backup destination](#the-backup-destination)). Recorded once mounted; an install run never changes it | `later` |
 | `BACKUP_SHARE_CREDENTIALS` | With a share: the path of a file holding the share's own account, `username=`, `password=` and optionally `domain=` lines, root's alone (mode 600 or 400). Copied once; never shown | asked with a share |
@@ -342,10 +383,10 @@ secret.
 | Step | What | By hand |
 | --- | --- | --- |
 | `directories` | The instance's two directories, each created under a temporary name with its marker and then renamed | [First boot](#first-boot) 4–5 |
-| (before any step) | The composition: for a release, its tag, branch and manifest, verified against the release server; for either, compared with the one recorded. The networking answers, and every host name against the root's other installations | — |
+| (before any step) | The composition: for a release, its release authorization, tag, branch and history, verified on GitHub; for either, compared with the one recorded. Each first module's release, verified the same way, and its package fetched. The networking answers, and every host name against the root's other installations | — |
 | (after `directories`) | The host names claimed under the root's lock, with the networking answers, in `<ETC_ROOT>/<instance>/network` | — |
 | `image` | Built from an archive of the commit in the limited builder, labelled `org.ekklesia.build=<release or development>`, its commit and, for a release, its version; tagged `ekklesia-<instance>:<release or development>-<id>` | [Building](#building) |
-| `modules` | The pinned first modules: each package's SHA-256 (checked before anything was made), then the image's own verifier, then its identity from its own files, then installed into module storage. None pinned, nothing | [Installed modules](#installed-modules) |
+| `modules` | The pinned first modules: each package's release authorization and SHA-256 (checked before anything was made), then the image's own verifier, then its identity from its own files, then installed into module storage. None pinned, nothing | [Installed modules](#installed-modules) |
 | `tls` | `init-tls.sh` | First boot 2 |
 | `secrets` | `gen-secrets.sh`, run once: all six env files, `backup.env` included, written together and put in place with one rename | First boot 3–4 |
 | `audit-key` | `create-audit-key.sh`. It prints the public key line to keep off the server. | [The audit signing key](#the-audit-signing-key-and-the-audit-directory) |
@@ -658,30 +699,69 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
 `COMPOSITION=release` with `RELEASE=<version>` installs a published release (ADR 0102 §4), from a clean
 checkout of its commit.
 
-**Before anything is made,** the installer verifies the release against the release server, never
-against local git references:
+**Before anything is made,** the installer verifies the release on GitHub, never against local git
+references or anything the checkout says about itself (ADR 0108 §11, §18):
 - **the checkout's own files state that version;**
-- **the server's tag and branch:** `git ls-remote` shows the tag `v<version>` (peeled, if it is
+- **GitHub's tag and branch:** `git ls-remote` shows the tag `v<version>` (peeled, if it is
   annotated) and the branch `release/v<version>`, both at the checkout's commit. git's own
   configuration is ignored for this: no `insteadOf`, credential helper or certificate override
   applies, and only HTTPS, with certificates verified, is allowed;
-- **the published release itself:** it must not be a draft, which is never installable. Its
-  package-train manifest (`ekklesia-package-train.json`) must name that version and commit, and say
-  it was built from unmodified source.
-  - The release and its manifest are read by `scripts/release-metadata.mjs`, in the Node image
-    `deploy/Dockerfile` pins by digest, on the host's own network.
-  - It sends no credential, reads at most 1 MiB of each, refuses a malformed answer, and follows a
-    redirect only within the same server. It gives up on a connection idle for 30 seconds, and on
-    the whole read if it takes longer than 2 minutes.
-  - It downloads the manifest from the server's own download path, never from an address a response
-    names.
-- **a prerelease** needs `PRERELEASE=yes`. Promoting it later (unticking the flag) changes nothing for
-  an installation.
+- **the published release and its release authorization:** the release must be published and
+  immutable (a draft is never installable), with its release manifest
+  (`ekklesia-release-manifest.json`) and its release authorization's Sigstore bundle
+  (`ekklesia-release-authorization.sigstore.json`) each listed once, uploaded, with GitHub's SHA-256.
+  Both are downloaded and must have that SHA-256. The pinned verifier then requires everything
+  [Verifying a release authorization](../docs/development/releases.md#verifying-a-release-authorization)
+  lists: a signature through Sigstore's public-good instance, by
+  `ZayinSoftware/Ekklesia/.github/workflows/release.yml` on `main`, started by hand on a GitHub-hosted
+  runner, from the repository and owner the installer pins by their numeric IDs (a renamed,
+  transferred or re-created repository fails), at the manifest's base commit; a statement covering
+  exactly this manifest and its assets; and a manifest for this version that records `main`'s
+  protection and CI evidence;
+- **the verified manifest names the checkout's commit,** whose only parent is the manifest's base
+  commit, and that base commit is in `main`'s history on GitHub. The installer fetches commits only
+  (`--filter=tree:0`), never a tree or a file, and runs nothing it fetched;
+- **a prerelease** needs `PRERELEASE=yes`. Whether a release is one is its signed manifest's to say:
+  GitHub's pre-release flag can be edited after publication, so it is never read, and promoting a
+  release changes nothing for an installation.
 
-**Releases are not independently signed: trust ends at the release server and its TLS** (#204). The
-installer says so whenever it verifies one.
+**What it reaches, and how.** Only GitHub's fixed origins: `api.github.com` for the release, anonymously
+and at most 1 MiB; `github.com/<repository>/releases/download/<tag>/<file>` for each file, following
+one redirect to GitHub's asset hosts, at most 1 MiB for the manifest and 256 MiB for a package; and
+GitHub's Git, over HTTPS. A stale or failed read is refused, never retried; run the installer again
+later. No credential is sent. Release reads run in
+`deploy/scripts/release-authorization.mjs`, in the Node image `deploy/Dockerfile` pins by digest, on
+the host's own network, as an unprivileged user with no capability and a read-only root.
 
-**A re-run verifies the release again,** so the release server must be reachable. The composition
+**The pinned verifier** is the GitHub CLI 2.105.0's `gh attestation verify`, its archive pinned by
+SHA-256 in the installer. The installer downloads it from the GitHub CLI's own release the first
+time and checks it against its pin before every use. The verifier and its Sigstore trust state are
+kept with the installation, in `<STATE_ROOT>/<instance>/release-verification` (owned by root, with
+the two directories inside it owned by the unprivileged user the verifier runs as), so a later run
+renews Sigstore's trust root from the last one it trusted. It reaches only `tuf-repo-cdn.sigstore.dev`
+for that. A verifier that cannot be obtained, or a trust root that cannot be renewed, refuses the
+run. Nothing in the answers can skip, weaken or replace a check, the trust root or the identity.
+
+#### The release verifier's trust state
+
+Once an installation has kept its verifier and trust state, `<ETC_ROOT>/<instance>/release-verification`
+records it, and every later run uses only those. A run refuses, and changes nothing, when they are
+missing, reached through a symbolic link, or not root's `700` directory holding `verifier` and
+`trust`, each the unprivileged user's own with mode `700`. It never starts them again by itself: a
+trust state started again trusts the pinned verifier's embedded root, not the last one this
+installation renewed to. Restore them from a backup of the installation. Only once you know why they
+were lost, remove that record, and the next run starts them again from the pinned verifier's own
+trust root and keeps them.
+
+A run interrupted while it kept them has written no record yet. The next run replaces what it left.
+
+Each refusal says why, from a fixed list: no published release, not yet immutable, a file missing,
+repeated, unfinished or too large, a signature or identity that does not verify
+(`AUTHORIZATION_REFUSED`), an authorization that does not cover what was read
+(`AUTHORIZATION_MISMATCH`), a manifest without `main`'s protection record (`MANIFEST_UNPROTECTED`),
+or a commit that is not the base's only child on `main`. Nothing is made.
+
+**A re-run verifies the release again,** with the kept verifier, so GitHub must be reachable. The composition
 recorded in `<ETC_ROOT>/<instance>/composition` (the version, commit, manifest digest and release
 repository) must match. A different release is an upgrade, which this release of the installer
 refuses. So is changing an installation's kind.
@@ -690,6 +770,9 @@ refuses. So is changing an installation's kind.
 the recorded one. A different one is refused before anything is contacted: an ordinary run never
 changes an installation's trusted release source. `RELEASE_CA_FILE` may change, for a renewed CA,
 and TLS verification stays on.
+
+A release installed before the installer required release authorizations (Core up to 0.2.10) is
+never acquired again by it: only a release from 0.2.11 on carries one.
 
 The image is built with the release's version and commit. Doctor reports `Release <version>`.
 
@@ -715,16 +798,21 @@ ADR 0102 §8. The installer asks, and records, two first-use answers before anyt
   and the record, and recreates the API.
 
 **First modules are optional:** Core installs with none.
-- **Pinning:** each is pinned (`MODULE_1` to `MODULE_9`) by its id, version, target, repository and
-  the SHA-256 of its package, copied from the module's release. Add `prerelease` to accept one the
-  release marks as a prerelease.
+- **Pinning:** each is pinned (`MODULE_1` to `MODULE_9`) by its id, version, target, repository on
+  GitHub and the SHA-256 of its package, copied from the module's release. Add `prerelease` to
+  accept one whose signed release manifest classifies it as a prerelease.
 - **Eligibility:** only a reviewed first-party module is installed. The module, with that
   repository, must be in `deploy/module-catalog` of the commit being installed; the catalog changes
   only in a reviewed pull request.
-- **Before anything is made,** each package is fetched from its module's own release (never a
-  draft) by `scripts/module-package.mjs`. That helper runs in the same pinned Node image as the
-  release check, with HTTPS validated and no credential, and reads at most the format's 256 MiB.
-  Its SHA-256 must be the pin's.
+- **Before anything is made,** each package is fetched from its module's own release on GitHub,
+  exactly as a Core release is read ([Release compositions](#release-compositions)): published and
+  immutable, never a draft, at most the format's 256 MiB. Its release authorization must verify with
+  the pinned verifier, signed by the module's own `release.yml` on its `main`, from the repository and
+  owner pinned by their numeric IDs for each repository in `.github/first-party-modules.txt`, and
+  covering the package. The release's tag and branch must name its verified release commit, whose
+  only parent is its base commit, in its `main`'s history. Only then is its SHA-256 checked against
+  the pin, a second check, and only then does anything open it. A module release from before its
+  first GitHub release carries no authorization, and is never acquired.
 - **Then, right after the image is built, and so before the first migration plan,** the image's own
   verifier checks each package again and extracts it. The package's identity, from its own files,
   must be the pin's. It is installed into module storage as [Installed modules](#installed-modules)

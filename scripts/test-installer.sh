@@ -61,7 +61,7 @@ source "$repository_root/scripts/lib/listing.sh"
 #   lifecycle  the refusals; instance A killed at every step and re-run; B beside A; credentials and
 #              limits; discard (B and C); and the damaged installation E, with A's owner last;
 #   builder    the image builder (F and G);
-#   releases   the release server, release composition (R), first modules and first use (M), and
+#   releases   a disposable GitHub, release composition (R), first modules and first use (M), and
 #              networking (X, Y and M through their proxies).
 # EKKLESIA_INSTALLER_PART names one; unset, or `all`, runs every part in one run, in the order below.
 part="${EKKLESIA_INSTALLER_PART:-all}"
@@ -120,8 +120,9 @@ for name in "$builder" "$small_builder" "$foreign_builder" "$other_root_builder"
   "$interrupt_builder" "$unused_builder"; do
   ((${#name} <= 63)) || { echo "test-installer: builder name ${name} is longer than 63 characters." >&2; exit 1; }
 done
-release_project="${project}-releases"
-release_dir="${stage}/release-server"
+# The test's GitHub (scripts/lib/installer-github.ts): its image, built here and removed at the end.
+github_image="${project}:github"
+github_built=0
 etc_root="${stage}/etc"
 state_root="${stage}/state"
 # PROXY=other's state root. Short, as an operator's would be: the routing socket's path must fit in a
@@ -165,16 +166,15 @@ cleanup() {
     docker rm --force "buildx_buildkit_${name}0" >/dev/null 2>&1 || true
     docker volume rm --force "buildx_buildkit_${name}0_state" >/dev/null 2>&1 || true
   done
-  if [[ -f "${release_dir}/Caddyfile" || -n "$(docker ps --all --quiet --filter "label=com.docker.compose.project=${release_project}")" ]]; then
-    RELEASE_SERVER_DIR="$release_dir" docker compose --project-name "$release_project" \
-      --file scripts/lib/release-server.compose.yaml down --volumes --remove-orphans --timeout 10 >/dev/null 2>&1 || status=1
-  fi
   docker run --rm --network none "${label[@]}" -v /tmp:/host-tmp --entrypoint rm "$postgres_image" \
     -rf "/host-tmp/${project}" "/host-tmp/${short_root#/tmp/}" >/dev/null 2>&1 || status=1
   docker network ls --quiet --filter "label=${EKKLESIA_CI_LABEL}=${project}" |
     xargs -r docker network rm >/dev/null 2>&1 || true
   if ((harness_built)); then
     docker image rm --force "$harness_image" >/dev/null 2>&1 || true
+  fi
+  if ((github_built)); then
+    docker image rm --force "$github_image" >/dev/null 2>&1 || true
   fi
   echo "test-installer: part ${part} finished in $(($(date +%s) - started)) s, status ${status}."
   exit "$status"
@@ -183,9 +183,10 @@ trap cleanup EXIT INT TERM
 
 # hrun <command...>: in the harness, as root, on the daemon's paths. EKKLESIA_INSTALL_FAULT from
 # `fault`, when set, and any further variables from `caller_environment` (`-e NAME=value` pairs). On
-# the Docker host's network, the view an installer on the host has: buildx fetches registry tokens on
-# the client's side of the build, and the release tests reach their server on the host's loopback.
-# `harness_mounts`, when set, adds mounts of the Docker host's own files.
+# the Docker host's network, the view an installer on the host has (buildx fetches registry tokens on
+# the client's side of the build); while the release and module tests run, on the test GitHub's
+# network instead, where GitHub's names are that GitHub's (ADR 0108 §15). `harness_mounts`, when set,
+# adds mounts of the Docker host's own files.
 caller_environment=()
 harness_mounts=()
 harness_network=host
@@ -1784,150 +1785,11 @@ pass "a discard killed while it held the account fence removed nothing"
 fi # lifecycle
 if runs_part releases; then
 
-# --- Release composition (S2a) -------------------------------------------------------------------
+# --- GitHub, as the installer reaches it (ADR 0108 §11, §15) --------------------------------------
 
-step "Release composition: verified against the release server before anything is made"
-hrun cp -a "${stage}/src" "${stage}/release-src"
-host release-tls "$release_dir"
-release_compose=(docker compose --project-name "$release_project" --file scripts/lib/release-server.compose.yaml)
-RELEASE_SERVER_DIR="$release_dir" "${release_compose[@]}" up --detach --wait --wait-timeout 180 >/dev/null 2>&1 ||
-  fail "the disposable release server did not become ready."
-release_port="$(RELEASE_SERVER_DIR="$release_dir" "${release_compose[@]}" port tls 8443 | sed 's/.*://')"
-[[ "$release_port" =~ ^[0-9]+$ ]] || fail "the release server's port is unknown."
-release_url="https://127.0.0.1:${release_port}"
-release_ca="${release_dir}/certs/ca.crt"
-release_admin_password="admin-$(openssl rand -hex 12)"
-RELEASE_SERVER_DIR="$release_dir" "${release_compose[@]}" exec -T -u git gitea gitea admin user create --admin \
-  --username ekklesia-admin --password "$release_admin_password" --email admin@installer.test \
-  --must-change-password=false >/dev/null
-hrun curl -fsS --cacert "$release_ca" -u "ekklesia-admin:${release_admin_password}" -H "Content-Type: application/json" \
-  -X POST --data '{"username":"Zayin","visibility":"public"}' "${release_url}/api/v1/orgs" >/dev/null
-hrun curl -fsS --cacert "$release_ca" -u "ekklesia-admin:${release_admin_password}" -H "Content-Type: application/json" \
-  -X POST --data '{"name":"Ekklesia","default_branch":"main","private":false}' "${release_url}/api/v1/orgs/Zayin/repos" >/dev/null
-caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
-fixtures="$(host release-fixtures "${stage}/release-src" "$release_url" "$release_ca")"
-caller_environment=()
-declare -A release_commit=()
-while IFS='=' read -r version commit; do
-  [[ -n "$version" ]] && release_commit[$version]="$commit"
-done <<<"$fixtures"
-[[ "${release_commit[0.9.0]:-}" =~ ^[0-9a-f]{40}$ ]] || fail "the release fixtures are incomplete."
-pass "a disposable release server over HTTPS, with 12 release commits, their tags, branches and releases"
-
-release_answers() { # release_answers <version> [extra lines]: for instance R
-  printf 'INSTANCE=%s\nHOSTNAME=%s.installer.test\nSTORAGE_HOSTNAME=storage.%s.installer.test\n' "$r" "$r" "$r"
-  printf 'ETC_ROOT=%s\nSTATE_ROOT=%s\nCONFIRM_MIGRATIONS=yes\nCOMPOSITION=release\nRELEASE=%s\n' \
-    "$etc_root" "$state_root" "$1"
-  printf 'RELEASE_REPOSITORY=%s/Zayin/Ekklesia\nOWNER_EMAIL=owner@%s.installer.test\n' "$release_url" "$r"
-  printf '%s' "${2:-}"
-}
-at_release() { hrun git -c safe.directory="${stage}/release-src" -C "${stage}/release-src" checkout -q "$1"; }
-# release_refused <name> <answers file> <expected text>: refused, and nothing of R was made.
-release_refused() {
-  installer "$1" 1 install --answers "$2"
-  expect_output "$1" "$3"
-  hrun sh -c '! test -e "$1/$3" && ! test -e "$2/$3"' check "$etc_root" "$state_root" "$r" ||
-    fail "$1: the refused install made a directory."
-  [[ -z "$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${r}")" ]] &&
-    [[ -z "$(docker volume ls --quiet --filter "label=com.docker.compose.project=ekklesia-${r}")" ]] &&
-    [[ -z "$(docker image ls --quiet --filter "label=org.ekklesia.install.instance=${r}")" ]] ||
-    fail "$1: the refused install made a Docker resource."
-  [[ -z "$(docker ps --all --quiet --filter "name=^buildx_buildkit_${unused_builder}0\$")" ]] ||
-    fail "$1: the refused install created a builder."
-}
-refusal() { # refusal <name> <version> <checkout> <expected text> [extra answer lines]
-  at_release "$3"
-  release_answers "$2" "BUILDER=${unused_builder}"$'\n'"RELEASE_CA_FILE=${release_ca}"$'\n'"${5:-}" |
-    put "${stage}/answers/r-$1.env"
-  release_refused "r-$1" "${stage}/answers/r-$1.env" "$4"
-}
-
-r0="${release_commit[0.9.0]}"
-harness_checkout="${stage}/release-src"
-refusal no-prerelease-opt-in 0.9.0 "$r0" "release v0.9.0 is a prerelease: installing it needs PRERELEASE=yes"
-at_release "$r0"
-release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n' | put "${stage}/answers/r-no-ca.env"
-release_refused r-no-ca "${stage}/answers/r-no-ca.env" "the release repository could not be read over verified HTTPS"
-release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n' |
-  sed "s#^RELEASE_REPOSITORY=https#RELEASE_REPOSITORY=http#" |
-  put "${stage}/answers/r-http.env"
-release_refused r-http "${stage}/answers/r-http.env" "RELEASE_REPOSITORY must be the repository's https address"
-refusal wrong-version 0.9.1 "$r0" "the checkout's files state version 0.9.0, not 0.9.1"
-refusal local-tag-only 0.9.1 "${release_commit[0.9.1]}" "the release repository has no tag v0.9.1"
-refusal tag-elsewhere 0.9.2 "${release_commit[0.9.2]}" "the release repository's tag v0.9.2 names commit"
-refusal branch-elsewhere 0.9.3 "${release_commit[0.9.3]}" "branch release/v0.9.3 does not name the checkout's commit"
-refusal no-release 0.9.4 "${release_commit[0.9.4]}" "no published release v0.9.4 exists"
-caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
-host assert-draft "$release_url" "$release_ca" 0.9.5
-caller_environment=()
-refusal draft 0.9.5 "${release_commit[0.9.5]}" "a draft is never installable"
-refusal manifest-revision 0.9.6 "${release_commit[0.9.6]}" "manifest names another commit than the checkout's"
-refusal manifest-modified 0.9.7 "${release_commit[0.9.7]}" "built from modified source"
-refusal manifest-malformed 0.9.8 "${release_commit[0.9.8]}" "(MANIFEST_MALFORMED)"
-refusal manifest-oversized 0.9.9 "${release_commit[0.9.9]}" "(TOO_LARGE)"
-refusal manifest-missing 0.9.10 "${release_commit[0.9.10]}" "(MANIFEST_MISSING)"
-at_release "$r0"
-release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n' | sed 's/^COMPOSITION=release$/COMPOSITION=development/' |
-  put "${stage}/answers/r-development-on-release.env"
-release_refused r-development-on-release "${stage}/answers/r-development-on-release.env" \
-  "this checkout is release 0.9.0, not a development line"
-pass "15 refusals, each before anything was made: no prerelease opt-in, no CA, http, the files' version, a local tag only, a tag or branch elsewhere, no release, a draft, a manifest for another commit, from modified source, malformed, oversized or missing, and a development build of a release commit"
-
-step "Release composition: release 0.9.0 installed, verified, and kept"
-at_release "$r0"
-release_answers 0.9.0 "BUILDER=${builder}"$'\n'"PRERELEASE=yes"$'\n'"RELEASE_CA_FILE=${release_ca}"$'\n' |
-  put "${stage}/answers/r.env"
-installer r-install 3 install --answers "${stage}/answers/r.env"
-expect_output "release 0.9.0" "Release 0.9.0 verified: tag, branch and manifest name commit ${r0}, a prerelease."
-expect_output "release 0.9.0" "Releases are not independently signed: trust ends at the release server and its TLS."
-expect_output "release 0.9.0" "✓ Release 0.9.0"
-expect_output "release 0.9.0" "Required checks passed: database.roles, database.privileges, database.owner-rights, audit.privileges, audit.worker"
-r_image="$(docker image ls --filter "label=org.ekklesia.install.instance=${r}" --format '{{.Repository}}:{{.Tag}}' | sed -n 1p)"
-[[ "$(docker image inspect --format '{{index .Config.Labels "org.ekklesia.build"}} {{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$r_image")" == "release 0.9.0 ${r0}" ]] ||
-  fail "the release image is not labelled release 0.9.0 at its commit."
-hrun jq -e --arg r "$r0" '.composition.kind == "release" and .composition.version == "0.9.0"
-  and .composition.revision == $r and (.composition.manifestSha256 | test("^[0-9a-f]{64}$"))
-  and .composition.installedAsPrerelease == true' "${state_root}/${r}/installation.json" >/dev/null ||
-  fail "the record does not hold release 0.9.0's composition."
-pass "release 0.9.0 installed: labelled and recorded as that release, Doctor says Release 0.9.0, the required checks pass"
-before="$(instance_state "$r")"
-installer r-rerun 3 install --answers "${stage}/answers/r.env"
-caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
-host promote "$release_url" "$release_ca" 0.9.0
-caller_environment=()
-installer r-rerun-promoted 3 install --answers "${stage}/answers/r.env"
-diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
-  fail "a re-run, or the release's promotion, changed the installation."
-pass "a re-run verifies the release again and changes nothing; the release's promotion is not a new composition"
-hrun sh -c 'grep -v "^RELEASE_REPOSITORY=" "$1" >"$2"' x "${stage}/answers/r.env" "${stage}/answers/r-recorded-repository.env"
-installer r-rerun-recorded-repository 3 install --answers "${stage}/answers/r-recorded-repository.env"
-expect_output "the recorded repository" "Verifying release 0.9.0 against ${release_url}/Zayin/Ekklesia: its tag"
-hrun sh -c 'sed "s#^RELEASE_REPOSITORY=.*#RELEASE_REPOSITORY=$3#" "$1" >"$2"' x "${stage}/answers/r.env" \
-  "${stage}/answers/r-other-repository.env" "${release_url}/Zayin/Ekklesia-mirror"
-installer r-other-repository 1 install --answers "${stage}/answers/r-other-repository.env"
-expect_output "another repository" "this installation's releases come from ${release_url}/Zayin/Ekklesia, and RELEASE_REPOSITORY names another repository"
-! grep -qF "Verifying release" <<<"$output" || fail "a refused change of release source contacted a server."
-diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
-  fail "a re-run without RELEASE_REPOSITORY, or with another one, changed the installation."
-pass "the release repository is part of the composition: a re-run without it keeps the recorded one, and another one is refused before any server is contacted"
-at_release "${release_commit[0.9.11]}"
-release_answers 0.9.11 "BUILDER=${builder}"$'\n'"RELEASE_CA_FILE=${release_ca}"$'\n' | put "${stage}/answers/r-upgrade.env"
-installer r-upgrade 1 install --answers "${stage}/answers/r-upgrade.env"
-expect_output "another release" "this installation's composition has version 0.9.0, and this run's has 0.9.11"
-at_release "$r0"
-hrun sh -c 'sed "s/^COMPOSITION=release\$/COMPOSITION=development/" "$1" >"$2"' x "${stage}/answers/r.env" \
-  "${stage}/answers/r-to-development.env"
-installer r-to-development 1 install --answers "${stage}/answers/r-to-development.env"
-expect_output "a change of kind" "this installation is a release installation; it never becomes a development one"
-[[ "$(instance_state "$r")" == "$before" ]] || fail "a refused upgrade changed the installation."
-pass "another release, or a development build, on a release installation is refused as an upgrade"
-harness_checkout="${stage}/src"
-
-# --- First modules (S2b) -------------------------------------------------------------------------
-
-step "First modules: pinned, from the reviewed catalog, their digest checked before anything opens them"
+step "Releases: a disposable GitHub under GitHub's own names, with the test's CA and Sigstore instance"
 # The module template, packaged by the canonical packager from the commit under test, as the deploy
-# smoke test does: a disposable first-party module, published as a prerelease on the release server.
+# smoke test does: a disposable first-party module, published as a prerelease of Signage's repository.
 # The context is a clone of the commit under test, made here: the docker client reads it, and in CI
 # the client runs in the job's container, which cannot see the stage under the Docker host's /tmp.
 module_build="$(mktemp -d)"
@@ -1944,47 +1806,369 @@ module_file=example-0.1.0-any.tar.gz
 module_sha256="$(sha256sum "${module_build}/out/${module_file}" | awk '{ print $1 }')"
 hrun sh -c 'cat >"$1"' x "${stage}/${module_file}" <"${module_build}/out/${module_file}"
 rm -rf "$module_build"
-# v0.1.1 carries no module at all: random bytes, gzipped. Its digest is right, so only the image's own
-# verifier can refuse it.
+# Release 0.1.1 carries no module at all: random bytes, gzipped. It is authorized and its digest is
+# right, so only the image's own verifier can refuse it.
 hrun sh -c 'head -c 4096 /dev/urandom | gzip >"$1"' x "${stage}/example-0.1.1-any.tar.gz"
 bogus_sha256="$(hrun sha256sum "${stage}/example-0.1.1-any.tar.gz" | awk '{ print $1 }')"
-caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
-host module-release "$release_url" "$release_ca" "${stage}/${module_file}" "${stage}/example-0.1.1-any.tar.gz"
-caller_environment=()
-# The fixture catalog: one commit on a copy of the commit under test, naming this run's repository.
-# The installer reads the catalog from the commit it installs, as it does the real one.
+
+# The pinned verifier (ADR 0108 §18): the GitHub CLI's own release archive for the Docker host's
+# machine. The test's GitHub serves it from cli/cli, as GitHub does, once it has checked it against the
+# installer's pin. EKKLESIA_TEST_GH_ARCHIVE names a copy already downloaded; otherwise it is downloaded
+# from GitHub's release.
+case "$(docker info --format '{{.Architecture}}')" in
+x86_64 | amd64) gh_machine=amd64 ;;
+aarch64 | arm64) gh_machine=arm64 ;;
+*) fail "the Docker host's machine has no pinned verifier." ;;
+esac
+gh_file="$(sed -n "s/^ *file: \"\(gh_[0-9.]*_linux_${gh_machine}\.tar\.gz\)\",\$/\1/p" deploy/scripts/release-authorization.mjs)"
+[[ "$gh_file" =~ ^gh_([0-9]+\.[0-9]+\.[0-9]+)_linux_ ]] || fail "the installer's pinned verifier was not found."
+gh_version="${BASH_REMATCH[1]}"
+github_dir="${stage}/github"
+github_ca="${github_dir}/ca.crt"
+host github-tls "$github_dir"
+if [[ -n "${EKKLESIA_TEST_GH_ARCHIVE:-}" ]]; then
+  hrun sh -c 'cat >"$1"' x "${github_dir}/${gh_file}" <"$EKKLESIA_TEST_GH_ARCHIVE"
+else
+  hrun curl -fsSL --proto =https --retry 3 --max-time 300 -o "${github_dir}/${gh_file}" \
+    "https://github.com/cli/cli/releases/download/v${gh_version}/${gh_file}" ||
+    fail "the pinned verifier's archive could not be downloaded from its release."
+fi
+
+# The test's GitHub (scripts/lib/installer-github.ts): its own image, Node and Git, on a network of
+# its own whose aliases are GitHub's names, so the harness, and the release helpers its own copy of
+# the installer starts there, reach it exactly as an installer reaches GitHub. Two copies of the
+# commit under test become its release and module checkouts.
+github_network="${project}-github"
+github_container="${project}-github"
+docker network create "${label[@]}" "$github_network" >/dev/null || fail "the test GitHub's network could not be made."
+docker build --quiet "${label[@]}" --label "${EKKLESIA_CI_CREATED_LABEL}=$(date +%s)" --tag "$github_image" - \
+  <scripts/lib/installer-github.Dockerfile >/dev/null || fail "the test GitHub's image could not be built."
+github_built=1
+hrun cp -a "${stage}/src" "${stage}/release-src"
 hrun cp -a "${stage}/src" "${stage}/module-src"
-hrun sh -c 'cd "$1" && printf "example %s\n" "$2" >>deploy/module-catalog &&
-  git -c safe.directory="$1" -c user.name=installer-test -c user.email=test@installer.test commit -qam "test: a disposable module in the catalog"' \
-  x "${stage}/module-src" "${release_url}/Zayin/Example"
+github_names=()
+for name in github.com api.github.com uploads.github.com objects.githubusercontent.com \
+  release-assets.githubusercontent.com token.actions.githubusercontent.com; do
+  github_names+=(--network-alias "$name")
+done
+docker run --detach --name "$github_container" "${label[@]}" --network "$github_network" "${github_names[@]}" \
+  -v "${stage}:${stage}" -w "${stage}/src" "$github_image" node scripts/lib/installer-github.ts \
+  --tls-key "${github_dir}/server.key" --tls-cert "${github_dir}/server.crt" --ca "$github_ca" \
+  --network "$github_network" --release-checkout "${stage}/release-src" --module-checkout "${stage}/module-src" \
+  --verifier "${github_dir}/${gh_file}" --module "${stage}/${module_file}" \
+  --bogus-module "${stage}/example-0.1.1-any.tar.gz" --out "${github_dir}/fixtures.json" >/dev/null ||
+  fail "the test GitHub did not start."
+for _ in $(seq 1 300); do
+  docker exec "$github_container" test -s "${github_dir}/fixtures.json" 2>/dev/null && break
+  [[ "$(docker inspect --format '{{.State.Running}}' "$github_container" 2>/dev/null)" == true ]] || break
+  sleep 1
+done
+docker exec "$github_container" test -s "${github_dir}/fixtures.json" 2>/dev/null || {
+  docker logs --tail 40 "$github_container" >&2 || true
+  fail "the test GitHub did not make its releases."
+}
+declare -A release_commit=() release_id=()
+while read -r version commit; do
+  release_commit[$version]="$commit"
+done < <(hrun jq -r '.commits | to_entries[] | "\(.key) \(.value)"' "${github_dir}/fixtures.json")
+while read -r version id; do
+  release_id[$version]="$id"
+done < <(hrun jq -r '.releases | to_entries[] | "\(.key) \(.value)"' "${github_dir}/fixtures.json")
+read -r github_base github_side github_token < <(hrun jq -r '"\(.base) \(.side) \(.token)"' "${github_dir}/fixtures.json")
+[[ "${release_commit[0.9.25]:-}" =~ ^[0-9a-f]{40}$ && "${release_id[0.9.0]:-}" =~ ^[0-9]+$ &&
+  "$github_base" =~ ^[0-9a-f]{40}$ && "$github_side" =~ ^[0-9a-f]{40}$ && -n "$github_token" ]] ||
+  fail "the test GitHub's releases are incomplete."
+# From here, the harness is on the test's network: GitHub's names are the test's GitHub.
+harness_network="$github_network"
+github_release() { # github_release <version>: `<draft> <prerelease> <immutable>`, as the writer sees it
+  caller_environment=(-e "GITHUB_FIXTURE_TOKEN=${github_token}")
+  host github-release "$github_ca" ZayinSoftware/Ekklesia "v$1"
+  caller_environment=()
+}
+[[ "$(github_release 0.9.5)" == "true false false" ]] || fail "release 0.9.5 is not a draft on the test GitHub."
+[[ "$(github_release 0.9.7)" == "false false false" ]] || fail "release 0.9.7 is not a mutable release on the test GitHub."
+[[ "$(github_release 0.9.21)" == "false false true" ]] ||
+  fail "release 0.9.21 is not flagged as a full release on the test GitHub."
+pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 4 of a module in Signage's repository, and the pinned verifier's own release"
+
+# --- Release composition (S2a; ADR 0108 §18) ------------------------------------------------------
+
+step "Release composition: verified on GitHub, its release authorization first, before anything is made"
+release_answers() { # release_answers <version> [extra lines]: for instance R
+  printf 'INSTANCE=%s\nHOSTNAME=%s.installer.test\nSTORAGE_HOSTNAME=storage.%s.installer.test\n' "$r" "$r" "$r"
+  printf 'ETC_ROOT=%s\nSTATE_ROOT=%s\nCONFIRM_MIGRATIONS=yes\nCOMPOSITION=release\nRELEASE=%s\n' \
+    "$etc_root" "$state_root" "$1"
+  printf 'RELEASE_REPOSITORY=https://github.com/ZayinSoftware/Ekklesia\nOWNER_EMAIL=owner@%s.installer.test\n' "$r"
+  printf '%s' "${2:-}"
+}
+at_release() { hrun git -c safe.directory="${stage}/release-src" -C "${stage}/release-src" checkout -q "$1"; }
+# release_refused <name> <answers file> <expected text>: refused, and nothing of R was made, not even
+# the run's own working directory left behind.
+release_refused() {
+  installer "$1" 1 install --answers "$2"
+  expect_output "$1" "$3"
+  hrun sh -c '! test -e "$1/$3" && ! test -e "$2/$3" && [ -z "$(find "$1" -maxdepth 1 -name ".$3.release.*")" ]' \
+    check "$etc_root" "$state_root" "$r" || fail "$1: the refused install made or left a directory."
+  [[ -z "$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${r}")" ]] &&
+    [[ -z "$(docker volume ls --quiet --filter "label=com.docker.compose.project=ekklesia-${r}")" ]] &&
+    [[ -z "$(docker image ls --quiet --filter "label=org.ekklesia.install.instance=${r}")" ]] ||
+    fail "$1: the refused install made a Docker resource."
+  [[ -z "$(docker ps --all --quiet --filter "name=^buildx_buildkit_${unused_builder}0\$")" ]] ||
+    fail "$1: the refused install created a builder."
+}
+refusal() { # refusal <name> <version> <checkout> <expected text> [extra answer lines]
+  at_release "$3"
+  release_answers "$2" "BUILDER=${unused_builder}"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n'"${5:-}" |
+    put "${stage}/answers/r-$1.env"
+  release_refused "r-$1" "${stage}/answers/r-$1.env" "$4"
+}
+refused_authorization() { # refused_authorization <name> <version> <code and reason>
+  refusal "$1" "$2" "${release_commit[$2]}" "release v$2 was refused: its release authorization did not verify ($3"
+}
+
+r0="${release_commit[0.9.0]}"
+harness_checkout="${stage}/release-src"
+refusal no-prerelease-opt-in 0.9.0 "$r0" \
+  "release v0.9.0 is a prerelease, as its signed release manifest says: installing it needs PRERELEASE=yes"
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n' | put "${stage}/answers/r-no-ca.env"
+release_refused r-no-ca "${stage}/answers/r-no-ca.env" "the release repository could not be read over verified HTTPS"
+for other in http://github.com/ZayinSoftware/Ekklesia https://git.example.org/ZayinSoftware/Ekklesia \
+  https://github.com/ZayinSoftware/Ekklesia.git; do
+  release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n' |
+    sed "s#^RELEASE_REPOSITORY=.*#RELEASE_REPOSITORY=${other}#" | put "${stage}/answers/r-not-github.env"
+  release_refused r-not-github "${stage}/answers/r-not-github.env" \
+    "RELEASE_REPOSITORY must be a repository on GitHub, https://github.com/<owner>/<repository>: no other release server is trusted."
+done
+refusal wrong-version 0.9.1 "$r0" "the checkout's files state version 0.9.0, not 0.9.1"
+refusal local-tag-only 0.9.1 "${release_commit[0.9.1]}" "the release repository has no tag v0.9.1"
+refusal tag-elsewhere 0.9.2 "${release_commit[0.9.2]}" "the release repository's tag v0.9.2 names commit ${github_base}"
+refusal branch-elsewhere 0.9.3 "${release_commit[0.9.3]}" "branch release/v0.9.3 does not name the checkout's commit"
+refusal no-release 0.9.4 "${release_commit[0.9.4]}" "no published release v0.9.4 exists"
+refusal draft 0.9.5 "${release_commit[0.9.5]}" "no published release v0.9.5 exists (a draft is never installable)"
+refusal manifest-revision 0.9.6 "${release_commit[0.9.6]}" "release v0.9.6's verified manifest names another commit than the checkout's"
+refusal mutable 0.9.7 "${release_commit[0.9.7]}" "release v0.9.7 is not immutable yet"
+refused_authorization manifest-malformed 0.9.8 "MANIFEST_MALFORMED"
+refused_authorization manifest-oversized 0.9.9 "TOO_LARGE: release asset ekklesia-release-manifest.json"
+refused_authorization manifest-missing 0.9.10 "ASSET_MISSING: release asset ekklesia-release-manifest.json"
+refused_authorization bundle-missing 0.9.12 "ASSET_MISSING: release asset ekklesia-release-authorization.sigstore.json"
+refused_authorization bad-signature 0.9.13 "AUTHORIZATION_REFUSED"
+refused_authorization other-workflow 0.9.14 "AUTHORIZATION_REFUSED"
+refused_authorization other-ref 0.9.15 "AUTHORIZATION_REFUSED"
+refused_authorization self-hosted 0.9.16 "AUTHORIZATION_REFUSED"
+refused_authorization recreated-repository 0.9.17 "AUTHORIZATION_MISMATCH"
+refused_authorization other-manifest 0.9.18 "AUTHORIZATION_REFUSED"
+refused_authorization unprotected-manifest 0.9.19 "MANIFEST_UNPROTECTED"
+refused_authorization incomplete 0.9.20 "AUTHORIZATION_MISMATCH"
+refused_authorization other-trigger 0.9.24 "AUTHORIZATION_MISMATCH: the signing certificate names another trigger"
+refused_authorization partial-train 0.9.25 "AUTHORIZATION_MISMATCH"
+expect_output "a partial train" "the release manifest does not name exactly ZayinSoftware/Ekklesia's 9 packages, each once"
+# Its Git answers with a redirect to Ekklesia's. Followed, its tag would be found there, and the run
+# would go on to ask for a release this repository does not have.
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n' |
+  sed 's#^RELEASE_REPOSITORY=.*#RELEASE_REPOSITORY=https://github.com/ZayinSoftware/Redirected#' |
+  put "${stage}/answers/r-redirected.env"
+release_refused r-redirected "${stage}/answers/r-redirected.env" "the release repository could not be read over verified HTTPS"
+refusal flagged-full 0.9.21 "${release_commit[0.9.21]}" \
+  "release v0.9.21 is a prerelease, as its signed release manifest says: installing it needs PRERELEASE=yes"
+refusal parent-not-base 0.9.22 "${release_commit[0.9.22]}" \
+  "release v0.9.22's commit ${release_commit[0.9.22]} does not have the base commit ${github_base} as its only parent"
+refusal base-off-main 0.9.23 "${release_commit[0.9.23]}" \
+  "release v0.9.23's base commit ${github_side} is not in main's history on GitHub"
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n' | sed 's/^COMPOSITION=release$/COMPOSITION=development/' |
+  put "${stage}/answers/r-development-on-release.env"
+release_refused r-development-on-release "${stage}/answers/r-development-on-release.env" \
+  "this checkout is release 0.9.0, not a development line"
+pass "refused before anything is made: no prerelease opt-in, no CA, a release server other than GitHub, the files' version, a tag only on this host, a tag or branch elsewhere, no release, a draft, a manifest for another commit, a mutable release"
+pass "refused before anything is made: a manifest malformed, oversized or missing; no authorization; a bad signature; another workflow, ref or runner; a re-created repository; an authorization for another manifest; an unprotected manifest; an incomplete composition; another trigger; a partial train; a repository whose Git redirects"
+pass "refused before anything is made: a prerelease GitHub flags as a full release, a release commit whose parent is not its base, a base not in main's history, and a development build of a release commit"
+
+step "Release composition: a first install's checkout, made by verify-release only once the release verified"
+# The release checkout's own copy of the installer stands for main's: the same code, run before any
+# checkout of the release it verifies exists.
+at_release "$r0"
+hrun mkdir -p "${stage}/verified"
+printf 'ETC_ROOT=%s\nRELEASE_CA_FILE=%s\nPRERELEASE=yes\n' "$etc_root" "$github_ca" | put "${stage}/answers/v.env"
+# verify_refused <name> <version> <answers file> <expected text>: refused, says nothing verified, and
+# leaves no checkout, no directory it cloned into, and no working directory.
+verify_refused() {
+  installer "v-$1" 1 verify-release --release "$2" --into "${stage}/verified/$1" --answers "$3"
+  expect_output "v-$1" "$4"
+  ! grep -qF "Release $2 verified" <<<"$output" || fail "v-$1: a refused release was said to verify."
+  hrun sh -c '! test -e "$1/$2" && [ -z "$(find "$1" -mindepth 1 -maxdepth 1 -name ".$2.verifying.*")" ] &&
+    [ -z "$(find "$3" -maxdepth 1 -name ".verify_release.release.*")" ]' x "${stage}/verified" "$1" "$etc_root" ||
+    fail "v-$1: the refused verify-release left a directory behind."
+}
+verify_refused no-tag 0.9.1 "${stage}/answers/v.env" "the release repository has no tag v0.9.1"
+verify_refused mutable 0.9.7 "${stage}/answers/v.env" "release v0.9.7 is not immutable yet"
+verify_refused other-trigger 0.9.24 "${stage}/answers/v.env" \
+  "its release authorization did not verify (AUTHORIZATION_MISMATCH: the signing certificate names another trigger"
+verify_refused partial-train 0.9.25 "${stage}/answers/v.env" \
+  "the release manifest does not name exactly ZayinSoftware/Ekklesia's 9 packages, each once"
+hrun sh -c 'cat "$1"; echo RELEASE_REPOSITORY=https://github.com/ZayinSoftware/Redirected' x "${stage}/answers/v.env" |
+  put "${stage}/answers/v-redirected.env"
+verify_refused redirected 0.9.0 "${stage}/answers/v-redirected.env" "the release repository could not be read over verified HTTPS"
+hrun mkdir "${stage}/verified/exists"
+installer v-exists 1 verify-release --release 0.9.0 --into "${stage}/verified/exists" --answers "${stage}/answers/v.env"
+expect_output "an existing directory" "already exists: --into names a new directory"
+! grep -qF "Verifying release" <<<"$output" || fail "verify-release contacted GitHub for a directory that exists."
+installer v-verified 0 verify-release --release 0.9.0 --into "${stage}/verified/0.9.0" --answers "${stage}/answers/v.env"
+expect_output "verify-release" "Release 0.9.0 verified: its release authorization was signed by ZayinSoftware/Ekklesia's release workflow on main (run "
+expect_output "verify-release" "and its manifest, tag and release branch name commit ${r0}, whose only parent, ${github_base}, is in main's history; a prerelease."
+expect_output "verify-release" "/verified/0.9.0, at commit ${r0}. Install it with that checkout's own installer:"
+[[ "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.0" rev-parse HEAD)" == "$r0" &&
+  -z "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.0" status --porcelain)" ]] ||
+  fail "verify-release did not check the verified commit out, clean."
+hrun sh -c '[ -z "$(find "$1" -mindepth 1 -maxdepth 1 -name ".*.verifying.*")" ] &&
+  [ -z "$(find "$2" -maxdepth 1 -name ".verify_release.release.*")" ] && ! test -e "$2/$4" && ! test -e "$3/$4"' \
+  x "${stage}/verified" "$etc_root" "$state_root" "$r" || fail "verify-release left a working directory, or made an installation's."
+# A full release, whose verified sentence has no prerelease clause.
+installer v-verified-full 0 verify-release --release 0.9.11 --into "${stage}/verified/0.9.11" --answers "${stage}/answers/v.env"
+expect_output "verify-release of a full release" "name commit ${release_commit[0.9.11]}, whose only parent, ${github_base}, is in main's history."
+[[ "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.11" rev-parse HEAD)" == "${release_commit[0.9.11]}" ]] ||
+  fail "verify-release did not check a full release's verified commit out."
+hrun rm -rf "${stage}/verified"
+pass "verify-release checks a release (a prerelease, and a full release) out only once it verified, at the verified commit, keeping nothing of an installation; no tag, a mutable release, another trigger, a partial train, a redirecting repository, and an existing directory are refused, leaving nothing"
+
+step "Release composition: release 0.9.0 installed, verified, and kept"
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${builder}"$'\n'"PRERELEASE=yes"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n' |
+  put "${stage}/answers/r.env"
+installer r-install 3 install --answers "${stage}/answers/r.env"
+expect_output "release 0.9.0" "Release 0.9.0 verified: its release authorization was signed by ZayinSoftware/Ekklesia's release workflow on main (run "
+expect_output "release 0.9.0" "and its manifest, tag, release branch and checkout name commit ${r0}, whose only parent, ${github_base}, is in main's history; a prerelease."
+! grep -qF "not independently signed" <<<"$output" || fail "the installer still says releases are not independently signed."
+expect_output "release 0.9.0" "✓ Release 0.9.0"
+expect_output "release 0.9.0" "Required checks passed: database.roles, database.privileges, database.owner-rights, audit.privileges, audit.worker"
+r_image="$(docker image ls --filter "label=org.ekklesia.install.instance=${r}" --format '{{.Repository}}:{{.Tag}}' | sed -n 1p)"
+[[ "$(docker image inspect --format '{{index .Config.Labels "org.ekklesia.build"}} {{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$r_image")" == "release 0.9.0 ${r0}" ]] ||
+  fail "the release image is not labelled release 0.9.0 at its commit."
+hrun jq -e --arg r "$r0" '.composition.kind == "release" and .composition.version == "0.9.0"
+  and .composition.revision == $r and (.composition.manifestSha256 | test("^[0-9a-f]{64}$"))
+  and .composition.repository == "https://github.com/ZayinSoftware/Ekklesia"
+  and .composition.installedAsPrerelease == true' "${state_root}/${r}/installation.json" >/dev/null ||
+  fail "the record does not hold release 0.9.0's composition."
+# The verifier and its trust state, kept with the installation (ADR 0108 §18): root's directory, holding
+# the helpers' own, which hold the pinned archive and nothing of the test's.
+[[ "$(hrun sh -c 'cd "$1" && stat -c "%u:%g %a %n" . verifier trust && ls -A verifier' x "${state_root}/${r}/release-verification")" == \
+  "0:0 700 ."$'\n'"65534:65534 700 verifier"$'\n'"65534:65534 700 trust"$'\n'"${gh_file}" ]] ||
+  fail "the verifier and its trust state were not kept with the installation, as only the release helpers' own."
+hrun sh -c '[ -z "$(find "$1" -maxdepth 1 -name ".$2.release.*")" ]' x "$etc_root" "$r" ||
+  fail "the install left its working directory behind."
+pass "release 0.9.0 installed: labelled and recorded as that release, its verifier and trust state kept with it, Doctor says Release 0.9.0, the required checks pass"
+before="$(instance_state "$r")"
+installer r-rerun 3 install --answers "${stage}/answers/r.env"
+expect_output "a re-run" "Release 0.9.0 verified: its release authorization was signed"
+caller_environment=(-e "GITHUB_FIXTURE_TOKEN=${github_token}")
+host github-flag "$github_ca" ZayinSoftware/Ekklesia "${release_id[0.9.0]}" false
+caller_environment=()
+[[ "$(github_release 0.9.0)" == "false false true" ]] || fail "release 0.9.0 is still flagged as a prerelease on the test GitHub."
+installer r-rerun-promoted 3 install --answers "${stage}/answers/r.env"
+expect_output "a re-run after GitHub's flag changed" "is in main's history; a prerelease."
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
+  fail "a re-run, or GitHub's prerelease flag, changed the installation."
+pass "a re-run verifies the release again, with its kept verifier, and changes nothing; GitHub's editable prerelease flag changes nothing: the signed manifest classifies a release"
+hrun sh -c 'grep -v "^RELEASE_REPOSITORY=" "$1" >"$2"' x "${stage}/answers/r.env" "${stage}/answers/r-recorded-repository.env"
+installer r-rerun-recorded-repository 3 install --answers "${stage}/answers/r-recorded-repository.env"
+expect_output "the recorded repository" "Verifying release 0.9.0 from https://github.com/ZayinSoftware/Ekklesia: its release authorization"
+hrun sh -c 'sed "s#^RELEASE_REPOSITORY=.*#RELEASE_REPOSITORY=$3#" "$1" >"$2"' x "${stage}/answers/r.env" \
+  "${stage}/answers/r-other-repository.env" "https://github.com/ZayinSoftware/Ekklesia-mirror"
+installer r-other-repository 1 install --answers "${stage}/answers/r-other-repository.env"
+expect_output "another repository" "this installation's releases come from https://github.com/ZayinSoftware/Ekklesia, and RELEASE_REPOSITORY names another repository"
+! grep -qF "Verifying release" <<<"$output" || fail "a refused change of release source contacted GitHub."
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
+  fail "a re-run without RELEASE_REPOSITORY, or with another one, changed the installation."
+pass "the release repository is part of the composition: a re-run without it keeps the recorded one, and another one is refused before GitHub is contacted"
+at_release "${release_commit[0.9.11]}"
+release_answers 0.9.11 "BUILDER=${builder}"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n' | put "${stage}/answers/r-upgrade.env"
+installer r-upgrade 1 install --answers "${stage}/answers/r-upgrade.env"
+expect_output "another release" "this installation's composition has version 0.9.0, and this run's has 0.9.11"
+at_release "$r0"
+hrun sh -c 'sed "s/^COMPOSITION=release\$/COMPOSITION=development/" "$1" >"$2"' x "${stage}/answers/r.env" \
+  "${stage}/answers/r-to-development.env"
+installer r-to-development 1 install --answers "${stage}/answers/r-to-development.env"
+expect_output "a change of kind" "this installation is a release installation; it never becomes a development one"
+[[ "$(instance_state "$r")" == "$before" ]] || fail "a refused upgrade changed the installation."
+pass "another release, or a development build, on a release installation is refused as an upgrade"
+
+step "Release composition: the kept verifier and trust state fail closed"
+kept="${state_root}/${r}/release-verification"
+at_release "$r0"
+# kept_refused <name> <expected text>: refused before anything changes.
+kept_refused() {
+  installer "r-kept-$1" 1 install --answers "${stage}/answers/r.env"
+  expect_output "r-kept-$1" "this installation's kept release verifier and trust state (${kept}) $2. A run never starts them again by itself"
+  ! grep -qF "Release 0.9.0 verified" <<<"$output" || fail "r-kept-$1: the release was verified without its kept trust state."
+}
+hrun mv -T "$kept" "${stage}/kept-aside"
+kept_refused missing "are missing"
+hrun sh -c '! test -e "$1" && mv -T "$2" "$1"' x "$kept" "${stage}/kept-aside" || fail "a refused run made the kept directory again."
+hrun sh -c 'mv -T "$1/trust" "$2" && ln -s "$2" "$1/trust"' x "$kept" "${stage}/trust-aside"
+kept_refused symlink "hold a symbolic link as trust"
+hrun sh -c 'rm "$1/trust" && mv -T "$2" "$1/trust"' x "$kept" "${stage}/trust-aside"
+hrun chmod 755 "${kept}/verifier"
+kept_refused mode "hold verifier with another owner or mode than the release helpers' 700"
+hrun chmod 700 "${kept}/verifier"
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
+  fail "a run refused for its kept trust state changed the installation."
+# A keep interrupted before its record: a part half copied, another with the wrong mode. The record
+# was never written, so the next run keeps this run's own again, whole.
+hrun rm "${etc_root}/${r}/release-verification"
+hrun sh -c 'mkdir "$1/.trust.incoming" && chmod 755 "$1/verifier"' x "$kept"
+installer r-kept-again 3 install --answers "${stage}/answers/r.env"
+expect_output "a re-run that keeps them again" "Release 0.9.0 verified: its release authorization was signed"
+[[ "$(hrun sh -c 'cd "$1" && stat -c "%u:%g %a %n" . verifier trust && ls -A . && ls -A verifier' x "$kept")" == \
+  "0:0 700 ."$'\n'"65534:65534 700 verifier"$'\n'"65534:65534 700 trust"$'\n'"trust"$'\n'"verifier"$'\n'"${gh_file}" ]] ||
+  fail "an interrupted keep was not completed, whole, by the next run."
+hrun test -f "${etc_root}/${r}/release-verification" || fail "the next run did not record the kept trust state."
+pass "the kept verifier and trust state fail closed: missing, a symbolic link or another mode, a re-run refuses and changes nothing; an interrupted keep, never recorded, is kept again whole"
+harness_checkout="${stage}/src"
+
+# --- First modules (S2b; ADR 0108 §18) ------------------------------------------------------------
+
+step "First modules: pinned, from the reviewed catalog, their release authorization verified, their digest checked"
+# The test's GitHub made the module checkout: the commit under test, the harness's own copy of the
+# installer, and one commit naming the disposable module in the catalog as Signage's. The installer
+# reads the catalog from the commit it installs, as it does the real one.
 harness_checkout="${stage}/module-src"
 # M serves the Dashboard on its own origin, behind an existing proxy (ADR 0045, ADR 0102 §7).
 m_network="PROXY=existing"$'\n'"ORIGINS=split"$'\n'"DASHBOARD_HOSTNAME=dashboard.${m}.installer.test"$'\n'
 module_answers() { # module_answers <name> <pin> [extra lines]
-  answers_for "$m" "MODULE_1=$2"$'\n'"${3-MODULE_CA_FILE=${release_ca}}"$'\n'"${m_network}" | put "${stage}/answers/m-$1.env"
+  answers_for "$m" "MODULE_1=$2"$'\n'"${3-MODULE_CA_FILE=${github_ca}}"$'\n'"${m_network}" | put "${stage}/answers/m-$1.env"
 }
 module_refused() { # module_refused <name> <expected text>
   installer "m-$1" 1 install --answers "${stage}/answers/m-$1.env"
   expect_output "m-$1" "$2"
-  hrun sh -c '! test -e "$1/$3" && ! test -e "$2/$3"' check "$etc_root" "$state_root" "$m" ||
-    fail "m-$1: the refused install made a directory."
+  hrun sh -c '! test -e "$1/$3" && ! test -e "$2/$3" && [ -z "$(find "$1" -maxdepth 1 -name ".$3.release.*")" ]' \
+    check "$etc_root" "$state_root" "$m" || fail "m-$1: the refused install made or left a directory."
 }
-pin="example 0.1.0 any ${release_url}/Zayin/Example"
+signage=https://github.com/ZayinSoftware/Signage
+pin="example 0.1.0 any ${signage}"
 module_answers wrong-digest "${pin} $(printf '0%.0s' {1..64}) prerelease"
 module_refused wrong-digest "module example 0.1.0's package does not have its pinned SHA-256; nothing was opened or made"
-module_answers not-catalogued "other 0.1.0 any ${release_url}/Zayin/Other ${module_sha256} prerelease"
-module_refused not-catalogued "module other from ${release_url}/Zayin/Other is not in the reviewed module catalog"
-module_answers other-repository "example 0.1.0 any ${release_url}/Zayin/Elsewhere ${module_sha256} prerelease"
-module_refused other-repository "module example from ${release_url}/Zayin/Elsewhere is not in the reviewed module catalog"
+module_answers not-catalogued "other 0.1.0 any https://github.com/ZayinSoftware/Other ${module_sha256} prerelease"
+module_refused not-catalogued "module other from https://github.com/ZayinSoftware/Other is not in the reviewed module catalog"
+module_answers other-repository "example 0.1.0 any https://github.com/ZayinSoftware/Elsewhere ${module_sha256} prerelease"
+module_refused other-repository "module example from https://github.com/ZayinSoftware/Elsewhere is not in the reviewed module catalog"
+module_answers not-github "example 0.1.0 any https://git.example.org/ZayinSoftware/Signage ${module_sha256} prerelease"
+module_refused not-github "MODULE_1 must be '<module id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>>"
 module_answers no-prerelease-opt-in "${pin} ${module_sha256}"
-module_refused no-prerelease-opt-in "module example 0.1.0 is a prerelease: installing it needs 'prerelease' at the end of its pin"
+module_refused no-prerelease-opt-in "module example 0.1.0 is a prerelease, as its signed release manifest says: installing it needs 'prerelease' at the end of its pin"
 module_answers no-ca "${pin} ${module_sha256} prerelease" ""
-module_refused no-ca "module example 0.1.0's release could not be read or was refused (TLS_VERIFICATION_FAILED)"
-pass "refused before anything is made: a wrong digest, a module or repository not in the reviewed catalog, a prerelease without its opt-in, and an unverified server"
+module_refused no-ca "the pinned release verifier could not be obtained (DOWNLOAD_TLS_VERIFICATION_FAILED"
+module_answers not-covered "example 0.1.2 any ${signage} ${module_sha256} prerelease"
+module_refused not-covered "module example 0.1.2's release was refused: its release authorization did not verify (AUTHORIZATION_MISMATCH"
+module_answers other-signer "example 0.1.3 any ${signage} ${module_sha256} prerelease"
+module_refused other-signer "module example 0.1.3's release was refused: its release authorization did not verify (AUTHORIZATION_REFUSED"
+module_answers no-release "example 0.1.4 any ${signage} ${module_sha256} prerelease"
+module_refused no-release "module example has no published release v0.1.4"
+pass "refused before anything is made: a wrong digest, a module or repository not in the reviewed catalog, a server other than GitHub, a prerelease without its opt-in, an unverified server, a package its authorization does not cover, another repository's authorization, and no release"
 
 # Interruption and refusal (ADR 0102 §8): nothing installed means the pins may still be corrected; once
 # they are recorded, before the first package enters module storage, a run never resumes with others.
-module_answers verifier-refused "example 0.1.1 any ${release_url}/Zayin/Example ${bogus_sha256} prerelease"
+module_answers verifier-refused "example 0.1.1 any ${signage} ${bogus_sha256} prerelease"
 installer m-verifier-refused 1 install --answers "${stage}/answers/m-verifier-refused.env"
 expect_output "a package the verifier refuses" "module example 0.1.1 was refused by the image's verifier; nothing was installed, and its pin may be corrected."
 hrun sh -c '! test -e "$1/modules" && [ -z "$(ls -A "$2/modules")" ]' x "${etc_root}/${m}" "${state_root}/${m}" ||
@@ -2068,7 +2252,7 @@ hrun sh -c 'grep -v "^MODULE_1=" "$1" >"$2"' x "${stage}/answers/m-install.env" 
 installer m-rerun-recorded 3 install --answers "${stage}/answers/m-recorded.env"
 expect_output "a re-run" "modules: done, and verified again"
 ! grep -qF "Fetching module" <<<"$output" || fail "a re-run fetched the installed module again."
-module_answers changed "example 0.1.1 any ${release_url}/Zayin/Example ${module_sha256} prerelease"
+module_answers changed "example 0.1.1 any ${signage} ${module_sha256} prerelease"
 installer m-changed 1 install --answers "${stage}/answers/m-changed.env"
 expect_output "a changed pin" "Changing modules is not in this release of the installer"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$m")") >&2 ||
@@ -2138,6 +2322,8 @@ expect_output "after the owner" "owner: done, and verified again"
 ! grep -qF "Initial platform owner" <<<"$output" || fail "a run after the owner was created ran the initial-owner command again."
 pass "the owner is created only with a password on standard input, after Doctor; killed before its step was recorded, the next run finds the bootstrap complete and asks for nothing; a later run never runs the command again"
 harness_checkout="${stage}/src"
+# GitHub is not contacted from here on: the harness is back on the Docker host's network.
+harness_network=host
 
 # --- Networking: an existing proxy, same and split origins, host names of their own -------------
 
@@ -2309,7 +2495,7 @@ pass "an install run never changes how an installation is reached; omitted, its 
 harness_checkout="${stage}/module-src"
 host routes "${etc_root}/${m}" "${m}.installer.test" "storage.${m}.installer.test" "ekklesia-${m}" "dashboard.${m}.installer.test"
 stand_in_start "$m"
-module_answers with-proxy "${pin} ${module_sha256} prerelease" "MODULE_CA_FILE=${release_ca}"$'\n'"PROXY_CA_FILE=${stage}/stand-in-${m}-ca.crt"
+module_answers with-proxy "${pin} ${module_sha256} prerelease" "MODULE_CA_FILE=${github_ca}"$'\n'"PROXY_CA_FILE=${stage}/stand-in-${m}-ca.crt"
 installer m-with-proxy 0 install --answers "${stage}/answers/m-with-proxy.env"
 expect_output "M, through its proxy" "ok     the Dashboard at https://dashboard.${m}.installer.test, naming the API's origin"
 expect_output "M, through its proxy" "ok     the API's readiness at https://${m}.installer.test, with its database"
