@@ -1131,11 +1131,19 @@ probe='const s = require("node:net").connect(443, "1.1.1.1"); s.on("connect", ()
 docker exec "$(restored_container api)" node -e "$probe" 2>/dev/null && fail "B's API reached an address off this host."
 [[ "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(restored_container audit)" | grep '^EKKLESIA_AUDIT_SIGNING_KEY_FILE=')" == "EKKLESIA_AUDIT_SIGNING_KEY_FILE=" ]] ||
   fail "B's audit worker was given a signing key."
-# Its first pass writes the file once a checkpoint is due (the gaps acknowledged above are newer than
-# the run's last one); a pass runs every minute, so it is waited for, never assumed.
+# The worker's first checkpoint pass can come before its sealer sweeps the restore's records in, and
+# then finds nothing newer than the run's last checkpoint: its next one is due 15 minutes after that
+# checkpoint (a real run is older; this one is minutes old). Once the sealer runs, a stop's own pass
+# checkpoints what is newer at once, so B's worker is restarted then, and the file is waited for.
+waited=0
+until docker logs "$(restored_container audit)" 2>&1 | grep -x 'Security audit sealing is running\.' >/dev/null; do
+  ((waited++ < 60)) || fail "B's audit sealer did not run in 120 s: $(docker logs --tail 20 "$(restored_container audit)" 2>&1)"
+  sleep 2
+done
+docker restart --time 60 "$(restored_container audit)" >/dev/null || fail "B's audit worker could not be restarted."
 waited=0
 until [[ -s "$restored_state/audit/checkpoints.json" ]]; do
-  ((waited++ < 75)) || fail "B's audit worker wrote no checkpoint file in 150 s: $(docker logs --tail 20 "$(restored_container audit)" 2>&1)"
+  ((waited++ < 60)) || fail "B's audit worker wrote no checkpoint file in 120 s: $(docker logs --tail 20 "$(restored_container audit)" 2>&1)"
   sleep 2
 done
 jq -e '(.checkpoints | length) > 0 and all(.checkpoints[]; .keyId == null and .signature == null) and .signingKeys == []' \
