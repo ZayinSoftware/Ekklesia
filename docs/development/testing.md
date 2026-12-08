@@ -1231,6 +1231,16 @@ and `apps/api/tests/auth-audit.test.ts` (request ids and which exchanges are rec
     - an API started with a damaged list: one fixed `[PASSWORD_LIST_UNAVAILABLE]` line and no path,
       every reset a `503 PASSWORD_CHECK_FAILED` with the token unspent and nothing recorded, and
       sign-in still working.
+- **Compromise recovery's credential commands (ADR 0102 §15):**
+  `core/tests/account-recovery.integration.ts` (live PostgreSQL, the owner role) proves that
+  `accounts:end-every-session` ends every session and outstanding token with one record per run,
+  that `accounts:invalidate-passwords` gives each Account a different hash nobody knows and keeps
+  other sign-in methods, that a failure part way changes and records nothing, that a sign-in in
+  flight commits and is then ended, and that the built command refuses the runtime role and any
+  reason but `recovery` and prints no secret. `apps/api/tests/recovery-credentials.integration.ts`
+  (the real API) proves an ended session refused on its next request, a cookie signed under a
+  replaced identity secret refused (and accepted again under the old one, as the control), the old
+  password and an earlier reset link refused after invalidation, and the ordinary reset working.
 - **In the image:** `scripts/check-image.sh` loads the list inside the built image, as its runtime
   user, with no network, and requires the pinned list.
 - **The ADR 0079 instance:** `core/tests/identity-transaction-adapter.integration.ts` proves the seam

@@ -5,6 +5,18 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Ending every session and invalidating every password for compromise recovery (ADR 0102 §15, slice S12)
+
+**For operators:** nothing to do. Two host commands are new, for recovery from a compromise only:
+`accounts:end-every-session` ends every session and every outstanding sign-in or reset link, and
+`accounts:invalidate-passwords` also replaces every password with one nobody knows, so each person
+sets a new one through password reset. Both require `--reason recovery`, run as the owner role in
+the `migrations` service, and are meant for an API that is stopped or isolated
+(`docker compose run --rm migrations node core/dist/cli/account-recovery.js --end-every-session --reason recovery`).
+Each run writes new audit records: `account.sessions.end-all` and `account.password.invalidate-all`.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Settings → General and Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c)
 
 **For operators:** nothing to do beyond applying S4a's migration `0025` (below). The platform owner

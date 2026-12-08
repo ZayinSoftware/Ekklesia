@@ -193,6 +193,17 @@ changes nothing; a repeat writes nothing.
 `account.sessions.end` (`sessions`, the count, and `reason` `deactivated`), as the `operator` with the
 command's correlation id, the Account as subject and target. A refused deactivation records nothing.
 
+**Compromise recovery's credential commands** (ADR 0102 §15) record, as the `operator` with the
+command's correlation id, `account.sessions.end-all` (`sessions`, `accounts`, and `verifications`,
+the counts, and `reason` `recovery`) for `accounts:end-every-session`, and
+`account.password.invalidate-all` (`credentials` and `accounts`, the counts, and `reason` `recovery`)
+then `account.sessions.end-all` for `accounts:invalidate-passwords`. Each concerns the whole
+installation (target kind `installation`, no target identifier, no subject), and every run is
+recorded, even one that found nothing to end. Each Account's replaced password is also recorded on
+its own by the account table's capture, as `auth.password.changed` with actor `database`, because
+that action is the table's: the operator's record counts the change, the table's name each Account.
+Never a hash, a token, a session, or which Accounts held them.
+
 **Roles and assignments** (ADR 0087 §6) record `role.create`, `role.update` (`change`: `renamed`,
 `description-changed`, `permission-added`, `permission-removed`, `scope-type-changed`),
 `role.archive`, `role.unarchive`, `role.assign` (`roleId`, `expiresAt`, and the scope),
