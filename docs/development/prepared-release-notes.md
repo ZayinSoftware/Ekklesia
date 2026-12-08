@@ -5,6 +5,18 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Doctor says when a database is behind this release (#285, GitHub #44; ADR 0102 §5, slice S9-0)
+
+**For operators:** nothing to do. Doctor compares the database's audit and event log protections with
+the release it belongs to, never with the database. Run before that release's migrations are applied,
+it used to report a function a migration replaces, or a trigger one adds, with wording meant for
+tampering. Now, when its own migration section finds Core migrations not yet applied, `audit.capture`
+and `events.log` say "protections differ from this release: migrations pending" and that this
+database is behind this release: apply the pending migrations, then run Doctor again. Both checks
+still fail, and still name every object; anything still listed after the migrations is a changed
+protection, with the same remediation as before. A pending module migration does not count, and a
+database with no pending Core migration gets the earlier wording unchanged.
+
 ## Settings → General and Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c)
 
 **For operators:** nothing to do beyond applying S4a's migration `0025` (below). The platform owner
@@ -255,9 +267,9 @@ migrations:apply`** (the reference deployment's `migrations` service), as every 
   The database refuses any other new one, for every role and every import, direct SQL included.
   Better Auth's generated identifiers already meet it. **No existing identifier is checked, changed,
   or migrated.**
-- **Until it is applied,** this release's Doctor fails `events.log` and the audit's integrity check:
-  it sees the two capture functions as changed and the creation rule as missing, and its wording is
-  meant for tampering. Doctor's migration section shows 0024 pending; applying it clears both (#285).
+- **Until it is applied,** this release's Doctor fails `events.log` and `audit.capture`: it sees the
+  two capture functions as changed and the creation rule as missing, shows 0024 pending, and says
+  the database is behind this release (#285, GitHub #44). Applying it clears both.
 - **Accounts whose identifier this database's locale counted as whitespace at an end** can again
   have their name and email changed, be deleted, and be deactivated and reactivated. Doctor's
   capture warning retires once the migration is applied.

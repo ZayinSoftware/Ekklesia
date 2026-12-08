@@ -161,6 +161,7 @@ import {
   skippedPermissionReviewCheck,
   unreadablePermissionReviewCheck,
 } from "./permission-review-check.js";
+import { type ReleaseMigrationState, releaseMigrationState } from "./release-migrations.js";
 import {
   type InstallationReportReading,
   readInstallationReportFile,
@@ -1789,6 +1790,8 @@ export async function diagnoseEkklesia(
 
   let postgresConnectionCheck: DoctorCheck;
   let postgresPlanCheck: DoctorCheck;
+  // What the plan says about the database against this release, for the protection checks (#44).
+  let releaseMigrations: ReleaseMigrationState | undefined;
   const databaseUrl = options.databaseUrl;
   const databaseConfigured = typeof databaseUrl === "string" && databaseUrl.trim() !== "";
 
@@ -1814,6 +1817,7 @@ export async function diagnoseEkklesia(
         transport: doctorTransport,
       });
       const plan = await dependencies.planMigrations({ aggregate: migrations, database });
+      releaseMigrations = releaseMigrationState(plan);
       postgresConnectionCheck = freezeCheck(
         "postgresql.connection",
         "pass",
@@ -1879,6 +1883,7 @@ export async function diagnoseEkklesia(
           },
           options.auditEvidence,
         ),
+        releaseMigrations,
       );
     } catch {
       auditChecks = unavailableSecurityAuditChecks();
@@ -1949,6 +1954,7 @@ export async function diagnoseEkklesia(
             environment: options.databaseEnvironment ?? "production",
           }),
         }),
+        releaseMigrations,
       );
     } catch {
       eventChecks = unavailableEventLogChecks();

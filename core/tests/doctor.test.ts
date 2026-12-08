@@ -553,6 +553,60 @@ describe("Ekklesia Doctor diagnostics", () => {
     });
   });
 
+  it("tells the protection checks how many of this release's Core migrations are pending (#44)", async () => {
+    // The state between pulling a new image and applying its migrations: one Core migration that
+    // replaces protections, and a module's own, which never counts.
+    const entries = Object.freeze([
+      planEntry("core:0023_grant_capture", checksumA, "applied"),
+      planEntry("core:0024_account_identifier_alignment", checksumB, "pending"),
+      planEntry("people:0001_add_email", checksumC, "pending"),
+    ]);
+    const problems = Object.freeze([
+      Object.freeze({
+        kind: "trigger-missing",
+        trigger: "ekklesia_core_user_identifier_creation_rule",
+      }),
+    ]);
+    const changedLog = Object.freeze({ ...healthyEventLog, protectionProblems: problems });
+    const changedAudit = Object.freeze({
+      ...healthySecurityAudit,
+      integrity: Object.freeze({ ...healthySecurityAudit.integrity, ok: false, problems }),
+    }) as SecurityAuditDiagnosis;
+    const diagnose = (planned: MigrationPlanResult["entries"]) =>
+      diagnoseEkklesia(
+        options("postgresql://not-rendered.invalid/ekklesia"),
+        dependencies({
+          planMigrations: vi.fn(async () => plan(planned)),
+          readEventLog: vi.fn(async () => changedLog),
+          readSecurityAudit: vi.fn(async () => changedAudit),
+        }),
+      );
+
+    const behind = await diagnose(entries);
+    expect(check(behind, "events.log")).toMatchObject({
+      status: "failure",
+      summary: "Event log protections differ from this release: migrations pending",
+    });
+    expect(check(behind, "audit.capture")).toMatchObject({
+      status: "failure",
+      summary: "Audit protections differ from this release: migrations pending",
+    });
+    for (const id of ["events.log", "audit.capture"] as const) {
+      expect(check(behind, id).details).toContain(
+        "This database is behind this release: 1 Core migration is not applied yet (postgresql.plan). A release's migrations replace and add protections like these, so until they are applied this release cannot tell an upgrade from a change.",
+      );
+    }
+    // Still not ready: the release cannot vouch for these protections until Doctor runs again.
+    expect(behind.result).toBe("not-ready");
+
+    // Only a module's migration pending: the database is not behind Core, so a difference is a change.
+    const current = await diagnose(
+      entries.filter((entry) => entry.moduleId !== "core" || entry.status === "applied"),
+    );
+    expect(check(current, "events.log").summary).toBe("Event log protections changed");
+    expect(check(current, "audit.capture").summary).toBe("Audit protections changed");
+  });
+
   it("fails a configured connection without attempting a plan result", async () => {
     const report = await diagnoseEkklesia(
       options("postgresql://not-rendered.invalid/ekklesia"),

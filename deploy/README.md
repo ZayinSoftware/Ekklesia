@@ -1007,6 +1007,9 @@ Module storage is installation state: back it up with the database and the bucke
    check reads only module storage and stops nothing.
    `docker compose run --rm migrate node core/dist/cli/doctor.js` also names each installed module
    that does not support the *next* minor release (`modules.compatibility`), before you get there.
+   Until step 4, that Doctor also fails `audit.capture` and `events.log` when a pending Core
+   migration replaces or adds a protection, and says the database is behind this release. Run it
+   again after step 4: anything it still lists then is a changed protection.
 4. **Plan, review, then apply:** `docker compose run --rm migrations` with the new image, then
    `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`.
    **Upgrading across migration `core:0017_device_module_audit`: stop the API first**
@@ -1035,8 +1038,9 @@ administrator reviews it.
   core:0024_account_identifier_alignment.`); the database server's log records the reason. Core
   never converts an encoding; moving the data into a new UTF-8 database is a reviewed backup and
   restore. The reference deployment's `postgres` creates UTF-8 databases.
-- **Until it is applied,** the new image's Doctor reports the event log's and the audit's
-  protections as changed, and shows 0024 pending (#285). Applying it clears both.
+- **Until it is applied,** the new image's Doctor fails the event log's and the audit's protection
+  checks, shows 0024 pending, and says the database is behind this release (#285, GitHub #44).
+  Applying it clears both; anything still listed afterwards is a changed protection.
 - **From then on** the database refuses a new Account identifier outside the creation rule, for every
   role and every import, and no existing identifier is checked or changed.
 

@@ -2,6 +2,11 @@ import { describeSecurityAuditAnchorIndependence } from "../audit/assurance.js";
 import type { SecurityAuditDiagnosis } from "../audit/diagnosis.js";
 import { describeSecurityAuditIntegrityProblem } from "../audit/integrity.js";
 import { securityAuditFindingIsExpectedTruncation } from "../audit/restore-classification.js";
+import {
+  databaseBehindRelease,
+  databaseBehindReleaseLine,
+  type ReleaseMigrationState,
+} from "./release-migrations.js";
 
 /**
  * `pnpm doctor`'s security audit checks (ADR 0080 §10; Stage 2 implementation plan, tasks 8 and 12).
@@ -84,8 +89,13 @@ export function unavailableSecurityAuditChecks(): readonly SecurityAuditCheck[] 
   ]);
 }
 
+/**
+ * Doctor's audit checks. `release` is what Doctor's own migration plan says about the database
+ * against this release (#44); without it, every difference from this release is a changed protection.
+ */
 export function securityAuditChecks(
   diagnosis: SecurityAuditDiagnosis,
+  release?: ReleaseMigrationState,
 ): readonly SecurityAuditCheck[] {
   if (!diagnosis.installed) {
     return Object.freeze([
@@ -114,10 +124,24 @@ export function securityAuditChecks(
         ]);
 
   const integrity = diagnosis.integrity;
+  // A database behind this release differs from it exactly as a changed one would (#44): the checks
+  // keep their failure and name every object, and say which it may be.
+  const behind = databaseBehindRelease(release);
   const boundaryLine = `Boundary records in the last 24 h: ${diagnosis.boundary.suppressed} held back by flood bounds · ${diagnosis.boundary.lost} lost`;
   const protections = `${integrity?.triggersChecked ?? 0} triggers and ${integrity?.functionsChecked ?? 0} functions as this release installs them · nothing else acting on ${integrity?.tablesChecked ?? 0} protected tables`;
   let capture: SecurityAuditCheck;
-  if (integrity !== null && !integrity.ok) {
+  if (integrity !== null && !integrity.ok && release !== undefined && behind) {
+    capture = check(
+      "audit.capture",
+      "failure",
+      "Audit protections differ from this release: migrations pending",
+      [
+        ...integrity.problems.map(describeSecurityAuditIntegrityProblem),
+        databaseBehindReleaseLine(release),
+        "Apply the pending migrations, then run Doctor again. Anything above that is still listed then is a changed protection: preserve the database as it is, and restore the objects from the release's migrations, not from this database. Sealing has stopped until they match this release.",
+      ],
+    );
+  } else if (integrity !== null && !integrity.ok) {
     capture = check("audit.capture", "failure", "Audit protections changed", [
       ...integrity.problems.map(describeSecurityAuditIntegrityProblem),
       "Sealing has stopped until they are restored as this release installs them. Preserve the database as it is, and restore the objects from the release's migrations, not from this database.",
@@ -150,7 +174,9 @@ export function securityAuditChecks(
     ]);
   } else if (integrity !== null && !integrity.ok) {
     sealing = check("audit.sealing", "warning", "Sealing stopped", [
-      "An audit protection changed (see audit.capture).",
+      behind
+        ? "An audit protection differs from this release while its migrations are pending (see audit.capture)."
+        : "An audit protection changed (see audit.capture).",
       `${plural(waiting.count, "record")} wait unsealed.`,
     ]);
   } else if (
@@ -235,7 +261,9 @@ export function securityAuditChecks(
       // unwritten, or let be changed before sealing (#189): never a plain pass here.
       chain = check("audit.integrity", "warning", "Audit chain cannot be relied on", [
         ...chainLines,
-        "An audit protection changed (see audit.capture): records may have been dropped, or changed before they were sealed, and the chain cannot show it.",
+        behind
+          ? "An audit protection differs from this release while its migrations are pending (see audit.capture). Until they are applied and Doctor finds the protections as this release installs them, records may have been dropped, or changed before they were sealed, and the chain cannot show it."
+          : "An audit protection changed (see audit.capture): records may have been dropped, or changed before they were sealed, and the chain cannot show it.",
         ...(baseline.matches ? [] : [baselineProblem]),
         ...(inconsistent ? [inconsistentLine] : ["Run pnpm audit:verify."]),
       ]);

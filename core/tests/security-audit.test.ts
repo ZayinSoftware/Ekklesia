@@ -1082,6 +1082,56 @@ describe("what is reported", () => {
       );
     });
 
+    it("says a database behind this release may explain it, keeping every failure and name (#44)", () => {
+      const sentences = changed.problems.map(describeSecurityAuditIntegrityProblem);
+      const diagnosis = {
+        ...HEALTHY_SECURITY_AUDIT_DIAGNOSIS,
+        integrity: changed,
+        verification: { ...clean, integrity: changed },
+      } as never;
+      const behind = securityAuditChecks(diagnosis, { pendingCoreMigrations: 2 });
+      expect(behind[1]).toMatchObject({
+        id: "audit.capture",
+        status: "failure",
+        summary: "Audit protections differ from this release: migrations pending",
+      });
+      expect(behind[1]?.details.slice(0, sentences.length)).toEqual(sentences);
+      expect(behind[1]?.details[sentences.length]).toBe(
+        "This database is behind this release: 2 Core migrations are not applied yet (postgresql.plan). A release's migrations replace and add protections like these, so until they are applied this release cannot tell an upgrade from a change.",
+      );
+      expect(behind[1]?.details[sentences.length + 1]).toBe(
+        "Apply the pending migrations, then run Doctor again. Anything above that is still listed then is a changed protection: preserve the database as it is, and restore the objects from the release's migrations, not from this database. Sealing has stopped until they match this release.",
+      );
+      expect(behind[2]).toMatchObject({ id: "audit.sealing", status: "warning" });
+      expect(behind[2]?.details[0]).toBe(
+        "An audit protection differs from this release while its migrations are pending (see audit.capture).",
+      );
+      expect(behind[3]).toMatchObject({
+        id: "audit.integrity",
+        status: "warning",
+        summary: "Audit chain cannot be relied on",
+      });
+      expect(behind[3]?.details.join(" ")).toContain(
+        "Until they are applied and Doctor finds the protections as this release installs them, records may have been dropped",
+      );
+
+      // A current database, or one Doctor could not plan, keeps the tampering wording unchanged.
+      for (const release of [undefined, { pendingCoreMigrations: 0 }]) {
+        const current = securityAuditChecks(diagnosis, release);
+        expect(current[1]?.summary).toBe("Audit protections changed");
+        expect(current[2]?.details[0]).toBe("An audit protection changed (see audit.capture).");
+        expect(current.flatMap((check) => check.details).join(" ")).not.toContain(
+          "behind this release",
+        );
+      }
+      // Pending migrations change nothing where the protections match this release.
+      expect(
+        securityAuditChecks(HEALTHY_SECURITY_AUDIT_DIAGNOSIS as never, {
+          pendingCoreMigrations: 2,
+        }),
+      ).toEqual(securityAuditChecks(HEALTHY_SECURITY_AUDIT_DIAGNOSIS as never));
+    });
+
     it("never says the chain shows nothing wrong, and fails audit:verify", () => {
       const result = { ...clean, integrity: changed };
       const report = formatSecurityAuditVerification(result).join("\n");
