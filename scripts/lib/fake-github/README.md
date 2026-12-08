@@ -65,7 +65,8 @@ and serves until it is stopped. The same control methods are called with `POST
   can override any of them.
 - **Faults**, each for a given host, method and path, and for a number of requests: an injected
   status, a connection dropped before the request is handled or after it was (the write happened),
-  a stale answer (the last answer to the same read), and a redirect elsewhere.
+  a stale answer (the last answer to the same read), and a redirect elsewhere. Git over HTTP takes
+  only the redirect, so a client's refusal to follow one can be proved.
 - **Rate limits.** Anonymous API calls are limited (60 by default) and answered with GitHub's
   `x-ratelimit-*` headers, then a 403.
 - **An event log** of every request, its actor and status, and every ref a push tried to change,
