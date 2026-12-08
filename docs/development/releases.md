@@ -234,15 +234,25 @@ release manifest and the files the authorization names, byte for byte
 - **The release carries exactly what was authorized,** and the bundle as
   `ekklesia-release-authorization.sigstore.json`. A file on the draft with other bytes, the staging
   evidence included, is refused rather than published or replaced.
-- **The draft's release manifest is never replaced once authorized.** **Record** refuses a new run of
-  the version when the draft's manifest is the subject of an authorization, or the version has a kept
-  copy.
+- **The draft's release manifest is never replaced once authorized.** A later run's own release
+  manifest names its own run and its records were written at another time, so neither is ever
+  published for an authorized version.
 
 So once a run is authorized, finish it by **re-running that run's failed jobs**: the rerun keeps the
-run's artifacts, finds its authorization and hands it on. A new run of an authorized version is
-refused until a later change lets it publish the authorized manifest instead of its own. If that run
-can no longer be re-run, the version is resolved as `unavailable`
-([below](#an-authorized-release-that-is-gone)).
+run's artifacts, finds its authorization and hands it on. Once `finalize` has kept the authorization,
+**a new run** of the version finishes it too, and publishes the kept release, not its own:
+
+- **Record** checks that the kept release manifest describes exactly this run's release (the same
+  version, commit, classification, files and packages) and puts it on the draft in place of any
+  other.
+- **Restore the staging evidence** takes the kept evidence, whatever the draft holds, and
+  **Keep the staging evidence** never replaces it.
+- `authorize` hands on the kept authorization, and `finalize` publishes the kept manifest, the kept
+  evidence and records, the sealed files (which must be this run's byte for byte) and the bundle.
+
+A new run is refused while the authorization is signed but not yet kept, because the records it
+signed are only the signing run's. If that run can no longer be re-run, the version is resolved as
+`unavailable` ([below](#an-authorized-release-that-is-gone)).
 
 ### Verifying a release authorization
 
@@ -490,8 +500,9 @@ Before you approve, check that what npm holds is what the release sealed
 
 Nothing is ever moved or overwritten, so **run the workflow again with the same version**: it reads
 what exists and finishes the release. The run's log says where it stopped. Once a run's `authorize`
-job has signed, **re-run that run's failed jobs** instead: a new run of an authorized version is
-refused ([One authorization per version](#one-authorization-per-version)).
+job has signed, **re-run that run's failed jobs** instead. A new run of an authorized version is
+refused until `finalize` has kept the authorization, and then it publishes the kept release
+([One authorization per version](#one-authorization-per-version)).
 
 Once a run has staged packages, start a new run with **Staging evidence** set to the last SHA-256
 that run's summary states for its staging evidence ("Staging evidence of v<version> kept in the
@@ -526,7 +537,8 @@ states no SHA-256 for that copy.
 | **Sign the release authorization**, **Verify the authorization** (network, Sigstore) | all packages, a draft; perhaps an authorization in GitHub's store | Re-run this run's failed jobs: it hands on what this run signed |
 | **Keep the authorization beyond Write's reach**: "No rule ... stops anyone" | an authorization, nothing kept | Add the `release-authorization/v*` rulesets ([Configuration](#configuration-the-release-relies-on)), then re-run the failed jobs |
 | **Promote**, **Publish the release** | all packages, an authorization kept | Re-run this run's failed jobs |
-| **Record**: "release authorization signed. It is never replaced" | an authorized draft | Re-run the failed jobs of the run that authorized it, not a new run |
+| **Record**: "the files it signed are not kept" | an authorized draft, nothing kept | Re-run the failed jobs of the run that authorized it, not a new run. If it can no longer run, record the version `unavailable` ([below](#an-authorized-release-that-is-gone)) |
+| **Record**, **Restore** or **Keep the staging evidence**: "keeps the authorization of another release" or "is not the evidence ... release authorization covers" | an authorization kept for this version | Stop: the version is fixed to its kept release. Look at what changed since; a new version ships the change |
 | **Verify provenance**: "has no valid provenance" or "npm audit signatures did not pass" | public packages, a draft | Stop. Running again cannot cure it: withdraw the version ([below](#a-release-that-cannot-be-completed)) and release the next one |
 | The version is "already released" | everything | Done: nothing to do |
 

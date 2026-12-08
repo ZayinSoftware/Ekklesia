@@ -1751,8 +1751,10 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   GitHub's attestation store handed on only when it covers exactly this release and refused
   otherwise, a draft manifest that was authorized never replaced, the copy kept on
   `release-authorization/v<version>` only under rules the release App itself cannot bypass, and
-  never moved or deleted by the App or an owner), finalizing to an immutable release that carries
-  exactly the authorized files and the bundle, the
+  never moved or deleted by the App or an owner, a new run of a kept version finishing it with the
+  kept manifest, evidence and records instead of its own, and a kept copy of another release, with
+  another sealed file or with files missing or added publishing nothing), finalizing to an
+  immutable release that carries exactly the authorized files and the bundle, the
   module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
   command the workflow runs, whatever its variables, with the pinned verifier), what the gate's
   verifier requires of a module release before it reads the range from the package's own manifest
@@ -1781,7 +1783,9 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   authorization in GitHub's attestation store, then in the copy `finalize` keeps on
   `release-authorization/v<version>` before promoting) and published immutable, with the bundle,
   only after the maintainer's approval, a lost run is finished by a new one from the
-  recorded commit with trusted publishing and the notes a maintainer wrote, an unresolved version
+  recorded commit with trusted publishing and the notes a maintainer wrote, and a run lost once its
+  authorization was kept is finished by a third, which publishes the kept release manifest and
+  records rather than its own, an unresolved version
   stops every other one (a deleted draft changes nothing) until the maintainer's record on `main`
   resolves it, an abandoned version is spent, a version someone published by hand is never
   overwritten and is withdrawn only once deprecated, a later job refuses files that are not the ones
