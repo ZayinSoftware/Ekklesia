@@ -6956,8 +6956,9 @@ backup_check_anchors() {
   local files=() status=0 output classification reasons copies
   listing="$(restic_run anchors snapshots --json --host "$(backup_computer)" --tag ekklesia-anchor 2>/dev/null)" ||
     die "the anchors repository could not be read (check ${check})."
-  # Each snapshot's time, then its id; the newest pair's id. Times share the container's zone.
-  newest="$(grep -o '"time":"[^"]*"\|"id":"[0-9a-f]\{64\}"' <<<"$listing" | paste - - |
+  # Each snapshot's time, then its id; the newest pair's id. Times share the container's zone. An empty
+  # repository lists none, which grep reports as a failure: under pipefail, that is not one.
+  newest="$({ grep -o '"time":"[^"]*"\|"id":"[0-9a-f]\{64\}"' <<<"$listing" || true; } | paste - - |
     sed -n 's/^"time":"\([^"]*\)"\t"id":"\([0-9a-f]\{64\}\)"$/\1 \2/p' | sort | tail -n 1 | cut -d ' ' -f 2)"
   if [[ -z "$newest" ]]; then
     printf 'none' >"$result"

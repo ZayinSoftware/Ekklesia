@@ -416,7 +416,9 @@ describe("the restored audit history, against the anchors repository (ADR 0102 Â
     // The check's migrate container: what it was given, and what it could read there.
     'check_compose() { local mount; printf "compose %s\\n" "$*" >>"$WORK/calls"; mount="$(sed -n "s/.*--volume \\([^ ]*\\):\\/var\\/lib\\/ekklesia\\/restore-check:ro.*/\\1/p" <<<"$*")"; for file in "$mount"/*; do printf "given %s %s %s\\n" "${file##*/}" "$(stat -c %a "$file")" "$(cat "$file")" >>"$WORK/calls"; done; cat "$WORK/verify-output"; return "${VERIFY_STATUS:-0}"; }',
   ].join("\n");
-  const CALL = `${STUBS}\nbackup_check_anchors 20270606T043000Z-00c0ffee ${RUN} "\${QUIESCED_COPY:--}" "$WORK/state/backup-check/x.anchors" "$WORK/result" && printf "RESULT=%s\\n" "$(cat "$WORK/result")"`;
+  // As the check runs it: in a subshell under errexit and pipefail, its status tested only after it
+  // ends (a `||` would turn errexit off inside it), where a die ends only it.
+  const CALL = `${STUBS}\nset +e\n( set -eo pipefail; backup_check_anchors 20270606T043000Z-00c0ffee ${RUN} "\${QUIESCED_COPY:--}" "$WORK/state/backup-check/x.anchors" "$WORK/result" )\nstatus=$?; ((status == 0)) || exit "$status"\nprintf "RESULT=%s\\n" "$(cat "$WORK/result")"`;
 
   async function anchored(
     snapshots: readonly [string, string][],
