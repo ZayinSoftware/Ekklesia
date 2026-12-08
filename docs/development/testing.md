@@ -1699,9 +1699,16 @@ artifact) runs the publication tool's phases with the real npm 11.21.3 through t
 and a disposable, offline Verdaccio 6.11.4 (Docker), never the real registry: the first publication
 with the stage-only token, an interrupted run resumed from its evidence, a partial approval, the
 placeholders' deprecation, trusted publishing, `latest` moving forward only and never to a
-pre-release, the hard stop on a spent version, a submission the run did not record, and the release
-workflow's own invocation (`tests/package-publication.integration.ts`). The tool's own rules are
-unit-tested with a stand-in npm and registry in `tests/package-publication.test.ts`, part of
+pre-release, the hard stop on a spent version, a submission the run did not record, the
+maintainer's attended inspection (`scripts/inspect-staged.ts`, which lists and downloads with the
+maintainer's own login and never approves, and trusts the draft's release manifest and evidence only
+at the SHA-256 the run's summary states; only a test gives it a registry other than npm's), the
+release workflow's own invocation, and npm provenance
+verification (`scripts/verify-provenance.ts`) with the Sigstore libraries inside the pinned npm
+against a real provenance bundle npm made (`tests/fixtures/provenance/`), offline, with the trust root
+that npm embeds (`tests/package-publication.integration.ts`). The tool's own rules are unit-tested
+with a stand-in npm and registry in `tests/package-publication.test.ts`, and the verifier's and the
+inspection's in `tests/verify-provenance.test.ts` and `tests/inspect-staged.test.ts`, all part of
 `pnpm verify`. Both scripts share `scripts/lib/npm-staging/registry.sh`, which fetches the pinned npm
 and starts Verdaccio.
 
@@ -1737,27 +1744,39 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   of unfinished releases (never a draft), the state a version is in (fresh, resumable, recorded, or
   refused), the release commit being exactly the version edit, the sealed release
   manifest, recording the draft, branch and tag before npm (concurrently, and with a ruleset that
-  would stop it), the staging evidence kept in the draft, finalizing to an immutable release, the
+  would stop it), the staging evidence kept in the draft and used again only at the SHA-256 the
+  earlier run's summary states, or on a rerun that of the copy the run kept as its own artifact
+  (never one swapped in, nor one removed), finalizing to an immutable release, the
   module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
   command the workflow runs, whatever its variables, with the pinned verifier), what the gate's
   verifier requires of a module release before it reads the range from the package's own manifest
   (`tests/release-module-verifier.test.ts`), an `unavailable` record refused until the
   tooling can verify authorizations, no credential sent off GitHub's API hosts, and the workflow's
-  own guarantees (manual start only, read-only `prepare`, the npm token in
-  the staging and promoting steps only, the classification from the sealed manifest, inputs never in
-  shell text, the order that records before staging and publishes the release last).
+  own guarantees (manual start only, read-only `prepare` and `verify`, no job with write access of
+  its own, the release App's token minted only in `publish`, `finalize` and `abandon` and given only
+  to the release tool's writing steps, the `release` environment only in those jobs, the npm token in
+  the staging and promoting steps only, only the pinned npm and the allowed actions pinned by commit,
+  no install or cache after `prepare`, every handed-on file checked at the digest its job reported
+  before use, each attempt's staging evidence kept as the run's own artifact for a rerun, no
+  staging from a run that is not at the base, the classification from the sealed
+  manifest, inputs never in shell text, and the order that records before staging, verifies before
+  promoting, and publishes the release last).
 - `pnpm test:release-automation` (the CI `release-automation` job) runs every phase as real processes,
   in a checkout of the committed tree, against the fake GitHub and the npm staging shim in front of a
   disposable Verdaccio, with the real npm 11.21.3 (`tests/release.integration.ts`). It proves that
   a push to `main` is refused, every refusal and a dry run change nothing, a credential that cannot
   write leaves nothing behind, the first publication with the stage-only token survives an
-  interrupted stage and a new job (resuming from the evidence in the draft), the release is published
+  interrupted stage and a new job (resuming from the evidence in the draft, only at the SHA-256 the
+  earlier run's summary states: a draft copy with one stage ID swapped stages nothing and gets no
+  SHA-256 in the summary), the release is published
   immutable only after the maintainer's approval, a lost run is finished by a new one from the
   recorded commit with trusted publishing and the notes a maintainer wrote, an unresolved version
   stops every other one (a deleted draft changes nothing) until the maintainer's record on `main`
   resolves it, an abandoned version is spent, a version someone published by hand is never
-  overwritten and is withdrawn only once deprecated, and a minor line is released from its reviewed
-  change.
+  overwritten and is withdrawn only once deprecated, a later job refuses files that are not the ones
+  an earlier job reported, and a minor line is released from its reviewed change. The disposable
+  registry has no Sigstore, so the provenance record stands in for `scripts/verify-provenance.ts`'s,
+  which its own tests prove against signed bundles.
 - The release authorization (ADR 0108 §18): `tests/release-authorization.test.ts` judges what the
   verifier requires of a verified result (every identity field from the certificate, the public-good
   authority and a log time, and a predicate that agrees with the release manifest and with every
@@ -1901,10 +1920,20 @@ These need Docker and build images locally; nothing is pushed or published.
       missing; a missing bundle; a bad signature; another workflow, ref or runner (self-hosted); a
       re-created repository (another repository ID); an authorization signed for another manifest (a
       wrong digest); a manifest without `main`'s protection record; an incomplete composition; a
-      prerelease GitHub flags as a full release; a release commit whose parent is not its base; a
-      base commit not in `main`'s history; and a development build of a release commit.
+      run started by another trigger; a train missing a package; a repository whose Git redirects
+      (never followed); a prerelease GitHub flags as a full release; a release commit whose parent
+      is not its base; a base commit not in `main`'s history; and a development build of a release
+      commit.
+    - **`verify-release`**, run from a release checkout's own copy of the installer as `main`'s would
+      be: it checks the verified release's tag out into a new directory, at the verified commit,
+      clean, and keeps nothing of any installation. No tag, a mutable release, another trigger, a
+      partial train, a redirecting repository, and an `--into` that exists are each refused, without
+      saying the release verified and without leaving a directory or a working directory behind.
     - The release then installs, verified, labelled and recorded as that release, its verifier and
       trust state kept with it, and passes Doctor.
+    - **Its kept trust state fails closed:** missing, a symbolic link, or another mode, a re-run
+      refuses and changes nothing. With the record removed and a keep left half done, a re-run keeps
+      them again, whole.
     - A re-run verifies it again with the kept verifier and changes nothing. GitHub's prerelease flag
       changed after publication changes nothing either: the signed manifest classifies a release.
       Another release, or a change of kind, is refused as an upgrade.

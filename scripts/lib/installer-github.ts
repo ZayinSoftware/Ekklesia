@@ -128,6 +128,17 @@ for (const [owner, name] of [
   github.createRepository({ immutableReleases: true, name, owner });
   github.setCollaborator(`${owner}/${name}`, writer.login, "admin");
 }
+// A repository whose Git answers every request with a redirect to Ekklesia's: the installer's Git
+// must refuse it rather than follow it to another repository or origin.
+github.addFault({
+  fault: {
+    kind: "redirect",
+    location: "https://github.com/ZayinSoftware/Ekklesia.git/info/refs?service=git-upload-pack",
+  },
+  path: "/ZayinSoftware/Redirected.git/*",
+  role: "web",
+  times: 1_000_000,
+});
 const pushUrl = (repository: string) =>
   `https://x-access-token:${writer.token}@github.com/${repository}.git`;
 
@@ -335,6 +346,12 @@ function coveringManifest(statement: Record<string, unknown>, manifestBytes: Buf
 }
 
 interface Variation {
+  /**
+   * The composition the statement is first built for, when the release's own could never be
+   * authorized (the release workflow builds none for it): its statement is moved onto the release's
+   * manifest, and `statement` makes it describe the release.
+   */
+  readonly builtFor?: Composition;
   /** The manifest the release carries, as bytes, from the one the composition describes. */
   readonly manifest?: (manifest: Record<string, unknown>) => Buffer;
   /** Changes the statement, before it is signed. */
@@ -356,7 +373,8 @@ function releaseAssets(composition: Composition, variation: Variation, extra: re
     statement = statementOf(composition, manifestBytes);
   } catch {
     // A manifest the authorization could never be built for: the well-formed one's, moved onto it.
-    statement = coveringManifest(statementOf(composition, json(manifest)), manifestBytes);
+    const builtFor = variation.builtFor ?? composition;
+    statement = coveringManifest(statementOf(builtFor, json(manifestOf(builtFor))), manifestBytes);
   }
   variation.statement?.(statement, manifestBytes);
   const bundle = sigstore.signStatement(
@@ -404,6 +422,8 @@ interface Case {
   readonly unreleased?: boolean;
   /** The release commit's parent: the base (default), a commit off main, or main's own child. */
   readonly parent?: "base" | "unreviewed" | "side";
+  /** Ekklesia's whole public train (default), or all of it but its first package, signed as such. */
+  readonly train?: "whole" | "partial";
   readonly variation?: Variation;
 }
 
@@ -456,6 +476,10 @@ const CASES: Readonly<Record<string, Case>> = {
   "0.9.21": { prerelease: true, variation: { flaggedPrerelease: false } },
   "0.9.22": { parent: "unreviewed" },
   "0.9.23": { parent: "side" },
+  // Signed by the release workflow, validly, but dispatched by another trigger.
+  "0.9.24": { variation: { run: { trigger: "push" } } },
+  // A validly signed release of all of the train but one package.
+  "0.9.25": { train: "partial" },
 };
 
 const releaseCheckout = option("release-checkout");
@@ -517,27 +541,60 @@ const train = (version: string): Asset[] => [
   })),
   { bytes: Buffer.from(`sums for ${version}\n`), name: "SHA256SUMS" },
 ];
+/**
+ * A partial train's authorization, as the release workflow would never sign one: built for the whole
+ * train, then without the first package and its tarball, so that it agrees with the partial
+ * manifest in every other way, and only the train is wrong.
+ */
+function partialTrain(whole: Composition): Variation {
+  const [left] = whole.packages;
+  const [tarball] = whole.sealed;
+  if (left === undefined || tarball === undefined) throw new Error("the train is empty");
+  return {
+    builtFor: whole,
+    statement: (statement) => {
+      const predicate = statement.predicate as {
+        assets: { name: string }[];
+        packages: { name: string }[];
+      };
+      predicate.assets = predicate.assets.filter((asset) => asset.name !== tarball.name);
+      predicate.packages = predicate.packages.filter((entry) => entry.name !== left.name);
+      statement.subject = (statement.subject as { name: string }[]).filter(
+        (subject) => subject.name !== tarball.name,
+      );
+    },
+  };
+}
 for (const [version, kind] of Object.entries(CASES)) {
   if (kind.unreleased === true || (kind.refs ?? "both") !== "both") continue;
-  const sealed = train(version);
+  const whole = train(version);
+  // A partial train leaves out the first package and its tarball.
+  const kept = (_: unknown, index: number) => kind.train !== "partial" || index !== 0;
+  const sealed = whole.filter(kept);
   const commit = commits[version] as string;
+  const packages = SIGNERS[CORE].packages.map((name, index) => ({
+    integrity: `sha512-${createHash("sha512")
+      .update(whole[index]?.bytes ?? "")
+      .digest("base64")}`,
+    name,
+    version,
+  }));
   const composition: Composition = {
     base: kind.parent === "side" ? side : base,
     // 0.9.6's manifest names another commit than its tag, branch and checkout do.
     commit: version === "0.9.6" ? base : commit,
-    packages: SIGNERS[CORE].packages.map((name, index) => ({
-      integrity: `sha512-${createHash("sha512")
-        .update(sealed[index]?.bytes ?? "")
-        .digest("base64")}`,
-      name,
-      version,
-    })),
+    packages: packages.filter(kept),
     prerelease: kind.prerelease === true,
     repository: CORE,
     sealed,
     version,
   };
-  releases[version] = await authorizedRelease(composition, kind.variation);
+  releases[version] = await authorizedRelease(
+    composition,
+    kind.train === "partial"
+      ? { ...kind.variation, ...partialTrain({ ...composition, packages, sealed: whole }) }
+      : kind.variation,
+  );
 }
 
 // --- A first-party module's releases ---------------------------------------------------------------

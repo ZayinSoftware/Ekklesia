@@ -681,11 +681,17 @@ export class FakeGitHub {
     this.#events.push({ seq: ++this.#seq, kind: "request", ...event });
   }
 
-  #takeFault(role: Role, method: string, pathname: string): Fault | undefined {
+  #takeFault(
+    role: Role,
+    method: string,
+    pathname: string,
+    only?: Fault["kind"],
+  ): Fault | undefined {
     const index = this.#faults.findIndex(
       ({ rule }) =>
         rule.role === role &&
         (rule.method === undefined || rule.method === method) &&
+        (only === undefined || rule.fault.kind === only) &&
         globMatches(rule.path, pathname),
     );
     if (index < 0) return undefined;
@@ -733,6 +739,20 @@ export class FakeGitHub {
     const label = actor === undefined ? "invalid-token" : actorLabel(actor);
 
     if (role === "web" && /^\/[^/]+\/[^/]+\.git\//.test(url.pathname)) {
+      // Git takes only a redirect fault, so a client's refusal to follow one can be proved.
+      const fault = this.#takeFault(role, method, url.pathname, "redirect");
+      if (fault?.kind === "redirect") {
+        this.#write(response, method, { status: 302, headers: { location: fault.location } });
+        this.#record({
+          role,
+          method,
+          path: url.pathname,
+          actor: label,
+          status: 302,
+          fault: "redirect",
+        });
+        return;
+      }
       const status = await this.#serveGit(url, request, response, actor);
       this.#record({ role, method, path: url.pathname, actor: label, status });
       return;

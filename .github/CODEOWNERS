@@ -25,6 +25,10 @@
 /scripts/release-version.ts @jpeet1218
 /scripts/publish-package-train.ts @jpeet1218
 /scripts/package-release.ts @jpeet1218
+/scripts/verify-provenance.ts @jpeet1218
+/scripts/inspect-staged.ts @jpeet1218
+/scripts/fetch-pinned-npm.sh @jpeet1218
+/scripts/lib/pinned-npm.sh @jpeet1218
 /deploy/ekklesia-install @jpeet1218
 /deploy/scripts/release-authorization.mjs @jpeet1218
 /deploy/scripts/github-release.mjs @jpeet1218
