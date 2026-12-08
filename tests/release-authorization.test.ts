@@ -5,14 +5,18 @@ import {
   assetRedirect,
   GitHubReleaseError,
   parseRepository,
+  releaseApiUrl,
   releaseDownloadUrl,
+  validateRelease,
 } from "../deploy/scripts/github-release.mjs";
 import {
   AUTHORIZATION_PREDICATE_TYPE,
   AuthorizationError,
   authorizationStatement,
   expectedCertificate,
+  fetchRelease,
   parseCommandLine,
+  parseReleaseArguments,
   parseReleaseManifest,
   parseVerifyArguments,
   SIGNERS,
@@ -630,34 +634,54 @@ describe("the pinned verifier", () => {
     ).toMatchObject({ assets: ["x", "y"], bundlePath: "b", manifestPath: "m" });
   });
 
-  it("runs only the commands it names: acquire into one archive file, and verify", () => {
+  it("runs only the commands it names: acquire into one archive file, ensure in a directory, verify and release", () => {
+    // The release workflow runs `acquire <archive>` and verifies with that file; an installer runs
+    // `ensure <directory>`. Neither form is ever read as the other.
     expect(parseCommandLine(["acquire", "gh.tgz"])).toEqual({
       archive: "gh.tgz",
       command: "acquire",
     });
-    for (const argv of [[], ["acquire"], ["acquire", "gh.tgz", "ca.pem"], ["fetch", "gh.tgz"]]) {
+    expect(parseCommandLine(["ensure", "verifier"])).toEqual({
+      ca: undefined,
+      command: "ensure",
+      directory: "verifier",
+    });
+    expect(parseCommandLine(["ensure", "verifier", "ca.pem"])).toEqual({
+      ca: "ca.pem",
+      command: "ensure",
+      directory: "verifier",
+    });
+    for (const argv of [
+      [],
+      ["acquire"],
+      ["acquire", "gh.tgz", "ca.pem"],
+      ["ensure"],
+      ["ensure", "verifier", "ca.pem", "more"],
+      ["fetch", "gh.tgz"],
+      ["verify", "--verifier", "gh.tgz"],
+      ["release", "--verifier", "gh.tgz"],
+    ]) {
       expect(
         code(() => parseCommandLine(argv)),
         argv.join(" "),
       ).toBe("USAGE");
     }
-    expect(code(() => parseCommandLine(["verify", "--verifier", "gh.tgz"]))).toBe("USAGE");
-    const verify = parseCommandLine([
-      "verify",
-      "--verifier",
-      "gh.tgz",
-      "--trust-state",
-      "t",
-      "--repository",
-      REPOSITORY,
-      "--version",
-      VERSION,
-      "--manifest",
-      "m",
-      "--bundle",
-      "b",
-    ]);
-    expect(verify).toMatchObject({ command: "verify", options: { verifierArchive: "gh.tgz" } });
+    const common = ["--verifier", "gh.tgz", "--trust-state", "t", "--repository", REPOSITORY];
+    expect(
+      parseCommandLine([
+        "verify",
+        ...common,
+        "--version",
+        VERSION,
+        "--manifest",
+        "m",
+        "--bundle",
+        "b",
+      ]),
+    ).toMatchObject({ command: "verify", options: { verifierArchive: "gh.tgz" } });
+    expect(
+      parseCommandLine(["release", ...common, "--version", VERSION, "--out", "o"]),
+    ).toMatchObject({ command: "release", options: { out: "o", verifierArchive: "gh.tgz" } });
   });
 
   it("trusts Ekklesia and exactly the first-party modules, each pinned by its numeric IDs", async () => {
@@ -710,6 +734,175 @@ describe("GitHub's release origins", () => {
         code(() => assetRedirect(location, from)),
         location,
       ).toBe("REDIRECT_REFUSED");
+    }
+  });
+});
+
+describe("a release as GitHub's REST API describes it (ADR 0108 §11)", () => {
+  const digest = "a".repeat(64);
+  const asset = (name: string, changes: Record<string, unknown> = {}) => ({
+    digest: `sha256:${digest}`,
+    name,
+    size: 10,
+    state: "uploaded",
+    ...changes,
+  });
+  const body = (changes: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      assets: [asset("manifest.json"), asset("bundle.json"), asset("other.tgz")],
+      draft: false,
+      immutable: true,
+      prerelease: false,
+      tag_name: "v1.0.0",
+      ...changes,
+    });
+  const wanted = [
+    { limit: 100, name: "manifest.json" },
+    { limit: 100, name: "bundle.json" },
+  ];
+  const refusal = (text: string) => {
+    try {
+      validateRelease(text, "v1.0.0", wanted);
+    } catch (error) {
+      return error instanceof GitHubReleaseError ? [error.code, error.asset] : ["OTHER"];
+    }
+    return undefined;
+  };
+
+  it("is read from the release's tag on api.github.com alone", () => {
+    expect(releaseApiUrl("ZayinSoftware/Ekklesia", "v0.2.11")).toBe(
+      "https://api.github.com/repos/ZayinSoftware/Ekklesia/releases/tags/v0.2.11",
+    );
+    expect(code(() => releaseApiUrl("ZayinSoftware/Ekklesia", "main"))).toBe("TAG_INVALID");
+    expect(code(() => releaseApiUrl("https://github.com/ZayinSoftware/Ekklesia", "v1.0.0"))).toBe(
+      "REPOSITORY_INVALID",
+    );
+  });
+
+  it("lists each wanted asset once, uploaded, with GitHub's digest, from a published, immutable release", () => {
+    expect([...validateRelease(body(), "v1.0.0", wanted)]).toEqual([
+      ["manifest.json", { sha256: digest, size: 10 }],
+      ["bundle.json", { sha256: digest, size: 10 }],
+    ]);
+    // GitHub's prerelease flag is editable after publication: the signed manifest classifies a release.
+    expect(validateRelease(body({ prerelease: true }), "v1.0.0", wanted)).toEqual(
+      validateRelease(body(), "v1.0.0", wanted),
+    );
+  });
+
+  it("refuses a draft, a mutable release, and an asset missing, repeated, unfinished, undigested or too large", () => {
+    const others = [asset("bundle.json"), asset("other.tgz")];
+    const cases: [string, (string | undefined)[]][] = [
+      ["not JSON", ["RELEASE_MALFORMED", undefined]],
+      [body({ tag_name: "v1.0.1" }), ["RELEASE_MALFORMED", undefined]],
+      [body({ assets: "none" }), ["RELEASE_MALFORMED", undefined]],
+      [body({ draft: true }), ["RELEASE_IS_DRAFT", undefined]],
+      [body({ immutable: false }), ["RELEASE_NOT_IMMUTABLE", undefined]],
+      [body({ immutable: "true" }), ["RELEASE_NOT_IMMUTABLE", undefined]],
+      [body({ assets: others }), ["ASSET_MISSING", "manifest.json"]],
+      [
+        body({ assets: [asset("manifest.json"), asset("manifest.json"), ...others] }),
+        ["ASSET_DUPLICATED", "manifest.json"],
+      ],
+      [
+        body({ assets: [asset("manifest.json", { state: "starter" }), ...others] }),
+        ["ASSET_INCOMPLETE", "manifest.json"],
+      ],
+      [
+        body({ assets: [asset("manifest.json", { digest: null }), ...others] }),
+        ["ASSET_UNDIGESTED", "manifest.json"],
+      ],
+      [
+        body({ assets: [asset("manifest.json", { digest: `sha512:${digest}` }), ...others] }),
+        ["ASSET_UNDIGESTED", "manifest.json"],
+      ],
+      [
+        body({ assets: [asset("manifest.json", { size: -1 }), ...others] }),
+        ["RELEASE_MALFORMED", "manifest.json"],
+      ],
+      [
+        body({ assets: [asset("manifest.json", { size: 101 }), ...others] }),
+        ["TOO_LARGE", "manifest.json"],
+      ],
+    ];
+    for (const [text, expected] of cases) expect(refusal(text), text).toEqual(expected);
+  });
+});
+
+describe("a release read from GitHub and verified (`release`)", () => {
+  const required = [
+    "--verifier",
+    "gh.tgz",
+    "--trust-state",
+    "t",
+    "--repository",
+    REPOSITORY,
+    "--version",
+    VERSION,
+    "--out",
+    "o",
+  ];
+
+  it("takes its options once each, a CA file at most once, and assets by name", () => {
+    expect(parseReleaseArguments(required)).toEqual({
+      assets: [],
+      out: "o",
+      repository: REPOSITORY,
+      trustState: "t",
+      verifierArchive: "gh.tgz",
+      version: VERSION,
+    });
+    expect(
+      parseReleaseArguments([
+        ...required,
+        "--ca",
+        "ca.pem",
+        "--asset",
+        "a.tgz",
+        "--asset",
+        "b.tgz",
+      ]),
+    ).toMatchObject({ assets: ["a.tgz", "b.tgz"], ca: "ca.pem" });
+    for (const argv of [
+      required.slice(0, -2),
+      [...required, "--ca", "a", "--ca", "b"],
+      [...required, "--manifest", "m"],
+      [...required, "--custom-trusted-root", "root.jsonl"],
+      [...required, "--asset"],
+    ]) {
+      expect(
+        code(() => parseReleaseArguments(argv)),
+        argv.join(" "),
+      ).toBe("USAGE");
+    }
+  });
+
+  it("refuses an untrusted repository, a version that is not one, and an asset name it may not ask for, before reading anything", async () => {
+    const attempt = async (changes: Record<string, unknown>) => {
+      try {
+        await fetchRelease({
+          out: "/nonexistent",
+          repository: REPOSITORY,
+          trustState: "/nonexistent",
+          verifierArchive: "/nonexistent",
+          version: VERSION,
+          ...changes,
+        });
+      } catch (error) {
+        return error instanceof AuthorizationError ? error.code : "OTHER";
+      }
+      return undefined;
+    };
+    expect(await attempt({ repository: "ZayinSoftware/Elsewhere" })).toBe("REPOSITORY_NOT_TRUSTED");
+    expect(await attempt({ version: "main" })).toBe("USAGE");
+    for (const assets of [
+      ["ekklesia-release-manifest.json"],
+      ["ekklesia-release-authorization.sigstore.json"],
+      ["a.tgz", "a.tgz"],
+      ["../a.tgz"],
+      [".hidden"],
+    ]) {
+      expect(await attempt({ assets }), assets.join(" ")).toBe("USAGE");
     }
   });
 });

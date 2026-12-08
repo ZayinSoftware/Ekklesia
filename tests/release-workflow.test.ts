@@ -618,6 +618,9 @@ describe("the order that keeps a release consistent", () => {
               acquired.push(line.archive);
               continue;
             }
+            // `ensure` and `release` are an installer's commands; the release workflow only verifies.
+            expect(line.command, where).toBe("verify");
+            if (line.command !== "verify") continue;
             // The archive it verifies with is the one an earlier step of the job acquired.
             expect(acquired, where).toContain(line.options.verifierArchive);
             const run = spawnSync(

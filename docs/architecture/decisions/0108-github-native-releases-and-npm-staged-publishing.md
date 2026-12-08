@@ -27,6 +27,10 @@
     (§8, §20 step 5); the promotion record is kept in the run's report, not on the release (§19); the
     verifier reaches only `tuf-repo-cdn.sigstore.dev`, and its archive comes from the GitHub CLI's
     own release at its pin (§11, §18).
+  - **Amended by [0116](0116-unavailable-record-keeps-the-authorized-manifest.md) (2026-12-07):**
+    an `unavailable` record's pull request also adds the authorized release manifest beside its
+    bundle, every run checks the record against `main` alone, and a version whose manifest survives
+    nowhere stops releases until a new ADR decides it (§20).
 
   Publishing stays disabled (ADR 0105 §3) until the maintainer authorizes enabling it and approves
   the first release. Nothing here authorizes a publication, a release, a tag, a settings change or a

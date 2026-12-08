@@ -824,6 +824,27 @@ describe("faults", () => {
     ).toBe(true);
   });
 
+  it("redirects Git over HTTP when told to, and takes no other fault there", async () => {
+    const repository = await seedRepository("git-redirect");
+    const refs = `/${repository.fullName}.git/info/refs?service=git-upload-pack`;
+    // A status fault on Git's paths is not Git's to take: Git is served as it is.
+    github.addFault({
+      role: "web",
+      path: `/${repository.fullName}.git/*`,
+      fault: { kind: "status", status: 502 },
+    });
+    expect((await call("GET", refs, { origin: github.origins.web })).status).toBe(200);
+    github.addFault({
+      role: "web",
+      path: `/${repository.fullName}.git/*`,
+      fault: { kind: "redirect", location: "https://example.invalid/other.git/info/refs" },
+    });
+    const redirected = await call("GET", refs, { origin: github.origins.web });
+    expect(redirected.status).toBe(302);
+    expect(redirected.headers.get("location")).toBe("https://example.invalid/other.git/info/refs");
+    expect((await call("GET", refs, { origin: github.origins.web })).status).toBe(200);
+  });
+
   it("limits anonymous API reads and says so in GitHub's headers", async () => {
     const repository = await seedRepository("rate-limit");
     github.resetRateLimits();
