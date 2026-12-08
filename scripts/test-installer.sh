@@ -242,6 +242,17 @@ expect_output() { # expect_output <description> <fixed text>
   }
 }
 
+# steps_acted: the steps the last installer run acted in, in order, instead of verifying them again.
+steps_acted() {
+  { grep '^==> \[' <<<"$output" | grep -v ': done, and verified again$' |
+    sed 's/^==> \[[^]]*\] \([a-z-]*\):.*$/\1/' | paste -sd ' ' -; } || true
+}
+# fail_acted <message>: fails, naming the steps the last run acted in, after what it noted.
+fail_acted() {
+  grep '^ekklesia-install: ' <<<"$output" >&2 || true
+  fail "$1: the run acted in $(steps_acted)."
+}
+
 put() { # put <path in stage> : stdin, mode 600, root-owned
   hrun sh -c 'umask 077; cat >"$1"' put "$1"
 }
@@ -1104,7 +1115,10 @@ hrun sh -c 'ls "$1"/archive/*/previous.crt >/dev/null && ! ls "$1"/archive/*/ca.
   fail "the old CA was not archived, or the new CA's key was archived with it."
 docker restart "${project}-caddy-h" >/dev/null
 h_ready || fail "H was not ready with the new CA alone."
-pass "ca-rotate: the bundle everywhere first, reissue only once confirmed, interrupted and resumed, the finish refused early and within the overlap, then the new CA alone"
+# The rotation leaves nothing for an install run to do: every step but Doctor is verified again.
+installer h-after-rotation 0 install --answers "${stage}/answers/h.env"
+[[ "$(steps_acted)" == doctor ]] || fail_acted "after the rotation, an install run did more than Doctor's checks"
+pass "ca-rotate: the bundle everywhere first, reissue only once confirmed, interrupted and resumed, the finish refused early and within the overlap, then the new CA alone, which an install run verifies again"
 
 # Discard (K: its owner is pending): its routing service, ingress network and endpoint go with it.
 installer k-discard 0 discard --answers "${stage}/answers/k.env" --confirm "$k"
@@ -1695,7 +1709,7 @@ hrun rm -f "${short_state_root}/${h}/steps/tunnel" "${short_state_root}/${h}/ste
 installer h-before-the-tunnel 0 install --answers "${stage}/answers/h.env"
 expect_output "H, before part 2b" "tunnel: no tunnel (PROXY=other): nothing to do"
 expect_output "H, before part 2b" "publish: nothing to publish (PROXY=other)"
-[[ "$(grep -c 'done, and verified again' <<<"$output")" == 15 ]] || fail "H's other steps were not verified again."
+[[ "$(grep -c 'done, and verified again' <<<"$output")" == 15 ]] || fail_acted "H's other steps were not verified again"
 [[ "$(instance_state "$h" "$short_state_root" | grep '^/')" == "$h_containers" ]] || fail "the tunnel and publish steps recreated or restarted a container of H."
 pass "an installation from before part 2b takes the steps tunnel and publish as no-ops, recreating no container"
 
