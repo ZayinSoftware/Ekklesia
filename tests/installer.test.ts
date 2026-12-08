@@ -367,7 +367,7 @@ describe("the installer refuses before it needs root", () => {
     for (const [mode, words] of [
       ["in-place", "an in-place restore is not in this release of the installer"],
       ["takeover", "a takeover restore is not in this release of the installer"],
-    ]) {
+    ] as const) {
       const result = await run(["restore", "--mode", mode, "--answers", "/nonexistent"]);
       expect(result.code, mode).toBe(64);
       expect(result.output, mode).toContain(words);
