@@ -2477,7 +2477,7 @@ verify_publish() {
 # skip_step <name> <why>: a step this run does not take, said in its place.
 skip_step() {
   step_number=$((step_number + 1))
-  say "==> [${step_number}/${#STEPS[@]}] ${1}: ${2}"
+  say "==> [${step_number}/${step_total:-${#STEPS[@]}}] ${1}: ${2}"
 }
 
 # --- Services (PROXY=tunnel) -------------------------------------------------------------------------
@@ -3231,22 +3231,24 @@ record_content() {
   }
 }
 
-# run_step <name> <description>: check (a recorded step with unchanged inputs that still verifies is
-# done), else act and verify, then record it.
+# run_step <name> <description> [<act>]: check (a recorded step with unchanged inputs that still
+# verifies is done), else act and verify, then record it. A restore (slice S8-2b) runs some of an
+# install run's steps with an act of its own, which takes the step's input from the run being
+# restored; such a step is verified and recorded exactly as the install run's own act's would be.
 run_step() {
-  local step="$1" description="$2" inputs recorded
+  local step="$1" description="$2" act="${3:-act_${1//-/_}}" inputs recorded total="${step_total:-${#STEPS[@]}}"
   current_step="$step"
   step_number=$((step_number + 1))
   inputs="$("inputs_${step//-/_}")"
   recorded="$(step_recorded_inputs "$step" 2>/dev/null || true)"
   # Doctor is always run: it is how every earlier step is verified once more.
   if [[ "$step" != doctor && -n "$recorded" && "$recorded" == "$inputs" ]] && "verify_${step//-/_}"; then
-    say "==> [${step_number}/${#STEPS[@]}] ${step}: done, and verified again"
+    say "==> [${step_number}/${total}] ${step}: done, and verified again"
     return 0
   fi
-  say "==> [${step_number}/${#STEPS[@]}] ${step}: ${description}"
+  say "==> [${step_number}/${total}] ${step}: ${description}"
   fault_point "$step" before
-  "act_${step//-/_}"
+  "$act"
   if { [[ "$step" == owner ]] && ((owner_pending)); } ||
     { [[ "$step" == backup-recovery ]] && ((backup_recovery_pending)); }; then
     return 0
@@ -8466,8 +8468,10 @@ restore_target_check() {
       die "instance ${instance} has no backups set up, so there is nothing to restore it from in place."
     return 0
   fi
-  [[ -z "$install_id" ]] ||
-    die "instance ${instance} is installed on this host (installation ${install_id}). A ${restore_mode} restore makes a new installation: name an instance that does not exist here. --mode in-place restores this one."
+  if [[ -n "$install_id" ]]; then
+    restore_resume_check
+    return 0
+  fi
   for directory in "$etc_directory" "$state_directory" "${etc_root}/.${instance}.installing" \
     "${state_root}/.${instance}.installing" "$(routing_endpoint_directory)"; do
     [[ ! -e "$directory" && ! -L "$directory" ]] ||
@@ -8569,11 +8573,17 @@ restore_mount() {
 # restore_restic <key> <repository directory> <restic arguments...>: restic, from the pinned image, on
 # one repository's directory on the share the restore mounted: read-only, with no network, no lock and
 # no cache, and the key on its standard input; nothing else reaches it.
-restore_restic() {
-  local key="$1" repository="$2" image
-  shift 2
+restore_restic() { restore_restic_into "" "$@"; }
+
+# restore_restic_into <directory> <key> <repository directory> <restic arguments...>: the same, with
+# <directory> as /target, writable, for `restic restore`, which writes each file with its owner and
+# mode (CHOWN, FOWNER and DAC_OVERRIDE, nothing more).
+restore_restic_into() {
+  local target="$1" key="$2" repository="$3" image writable=()
+  shift 3
   image="$(pinned_restic_image)" || die "compose.backup.yaml names no single pinned restic image."
-  printf '%s' "$key" | docker run --rm -i --pull missing --network none --read-only --cap-drop ALL \
+  [[ -z "$target" ]] || writable=(--cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --volume "${target}:/target")
+  printf '%s' "$key" | docker run --rm -i --pull missing --network none --read-only --cap-drop ALL "${writable[@]}" \
     --security-opt no-new-privileges --init --cpus 1 --memory 1g --label "${INSTANCE_LABEL}=${instance}" \
     --tmpfs /tmp:rw,noexec,nosuid,size=64m --volume "$(restore_repository_directory "$repository"):/repository:ro" \
     "$image" --no-lock --no-cache --password-file /dev/stdin --repo /repository "$@"
@@ -8813,12 +8823,460 @@ restore_show_plan() {
     say "An in-place restore would replace instance ${instance}'s database and files with this run's, keeping the replaced database under another name until you confirm."
     ;;
   esac
-  say "Nothing was changed: this is a plan. Restoring itself comes with the next slices of ADR 0102 §15."
+  if [[ "$restore_mode" == in-place ]]; then
+    say "Nothing was changed: this is a plan. An in-place restore comes with a later slice of ADR 0102 §15."
+  else
+    say "Nothing was changed: this is a plan. Without --plan, the restore rebuilds this run as instance ${instance}; it does not yet start it (ADR 0102 §15 steps 7 to 9 come with the next slice)."
+  fi
   say "Restore plan: run ${restore_chosen[run]}"
 }
 
-# restore_plan_now: inside command_restore's subshell, errexit on, the share mounted.
-restore_plan_now() {
+# --- A restore's steps 1 to 6 (ADR 0102 §15; slice S8-2b) ----------------------------------------------
+# Without --plan, a proof or takeover restore makes the new instance from the chosen run as an install
+# run makes one, with every input that matters taken from the run instead of being generated or fetched:
+#   - The run's files part is restored with R (`restic restore --verify`) into
+#     <STATE_ROOT>/.restore/<instance>.files, root's, mode 700, which is removed when the restore ends,
+#     whatever its result. It must hold as many files as the run's manifest counted.
+#   - The installation's id is the run's installation's. Its composition is the run's (kind, version,
+#     commit, manifest and release repository), which this installer's own checkout must be: another is
+#     refused, since its migration plan would not be empty (§15 step 6; an upgrade is S9). Its modules
+#     are the run's selection, from the run's module storage, each checked by the image's own verifier
+#     against the run's modules record, as an install run checks them: nothing is fetched.
+#   - Restored, never generated: every env file, and the installation CA with its server certificates,
+#     which must be whole, or the restore stops (D6: trust is never made again silently; regenerating
+#     it is a later slice's explicit option). Only what this host's answers decide is set again: the
+#     host names and the settings made from them, and the superuser's password, which only initializes
+#     the new cluster and is removed again by its own step.
+#   - The storage-encryption verifications come back and are voided at once (#101): what was attested
+#     of the old host's storage says nothing of this host's.
+#   - The database (§15 steps 1 to 3): the roles provisioned; the run's dump streamed from the share into
+#     the empty database as the owner role (`--no-owner --no-privileges`, one transaction), never
+#     written to a disk; the roles provisioned again. Then the objects (step 4), imported into the new
+#     object storage as the installation's own storage identity (storage-import.js, slice S8-2a). Then
+#     the migration plan, which must be empty: nothing is migrated.
+#   - Nothing else is made or started: no API, audit worker, audit signing key, ingress, tunnel, mail or
+#     backups. A restore takes PROXY=none and BACKUP_SHARE=later. Starting the instance isolated,
+#     checking its audit history against every anchor, and classifying it (§15 steps 7 to 9) are
+#     slice S8-3; until then `install` and `configure` refuse the instance, so it never starts outside
+#     isolation. Dashboard mail's settings and the audit signing key are not restored here.
+# The instance records its restore in <STATE_ROOT>/<instance>/restore: the mode, the run, the
+# installation and its result. An interrupted restore is continued by running it again: it continues
+# from the same run, in the same mode, verifying again every step it finished, as an install run does.
+
+readonly RESTORE_STEPS=(directories restore-configuration image modules tls secrets compose data-services
+  cluster-isolation provision restore-database restore-objects migrations superuser-password)
+restore_resuming=0
+step_total=""
+
+restore_record_file() { printf '%s/restore' "$state_directory"; }
+recorded_restore() { marker_get "$(restore_record_file)" "$1"; }
+restore_files_directory() { printf '%s/.restore/%s.files' "$state_root" "$instance"; }
+restore_credentials_file() { printf '%s/.restore/%s.storage-credentials' "$state_root" "$instance"; }
+# restore_staged <configuration|objects|modules>: that part of the run's files, as restored.
+restore_staged() { printf '%s/backup/%s' "$(restore_files_directory)" "$1"; }
+restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
+
+# write_restore_record <result>: in-progress while steps 1 to 6 run, restored once they are done.
+write_restore_record() {
+  printf 'mode=%s\nrun=%s\ninstallation=%s\nresult=%s\nat=%s\n' "$restore_mode" "${restore_chosen[run]}" \
+    "$install_id" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_record_file)" 600 root:root
+}
+
+# refuse_restored_instance: install and configure never touch an instance a restore made until it has
+# left isolation: they would start it on the network with the real data, before its audit history is
+# checked against the anchors.
+refuse_restored_instance() {
+  [[ -n "$install_id" && -f "$(restore_record_file)" ]] || return 0
+  if [[ "$(recorded_restore result)" == in-progress ]]; then
+    die "instance ${instance} is being restored from run $(recorded_restore run), and that restore was interrupted: run ekklesia-install restore --mode $(recorded_restore mode) again to continue it. This command would start it outside isolation; nothing was changed."
+  fi
+  die "instance ${instance} was restored from run $(recorded_restore run) and has not left isolation: starting it isolated and checking its audit history against the anchors comes with the next slice of ADR 0102 §15. This command would start it outside isolation; nothing was changed."
+}
+
+# restore_resume_check: an instance this host already has is one a proof or takeover restore continues
+# only when that restore made it, in the same mode, and has not finished; it continues from its run.
+restore_resume_check() {
+  local recorded_run
+  if ! owned_directory "$etc_directory" || ! owned_directory "$state_directory" || [[ ! -f "$(restore_record_file)" ]]; then
+    [[ -n "$(step_recorded_inputs directories 2>/dev/null || true)" ]] ||
+      die "instance ${instance} was left by an install or restore run interrupted before its first step was done: discard it (ekklesia-install discard --instance ${instance}), then run the restore again. Nothing was changed."
+    die "instance ${instance} is installed on this host (installation ${install_id}). A ${restore_mode} restore makes a new installation: name an instance that does not exist here. --mode in-place restores this one."
+  fi
+  [[ "$(recorded_restore result)" == in-progress ]] ||
+    die "instance ${instance} was already restored from run $(recorded_restore run); it is never restored again. Starting it isolated comes with the next slice of ADR 0102 §15; to restore again, discard it first."
+  [[ "$(recorded_restore mode)" == "$restore_mode" ]] ||
+    die "instance ${instance} is being restored in $(recorded_restore mode) mode; a restore continues in the mode it began in. Nothing was changed."
+  recorded_run="$(recorded_restore run)"
+  [[ -z "$restore_run" || "$restore_run" == "$recorded_run" ]] ||
+    die "instance ${instance} is being restored from run ${recorded_run}; a restore continues from the run it began with (give --run ${recorded_run}, or no --run). Nothing was changed."
+  restore_run="$recorded_run"
+  restore_resuming=1
+}
+
+# restore_host_answers: what this host decides, checked before the share is mounted or a key is asked
+# for. A restore publishes nothing and backs up nothing until it leaves isolation (slices S8-3, S8-4).
+restore_host_answers() {
+  [[ "${answers[PROXY]:-none}" == none ]] ||
+    die "a restore publishes nothing (PROXY=none): how the restored installation is reached is set as it leaves isolation, in a later slice of ADR 0102 §15. Nothing was read."
+  answers[PROXY]=none
+  [[ "${answers[BACKUP_SHARE]:-later}" == later ]] ||
+    die "a restore sets up no backups (BACKUP_SHARE=later): a proof restore never has any, and a takeover enrols a new backup service as it leaves isolation. Nothing was read."
+  answers[BACKUP_SHARE]=later
+  resolve_install_answers
+}
+
+# restore_stage_files: the run's files part, every file verified as it is written.
+restore_stage_files() {
+  local target count log
+  target="$(restore_files_directory)"
+  log="${target}.log"
+  if [[ -e "$target" || -L "$target" ]]; then
+    note "an interrupted restore left ${target}; it is removed, and the run's files restored again."
+    rm -rf -- "$target"
+  fi
+  install -d -m 700 -o root -g root -- "$target"
+  say "Step 1: restoring run ${restore_chosen[run]}'s files (configuration, module storage and objects) with R, each file read back."
+  restore_restic_into "$target" "$restore_r" "$(restore_computer)" restore "${restore_chosen[files]}" \
+    --target /target --verify >"$log" 2>&1 || {
+    tail -n 3 -- "$log" | sed 's/^/    /' >&2
+    rm -f -- "$log"
+    die "run ${restore_chosen[run]}'s files could not be restored and verified; instance ${instance} was not changed by it."
+  }
+  rm -f -- "$log"
+  count="$(find "$target/backup" -type f 2>/dev/null | wc -l)"
+  [[ "$count" == "${restore_chosen[files-count]}" ]] ||
+    die "run ${restore_chosen[run]}'s files part restored ${count} files, not the ${restore_chosen[files-count]} its manifest counted."
+  [[ -d "$(restore_staged_etc)" && -d "$(restore_staged objects)" && -d "$(restore_staged modules)" ]] ||
+    die "run ${restore_chosen[run]}'s files part does not hold the configuration, objects and module storage a run holds."
+}
+
+# restore_answer <key> <value> <what it is>: the run's own; an answers file may repeat it, never change it.
+restore_answer() {
+  [[ -z "${answers[$1]+set}" || "${answers[$1]}" == "$2" ]] ||
+    die "${1} differs from run ${restore_chosen[run]}'s ${3}; a restore installs the run's own. Nothing was changed."
+  answers["$1"]="$2"
+}
+
+restore_staged_composition_description() {
+  local etc
+  etc="$(restore_staged_etc)"
+  if [[ "$(marker_get "$etc/composition" kind)" == release ]]; then
+    printf 'release %s (commit %s)' "$(marker_get "$etc/composition" version)" "$(marker_get "$etc/composition" revision)"
+  else
+    printf 'a development build of commit %s' "$(marker_get "$etc/composition" revision)"
+  fi
+}
+
+# restore_composition_matches: whether this run's composition is the one the run's record names.
+restore_composition_matches() {
+  local etc field current
+  etc="$(restore_staged_etc)"
+  for field in kind revision version manifest-sha256 repository; do
+    case "$field" in
+    kind) current="$composition_kind" ;;
+    revision) current="$source_revision" ;;
+    version) current="$release_version" ;;
+    manifest-sha256) current="$release_manifest_sha256" ;;
+    repository) current="$release_repository" ;;
+    esac
+    [[ "$(marker_get "$etc/composition" "$field")" == "$current" ]] || return 1
+  done
+}
+
+# restore_prepare: an install run's preparation, with the run's composition, modules and first use.
+restore_prepare() {
+  local etc kind n pins=() base delivery
+  etc="$(restore_staged_etc)"
+  kind="$(marker_get "$etc/composition" kind)"
+  [[ "$kind" == release || "$kind" == development ]] ||
+    die "run ${restore_chosen[run]}'s configuration holds no record of its composition; nothing was changed."
+  restore_answer COMPOSITION "$kind" composition
+  if [[ "$kind" == release ]]; then
+    restore_answer RELEASE "$(marker_get "$etc/composition" version)" release
+    restore_answer RELEASE_REPOSITORY "$(marker_get "$etc/composition" repository)" "release repository"
+  fi
+  [[ -f "$etc/modules" && ! -L "$etc/modules" ]] ||
+    die "run ${restore_chosen[run]}'s configuration holds no record of its modules; nothing was changed."
+  mapfile -t pins < <(sed -n 's/^pin=//p' "$etc/modules")
+  ((${#pins[@]} <= 9)) || die "run ${restore_chosen[run]}'s modules record names more modules than an installation has."
+  for n in 1 2 3 4 5 6 7 8 9; do
+    if ((n <= ${#pins[@]})); then
+      restore_answer "MODULE_${n}" "${pins[n - 1]}" "module ${n}"
+    elif [[ -n "${answers[MODULE_${n}]+set}" ]]; then
+      die "MODULE_${n} names a module run ${restore_chosen[run]} does not have; a restore installs the run's own. Nothing was changed."
+    fi
+  done
+  if [[ -f "$etc/first-use" ]]; then
+    restore_answer OWNER_EMAIL "$(marker_get "$etc/first-use" owner-email)" "initial owner"
+    restore_answer PASSWORD_BREACH_CHECK "$(marker_get "$etc/first-use" password-breach-check)" "password breach check"
+  fi
+  if [[ "$restore_mode" == proof ]]; then
+    # A proof never uses the live installation's names: it must never act as the original.
+    base="$(env_get "$etc/env/ekklesia.env" EKKLESIA_IDENTITY_BASE_URL 2>/dev/null || true)"
+    delivery="$(env_get "$etc/env/ekklesia.env" S3_DELIVERY_ENDPOINT 2>/dev/null || true)"
+    [[ "$(url_host "${base//\"/}")" != "${answers[HOSTNAME],,}" && "$(url_host "${delivery//\"/}")" != "${answers[STORAGE_HOSTNAME],,}" ]] ||
+      die "a proof restore never uses the live installation's host names: give HOSTNAME and STORAGE_HOSTNAME names of its own. Nothing was changed."
+  fi
+  preflight
+  resolve_composition
+  set_installation_id "${restore_chosen[installation]}"
+  resolve_first_use
+  resolve_network_answers
+  resolve_backup_answers
+  add_backup_overlay
+  refuse_used_hostnames
+  verify_composition
+  refuse_unintended_upgrade
+  restore_composition_matches ||
+    die "run ${restore_chosen[run]} was made by $(restore_staged_composition_description), and this installer's checkout is $(composition_description). A restore installs exactly the run's composition, so that its migration plan is empty: run the installer from the run's own commit. Nothing was changed."
+  resolve_modules
+  refuse_foreign_directories
+  refuse_foreign_resources
+  refuse_interrupted_configure
+}
+
+# --- The directories step, a restore's: the instance records its restore as soon as it exists ---
+
+act_restore_directories() {
+  act_directories
+  [[ -f "$(restore_record_file)" ]] || write_restore_record in-progress
+}
+
+# --- Step: restore-configuration (§15 step 1) ---
+
+inputs_restore_configuration() { printf '%s %s' "${restore_chosen[run]}" "${restore_chosen[files]}" | digest_of; }
+
+act_restore_configuration() {
+  local etc env_staging="$etc_directory/env.new" name file key value password storage="$state_directory/modules"
+  etc="$(restore_staged_etc)"
+  # Trust first (D6): the CA and the server certificates as the run had them, whole, or nothing.
+  [[ -d "$etc/tls" && ! -L "$etc/tls" ]] || die "run ${restore_chosen[run]}'s configuration holds no TLS material; nothing was restored."
+  rm -rf -- "${etc_directory:?}/tls"
+  cp -a -- "$etc/tls" "$etc_directory/tls"
+  chown root:root -- "$etc_directory/tls"
+  chmod 700 -- "$etc_directory/tls"
+  verify_tls_material || {
+    rm -rf -- "${etc_directory:?}/tls"
+    install -d -m 700 -o root -g root -- "$etc_directory/tls"
+    die "run ${restore_chosen[run]}'s installation CA and server certificates are not whole (a key is missing, or the CA does not verify them). Trust is never made again silently: regenerating it is a later slice's explicit option. Nothing more was restored."
+  }
+  # The credentials, restored, never generated: they match the dump's roles, the objects' identity and
+  # each other. Committed as an install run commits a new set: its marker first, then one rename.
+  if [[ ! -d "$etc_directory/env" ]]; then
+    rm -rf -- "$env_staging"
+    install -d -m 700 -o root -g root -- "$env_staging"
+    for name in "${ENV_FILES[@]}"; do
+      file="$etc/env/${name}.env"
+      [[ -f "$file" && ! -L "$file" ]] ||
+        die "run ${restore_chosen[run]}'s configuration holds no env/${name}.env; nothing more was restored."
+      install -m 600 -o root -g root -- "$file" "$env_staging/${name}.env"
+    done
+    restored_set() { # restored_set <file> <key> <value>
+      local content
+      content="$(env_set "$2" "$3" <"$env_staging/$1.env")"
+      printf '%s\n' "$content" >"$env_staging/$1.env"
+    }
+    # Only what this host's answers decide.
+    while IFS=$'\t' read -r file key value; do
+      restored_set "$file" "$key" "$value"
+    done < <(expected_settings)
+    if [[ "${answers[ORIGINS]:-same}" != split ]] && env_has "$env_staging/ekklesia.env" EKKLESIA_DASHBOARD_ORIGIN; then
+      value="$(awk 'index($0, "EKKLESIA_DASHBOARD_ORIGIN=") != 1' "$env_staging/ekklesia.env")"
+      printf '%s\n' "$value" >"$env_staging/ekklesia.env"
+    fi
+    # The superuser's password initializes the new cluster alone; its own step removes it again.
+    if [[ -z "$(env_get "$env_staging/postgres.env" POSTGRES_PASSWORD)" ]]; then
+      password="$(openssl rand -hex 24)"
+      restored_set postgres POSTGRES_PASSWORD "$password"
+      password=""
+    fi
+    sync -- "$env_staging"/*.env
+    printf 'staging=%s\n' "$(env_set_digest "$env_staging")" | write_file "$(committed_marker)" 600 root:root
+    mv -T -- "$env_staging" "$etc_directory/env"
+    sync -- "$etc_directory"
+  fi
+  copy_if_changed "$etc/composition" "$(composition_file)" 600 root:root
+  copy_if_changed "$etc/modules" "$(modules_file)" 600 root:root
+  write_first_use
+  # Module storage as the run had it, root's; only a restore has written there, so a copy an
+  # interruption cut short is made again. The modules step checks every file of it.
+  rm -rf -- "${state_directory:?}/modules"
+  install -d -m 755 -o root -g root -- "$storage"
+  cp -a -- "$(restore_staged modules)/." "$storage/"
+  # The storage-encryption verifications, voided for good as soon as they are back (#101).
+  if [[ -f "$etc/storage-encryption.verifications" && ! -L "$etc/storage-encryption.verifications" ]]; then
+    copy_if_changed "$etc/storage-encryption.verifications" "$(storage_verifications_file)" 600 root:root
+    void_storage_attestations restore
+  fi
+}
+
+verify_restore_configuration() {
+  local name
+  verify_tls_material && [[ "$(stat -c '%U %a' -- "$etc_directory/env" 2>/dev/null)" == "root 700" ]] || return 1
+  for name in "${ENV_FILES[@]}"; do
+    [[ -f "$etc_directory/env/${name}.env" ]] || return 1
+  done
+  cmp -s -- "$(restore_staged_etc)/composition" "$(composition_file)" &&
+    cmp -s -- "$(restore_staged_etc)/modules" "$(modules_file)" || return 1
+  # No verification of the old host's storage still stands.
+  [[ ! -f "$(storage_verifications_file)" ]] ||
+    ! awk -F '\t' 'NF == 8 && $2 == "recorded" { found = 1 } END { exit !found }' "$(storage_verifications_file)"
+}
+
+# --- The modules step, a restore's: the run's selection is in module storage already ---
+
+act_restore_modules() {
+  local problem
+  problem="$(modules_record_problem)"
+  [[ -z "$problem" ]] || die "run ${restore_chosen[run]}'s modules cannot be restored: ${problem}."
+  problem="$(module_storage_problem)"
+  [[ -z "$problem" ]] ||
+    die "run ${restore_chosen[run]}'s module storage is not the selection it records: ${problem}. Nothing is fetched in its place."
+}
+
+# --- Step: restore-database (§15 steps 1 to 3; the provision step before it is step 1) ---
+
+inputs_restore_database() { printf '%s %s' "${restore_chosen[run]}" "${restore_chosen[database]}" | digest_of; }
+restore_database_marker() { printf '%s.restored' "$(step_marker restore-database)"; }
+
+act_restore_database() {
+  local owner name tables log="$state_directory/logs/restore-database.log"
+  read -r owner name <<<"$(owner_role_and_database)"
+  if [[ "$(cat -- "$(restore_database_marker)" 2>/dev/null)" != "${restore_chosen[database]}" ]]; then
+    tables="$(database_state tables)" && [[ "$tables" =~ ^[0-9]+$ ]] ||
+      die "the new installation's database could not be read before the restore."
+    [[ "$tables" == 0 ]] ||
+      die "the new installation's database already holds ${tables} tables, which the restore did not put there; nothing was restored into it."
+    say "    Run ${restore_chosen[run]}'s dump, streamed from the share into the database as the owner role, in one transaction."
+    restore_restic "$restore_r" "$(restore_computer)" dump "${restore_chosen[database]}" /database.dump |
+      compose exec -T postgres pg_restore --no-owner --no-privileges --exit-on-error --single-transaction \
+        --username "$owner" --dbname "$name" >"$log" 2>&1 || {
+      tail -n 5 -- "$log" | sed 's/^/    /' >&2
+      die "run ${restore_chosen[run]}'s dump could not be restored as the owner role; its one transaction left the database empty."
+    }
+    printf '%s\n' "${restore_chosen[database]}" | write_file "$(restore_database_marker)" 600 root:root
+  fi
+  act_provision
+}
+
+verify_restore_database() {
+  [[ "$(cat -- "$(restore_database_marker)" 2>/dev/null)" == "${restore_chosen[database]}" ]] && verify_provision
+}
+
+# --- Step: restore-objects (§15 step 4) ---
+
+inputs_restore_objects() { printf '%s %s' "${restore_chosen[run]}" "${restore_chosen[files]}" | digest_of; }
+restore_objects_marker() { printf '%s.imported' "$(step_marker restore-objects)"; }
+
+act_restore_objects() {
+  local credentials objects setting value settings=() status=0 log="$state_directory/logs/restore-objects.log"
+  credentials="$(restore_credentials_file)"
+  objects="$(restore_staged objects)"
+  # The installation's own storage identity, which writes: in a file only the image's user reads, never
+  # an argument or the environment, and removed when the import ends.
+  rm -f -- "$credentials"
+  {
+    env_get "$etc_directory/env/ekklesia.env" S3_ACCESS_KEY
+    env_get "$etc_directory/env/ekklesia.env" S3_SECRET_KEY
+  } | write_file "$credentials" 400 1000:1000
+  # The image's user reads what it imports, mounted read-only.
+  chown -R 1000:1000 -- "$objects"
+  for setting in S3_ENDPOINT S3_REGION S3_FORCE_PATH_STYLE S3_BUCKET_PREFIX; do
+    value="$(ekklesia_setting "$setting")"
+    [[ -z "$value" ]] || settings+=(--env "${setting}=${value}")
+  done
+  say "    Run ${restore_chosen[run]}'s objects, into the new object storage as the installation's own identity."
+  docker run --rm --network "${project}_storage" --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --init --cpus 1 --memory 1g --label "${INSTANCE_LABEL}=${instance}" \
+    --env NODE_EXTRA_CA_CERTS=/run/ekklesia/tls/ca.crt \
+    --env EKKLESIA_STORAGE_IMPORT_CREDENTIALS_FILE=/run/ekklesia/restore/credentials "${settings[@]}" \
+    --volume "$etc_directory/tls/ca.crt:/run/ekklesia/tls/ca.crt:ro" \
+    --volume "${credentials}:/run/ekklesia/restore/credentials:ro" --volume "${objects}:/import:ro" \
+    --entrypoint node "$image_tag" core/dist/cli/storage-import.js --from /import >"$log" 2>&1 || status=$?
+  rm -f -- "$credentials"
+  sed 's/^/    /' -- "$log"
+  ((status == 0)) || die "run ${restore_chosen[run]}'s objects could not be imported into the new object storage (above)."
+  printf '%s\n' "${restore_chosen[files]}" | write_file "$(restore_objects_marker)" 600 root:root
+}
+
+verify_restore_objects() { [[ "$(cat -- "$(restore_objects_marker)" 2>/dev/null)" == "${restore_chosen[files]}" ]]; }
+
+# --- The migrations step, a restore's: the plan must be empty, and nothing is applied (§15 step 6) ---
+
+act_restore_migrations() {
+  local plan counts
+  plan="$(migration_plan)" || {
+    printf '%s\n' "$plan" | tail -n 5 | sed 's/^/    /' >&2
+    die "no migration plan could be made against the restored database."
+  }
+  counts="$(printf '%s\n' "$plan" | plan_counts)" || die "the migration plan against the restored database could not be read."
+  [[ "$counts" == "0 0" ]] ||
+    die "the migration plan against run ${restore_chosen[run]} is not empty (${counts% *} pending, ${counts#* } needing approval): the run does not match this composition's schema. Nothing was migrated."
+  say "    The migration plan against the restored database is empty: nothing to migrate."
+}
+
+# restore_now: steps 1 to 6, with R held; the share stays mounted until they are done.
+restore_now() {
+  local step
+  if ((restore_resuming)) && [[ "${restore_chosen[installation]}" != "$install_id" ]]; then
+    die "run ${restore_chosen[run]} is installation ${restore_chosen[installation]}'s, and instance ${instance} is being restored as installation ${install_id}. Nothing was changed."
+  fi
+  restore_stage_files
+  restore_prepare
+  if ((restore_resuming)); then
+    say "Instance ${instance} (installation ${install_id}): continuing its ${restore_mode} restore from run ${restore_chosen[run]}, checking every step, and finishing any that is not done."
+  else
+    say "Restoring run ${restore_chosen[run]} as instance ${instance} (installation ${install_id}): $(composition_description)."
+  fi
+  step_number=0
+  step_total=${#RESTORE_STEPS[@]}
+  # Held from here to just after the directories step, where the host names are recorded.
+  take_hostnames_lock
+  for step in "${RESTORE_STEPS[@]}"; do
+    case "$step" in
+    directories)
+      run_step "$step" "creating ${etc_directory} and ${state_directory}, recording the restore" act_restore_directories
+      write_first_use
+      claim_hostnames
+      ;;
+    restore-configuration) run_step "$step" "the run's env files, CA and server certificates, composition, modules and storage verifications (voided)" ;;
+    image) run_step "$step" "the run's composition: $(composition_description)" ;;
+    modules) run_step "$step" "the run's ${#module_pins[@]} module(s), from its module storage, checked by the image's own verifier" act_restore_modules ;;
+    tls) run_step "$step" "the run's CA and server certificates, kept (init-tls.sh)" ;;
+    secrets) run_step "$step" "the run's credentials and env files, restored, never generated" ;;
+    compose) run_step "$step" "Compose files, settings, resource limits and labels" ;;
+    data-services) run_step "$step" "starting postgres and object storage, empty" ;;
+    cluster-isolation) run_step "$step" "connections limited to the installation's database (isolate-cluster.sh)" ;;
+    provision) run_step "$step" "the owner, runtime, sealer and backup roles, before the dump (provision-database.sh)" ;;
+    restore-database) run_step "$step" "run ${restore_chosen[run]}'s database, as the owner role; then the roles again" ;;
+    restore-objects) run_step "$step" "run ${restore_chosen[run]}'s objects, into the new object storage" ;;
+    migrations) run_step "$step" "the migration plan against the restored database, which must be empty" act_restore_migrations ;;
+    superuser-password) run_step "$step" "removing the superuser's network password (remove-superuser-password.sh)" ;;
+    esac
+  done
+  current_step=""
+  write_restore_record restored
+  if [[ ! -f "$state_directory/history" ]]; then
+    printf 'restore %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$state_directory/history" 600 root:root
+  fi
+  write_record
+  say ""
+  say "Run ${restore_chosen[run]} is restored as instance ${instance}: its configuration, database, objects and module storage, with an empty migration plan. None of its services is started."
+  say "Starting it isolated, and checking its audit history against every anchor, comes with the next slice of ADR 0102 §15; until then, install and configure refuse it."
+  say "Restored: run ${restore_chosen[run]}"
+}
+
+# restore_cleanup: what the restore staged, removed whatever ended it: the run's files, and the storage
+# identity's file the import read.
+restore_cleanup() {
+  local path
+  for path in "$(restore_files_directory)" "$(restore_files_directory).log" "$(restore_credentials_file)"; do
+    if [[ -e "$path" || -L "$path" ]]; then rm -rf -- "$path"; fi
+  done
+}
+
+# restore_mounted: inside command_restore's subshell, errexit on, the share mounted.
+restore_mounted() {
   fault_point restore mounted
   pinned_restic_image >/dev/null || die "compose.backup.yaml names no single pinned restic image."
   require_local_docker "A restore" - "$(restore_mount_point)"
@@ -8830,8 +9288,13 @@ restore_plan_now() {
   say "Step 0: choosing the run, read directly from the share with R."
   restore_choose_run
   restore_read_anchors
+  if ((restore_plan)); then
+    restore_r="" restore_r_prime=""
+    restore_show_plan
+    return 0
+  fi
+  restore_now
   restore_r="" restore_r_prime=""
-  restore_show_plan
 }
 
 command_restore() {
@@ -8842,24 +9305,27 @@ command_restore() {
   take_lock
   restore_target_check
   resolve_restore_answers
+  ((restore_plan)) || restore_host_answers
   recovery_attended ||
     die "a restore is attended: it asks for R and R′ from recovery record 1, which are never kept on a host. Run it at a terminal; nothing was read."
   say "Reading ${answers[RESTORE_SHARE]} read-only, without the backup service, for a ${restore_mode} restore of instance ${instance}."
   restore_mount
   exec {recovery_terminal}>"$recovery_terminal_path"
   # In a subshell of its own, run plainly with errexit on inside it, so whatever stops it (an
-  # interruption too), the share is unmounted; R and R′ never leave its variables.
+  # interruption too), what it staged is removed and the share unmounted; R and R′ never leave its
+  # variables.
   trap : INT TERM HUP
   set +e
   (
     set -e
     trap - INT TERM HUP
-    restore_plan_now
+    restore_mounted
   )
   status=$?
   set -e
   trap - INT TERM HUP
   exec {recovery_terminal}>&-
+  restore_cleanup
   restore_unmount || status=1
   ((status == 0)) || exit 1
 }
@@ -9021,6 +9487,7 @@ command_install() {
   resolve_install_answers
   take_lock
   set_installation_id "$(installation_id)"
+  refuse_restored_instance
   preflight
   # The composition is resolved and verified, and compared with the recorded one, before anything is
   # made: a refusal here leaves no directory, volume, network, image or builder behind.
@@ -9561,6 +10028,7 @@ command_configure() {
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" && -f "$(first_use_file)" ]] ||
     die "instance ${instance} has no installation under ${etc_root} to configure."
+  refuse_restored_instance
   add_ingress_overlay
   add_backup_overlay
   # The installer's own safeguards, before anything is changed: both directories this installation's,
@@ -9722,8 +10190,8 @@ main() {
   done
   if [[ "$command" == restore ]]; then
     [[ -n "$restore_mode" && -n "$answers_file" ]] || usage
-    if ((!restore_plan)); then
-      printf "ekklesia-install: a restore itself is not in this release of the installer; it comes with the next slices of ADR 0102 §15. --plan shows what one would take, and changes nothing.\n" >&2
+    if ((!restore_plan)) && [[ "$restore_mode" == in-place ]]; then
+      printf "ekklesia-install: an in-place restore is not in this release of the installer; it comes with a later slice of ADR 0102 §15. --plan shows what one would take, and changes nothing.\n" >&2
       exit 64
     fi
   fi

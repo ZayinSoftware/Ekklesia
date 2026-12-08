@@ -363,11 +363,17 @@ describe("the installer refuses before it needs root", () => {
     }
   });
 
-  it("takes a restore's plan alone, with its mode and answers, and says a restore itself is not in this release", async () => {
-    const result = await run(["restore", "--mode", "proof", "--answers", "/nonexistent"]);
+  it("takes a restore with its mode and answers, and says an in-place restore is not in this release", async () => {
+    const result = await run(["restore", "--mode", "in-place", "--answers", "/nonexistent"]);
     expect(result.code).toBe(64);
-    expect(result.output).toContain("a restore itself is not in this release of the installer");
+    expect(result.output).toContain("an in-place restore is not in this release of the installer");
     expect(result.output).toContain("--plan shows what one would take, and changes nothing");
+    // A proof or takeover restore is in this release: it goes on to read its answers.
+    for (const mode of ["proof", "takeover"]) {
+      const restore = await run(["restore", "--mode", mode, "--answers", "/nonexistent"]);
+      expect(restore.code, mode).not.toBe(64);
+      expect(restore.output, mode).not.toContain("is not in this release of the installer");
+    }
     for (const args of [
       ["restore", "--plan", "--answers", "/nonexistent"],
       ["restore", "--mode", "proof", "--plan"],

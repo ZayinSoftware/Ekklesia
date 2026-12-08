@@ -528,6 +528,14 @@ describe("restore --plan: where it may restore", () => {
     expect(result.output).toContain(
       "Docker has containers, volumes or networks of project ekklesia-restored. A proof restore makes a new installation",
     );
+    // An installation of that name, its first step done (S8-2b continues only a restore of its own).
+    await mkdir(path.join(other.installation.work, "new", "state", "restored", "steps"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(other.installation.work, "new", "state", "restored", "steps", "directories"),
+      "inputs=sha256:1\n",
+    );
     result = await restore(other, { settings: "installation_id() { printf '%s' 0f3c2a1b; }" });
     expect(result.code).toBe(1);
     expect(result.output).toContain(

@@ -557,12 +557,13 @@ jobs:
   # the runner's own Docker: two volumes and a few short containers, which it removes itself; it starts
   # no stack, so it has no stack to sweep. Then the backup share's transport (ADR 0103 §4, slice S6a):
   # the installer's mount unit with real systemd and mount.cifs, against two disposable SMB 3 servers,
-  # one that encrypts and one that does not, which it removes itself.
-  # Short, so it is listed last.
+  # one that encrypts and one that does not, which it removes itself; then the backups made through
+  # them, and a proof restore of one into a second instance (slice S8-2b), which it removes too.
+  # Listed last. The restore made it longer than ten minutes, so its limit is twenty.
   storage-encryption:
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
