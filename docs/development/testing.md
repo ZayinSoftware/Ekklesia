@@ -1909,17 +1909,47 @@ These need Docker and build images locally; nothing is pushed or published.
       - **an installer killed mid-build:** its instance lock is free at once, and its build goes on
         running with the builder's lock. Another installation, whose limits would replace the
         builder, waits for as long as that build runs, and replaces the builder only after it ends;
-  - **release compositions (S2a)**, against a disposable release server: Gitea behind TLS with the
-    test's own CA, on the Docker host's loopback (`scripts/lib/release-server.compose.yaml`).
-    - 15 refusals, each before anything is made: no prerelease opt-in, no CA, `http://`, a version the
-      files don't state, a local tag only, a tag or branch at another commit, no release, a draft, and
-      a manifest for another commit, from modified source, malformed, oversized or missing. A
-      development build of a release commit is refused too.
-    - The release then installs, verified, labelled and recorded as that release, and passes Doctor.
-    - A re-run, and the release's promotion, change nothing. Another release, or a change of kind, is
-      refused as an upgrade.
+  - **release compositions (S2a; ADR 0108 §18)**, against a disposable GitHub
+    (`scripts/lib/installer-github.ts`, ADR 0108 §15): the fake GitHub
+    (`scripts/lib/fake-github`) in a container on a Docker network of its own, whose aliases are
+    GitHub's host names, on port 443 with the test's own CA. The installer reaches it exactly as it
+    reaches GitHub, through name resolution and the CA file it is given (`RELEASE_CA_FILE`,
+    `MODULE_CA_FILE`), so product code has no test-only switch. The fake holds `ZayinSoftware/Ekklesia`
+    with a release commit per case, its tag, branch and release, each authorized by a release
+    authorization a test Sigstore instance signs (`tests/test-sigstore.ts`); the module's releases in
+    `ZayinSoftware/Signage`; and the pinned verifier's real archive in `cli/cli`. The archive is
+    downloaded from the GitHub CLI's release (or given as `EKKLESIA_TEST_GH_ARCHIVE`), and the fake
+    serves it only if its SHA-256 is the installer's pin. The harness runs its own copy of the
+    installer, committed in each fixture checkout, that differs from the shipped one in two lines
+    only: its release helpers run on the test's network, and its verifier is given the test
+    Sigstore instance's trust root. `tests/installer.test.ts` proves the shipped installer passes no
+    custom trust root.
+    - Refused before anything is made, leaving no working directory behind: no prerelease opt-in, no
+      CA, a release server other than GitHub (`http://`, another host, a `.git` address), a version
+      the files don't state, a tag only on this host, a tag or branch at another commit, no release,
+      a draft, a manifest for another commit, a mutable release; a manifest malformed, oversized or
+      missing; a missing bundle; a bad signature; another workflow, ref or runner (self-hosted); a
+      re-created repository (another repository ID); an authorization signed for another manifest (a
+      wrong digest); a manifest without `main`'s protection record; an incomplete composition; a
+      run started by another trigger; a train missing a package; a repository whose Git redirects
+      (never followed); a prerelease GitHub flags as a full release; a release commit whose parent
+      is not its base; a base commit not in `main`'s history; and a development build of a release
+      commit.
+    - **`verify-release`**, run from a release checkout's own copy of the installer as `main`'s would
+      be: it checks the verified release's tag out into a new directory, at the verified commit,
+      clean, and keeps nothing of any installation. No tag, a mutable release, another trigger, a
+      partial train, a redirecting repository, and an `--into` that exists are each refused, without
+      saying the release verified and without leaving a directory or a working directory behind.
+    - The release then installs, verified, labelled and recorded as that release, its verifier and
+      trust state kept with it, and passes Doctor.
+    - **Its kept trust state fails closed:** missing, a symbolic link, or another mode, a re-run
+      refuses and changes nothing. With the record removed and a keep left half done, a re-run keeps
+      them again, whole.
+    - A re-run verifies it again with the kept verifier and changes nothing. GitHub's prerelease flag
+      changed after publication changes nothing either: the signed manifest classifies a release.
+      Another release, or a change of kind, is refused as an upgrade.
     - A re-run without `RELEASE_REPOSITORY` keeps the recorded one. Another repository is refused
-      before any server is contacted;
+      before GitHub is contacted;
   - **first use (S2b):**
     - every converging run without a password ends with the owner pending, exit status 3;
     - **the breach check** is off by default and recorded. An install run that would change it is
@@ -1930,11 +1960,13 @@ These need Docker and build images locally; nothing is pushed or published.
       per-run password appears in no output, answers, configuration, state, record, container
       environment, arguments or log;
     - **first modules**, from a disposable module: the template, packaged by the canonical packager,
-      published as a prerelease on the disposable release server, and named in a fixture catalog
-      committed on a copy of the commit under test. The same mechanism as a real module, with no
-      test-only path.
+      released as a prerelease of `ZayinSoftware/Signage` on the disposable GitHub, authorized for
+      Signage's identity, and named in a fixture catalog committed on a copy of the commit under
+      test. The same mechanism as a real module, with no test-only path.
       - Refused before anything is made: a wrong digest, a module or repository not in the catalog,
-        a prerelease without its opt-in, and an unverified server.
+        a server other than GitHub, a prerelease without its opt-in, an unverified server, a package
+        its authorization does not cover, an authorization signed by another repository's workflow,
+        and no release.
       - A package the verifier refuses installs nothing, and its pin may be corrected.
       - Killed once its pins were recorded, and again once its package was in module storage, a run
         with other pins is refused, changing nothing. The run with the recorded pins resumes, and
