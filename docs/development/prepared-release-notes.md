@@ -138,6 +138,18 @@ against the anchors repository.
 
 No migration, permission, or contract changes.
 
+## A restore's plan, read from the backup share alone (ADR 0102 §15, slice S8-1)
+
+**For operators:** `ekklesia-install restore --mode proof|takeover|in-place --answers <file> --plan`
+shows what a restore would take, and changes nothing. At a terminal, it asks for R and R′ from
+recovery record 1, mounts the share named by `RESTORE_SHARE` itself, read-only with SMB 3 encryption
+required, and reads it without the backup service or the host that made the backups. It chooses the
+newest complete run of `RESTORE_COMPUTER` (or the one `--run` names), passes over newer runs that are
+not complete and says why, and reports the anchors repository's copies. The share is unmounted when
+it ends. A restore itself is not in this release: without `--plan`, the command says so.
+
+No migration, permission, or contract changes.
+
 ## Permission review in Settings (Stage 2 task 19d, ADR 0097)
 
 **For administrators** (holders of `core.authorization.roles.manage`): **Settings → Roles & Access →

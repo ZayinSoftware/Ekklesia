@@ -1,0 +1,691 @@
+import { chmod, mkdir, readdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { INSTALLATION, Installation, removeScratch, SHARE } from "./backup-test-support.js";
+
+/**
+ * A restore's plan, `restore --mode proof|takeover|in-place --plan` (ADR 0102 §15; slice S8-1), with
+ * the kernel's mounts, Docker and restic faked: the share is mounted read-only with SMB 3 encryption
+ * required, by the restore itself, and unmounted whatever happens; R and R′, typed from record 1, reach
+ * restic's standard input alone, never an argument or the output; restic reads each repository
+ * directly on the share, read-only, with no network, lock or cache; step 0 takes the newest complete
+ * run, passing over a newer one whose manifest is missing, names a missing snapshot, or counts
+ * otherwise than its parts hold, or the run --run names, which must be complete; and the mode decides
+ * where it may restore. The real share and restic are in scripts/test-backup-share-host.sh.
+ */
+
+afterAll(removeScratch);
+
+const R = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH";
+const R_TYPED = "abcde-fghij-klmno-pqrst-uvwxy-z2345-67abc-defgh";
+const R_PRIME = "QRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWX";
+const OTHER_INSTALLATION = "9e8d7c6b-5a49-4382-a716-0f1e2d3c4b5a";
+const REVISION = "0123456789abcdef0123456789abcdef01234567";
+const COMPUTER = "church-server";
+
+type Part = "database" | "files" | "manifest";
+
+interface RunFixture {
+  run: string;
+  kind?: "online" | "quiesced" | "upgrade";
+  installation?: string;
+  /** The parts there are snapshots of; all three by default. */
+  parts?: Part[];
+  /** What the manifest counts, and what the parts hold, when they differ. */
+  entries?: number;
+  files?: number;
+  holdsEntries?: number;
+  holdsFiles?: number;
+  brokenDump?: boolean;
+  /** A quiesced run's anchors copy. */
+  anchors?: { through: string; snapshot: string };
+}
+
+function runId(at: string, suffix: string): string {
+  return `${at.replace(/[-:]/gu, "")}Z-${suffix}`;
+}
+
+function snapshotId(run: string, part: Part): string {
+  return `${run.slice(-8)}${String(["database", "files", "manifest"].indexOf(part) + 1).repeat(56)}`;
+}
+
+function manifest(fixture: RunFixture): string {
+  const entries = fixture.entries ?? 12;
+  const files = fixture.files ?? 3;
+  const kind = fixture.kind ?? "online";
+  const anchors =
+    kind === "quiesced"
+      ? `"auditCheckpoints":"sha256:${"c".repeat(64)}",${
+          fixture.anchors === undefined
+            ? '"anchors":null,'
+            : `"anchors":{"through":"${fixture.anchors.through}","snapshot":"${fixture.anchors.snapshot}"},`
+        }`
+      : "";
+  return (
+    `{"format":1,"run":"${fixture.run}","kind":"${kind}","installation":"${fixture.installation ?? INSTALLATION}","instance":"main",` +
+    anchors +
+    `"composition":{"kind":"release","version":"0.2.11","revision":"${REVISION}"},` +
+    `"startedAt":"2026-12-07T02:30:05Z","completedAt":"2026-12-07T02:31:40Z","parts":[` +
+    `{"part":"database","snapshot":"${snapshotId(fixture.run, "database")}","holds":["database.dump"],` +
+    `"checks":[{"check":"pg_restore --list","entries":${entries}}]},` +
+    `{"part":"files","snapshot":"${snapshotId(fixture.run, "files")}","holds":["objects","configuration","modules"],` +
+    `"checks":[{"check":"files staged and backed up","files":${files}}],"mail":"included"}]}\n`
+  );
+}
+
+/** restic's `snapshots --json`, as 0.20 writes it: each object starts with its time. */
+function snapshotsJson(snapshots: { id: string; time?: string; tags: string[] }[]): string {
+  return JSON.stringify(
+    snapshots.map((snapshot) => ({
+      time: snapshot.time ?? "2026-12-07T02:30:05.123456789-06:00",
+      tree: "8".repeat(64),
+      paths: ["/staging"],
+      hostname: COMPUTER,
+      username: "root",
+      tags: snapshot.tags,
+      program_version: "restic 0.20.0",
+      id: snapshot.id,
+      short_id: snapshot.id.slice(0, 8),
+    })),
+  );
+}
+
+/** The fake restic and Docker, the kernel's mounts as a file, and mount and umount over it. */
+const STUBS = [
+  'unexpected() { echo "UNEXPECTED $*" >>"$WORK/unexpected"; return 9; }',
+  "docker() {",
+  '  local args="$*" repository command key dump',
+  '  case "$1" in ps | volume | network | image) cat "$WORK/resources" 2>/dev/null; return 0 ;; esac',
+  '  [[ "$1" == run ]] || { unexpected "$args"; return 9; }',
+  '  echo "$args" >>"$WORK/docker-calls"',
+  '  if [[ "$args" == *" restic/restic:"* ]]; then',
+  '    local pattern="--volume ([^ ]+)/ekklesia-backups/([a-z0-9-]+)/ekklesia:/repository:ro restic/restic:[^ ]+@sha256:[0-9a-f]{64} --no-lock --no-cache --password-file /dev/stdin --repo /repository (.*)$"',
+  '    [[ "$args" == "run --rm -i --pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges --init "* && "$args" =~ $pattern ]] ||',
+  '      { unexpected "$args"; return 9; }',
+  '    [[ "${BASH_REMATCH[1]}" == "$WORK/state-root/.restore/"* ]] || { unexpected "$args"; return 9; }',
+  '    repository="${BASH_REMATCH[2]}"; command="${BASH_REMATCH[3]}"',
+  '    key="$(cat)"; echo "$key" >>"$WORK/keys"',
+  `    case "\${repository}:\${key}" in "${COMPUTER}:${R}" | "${COMPUTER}-anchors:${R_PRIME}") ;; *) return 12 ;; esac`,
+  '    case "$command" in',
+  `    "snapshots --json --host ${COMPUTER}") cat "$WORK/fixture/data-snapshots.json" ;;`,
+  `    "snapshots --json --host ${COMPUTER} --tag ekklesia-anchor") cat "$WORK/fixture/anchors-snapshots.json" ;;`,
+  '    "ls --json "*) cat "$WORK/fixture/${command#ls --json }/ls" ;;',
+  '    "dump "*) set -- $command; cat "$WORK/fixture/$2$3" ;;',
+  '    *) unexpected "$command"; return 9 ;;',
+  "    esac",
+  '  elif [[ "$args" == *" postgres:"* ]]; then',
+  '    [[ "$args" == "run --rm -i --pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges --init "*" --entrypoint sh postgres:"*" -c pg_restore --list && cat >/dev/null" ]] ||',
+  '      { unexpected "$args"; return 9; }',
+  '    dump="$(cat)"',
+  '    [[ "$dump" != *BROKEN* ]] || return 1',
+  "    printf '%s\\n' \"$dump\"",
+  "  else",
+  '    unexpected "$args"; return 9',
+  "  fi",
+  "}",
+].join("\n");
+
+const MOUNT = `#!/usr/bin/env bash
+echo "$*" >>"$WORK/mount-calls"
+[[ -z "\${MOUNT_FAIL-}" ]] || exit 32
+point="\${*: -1}"; share="\${*: -2:1}"
+cp -a "$WORK/share/." "$point/"
+printf '300 25 0:70 / %s %s - cifs %s %s\\n' "$point" "\${MOUNT_OPTIONS:-ro,nosuid,nodev,noexec,relatime}" "$share" \\
+  "\${MOUNT_SUPER:-ro,vers=3.1.1,cache=strict,username=backup,uid=0,noforceuid,gid=0,noforcegid,seal,soft}" >>"$WORK/mountinfo"
+`;
+
+const UMOUNT = `#!/usr/bin/env bash
+echo "$*" >>"$WORK/umount-calls"
+[[ -z "\${UMOUNT_FAIL-}" ]] || exit 32
+point="\${*: -1}"
+awk -v point="$point" '$5 != point' "$WORK/mountinfo" >"$WORK/mountinfo.next"
+mv "$WORK/mountinfo.next" "$WORK/mountinfo"
+find "$point" -mindepth 1 -delete
+`;
+
+interface Prepared {
+  installation: Installation;
+  credentials: string;
+}
+
+/**
+ * A host with a backup share that holds these runs of church-server, and the anchors repository's
+ * copies. `proof` (the default) is a host without the instance, `restored`; `in-place` is the
+ * installation itself, `main`, with its backups set up.
+ */
+async function prepared(
+  runs: RunFixture[],
+  options: { anchors?: { id: string; time: string; through: string }[] | null } = {},
+): Promise<Prepared> {
+  const installation = await Installation.create();
+  const work = installation.work;
+  const fixture = path.join(work, "fixture");
+  await mkdir(fixture, { recursive: true });
+  const snapshots: { id: string; tags: string[] }[] = [
+    // A snapshot of the computer that belongs to no run, as section 5 of the host test leaves one.
+    { id: "f".repeat(64), tags: [] },
+  ];
+  for (const run of runs) {
+    for (const part of run.parts ?? ["database", "files", "manifest"]) {
+      const id = snapshotId(run.run, part);
+      snapshots.push({
+        id,
+        tags: [
+          `ekklesia-run=${run.run}`,
+          `ekklesia-kind=${run.kind ?? "online"}`,
+          `ekklesia-part=${part}`,
+        ],
+      });
+      await mkdir(path.join(fixture, id), { recursive: true });
+      if (part === "manifest") {
+        await writeFile(path.join(fixture, id, "manifest.json"), manifest(run));
+      } else if (part === "database") {
+        const entries = run.holdsEntries ?? run.entries ?? 12;
+        const lines = [";", "; Archive created at 2026-12-07 02:30:06 UTC", ";"];
+        for (let index = 1; index <= entries; index += 1) {
+          lines.push(`${index}; 2615 16385 SCHEMA - schema${index} owner`);
+        }
+        if (run.brokenDump === true) lines.push("BROKEN");
+        await writeFile(path.join(fixture, id, "database.dump"), `${lines.join("\n")}\n`);
+      } else {
+        const count = run.holdsFiles ?? run.files ?? 3;
+        const lines = [
+          JSON.stringify({
+            time: "2026-12-07T02:30:30Z",
+            id,
+            struct_type: "snapshot",
+            message_type: "snapshot",
+          }),
+          JSON.stringify({ name: "backup", type: "dir", path: "/backup", struct_type: "node" }),
+        ];
+        for (let index = 1; index <= count; index += 1) {
+          lines.push(
+            JSON.stringify({
+              name: `f${index}`,
+              type: "file",
+              path: `/backup/objects/f${index}`,
+              size: 5,
+              struct_type: "node",
+              message_type: "node",
+            }),
+          );
+        }
+        await writeFile(path.join(fixture, id, "ls"), `${lines.join("\n")}\n`);
+      }
+    }
+  }
+  await writeFile(path.join(fixture, "data-snapshots.json"), snapshotsJson(snapshots));
+  const share = path.join(work, "share", "ekklesia-backups");
+  await mkdir(path.join(share, COMPUTER, "ekklesia"), { recursive: true });
+  await writeFile(path.join(share, COMPUTER, "ekklesia", "config"), "encrypted\n");
+  const anchors = options.anchors === undefined ? [] : options.anchors;
+  if (anchors !== null) {
+    await mkdir(path.join(share, `${COMPUTER}-anchors`, "ekklesia"), { recursive: true });
+    await writeFile(path.join(share, `${COMPUTER}-anchors`, "ekklesia", "config"), "encrypted\n");
+    await writeFile(
+      path.join(fixture, "anchors-snapshots.json"),
+      snapshotsJson(
+        anchors.map((anchor) => ({ id: anchor.id, time: anchor.time, tags: ["ekklesia-anchor"] })),
+      ),
+    );
+    for (const anchor of anchors) {
+      await mkdir(path.join(fixture, anchor.id, "audit"), { recursive: true });
+      await writeFile(
+        path.join(fixture, anchor.id, "audit", "checkpoints.json"),
+        `{"checkpoints":[{"at":"2026-12-07T02:00:00.000000Z","keyId":"${"b".repeat(64)}","linkHash":"${"1".repeat(64)}","seq":"${anchor.through}","signature":"x"}],"format":"ekklesia.security-audit.anchors.v1"}\n`,
+      );
+    }
+  }
+  await writeFile(path.join(work, "bin", "mount"), MOUNT);
+  await writeFile(path.join(work, "bin", "umount"), UMOUNT);
+  await chmod(path.join(work, "bin", "mount"), 0o755);
+  await chmod(path.join(work, "bin", "umount"), 0o755);
+  const credentials = path.join(work, "restore.credentials");
+  await writeFile(credentials, "username=reader\npassword=Read-0nly-Passw0rd\n");
+  await chmod(credentials, 0o600);
+  return { installation, credentials };
+}
+
+interface Restore {
+  mode?: "proof" | "takeover" | "in-place";
+  run?: string;
+  typed?: string[] | null;
+  answers?: Record<string, string>;
+  settings?: string;
+}
+
+/** command_restore, in plan mode. `proof` and `takeover` are for instance `restored`, new here. */
+async function restore(
+  { installation, credentials }: Prepared,
+  { mode = "proof", run, typed = [R_TYPED, R_PRIME], answers, settings = "" }: Restore = {},
+): Promise<{ code: number | null; output: string }> {
+  const target =
+    mode === "in-place"
+      ? ""
+      : [
+          'instance=restored; project=ekklesia-restored; etc_directory="$WORK/new/etc/restored"',
+          'state_directory="$WORK/new/state/restored"; install_id=""; installation_id() { :; }',
+          'lock_file="$WORK/.restored.lock"',
+        ].join("\n");
+  return installation.run(
+    [
+      STUBS,
+      target,
+      `restore_mode=${mode}; restore_run=${run ?? ""}; restore_plan=1`,
+      settings,
+      "command_restore",
+    ].join("\n"),
+    {
+      answers: answers ?? {
+        RESTORE_SHARE: SHARE,
+        RESTORE_SHARE_CREDENTIALS: credentials,
+        RESTORE_COMPUTER: COMPUTER,
+      },
+      ...(typed === null ? {} : { typed }),
+    },
+  );
+}
+
+/** Nothing is mounted where the restore mounts, and its mount point is gone. */
+async function unmounted(installation: Installation, instance = "restored"): Promise<void> {
+  expect(await installation.read("mountinfo")).not.toContain(`/.restore/${instance} `);
+  expect(await installation.exists(`state-root/.restore/${instance}`)).toBe(false);
+  expect(await installation.exists("state-root/.restore")).toBe(false);
+}
+
+const NEWEST = runId("2026-12-08T02:30:05", "4d4d4d4d");
+const OLDER = runId("2026-12-07T02:30:05", "3c3c3c3c");
+const OLDEST = runId("2026-12-06T02:30:05", "2b2b2b2b");
+
+describe("restore --plan: the share, read-only, without the backup service", () => {
+  it("mounts the share read-only with encryption required, plans the newest complete run, and unmounts it", async () => {
+    const host = await prepared([{ run: OLDER }, { run: NEWEST, entries: 20, files: 7 }], {
+      anchors: [
+        { id: "a".repeat(64), time: "2026-12-08T01:00:00.123456789Z", through: "41" },
+        { id: "e".repeat(64), time: "2026-12-08T02:35:00.123456789Z", through: "57" },
+      ],
+    });
+    const result = await restore(host);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `Restore plan, proof mode, for instance restored: computer ${COMPUTER}'s backups on ${SHARE}.`,
+    );
+    expect(result.output).toContain(
+      `  Run          ${NEWEST}, online: started 2026-12-07T02:30:05Z, completed 2026-12-07T02:31:40Z`,
+    );
+    expect(result.output).toContain(
+      `  Made by      installation ${INSTALLATION} (instance main), release 0.2.11 (commit 0123456789ab)`,
+    );
+    expect(result.output).toContain(
+      "  Database     snapshot 4d4d4d4d: its dump read whole, 20 entries, as its manifest counted",
+    );
+    expect(result.output).toContain(
+      "  Files        snapshot 4d4d4d4d: 7 files (objects, configuration and module storage), as its manifest counted; Dashboard mail's settings included",
+    );
+    expect(result.output).toContain(
+      "  Anchors      2 copies, the newest made 2026-12-08T02:35:00Z, through link 57",
+    );
+    expect(result.output).toContain(
+      "A proof restore would rebuild it here as instance restored, isolated",
+    );
+    expect(result.output).toContain("Nothing was changed: this is a plan.");
+    expect(result.output).toContain(`Restore plan: run ${NEWEST}`);
+    expect(result.output).not.toContain("Passed over");
+    // Mounted read-only, sealed, SMB 3, with the operator's credentials file, where the restore names it.
+    const [mount] = await host.installation.lines("mount-calls");
+    expect(mount).toBe(
+      `-t cifs -o ro,credentials=${host.credentials},vers=3,seal,uid=0,gid=0,forceuid,forcegid,file_mode=0400,dir_mode=0500,nosuid,nodev,noexec -- ${SHARE} ${host.installation.work}/state-root/.restore/restored`,
+    );
+    expect(await host.installation.lines("umount-calls")).toEqual([
+      `-- ${host.installation.work}/state-root/.restore/restored`,
+    ]);
+    await unmounted(host.installation);
+    // The other installation's share mount (the fixture's) is untouched.
+    expect(await host.installation.read("mountinfo")).toContain("/state-root/.backup/main ");
+    // R and R′ reached restic's standard input alone.
+    const keys = await host.installation.lines("keys");
+    expect(new Set(keys)).toEqual(new Set([R, R_PRIME]));
+    const calls = (await host.installation.read("docker-calls")) ?? "";
+    for (const value of [R, R_PRIME, R_TYPED, R_TYPED.toUpperCase()]) {
+      expect(calls).not.toContain(value);
+      expect(result.output).not.toContain(value);
+    }
+    expect(await host.installation.read("unexpected")).toBeUndefined();
+    // Asked at the terminal, from record 1; nothing of the new instance was made.
+    const terminal = (await host.installation.read("terminal")) ?? "";
+    expect(terminal).toContain(
+      "Type R, the data repository's recovery key, from recovery record 1",
+    );
+    expect(terminal).toContain(
+      "Type R′, the anchors repository's recovery key, from recovery record 1",
+    );
+    expect(await host.installation.exists("new")).toBe(false);
+  });
+
+  it("plans a proof or takeover from any installation's run: the share's newest complete one", async () => {
+    const newest = runId("2026-12-08T07:30:05", "a3a3a3a3");
+    const host = await prepared([
+      { run: OLDER },
+      { run: newest, installation: OTHER_INSTALLATION },
+    ]);
+    const result = await restore(host, { mode: "takeover" });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `  Made by      installation ${OTHER_INSTALLATION} (instance main)`,
+    );
+    expect(result.output).toContain(
+      "A takeover would rebuild it here as instance restored, isolated",
+    );
+    expect(result.output).not.toContain("Passed over");
+    expect(result.output).toContain(`Restore plan: run ${newest}`);
+  });
+
+  it("names why each newer run is passed over", async () => {
+    const runs: RunFixture[] = [
+      { run: OLDER, kind: "quiesced", anchors: { through: "41", snapshot: "a".repeat(64) } },
+      { run: runId("2026-12-08T02:30:05", "5e5e5e5e"), parts: ["database", "files"] },
+      { run: runId("2026-12-08T03:30:05", "6f6f6f6f"), parts: ["database", "manifest"] },
+      { run: runId("2026-12-08T04:30:05", "70707070"), files: 3, holdsFiles: 2 },
+      { run: runId("2026-12-08T05:30:05", "81818181"), entries: 12, holdsEntries: 11 },
+      { run: runId("2026-12-08T06:30:05", "92929292"), brokenDump: true },
+    ];
+    const host = await prepared(runs, {
+      anchors: [{ id: "a".repeat(64), time: "2026-12-07T02:31:00.5Z", through: "41" }],
+    });
+    const result = await restore(host);
+    expect(result.code, result.output).toBe(0);
+    const passed = result.output.split("\n").filter((line) => line.startsWith("  Passed over  "));
+    expect(passed).toEqual([
+      `  Passed over  ${runId("2026-12-08T06:30:05", "92929292")}: its database dump could not be read whole`,
+      `  Passed over  ${runId("2026-12-08T05:30:05", "81818181")}: its database dump lists 11 entries, not the 12 its manifest counted`,
+      `  Passed over  ${runId("2026-12-08T04:30:05", "70707070")}: its files snapshot holds 2 files, not the 3 its manifest counted`,
+      `  Passed over  ${runId("2026-12-08T03:30:05", "6f6f6f6f")}: the files snapshot its manifest names (6f6f6f6f) is missing`,
+      `  Passed over  ${runId("2026-12-08T02:30:05", "5e5e5e5e")}: it has no manifest, so it is incomplete`,
+    ]);
+    expect(result.output).toContain(`  Run          ${OLDER}, quiesced:`);
+    expect(result.output).toContain(
+      "  Anchors      1 copies, the newest made 2026-12-07T02:31:00Z, through link 41; the run's own copy (aaaaaaaa, through link 41) is there",
+    );
+    expect(result.output).toContain(`Restore plan: run ${OLDER}`);
+    await unmounted(host.installation);
+  });
+
+  it("takes the run --run names, and refuses one that is incomplete or not there", async () => {
+    const incomplete = runId("2026-12-08T03:30:05", "6f6f6f6f");
+    const host = await prepared([
+      { run: OLDEST },
+      { run: OLDER },
+      { run: incomplete, parts: ["database", "manifest"] },
+    ]);
+    let result = await restore(host, { run: OLDEST });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(`Restore plan: run ${OLDEST}`);
+    result = await restore(host, { run: incomplete });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `run ${incomplete} is not a restore source: the files snapshot its manifest names (6f6f6f6f) is missing. Nothing was changed.`,
+    );
+    await unmounted(host.installation);
+    const absent = runId("2026-12-01T02:30:05", "01010101");
+    result = await restore(host, { run: absent });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `the data repository holds no run ${absent} of computer ${COMPUTER}; nothing was changed.`,
+    );
+    await unmounted(host.installation);
+  });
+
+  it("refuses when no run is complete, and says the share holds no repository for another computer", async () => {
+    let host = await prepared([{ run: OLDER, parts: ["database", "files"] }]);
+    let result = await restore(host);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `the data repository holds no complete run of computer ${COMPUTER}, so nothing can be restored from it.`,
+    );
+    await unmounted(host.installation);
+    host = await prepared([{ run: OLDER }]);
+    result = await restore(host, {
+      answers: {
+        RESTORE_SHARE: SHARE,
+        RESTORE_SHARE_CREDENTIALS: host.credentials,
+        RESTORE_COMPUTER: "office-server",
+      },
+    });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the share holds no data repository for computer office-server (ekklesia-backups/office-server/ekklesia). Check RESTORE_COMPUTER.",
+    );
+    await unmounted(host.installation);
+  });
+
+  it("refuses R or R′ that does not open its repository, or anything not in a key's form, and unmounts", async () => {
+    const host = await prepared([{ run: OLDER }], {
+      anchors: [{ id: "a".repeat(64), time: "2026-12-07T02:31:00Z", through: "41" }],
+    });
+    let result = await restore(host, { typed: [R_PRIME, R_PRIME] });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "R does not open the data repository on the share. Check it against record 1; nothing was changed.",
+    );
+    await unmounted(host.installation);
+    result = await restore(host, { typed: [R, R] });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "R′ does not open the anchors repository on the share. Check it against record 1; nothing was changed.",
+    );
+    await unmounted(host.installation);
+    result = await restore(host, { typed: ["not-a-key", R_PRIME] });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "what was typed for R is not a recovery key: 40 letters and digits from 2 to 7, in groups of five, as record 1 shows it.",
+    );
+    expect(result.output).not.toContain("NOT-A-KEY");
+    await unmounted(host.installation);
+    for (const value of [R, R_PRIME]) expect(result.output).not.toContain(value);
+  });
+
+  it("reports the anchors repository as it is: none there, no copy yet, or the run's own copy missing", async () => {
+    const quiesced: RunFixture = {
+      run: OLDER,
+      kind: "quiesced",
+      anchors: { through: "41", snapshot: "d".repeat(64) },
+    };
+    let host = await prepared([quiesced], { anchors: null });
+    let result = await restore(host);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "  Anchors      the share holds no anchors repository for this computer: a restore would stop at its anchors step",
+    );
+    host = await prepared([quiesced], { anchors: [] });
+    result = await restore(host);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "  Anchors      no copy yet: a restore would stop at its anchors step",
+    );
+    host = await prepared([quiesced], {
+      anchors: [{ id: "a".repeat(64), time: "2026-12-07T02:31:00Z", through: "41" }],
+    });
+    result = await restore(host);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("; the run's own copy (dddddddd) is missing");
+  });
+});
+
+describe("restore --plan: where it may restore", () => {
+  it("refuses a proof or takeover onto an instance that has anything on this host", async () => {
+    const host = await prepared([{ run: OLDER }]);
+    await mkdir(path.join(host.installation.work, "new", "etc", "restored"), { recursive: true });
+    let result = await restore(host, { mode: "takeover" });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `${host.installation.work}/new/etc/restored exists. A takeover restore makes a new installation: name an instance that has nothing on this host.`,
+    );
+    expect(await host.installation.read("mount-calls")).toBeUndefined();
+    const other = await prepared([{ run: OLDER }]);
+    await writeFile(path.join(other.installation.work, "resources"), "abc123\n");
+    result = await restore(other);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "Docker has containers, volumes or networks of project ekklesia-restored. A proof restore makes a new installation",
+    );
+    result = await restore(other, { settings: "installation_id() { printf '%s' 0f3c2a1b; }" });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "instance restored is installed on this host (installation 0f3c2a1b). A proof restore makes a new installation",
+    );
+    expect(await other.installation.read("mount-calls")).toBeUndefined();
+  });
+
+  it("restores in place only an installation of its own, from its own share and computer", async () => {
+    const host = await prepared([
+      { run: OLDEST },
+      { run: OLDER, installation: OTHER_INSTALLATION },
+    ]);
+    const etc = path.join(host.installation.work, "etc", "backup");
+    await host.installation.recordDestination();
+    await chmod(path.join(etc, "share.credentials"), 0o600);
+    await writeFile(path.join(etc, "repositories"), `computer=${COMPUTER}\n`);
+    let result = await restore(host, { mode: "in-place", answers: {} });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `Restore plan, in-place mode, for instance main: computer ${COMPUTER}'s backups on ${SHARE}.`,
+    );
+    expect(result.output).toContain(
+      `  Passed over  ${OLDER}: it is installation ${OTHER_INSTALLATION}'s, not this one's (${INSTALLATION})`,
+    );
+    expect(result.output).toContain(`Restore plan: run ${OLDEST}`);
+    expect(result.output).toContain(
+      "An in-place restore would replace instance main's database and files with this run's",
+    );
+    // The instance's own copy of the share's credentials, by default.
+    expect((await host.installation.lines("mount-calls"))[0]).toContain(
+      `,credentials=${host.installation.work}/etc/backup/share.credentials,`,
+    );
+    await unmounted(host.installation, "main");
+    for (const [key, value, message] of [
+      [
+        "RESTORE_SHARE",
+        "//other.example.org/backups",
+        "RESTORE_SHARE differs from the backup share instance main records",
+      ],
+      [
+        "RESTORE_COMPUTER",
+        "office-server",
+        "RESTORE_COMPUTER differs from the name instance main's backups are made under",
+      ],
+    ] as const) {
+      result = await restore(host, { mode: "in-place", answers: { [key]: value } });
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(message);
+    }
+    const missing = await prepared([{ run: OLDER }]);
+    result = await restore(missing, { mode: "in-place", answers: {} });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "instance main has no backups set up, so there is nothing to restore it from in place.",
+    );
+  });
+
+  it("refuses a run without an operator at a terminal, before anything is mounted", async () => {
+    const host = await prepared([{ run: OLDER }]);
+    const result = await restore(host, { typed: null });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "a restore is attended: it asks for R and R′ from recovery record 1, which are never kept on a host.",
+    );
+    expect(await host.installation.read("mount-calls")).toBeUndefined();
+  });
+
+  it("refuses a credentials file anyone but root could read, or one in another form", async () => {
+    const host = await prepared([{ run: OLDER }]);
+    await chmod(host.credentials, 0o644);
+    let result = await restore(host);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "RESTORE_SHARE_CREDENTIALS must be readable by root alone (mode 600 or 400), with one link.",
+    );
+    await chmod(host.credentials, 0o600);
+    await writeFile(host.credentials, "username=reader\npassword=x\nvers=1.0\n");
+    result = await restore(host);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "RESTORE_SHARE_CREDENTIALS must hold only username=, password= and domain= lines",
+    );
+    expect(await host.installation.read("mount-calls")).toBeUndefined();
+  });
+});
+
+describe("restore --plan: the mount", () => {
+  it("refuses a share mounted without encryption required or writable, and unmounts it", async () => {
+    for (const settings of [
+      "export MOUNT_SUPER=ro,vers=3.1.1,cache=strict,username=backup",
+      "export MOUNT_OPTIONS=rw,nosuid,nodev,noexec,relatime",
+      "export MOUNT_SUPER=ro,vers=2.1,seal",
+    ]) {
+      const host = await prepared([{ run: OLDER }]);
+      const result = await restore(host, { settings });
+      expect(result.code, settings).toBe(1);
+      expect(result.output).toContain(
+        "the backup share was not mounted read-only with SMB 3 encryption required by the client, so it was refused. Nothing was read.",
+      );
+      expect(await host.installation.read("terminal")).toBeUndefined();
+      await unmounted(host.installation);
+    }
+  });
+
+  it("says why a mount failed, and leaves no mount point", async () => {
+    const host = await prepared([{ run: OLDER }]);
+    const result = await restore(host, { settings: "export MOUNT_FAIL=1" });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the backup share could not be mounted read-only. Check RESTORE_SHARE, the account in RESTORE_SHARE_CREDENTIALS",
+    );
+    await unmounted(host.installation);
+  });
+
+  it("unmounts first what an interrupted restore left, and never mounts over files or another mount", async () => {
+    const host = await prepared([{ run: OLDER }]);
+    const work = host.installation.work;
+    const point = path.join(work, "state-root", ".restore", "restored");
+    await mkdir(point, { recursive: true });
+    const left = `400 25 0:80 / ${point} ro,relatime - cifs ${SHARE} ro,vers=3.1.1,seal\n`;
+    await writeFile(
+      path.join(work, "mountinfo"),
+      `${(await host.installation.read("mountinfo")) ?? ""}${left}`,
+    );
+    let result = await restore(host);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `The share is still mounted, read-only, at ${point} by a restore that was interrupted; it is unmounted first.`,
+    );
+    expect(await host.installation.lines("umount-calls")).toEqual([`-- ${point}`, `-- ${point}`]);
+    await unmounted(host.installation);
+
+    await mkdir(point, { recursive: true });
+    const other = `401 25 0:81 / ${point} rw,relatime - ext4 /dev/sdb1 rw\n`;
+    const before = `${(await host.installation.read("mountinfo")) ?? ""}${other}`;
+    await writeFile(path.join(work, "mountinfo"), before);
+    result = await restore(host);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `something the restore did not mount is mounted at ${point}; it was left mounted, and nothing was read.`,
+    );
+    expect(await host.installation.read("mountinfo")).toBe(before);
+    await writeFile(path.join(work, "mountinfo"), before.replace(other, ""));
+    await writeFile(path.join(point, "left-behind"), "x\n");
+    result = await restore(host);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`${point} holds files while nothing is mounted there`);
+    expect(await readdir(point)).toEqual(["left-behind"]);
+  });
+
+  it("says so when the share cannot be unmounted at the end", async () => {
+    const host = await prepared([{ run: OLDER }]);
+    const result = await restore(host, { settings: "export UMOUNT_FAIL=1" });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`Restore plan: run ${OLDER}`);
+    expect(result.output).toContain(
+      `the backup share could not be unmounted from ${host.installation.work}/state-root/.restore/restored: unmount it`,
+    );
+  });
+});
