@@ -633,9 +633,13 @@ describe.sequential("audit restores onto real clusters (ADR 0080 slice 3, plan t
           url: process.env.DATABASE_URL,
           directory: process.env.EKKLESIA_AUDIT_DIR,
           publicKey: process.env.EKKLESIA_AUDIT_PUBLIC_KEY_FILE,
+          environment: process.env.NODE_ENV,
           exitCode: process.exitCode,
         };
         process.env.DATABASE_URL = url;
+        // This harness's disposable cluster has no TLS: the development transport, as every other
+        // command the integration suite runs against it.
+        process.env.NODE_ENV = "development";
         delete process.env.EKKLESIA_AUDIT_DIR;
         delete process.env.EKKLESIA_AUDIT_PUBLIC_KEY_FILE;
         let exitCode: typeof process.exitCode;
@@ -655,6 +659,7 @@ describe.sequential("audit restores onto real clusters (ADR 0080 slice 3, plan t
             ["DATABASE_URL", saved.url],
             ["EKKLESIA_AUDIT_DIR", saved.directory],
             ["EKKLESIA_AUDIT_PUBLIC_KEY_FILE", saved.publicKey],
+            ["NODE_ENV", saved.environment],
           ] as const) {
             if (value === undefined) {
               delete process.env[name];
