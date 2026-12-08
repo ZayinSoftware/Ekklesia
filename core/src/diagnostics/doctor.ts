@@ -170,6 +170,7 @@ import {
   skippedPermissionReviewCheck,
   unreadablePermissionReviewCheck,
 } from "./permission-review-check.js";
+import { type RemoteProxyCheckId, remoteProxyCheck } from "./remote-proxy-check.js";
 import {
   moduleInventoryCheck,
   type SecurityAuditCheckId,
@@ -208,6 +209,7 @@ export type DoctorCheckId =
   | "security.encryption"
   | StorageEncryptionCheckId
   | BackupStorageCheckId
+  | RemoteProxyCheckId
   | SecurityAuditCheckId
   | EventLogCheckId
   | AccountIdentifierCheckId
@@ -2291,18 +2293,23 @@ export async function diagnoseEkklesia(
 
   // The installer's last recorded inspection of the host's storage (ADR 0102 §16) and of the backup
   // destination (ADR 0103 §3): read from its report, never measured here, since this process can't
-  // see the host's block devices or mounts. The report is read once, for both.
+  // see the host's block devices or mounts. The report is read once, for every check it feeds.
+  // The listener for proxies on other machines (ADR 0114 §3) comes from the same report: the
+  // installer's last comparison, never made here.
   let storageEncryption: DoctorCheck;
   let backupStorage: DoctorCheck;
+  let remoteProxy: DoctorCheck;
   try {
     const reading = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
       options.installationReportFile,
     );
     storageEncryption = storageEncryptionCheck(reading);
     backupStorage = backupStorageCheck(reading);
+    remoteProxy = remoteProxyCheck(reading);
   } catch {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
+    remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
   }
 
   return publishReport([
@@ -2332,6 +2339,7 @@ export async function diagnoseEkklesia(
     encryptionActivationCheck(),
     storageEncryption,
     backupStorage,
+    remoteProxy,
     ...auditChecks,
     inventoryCheck,
     ...eventChecks,
