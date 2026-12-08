@@ -1140,8 +1140,9 @@ A `takeover` restore makes a verified backup run the live installation on this h
 migration or the loss of the old host (ADR 0102 §15). It runs the proof's steps, with these
 differences, and then `install` takes it over.
 
-- **The old host fenced first.** Before anything is made, the restore lists what fencing is, and you
-  confirm it by typing the instance's name: the share account's password changed on the storage
+- **The old host fenced first.** When the old host is reachable, fence it there (below, *Fencing the
+  old host*). Before anything is made, the restore lists what fencing is, and you confirm it by typing
+  the instance's name: the share account's password changed on the storage
   server (and `RESTORE_SHARE_CREDENTIALS` holding the new one), every connection the old host holds to
   the share ended there, the old host cut off from the network or stopped, and nothing of the
   installation served by it (its DNS name, tunnel connector or ingress gone or moved). The installer
@@ -1173,6 +1174,33 @@ differences, and then `install` takes it over.
 sudo deploy/ekklesia-install restore --mode takeover --answers restore.env
 sudo deploy/ekklesia-install install --answers answers.env
 ```
+
+#### Fencing the old host
+
+`fence` stops an installation on its old host for good, once another host is, or is about to become,
+the live installation (ADR 0102 §15). Run it on the old host before the takeover, after you type the
+instance's name (`--confirm <name>` in a script):
+
+```sh
+sudo deploy/ekklesia-install fence --answers answers.env
+```
+
+- **It records the fence first.** From then on, `install`, `configure`, `backup`, `maintenance` and
+  `tunnel-provision` refuse the instance, so nothing starts again what the fence stops.
+- **Then, in order,** it closes the tunnel's path (for `PROXY=tunnel`), removes the nightly
+  maintenance's and the anchors' timers, stops every container of the installation and of its backup
+  service, and unmounts the backup share and removes its unit.
+- **Nothing is removed.** The containers, their volumes, configuration and logs stay, for an
+  investigation. Nothing on the share is touched, and Cloudflare and the share's server are never
+  contacted.
+- **Change the share account's password on the share's server next,** and end the connections the old
+  one opened. That is what keeps a copy of the old password out.
+- **Interrupted, run it again.** It finishes the fence without asking again, and a second run on a
+  fenced instance confirms that nothing of it runs. `status` shows the fence.
+- **There is no undo.** A fenced instance comes back only by a restore. `discard` still removes it,
+  under its own rules (below): an instance with a backup is never discarded.
+- **An old host you can't reach** is cut off at the network instead: block its switch port or address.
+  If it ever comes back, fence it off the network before you reconnect it.
 
 #### Discard
 

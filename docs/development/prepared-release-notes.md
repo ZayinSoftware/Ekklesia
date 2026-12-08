@@ -5,6 +5,18 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Fencing the old host (ADR 0102 §15, slice S12-3a)
+
+**For operators:** `ekklesia-install fence --answers <file>` is new. It stops an installation on its
+old host for good, before a takeover makes another host the live installation: it records the fence,
+closes the tunnel's path, removes the backup and anchors timers, stops every container (removing
+none), and unmounts the backup share. From then on `install`, `configure`, `backup`, `maintenance` and
+`tunnel-provision` refuse the instance, and `status` shows the fence. There is no undo: the instance
+comes back only by a restore. Change the share account's password on the share's server afterwards
+(deploy/README.md, "Fencing the old host").
+
+No migration, and no API, permission, or module contract changes.
+
 ## A takeover restore, taken over by install, its backups continuing (ADR 0102 §15, slices S8-4b1 and S8-4b2)
 
 **For operators:** `ekklesia-install restore --mode takeover --answers <file>` is now in this release:

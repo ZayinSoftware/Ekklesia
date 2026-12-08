@@ -143,6 +143,7 @@ usage() {
 Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
+       ekklesia-install fence   [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install configure [--answers FILE] [--instance NAME] --password-breach-check VALUE
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID
                         --by NAME --how TEXT [--replace]
@@ -2717,6 +2718,7 @@ command_tunnel_remove() {
 command_tunnel_provision() {
   local given generation output binding
   tunnel_command_setup
+  refuse_fenced_instance
   [[ -n "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]] ||
     die "tunnel-provision needs ${TUNNEL_TOKEN_ANSWER} in the answers: the file holding the token to connect. Nothing was changed."
   answer "$TUNNEL_TOKEN_ANSWER" ""
@@ -6964,6 +6966,7 @@ maintenance_due() {
     say "Instance ${instance} is busy (another run of the installer holds its lock); the next tick tries again."
     return 0
   fi
+  refuse_fenced_instance
   backup_configured && [[ -f "$(backup_schedule_file)" ]] || return 0
   # Each called plainly: inside an `if` or `||`, bash would ignore errexit for all they call.
   resume_interrupted
@@ -7947,6 +7950,7 @@ command_backup() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   take_lock
+  refuse_fenced_instance
   # Called plainly: a quiesced run that was interrupted left the writers it stopped for this run.
   resume_interrupted
   ((resume_failed == 0)) || die "what the interrupted quiesced backup stopped did not start again; nothing else was done."
@@ -8319,6 +8323,7 @@ command_maintenance_prune() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   take_lock
+  refuse_fenced_instance
   backup_configured && backups_set_up ||
     die "backups are not set up for instance ${instance}, so there is nothing to prune."
   answers[BACKUP_SHARE]="$(recorded_backup share)"
@@ -8583,6 +8588,7 @@ command_maintenance_anchors() {
     say "The off-host anchors are being copied by another run; the next tick tries again."
     return 0
   fi
+  refuse_fenced_instance
   # Nothing to do until the anchors repository is made (the backup-repositories step).
   backup_configured && [[ -f "$(backup_repositories_file)" && -f "$(backup_credentials anchors)/key" ]] || return 0
   set +e
@@ -10211,6 +10217,7 @@ command_install() {
   take_lock
   set_installation_id "$(installation_id)"
   refuse_restored_instance install
+  refuse_fenced_instance
   preflight
   # The composition is resolved and verified, and compared with the recorded one, before anything is
   # made: a refusal here leaves no directory, volume, network, image or builder behind.
@@ -10368,6 +10375,10 @@ command_status() {
   say "Steps done:   ${done_steps:- none}"
   say "Steps to do:  ${pending_steps:- none}"
   [[ ! -f "$(restore_record_file)" ]] || restore_status
+  case "$(recorded_fence state)" in
+  fenced) say "Fenced:        since $(recorded_fence at): nothing of it runs, ticks or holds the backup share here; only a restore brings it back" ;;
+  fencing) say "Fenced:        INTERRUPTED at $(recorded_fence at): run ekklesia-install fence again to finish it" ;;
+  esac
   say "Breach check:  $(recorded_first_use password-breach-check || true) (change it with: ekklesia-install configure --password-breach-check <value>)"
   say "Compose:       docker compose ${compose_args[*]}"
   [[ "$(recorded_network proxy)" != tunnel ]] || say "Tunnel:        $(tunnel_status_words)"
@@ -10580,6 +10591,107 @@ command_discard() {
   ((discarded_tunnel == 0)) || say_cloudflare_untouched
 }
 
+# --- Command: fence (ADR 0102 §15; slice S12) -------------------------------------------------------
+# The old host's side of a planned migration, a disaster recovery whose old host is reachable, and a
+# compromise recovery: once another host is, or is about to become, the live installation, nothing of
+# this one may run, tick, or hold the backup share. In order:
+#   1. the record (`<STATE_ROOT>/<instance>/fenced`, state=fencing), first: from then on install,
+#      configure, backup, maintenance and tunnel-provision refuse the instance, so nothing starts again
+#      what the steps below stop, and an interrupted fence still holds;
+#   2. the tunnel's path closed, when it has one (close_tunnel): every connection through it ends;
+#   3. the nightly maintenance's and the anchors' timers removed: no tick starts a backup or a copy;
+#   4. every container of the installation's project, and of its backup service's, stopped. None is
+#      removed: their volumes, configuration and logs stay, for an investigation, and for discard;
+#   5. the backup share unmounted, and its unit removed. Nothing on the share is touched;
+#   6. the record completed (state=fenced).
+# It holds the instance's lock and the anchors' lock throughout, so a backup or a copy under way ends
+# first. Run again, it does every step again: it finishes an interrupted fence, and confirms a finished
+# one. It has no undo (S12's reading): the instance comes back only by a restore, and discard removes it
+# under ADR 0102 §5's rules. It never contacts Cloudflare or the share's server. The share account's
+# password is changed there by the maintainer (§15), which is what keeps a copy of the old one out.
+
+fenced_file() { printf '%s/fenced' "$state_directory"; }
+recorded_fence() { marker_get "$(fenced_file)" "$1"; }
+
+# refuse_fenced_instance: what would start, change or back up a fenced instance refuses it, before
+# anything is done. Called with the instance's lock (or the anchors' lock) held, so a fence under way is
+# seen.
+refuse_fenced_instance() {
+  [[ -f "$(fenced_file)" ]] || return 0
+  die "instance ${instance} is fenced (since $(recorded_fence at)): another host is, or is becoming, the live installation, so nothing of it runs, ticks or holds the backup share here (ADR 0102 §15). This command would start or change it; nothing was changed. It comes back only by a restore; discard removes it."
+}
+
+# fence_stop_project <project> <what>: every running container of a Compose project, stopped, never
+# removed. Docker keeps a stopped container stopped across its own restart (`unless-stopped`).
+fence_stop_project() {
+  local ids id
+  ids="$(docker ps --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=$1")" ||
+    die "Docker could not list ${2}'s containers. The fence is recorded; run ekklesia-install fence again to finish it."
+  for id in $ids; do
+    docker stop --time 60 "$id" >/dev/null ||
+      die "a container of ${2} (${id:0:12}) could not be stopped. The fence is recorded; run ekklesia-install fence again to finish it."
+  done
+  ids="$(docker ps --quiet --filter "label=${COMPOSE_PROJECT_LABEL}=$1")" ||
+    die "Docker could not list ${2}'s containers. The fence is recorded; run ekklesia-install fence again to finish it."
+  [[ -z "$ids" ]] ||
+    die "${2} still runs a container. The fence is recorded; run ekklesia-install fence again to finish it."
+}
+
+command_fence() {
+  local at
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  add_ingress_overlay
+  add_backup_overlay
+  add_isolation_overlay
+  refuse_foreign_resources
+  case "$(recorded_fence state)" in
+  fenced) say "Instance ${instance} was fenced at $(recorded_fence at). Fencing it again, to confirm nothing of it runs:" ;;
+  fencing) say "Instance ${instance}'s fence, begun at $(recorded_fence at), was interrupted. Finishing it:" ;;
+  *)
+    confirm_instance "This stops instance ${instance} on this host for good: its services, its tunnel, its timers and its backup share, because another host is, or is about to become, the live installation. Only a restore brings it back"
+    printf 'state=fencing\nat=%s\n' "$(now_moment)" | write_file "$(fenced_file)" 600 root:root
+    say "Fencing instance ${instance} (installation ${install_id}):"
+    ;;
+  esac
+  at="$(recorded_fence at)"
+  fault_point fence recorded
+  # A copy of the anchors under way ends first; none starts while the fence runs, and none after it.
+  take_anchors_lock
+  if [[ "$(recorded_network proxy)" == tunnel ]]; then
+    answers[TUNNEL]="$(recorded_network tunnel)"
+    close_tunnel
+  fi
+  fault_point fence tunnel
+  if command -v systemctl >/dev/null 2>&1; then
+    remove_maintenance_units
+    say "    The nightly maintenance's and the anchors' timers are removed."
+  fi
+  fault_point fence timers
+  compose stop --timeout 60 >/dev/null 2>&1 || true
+  fence_stop_project "$project" "the installation"
+  fence_stop_project "$(backup_project)" "the backup service"
+  say "    Every service is stopped, the backup service's too. Their data, configuration and logs stay."
+  fault_point fence services
+  if [[ -n "$(recorded_backup unit)" ]]; then
+    remove_backup_mount "$(recorded_backup unit)"
+    say "    The backup share is unmounted, and its unit removed. Nothing on the share was changed."
+  fi
+  fault_point fence share
+  printf 'state=fenced\nat=%s\ncompleted=%s\n' "$at" "$(now_moment)" | write_file "$(fenced_file)" 600 root:root
+  release_anchors_lock
+  say "Fenced: nothing of instance ${instance} runs, ticks or holds the backup share on this host."
+  say "Next, on the share's server: change the share account's password, and end the connections the old"
+  say "one opened (ADR 0102 §15). The new host mounts the share with the new password."
+  if [[ "$(recorded_network proxy)" == tunnel ]]; then
+    say "The tunnel's token stays stored on this host, unused. Rotate it in Cloudflare if this host is not"
+    say "trusted (deploy/README.md, \"An existing Cloudflare Tunnel\")."
+  fi
+}
+
 # confirm storage-encryption: records, replaces or revokes the operator's independent verification of
 # one location's encryption (ADR 0102 §16, ADR 0103 §3; deploy/README.md, "Storage encryption"), such
 # as encryption at rest a hypervisor or a self-encrypting drive provides, which the host cannot see.
@@ -10780,6 +10892,7 @@ command_configure() {
   [[ -n "$install_id" && -f "$(first_use_file)" ]] ||
     die "instance ${instance} has no installation under ${etc_root} to configure."
   refuse_restored_instance
+  refuse_fenced_instance
   add_ingress_overlay
   add_backup_overlay
   # The installer's own safeguards, before anything is changed: both directories this installation's,
@@ -10848,7 +10961,8 @@ main() {
     subject="$1"
     shift
     ;;
-  upgrade | rollback | fence | rotate | keys)
+  fence) ;;
+  upgrade | rollback | rotate | keys)
     printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
     exit 64
     ;;
@@ -10884,7 +10998,7 @@ main() {
       shift
       ;;
     --confirm)
-      [[ "$command" == discard || "$command" == tunnel-remove || "$command" == tunnel-provision ]] && [[ $# -ge 2 ]] || usage
+      [[ "$command" == discard || "$command" == fence || "$command" == tunnel-remove || "$command" == tunnel-provision ]] && [[ $# -ge 2 ]] || usage
       confirm_name="$2"
       shift
       ;;
@@ -10958,6 +11072,7 @@ main() {
   install) command_install ;;
   status) command_status ;;
   discard) command_discard ;;
+  fence) command_fence ;;
   configure) command_configure ;;
   confirm) command_confirm ;;
   backup) command_backup ;;

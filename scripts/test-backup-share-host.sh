@@ -87,8 +87,10 @@
 #      without a key; Doctor reports READY; it is recorded as proved, and R, R′, K and the key reach
 #      no output or file of B. It is never restored twice, nor installed; and discard removes it,
 #      Accounts and all, leaving the installation it was taken from untouched.
-#  15. a takeover (ADR 0102 §15, slices S8-4b and S8-4b2), as disaster recovery: the old installation's
-#      services stopped and the share's password changed, the old one refused; then the real
+#  15. a takeover (ADR 0102 §15, slices S8-4b, S8-4b2 and S12-3), as disaster recovery: the real
+#      `fence` stops the old installation for good (every service and its backup service stopped, not
+#      removed; its timers removed; the share unmounted and its unit removed; backup and the anchors
+#      tick then refused) and the share's password is changed, the old one refused; then the real
 #      `restore --mode takeover`, its fencing confirmed, makes the run a new instance on another host's
 #      roots with the live signing key, checked against the anchors and verified, still isolated; and the
 #      real `install` takes it over: it leaves isolation, its backups continue in the run's repositories
@@ -479,8 +481,14 @@ pass "a re-run verifies the recovery keys again, and discard refuses an instance
 # 7. A whole run (ADR 0102 §11, slice S6b). The installation's own PostgreSQL and object storage, made
 # by the installer's own steps with an image built from this commit, then `ekklesia-install backup`
 # itself, through the backup service on the encrypted share; and what it wrote, read back with R alone.
+# Labelled as an install run's image step labels A's image, so that the installer's safeguards (fence's
+# among them, section 15) find it this installation's.
 ekklesia_image="ekklesia-service:development-0f3c2a1b"
 DOCKER_BUILDKIT=1 docker build --quiet --file "$repository_root/deploy/Dockerfile" --label org.ekklesia.test=backup-share \
+  --label "org.ekklesia.install.id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b" \
+  --label org.ekklesia.install.instance=service --label org.ekklesia.install.project=ekklesia-service \
+  --label org.ekklesia.build=development --label org.opencontainers.image.version= \
+  --label "org.opencontainers.image.revision=$(git -c safe.directory="$repository_root" -C "$repository_root" rev-parse HEAD)" \
   --tag "$ekklesia_image" "$repository_root" >/dev/null || fail "the image could not be built from this commit."
 # What the directories step writes on a new instance; the sections above made these directories bare.
 chmod 700 "$work/etc/service"
@@ -1208,27 +1216,51 @@ output="$(bash "$installer" discard --answers "$work/restore.answers" --confirm 
   fail "discarding the proof restore touched A."
 pass "a proof restore is never restored again or installed; discard removes it, its data and Accounts, and leaves A untouched"
 
-# Removing the service and the mount leaves the repositories on the share.
-for instance in other service; do
-  installer "$instance" //127.0.0.1/backups 'remove_backup_service && remove_backup_mount "$(recorded_backup unit)"' >/dev/null 2>&1 ||
-    fail "instance ${instance}'s backup service or mount could not be removed."
-done
-[[ -z "$(docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-service_backup)" ]] ||
+# Removing the service and the mount leaves the repositories on the share. A's are section 15's fence's.
+installer other //127.0.0.1/backups 'remove_backup_service && remove_backup_mount "$(recorded_backup unit)"' >/dev/null 2>&1 ||
+  fail "instance other's backup service or mount could not be removed."
+[[ -z "$(docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-other_backup)" ]] ||
   fail "the backup service's containers remain."
 docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server/ekklesia/config ||
   fail "removing the service changed the share's repositories."
 pass "removing the backup service and the mount leaves the repositories on the share"
 
-# 15. A takeover (ADR 0102 §15; slices S8-4b and S8-4b2), as disaster recovery. The old host (A) is
-# fenced: its services stopped, and the share account's password changed on the share's server, with no
-# connection of the old one left. Section 10's quiesced run then becomes instance `taken` (C) on another
+# 15. A takeover (ADR 0102 §15; slices S8-4b, S8-4b2 and S12-3), as disaster recovery. The old host (A)
+# is fenced by the real command: every container of its own and of its backup service stopped, never
+# removed; its timers removed; its share unmounted and the unit removed; backup and the anchors tick then
+# refused. The share account's password is then changed on the share's server, with no connection of the
+# old one left. Section 10's quiesced run then becomes instance `taken` (C) on another
 # host, its own configuration and state roots, by the real commands: `restore --mode takeover` (the
 # fencing confirmed, R, R′, K and the signing key's line typed) checks it against every anchors copy,
 # restores the live signing key and starts it isolated, verified; then `install` takes it over. It leaves
 # isolation, and its backups continue in the run's repositories: this host's new keys added with R and
 # R′, typed; K proved; records 1 and 2 made again with the same keys and this host's new passwords.
-installer service later "${installation}; compose stop" >/dev/null 2>&1 || fail "the old host's services could not be stopped."
-[[ -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service)" ]] || fail "the old host still runs a service."
+# A's 15-minute tick may hold its lock for a moment: fence then refuses at once, and is run again.
+for attempt in 1 2 3; do
+  output="$(bash "$installer" fence --answers "$work/service.answers" --confirm service 2>&1)" && break
+  [[ "$output" == *"holds instance service's lock"* && "$attempt" -lt 3 ]] || fail "the old host could not be fenced: ${output}"
+  sleep 5
+done
+[[ "$output" == *"Fenced: nothing of instance service runs, ticks or holds the backup share on this host."* ]] ||
+  fail "fence did not say the old host is fenced: ${output}"
+for fenced_project in ekklesia-service ekklesia-service_backup; do
+  [[ -z "$(docker ps --quiet --filter "label=com.docker.compose.project=${fenced_project}")" ]] ||
+    fail "the old host still runs a container of ${fenced_project}."
+done
+[[ -n "$(docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-service --filter label=com.docker.compose.service=postgres)" ]] ||
+  fail "the fence removed the old host's database container; it only stops it."
+for unit in "${maintenance}" "${anchors_unit}"; do
+  [[ ! -e "/etc/systemd/system/${unit}.timer" && ! -e "/etc/systemd/system/${unit}.service" ]] &&
+    ! systemctl is-active --quiet "${unit}.timer" || fail "the old host's ${unit}.timer still ticks."
+done
+[[ -z "$(findmnt -rn -o TARGET | grep -Fx -- "$work/ekklesia-backup-share/.backup/service" || true)" &&
+  ! -e "$work/ekklesia-backup-share/.backup/service" ]] || fail "the old host still holds the share's mount point."
+grep -qx 'state=fenced' "$work/ekklesia-backup-share/service/fenced" || fail "the old host is not recorded as fenced."
+for command in backup "maintenance anchors"; do
+  # shellcheck disable=SC2086
+  output="$(bash "$installer" $command --answers "$work/service.answers" 2>&1)" && fail "${command} ran on the fenced old host."
+  [[ "$output" == *"instance service is fenced (since "* ]] || fail "${command} did not refuse the fenced old host: ${output}"
+done
 new_password="$(openssl rand -hex 24)"
 printf '%s\n%s\n' "$new_password" "$new_password" | docker exec -i "${servers[0]}" smbpasswd -s backup >/dev/null ||
   fail "the share account's password could not be changed."
@@ -1239,7 +1271,7 @@ if mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,cr
   umount -- "$work/read-only"
   fail "the old password still opens the share."
 fi
-pass "the old host is fenced: its services stopped, the share's password changed, and the old one refused"
+pass "fence stops the old host for good (every container stopped, none removed; timers removed; the share unmounted; backup and the anchors tick refused), and the share's password is changed, the old one refused"
 
 taken_root="$work/new-host"
 install -d -m 755 "$taken_root/etc" "$taken_root/state"
