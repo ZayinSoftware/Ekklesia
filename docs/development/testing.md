@@ -1758,8 +1758,14 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
   command the workflow runs, whatever its variables, with the pinned verifier), what the gate's
   verifier requires of a module release before it reads the range from the package's own manifest
-  (`tests/release-module-verifier.test.ts`), an `unavailable` record refused until the
-  tooling can verify authorizations, no credential sent off GitHub's API hosts, and the workflow's
+  (`tests/release-module-verifier.test.ts`), an `unavailable` record resolving its version
+  only once main's bundle verifies over the release manifest main keeps beside it at the digest the
+  line names (never read from the kept copy or a draft, and refused when missing or altered), its
+  packages on npm are the authorized ones and no release was published for it, and then refused by
+  `plan` and `finalize` and abandoned by deleting the draft alone, a version signed but never kept
+  still resolved once that draft, its only other copy, is deleted (ADR 0116) (the pinned verifier is
+  stood in for here, and proved by `pnpm test:release-authorization`), no credential sent off
+  GitHub's API hosts, and the workflow's
   own guarantees (manual start only, read-only `prepare` and `verify`, no job with write access to
   contents of its own, `attestations: write` and the pinned `actions/attest` only in `authorize`,
   which signs only when no authorization exists and verifies what it hands on with the pinned

@@ -2,10 +2,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { AuthorizationError } from "../deploy/scripts/release-authorization.mjs";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
 import {
   type Actors,
   AUTHORIZATION_BUNDLE,
+  type AuthorizationVerifier,
   abandonRelease,
   artifactProblems,
   authorizationDecision,
@@ -48,6 +50,9 @@ import {
   ReleaseRefusal,
   type ReleaseState,
   readKeptCopy,
+  readRegistry,
+  recordedAuthorizationPath,
+  recordedManifestPath,
   recordRelease,
   releaseAuthorizationStatement,
   releaseCommitProblems,
@@ -60,6 +65,7 @@ import {
   tagsProblem,
   trustedEvidenceSha256,
   UNFINISHED_RELEASES_FILE,
+  unavailableProblems,
   unfinishedReleasesFromFile,
 } from "../scripts/release.ts";
 import {
@@ -171,9 +177,14 @@ async function advanceMain(file: string, title: string, options: { ci?: boolean 
 }
 
 /** The maintainer's record (ADR 0108 §20) lands on main through a reviewed change, with green CI. */
-async function recordOnMain(text: string): Promise<string> {
+async function recordOnMain(text: string, files: Record<string, Uint8Array> = {}): Promise<string> {
   await writeFile(path.join(repository.checkout, UNFINISHED_RELEASES_FILE), text);
   await runGit(repository.checkout, ["add", UNFINISHED_RELEASES_FILE]);
+  for (const [file, bytes] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(repository.checkout, file)), { recursive: true });
+    await writeFile(path.join(repository.checkout, file), bytes);
+    await runGit(repository.checkout, ["add", file]);
+  }
   await runGit(repository.checkout, [
     "commit",
     "--quiet",
@@ -828,28 +839,36 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
     ]);
   });
 
-  it("refuses an unavailable record until the tooling can verify the authorization it keeps", () => {
+  it("reads an unavailable record with the release manifest it names, and refuses one without it", () => {
     const { problems, records } = unfinishedReleasesFromFile(
-      `0.2.11 unavailable 2026-12-05 sha256:${"a".repeat(64)} its release was deleted\n0.2.12 abandoned 2026-12-06 defect\n`,
+      `0.2.11 unavailable 2026-12-05 sha256:${"a".repeat(64)} its release was deleted\n0.2.12 abandoned 2026-12-06 defect\n0.2.13 unavailable 2026-12-06 its release was deleted\n0.2.14 unavailable 2026-12-06 sha256:${"A".repeat(64)} x\n`,
     );
-    expect(records.map((record) => record.version)).toEqual(["0.2.12"]);
+    expect(records).toEqual([
+      {
+        date: "2026-12-05",
+        manifestSha256: "a".repeat(64),
+        reason: "its release was deleted",
+        resolution: "unavailable",
+        version: "0.2.11",
+      },
+      { date: "2026-12-06", reason: "defect", resolution: "abandoned", version: "0.2.12" },
+    ]);
     expect(problems).toEqual([
       expect.stringMatching(
-        /records 0\.2\.11 as unavailable\. .*release authorization verifier, which this release tooling does not have yet \(ADR 0108 §20\), so it is refused\./u,
+        /"0\.2\.13 unavailable 2026-12-06 its release was deleted", which is not "<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>"/u,
       ),
+      expect.stringMatching(/"0\.2\.14 unavailable/u),
     ]);
   });
 
-  it("refuses every plan while main records a version unavailable, so a deleted release never lets one through", async () => {
+  it("refuses every plan while main records a version unavailable without its authorization, so a deleted release never lets one through", async () => {
     const main = await recordOnMain(
       `0.2.8 unavailable 2026-12-05 sha256:${"a".repeat(64)} its release was deleted\n`,
     );
-    expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toMatch(
-      /records 0\.2\.8 as unavailable/u,
-    );
-    expect(await refusal(abandonRelease(appEnv(), "0.2.8", ACTORS))).toMatch(
-      /records 0\.2\.8 as unavailable/u,
-    );
+    const missing =
+      /records 0\.2\.8 as unavailable, but main has no \.github\/release-authorizations\/v0\.2\.8\.sigstore\.json/u;
+    expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toMatch(missing);
+    expect(await refusal(abandonRelease(appEnv(), "0.2.8", ACTORS))).toMatch(missing);
   });
 
   it("refuses to plan a version while another is unresolved, whatever the credential and the drafts", async () => {
@@ -2646,6 +2665,321 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
         ),
       ),
     ).toMatch(/The kept provenance-record\.json does not verify the provenance of 0\.2\.11/u);
+  });
+
+  /**
+   * The pinned verifier, as far as these tests stand in for it: the bundle must be an authorization
+   * of the version naming the manifest given. Its signature is proved against signed bundles by
+   * `pnpm test:release-authorization`.
+   */
+  const standInVerifier: AuthorizationVerifier = async ({ bundle, manifest, version }) => {
+    if (claimOf(bundle, version)?.manifestSha256 !== sha256(manifest)) {
+      throw new AuthorizationError("AUTHORIZATION_MISMATCH");
+    }
+    return { manifestSha256: sha256(manifest), version };
+  };
+  const verifying = { authorizationVerifier: standInVerifier };
+
+  /**
+   * 0.2.11 authorized and kept, its run gone, and main recording it unavailable with its bundle and
+   * the release manifest the bundle covers (ADR 0116), or `manifest` in its place (null: none).
+   */
+  async function recordedUnavailable(
+    line?: (digest: string) => string,
+    manifest?: (bytes: Uint8Array) => Uint8Array | null,
+  ) {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    const records = await publishTrain(prepared);
+    const { bundle } = await authorizeAndKeep(prepared, records);
+    const digest = prepared.state.releaseManifest.sha256;
+    const sealed = await readFile(path.join(prepared.out, RELEASE_MANIFEST));
+    const onMain = manifest === undefined ? sealed : manifest(sealed);
+    const main = await recordOnMain(
+      line?.(digest) ?? `0.2.11 unavailable 2026-12-07 sha256:${digest} its assets were lost\n`,
+      {
+        [recordedAuthorizationPath("0.2.11")]: bundle.bytes,
+        ...(onMain === null ? {} : { [recordedManifestPath("0.2.11")]: onMain }),
+      },
+    );
+    return { bundle, main, prepared, records, sealed };
+  }
+
+  it("resolves an authorized version recorded unavailable once its authorization on main verifies (§20)", async () => {
+    const { main, prepared, records } = await recordedUnavailable();
+    // It no longer stops other versions, and is itself spent: no run plans, authorizes or publishes it.
+    const next = await planRelease(env(verifying), input({ sha: main, version: "0.2.12" }));
+    expect(next.version).toBe("0.2.12");
+    expect(await refusal(planRelease(env(verifying), input({ sha: main })))).toMatch(
+      /Version 0\.2\.11 is recorded unavailable \(\.github\/unfinished-releases\.txt\)\. The version is spent/u,
+    );
+    expect(
+      await refusal(
+        finalizeRelease(appEnv(verifying), prepared.state, prepared.out, {
+          actors: ACTORS,
+          authorization: records.authorization,
+          promotionRecord: records.promotion,
+          provenanceRecord: records.provenance,
+          publicationRecord: records.publication,
+          settle: noWait,
+          stagingEvidence: records.staging,
+        }),
+      ),
+    ).toMatch(
+      /records 0\.2\.11 as unavailable: it is spent, and no run authorizes or publishes it/u,
+    );
+
+    // abandon deletes the leftover draft and nothing else: the authorization stays where it is kept.
+    const kept = await readKeptCopy(env(), "0.2.11");
+    const result = await abandonRelease(appEnv(verifying), "0.2.11", ACTORS);
+    expect(result).toEqual({
+      deleted: 1,
+      resolution: "unavailable",
+      stagedSubmissions: [],
+      version: "0.2.11",
+    });
+    expect(draftsFor("v0.2.11")).toEqual([]);
+    expect((await readKeptCopy(env(), "0.2.11"))?.commit).toBe(kept?.commit);
+    for (const entry of prepared.manifest.packages) {
+      expect(bench.registry.packages.get(entry.name)?.deprecated?.["0.2.11"]).toBeUndefined();
+    }
+  });
+
+  it("resolves nothing with an unavailable record its authorization does not verify", async () => {
+    const { main } = await recordedUnavailable();
+    // The pinned verifier refuses the bundle.
+    const refusing: AuthorizationVerifier = async () => {
+      throw new AuthorizationError("AUTHORIZATION_MISMATCH");
+    };
+    const refused = await refusal(
+      planRelease(
+        env({ authorizationVerifier: refusing }),
+        input({ sha: main, version: "0.2.12" }),
+      ),
+    );
+    expect(refused).toMatch(
+      /records 0\.2\.11 as unavailable, but \.github\/release-authorizations\/v0\.2\.11\.sigstore\.json does not verify with the pinned verifier \(AUTHORIZATION_MISMATCH\), so it resolves nothing/u,
+    );
+    expect(
+      await refusal(abandonRelease(appEnv({ authorizationVerifier: refusing }), "0.2.11", ACTORS)),
+    ).toMatch(/does not verify with the pinned verifier/u);
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
+
+  it("resolves nothing with an unavailable record of another release manifest", async () => {
+    const { main } = await recordedUnavailable(
+      () => `0.2.11 unavailable 2026-12-07 sha256:${"e".repeat(64)} its assets were lost\n`,
+    );
+    expect(
+      await refusal(planRelease(env(verifying), input({ sha: main, version: "0.2.12" }))),
+    ).toMatch(
+      /records 0\.2\.11 as unavailable, but \.github\/release-authorizations\/v0\.2\.11\.manifest\.json on main is not the release manifest it names \(sha256:e{64}\), so it resolves nothing/u,
+    );
+  });
+
+  it("resolves nothing while main lacks the authorized release manifest, or holds another (ADR 0116)", async () => {
+    // Missing: the kept copy and the draft still hold it, and are never read in its place.
+    const missing = await recordedUnavailable(undefined, () => null);
+    const message = await refusal(
+      planRelease(env(verifying), input({ sha: missing.main, version: "0.2.12" })),
+    );
+    expect(message).toMatch(
+      /records 0\.2\.11 as unavailable, but main has no \.github\/release-authorizations\/v0\.2\.11\.manifest\.json: add the ekklesia-release-manifest\.json its authorization covers there/u,
+    );
+    expect(await refusal(abandonRelease(appEnv(verifying), "0.2.11", ACTORS))).toMatch(
+      /main has no \.github\/release-authorizations\/v0\.2\.11\.manifest\.json/u,
+    );
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
+
+  it("resolves nothing when the manifest on main was altered, even with its own digest recorded", async () => {
+    const altered = (bytes: Uint8Array) =>
+      Buffer.from(Buffer.from(bytes).toString("utf8").replace('"0.2.11"', '"0.2.11" '));
+    // The record names the authorized manifest, and main holds other bytes.
+    const changed = await recordedUnavailable(undefined, altered);
+    expect(
+      await refusal(planRelease(env(verifying), input({ sha: changed.main, version: "0.2.12" }))),
+    ).toMatch(/v0\.2\.11\.manifest\.json on main is not the release manifest it names/u);
+  });
+
+  it("resolves nothing when the record names the altered manifest, which its authorization does not cover", async () => {
+    let digest = "";
+    const altered = (bytes: Uint8Array) => {
+      const other = Buffer.from(
+        Buffer.from(bytes).toString("utf8").replace('"0.2.11"', '"0.2.11" '),
+      );
+      digest = sha256(other);
+      return other;
+    };
+    const { main } = await recordedUnavailable(
+      () => `0.2.11 unavailable 2026-12-07 sha256:${digest} its assets were lost\n`,
+      altered,
+    );
+    expect(
+      await refusal(planRelease(env(verifying), input({ sha: main, version: "0.2.12" }))),
+    ).toMatch(
+      /v0\.2\.11\.sigstore\.json does not verify with the pinned verifier \(AUTHORIZATION_MISMATCH\), so it resolves nothing/u,
+    );
+  });
+
+  it("recovers a version signed but never kept, whose only manifest was its draft, and still holds once the draft is gone (ADR 0116)", async () => {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    const records = await publishTrain(prepared);
+    // Signed and stored by authorize; the run then stopped before finalize kept anything, and is
+    // too old to re-run. Only the draft holds the release manifest.
+    const { bundle } = await authorize(prepared, records);
+    await storeAttestation(bundle.bytes);
+    expect(await readKeptCopy(env(), "0.2.11")).toBeUndefined();
+    const digest = prepared.state.releaseManifest.sha256;
+    const onDraft = draftsFor("v0.2.11")[0]?.assets.find(
+      (asset) => asset.name === RELEASE_MANIFEST,
+    );
+    expect(onDraft?.digest).toBe(`sha256:${digest}`);
+    // The maintainer records it with the bundle and a copy of that manifest: any copy at the
+    // signed digest is the authorized one.
+    const manifest = await readFile(path.join(prepared.out, RELEASE_MANIFEST));
+    expect(sha256(manifest)).toBe(digest);
+    const main = await recordOnMain(
+      `0.2.11 unavailable 2026-12-07 sha256:${digest} its run is gone and was never kept\n`,
+      {
+        [recordedAuthorizationPath("0.2.11")]: bundle.bytes,
+        [recordedManifestPath("0.2.11")]: manifest,
+      },
+    );
+    // abandon checks the record from main, then deletes the draft: the only other copy.
+    expect(await abandonRelease(appEnv(verifying), "0.2.11", ACTORS)).toEqual({
+      deleted: 1,
+      resolution: "unavailable",
+      stagedSubmissions: [],
+      version: "0.2.11",
+    });
+    expect(draftsFor("v0.2.11")).toEqual([]);
+    // The record still verifies, so the next version plans, and 0.2.11 stays spent.
+    const next = await planRelease(env(verifying), input({ sha: main, version: "0.2.12" }));
+    expect(next.version).toBe("0.2.12");
+    expect(await refusal(planRelease(env(verifying), input({ sha: main })))).toMatch(
+      /Version 0\.2\.11 is recorded unavailable/u,
+    );
+    expect(
+      await unavailableProblems(
+        env(verifying),
+        unfinishedReleasesFromFile(
+          `0.2.11 unavailable 2026-12-07 sha256:${digest} its run is gone and was never kept\n`,
+        ).records,
+        await readRegistry(env()),
+        async (file) =>
+          file === recordedAuthorizationPath("0.2.11")
+            ? bundle.bytes
+            : file === recordedManifestPath("0.2.11")
+              ? manifest
+              : undefined,
+      ),
+    ).toEqual([]);
+  });
+
+  it("resolves nothing, and abandons nothing, while npm lacks a package its authorization names (§20)", async () => {
+    const { main, prepared } = await recordedUnavailable();
+    const [first] = prepared.manifest.packages;
+    const name = first?.name as string;
+    const drafts = draftsFor("v0.2.11");
+    expect(drafts.length).toBeGreaterThan(0);
+    // One authorized package's version gone from npm's record: there is nothing to check it against.
+    const entry = bench.registry.packages.get(name);
+    if (entry === undefined) throw new Error(`${name} is not on the stand-in registry`);
+    const integrity = entry.versions["0.2.11"] as string;
+    delete entry.versions["0.2.11"];
+    const gone = new RegExp(
+      `records 0\\.2\\.11 as unavailable, but ${name.replace("/", "\\/")}@0\\.2\\.11, which its authorization names, is not on npm, so it resolves nothing`,
+      "u",
+    );
+    expect(
+      await refusal(planRelease(env(verifying), input({ sha: main, version: "0.2.12" }))),
+    ).toMatch(gone);
+    expect(await refusal(abandonRelease(appEnv(verifying), "0.2.11", ACTORS))).toMatch(gone);
+    expect(draftsFor("v0.2.11")).toEqual(drafts);
+    // Listed with no sha512: no evidence either.
+    entry.versions["0.2.11"] = "";
+    expect(await refusal(abandonRelease(appEnv(verifying), "0.2.11", ACTORS))).toMatch(
+      /on npm is not the package its authorization names/u,
+    );
+    expect(draftsFor("v0.2.11")).toEqual(drafts);
+    // Its own bytes again: the record resolves the version.
+    entry.versions["0.2.11"] = integrity;
+    expect(
+      (await planRelease(env(verifying), input({ sha: main, version: "0.2.12" }))).version,
+    ).toBe("0.2.12");
+  });
+
+  it("checks an unavailable record against npm and a release someone published", async () => {
+    const { bundle, prepared, sealed } = await recordedUnavailable();
+    const record = unfinishedReleasesFromFile(
+      `0.2.11 unavailable 2026-12-07 sha256:${prepared.state.releaseManifest.sha256} lost\n`,
+    ).records;
+    const readMain = async (file: string) =>
+      file === recordedAuthorizationPath("0.2.11")
+        ? bundle.bytes
+        : file === recordedManifestPath("0.2.11")
+          ? sealed
+          : undefined;
+    const registry = await readRegistry(env());
+    expect(await unavailableProblems(env(verifying), record, registry, readMain)).toEqual([]);
+    // A package on npm with other bytes than the authorization names.
+    const [first] = prepared.manifest.packages;
+    const other = {
+      ...registry,
+      integrity: {
+        ...registry.integrity,
+        [first?.name as string]: { "0.2.11": "sha512-other" },
+      },
+    };
+    expect(await unavailableProblems(env(verifying), record, other, readMain)).toEqual([
+      `.github/unfinished-releases.txt records 0.2.11 as unavailable, but ${first?.name}@0.2.11 on npm is not the package its authorization names.`,
+    ]);
+    // A package whose version npm no longer lists, or lists with no sha512: no evidence, no match.
+    const missing = {
+      ...registry,
+      versions: { ...registry.versions, [first?.name as string]: [] },
+      integrity: { ...registry.integrity, [first?.name as string]: {} },
+    };
+    expect(await unavailableProblems(env(verifying), record, missing, readMain)).toEqual([
+      `.github/unfinished-releases.txt records 0.2.11 as unavailable, but ${first?.name}@0.2.11, which its authorization names, is not on npm, so it resolves nothing.`,
+    ]);
+    const unstated = {
+      ...registry,
+      integrity: { ...registry.integrity, [first?.name as string]: { "0.2.11": "" } },
+    };
+    expect(await unavailableProblems(env(verifying), record, unstated, readMain)).toEqual([
+      `.github/unfinished-releases.txt records 0.2.11 as unavailable, but ${first?.name}@0.2.11 on npm is not the package its authorization names.`,
+    ]);
+    // A release manifest on main whose packages cannot be read checks nothing, so it resolves nothing.
+    const unreadable = async (file: string) =>
+      file === recordedManifestPath("0.2.11") ? new Uint8Array() : readMain(file);
+    expect(
+      (await unavailableProblems(env(verifying), record, registry, unreadable)).length,
+    ).toBeGreaterThan(0);
+    // A published release of the version: looked at before anything runs.
+    const published = {
+      assets: [],
+      draft: false,
+      id: 1,
+      immutable: false,
+      tag_name: "v0.2.11",
+    } as unknown as ReleaseObject;
+    expect(
+      releaseStates({
+        branches: [],
+        earlier: [],
+        records: record,
+        registry,
+        releases: [published],
+        tags: ["0.2.11"],
+      }).problems,
+    ).toEqual([
+      expect.stringMatching(
+        /records 0\.2\.11 as unavailable, but a published release names v0\.2\.11\. No release run made it: look at it/u,
+      ),
+    ]);
   });
 });
 
