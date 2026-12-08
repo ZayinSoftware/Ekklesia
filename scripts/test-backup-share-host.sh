@@ -97,7 +97,9 @@
 #      (this host's new keys added with R and R′, K proved, records 1 and 2 made again with the same keys
 #      and the new passwords, no value in a file, the output or the server's log); its first backup is a
 #      whole run there, its anchors copy a checkpoint signed with the live key, and status names the old
-#      host's keys, left for attended maintenance.
+#      host's keys. The real `maintenance keys` on the new host, with R, R′ and the instance's name
+#      typed (S12-3b), removes them: they then open neither repository, R, R′ and the new host's own
+#      keys still do, status names none, and its backups and anchors go on.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -1391,3 +1393,63 @@ output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)
   "$output" == *"anchors             a key the record does not name: "* ]] ||
   fail "status does not show C's records taken over, or the old host's keys: ${output}"
 pass "C's first backup is a whole run in the run's data repository, its anchors copy a checkpoint signed with the live key, and status names the old host's keys for attended removal"
+
+# The old host's keys, removed at a terminal by the real `maintenance keys` on C (slice S12-3b): R and
+# R′ typed, then the instance's name. A's unattended keys open the repositories until then, and neither
+# afterwards; R, R′ and C's own keys still do, and C's backups and anchors go on.
+old_key() { cat "$work/etc/service/backup/credentials/$1/key"; }
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-new.credentials" ||
+  fail "the share could not be mounted read-only with the new password."
+read_directly "$(old_key data)" church-server/ekklesia cat config >/dev/null &&
+  read_directly "$(old_key anchors)" church-server-anchors/ekklesia cat config >/dev/null ||
+  fail "the old host's keys do not open the repositories before their removal."
+umount -- "$work/read-only"
+# keys_on_new_host: the real `maintenance keys` on C. C's 15-minute tick may hold its lock for a
+# moment: the command then refuses at once, and is run again.
+keys_on_new_host() {
+  local attempt result
+  for attempt in 1 2 3; do
+    result="$(on_new_host maintenance keys --answers "$work/taken-install.answers")" && {
+      printf '%s' "$result"
+      return 0
+    }
+    [[ "$result" == *"holds instance taken's lock"* && "$attempt" -lt 3 ]] || break
+    sleep 5
+  done
+  printf '%s' "$result"
+  return 1
+}
+printf '%s\n' "${values[0]}" "${values[1]}" no >"$work/taken-typed"
+output="$(keys_on_new_host)" && fail "maintenance keys ran without the instance's name."
+[[ "$output" == *"not confirmed; nothing was removed."* && "$output" == *"  data    1 key(s)"* && "$output" == *"  anchors 1 key(s)"* ]] ||
+  fail "maintenance keys did not show the old host's keys and stop: ${output}"
+printf '%s\n' "${values[0]}" "${values[1]}" taken >"$work/taken-typed"
+keys_started="$(date +%s)"
+output="$(keys_on_new_host)" || fail "maintenance keys failed on C: ${output}"
+[[ "$output" == *"Removed 2 key(s) the record did not name: 1 from the data repository and 1 from the anchors repository. R, R′ and this host's own keys remain."* ]] ||
+  fail "maintenance keys did not remove the old host's keys: ${output}"
+grep -qx 'data=1' "$taken_state/backup-keys-status" && grep -qx 'anchors=1' "$taken_state/backup-keys-status" ||
+  fail "the removal is not recorded: $(cat "$taken_state/backup-keys-status")"
+[[ ! -e "$taken_state/backup-keys/work" ]] || fail "maintenance keys left its work directory behind."
+for value in "${values[0]}" "${values[1]}"; do
+  [[ "$output" != *"$value"* ]] || fail "R or R′ reached the output of maintenance keys."
+  ! grep -rqF --exclude-dir=.backup -- "$value" "$taken_root" || fail "R or R′ was written to C's files."
+done
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-new.credentials" ||
+  fail "the share could not be mounted read-only with the new password."
+for old_repository in data:church-server/ekklesia anchors:church-server-anchors/ekklesia; do
+  if read_directly "$(old_key "${old_repository%%:*}")" "${old_repository#*:}" cat config >/dev/null 2>&1; then
+    fail "the old host's ${old_repository%%:*} key still opens its repository."
+  fi
+done
+[[ "$(data key list --json | jq length)" == 2 && "$(anchors key list --json | jq length)" == 2 ]] ||
+  fail "R and R′ do not open their repositories, or a repository has other than its recovery key and C's."
+umount -- "$work/read-only"
+output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
+[[ "$output" != *"a key the record does not name"* && "$output" == *"old keys removed    "*": 1 from data, 1 from anchors, at a terminal"* ]] ||
+  fail "status still names a key the record does not, or does not show the removal: ${output}"
+output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup failed after the old keys' removal: ${output}"
+[[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup did not complete after the old keys' removal: ${output}"
+output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
+  fail "C's anchors tick failed after the old keys' removal: ${output}"
+pass "maintenance keys on C, with R, R′ and the instance's name, removes the old host's keys: they open nothing, and C's backups and anchors go on ($(($(date +%s) - keys_started)) s)"

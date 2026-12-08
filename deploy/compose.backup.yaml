@@ -112,7 +112,9 @@ services:
   # never through the append-only server, with no network at all. `ekklesia-install maintenance prune`
   # gives each run the one repository and a work directory in the instance's data directory as bind
   # mounts, and the recovery key R on standard input, as the operator typed it. No credential file,
-  # no unattended key: what deletes is only ever an operator at a terminal.
+  # no unattended key: what deletes is only ever an operator at a terminal. `maintenance keys` (slice
+  # S12-3b) runs it the same way, on the data and the anchors repository each with its own recovery
+  # key, to remove a key the record does not name (an old host's): the server refuses that too.
   prune:
     <<: *backup-hardening
     image: restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a

@@ -155,6 +155,7 @@ Usage: ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install maintenance due [--answers FILE] [--instance NAME]
        ekklesia-install maintenance prune [--answers FILE] [--instance NAME]
        ekklesia-install maintenance anchors [--answers FILE] [--instance NAME]
+       ekklesia-install maintenance keys [--answers FILE] [--instance NAME]
        ekklesia-install restore --answers FILE --mode proof|takeover|in-place [--run RUN] [--plan]
        ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
@@ -6373,7 +6374,7 @@ backup_adopt() {
       die "the ${repository} repository does not open with this host's key, though it was added; nothing else was changed."
   done
   exec {recovery_terminal}>&-
-  say "    This host's keys are in the repositories run ${run} came from. The old host's keys stay in them until removed in attended maintenance (status lists them)."
+  say "    This host's keys are in the repositories run ${run} came from. The old host's keys stay in them until ekklesia-install maintenance keys removes them, at a terminal, once that host is fenced (status lists them)."
 }
 
 act_backup_repositories() {
@@ -6951,6 +6952,7 @@ command_maintenance() {
   due) maintenance_due ;;
   prune) command_maintenance_prune ;;
   anchors) command_maintenance_anchors ;;
+  keys) command_maintenance_keys ;;
   *) usage ;;
   esac
 }
@@ -7672,7 +7674,7 @@ verify_backup_recovery() {
 # backup_recovery_status: the recovery keys and the signing key's backup, as status shows them, and
 # any key in a repository the record doesn't name.
 backup_recovery_status() {
-  local repository id named own
+  local repository id named own removed
   local -a ids
   [[ -f "$(backup_repositories_file)" ]] || return 0
   if [[ -f "$(backup_recovery_progress_file)" && -z "$(recovery_progress made)" ]]; then
@@ -7699,9 +7701,12 @@ backup_recovery_status() {
     mapfile -t ids <<<"$(repository_keys "$repository")"
     for id in "${ids[@]}"; do
       [[ -n "$id" && "$id" != "$own" && "$named" != *" ${id} "* ]] || continue
-      say "  $(printf '%-19s' "$repository") a key the record does not name: ${id:0:8}. Removing it is attended maintenance."
+      say "  $(printf '%-19s' "$repository") a key the record does not name: ${id:0:8}. Remove it at a terminal: ekklesia-install maintenance keys."
     done
   done
+  removed="$(marker_get "$(backup_keys_status_file)" removed)"
+  [[ -z "$removed" ]] ||
+    say "  old keys removed    ${removed}: $(marker_get "$(backup_keys_status_file)" data) from data, $(marker_get "$(backup_keys_status_file)" anchors) from anchors, at a terminal"
 }
 
 # repository_unattended_key <repository>: the identifier of the key the host holds.
@@ -8234,14 +8239,23 @@ backup_prune_root() { printf '%s/backup-prune' "$state_directory"; }
 backup_prune_status_file() { printf '%s/backup-prune-status' "$state_directory"; }
 backup_data_repository_directory() { printf '%s/%s/ekklesia' "$(backup_data_directory)" "$(backup_computer)"; }
 
+# share_restic <work directory> <key> <repository directory> <restic arguments...>: restic on one
+# repository directly on the share, through the prune service (no network, no credential file), with
+# the key on its standard input; nothing else reaches it.
+share_restic() {
+  local work="$1" value="$2" repository="$3"
+  shift 3
+  printf '%s' "$value" | backup_compose --profile prune run --rm --no-deps -T \
+    --volume "${repository}:/repository" --volume "${work}:/work" \
+    prune --password-file /dev/stdin "$@"
+}
+
 # prune_restic <R> <restic arguments...>: restic on the data repository directly on the share, with R
 # on its standard input; nothing else reaches it.
 prune_restic() {
   local value="$1"
   shift
-  printf '%s' "$value" | backup_compose --profile prune run --rm --no-deps -T \
-    --volume "$(backup_data_repository_directory):/repository" --volume "$(backup_prune_root)/work:/work" \
-    prune --password-file /dev/stdin "$@"
+  share_restic "$(backup_prune_root)/work" "$value" "$(backup_data_repository_directory)" "$@"
 }
 
 # backup_snapshot_lines: restic's `snapshots --json`, on standard input, as `<id> <run> <kind> <part>`
@@ -8447,6 +8461,176 @@ prune_now() {
   say "Pruned: ${#kept[@]} complete run(s) kept, ${#remove[@]} older and ${#incomplete[@]} incomplete removed, and the data repository checked."
 }
 
+# --- Command: maintenance keys (ADR 0102 §15; slice S12-3b) -------------------------------------
+# After a takeover the old host's unattended keys are still in the data and anchors repositories, and
+# whoever holds that host's key files can open them. The append-only REST server never removes a key,
+# so `ekklesia-install maintenance keys` removes them directly on the share, as the prune works: through
+# the prune service (no network, no credential file), with a recovery key the operator types.
+#   - It is attended, at a terminal, with shell tracing off. It takes the instance's lock and the
+#     anchors' lock, so no backup, check, prune or anchors copy runs meanwhile.
+#   - It first reads this host's own unattended keys, through the backup service. Those are never
+#     removed, nor is the recovery key that opens each repository.
+#   - R, then R′, typed from record 1: each must open its repository and be the key this installation
+#     recorded. Neither leaves the subshell's variables, except on restic's standard input.
+#   - Every other key in the two repositories is shown, with when it was added, and removed only once
+#     the instance's name is typed. Then both repositories' keys are read back. It is meant for a host
+#     that is fenced or gone: a running host whose key is removed can no longer back up.
+#   - The keys repository is never given to it: K is its only key.
+#   - The result goes to `<STATE_ROOT>/<instance>/backup-keys-status`, and status shows it.
+
+backup_keys_root() { printf '%s/backup-keys' "$state_directory"; }
+backup_keys_status_file() { printf '%s/backup-keys-status' "$state_directory"; }
+# share_repository_directory <repository>: where it is on the mounted share.
+share_repository_directory() { printf '%s%s' "$(backup_data_directory)" "$(backup_repository_path "$1")"; }
+
+# keys_restic <key> <repository> <restic arguments...>: restic on that repository on the share.
+keys_restic() {
+  local value="$1" repository="$2"
+  shift 2
+  share_restic "$(backup_keys_root)/work" "$value" "$(share_repository_directory "$repository")" "$@"
+}
+
+# key_lines: restic's `key list --json`, on standard input, as `<id> <added>` lines (tab-separated),
+# `-` when restic gives no time; the current key is first, marked `<id> current`. Only the identifier,
+# the current flag and the time are read.
+key_lines() {
+  sed 's/{"current":/\n{"current":/g' | awk '
+    match($0, /"id":"[0-9a-f]+"/) && RLENGTH == 71 {
+      id = substr($0, RSTART + 6, 64); added = "-"
+      if (match($0, /"created":"[^"]*"/)) added = substr($0, RSTART + 11, RLENGTH - 12)
+      gsub(/[^0-9A-Za-z :.+-]/, "?", added)
+      if ($0 ~ /"current":true/) current = current id "\tcurrent\n"
+      else other = other id "\t" added "\n"
+    }
+    END { printf "%s%s", current, other }'
+}
+
+command_maintenance_keys() {
+  local repository directory own status
+  local -A own_keys=()
+  require_root
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  take_lock
+  refuse_fenced_instance
+  backup_configured && backups_set_up ||
+    die "backups are not set up for instance ${instance}, so its repositories have no keys to remove."
+  [[ "$(recorded_recovery anchors-key)" =~ ^[0-9a-f]{64}$ ]] ||
+    die "the recovery record ($(backup_recovery_file)) names no anchors key; nothing was removed."
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  recovery_attended ||
+    die "removing keys is attended: it asks for the recovery keys R and R′ from record 1, which are never kept on this host. Run it at a terminal; nothing was removed."
+  [[ "$-" != *x* ]] ||
+    die "removing keys never runs with shell tracing on (it would write R and R′ to its trace); run it again without it. Nothing was removed."
+  [[ "$(check_backup_transport)" == encrypted ]] ||
+    die "the backup share is not mounted with encryption required; nothing was removed."
+  require_local_docker "A backup share" - "$(backup_mount_point)"
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    directory="$(share_repository_directory "$repository")"
+    [[ -d "$directory" && ! -L "$directory" && -f "$directory/config" ]] ||
+      die "the ${repository} repository is not on the share where it was made (ekklesia-backups$(backup_repository_path "$repository")); nothing was removed."
+  done
+  take_anchors_lock
+  # This host's own keys, before anything is asked: whatever else is removed, these never are.
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    own="$(repository_unattended_key "$repository")"
+    [[ "$own" =~ ^[0-9a-f]{64}$ ]] ||
+      die "this host's own key in the ${repository} repository could not be read through the backup service (is it running?); nothing was removed."
+    own_keys[$repository]="$own"
+  done
+  ensure_directory 700 root:root "$(backup_keys_root)"
+  rm -rf -- "$(backup_keys_root)/work"
+  ensure_directory 700 root:root "$(backup_keys_root)/work"
+  ensure_directory 700 root:root "$(backup_keys_root)/work/cache"
+  ensure_directory 700 root:root "$(backup_keys_root)/work/tmp"
+  exec {recovery_terminal}>"$recovery_terminal_path"
+  # In a subshell of its own, run plainly with errexit on inside it, as the prune's: its work directory
+  # is removed whatever stops it, and R and R′ never leave its variables but for restic's standard input.
+  set +e
+  (
+    set -e
+    keys_now
+  )
+  status=$?
+  set -e
+  exec {recovery_terminal}>&-
+  rm -rf -- "$(backup_keys_root)/work"
+  release_anchors_lock
+  ((status == 0)) || exit 1
+}
+
+# keys_now: inside command_maintenance_keys's subshell, errexit on. own_keys is its caller's.
+keys_now() {
+  local repository name value listed current id added answer left total=0
+  local -A values=() remove=() shown=() names=([data]=R [anchors]=R′)
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    name="${names[$repository]}"
+    value="$(recovery_typed "$(recovery_ask "Type ${name}, the ${repository} repository's recovery key, from record 1 (its groups of five, hyphens optional): ")")"
+    recovery_clear
+    listed="$(keys_restic "$value" "$repository" key list --json 2>/dev/null)" ||
+      die "${name} does not open the ${repository} repository on the share; nothing was removed. Check it against record 1."
+    listed="$(printf '%s' "$listed" | key_lines)"
+    current="$(sed -n 's/^\([0-9a-f]\{64\}\)\tcurrent$/\1/p' <<<"$listed")"
+    [[ -n "$current" && "$current" == "$(recorded_recovery "${repository}-key")" ]] ||
+      die "the key typed opens the ${repository} repository, but it is not ${name} as this installation recorded it; nothing was removed."
+    grep -q "^${own_keys[$repository]}"$'\t' <<<"$listed" ||
+      die "this host's own key is not among the ${repository} repository's keys on the share, so the share is not where this host backs up; nothing was removed."
+    values[$repository]="$value"
+    while IFS=$'\t' read -r id added; do
+      [[ -n "$id" && "$id" != "$current" && "$id" != "${own_keys[$repository]}" ]] || continue
+      remove[$repository]+=" ${id}"
+      shown[$repository]+="            ${id:0:8}, added ${added}"$'\n'
+      total=$((total + 1))
+    done <<<"$listed"
+  done
+  if ((total == 0)); then
+    printf 'checked=%s\ndata=0\nanchors=0\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
+      write_file "$(backup_keys_status_file)" 600 root:root
+    say "Neither repository has a key the record does not name: each holds its recovery key and this host's own. Nothing was removed."
+    return 0
+  fi
+  say "Keys the record does not name, which this host does not use (an old host's, say):"
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    [[ -n "${remove[$repository]-}" ]] || continue
+    # shellcheck disable=SC2206
+    left=(${remove[$repository]})
+    say "  $(printf '%-8s' "$repository")${#left[@]} key(s)"
+    printf '%s' "${shown[$repository]}"
+  done
+  say "Kept: R, R′ and this host's own keys. Remove the others only once the host that holds them is fenced or gone: a running host whose key is removed can no longer back up."
+  answer="$(recovery_ask "To remove them, type the instance's name (${instance}); anything else stops: ")"
+  [[ "$answer" == "$instance" ]] || die "not confirmed; nothing was removed."
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    [[ -n "${remove[$repository]-}" ]] || continue
+    # Every lock left in the repository is stale: both locks are held, and nothing else writes it once
+    # the old host is fenced. restic removes a key only under an exclusive lock.
+    keys_restic "${values[$repository]}" "$repository" unlock --remove-all >/dev/null 2>&1 || true
+    for id in ${remove[$repository]}; do
+      keys_restic "${values[$repository]}" "$repository" key remove "$id" >/dev/null 2>&1 ||
+        die "restic could not remove key ${id:0:8} from the ${repository} repository; run maintenance keys again."
+    done
+  done
+  # Read back: what was removed is gone, and the recovery key and this host's are still there.
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    listed="$(keys_restic "${values[$repository]}" "$repository" key list --json 2>/dev/null)" ||
+      die "the ${repository} repository's keys could not be read back after the removal; run maintenance keys again."
+    listed="$(printf '%s' "$listed" | key_lines | cut -f 1)"
+    for id in ${remove[$repository]-}; do
+      ! grep -qx -- "$id" <<<"$listed" ||
+        die "key ${id:0:8} is still in the ${repository} repository after its removal; run maintenance keys again."
+    done
+    grep -qx -- "$(recorded_recovery "${repository}-key")" <<<"$listed" && grep -qx -- "${own_keys[$repository]}" <<<"$listed" ||
+      die "the ${repository} repository no longer lists its recovery key or this host's own key; run the installer's status and check the repository."
+  done
+  values=()
+  # shellcheck disable=SC2206
+  local -a data=(${remove[data]-}) anchors=(${remove[anchors]-})
+  printf 'removed=%s\ndata=%s\nanchors=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${#data[@]}" "${#anchors[@]}" |
+    write_file "$(backup_keys_status_file)" 600 root:root
+  say "Removed ${total} key(s) the record did not name: ${#data[@]} from the data repository and ${#anchors[@]} from the anchors repository. R, R′ and this host's own keys remain."
+}
+
 # --- Command: maintenance anchors (ADR 0102 §14; decision B4; slice S7) ---------------------------
 # The off-host anchors: the audit worker's signed checkpoint file, copied to the anchors repository
 # (`/<computer>-anchors/ekklesia`) on the backup share, through the backup service, with the anchors
@@ -8454,7 +8638,8 @@ prune_now() {
 # changed since the last copy, one snapshot takes it, with the signing key's public half beside it.
 # The worker makes a checkpoint at most every 15 minutes, and the file keeps its newest 512, so each
 # checkpoint reaches the repository, and again in every later copy. Nothing there is ever removed:
-# the service is append-only, and the prune is never given this repository.
+# the service is append-only, and the prune is never given this repository (maintenance keys is, to
+# remove a key the record does not name, and nothing else).
 #   - The audit directory is mounted read-only into a client that holds only the anchors credential.
 #   - A lock of its own (`<STATE_ROOT>/<instance>/anchors.lock`), never the instance's: a long backup
 #     or an install run never holds the anchors back. A quiesced backup takes it, to copy the
@@ -10957,12 +11142,12 @@ main() {
     ;;
   backup | restore) ;;
   maintenance)
-    [[ "${1-}" =~ ^(due|prune|anchors)$ ]] || usage
+    [[ "${1-}" =~ ^(due|prune|anchors|keys)$ ]] || usage
     subject="$1"
     shift
     ;;
   fence) ;;
-  upgrade | rollback | rotate | keys)
+  upgrade | rollback | rotate)
     printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
     exit 64
     ;;

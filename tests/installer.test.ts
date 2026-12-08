@@ -356,12 +356,19 @@ describe("the account fence (deploy/scripts/account-fence.sh)", () => {
 
 describe("the installer refuses before it needs root", () => {
   it("says a later slice's command is not in this release", async () => {
-    // `fence` is S12-3's (tests/installer-fence.test.ts).
-    for (const command of ["upgrade", "rollback", "rotate", "keys"]) {
+    // `fence` and `maintenance keys` are S12-3's (tests/installer-fence.test.ts,
+    // tests/installer-backup-keys.test.ts); `keys` alone is no command.
+    for (const command of ["upgrade", "rollback", "rotate"]) {
       const result = await run([command]);
       expect(result.code, command).toBe(64);
       expect(result.output).toContain(`'${command}' is not in this release of the installer`);
     }
+    const keys = await run(["keys"]);
+    expect(keys.code).toBe(64);
+    expect(keys.output).toContain(
+      "ekklesia-install maintenance keys [--answers FILE] [--instance NAME]",
+    );
+    expect(keys.output).not.toContain("is not in this release");
   });
 
   it("takes a restore with its mode and answers, and says an in-place restore is not in this release", async () => {

@@ -129,7 +129,7 @@ describe("a takeover's backups", () => {
     expect(result.output).toContain("REPOSITORIES-VERIFIED");
     expect(result.output).toContain("ADOPTED");
     expect(result.output).toContain(
-      `This host's keys are in the repositories run ${RUN} came from. The old host's keys stay in them until removed in attended maintenance (status lists them).`,
+      `This host's keys are in the repositories run ${RUN} came from. The old host's keys stay in them until ekklesia-install maintenance keys removes them, at a terminal, once that host is fenced (status lists them).`,
     );
     // Never made again: the same repositories, recorded, each with the old keys and this host's.
     expect(await installation.exists(`${SHARE_DIRECTORY}/../../../inits`)).toBe(false);
@@ -232,10 +232,10 @@ describe("a takeover's backups", () => {
       `R, R′ and the keys repository taken over with run ${RUN}'s repositories; records made again`,
     );
     expect(status.output).toContain(
-      `data                a key the record does not name: ${data.keys.unattended?.slice(0, 8)}. Removing it is attended maintenance.`,
+      `data                a key the record does not name: ${data.keys.unattended?.slice(0, 8)}. Remove it at a terminal: ekklesia-install maintenance keys.`,
     );
     expect(status.output).toContain(
-      `anchors             a key the record does not name: ${anchors.keys.unattended?.slice(0, 8)}. Removing it is attended maintenance.`,
+      `anchors             a key the record does not name: ${anchors.keys.unattended?.slice(0, 8)}. Remove it at a terminal: ekklesia-install maintenance keys.`,
     );
     // Taken over for good: the next run adopts nothing.
     const again = await installation.run(

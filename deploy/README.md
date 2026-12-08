@@ -1167,8 +1167,8 @@ differences, and then `install` takes it over.
   copies, which hold the same keys. Without a terminal, the install run changes nothing, isolation
   included (or set `BACKUP_SHARE=later` to set backups up later).
 - **The old host's keys** stay in the repositories: `status` lists each as a key the record does not
-  name. Removing them is attended maintenance (a later slice); the share's new password is what keeps
-  the old host out.
+  name. The share's new password is what keeps the old host out until you remove them, at a terminal,
+  once the old host is fenced ([Removing an old host's keys](#removing-an-old-hosts-keys)).
 
 ```sh
 sudo deploy/ekklesia-install restore --mode takeover --answers restore.env
@@ -1201,6 +1201,36 @@ sudo deploy/ekklesia-install fence --answers answers.env
   under its own rules (below): an instance with a backup is never discarded.
 - **An old host you can't reach** is cut off at the network instead: block its switch port or address.
   If it ever comes back, fence it off the network before you reconnect it.
+
+#### Removing an old host's keys
+
+After a takeover, the old host's unattended keys are still in the data and anchors repositories, and
+whoever holds that host's key files could open them. The append-only backup service never removes a
+key, so this, like a prune, is **an operator at a terminal, with the recovery keys** (ADR 0102 §15).
+Run it on the new host once the old one is fenced or gone:
+
+```sh
+sudo deploy/ekklesia-install maintenance keys --instance main
+```
+
+1. **This host's own keys are read first,** through its backup service. They are never removed, nor
+   is the recovery key that opens each repository.
+2. **R, then R′, typed** from record 1: each must open its repository and be the key this
+   installation recorded. The screen is cleared after each. They reach restic on its standard input
+   alone, never an argument, a file, or the output, and the command refuses to run with shell tracing
+   on.
+3. **restic works on the repositories directly,** on the encrypted share, in the prune's container
+   with no network at all. The keys repository is never given to it: K is its only key.
+4. **Every other key is shown,** each with when it was added, and **nothing is removed until you type
+   the instance's name.** Remove them only once the host that holds them is fenced or gone: a running
+   host whose key is removed can no longer back up.
+5. **Both repositories' keys are read back:** what was removed is gone, and R, R′ and this host's own
+   keys are still there.
+
+It takes the instance's lock and the anchors' lock, so no backup, check, prune or anchors copy runs
+meanwhile, and removes any lock an interrupted run left in a repository first. The result goes to
+`<STATE_ROOT>/<instance>/backup-keys-status`, and `status` shows the last removal. With nothing to
+remove, it says so and asks nothing more.
 
 #### Discard
 
