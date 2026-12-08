@@ -10,8 +10,8 @@ import path from "node:path";
  * reads it is then skipped.
  *
  * **One format.** Each part of the installation the installer reports on is one optional section of
- * this report, validated here: `storageEncryption` (S10) now, and backups (S6) and recovery (S7)
- * later. A new section is added to this file, never as a second report.
+ * this report, validated here: `storageEncryption` (S10) and `remoteProxy` (S3a part 2c) now, and
+ * backups (S6) and recovery (S7) later. A new section is added to this file, never as a second report.
  *
  * **Strict.** The report is read whole or not at all: a wrong format or version, anything larger
  * than {@link INSTALLATION_REPORT_MAX_BYTES}, an unknown key, a missing or repeated location, a
@@ -118,9 +118,45 @@ export interface StorageEncryptionSection {
   readonly summary: StorageEncryptionSummary;
 }
 
+/**
+ * A proxy on another machine (ADR 0104 §13, ADR 0114 §3): the installer's last comparison of the
+ * attended source-address check with the configuration as it now is, which Doctor cannot see from
+ * inside its container. Present only for an installation with `PROXY_LISTEN`. No address, interface,
+ * version or certificate is in it.
+ */
+export type RemoteProxyVerification =
+  /** No attended check recorded for the current listener and clients. */
+  | "unverified"
+  /** A networking or security change invalidated the recorded check: the listener is closed. */
+  | "invalidated"
+  /** Docker's version changed since the check: the listener stays open, and the check is due again. */
+  | "revalidate"
+  | "verified"
+  /** The configuration could not be compared: never counted as verified. */
+  | "unknown";
+
+/** Why the listener is held closed whatever else is in order, and what reopens it. */
+export type RemoteProxyHold =
+  | "revocation"
+  | "restore"
+  | "verification"
+  | "invalidated"
+  | "enforcement";
+
+export interface RemoteProxySection {
+  readonly verification: RemoteProxyVerification;
+  readonly listener: "open" | "closed";
+  readonly hold: RemoteProxyHold | null;
+  /** When the installer last compared, RFC 3339 in UTC. */
+  readonly checkedAt: string;
+  /** When the attended check was recorded, if ever. */
+  readonly verifiedAt: string | null;
+}
+
 export interface InstallationReport {
   readonly version: typeof INSTALLATION_REPORT_VERSION;
   readonly storageEncryption?: StorageEncryptionSection | undefined;
+  readonly remoteProxy?: RemoteProxySection | undefined;
 }
 
 /** Why a report could not be used. Each has one fixed sentence in Doctor; none carries the file's
@@ -145,7 +181,8 @@ export type InstallationReportRule =
   | "location-missing"
   | "result"
   | "confirmation"
-  | "summary";
+  | "summary"
+  | "remote-proxy";
 
 export type InstallationReportReading =
   | { readonly kind: "not-configured" }
@@ -338,6 +375,49 @@ function storageEncryptionSection(value: unknown): StorageEncryptionSection {
   });
 }
 
+const REMOTE_PROXY_VERIFICATIONS: readonly RemoteProxyVerification[] = [
+  "unverified",
+  "invalidated",
+  "revalidate",
+  "verified",
+  "unknown",
+];
+const REMOTE_PROXY_HOLDS: readonly RemoteProxyHold[] = [
+  "revocation",
+  "restore",
+  "verification",
+  "invalidated",
+  "enforcement",
+];
+
+function remoteProxySection(value: unknown): RemoteProxySection {
+  const section = exactObject(value, [
+    "verification",
+    "listener",
+    "hold",
+    "checkedAt",
+    "verifiedAt",
+  ]);
+  const verification = oneOf(section.verification, REMOTE_PROXY_VERIFICATIONS, "remote-proxy");
+  const listener = oneOf(section.listener, ["open", "closed"] as const, "remote-proxy");
+  const hold =
+    section.hold === null ? null : oneOf(section.hold, REMOTE_PROXY_HOLDS, "remote-proxy");
+  const checkedAt = timestamp(section.checkedAt);
+  const verifiedAt = section.verifiedAt === null ? null : timestamp(section.verifiedAt);
+  // ADR 0114 §3: open only with a check that holds (or one due again after a Docker version change),
+  // and nothing holding it closed. A report that says otherwise was not written by these rules.
+  if (
+    listener === "open" &&
+    (hold !== null || (verification !== "verified" && verification !== "revalidate"))
+  ) {
+    invalid("remote-proxy");
+  }
+  if ((verification === "verified" || verification === "revalidate") && verifiedAt === null) {
+    invalid("remote-proxy");
+  }
+  return Object.freeze({ checkedAt, hold, listener, verification, verifiedAt });
+}
+
 /**
  * Validates a parsed report. Throws nothing: an unusable report is a reading, with a fixed reason.
  */
@@ -349,7 +429,7 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
     if (value.version !== INSTALLATION_REPORT_VERSION) {
       throw new InvalidReport("unsupported-version");
     }
-    const report = exactObject(value, ["format", "version"], ["storageEncryption"]);
+    const report = exactObject(value, ["format", "version"], ["storageEncryption", "remoteProxy"]);
     return Object.freeze({
       kind: "read",
       report: Object.freeze({
@@ -357,6 +437,9 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
         ...(report.storageEncryption === undefined
           ? {}
           : { storageEncryption: storageEncryptionSection(report.storageEncryption) }),
+        ...(report.remoteProxy === undefined
+          ? {}
+          : { remoteProxy: remoteProxySection(report.remoteProxy) }),
       }),
     });
   } catch (error) {
