@@ -594,6 +594,24 @@ describe("the installer's renewal: expired certificates (#126) and ones due", ()
       "verify routing against tls/ca.crt",
     ]);
   });
+  it("renews the routing service's certificate without changing its Compose overlay, so the steps that hold it verify again", async () => {
+    const installation = await Installation.create("other");
+    const output = await installation.ok(`${PLANT}
+      checkout=${q(repositoryRoot)}; source_revision=rev; routing_gid=4242; project=ekklesia-main
+      answers[ORIGINS]=same; answers[PRIVATE]=yes; answers[STORAGE_HOSTNAME]=storage.church.example
+      recorded_network() { [[ "$1" != ingress-subnet ]] || printf '10.249.7.0/24'; }
+      mkdir -p "$(routing_directory)"
+      renew_due_certificates >/dev/null
+      certificate="$(fingerprint "$(routing_directory)/routing.crt")"
+      label="$(routing_digest)"; overlay="$(routing_content)"
+      renew_leaf routing >/dev/null
+      [ "$certificate" != "$(fingerprint "$(routing_directory)/routing.crt")" ] && echo renewed
+      [ "$label" = "$(routing_digest)" ] && echo same-label
+      [ "$overlay" = "$(routing_content)" ] && echo same-overlay`);
+    // The overlay is among the compose, data-services and services steps' inputs (inputs_compose), and
+    // verify_compose compares it with the file: a renewal that changed it would make each act again.
+    expect(output.trim().split("\n")).toEqual(["renewed", "same-label", "same-overlay"]);
+  });
 });
 
 describe("the installer's trust after a restore (ADR 0112 §7)", () => {

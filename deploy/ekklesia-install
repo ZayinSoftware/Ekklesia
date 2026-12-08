@@ -1098,14 +1098,12 @@ GLOBAL
     { print }'
 }
 
-# routing_digest: what the routing service runs with. Its container carries it as a label, so a new
-# certificate or configuration recreates the container rather than leaving the old one serving.
-routing_digest() {
-  {
-    routing_caddyfile_content
-    cat -- "$(routing_directory)/routing.crt" 2>/dev/null || true
-  } | digest_of
-}
+# routing_digest: the configuration the routing service runs with. Its container carries it as a label,
+# so a new configuration recreates the container rather than leaving the old one serving. Its
+# certificate is not part of it: a renewal puts a new one in service itself, restarting the service and
+# verifying what it serves (ADR 0112 §8), and must leave the Compose overlay, and so the steps whose
+# inputs hold it, as they were.
+routing_digest() { routing_caddyfile_content | digest_of; }
 
 # routing_content: the Compose overlay of PROXY=other. The installation's internal ingress network,
 # as PROXY=existing has it, with the routing service at the one address the API trusts to name
