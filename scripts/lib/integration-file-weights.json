@@ -24,6 +24,7 @@
   "core/tests/account-identifier-diagnosis.integration.ts": 9.7,
   "core/tests/account-identifier-restore.integration.ts": 28.9,
   "core/tests/backup-role.integration.ts": 20.0,
+  "core/tests/backup-storage-roundtrip.integration.ts": 2.0,
   "core/tests/account-status.integration.ts": 11.7,
   "core/tests/account-store.integration.ts": 0.9,
   "core/tests/authorization-bootstrap.integration.ts": 7.2,

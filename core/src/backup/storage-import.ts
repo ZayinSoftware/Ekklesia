@@ -1,0 +1,403 @@
+import { createHash } from "node:crypto";
+import { constants, promises as fs } from "node:fs";
+import { join } from "node:path";
+import type { Readable } from "node:stream";
+import {
+  CreateBucketCommand,
+  ListBucketsCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3";
+import { isValidModuleStorageKey } from "@ekklesia/contracts";
+import { isValidStorageBucketPrefix } from "../storage/binding.js";
+
+/**
+ * A restore's import of object storage (ADR 0102 §15, step 5): the objects a backup exported
+ * (`storage-export.ts`) put back into the restored installation's own object storage, through its
+ * own identity, which can write.
+ *
+ * It reads the directory the export wrote, as the backup's files part brings it back:
+ *
+ *   buckets.json     every bucket, under the installation's prefix;
+ *   objects.jsonl    one line per object: its bucket, key, file, size, SHA-256, type and metadata;
+ *   objects/<n>      each object's bytes.
+ *
+ * Nothing is written until every object in the directory is whole: each file is read first, and its
+ * size and SHA-256 must be the ones its line records. Then every bucket is made, and every object is
+ * put with its MD5, so object storage refuses bytes that changed on the way. Last, every bucket is
+ * listed again, and must hold exactly the export's objects, with their sizes and MD5s.
+ *
+ * Every key must be one Core itself would write (`isValidModuleStorageKey`, #201).
+ *
+ * It never overwrites or removes anything. An object already there with the same size and MD5 is
+ * left as it is, so an import that was interrupted can run again; anything else already under the
+ * prefix (another bucket, another object, or the same key with other bytes) is refused before
+ * anything is written.
+ */
+
+export class StorageImportError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StorageImportError";
+    this.stack = `${this.name}: ${this.message}`;
+  }
+}
+
+/** One object as a bucket listing names it: its key, size, and ETag as object storage reports it. */
+export interface StorageStoredObject {
+  readonly key: string;
+  readonly size: number;
+  readonly etag: string;
+}
+
+export interface StorageObjectWrite {
+  readonly body: Readable;
+  readonly size: number;
+  /** The object's MD5, base64, sent as Content-MD5: object storage refuses other bytes. */
+  readonly md5: string;
+  readonly contentType?: string | undefined;
+  readonly metadata?: Readonly<Record<string, string>> | undefined;
+}
+
+/** What an import does to object storage: list, make a bucket, and put an object. Nothing deletes. */
+export interface StorageWriter {
+  listBuckets(): Promise<readonly string[]>;
+  listObjects(
+    bucket: string,
+    continuation: string | undefined,
+  ): Promise<{ readonly objects: readonly StorageStoredObject[]; readonly next?: string }>;
+  ensureBucket(bucket: string): Promise<void>;
+  putObject(bucket: string, key: string, object: StorageObjectWrite): Promise<void>;
+}
+
+export interface StorageImportSummary {
+  readonly buckets: number;
+  readonly objects: number;
+  readonly bytes: number;
+  /** Objects already in place from an earlier, interrupted import, and left as they were. */
+  readonly alreadyPresent: number;
+}
+
+interface ExportedObject {
+  readonly bucket: string;
+  readonly key: string;
+  readonly file: string;
+  readonly size: number;
+  readonly sha256: string;
+  readonly contentType?: string;
+  readonly metadata?: Readonly<Record<string, string>>;
+}
+
+const FILE_PATTERN = /^objects\/[0-9]{8}$/u;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
+// S3's bucket names, as the binding makes them: lower-case letters, digits and hyphens.
+const BUCKET_PATTERN = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/u;
+const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The ETag object storage gives a single-request put: the MD5 in hex, quoted. */
+const etagOf = (md5: string) => `"${Buffer.from(md5, "base64").toString("hex")}"`;
+
+function parseBuckets(content: string, prefix: string): readonly string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    throw new StorageImportError("The export's bucket list could not be read.");
+  }
+  if (
+    !Array.isArray(parsed) ||
+    !parsed.every((bucket) => typeof bucket === "string" && BUCKET_PATTERN.test(bucket))
+  ) {
+    throw new StorageImportError("The export's bucket list could not be read.");
+  }
+  const buckets = parsed as string[];
+  if (new Set(buckets).size !== buckets.length) {
+    throw new StorageImportError("The export's bucket list names a bucket twice.");
+  }
+  if (!buckets.every((bucket) => bucket.startsWith(`${prefix}-`))) {
+    throw new StorageImportError(
+      "The export holds buckets outside this installation's bucket prefix (S3_BUCKET_PREFIX).",
+    );
+  }
+  return Object.freeze([...buckets].sort());
+}
+
+function parseObject(line: string, buckets: ReadonlySet<string>): ExportedObject {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    throw new StorageImportError("The export's object list could not be read.");
+  }
+  if (
+    !isRecord(parsed) ||
+    typeof parsed.bucket !== "string" ||
+    !buckets.has(parsed.bucket) ||
+    typeof parsed.key !== "string" ||
+    parsed.key === "" ||
+    typeof parsed.file !== "string" ||
+    !FILE_PATTERN.test(parsed.file) ||
+    typeof parsed.size !== "number" ||
+    !Number.isSafeInteger(parsed.size) ||
+    parsed.size < 0 ||
+    typeof parsed.sha256 !== "string" ||
+    !SHA256_PATTERN.test(parsed.sha256) ||
+    (parsed.contentType !== undefined && typeof parsed.contentType !== "string") ||
+    (parsed.metadata !== undefined &&
+      (!isRecord(parsed.metadata) ||
+        !Object.values(parsed.metadata).every((value) => typeof value === "string")))
+  ) {
+    throw new StorageImportError("The export's object list could not be read.");
+  }
+  // A key Core would never write (#201): the pinned object storage resolves `..` after checking the
+  // request's signature, so such a key could put an object into another bucket.
+  if (!isValidModuleStorageKey(parsed.key)) {
+    throw new StorageImportError(
+      "The export holds an object key object storage could resolve outside its bucket; nothing was imported.",
+    );
+  }
+  return Object.freeze({
+    bucket: parsed.bucket,
+    key: parsed.key,
+    file: parsed.file,
+    size: parsed.size,
+    sha256: parsed.sha256,
+    ...(parsed.contentType === undefined ? {} : { contentType: parsed.contentType }),
+    ...(parsed.metadata === undefined
+      ? {}
+      : { metadata: Object.freeze({ ...(parsed.metadata as Record<string, string>) }) }),
+  });
+}
+
+async function readText(path: string, what: string): Promise<string> {
+  try {
+    const handle = await fs.open(path, READ_FLAGS);
+    try {
+      return await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    throw new StorageImportError(`The export's ${what} could not be read.`);
+  }
+}
+
+/** Reads one object's file whole: its size, SHA-256 and MD5 (base64). */
+async function measure(path: string): Promise<{ size: number; sha256: string; md5: string }> {
+  const sha256 = createHash("sha256");
+  const md5 = createHash("md5");
+  let size = 0;
+  const handle = await fs.open(path, READ_FLAGS);
+  try {
+    if (!(await handle.stat()).isFile()) {
+      throw new StorageImportError("An object in the export is not a file.");
+    }
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      const bytes = chunk as Buffer;
+      sha256.update(bytes);
+      md5.update(bytes);
+      size += bytes.byteLength;
+    }
+  } finally {
+    await handle.close();
+  }
+  return { size, sha256: sha256.digest("hex"), md5: md5.digest("base64") };
+}
+
+async function listAll(
+  writer: StorageWriter,
+  bucket: string,
+): Promise<ReadonlyMap<string, StorageStoredObject>> {
+  const found = new Map<string, StorageStoredObject>();
+  let continuation: string | undefined;
+  do {
+    const page = await writer.listObjects(bucket, continuation);
+    for (const object of page.objects) {
+      found.set(object.key, object);
+    }
+    continuation = page.next;
+  } while (continuation !== undefined);
+  return found;
+}
+
+/**
+ * Imports the export in `directory` into the buckets under `prefix`. Refuses, writing nothing, when
+ * any object in it is not whole, or when object storage already holds anything under the prefix that
+ * the export does not hold exactly.
+ */
+export async function importStorage(
+  writer: StorageWriter,
+  prefix: string,
+  directory: string,
+): Promise<StorageImportSummary> {
+  if (!isValidStorageBucketPrefix(prefix)) {
+    throw new StorageImportError("The storage bucket prefix is not valid.");
+  }
+  const buckets = parseBuckets(
+    await readText(join(directory, "buckets.json"), "bucket list"),
+    prefix,
+  );
+  const bucketSet = new Set(buckets);
+  const lines = (await readText(join(directory, "objects.jsonl"), "object list"))
+    .split("\n")
+    .filter((line) => line !== "");
+  const objects = lines.map((line) => parseObject(line, bucketSet));
+  const names = new Set<string>();
+  const files = new Set<string>();
+  for (const object of objects) {
+    const name = `${object.bucket}\n${object.key}`;
+    if (names.has(name) || files.has(object.file)) {
+      throw new StorageImportError("The export's object list names an object or a file twice.");
+    }
+    names.add(name);
+    files.add(object.file);
+  }
+
+  // Every object whole before anything is written.
+  const md5s = new Map<string, string>();
+  let bytes = 0;
+  for (const object of objects) {
+    let measured: { size: number; sha256: string; md5: string };
+    try {
+      measured = await measure(join(directory, object.file));
+    } catch {
+      throw new StorageImportError(
+        "An object in the export could not be read; nothing was imported.",
+      );
+    }
+    if (measured.size !== object.size || measured.sha256 !== object.sha256) {
+      throw new StorageImportError(
+        "An object in the export is not the one the backup recorded; nothing was imported.",
+      );
+    }
+    md5s.set(object.file, measured.md5);
+    bytes += measured.size;
+  }
+
+  // What is already there: only what an earlier run of this import put, exactly.
+  const present = new Set<string>();
+  const existing = (await writer.listBuckets()).filter((bucket) => bucket.startsWith(`${prefix}-`));
+  for (const bucket of existing) {
+    if (!bucketSet.has(bucket)) {
+      throw new StorageImportError(
+        "Object storage already holds a bucket the backup does not; nothing was imported.",
+      );
+    }
+    const wanted = new Map(
+      objects.filter((object) => object.bucket === bucket).map((object) => [object.key, object]),
+    );
+    for (const [key, stored] of await listAll(writer, bucket)) {
+      const object = wanted.get(key);
+      if (
+        object === undefined ||
+        stored.size !== object.size ||
+        stored.etag !== etagOf(md5s.get(object.file) as string)
+      ) {
+        throw new StorageImportError(
+          "Object storage already holds objects the backup does not; nothing was imported.",
+        );
+      }
+      present.add(`${bucket}\n${key}`);
+    }
+  }
+
+  for (const bucket of buckets) {
+    await writer.ensureBucket(bucket);
+  }
+  for (const object of objects) {
+    if (present.has(`${object.bucket}\n${object.key}`)) {
+      continue;
+    }
+    const handle = await fs.open(join(directory, object.file), READ_FLAGS);
+    try {
+      await writer.putObject(object.bucket, object.key, {
+        body: handle.createReadStream({ autoClose: false }),
+        size: object.size,
+        md5: md5s.get(object.file) as string,
+        contentType: object.contentType,
+        metadata: object.metadata,
+      });
+    } finally {
+      await handle.close();
+    }
+  }
+
+  // Exactly the export, read back from object storage.
+  for (const bucket of buckets) {
+    const stored = await listAll(writer, bucket);
+    const wanted = objects.filter((object) => object.bucket === bucket);
+    if (
+      stored.size !== wanted.length ||
+      !wanted.every((object) => {
+        const found = stored.get(object.key);
+        return (
+          found !== undefined &&
+          found.size === object.size &&
+          found.etag === etagOf(md5s.get(object.file) as string)
+        );
+      })
+    ) {
+      throw new StorageImportError(
+        "Object storage does not hold exactly the backup's objects after the import.",
+      );
+    }
+  }
+  return { buckets: buckets.length, objects: objects.length, bytes, alreadyPresent: present.size };
+}
+
+/** The writer over an S3 client: list, make a bucket, put an object. */
+export function s3StorageWriter(client: S3Client): StorageWriter {
+  return {
+    async listBuckets() {
+      const response = await client.send(new ListBucketsCommand({}));
+      return (response.Buckets ?? []).flatMap((bucket) =>
+        bucket.Name === undefined ? [] : [bucket.Name],
+      );
+    },
+    async listObjects(bucket, continuation) {
+      const response = await client.send(
+        new ListObjectsV2Command({
+          Bucket: bucket,
+          ...(continuation === undefined ? {} : { ContinuationToken: continuation }),
+        }),
+      );
+      const objects = (response.Contents ?? []).flatMap((entry) =>
+        entry.Key === undefined
+          ? []
+          : [{ key: entry.Key, size: entry.Size ?? -1, etag: entry.ETag ?? "" }],
+      );
+      return response.IsTruncated === true && response.NextContinuationToken !== undefined
+        ? { objects, next: response.NextContinuationToken }
+        : { objects };
+    },
+    async ensureBucket(bucket) {
+      try {
+        await client.send(new CreateBucketCommand({ Bucket: bucket }));
+      } catch (error) {
+        // Both spellings of "it is already there" (core/src/storage/s3-provider.ts, ensureBucket).
+        const name = isRecord(error) ? error.name : undefined;
+        if (name === "BucketAlreadyOwnedByYou" || name === "BucketAlreadyExists") {
+          return;
+        }
+        throw error;
+      }
+    },
+    async putObject(bucket, key, object) {
+      await client.send(
+        new PutObjectCommand({
+          Body: object.body,
+          Bucket: bucket,
+          ContentLength: object.size,
+          ContentMD5: object.md5,
+          Key: key,
+          ...(object.contentType === undefined ? {} : { ContentType: object.contentType }),
+          ...(object.metadata === undefined ? {} : { Metadata: { ...object.metadata } }),
+        }),
+      );
+    },
+  };
+}
