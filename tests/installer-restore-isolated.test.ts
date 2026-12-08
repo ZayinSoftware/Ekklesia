@@ -536,7 +536,7 @@ describe("restore: started isolated, once the share is unmounted (§15 steps 7 t
     expect(result.output).toContain(`Proved: run ${RUN}`);
     expect(await installation.read("new/state/restored/restore")).toMatch(
       new RegExp(
-        `^mode=proof\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\nresult=proved\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${FINGERPRINT}\\nwipe=once the proof is accepted: ekklesia-install discard --instance restored\\n$`,
+        `^mode=proof\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\nresult=proved\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${FINGERPRINT}\\nwipe=once the proof is accepted: ekklesia-install discard --instance restored\\n$`,
         "u",
       ),
     );

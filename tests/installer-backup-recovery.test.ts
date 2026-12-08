@@ -330,24 +330,31 @@ describe("the recovery keys and records", () => {
     expect(await installation.read("etc/backup/recovery")).toContain(`data-key=${"a".repeat(64)}`);
   });
 
-  it("reports a key the record doesn't name, and a signing key that changed since its backup", async () => {
+  it("reports every key the record doesn't name, and a signing key that changed since its backup", async () => {
     const installation = await prepared();
     expect((await installation.run(RECOVERY, { typed: CONFIRMED, values: VALUES })).code).toBe(0);
-    await writeFile(
-      path.join(
-        installation.work,
-        SHARE_DIRECTORY,
-        "church-server",
-        "ekklesia",
-        "keys",
-        "b".repeat(64),
-      ),
-      sha256("another"),
-    );
+    // Listed first and last, and between: each is compared after a client run, which empties the
+    // standard input it is given (once, only the first listed key was ever compared).
+    for (const id of ["0", "b", "f"]) {
+      await writeFile(
+        path.join(
+          installation.work,
+          SHARE_DIRECTORY,
+          "church-server",
+          "ekklesia",
+          "keys",
+          id.repeat(64),
+        ),
+        sha256(`another ${id}`),
+      );
+    }
     const status = await installation.run("backup_recovery_status");
-    expect(status.output).toContain(
-      "a key the record does not name: bbbbbbbb. Removing it is attended maintenance.",
-    );
+    for (const id of ["0", "b", "f"]) {
+      expect(status.output).toContain(
+        `data                a key the record does not name: ${id.repeat(8)}. Removing it is attended maintenance.`,
+      );
+    }
+    expect(status.output.match(/a key the record does not name/g)).toHaveLength(3);
 
     await writeFile(
       path.join(installation.work, "etc", "audit-key", "signing-key.pem"),

@@ -73,7 +73,7 @@ async function recorded(installation: Installation, lines: string): Promise<void
   await mkdir(path.join(installation.work, "new/state/restored/steps"), { recursive: true });
   await writeFile(
     path.join(installation.work, "new/state/restored/restore"),
-    `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\n${lines}`,
+    `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\n${lines}`,
   );
 }
 
@@ -282,7 +282,7 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     expect(result.output).not.toContain("Proved:");
     expect(await installation.read("new/state/restored/restore")).toMatch(
       new RegExp(
-        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\nresult=verified\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
+        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\nresult=verified\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
         "u",
       ),
     );
@@ -372,7 +372,7 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     expect(await installation.exists("new/etc/restored/isolation.yaml")).toBe(false);
     expect(await installation.read("new/state/restored/restore")).toMatch(
       new RegExp(
-        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\nresult=taken-over\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
+        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\nresult=taken-over\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
         "u",
       ),
     );

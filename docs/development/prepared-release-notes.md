@@ -5,6 +5,30 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## A takeover restore, taken over by install, its backups continuing (ADR 0102 §15, slices S8-4b1 and S8-4b2)
+
+**For operators:** `ekklesia-install restore --mode takeover --answers <file>` is now in this release:
+it makes a verified backup run the live installation on another host, in a planned migration or
+disaster recovery. It first asks you to confirm, by typing the instance's name, that the old host is
+fenced: the share account's password changed on the storage server (and `RESTORE_SHARE_CREDENTIALS`
+holding the new one), every connection of the old host to the share ended, the old host cut off or
+stopped, and nothing of the installation served by it. The restore keeps the installation's own host
+names (`HOSTNAME` and `STORAGE_HOSTNAME` must be the run's), restores the audit signing key from the
+keys repository once its fingerprint is proved against the line you kept, checks the audit history
+against every anchors copy, starts the instance isolated with the live key, and ends `verified`, still
+isolated. Then `ekklesia-install install --answers <file>`, with the installation's `PROXY` and its
+`BACKUP_SHARE` and `BACKUP_SHARE_CREDENTIALS`, takes it over: it leaves isolation (its services are
+stopped and started again outside it), and its backups continue in the repositories the run came
+from. `BACKUP_COMPUTER` is the run's; another is refused. The new backup service has new REST
+credentials and unattended keys; the install, at a terminal, adds this host's keys with R and R′
+typed from record 1, proves K from record 2 against the keys repository, and makes records 1 and 2
+again: the same R, R′ and K, with the share's new password and a new keys REST password. Write both
+down twice and type them back as at enrollment, then destroy the old copies. The old host's keys stay
+in the repositories, and `status` lists them as keys the record does not name: removing them is
+attended maintenance in a later slice. A takeover is attended: without a terminal, the install run
+changes nothing. An in-place restore still takes `--plan` alone. No migration, permission, or contract
+changes.
+
 ## A restore proves the audit signing key's copy by its fingerprint (ADR 0102 §15, slice S8-4a)
 
 **For operators:** a proof restore (`ekklesia-install restore --mode proof`, without `--plan`) now
