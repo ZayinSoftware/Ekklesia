@@ -71,19 +71,25 @@ case "$command" in
 # re-run that changes anything else in them is still seen.
 tree)
   directory="$1"
-  inspected=(storage-encryption.inspection report/installation-report.json installation.json)
+  # Each run inspects storage, and compares a proxy on another machine's attended check with the
+  # configuration (ADR 0114 §3): when it did is not a change.
+  inspected=(storage-encryption.inspection report/installation-report.json installation.json routing/source-assessment)
   find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -printf '%y %m %u:%g %P\n' | sort
   find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -type f \
-    ! -path "$directory/${inspected[0]}" ! -path "$directory/${inspected[1]}" ! -path "$directory/${inspected[2]}" -print0 |
+    ! -path "$directory/${inspected[0]}" ! -path "$directory/${inspected[1]}" ! -path "$directory/${inspected[2]}" \
+    ! -path "$directory/${inspected[3]}" -print0 |
     sort -z | xargs -0 -r sha256sum
   if [[ -f "$directory/${inspected[0]}" ]]; then
     printf '%s  %s, after its time\n' "$(tail -n +2 -- "$directory/${inspected[0]}" | sha256sum | cut -d ' ' -f 1)" "${inspected[0]}"
   fi
-  for file in "${inspected[@]:1}"; do
+  for file in "${inspected[@]:1:2}"; do
     [[ -f "$directory/$file" ]] || continue
     printf '%s  %s, without its time\n' \
-      "$(jq -S 'del(.storageEncryption.detectedAt)' "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
+      "$(jq -S 'del(.storageEncryption.detectedAt, .remoteProxy.checkedAt)' "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
   done
+  if [[ -f "$directory/${inspected[3]}" ]]; then
+    printf '%s  %s, without its time\n' "$(grep -v '^checked-at=' -- "$directory/${inspected[3]}" | sha256sum | cut -d ' ' -f 1)" "${inspected[3]}"
+  fi
   ;;
 
 # shape <directory>: as tree, without digests: what two installations made the same way must share.

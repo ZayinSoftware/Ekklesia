@@ -98,6 +98,8 @@ const RULES: Readonly<Record<InstallationReportRule, string>> = Object.freeze({
     "An operator confirmation is not valid, or is not on an independently verified location, or is newer than the inspection.",
   summary: "Its summary is not the weakest of its locations' results.",
   backups: "Its backups section does not follow its format.",
+  "remote-proxy":
+    "Its remote proxy section contradicts itself: an open listener without a check that holds, or a check newer than its comparison.",
 });
 
 /**

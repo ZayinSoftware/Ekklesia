@@ -394,6 +394,7 @@ describe("Ekklesia Doctor diagnostics", () => {
       "security.encryption",
       "storage.encryption",
       "backup.storage",
+      "network.remote-proxy",
       "audit.store",
       "audit.capture",
       "audit.sealing",
@@ -2173,7 +2174,40 @@ describe("Ekklesia Doctor: permission classification and encryption (Stage 2 pla
         }),
       );
       expect(check(report, "storage.encryption").status).toBe("warning");
+      expect(check(report, "network.remote-proxy").status).toBe("skipped");
       expect(JSON.stringify(report)).not.toContain("mount-5d2f");
+    });
+
+    it("reads the proxy on another machine from the same report, once, and never fails on it", async () => {
+      const base = recorded({ result: "detected", detail: "dm-crypt" });
+      const readInstallationReport = vi.fn(async () =>
+        base.kind === "read"
+          ? {
+              ...base,
+              report: {
+                ...base.report,
+                remoteProxy: {
+                  checkedAt: "2026-12-07T10:00:00Z",
+                  hold: null,
+                  listener: "closed" as const,
+                  verification: "unverified" as const,
+                  verifiedAt: null,
+                },
+              },
+            }
+          : base,
+      );
+      const report = await diagnoseEkklesia(
+        { ...options(), installationReportFile: "/run/ekklesia/installation-report.json" },
+        dependencies({ readInstallationReport }),
+      );
+      expect(readInstallationReport).toHaveBeenCalledTimes(1);
+      expect(check(report, "storage.encryption").status).toBe("pass");
+      expect(check(report, "network.remote-proxy")).toMatchObject({
+        status: "warning",
+        summary: "Proxy on another machine: client address unverified; the listener stays closed",
+      });
+      expect(doctorExitCode(report)).toBe(0);
     });
   });
 

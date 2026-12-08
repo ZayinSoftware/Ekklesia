@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AUTHORIZATION_PREDICATE_TYPE } from "../deploy/scripts/release-authorization.mjs";
 import { FakeGitHub, type Origins } from "../scripts/lib/fake-github/server.ts";
 import { NpmStagingShim } from "../scripts/lib/npm-staging/shim.ts";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
@@ -18,7 +19,15 @@ import type { ReleaseManifest, ReleaseState } from "../scripts/release.ts";
 import { sha256 } from "../scripts/release.ts";
 import type { ReleaseObject } from "../scripts/release-github.ts";
 import { writeReleaseDirectory } from "./package-train-fixture.ts";
-import { ci, MAINTAINER, protect, REPOSITORY, runGit } from "./release-test-support.ts";
+import {
+  ci,
+  MAINTAINER,
+  OWNER,
+  protect,
+  REPOSITORY,
+  runGit,
+  standInBundle,
+} from "./release-test-support.ts";
 
 /**
  * The release automation (scripts/release.ts, .github/workflows/release.yml, ADR 0070, ADR 0108),
@@ -175,6 +184,7 @@ function releaseEnvironment(
     GITHUB_API_URL: origins.api,
     GITHUB_REF: "refs/heads/main",
     GITHUB_REPOSITORY: REPOSITORY,
+    GITHUB_RUN_ATTEMPT: "1",
     GITHUB_RUN_ID: workflow.runId,
     GITHUB_SERVER_URL: origins.web,
     GITHUB_SHA: currentMain,
@@ -421,11 +431,27 @@ async function verifyAndPromote(workflow: WorkflowRun, auth: "token" | "oidc") {
     auth,
   );
   expect(verified.code, verified.stderr).toBe(0);
+  const sealed = JSON.parse(
+    await readFile(
+      path.join(workflow.publish as string, OUTPUT, "ekklesia-release-manifest.json"),
+      "utf8",
+    ),
+  ) as ReleaseManifest;
   await writeFile(
     path.join(workflow.publish as string, "provenance-record.json"),
     JSON.stringify({
       auditSignatures: "passed",
-      packages: PUBLIC_PACKAGES.map((entry) => ({ name: entry.name })),
+      packages: sealed.packages.map((entry, index) => ({
+        integrity: entry.integrity,
+        name: entry.name,
+        provenance: {
+          bundleSha256: sha256(`provenance of ${entry.name}@${entry.version}`),
+          predicateType: "https://slsa.dev/provenance/v1",
+          transparencyLogIndex: String(5000 + index),
+        },
+        run: { attempt: "1", id: workflow.runId },
+        version: entry.version,
+      })),
       provenanceRecord: 1,
       release: {
         base: workflow.outputs.base,
@@ -460,6 +486,7 @@ async function verifyAndPromote(workflow: WorkflowRun, auth: "token" | "oidc") {
   });
   expect(altered.code).not.toBe(0);
   expect(altered.stderr).toContain("is not the file the job that wrote it reported");
+  await authorizeAndKeep(workflow);
   const promoted = await publishTool(
     workflow,
     "promote",
@@ -479,13 +506,94 @@ async function verifyAndPromote(workflow: WorkflowRun, auth: "token" | "oidc") {
   expect(promoted.code, promoted.stderr).toBe(0);
 }
 
+/** The files the release authorization covers beside the sealed release, as the later jobs hold them. */
+const EVIDENCE_FLAGS = [
+  "--staging-evidence",
+  EVIDENCE,
+  "--publication-record",
+  "publication-record.json",
+  "--provenance-record",
+  "provenance-record.json",
+];
+const BUNDLE = "release-authorized/ekklesia-release-authorization.sigstore.json";
+
+const findAuthorization = (workflow: WorkflowRun) =>
+  release(workflow, "authorization", {
+    flags: [
+      "find",
+      ...EVIDENCE_FLAGS,
+      "--bundle",
+      BUNDLE,
+      "--predicate",
+      "authorization-predicate.json",
+      "--subjects",
+      "authorization-subjects.txt",
+    ],
+    token: jobToken(),
+  });
+
+/**
+ * The authorize job, then finalize's first step (ADR 0108 §19, §20). The disposable GitHub has no
+ * Sigstore, so a stand-in bundle carries the statement the release tool wrote, as `actions/attest`
+ * would sign it and store it on GitHub; the pinned verifier that checks the real signature is proved
+ * by `pnpm test:release-authorization`.
+ */
+async function authorizeAndKeep(workflow: WorkflowRun): Promise<void> {
+  const dir = workflow.publish as string;
+  const found = await findAuthorization(workflow);
+  expect(found.code, found.stderr).toBe(0);
+  expect(found.outputs.found).toBe("false");
+  const subjects = (await readFile(path.join(dir, "authorization-subjects.txt"), "utf8"))
+    .trimEnd()
+    .split("\n")
+    .map((line) => {
+      const [digest, name] = line.split("  ");
+      return { digest: { sha256: digest as string }, name: name as string };
+    });
+  const bundle = standInBundle({
+    _type: "https://in-toto.io/Statement/v1",
+    predicate: JSON.parse(await readFile(path.join(dir, "authorization-predicate.json"), "utf8")),
+    predicateType: AUTHORIZATION_PREDICATE_TYPE,
+    subject: subjects,
+  });
+  await mkdir(path.join(dir, "release-authorized"), { recursive: true });
+  await writeFile(path.join(dir, BUNDLE), bundle);
+  await adminApi("POST", "/attestations", { bundle: JSON.parse(bundle.toString("utf8")) });
+
+  // A re-run of the job hands the stored authorization on and signs nothing (§20).
+  const again = await findAuthorization(workflow);
+  expect(again.code, again.stderr).toBe(0);
+  expect(again.outputs.found).toBe("true");
+  expect(again.stdout).toContain("found in the attestation store");
+
+  const handed = await release(workflow, "artifacts", {
+    env: {
+      AUTHORIZATION_SHA256: sha256(await readFile(path.join(dir, BUNDLE))),
+      PROVENANCE_RECORD_SHA256: sha256(await readFile(path.join(dir, "provenance-record.json"))),
+      PUBLICATION_RECORD_SHA256: sha256(await readFile(path.join(dir, "publication-record.json"))),
+      STAGING_EVIDENCE_SHA256: sha256(await readFile(path.join(dir, EVIDENCE))),
+    },
+    flags: [...EVIDENCE_FLAGS, "--authorization", BUNDLE],
+  });
+  expect(handed.code, handed.stderr).toBe(0);
+  const kept = await release(workflow, "authorization", {
+    flags: ["keep", ...EVIDENCE_FLAGS, "--authorization", BUNDLE],
+    token: appToken(),
+  });
+  expect(kept.code, kept.stderr).toBe(0);
+  expect(kept.stdout).toContain(`kept on refs/heads/release-authorization/v${workflow.version}`);
+  // Read first from now on: the kept copy.
+  const fromKept = await findAuthorization(workflow);
+  expect(fromKept.outputs.found).toBe("true");
+  expect(fromKept.stdout).toContain("found in the kept copy");
+}
+
 const finalize = (workflow: WorkflowRun, token = appToken()) =>
   release(workflow, "finalize", {
     flags: [
-      "--publication-record",
-      "publication-record.json",
-      "--provenance-record",
-      "provenance-record.json",
+      ...EVIDENCE_FLAGS,
+      "--authorization",
+      BUNDLE,
       "--promotion-record",
       "promotion-record.json",
     ],
@@ -637,7 +745,7 @@ beforeAll(async () => {
   admin = github.addUser("org-owner", { orgAdmin: true }).token;
   github.addUser(MAINTAINER);
   github.addUser("a-writer");
-  github.createRepository({ immutableReleases: true, name: "Ekklesia", owner: "Zayin" });
+  github.createRepository({ immutableReleases: true, name: "Ekklesia", owner: OWNER });
   github.setCollaborator(REPOSITORY, MAINTAINER, "admin");
   github.setCollaborator(REPOSITORY, "a-writer", "write");
   app = github.addApp("ekklesia-release");
@@ -672,7 +780,7 @@ beforeAll(async () => {
         "--quiet",
         "--no-ff",
         "-m",
-        `Merge pull request #${number} from Zayin/feature-${number}\n\n${title}`,
+        `Merge pull request #${number} from ${OWNER}/feature-${number}\n\n${title}`,
         `feature-${number}`,
       ]);
     }
@@ -1034,6 +1142,7 @@ describe("release 0.2.11: the first publication, with the stage-only token", () 
         EVIDENCE,
         "publication-record.json",
         "provenance-record.json",
+        "ekklesia-release-authorization.sigstore.json",
       ]),
     );
     // Written after the authorization is signed, the promotion record is the run's, never the
@@ -1336,7 +1445,11 @@ describe("after every release above", () => {
     for (const push of pushes) {
       if (push.kind !== "push" || push.refused.length > 0) continue;
       if (push.ref === "refs/heads/main") expect(push.actor).toBe("org-owner");
-      if (push.ref.startsWith("refs/tags/") || push.ref.startsWith("refs/heads/release/")) {
+      if (
+        push.ref.startsWith("refs/tags/") ||
+        push.ref.startsWith("refs/heads/release/") ||
+        push.ref.startsWith("refs/heads/release-authorization/")
+      ) {
         expect(push.actor).toBe(`${app.slug}[bot]`);
         expect(push.oldSha).toMatch(/^0+$/u);
       }
@@ -1358,6 +1471,20 @@ describe("after every release above", () => {
       ) as ReleaseManifest;
       expect(sealed.tag).toBe(entry.tag_name);
       expect(sealed.commit).toBe((await serverRefs())[`refs/tags/${entry.tag_name}`]);
+      // Its authorization is the one kept beyond Write's reach (ADR 0108 §20).
+      const bundle = entry.assets.find(
+        (candidate) => candidate.name === "ekklesia-release-authorization.sigstore.json",
+      );
+      const signed = Buffer.from(
+        await (await fetch(bundle?.browser_download_url as string)).arrayBuffer(),
+      );
+      const kept = await git(work, [
+        "--git-dir",
+        github.repositoryState(REPOSITORY).gitDir,
+        "show",
+        `refs/heads/release-authorization/${entry.tag_name}:ekklesia-release-authorization.sigstore.json`,
+      ]);
+      expect(sha256(`${kept}\n`)).toBe(sha256(signed));
     }
   });
 });

@@ -221,8 +221,9 @@ It installs one of two compositions, chosen by `COMPOSITION`:
 It also sets up first use (ADR 0102 §8): the password breach check, the first modules, and the
 initial owner ([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)), and
 how browsers reach the installation ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)):
-no proxy yet, publishing nothing, a reverse proxy you already run, or a Cloudflare Tunnel you already
-made ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up only
+no proxy yet, publishing nothing, a reverse proxy you already run, on this host or
+[on another machine](#a-proxy-on-another-machine), or a Cloudflare Tunnel you already made
+([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up only
 the destination, an encrypted share ([The backup destination](#the-backup-destination)); the rest
 comes with later slices, and its other commands (`upgrade`, `backup`, and so on) say so.
 
@@ -238,6 +239,8 @@ sudo deploy/ekklesia-install confirm backup-storage --instance main --protection
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
 sudo deploy/ekklesia-install tunnel-remove --instance main             # PROXY=tunnel: close it here
 sudo deploy/ekklesia-install tunnel-provision --answers provision.env  # PROXY=tunnel: a new token
+sudo deploy/ekklesia-install proxy-client issue --instance main --name edge1 --csr edge1.csr  # PROXY_LISTEN
+sudo deploy/ekklesia-install proxy-client verify-source --instance main  # attended, from other machines
 ```
 
 An install that leaves the installation healthy but its initial owner pending, because no password
@@ -362,6 +365,8 @@ secret.
 | `PROXY_CA_FILE` | With `PROXY=existing`: a PEM file of the CA your proxy's certificate chains to, only if that is a private CA, for the readiness check. Verification stays on | the system's CAs |
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
 | `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
+| `PROXY_LISTEN` | With `PROXY=other`, for reverse proxies on other machines: `<IPv4 address>:<port>`, an address of this host's own, where the installation's one published listener answers ([A proxy on another machine](#a-proxy-on-another-machine)). With `PRIVATE=yes`, a private address. IPv6 is deferred. Recorded; an install run never changes it | none |
+| `PROXY_CLIENTS` | With `PROXY_LISTEN`: those proxies' own IPv4 addresses, separated by commas, at most 16. Exact addresses only: never this host's, a Docker network's or a gateway's, nor a loopback, link-local, multicast or broadcast one. Recorded; an install run never changes it | asked with `PROXY_LISTEN` |
 | `ETC_ROOT`, `STATE_ROOT` | Where the instances' directories go | `/etc/ekklesia`, `/var/lib/ekklesia` |
 | `CONFIRM_MIGRATIONS` | `yes` applies the migration plan it has just shown; `no` stops there. Without it, it asks. | asked |
 | `COMPOSITION` | `release` or `development`. An existing installation keeps its own; it never changes kind. | asked for a new installation |
@@ -397,13 +402,13 @@ secret.
 | `migrations` | Plans, shows the plan, asks, applies | First boot 7 |
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
-| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run. With `PROXY_LISTEN`, that one binding alone is published, and its listener's container is made with its gate closed; any other binding closes it | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
 | `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. Prints your routes' origin settings. Nothing is opened. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
-| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. Never removes a fence. Skipped while the owner is pending. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
+| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
 
 **Re-runs and interruptions.** Run it again after any failure or interruption:
 - A step already done is verified again. One whose inputs changed, such as a limit, is done again.
@@ -897,6 +902,10 @@ them; one that omits them uses the recorded ones.
   service of its own, and your proxy reaches that over a Unix socket, which only members of
   `PROXY_GROUP` can open. Nothing is published
   ([Behind a proxy on this host](#behind-a-proxy-on-this-host)).
+  - **With `PROXY_LISTEN` and `PROXY_CLIENTS`, reverse proxies on other machines** reach the same
+    routes through one published listener, which admits only those machines' addresses, each with a
+    client certificate the installation issued. It opens only after an attended check from another
+    machine ([A proxy on another machine](#a-proxy-on-another-machine)).
 - **`PROXY=tunnel`, `TUNNEL=existing`: a Cloudflare Tunnel you made in Cloudflare's dashboard.** Its
   connector reaches the same routing service, over HTTPS verified against the installation's CA,
   through an exposure gate that keeps it closed until the installation is ready and its initial owner
@@ -1954,6 +1963,252 @@ it cannot reach from here is reported as *not verified externally*.
 
 **Discard** removes the routing service, the ingress network and the socket's directory with the
 rest of the instance.
+
+### A proxy on another machine
+
+With `PROXY=other`, `PROXY_LISTEN` and `PROXY_CLIENTS` add one listener for reverse proxies that run
+on other machines (ADR 0104 §13, as ADR 0114 amends it). It is the only thing of the installation
+that publishes a port. The socket for a proxy on this host stays as it is, and both can be used.
+
+**What the installation runs.**
+- **`routing-remote`:** the same pinned Caddy as the routing service, serving the same routes over
+  HTTPS, with the routing service's certificate from the installation CA. Docker publishes it on
+  exactly `PROXY_LISTEN`, and nowhere else. It serves HTTP/1.1 and HTTP/2, never HTTP/3.
+- **Every connection must pass each check,** and any one refuses it:
+  - **its source address,** the TCP peer's and nothing else, must be in `PROXY_CLIENTS`. It is checked
+    during the TLS handshake: an unlisted address is refused before any certificate is sent, so it
+    learns nothing, not even the server's certificate;
+  - **a client certificate** from the installation's own **client CA**, which is trusted for nothing
+    else;
+  - **exactly that certificate:** its fingerprint must be an active pin;
+  - **the source address again,** as the first thing its one route does.
+- **`X-Forwarded-For`** is trusted only on those connections, and its rightmost entry is taken. A
+  forwarded header never says where a connection comes from.
+- **An exposure gate.** The listener listens only while `<ETC_ROOT>/<instance>/routing/gate/state`
+  says `open` for exactly the configuration in `routing/remote/`. Inside the container, an enforcer,
+  its init process, kills the listener within 3 seconds of anything else: the record closed, the
+  configuration changed, the guard that reads them hung, blocked or dead. Every established
+  connection ends with it.
+
+**The answers.**
+- **`PROXY_LISTEN`** is `<IPv4 address>:<port>`, such as `10.0.20.5:9443`: an address of this host's
+  own, on the interface your proxies reach. Never every address (`0.0.0.0`), a host name, a loopback
+  address, or one inside a Docker network. With `PRIVATE=yes`, a private address. IPv6
+  (`[<address>]:<port>`) is deferred (ADR 0114 §2), and refused with a message saying so.
+- **`PROXY_CLIENTS`** holds the proxies' own IPv4 addresses, separated by commas, such as
+  `10.0.20.21,10.0.20.22`. Exact addresses, no ranges. It refuses an address that is:
+  - loopback, unspecified, link-local, multicast or broadcast;
+  - one of this host's own;
+  - inside any Docker network, or a Docker gateway's;
+  - `PROXY_LISTEN`'s own.
+
+  Connections that this host or Docker relays carry such addresses, so one of them would admit
+  anything.
+- **Both are recorded** with the other networking answers. An install run never changes them.
+
+**Docker must be root's, without user-id remapping.** The source check rests on Docker publishing the
+port through its own packet filter rules, which keep a remote client's address. A rootless daemon,
+or one that remaps user ids, relays connections instead: it is refused before anything is made. A
+configuration that relays them some other way (Docker's `iptables` option turned off, for example) is
+caught by the attended check, because the address the listener sees is then not the remote machine's.
+
+**Every proxy with a certificate has trusted client-address authority.** It is believed when it names
+the client in `X-Forwarded-For`, as a member of `PROXY_GROUP` is on the socket. Issue a certificate
+only to your proxy, and keep its key on that machine.
+
+**Setting it up, in order.**
+1. **Install** with `PROXY=other`, `PROXY_LISTEN` and `PROXY_CLIENTS`. The listener's container
+   exists, but its gate is closed, so nothing answers on `PROXY_LISTEN`. Every run reports *remote
+   client address: unverified; the listener stays closed*.
+2. **Issue each proxy a certificate.** Make its key on the proxy's machine, and bring only the
+   request:
+
+   ```sh
+   # On the proxy's machine:
+   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+     -keyout edge1.key -out edge1.csr -subj /CN=edge1
+   # On this host:
+   sudo deploy/ekklesia-install proxy-client issue --instance main --name edge1 --csr edge1.csr
+   ```
+
+   The request's key must be EC P-256, or RSA of 3072 bits or more. Its subject and extensions are
+   ignored: the certificate is for client authentication alone, named for the proxy, and valid for
+   397 days. It is written to `<ETC_ROOT>/<instance>/routing/clients/edge1/<serial>.crt`. Where a
+   request is not practical, `--generate-key` makes the key on this host instead, root-only beside the
+   certificate, to be moved to the proxy's machine and deleted here.
+3. **Configure the proxy** (below), with its certificate and key, and the installation CA,
+   `<ETC_ROOT>/<instance>/tls/ca.crt`, to verify the listener.
+4. **Run the attended check,** `verify-source` (below), with that proxy and with a machine not in
+   `PROXY_CLIENTS`.
+5. **It opens** at the install run's final `publish` step, once Doctor's checks passed and the
+   initial owner exists, as a tunnel does. After that step has run once, `proxy-client reopen` opens
+   it too. A command never opens it before.
+
+**The attended check: `proxy-client verify-source`.** Only another machine can show that the listener
+sees each machine's own address, which the source check rests on (ADR 0114 §3). Run it on this host,
+at a terminal, with both test machines at hand:
+
+```sh
+sudo deploy/ekklesia-install proxy-client verify-source --instance main
+```
+
+1. It closes the listener, issues a **verification certificate** valid for one hour, and starts the
+   listener in its verify configuration: the same checks, and one route, which answers with the
+   address it saw and the certificate's fingerprint. No application route runs.
+2. It prints the files to carry to the test machines, and the commands to run there:
+   - **from each authorized proxy machine,** with its own certificate, then with the verification
+     certificate: each must answer `peer <that machine's own address>`;
+   - **from a machine not in `PROXY_CLIENTS`,** with the verification certificate, which is valid:
+     it must be refused during the handshake, with an alert and no server certificate.
+3. When you press Enter, it shows every connection the listener accepted: its address and
+   certificate. It fails if one came from an address not in `PROXY_CLIENTS`, or if it did not see
+   both certificates.
+4. You confirm, by typing `yes`, that each address shown is the authorized machine's own, as that
+   machine reports it, and that the other machine was refused.
+5. It reads the configuration the result depends on twice: once the verify listener runs, before your
+   commands, and again after you confirm. If either read fails, or they differ (another interface for
+   `PROXY_LISTEN`, another published binding, or another Docker), it records nothing and the listener
+   stays closed: run it again. Otherwise it records the result in
+   `<ETC_ROOT>/<instance>/routing/source-verified`: the date, the addresses
+   seen, the Docker engine's version, and the networking configuration the result depends on (the
+   answers, this host's addresses and the interface holding `PROXY_LISTEN`, the daemon's rootless and
+   user-namespace state, every Docker network's subnet and gateway, and the published binding). It
+   then closes the listener, revokes the verification certificate and deletes its key. Delete your
+   copies.
+
+A failed or interrupted check leaves the listener closed and the verification certificate revoked.
+The next `proxy-client` command cleans up after an interrupted one. Accepting the feature for
+operational use needs this check to have passed on the real machines.
+
+**What keeps it verified, and what closes it** (ADR 0114 §3). Every install run, `status` and
+`proxy-client` command compare the recorded configuration with the current one:
+- **A restart** of the container, Docker or the host never changes anything.
+- **A new Docker engine version** keeps the listener open, but marks the check as needing
+  revalidation. Every run, `status` and Doctor say so, and recommend `verify-source` again. The record
+  keeps the version it was verified under until the check passes again.
+- **A networking or security change** the result depends on closes the listener until
+  `verify-source` passes again: `PROXY_LISTEN` no longer this host's, or on another interface; the
+  daemon now rootless or remapping ids; a `PROXY_CLIENTS` address now this host's own, or inside a
+  Docker network; another published binding.
+- **A detected enforcement failure** closes it at once, and holds it closed until
+  `proxy-client reopen`, once its cause is fixed: another published binding, a running configuration
+  without the handshake's source check, client authentication or the exact pins, a listener running
+  without a current lease, or a gate record that cannot be read or validated.
+
+**Certificates.**
+
+```sh
+sudo deploy/ekklesia-install proxy-client list --instance main
+sudo deploy/ekklesia-install proxy-client renew --instance main --name edge1 --csr edge1-new.csr
+sudo deploy/ekklesia-install proxy-client revoke --instance main --name edge1 --serial <serial>
+sudo deploy/ekklesia-install proxy-client reopen --instance main
+```
+
+- **`list`** shows every certificate ever issued, with its serial, fingerprint, dates and state.
+  Every install run and `status` warn from 30 days before an active one ends.
+- **`renew`** issues a second certificate. Both are active until you revoke the old one, so the proxy
+  is never cut off while it changes over.
+- **`revoke`** asks you to type the instance's name, then: closes the listener, ending every
+  connection; records the revocation, which is never undone, and deletes a key made here; regenerates
+  the configuration without it; and reopens through every check above. With
+  `--check-key <the revoked certificate's key>`, it also shows a real connection with that certificate
+  being refused. Interrupted, the listener stays closed, and `revoke` or `reopen` finishes it.
+- **`reopen`** finishes an interrupted revocation, or reopens after an enforcement failure once it is
+  fixed. Never after a change that invalidated the attended check: that needs `verify-source`.
+- **After a restore** (a later slice of the installer), the listener stays closed until you review the
+  restored certificates, revoke any that must no longer connect, and run `proxy-client confirm`. A
+  backup can be older than a revocation.
+
+**Your proxy.** It connects to `PROXY_LISTEN` over HTTPS, with its client certificate and key, verifies
+the listener against the installation CA with the request's host name as the TLS server name, keeps
+the `Host` header, and sends the client's address as the last entry of `X-Forwarded-For`. For nginx:
+
+```nginx
+location / {
+  proxy_pass https://10.0.20.5:9443;
+  proxy_http_version 1.1;
+  proxy_buffering off;
+  proxy_read_timeout 1h;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $remote_addr;
+  proxy_ssl_certificate /etc/nginx/ekklesia/edge1.crt;
+  proxy_ssl_certificate_key /etc/nginx/ekklesia/edge1.key;
+  proxy_ssl_trusted_certificate /etc/nginx/ekklesia/ca.crt;
+  proxy_ssl_verify on;
+  proxy_ssl_server_name on;
+  proxy_ssl_name $host;
+}
+```
+
+For Caddy, `reverse_proxy https://10.0.20.5:9443` with `header_up Host {http.request.host}` and a
+`transport http` block of `tls_client_auth <certificate> <key>`, `tls_trust_pool file <ca.crt>` and
+`tls_server_name {http.request.host}`. The installer suite drives the listener with clients of its
+own, not with these proxies, so check them against your configuration.
+
+**Your firewall: defense in depth.** The listener's own checks are what refuse other machines. The
+installer never changes the host's firewall (R5). You can also drop other machines' connections
+before they reach it. Docker forwards a published port before the host's `INPUT` rules see it, so a
+rule for it must match the connection's original destination, after Docker's address translation.
+With `PROXY_LISTEN=10.0.20.5:9443` and `PROXY_CLIENTS=10.0.20.21,10.0.20.22`:
+
+- **iptables,** in Docker's `DOCKER-USER` chain, which Docker's own rules leave to you. A rule for each
+  proxy, then one that drops every other new connection:
+
+  ```sh
+  sudo iptables -I DOCKER-USER 1 -p tcp -m conntrack --ctstate NEW --ctorigdst 10.0.20.5 \
+    --ctorigdstport 9443 --ctorigsrc 10.0.20.21 -j RETURN
+  sudo iptables -I DOCKER-USER 2 -p tcp -m conntrack --ctstate NEW --ctorigdst 10.0.20.5 \
+    --ctorigdstport 9443 --ctorigsrc 10.0.20.22 -j RETURN
+  sudo iptables -I DOCKER-USER 3 -p tcp -m conntrack --ctstate NEW --ctorigdst 10.0.20.5 \
+    --ctorigdstport 9443 -j DROP
+  ```
+
+- **nftables,** in a table of your own, whose forward chain runs before Docker's. It does not depend
+  on Docker's chains, so it suits Docker's nftables backend too, which has no `DOCKER-USER` chain:
+
+  ```nft
+  table ip ekklesia_remote_main {
+  	chain forward {
+  		type filter hook forward priority filter - 1; policy accept;
+  		ct state new ct original ip daddr 10.0.20.5 ct original proto-dst 9443 meta l4proto tcp ip saddr != { 10.0.20.21, 10.0.20.22 } drop
+  	}
+  }
+  ```
+
+Both were checked on Docker 29, with its default iptables backend, against a published port and two
+client addresses: the listed one was answered, the other dropped. Make them persistent the way your distribution keeps firewall rules. The listener
+binds an IPv4 address alone, so Docker publishes nothing for it over IPv6, and IPv6 rules play no
+part for it.
+
+**Checking it from another machine.** From each proxy's machine,
+`curl --cacert ca.crt --cert edge1.crt --key edge1.key --resolve ekklesia.example.org:9443:10.0.20.5
+https://ekklesia.example.org:9443/` must reach the installation. From a machine not in
+`PROXY_CLIENTS`, `openssl s_client -connect 10.0.20.5:9443 -servername ekklesia.example.org
+</dev/null` must show no server certificate: an alert during the handshake or, with the firewall
+rules above, no answer at all. This host is never in `PROXY_CLIENTS`, so from here it is always
+refused at the handshake; every run checks that itself.
+
+**Status and Doctor.** `status`, every install run and `proxy-client list` show whether the listener
+is open, and the attended check's state: unverified, verified, needing revalidation, or invalidated.
+The installer writes that to the installation report, so Doctor's `network.remote-proxy` reports it
+too, with the last comparison's time: it passes only when the check is verified and the listener open,
+and warns otherwise. Without the report, or without a listener, Doctor skips it.
+
+**Its files,** in `<ETC_ROOT>/<instance>/routing/`:
+
+| Path | What |
+| --- | --- |
+| `client-ca/` | The client CA, root-only. Its key is used only by `proxy-client`, on this host, and never mounted into a container |
+| `clients/<proxy>/<serial>.crt` | Each issued certificate, and its key while one made here (`--generate-key`) has not been deleted |
+| `clients.pins` | Every certificate ever issued: name, serial, fingerprint, dates, state |
+| `gate/state` | The gate record: `closed`, `verify <digest>` or `open <digest>` |
+| `remote/` | The listener's configuration and the pins it admits: never a key |
+| `source-verified` | The attended check's record. It holds no secret |
+| `source-assessment` | The last comparison with the current configuration |
+| `remote-hold` | Present while something holds the listener closed, and what releases it |
+
+**Discard** closes the listener first, then removes `routing-remote` and its network with the rest of
+the instance.
 
 ### Behind an existing reverse proxy
 
