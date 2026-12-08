@@ -481,8 +481,14 @@ pass "a re-run verifies the recovery keys again, and discard refuses an instance
 # 7. A whole run (ADR 0102 §11, slice S6b). The installation's own PostgreSQL and object storage, made
 # by the installer's own steps with an image built from this commit, then `ekklesia-install backup`
 # itself, through the backup service on the encrypted share; and what it wrote, read back with R alone.
+# Labelled as an install run's image step labels A's image, so that the installer's safeguards (fence's
+# among them, section 15) find it this installation's.
 ekklesia_image="ekklesia-service:development-0f3c2a1b"
 DOCKER_BUILDKIT=1 docker build --quiet --file "$repository_root/deploy/Dockerfile" --label org.ekklesia.test=backup-share \
+  --label "org.ekklesia.install.id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b" \
+  --label org.ekklesia.install.instance=service --label org.ekklesia.install.project=ekklesia-service \
+  --label org.ekklesia.build=development --label org.opencontainers.image.version= \
+  --label "org.opencontainers.image.revision=$(git -c safe.directory="$repository_root" -C "$repository_root" rev-parse HEAD)" \
   --tag "$ekklesia_image" "$repository_root" >/dev/null || fail "the image could not be built from this commit."
 # What the directories step writes on a new instance; the sections above made these directories bare.
 chmod 700 "$work/etc/service"
