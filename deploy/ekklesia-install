@@ -155,6 +155,12 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --finish --confirm NAME
        ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
+       ekklesia-install proxy-client issue|renew --name PROXY (--csr FILE | --generate-key)
+                        [--answers FILE] [--instance NAME]
+       ekklesia-install proxy-client revoke --name PROXY [--serial SERIAL] [--check-key FILE] [--confirm NAME]
+                        [--answers FILE] [--instance NAME]
+       ekklesia-install proxy-client list|reopen|verify-source [--answers FILE] [--instance NAME]
+       ekklesia-install proxy-client confirm [--answers FILE] [--instance NAME] [--confirm NAME]
 
 An install that leaves the installation healthy but its initial owner pending (no password was
 given) exits 3; a later run resumes it. `maintenance certificates`, the daily task, exits 1 when a
@@ -277,6 +283,7 @@ answer_known() {
   BUILDER | BUILD_CPUS | BUILD_MEMORY) return 0 ;;
   OWNER_EMAIL | PASSWORD_BREACH_CHECK | MODULE_CA_FILE) return 0 ;;
   PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
+  PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER") return 0 ;;
   MODULE_[1-9]) return 0 ;;
   esac
@@ -386,6 +393,35 @@ valid_answer() {
   PROXY_PORTS)
     [[ "$value" =~ ^([0-9]{1,5}( [0-9]{1,5}){0,15})?$ ]] || {
       echo "PROXY_PORTS must be up to 16 port numbers, separated by spaces: the ports your proxy listens on besides 80 and 443."
+      return 1
+    }
+    ;;
+  PROXY_LISTEN)
+    # ADR 0114 §2: IPv4 only for now; the IPv6 form is deferred, not removed.
+    if [[ "$value" == \[* || "$value" == *:*:* ]]; then
+      echo "PROXY_LISTEN's IPv6 form is deferred (ADR 0114): give one IPv4 address of this host and a port, such as 192.168.1.10:8443."
+      return 1
+    fi
+    local listen_address="${value%:*}" listen_port="${value##*:}"
+    [[ "$value" == *:* && "$listen_port" =~ ^[1-9][0-9]{0,4}$ ]] && ((listen_port <= 65535)) &&
+      ipv4_valid "$listen_address" && [[ "$listen_address" != 0.0.0.0 ]] || {
+      echo "PROXY_LISTEN must be one IPv4 address of this host and a port, such as 192.168.1.10:8443: never 0.0.0.0, and never a host name."
+      return 1
+    }
+    ;;
+  PROXY_CLIENTS)
+    if [[ "$value" == *:* ]]; then
+      echo "PROXY_CLIENTS' IPv6 addresses are deferred (ADR 0114): give the IPv4 addresses of your proxies on other machines."
+      return 1
+    fi
+    local client clients=0
+    [[ "$value" =~ ^[0-9.]+(,[0-9.]+)*$ ]] || clients=-1
+    for client in ${value//,/ }; do
+      ((clients >= 0)) && ipv4_valid "$client" || clients=-1
+      ((clients < 0)) || clients=$((clients + 1))
+    done
+    ((clients >= 1 && clients <= REMOTE_CLIENTS_MAX)) || {
+      echo "PROXY_CLIENTS must be the IPv4 addresses of your proxies on other machines, separated by commas: exact addresses, no ranges, at most ${REMOTE_CLIENTS_MAX}."
       return 1
     }
     ;;
@@ -654,6 +690,7 @@ resolve_network_answers() {
       die "the routing endpoint's path, $(routing_socket), is longer than ${ROUTING_SOCKET_PATH_MAX} bytes, more than a Unix socket's path may hold. Choose a shorter STATE_ROOT or instance name; nothing was changed."
     resolve_proxy_ports
     require_local_docker
+    resolve_remote_answers
     add_ingress_overlay
   elif [[ "${answers[PROXY]}" == tunnel ]]; then
     [[ -z "${answers[PROXY_GROUP]+set}" ]] || die "PROXY_GROUP is only for PROXY=other."
@@ -664,6 +701,10 @@ resolve_network_answers() {
   else
     [[ -z "${answers[PROXY_GROUP]+set}" ]] || die "PROXY_GROUP is only for PROXY=other."
     [[ -z "${answers[PROXY_PORTS]+set}" ]] || die "PROXY_PORTS is only for PROXY=other."
+  fi
+  if [[ "${answers[PROXY]}" != other ]]; then
+    [[ -z "${answers[PROXY_LISTEN]+set}" ]] || die "PROXY_LISTEN is only for PROXY=other (ADR 0104 §13)."
+    [[ -z "${answers[PROXY_CLIENTS]+set}" ]] || die "PROXY_CLIENTS is only for PROXY=other (ADR 0104 §13)."
   fi
 }
 
@@ -847,6 +888,9 @@ write_network() {
   # Only an installation with PROXY=other has a group to record, and only one with PROXY=tunnel a tunnel
   # and its subnet: the others' files stay as they were.
   [[ "${answers[PROXY]}" != other ]] || content+=$'\n'"proxy-group=${routing_gid}"$'\n'"proxy-ports=${proxy_ports}"
+  # Only one with a proxy on another machine its listener, clients and network (ADR 0104 §13).
+  ! remote_enabled ||
+    content+=$'\n'"proxy-listen=${answers[PROXY_LISTEN]}"$'\n'"proxy-clients=${answers[PROXY_CLIENTS]}"$'\n'"remote-subnet=${3-}"
   [[ "${answers[PROXY]}" != tunnel ]] || content+=$'\n'"tunnel=${answers[TUNNEL]}"$'\n'"tunnel-subnet=${2-}"
   write_if_changed "$(network_file)" 600 root:root "$content"
 }
@@ -855,7 +899,7 @@ write_network() {
 # it), checked once more and recorded, so two installations started at once cannot both take a host
 # name. Releases the lock.
 claim_hostnames() {
-  local subnet tunnel_subnet=""
+  local subnet tunnel_subnet="" remote_subnet=""
   refuse_used_hostnames
   subnet="$(recorded_network ingress-subnet)"
   if [[ "${answers[PROXY]}" == existing || "${answers[PROXY]}" == other || "${answers[PROXY]}" == tunnel ]] &&
@@ -866,7 +910,15 @@ claim_hostnames() {
     tunnel_subnet="$(recorded_network tunnel-subnet)"
     [[ -n "$tunnel_subnet" ]] || tunnel_subnet="$(choose_ingress_subnet "$subnet")" || exit 1
   fi
-  write_network "$subnet" "$tunnel_subnet"
+  if remote_enabled; then
+    # The network Docker publishes the listener through: clear of the ingress network, and of every
+    # client's address.
+    remote_subnet="$(recorded_network remote-subnet)"
+    # shellcheck disable=SC2046 # one argument per client
+    [[ -n "$remote_subnet" ]] ||
+      remote_subnet="$(choose_ingress_subnet "$subnet" $(tr ',' '\n' <<<"${answers[PROXY_CLIENTS]}" | sed 's#$#/32#'))" || exit 1
+  fi
+  write_network "$subnet" "$tunnel_subnet" "$remote_subnet"
   release_hostnames_lock
 }
 
@@ -1121,11 +1173,14 @@ routing_digest() { routing_caddyfile_content | digest_of; }
 # as PROXY=existing has it, with the routing service at the one address the API trusts to name
 # clients, in place of an operator's proxy.
 routing_content() {
-  local subnet address image endpoint
+  local subnet address image endpoint trusted
   subnet="$(recorded_network ingress-subnet)"
   address="$(ingress_address)"
   image="$(routing_image)"
   endpoint="$(routing_endpoint_directory)"
+  trusted="${address}/32"
+  # With a proxy on another machine, routing-remote names clients too (ADR 0104 §13).
+  ! remote_enabled || trusted+=",$(remote_ingress_address)/32"
   cat <<YAML
 # Written by ekklesia-install for instance ${instance}. Regenerated on every run; do not edit.
 # PROXY=other (ADR 0104 §12, slice S3a part 2a): the installation's own routing service is the only way
@@ -1136,7 +1191,7 @@ routing_content() {
 x-ekklesia-client-address: &ekklesia-client-address
   EKKLESIA_CLIENT_ADDRESS_MODE: trusted-proxy
   EKKLESIA_CLIENT_ADDRESS_HEADER: x-forwarded-for
-  EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: ${address}/32
+  EKKLESIA_CLIENT_ADDRESS_TRUSTED_PROXIES: ${trusted}
 services:
   api:
     networks:
@@ -1196,6 +1251,9 @@ services:
         limits:
           cpus: "0.5"
           memory: 256M
+YAML
+  ! remote_enabled || remote_service_content
+  cat <<YAML
 networks:
   ingress:
     internal: true
@@ -1207,6 +1265,7 @@ networks:
         - subnet: ${subnet}
           ip_range: ${subnet%.0/24}.0/25
 YAML
+  ! remote_enabled || remote_network_content
 }
 
 # The routing endpoint's directory: root's and PROXY_GROUP's, mode 2750, holding exactly this
@@ -1385,6 +1444,1653 @@ refuse_public_host_listeners() {
   fi
   [[ -z "$public" ]] ||
     die "PRIVATE=yes, but this host listens on a public address:${public} (TCP or UDP, on 80, 443 or PROXY_PORTS). Bind your proxy to private addresses only, or install with PRIVATE=no and PUBLIC_HOSTNAMES. The installation itself is unchanged."
+}
+
+# --- PROXY=other, and a proxy on another machine (ADR 0104 §13, as ADR 0114 amends it; slice S3a part 2c)
+# PROXY_LISTEN=<IPv4>:<port> and PROXY_CLIENTS=<IPv4>[,<IPv4>...] add one listener to PROXY=other, for
+# reverse proxies on other machines: `routing-remote`, the same pinned Caddy, the only thing of the
+# installation that publishes a port, on exactly PROXY_LISTEN. The socket of §12 stays as it is.
+#
+# Who may connect (ADR 0114 §1): a peer in PROXY_CLIENTS, checked at the TLS handshake by every TLS
+# connection policy and again by the first route; a client certificate from the installation's own
+# client CA, and an exact pin of it. The configuration is generated as JSON (remote-config.mjs), so no
+# policy lacks any of it. X-Forwarded-For is trusted from those peers alone.
+#
+# Whether it listens at all (ADR 0104 §13, "The exposure gate"): the gate record, <routing>/gate/state,
+# `closed`, `verify <digest>` or `open <digest>`, for exactly the configuration in <routing>/remote/. In
+# the container, lease-enforcer.sh --gated is init, remote-guard.sh renews the lease only while the
+# record names that configuration, and the enforcer KILLs the listener within 3 seconds of anything
+# else. The installer writes `open` only when the attended check of ADR 0114 §3 has been recorded for
+# the current PROXY_LISTEN and PROXY_CLIENTS (<routing>/source-verified), nothing holds it closed
+# (<routing>/remote-hold: an unfinished revocation, a restore not yet confirmed, a verification under
+# way, a configuration change that invalidated the check, or an enforcement failure), at least one
+# certificate is active, and the initial owner exists (it is the publish step's).
+#
+# The client CA (<routing>/client-ca/, root-only) is the installer's alone: its key is never mounted into
+# a container. Every certificate ever issued has a line in <routing>/clients.pins:
+#   <name> <serial> <SHA-256 fingerprint> <not before> <not after> <active|revoked|probe|verify>
+# The listener gets the CA's certificate and a copy of the pins its mode admits, never a key.
+
+readonly REMOTE_SCRIPTS=(lease-enforcer.sh remote-guard.sh)
+readonly REMOTE_CLIENTS_MAX=16
+# Minutes: a proxy's certificate (397 days), the attended verification's (one hour) and the probe's (ten).
+readonly CLIENT_CERTIFICATE_MINUTES=571680
+readonly VERIFY_CERTIFICATE_MINUTES=60
+readonly PROBE_CERTIFICATE_MINUTES=10
+readonly CLIENT_WARNING_DAYS=30
+# How long revocation waits for nothing to accept once `closed` is written, and opening for the listener.
+readonly REMOTE_CLOSE_WAIT_SECONDS=10
+readonly REMOTE_OPEN_WAIT_SECONDS=30
+# Inside routing-remote.
+readonly REMOTE_RUN=/run/ekklesia-remote
+readonly REMOTE_CONTAINER_GATE=/run/ekklesia-routing/gate
+readonly REMOTE_CONTAINER_SOURCE=/run/ekklesia-routing/remote
+readonly REMOTE_CONTAINER_SCRIPTS=/opt/ekklesia-remote
+# The verification container's own peer: its checker shares its network namespace (ADR 0114 §1).
+readonly REMOTE_CHECK_PEER=127.0.0.1
+
+remote_enabled() { [[ "${answers[PROXY]:-}" == other && -n "${answers[PROXY_LISTEN]:-}" ]]; }
+remote_address() { printf '%s' "${answers[PROXY_LISTEN]%:*}"; }
+remote_port() { printf '%s' "${answers[PROXY_LISTEN]##*:}"; }
+client_ca_directory() { printf '%s/client-ca' "$(routing_directory)"; }
+clients_directory() { printf '%s/clients' "$(routing_directory)"; }
+pins_file() { printf '%s/clients.pins' "$(routing_directory)"; }
+remote_gate_directory() { printf '%s/gate' "$(routing_directory)"; }
+remote_gate_file() { printf '%s/state' "$(remote_gate_directory)"; }
+remote_source_directory() { printf '%s/remote' "$(routing_directory)"; }
+remote_check_directory() { printf '%s/check' "$(routing_directory)"; }
+source_record_file() { printf '%s/source-verified' "$(routing_directory)"; }
+remote_hold_file() { printf '%s/remote-hold' "$(routing_directory)"; }
+# revoke --check-key's copy: never in the check directory, which each verification container starts by
+# removing.
+revoked_key_copy_file() { printf '%s/.revoked-check.key' "$(routing_directory)"; }
+remote_assessment_file() { printf '%s/source-assessment' "$(routing_directory)"; }
+remote_scripts_directory() { printf '%s/compose/routing-remote' "$etc_directory"; }
+remote_network() { printf '%s_remote' "$project"; }
+remote_check_container() { printf '%s-remote-check' "$project"; }
+# routing-remote's address on the ingress network: beside the routing service's, both trusted to name
+# the client.
+remote_ingress_address() {
+  local subnet
+  subnet="$(recorded_network ingress-subnet)"
+  printf '%s.253' "${subnet%.0/24}"
+}
+
+# --- IPv4 addresses (ADR 0114 §2) ---------------------------------------------------------------------
+
+# ipv4_valid <text>: four decimal octets, each 0 to 255, without leading zeros.
+ipv4_valid() {
+  local octet re='^(0|[1-9][0-9]{0,2})$'
+  [[ "$1" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
+  for octet in ${1//./ }; do
+    [[ "$octet" =~ $re ]] && ((octet <= 255)) || return 1
+  done
+}
+
+# ipv4_class <address>: the kind of address that can never name a remote proxy, or nothing.
+ipv4_class() {
+  local a b
+  IFS=. read -r a b _ <<<"$1"
+  if ((a == 0)); then
+    printf 'unspecified'
+  elif ((a == 127)); then
+    printf 'loopback'
+  elif ((a == 169 && b == 254)); then
+    printf 'link-local'
+  elif ((a >= 224 && a <= 239)); then
+    printf 'multicast'
+  elif [[ "$1" == 255.255.255.255 ]]; then
+    printf 'broadcast'
+  elif ((a >= 240)); then
+    printf 'reserved'
+  fi
+}
+
+with_article() { if [[ "$1" == unspecified ]]; then printf 'an %s' "$1"; else printf 'a %s' "$1"; fi; }
+
+# address_in <address> <cidr>: whether the network holds the address.
+address_in() { cidrs_overlap "$1/32" "$2"; }
+
+# host_ipv4_addresses: `<interface> <address>/<length> <broadcast or ->` for each IPv4 address of this
+# host. Fails when they cannot be read, which is never read as there being none.
+host_ipv4_addresses() {
+  local listing
+  command -v ip >/dev/null 2>&1 || return 1
+  listing="$(ip -o -4 addr show 2>/dev/null)" || return 1
+  [[ -n "$listing" ]] || return 1
+  awk '{
+    brd = "-"
+    for (i = 1; i <= NF; i++) if ($i == "brd") brd = $(i + 1)
+    for (i = 1; i <= NF; i++) if ($i == "inet") { sub(/:$/, "", $2); print $2, $(i + 1), brd; break }
+  }' <<<"$listing"
+}
+
+# docker_ipv4_networks: `<subnet> <gateway or ->` for every IPv4 subnet of every Docker network.
+docker_ipv4_networks() {
+  local ids id lines
+  ids="$(docker network ls --quiet --no-trunc)" || return 1
+  for id in $ids; do
+    lines="$(docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{if .Gateway}}{{.Gateway}}{{else}}-{{end}}{{println}}{{end}}' "$id")" || return 1
+    printf '%s\n' "$lines"
+  done | awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/' | sort -u
+}
+
+# docker_security: `rootless=<yes|no> userns=<yes|no>`, from the daemon's own security options.
+docker_security() {
+  local options rootless=no userns=no
+  options="$(docker info --format '{{json .SecurityOptions}}' 2>/dev/null)" || return 1
+  [[ "$options" == \[* ]] || return 1
+  [[ "$options" != *name=rootless* ]] || rootless=yes
+  [[ "$options" != *name=userns* ]] || userns=yes
+  printf 'rootless=%s userns=%s\n' "$rootless" "$userns"
+}
+
+docker_engine_version() { docker version --format '{{.Server.Version}}' 2>/dev/null; }
+
+# remote_address_problem <host addresses> <docker networks>: why the current PROXY_LISTEN and
+# PROXY_CLIENTS cannot be trusted as ADR 0114 §2 requires, or nothing.
+remote_address_problem() {
+  local hosts="$1" networks="$2" listen client class line interface address brd subnet gateway
+  listen="$(remote_address)"
+  class="$(ipv4_class "$listen")"
+  [[ -z "$class" ]] || {
+    printf 'PROXY_LISTEN cannot be %s address (%s)' "$(with_article "$class")" "$listen"
+    return 0
+  }
+  interface="$(listen_interface "$listen" "$hosts")"
+  [[ -n "$interface" ]] || {
+    printf "PROXY_LISTEN's address, %s, is not one of this host's addresses" "$listen"
+    return 0
+  }
+  while read -r subnet gateway; do
+    [[ -n "$subnet" ]] || continue
+    if address_in "$listen" "$subnet"; then
+      printf "PROXY_LISTEN's address, %s, is in a Docker network (%s): a remote machine never reaches it there" "$listen" "$subnet"
+      return 0
+    fi
+  done <<<"$networks"
+  if [[ "${answers[PRIVATE]}" == yes ]] && ! private_address "$listen"; then
+    printf "PRIVATE=yes, but PROXY_LISTEN's address, %s, is a public one: with PRIVATE=yes it must be a private address" "$listen"
+    return 0
+  fi
+  for client in ${answers[PROXY_CLIENTS]//,/ }; do
+    class="$(ipv4_class "$client")"
+    [[ -z "$class" ]] || {
+      printf 'PROXY_CLIENTS cannot hold %s address (%s)' "$(with_article "$class")" "$client"
+      return 0
+    }
+    [[ "$client" != "$listen" ]] || {
+      printf "PROXY_CLIENTS cannot hold PROXY_LISTEN's own address (%s)" "$client"
+      return 0
+    }
+    while read -r interface address brd; do
+      [[ -n "$interface" ]] || continue
+      [[ "${address%/*}" != "$client" ]] || {
+        printf "PROXY_CLIENTS cannot hold one of this host's own addresses (%s): every connection this host relays would carry it" "$client"
+        return 0
+      }
+      [[ "$brd" != "$client" ]] || {
+        printf 'PROXY_CLIENTS cannot hold a broadcast address (%s)' "$client"
+        return 0
+      }
+    done <<<"$hosts"
+    while read -r subnet gateway; do
+      [[ -n "$subnet" ]] || continue
+      if [[ "$gateway" == "$client" ]] || address_in "$client" "$subnet"; then
+        printf "PROXY_CLIENTS cannot hold an address in a Docker network or its gateway (%s, in %s): every connection Docker relays could carry it" "$client" "$subnet"
+        return 0
+      fi
+    done <<<"$networks"
+  done
+}
+
+# remote_daemon_problem <security>: a daemon ADR 0114 §2 does not support, or nothing.
+remote_daemon_problem() {
+  case "$1" in
+  *rootless=yes*) printf 'the Docker daemon is rootless, which relays published connections: every client would appear to come from one address' ;;
+  *userns=yes*) printf 'the Docker daemon remaps user ids (user namespaces), which ADR 0114 does not support for a proxy on another machine' ;;
+  esac
+}
+
+# listen_interface <address> <host addresses>: the interface holding the address, or nothing.
+listen_interface() { A="$1" awk '{ split($2, p, "/"); if (p[1] == ENVIRON["A"]) { print $1; exit } }' <<<"$2"; }
+
+# --- Answers ---------------------------------------------------------------------------------------------
+
+# remote_problem: what the run found wrong with a recorded PROXY_LISTEN or PROXY_CLIENTS (the host or
+# Docker changed since): never a refusal then, but the listener is closed, and held closed until
+# verify-source passes again (ADR 0114 §3, V1). Set by resolve_remote_answers.
+remote_problem=""
+
+# resolve_remote_answers: PROXY_LISTEN and PROXY_CLIENTS, both or neither, recorded like every
+# networking answer. On first use every refusal stops the run before anything is made.
+resolve_remote_answers() {
+  local key recorded given first=0 hosts networks security problem
+  for key in PROXY_LISTEN PROXY_CLIENTS; do
+    recorded="$(recorded_network "$([[ "$key" == PROXY_LISTEN ]] && echo proxy-listen || echo proxy-clients)")"
+    if [[ -n "${answers[$key]+set}" ]]; then
+      answer "$key" ""
+      [[ "$key" != PROXY_CLIENTS ]] || answers[PROXY_CLIENTS]="$(normalized_clients "${answers[PROXY_CLIENTS]}")"
+      [[ -z "$recorded" || "$recorded" == "${answers[$key]}" ]] ||
+        die "${key} differs from what instance ${instance} was installed with (${recorded}); an install run never changes how it is reached. Nothing was changed."
+      [[ -n "$recorded" ]] || first=1
+    elif [[ -n "$recorded" ]]; then
+      answers["$key"]="$recorded"
+    fi
+  done
+  if [[ -n "${answers[PROXY_LISTEN]:-}" && -z "${answers[PROXY_CLIENTS]:-}" ]] ||
+    [[ -z "${answers[PROXY_LISTEN]:-}" && -n "${answers[PROXY_CLIENTS]:-}" ]]; then
+    die "PROXY_LISTEN and PROXY_CLIENTS go together: the address and port your proxies on other machines connect to, and those machines' own addresses (ADR 0104 §13). Nothing was changed."
+  fi
+  [[ -n "${answers[PROXY_LISTEN]:-}" ]] || return 0
+  security="$(docker_security)" ||
+    die "Docker's security options could not be read, so the supported configuration for PROXY_LISTEN cannot be shown (ADR 0114 §2). Nothing was changed."
+  problem="$(remote_daemon_problem "$security")"
+  [[ -z "$problem" ]] || {
+    ((first)) && die "PROXY_LISTEN is refused: ${problem} (ADR 0114 §2). Nothing was changed."
+    remote_problem="$problem"
+    return 0
+  }
+  hosts="$(host_ipv4_addresses)" ||
+    die "this host's IPv4 addresses could not be read (ip -o -4 addr, iproute2), so PROXY_LISTEN cannot be checked. Nothing was changed."
+  networks="$(docker_ipv4_networks)" ||
+    die "Docker's networks could not be read, so PROXY_CLIENTS cannot be checked. Nothing was changed."
+  problem="$(remote_address_problem "$hosts" "$networks")"
+  [[ -z "$problem" ]] || {
+    ((first)) && die "${problem} (ADR 0114 §2). Nothing was changed."
+    remote_problem="$problem"
+  }
+}
+
+# normalized_clients <list>: sorted, each once.
+normalized_clients() { tr ',' '\n' <<<"$1" | sed '/^$/d' | sort -t . -k1,1n -k2,2n -k3,3n -k4,4n -u | paste -sd, -; }
+
+# --- The client CA and the pin list (ADR 0104 §13) -------------------------------------------------------
+
+# ensure_client_ca: the client CA, made the first time PROXY_LISTEN is chosen. Once made it is never made
+# again over what is there: a half CA stops the run.
+ensure_client_ca() {
+  ensure_directory 700 root:root "$(client_ca_directory)"
+  ensure_directory 700 root:root "$(clients_directory)"
+  without_lock sh "$scripts_directory/client-certificate.sh" ca "$(client_ca_directory)" "$instance" \
+    >>"$state_directory/logs/tls.log" 2>&1 || {
+    tail -n 2 -- "$state_directory/logs/tls.log" >&2
+    die "the client CA of PROXY_LISTEN could not be made (client-certificate.sh)."
+  }
+}
+
+client_ca_ready() {
+  local directory
+  directory="$(client_ca_directory)"
+  [[ -d "$directory" && ! -L "$directory" && "$(stat -c '%u %a' -- "$directory")" == "0 700" ]] &&
+    [[ -f "$directory/ca.key" && "$(stat -c '%u %a' -- "$directory/ca.key")" == "0 600" ]] &&
+    openssl x509 -noout -in "$directory/ca.crt" >/dev/null 2>&1
+}
+
+# pin_lines [<state>...]: the pin list's lines, all or those in the states given.
+pin_lines() {
+  [[ -f "$(pins_file)" ]] || return 0
+  if (($# == 0)); then
+    cat -- "$(pins_file)"
+  else
+    STATES=" $* " awk 'index(ENVIRON["STATES"], " " $6 " ") > 0' "$(pins_file)"
+  fi
+}
+
+pin_line_valid() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,30}\ [0-9a-f]{1,40}\ [0-9a-f]{64}\ [0-9TZ:-]{20}\ [0-9TZ:-]{20}\ (active|revoked|probe|verify)$ ]]
+}
+
+# pins_valid: every line well formed, and each serial once.
+pins_valid() {
+  local line
+  [[ -f "$(pins_file)" ]] || return 0
+  while IFS= read -r line; do
+    pin_line_valid "$line" || return 1
+  done <"$(pins_file)"
+  [[ -z "$(awk '{ print $2 }' "$(pins_file)" | sort | uniq -d)" ]]
+}
+
+# write_pins <content>: the whole list, atomically, root's and 600. Never shrinks: a line is only ever
+# added, or its state changed.
+write_pins() {
+  local content="$1"
+  if [[ -z "$content" ]]; then
+    rm -f -- "$(pins_file)"
+    return 0
+  fi
+  printf '%s\n' "$content" | write_file "$(pins_file)" 600 root:root
+}
+
+# pin_set_state <serial> <state>: one line's state, persisted.
+pin_set_state() {
+  local content
+  content="$(SERIAL="$1" STATE="$2" awk '$2 == ENVIRON["SERIAL"] { $6 = ENVIRON["STATE"] } { print }' "$(pins_file)")"
+  write_pins "$content"
+}
+
+# pin_add <name> <certificate> <state>: the certificate's line, appended.
+pin_add() {
+  local description content=""
+  description="$(without_lock sh "$scripts_directory/client-certificate.sh" describe "$2")" ||
+    die "the certificate just issued could not be read; nothing was pinned."
+  [[ ! -f "$(pins_file)" ]] || content="$(cat -- "$(pins_file)")"$'\n'
+  content+="$1 ${description} $3"
+  pin_line_valid "${content##*$'\n'}" || die "the certificate just issued could not be described; nothing was pinned."
+  write_pins "$content"
+}
+
+pin_certificate() { printf '%s/%s/%s.crt' "$(clients_directory)" "$1" "$2"; }
+pin_key() { printf '%s/%s/%s.key' "$(clients_directory)" "$1" "$2"; }
+
+# lapse_pins <state> [<state>...]: every pin in those states revoked, and any key left beside it deleted.
+# Probe and verification pins are never meant to outlive the command that made them.
+lapse_pins() {
+  local name serial
+  while read -r name serial _; do
+    [[ -n "$name" ]] || continue
+    pin_set_state "$serial" revoked
+    rm -f -- "$(pin_key "$name" "$serial")"
+  done < <(pin_lines "$@")
+}
+
+# issue_pinned <name> <minutes> <request | -> <state>: a certificate, and its pin. Sets issued_serial.
+issued_serial=""
+issue_pinned() {
+  local name="$1" minutes="$2" request="$3" state="$4" work certificate key=""
+  ensure_directory 700 root:root "$(clients_directory)/${name}"
+  work="$(clients_directory)/${name}/.issuing"
+  rm -f -- "$work.crt" "$work.key"
+  [[ "$request" != - ]] || key="$work.key"
+  without_lock sh "$scripts_directory/client-certificate.sh" issue "$(client_ca_directory)" "$name" "$minutes" \
+    "$request" "$work.crt" ${key:+"$key"} 2>"$state_directory/logs/proxy-client.log" || {
+    rm -f -- "$work.crt" "$work.key"
+    die "$(sed -n 's/^client-certificate: //p' "$state_directory/logs/proxy-client.log" | head -n 1) Nothing was issued."
+  }
+  issued_serial="$(without_lock sh "$scripts_directory/client-certificate.sh" describe "$work.crt" | cut -d ' ' -f 1)"
+  [[ "$issued_serial" =~ ^[0-9a-f]{1,40}$ ]] || die "the certificate just issued could not be read; nothing was pinned."
+  certificate="$(pin_certificate "$name" "$issued_serial")"
+  mv -f -- "$work.crt" "$certificate"
+  [[ -z "$key" ]] || mv -f -- "$work.key" "$(pin_key "$name" "$issued_serial")"
+  sync -- "$(clients_directory)/${name}"
+  fault_point proxy-client issued
+  pin_add "$name" "$certificate" "$state"
+}
+
+# --- The listener's configuration: <routing>/remote/ ----------------------------------------------------
+
+# remote_sites_caddyfile: the routing service's sites, each served on PROXY_LISTEN's port with the routing
+# certificate, for the pinned Caddy to adapt. The same definition of the routes as the socket's (D2).
+remote_sites_caddyfile() {
+  caddyfile_sites "$(routing_example)" api object-storage /etc/caddy/ekklesia-ca.crt |
+    PORT="$(remote_port)" awk '
+    /^[^[:space:](#][^[:space:]]* \{$/ {
+      print "https://" $1 ":" ENVIRON["PORT"] " {"
+      print "\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key"
+      next
+    }
+    { print }'
+}
+
+# remote_adapted: the sites as the pinned Caddy adapts them, once a run.
+remote_adapted_json=""
+remote_adapted() {
+  if [[ -z "$remote_adapted_json" ]]; then
+    remote_adapted_json="$(remote_sites_caddyfile |
+      docker run --rm -i --network none --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
+        --security-opt no-new-privileges:true --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+        --entrypoint caddy "$(routing_image)" adapt --adapter caddyfile --config /dev/stdin 2>/dev/null)" ||
+      die "the pinned Caddy could not adapt the listener's sites."
+  fi
+  printf '%s\n' "$remote_adapted_json"
+}
+
+# remote_config <mode> <clients>: the listener's whole configuration (remote-config.mjs), in the
+# installation's own image.
+remote_config() {
+  remote_adapted | docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/remote-config.mjs:/check/remote-config.mjs:ro" \
+    --entrypoint node "$image_tag" /check/remote-config.mjs "$1" "$(remote_port)" "$2" 2>/dev/null
+}
+
+# remote_check <arguments...>: remote-check.mjs, in the installation's own image, standard input passed.
+remote_check() {
+  docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/remote-config.mjs:/check/remote-config.mjs:ro" \
+    -v "$scripts_directory/remote-check.mjs:/check/remote-check.mjs:ro" \
+    --entrypoint node "$image_tag" /check/remote-check.mjs "$@"
+}
+
+# source_digest <directory>: what remote-guard.sh computes over the same directory, exactly: every regular
+# file under it, by relative path, sorted bytewise.
+source_digest() {
+  (cd -- "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r file; do sha256sum -- "$file"; done) |
+    digest_of
+}
+
+# pin_file_name <name> <serial>: a pin's name in pins/: `*.pem`, the only names the leaf verifier loads.
+pin_file_name() { printf '%s-%s.pem' "$1" "$2"; }
+
+# write_remote_source <directory> <mode> <clients> <state>...: the configuration, the client CA's
+# certificate, and the certificates of the pins in those states, exactly: anything else in the
+# directory is removed. Every file is replaced atomically. A partial write never matches a record.
+write_remote_source() {
+  local directory="$1" mode="$2" clients="$3" config name serial wanted=" " entry
+  shift 3
+  ensure_directory 700 root:root "$directory"
+  ensure_directory 700 root:root "$directory/pins"
+  config="$(remote_config "$mode" "$clients")" || die "the listener's configuration could not be generated (remote-config.mjs)."
+  write_if_changed "$directory/caddy.json" 600 root:root "$config"
+  copy_if_changed "$(client_ca_directory)/ca.crt" "$directory/client-ca.crt" 600 root:root
+  while read -r name serial _; do
+    [[ -n "$name" ]] || continue
+    copy_if_changed "$(pin_certificate "$name" "$serial")" "$directory/pins/$(pin_file_name "$name" "$serial")" 600 root:root
+    wanted+="$(pin_file_name "$name" "$serial") "
+  done < <(pin_lines "$@")
+  for entry in "$directory/pins"/* "$directory/pins"/.[!.]*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    [[ "$wanted" == *" ${entry##*/} "* && -f "$entry" && ! -L "$entry" ]] || rm -rf -- "$entry"
+  done
+  for entry in "$directory"/* "$directory"/.[!.]*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    case "${entry##*/}" in
+    caddy.json | client-ca.crt | pins) ;;
+    *) rm -rf -- "$entry" ;;
+    esac
+  done
+  sync -- "$directory/pins" "$directory"
+}
+
+# remote_source_current <mode>: <routing>/remote/ holds what the mode generates now. Sets remote_digest.
+remote_digest=""
+remote_mode_states() { if [[ "$1" == verify ]]; then printf 'active verify'; else printf 'active'; fi; }
+
+# --- The gate record (ADR 0104 §13; ADR 0114 §3) -------------------------------------------------------
+
+remote_gate_state() { head -c 200 -- "$(remote_gate_file)" 2>/dev/null; }
+
+remote_gate_valid() {
+  local state
+  state="$(remote_gate_state)" || return 1
+  [[ "$state" == closed || "$state" =~ ^(open|verify)\ sha256:[0-9a-f]{64}$ ]]
+}
+
+# write_remote_gate <closed | open <digest> | verify <digest>>: the record, atomically, through the
+# directory the container mounts. `closed` is the commit point of every close.
+write_remote_gate() {
+  ensure_directory 700 root:root "$(remote_gate_directory)"
+  [[ "$(remote_gate_state 2>/dev/null || true)" != "$1" ]] || return 0
+  printf '%s\n' "$1" | write_file "$(remote_gate_file)" 600 root:root
+}
+
+# The hold: why the listener stays closed whatever else is in order, and what reopens it.
+#   revocation    an unfinished revocation: proxy-client revoke or reopen finishes it
+#   restore       a restore: proxy-client confirm, after the attended review
+#   verification  verify-source under way, or interrupted: the next command or run finishes it, closed
+#   invalidated   a change that invalidated the recorded check: proxy-client verify-source
+#   enforcement   a detected enforcement failure: proxy-client reopen, once its cause is fixed
+remote_hold() { marker_get "$(remote_hold_file)" reason; }
+
+set_remote_hold() {
+  write_if_changed "$(remote_hold_file)" 600 root:root \
+    "$(printf 'reason=%s\nsince=%s\ndetail=%s' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${2:-}")"
+}
+
+clear_remote_hold() {
+  [[ -e "$(remote_hold_file)" ]] || return 0
+  rm -f -- "$(remote_hold_file)"
+  sync -- "$(routing_directory)"
+}
+
+remote_hold_words() {
+  case "$1" in
+  revocation) printf 'a revocation is unfinished: ekklesia-install proxy-client revoke or reopen finishes it' ;;
+  restore) printf 'the installation was restored: review its certificates, then ekklesia-install proxy-client confirm' ;;
+  verification) printf 'an attended verification is under way, or was interrupted' ;;
+  invalidated) printf 'a change invalidated the attended check (%s): run ekklesia-install proxy-client verify-source again' "$(marker_get "$(remote_hold_file)" detail)" ;;
+  enforcement) printf 'an enforcement failure was detected (%s): fix it, then ekklesia-install proxy-client reopen' "$(marker_get "$(remote_hold_file)" detail)" ;;
+  *) printf 'held closed (%s)' "$1" ;;
+  esac
+}
+
+# close_remote [<hold> <detail>]: `closed`, at once; with a hold, the reason it stays closed.
+close_remote() {
+  [[ -d "$(routing_directory)" ]] || return 0
+  write_remote_gate closed
+  [[ -z "${1:-}" ]] || set_remote_hold "$1" "${2:-}"
+}
+
+# hold_remote_after_restore: what a restore (ADR 0102 S8) calls after it has put the configuration back:
+# `closed` written over whatever the backup held, and held until proxy-client confirm (ADR 0104 §13,
+# "Backup and restore"). A restored source-verified record counts only with that confirm.
+hold_remote_after_restore() {
+  [[ -d "$(routing_directory)" ]] || return 0
+  [[ -n "$(recorded_network proxy-listen)" || -e "$(remote_gate_file)" ]] || return 0
+  close_remote restore restored
+}
+
+# --- What the attended check depends on, and whether it still holds (ADR 0114 §3, V1) -----------------
+
+# remote_snapshot: the configuration a verification is recorded with, and compared against:
+#   docker-version, rootless, userns, listen, clients, listen-interface, host-addresses,
+#   docker-networks, binding. Fails when any of it cannot be read.
+remote_snapshot() {
+  local hosts networks security version interface binding
+  version="$(docker_engine_version)" && [[ -n "$version" ]] || return 1
+  security="$(docker_security)" || return 1
+  hosts="$(host_ipv4_addresses)" || return 1
+  networks="$(docker_ipv4_networks)" || return 1
+  interface="$(listen_interface "$(remote_address)" "$hosts")"
+  binding="$(remote_published_binding)" || return 1
+  printf 'docker-version=%s\n' "$version"
+  printf 'rootless=%s\nuserns=%s\n' "$(sed 's/.*rootless=\([a-z]*\).*/\1/' <<<"$security")" "$(sed 's/.*userns=\([a-z]*\).*/\1/' <<<"$security")"
+  printf 'listen=%s\nclients=%s\n' "${answers[PROXY_LISTEN]}" "${answers[PROXY_CLIENTS]}"
+  printf 'listen-interface=%s\n' "${interface:--}"
+  printf 'host-addresses=%s\n' "$(awk '{ print $2 }' <<<"$hosts" | sort -u | paste -sd ' ' -)"
+  printf 'docker-networks=%s\n' "$(awk '{ print $1 ">" $2 }' <<<"$networks" | paste -sd ' ' -)"
+  printf 'binding=%s\n' "${binding:-none}"
+}
+
+snapshot_get() { KEY="$2" awk -F= '$1 == ENVIRON["KEY"] { print substr($0, length($1) + 2); exit }' <<<"$1"; }
+
+# What a verification's result depends on: the fields remote_assessment compares, and the answers. The
+# others in a snapshot (host-addresses, docker-networks) are recorded, never compared.
+readonly REMOTE_VERIFIED_FIELDS=(docker-version rootless userns listen clients listen-interface binding)
+
+# verification_configuration: the snapshot while the verify listener runs, with everything the result
+# depends on known: readable, PROXY_LISTEN's interface found, and published on exactly PROXY_LISTEN.
+# Fails otherwise, so a verification never records evidence that is missing or unreadable.
+verification_configuration() {
+  local snapshot
+  snapshot="$(remote_snapshot)" || return 1
+  [[ "$(snapshot_get "$snapshot" listen-interface)" != - &&
+    "$(snapshot_get "$snapshot" binding)" == "$(remote_expected_binding)" ]] || return 1
+  printf '%s\n' "$snapshot"
+}
+
+# verification_unchanged <before> <after>: what the result depends on is the same in both.
+verification_unchanged() {
+  local field
+  for field in "${REMOTE_VERIFIED_FIELDS[@]}"; do
+    [[ "$(snapshot_get "$1" "$field")" == "$(snapshot_get "$2" "$field")" ]] || return 1
+  done
+}
+
+# remote_published_binding: `<address>:<port>/tcp` for each port routing-remote publishes, sorted, or
+# nothing when it is not running.
+remote_published_binding() {
+  local id
+  id="$(remote_service_id)" || return 1
+  [[ -n "$id" ]] || return 0
+  docker inspect --format '{{range $port, $bindings := .HostConfig.PortBindings}}{{range $bindings}}{{.HostIp}}:{{.HostPort}}/{{$port}}{{println}}{{end}}{{end}}' "$id" |
+    sed '/^$/d' | sort | paste -sd ' ' -
+}
+
+remote_expected_binding() { printf '%s/%s/tcp' "${answers[PROXY_LISTEN]}" "$(remote_port)"; }
+
+remote_service_id() {
+  docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=routing-remote" | head -n 1
+}
+
+# remote_assessment: one line, `<state> <detail>`, comparing the recorded check with now:
+#   unverified <why>    no record, or one for another PROXY_LISTEN or PROXY_CLIENTS
+#   invalidated <what>  a change that invalidates the source-address assumptions: closes, held
+#   revalidate docker   Docker's version changed since: stays open, and is reported, never verified
+#   verified -          the record holds
+#   unknown -           the current configuration could not be read: never counts as verified
+remote_assessment() {
+  local now record="$(source_record_file)" field
+  [[ -f "$record" ]] || {
+    echo "unverified never-checked"
+    return 0
+  }
+  [[ "$(marker_get "$record" listen)" == "${answers[PROXY_LISTEN]}" &&
+    "$(marker_get "$record" clients)" == "${answers[PROXY_CLIENTS]}" ]] || {
+    echo "unverified other-configuration"
+    return 0
+  }
+  [[ -z "$remote_problem" ]] || {
+    echo "invalidated address-or-daemon"
+    return 0
+  }
+  now="$(remote_snapshot)" || {
+    echo "unknown -"
+    return 0
+  }
+  [[ "$(snapshot_get "$now" rootless)" == no && "$(snapshot_get "$now" userns)" == no ]] || {
+    echo "invalidated daemon"
+    return 0
+  }
+  [[ "$(snapshot_get "$now" listen-interface)" != - &&
+    "$(snapshot_get "$now" listen-interface)" == "$(marker_get "$record" listen-interface)" ]] || {
+    echo "invalidated listen-interface"
+    return 0
+  }
+  # The record holds exactly the published binding (verify-source writes nothing else); now, routing-remote
+  # not running (an ordinary restart) leaves none.
+  field="$(snapshot_get "$now" binding)"
+  [[ "$(marker_get "$record" binding)" == "$(remote_expected_binding)" &&
+    ("$field" == none || "$field" == "$(marker_get "$record" binding)") ]] || {
+    echo "invalidated binding"
+    return 0
+  }
+  [[ "$(snapshot_get "$now" docker-version)" == "$(marker_get "$record" docker-version)" ]] || {
+    echo "revalidate docker"
+    return 0
+  }
+  echo "verified -"
+}
+
+# remote_assessment_words <assessment>: what it means, for every run, status and the readiness report.
+remote_assessment_words() {
+  case "$1" in
+  "unverified "*) printf 'remote client address: unverified; the listener stays closed. Run ekklesia-install proxy-client verify-source (ADR 0114 §3)' ;;
+  "invalidated "*) printf 'remote client address: no longer verified (%s changed since the attended check); the listener is closed until ekklesia-install proxy-client verify-source passes again' "${1#invalidated }" ;;
+  "revalidate "*) printf "remote client address: verified under Docker %s, which has since changed to %s. The listener stays open; repeat the attended check: ekklesia-install proxy-client verify-source" \
+    "$(marker_get "$(source_record_file)" docker-version)" "$(docker_engine_version || echo unknown)" ;;
+  "verified "*) printf 'remote client address: verified from another machine on %s' "$(marker_get "$(source_record_file)" verified-at)" ;;
+  *) printf 'remote client address: could not be compared with the attended check; the listener stays closed' ;;
+  esac
+}
+
+# write_remote_assessment <assessment> <gate words>: the comparison's result, for Doctor, which cannot see
+# Docker (ADR 0114 §3): its state, the listener's, and when it was made. No address, nothing secret.
+write_remote_assessment() {
+  local state="${1%% *}" reason="${1#* }"
+  write_if_changed "$(remote_assessment_file)" 600 root:root \
+    "$(printf 'state=%s\nreason=%s\nlistener=%s\nhold=%s\nchecked-at=%s\nverified-at=%s' "$state" "$reason" "$2" \
+      "$(remote_hold)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(marker_get "$(source_record_file)" verified-at)")"
+}
+
+# remote_report_section: the installation report's remoteProxy section (core/src/diagnostics), or
+# nothing for an installation without PROXY_LISTEN.
+remote_report_section() {
+  local file state listener checked verified hold
+  file="$(remote_assessment_file)"
+  [[ -n "${etc_directory:-}" && -f "$file" ]] || return 0
+  state="$(marker_get "$file" state)"
+  listener="$(marker_get "$file" listener)"
+  checked="$(marker_get "$file" checked-at)"
+  verified="$(marker_get "$file" verified-at)"
+  hold="$(marker_get "$file" hold)"
+  [[ "$state" =~ ^(unverified|invalidated|revalidate|verified|unknown)$ && "$listener" =~ ^(open|closed)$ &&
+    "$checked" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 0
+  [[ -z "$hold" || "$hold" =~ ^(revocation|restore|verification|invalidated|enforcement)$ ]] || hold=""
+  [[ "$verified" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || verified=""
+  printf '{"verification":"%s","listener":"%s","hold":%s,"checkedAt":"%s","verifiedAt":%s}' "$state" "$listener" \
+    "$([[ -n "$hold" ]] && printf '"%s"' "$hold" || printf null)" "$checked" \
+    "$([[ -n "$verified" ]] && printf '"%s"' "$verified" || printf null)"
+}
+
+# with_remote_section <report>: the report, with the remote proxy's section added when there is one.
+with_remote_section() {
+  local section
+  section="$(remote_report_section)"
+  if [[ -n "$section" && "$1" == *\} ]]; then
+    printf '%s,"remoteProxy":%s}' "${1%\}}" "$section"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# refresh_remote_report: the report's remote section, rebuilt from the assessment, the rest kept.
+refresh_remote_report() {
+  local report current
+  [[ -f "$(report_directory)/$REPORT_NAME" ]] || return 0
+  current="$(cat -- "$(report_directory)/$REPORT_NAME")"
+  report="$(sed 's/,"remoteProxy":{[^}]*}}$/}/' <<<"$current")"
+  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$(with_remote_section "$report")"
+}
+
+# --- routing-remote, from the host ------------------------------------------------------------------
+
+# remote_exec <command...>: in the running routing-remote, without a terminal.
+remote_exec() {
+  local id
+  id="$(remote_service_id)" && [[ -n "$id" ]] || return 1
+  docker exec "$id" "$@"
+}
+
+# remote_listening: anything listening on, or connected to, the listener's port in routing-remote's own
+# network namespace: `listening`, `connected`, or nothing. Read from the kernel's tables there, never
+# from the guard's files, and never through the published port, which Docker may answer itself.
+remote_listening() {
+  local tables
+  # IPv4's table always exists; IPv6's only where the container has IPv6.
+  tables="$(remote_exec sh -c 'cat /proc/net/tcp && { cat /proc/net/tcp6 2>/dev/null || true; }' 2>/dev/null)" || return 1
+  PORT="$(printf '%04X' "$(remote_port)")" awk '
+    $2 ~ (":" ENVIRON["PORT"] "$") && $4 == "0A" { listening = 1 }
+    $2 ~ (":" ENVIRON["PORT"] "$") && $4 == "01" { connected = 1 }
+    END { if (listening) print "listening"; else if (connected) print "connected" }' <<<"$tables"
+}
+
+# remote_active_digest: the digest of the configuration the listener was started from, as the guard
+# copied it into its memory-only /run, recomputed there: the read-back of ADR 0114's Context.
+remote_active_digest() {
+  remote_exec sh -c 'cd /run/ekklesia-remote/active && find . -type f | LC_ALL=C sort | while IFS= read -r file; do sha256sum "$file"; done | sha256sum' 2>/dev/null |
+    awk '{ print "sha256:" $1 }'
+}
+
+# wait_remote_closed: after `closed`, up to REMOTE_CLOSE_WAIT_SECONDS for nothing to accept or stay
+# connected on the listener's port (ADR 0104 §13: the installer checks the bound).
+wait_remote_closed() {
+  local waited=0 state
+  while :; do
+    state="$(remote_listening)" || return 0
+    [[ -n "$state" ]] || return 0
+    ((waited < REMOTE_CLOSE_WAIT_SECONDS * 2)) || return 1
+    without_lock sleep 0.5
+    waited=$((waited + 1))
+  done
+}
+
+# wait_remote_open <digest>: up to REMOTE_OPEN_WAIT_SECONDS for the listener to run that configuration.
+wait_remote_open() {
+  local waited=0
+  until [[ "$(remote_listening 2>/dev/null)" == listening && "$(remote_active_digest)" == "$1" ]]; do
+    ((waited < REMOTE_OPEN_WAIT_SECONDS)) || return 1
+    without_lock sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+# remote_host_refused: from this host, PROXY_LISTEN answers, and refuses this host at the handshake
+# (ADR 0114 §1: revocation's step 5): a TLS alert before any certificate. This host is never in
+# PROXY_CLIENTS, and its connections reach the listener from a Docker gateway's address.
+remote_host_refused() {
+  local output
+  output="$(timeout 10 openssl s_client -connect "${answers[PROXY_LISTEN]}" -servername "${answers[HOSTNAME]}" \
+    </dev/null 2>&1)" && return 1
+  [[ "$output" == *"no peer certificate available"* && "$output" == *"alert"* ]]
+}
+
+# remote_enforcement_problem: a detected enforcement failure (ADR 0114 §3, V1), or nothing. Only asked
+# while the record says open or verify.
+remote_enforcement_problem() {
+  local check
+  remote_gate_valid || {
+    echo "gate-record"
+    return 0
+  }
+  check="$(remote_exec sh "$REMOTE_CONTAINER_SCRIPTS/remote-guard.sh" --check 2>/dev/null)" ||
+    [[ "$check" != *"stale lease"* ]] || {
+    echo "stale-lease"
+    return 0
+  }
+  if [[ "$(remote_listening 2>/dev/null)" == listening ]]; then
+    local digest
+    digest="$(remote_active_digest)"
+    [[ "$digest" == "${remote_gate_digest:-}" ]] || {
+      echo "running-configuration"
+      return 0
+    }
+    remote_exec cat "$REMOTE_RUN/active/caddy.json" 2>/dev/null | remote_check assert "${answers[PROXY_CLIENTS]}" >/dev/null 2>&1 || {
+      echo "running-configuration"
+      return 0
+    }
+  fi
+}
+remote_gate_digest=""
+
+# --- The verification container (ADR 0104 §13, "Revocation" step 4 and "Readiness"; ADR 0114 §1) ------
+# The same image, with a configuration generated for it alone (`check` mode): the active pins and a
+# probe's, admitting only its own checker, which shares its network namespace. Unpublished, on the
+# ingress network to reach the application, never gated, and always removed. The live listener never
+# gains an exception for it.
+
+remove_remote_check() {
+  local ids id
+  ids="$(docker ps --all --quiet --no-trunc --filter "name=^/$(remote_check_container)\$")" || return 1
+  for id in $ids; do
+    docker rm --force "$id" >/dev/null 2>&1 || return 1
+  done
+  rm -rf -- "$(remote_check_directory)"
+}
+
+# start_remote_check <states...>: the verification container, running `check` mode with those pins.
+start_remote_check() {
+  remove_remote_check || die "the leftover verification container could not be removed."
+  write_remote_source "$(remote_check_directory)/source" check "$REMOTE_CHECK_PEER" "$@"
+  docker run --detach --name "$(remote_check_container)" --network "$(ingress_network)" \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" --label "${PROJECT_LABEL}=${project}" \
+    --read-only --tmpfs /tmp --tmpfs /data --tmpfs /config --cap-drop ALL --cap-add NET_BIND_SERVICE \
+    --security-opt no-new-privileges:true --memory 256m --cpus 0.5 --pids-limit 128 \
+    -v "$(remote_check_directory)/source:${REMOTE_RUN}/active:ro" \
+    -v "$(routing_directory)/routing.crt:/etc/caddy/routing/routing.crt:ro" \
+    -v "$(routing_directory)/routing.key:/etc/caddy/routing/routing.key:ro" \
+    -v "${etc_directory}/tls/ca.crt:/etc/caddy/ekklesia-ca.crt:ro" \
+    --entrypoint caddy "$(routing_image)" run --config "${REMOTE_RUN}/active/caddy.json" >/dev/null ||
+    die "the verification container could not be started."
+}
+
+# remote_check_handshake <certificate> <key>: one handshake with the verification container, from its
+# checker: `accepted` or `refused`.
+remote_check_handshake() {
+  docker run --rm --network "container:$(remote_check_container)" --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --user 0:0 \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/remote-config.mjs:/check/remote-config.mjs:ro" \
+    -v "$scripts_directory/remote-check.mjs:/check/remote-check.mjs:ro" \
+    -v "$etc_directory/tls/ca.crt:/check/ca.crt:ro" -v "$1:/check/client.crt:ro" -v "$2:/check/client.key:ro" \
+    -e CHECK_CA_FILE=/check/ca.crt -e CHECK_CLIENT_CERT=/check/client.crt -e CHECK_CLIENT_KEY=/check/client.key \
+    --entrypoint node "$image_tag" /check/remote-check.mjs handshake "$REMOTE_CHECK_PEER" "$(remote_port)" \
+    "${answers[HOSTNAME]}" 2>/dev/null
+}
+
+# remote_check_ingress <certificate> <key>: the readiness check (ingress-check.mjs) through the
+# verification container, with that client certificate.
+remote_check_ingress() {
+  local dashboard="https://${answers[HOSTNAME]}"
+  [[ "${answers[ORIGINS]}" != split ]] || dashboard="https://${answers[DASHBOARD_HOSTNAME]}"
+  docker run --rm --network "container:$(remote_check_container)" --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --user 0:0 \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/ingress-check.mjs:/check/ingress-check.mjs:ro" \
+    -v "$etc_directory/tls/ca.crt:/check/ca.crt:ro" -v "$1:/check/client.crt:ro" -v "$2:/check/client.key:ro" \
+    -e "CHECK_API_ORIGIN=https://${answers[HOSTNAME]}" -e "CHECK_DASHBOARD_ORIGIN=${dashboard}" \
+    -e "CHECK_ADDRESS=${REMOTE_CHECK_PEER}" -e "CHECK_PORT=$(remote_port)" -e CHECK_CA_FILE=/check/ca.crt \
+    -e CHECK_CLIENT_CERT=/check/client.crt -e CHECK_CLIENT_KEY=/check/client.key \
+    --entrypoint node "$image_tag" /check/ingress-check.mjs 2>/dev/null
+}
+
+# remote_probe [<revoked certificate> <its key>]: the readiness probe, in the verification container: a
+# ten-minute certificate pinned `probe` is accepted and the application answers through it, so the pin
+# set is never empty by mistake; a revoked certificate, when one is given, is refused. Then the
+# container is removed, and the probe's pin revoked and its key deleted, whatever happened. Prints the
+# checks' lines; fails when any did.
+remote_probe() {
+  local serial status=0 output result
+  issue_pinned probe "$PROBE_CERTIFICATE_MINUTES" - probe
+  serial="$issued_serial"
+  start_remote_check active probe
+  fault_point proxy-client probe
+  local waited=0
+  until output="$(remote_check_ingress "$(pin_certificate probe "$serial")" "$(pin_key probe "$serial")")"; do
+    if ((waited >= 20)); then
+      status=1
+      break
+    fi
+    without_lock sleep 1
+    waited=$((waited + 1))
+  done
+  printf '%s\n' "$output"
+  if (($# == 2)); then
+    result="$(remote_check_handshake "$1" "$2")" || result="not checked"
+    if [[ "$result" == refused ]]; then
+      echo "ok     the revoked certificate is refused"
+    else
+      echo "failed the revoked certificate is refused: it was ${result}"
+      status=1
+    fi
+  fi
+  remove_remote_check >/dev/null 2>&1 || status=1
+  lapse_pins probe
+  return "$status"
+}
+
+# --- In the steps -------------------------------------------------------------------------------------
+
+remote_scripts_digest() {
+  local name
+  for name in "${REMOTE_SCRIPTS[@]}"; do
+    file_digest "$scripts_directory/$name"
+  done | digest_of
+}
+
+# remote_service_content: routing-remote, for routing_content. Published on exactly PROXY_LISTEN; init is
+# the enforcer, its child the guard, and Caddy only on the guard's request and a fresh lease.
+remote_service_content() {
+  local address="${answers[PROXY_LISTEN]%:*}" port="${answers[PROXY_LISTEN]##*:}"
+  cat <<YAML
+  # A proxy on another machine (ADR 0104 §13; ADR 0114): published on ${answers[PROXY_LISTEN]} alone, and
+  # listening only while the gate record names its configuration. Init is lease-enforcer.sh, which KILLs
+  # the listener within 3 seconds of the guard's lease going stale.
+  routing-remote:
+    image: $(routing_image)
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data
+      - /config
+      - ${REMOTE_RUN}:size=1m,mode=0700
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      ${ID_LABEL}: "${install_id}"
+      ${INSTANCE_LABEL}: "${instance}"
+      org.ekklesia.install.routing-remote: "$({ remote_scripts_digest; routing_digest; } | digest_of)"
+    entrypoint: ["sh", "${REMOTE_CONTAINER_SCRIPTS}/lease-enforcer.sh", "--gated", "${REMOTE_RUN}/lease", "200", "${REMOTE_CONTAINER_SCRIPTS}/remote-guard.sh", "caddy", "run", "--config", "${REMOTE_RUN}/active/caddy.json"]
+    volumes:
+$(tunnel_bind "$(remote_scripts_directory)" "$REMOTE_CONTAINER_SCRIPTS")
+$(tunnel_bind "$(remote_gate_directory)" "$REMOTE_CONTAINER_GATE")
+$(tunnel_bind "$(remote_source_directory)" "$REMOTE_CONTAINER_SOURCE")
+      - $(routing_directory)/routing.crt:/etc/caddy/routing/routing.crt:ro
+      - $(routing_directory)/routing.key:/etc/caddy/routing/routing.key:ro
+      - ${etc_directory}/tls/ca.crt:/etc/caddy/ekklesia-ca.crt:ro
+    ports:
+      - target: ${port}
+        published: "${port}"
+        host_ip: ${address}
+        protocol: tcp
+    networks:
+      ingress:
+        ipv4_address: $(remote_ingress_address)
+      remote: {}
+    # Reports only: the enforcer is what ends a listener on a stale lease.
+    healthcheck:
+      test: ["CMD", "sh", "${REMOTE_CONTAINER_SCRIPTS}/remote-guard.sh", "--check"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      api:
+        condition: service_healthy
+      object-storage:
+        condition: service_healthy
+    pids_limit: 128
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+          pids: 128
+YAML
+}
+
+# remote_network_content: the network Docker publishes routing-remote through, routing-remote alone on it.
+remote_network_content() {
+  local subnet
+  subnet="$(recorded_network remote-subnet)"
+  cat <<YAML
+  remote:
+    labels:
+      ${ID_LABEL}: "${install_id}"
+      ${INSTANCE_LABEL}: "${instance}"
+    ipam:
+      config:
+        - subnet: ${subnet}
+YAML
+}
+
+# The listener's configuration as this run generates it: staged once, beside the live one (never
+# mounted), and compared by digest. Sets remote_expected_digest.
+remote_expected_digest=""
+stage_remote_source() {
+  [[ -z "$remote_expected_digest" ]] || return 0
+  local staged
+  staged="$(routing_directory)/.remote-next"
+  rm -rf -- "$staged"
+  write_remote_source "$staged" open "${answers[PROXY_CLIENTS]}" active
+  remote_expected_digest="$(source_digest "$staged")"
+  rm -rf -- "$staged"
+}
+
+# act_remote_compose: in the compose step, before the overlay that starts routing-remote: its code, its
+# gate record (`closed` when there is none), and its configuration. A configuration that changes closes
+# the listener first, so no record ever names a configuration other than the one it was written for; the
+# publish step opens it again when everything allows it.
+act_remote_compose() {
+  local name state
+  ensure_directory 755 root:root "$(remote_scripts_directory)"
+  for name in "${REMOTE_SCRIPTS[@]}"; do
+    copy_if_changed "$scripts_directory/$name" "$(remote_scripts_directory)/$name" 644 root:root
+  done
+  [[ -f "$(remote_gate_file)" ]] || write_remote_gate closed
+  stage_remote_source
+  if [[ ! -d "$(remote_source_directory)" || "$(source_digest "$(remote_source_directory)")" != "$remote_expected_digest" ]]; then
+    state="$(remote_gate_state)" || state=""
+    [[ "$state" == closed ]] || write_remote_gate closed
+    write_remote_source "$(remote_source_directory)" open "${answers[PROXY_CLIENTS]}" active
+  fi
+}
+
+verify_remote_compose() {
+  local name
+  for name in "${REMOTE_SCRIPTS[@]}"; do
+    cmp -s -- "$scripts_directory/$name" "$(remote_scripts_directory)/$name" || return 1
+  done
+  remote_gate_valid && client_ca_ready && pins_valid || return 1
+  stage_remote_source
+  [[ "$(source_digest "$(remote_source_directory)")" == "$remote_expected_digest" ]]
+}
+
+# inputs_remote: the compose step's inputs for the listener. Never the certificates: proxy-client issues
+# and revokes them and regenerates the configuration itself, and verify_remote_compose compares that
+# configuration with the pin list on every run, so a certificate's change never redoes the compose,
+# services and Doctor steps.
+inputs_remote() {
+  printf 'remote %s %s %s\n' "${answers[PROXY_LISTEN]}" "${answers[PROXY_CLIENTS]}" "$(recorded_network remote-subnet)"
+  remote_sites_caddyfile
+  remote_scripts_digest
+  file_digest "$scripts_directory/remote-config.mjs"
+  [[ ! -f "$(client_ca_directory)/ca.crt" ]] || file_digest "$(client_ca_directory)/ca.crt"
+}
+
+# remote_cleanup: what an interrupted command leaves, removed by the next command or install run (ADR
+# 0104 §13, "Readiness"; ADR 0114 §3): the verification container and its files, every probe pin
+# (lapsed already) and its key, and a verification under way: its pin revoked, its key deleted, its
+# configuration replaced, and the listener closed.
+remote_cleanup() {
+  local prior
+  [[ -d "$(routing_directory)" ]] || return 0
+  remove_remote_check || die "the leftover verification container could not be removed; nothing was changed."
+  rm -f -- "$(revoked_key_copy_file)"
+  [[ -z "$(pin_lines probe)" ]] || lapse_pins probe
+  if [[ "$(remote_hold)" == verification ]]; then
+    prior="$(marker_get "$(remote_hold_file)" detail)"
+    write_remote_gate closed
+    lapse_pins verify
+    [[ ! -d "$(remote_source_directory)" ]] ||
+      write_remote_source "$(remote_source_directory)" open "${answers[PROXY_CLIENTS]}" active
+    if [[ "$prior" == invalidated ]]; then
+      set_remote_hold invalidated interrupted-verification
+    else
+      clear_remote_hold
+    fi
+    say "    An attended verification was interrupted: its certificate is revoked and its key deleted, and the listener is closed."
+  elif [[ -n "$(pin_lines verify)" ]]; then
+    lapse_pins verify
+  fi
+}
+
+# remote_preflight: before any step of an install run with PROXY_LISTEN: the leftovers, and V1's
+# comparison, so a change that invalidated the attended check closes the listener before anything else.
+remote_preflight() {
+  remote_enabled && [[ -d "$(routing_directory)" ]] || return 0
+  remote_cleanup
+  remote_close_if_invalid
+}
+
+# remote_close_if_invalid: ADR 0114 §3 (V1): a networking or security change that invalidates the
+# recorded check closes the listener, held closed until verify-source passes again.
+remote_close_if_invalid() {
+  local assessment state problem
+  # A detected enforcement failure closes it at once (V1): a gate record that cannot be read or
+  # validated, or an open listener on a stale lease or another configuration than the record's.
+  if [[ -e "$(remote_gate_file)" ]] && ! remote_gate_valid; then
+    close_remote enforcement gate-record
+    say "    The listener's gate record could not be read or validated: it is closed, and held closed until ekklesia-install proxy-client reopen."
+    return 0
+  fi
+  state="$(remote_gate_state 2>/dev/null || true)"
+  if [[ "$state" == open* ]]; then
+    remote_gate_digest="${state#open }"
+    problem="$(remote_enforcement_problem)"
+    if [[ -n "$problem" ]]; then
+      close_remote enforcement "$problem"
+      say "    An enforcement failure was detected (${problem}): the listener is closed, and held closed until ekklesia-install proxy-client reopen."
+      return 0
+    fi
+  fi
+  assessment="$(remote_assessment)"
+  # Open without a check that holds (its record gone, or the configuration unreadable): closed, never
+  # counted as verified. The next run that can compare opens it again.
+  if [[ "$assessment" != verified* && "$assessment" != revalidate* && "$assessment" != invalidated* ]]; then
+    [[ "$(remote_gate_state 2>/dev/null)" != open* ]] || close_remote
+    return 0
+  fi
+  [[ "$assessment" == invalidated* ]] || return 0
+  [[ "$(remote_hold)" == invalidated ]] && return 0
+  close_remote invalidated "${assessment#invalidated }"
+  say "    $(remote_assessment_words "$assessment")."
+}
+
+# remote_decide: whether the listener may be open now. Sets remote_decision (open or closed) and, when
+# closed, remote_reason.
+remote_decision=""
+remote_reason=""
+remote_decide() {
+  local assessment hold
+  remote_close_if_invalid >/dev/null
+  assessment="$(remote_assessment)"
+  hold="$(remote_hold)"
+  remote_decision=closed
+  if [[ -n "$hold" ]]; then
+    remote_reason="$(remote_hold_words "$hold")"
+  elif [[ "$assessment" != verified* && "$assessment" != revalidate* ]]; then
+    remote_reason="$(remote_assessment_words "$assessment")"
+  elif [[ -z "$(pin_lines active)" ]]; then
+    remote_reason="no proxy has a certificate yet: issue one with ekklesia-install proxy-client issue"
+  elif [[ "${current_step:-}" != publish && -z "$(step_recorded_inputs publish 2>/dev/null || true)" ]]; then
+    # A command never opens it before an install run's publish step has: after Doctor and the owner.
+    remote_reason="nothing is published before the install run's publish step, after Doctor and the initial owner (ADR 0113 §1)"
+  else
+    remote_decision=open
+    remote_reason=""
+  fi
+}
+
+# open_remote: `open <digest>` for the configuration on disk, then the bound waits: the listener running
+# exactly that configuration, read back from inside its container, and, from this host, answering on
+# PROXY_LISTEN and refusing this host at the handshake. Any failure closes it again, and stops.
+open_remote() {
+  local digest problem
+  digest="$(source_digest "$(remote_source_directory)")"
+  remote_gate_digest="$digest"
+  write_remote_gate "open ${digest}"
+  fault_point proxy-client opened
+  wait_remote_open "$digest" || {
+    close_remote
+    die "the listener did not start with the configuration the record names within ${REMOTE_OPEN_WAIT_SECONDS} seconds; it is closed again. Check it (docker logs ${project}-routing-remote-1), then run the installer again."
+  }
+  problem="$(remote_enforcement_problem)"
+  [[ -z "$problem" ]] || {
+    close_remote enforcement "$problem"
+    die "the listener's enforcement could not be shown (${problem}); it is closed, and held closed until ekklesia-install proxy-client reopen."
+  }
+  remote_host_refused || {
+    close_remote enforcement host-not-refused
+    die "from this host, ${answers[PROXY_LISTEN]} did not answer with a refusal at the handshake, as it must for an address not in PROXY_CLIENTS; the listener is closed, and held closed until ekklesia-install proxy-client reopen."
+  }
+}
+
+# remote_gate_matches: the record says what remote_decide decided, for the configuration on disk, and an
+# open listener runs it, enforced.
+remote_gate_matches() {
+  local digest
+  if [[ "$remote_decision" == closed ]]; then
+    [[ "$(remote_gate_state)" == closed ]]
+    return
+  fi
+  digest="$(source_digest "$(remote_source_directory)")"
+  remote_gate_digest="$digest"
+  [[ "$(remote_gate_state)" == "open ${digest}" ]] &&
+    [[ "$(remote_listening 2>/dev/null)" == listening && "$(remote_active_digest)" == "$digest" ]] &&
+    [[ -z "$(remote_enforcement_problem)" ]] && remote_host_refused
+}
+
+act_remote_publish() {
+  remote_decide
+  if [[ "$remote_decision" == open ]]; then
+    [[ "$(remote_gate_state)" != "open $(source_digest "$(remote_source_directory)")" ]] || {
+      # Open, but not as it must be: closed first, then opened afresh.
+      close_remote
+      wait_remote_closed || true
+    }
+    open_remote
+    say "    The listener for proxies on other machines is open on ${answers[PROXY_LISTEN]}, for $(tr ',' ' ' <<<"${answers[PROXY_CLIENTS]}")."
+  else
+    close_remote
+    say "    The listener for proxies on other machines stays closed: ${remote_reason}."
+  fi
+}
+
+verify_remote_publish() {
+  remote_decide
+  remote_gate_matches
+}
+
+# remote_record_assessment: the comparison, written for Doctor and the installation report. A listener
+# found open without a check that holds, or while something holds it closed, is closed first: the record
+# is the only thing that opens it, and the report never says it is open without one.
+remote_record_assessment() {
+  local listener=closed assessment
+  assessment="$(remote_assessment)"
+  if [[ "$(remote_gate_state 2>/dev/null)" == open* ]]; then
+    if [[ -n "$(remote_hold)" || ("$assessment" != verified* && "$assessment" != revalidate*) ]]; then
+      close_remote
+      say "    The listener was open without an attended check that holds; it is closed."
+    else
+      listener=open
+    fi
+  fi
+  write_remote_assessment "$assessment" "$listener"
+  refresh_remote_report
+}
+
+# remote_certificate_warnings: each active certificate's end date, and a warning from 30 days before it.
+remote_certificate_warnings() {
+  local name serial end now days
+  now="$(date -u +%s)"
+  while read -r name serial _ _ end _; do
+    [[ -n "$name" ]] || continue
+    days=$((($(date -u -d "$end" +%s) - now) / 86400))
+    if ((days < CLIENT_WARNING_DAYS)); then
+      say "  WARNING: ${name}'s certificate ${serial} ends on ${end}, in ${days} days: renew it (ekklesia-install proxy-client renew --name ${name})."
+    else
+      say "  ${name}'s certificate ${serial} ends on ${end}."
+    fi
+  done < <(pin_lines active)
+}
+
+# report_remote_readiness: the listener's state, the remote client address's, each certificate's end,
+# and the probe through the verification container.
+report_remote_readiness() {
+  local output
+  remote_decide
+  ((owner_pending == 0)) || {
+    remote_decision=closed
+    remote_reason="nothing is published before the initial owner exists (ADR 0113 §1)"
+  }
+  if [[ "$remote_decision" == open && "$(remote_gate_state)" == open* ]]; then
+    say "Proxies on other machines reach it at ${answers[PROXY_LISTEN]}, from $(tr ',' ' ' <<<"${answers[PROXY_CLIENTS]}") alone, with a client"
+    say "certificate from the installation's client CA that is pinned (deploy/README.md, \"A proxy on another machine\")."
+  else
+    say "The listener for proxies on other machines (${answers[PROXY_LISTEN]}) is closed: ${remote_reason}."
+  fi
+  say "$(remote_assessment_words "$(remote_assessment)")."
+  if [[ -n "$(pin_lines active)" ]]; then
+    remote_certificate_warnings
+    # The probe issues a certificate, so it runs when this run changed the listener: a run that changed
+    # nothing leaves every file as it was.
+    if ((remote_published_now == 0)); then
+      say "Local readiness through the listener's configuration: checked when the listener's state changes; this run changed nothing."
+    elif output="$(remote_probe)"; then
+      say "Local readiness through the listener's configuration: verified in the verification container, with a probe certificate:"
+      sed 's/^/  /' <<<"$output"
+    else
+      say "Local readiness through the listener's configuration: NOT verified in the verification container:"
+      sed 's/^/  /' <<<"$output"
+    fi
+  else
+    say "No proxy has a certificate yet: ekklesia-install proxy-client issue --name <proxy> --csr <file>."
+  fi
+  say "Not verified from here: that a remote machine's own address reaches the listener. Only another machine can show it (ADR 0114 §3)."
+  remote_record_assessment
+}
+
+# remote_status_words: the listener, for status.
+remote_status_words() {
+  local state hold
+  state="$(remote_gate_state 2>/dev/null)" || state="unreadable"
+  hold="$(remote_hold)"
+  case "$state" in
+  open*) printf 'open on %s' "${answers[PROXY_LISTEN]}" ;;
+  verify*) printf 'open for the attended verification only' ;;
+  closed) printf 'closed%s' "${hold:+ (${hold})}" ;;
+  *) printf 'its gate record is damaged: the listener stays closed' ;;
+  esac
+}
+
+# --- ekklesia-install proxy-client (ADR 0104 §13; ADR 0114 §3) ---------------------------------------
+
+proxy_client_name=""
+proxy_client_csr=""
+proxy_client_generate=0
+proxy_client_serial=""
+proxy_client_check_key=""
+remote_published_now=0
+
+# recorded_hostname_answers: the installation's host names, from its own settings, for a command that
+# resolves no answers file.
+recorded_hostname_answers() {
+  local settings="$etc_directory/env/ekklesia.env"
+  [[ -f "$settings" ]] || return 0
+  answers[HOSTNAME]="$(env_get "$settings" EKKLESIA_IDENTITY_BASE_URL | sed 's#^https://##')"
+  answers[STORAGE_HOSTNAME]="$(env_get "$settings" S3_DELIVERY_ENDPOINT | sed 's#^https://##')"
+  [[ "${answers[ORIGINS]}" != split ]] ||
+    answers[DASHBOARD_HOSTNAME]="$(env_get "$settings" EKKLESIA_DASHBOARD_ORIGIN | sed 's#^https://##')"
+}
+
+# remote_command_setup: this installation, with PROXY_LISTEN recorded, its answers as recorded, nothing
+# foreign, and the leftovers of an interrupted command removed.
+remote_command_setup() {
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  [[ "$(recorded_network proxy)" == other && -n "$(recorded_network proxy-listen)" ]] ||
+    die "instance ${instance} has no listener for proxies on other machines (PROXY=other with PROXY_LISTEN); nothing was changed."
+  answers[PROXY]=other
+  answers[ORIGINS]="$(recorded_network origins)"
+  answers[PRIVATE]="$(recorded_network private)"
+  routing_gid="$(recorded_network proxy-group)"
+  proxy_ports="$(recorded_network proxy-ports)"
+  recorded_hostname_answers
+  resolve_remote_answers
+  [[ -n "$(step_recorded_inputs compose 2>/dev/null || true)" && -d "$(remote_source_directory)" ]] ||
+    die "instance ${instance}'s listener is not set up yet: run the installer (install) first. Nothing was changed."
+  add_ingress_overlay
+  refuse_foreign_directories
+  refuse_foreign_resources
+  remote_cleanup
+  remote_close_if_invalid
+}
+
+# pin_folder_names <directory>: the name of every entry in it, hidden ones too.
+pin_folder_names() {
+  local entry
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [[ -e "$entry" || -L "$entry" ]] && printf '%s\n' "${entry##*/}"
+  done
+  return 0
+}
+
+valid_proxy_name() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,30}$ && "$1" != verify && "$1" != probe ]]; }
+
+# regenerate_remote: the configuration from the persisted pin list. A listener that was open is closed
+# first, and opened again only when everything allows it (open_remote checks it); otherwise it stays
+# closed, and says why.
+regenerate_remote() {
+  local was="${1:-}"
+  [[ -n "$was" ]] || was="$(remote_gate_state 2>/dev/null || true)"
+  if [[ "$was" != closed ]]; then
+    close_remote
+    wait_remote_closed || {
+      close_remote enforcement not-closed
+      die "after closed was written, the listener still accepted on ${answers[PROXY_LISTEN]} ${REMOTE_CLOSE_WAIT_SECONDS} seconds later: the gate is not enforced. The record stays closed; nothing more was done."
+    }
+  fi
+  write_remote_source "$(remote_source_directory)" open "${answers[PROXY_CLIENTS]}" active
+}
+
+# reopen_remote: steps 4 and 5 of ADR 0104 §13's revocation, for every reopening: the effective pins and
+# the configuration verified (and a probe, and a refused key if given, in the verification container),
+# then `open`, when everything allows it.
+reopen_remote() {
+  local output name serial expected actual
+  # 4. The effective pins: exactly the persisted list's active ones, and nothing revoked among them.
+  expected="$(while read -r name serial _; do [[ -z "$name" ]] || pin_file_name "$name" "$serial"; echo; done < <(pin_lines active) | sed '/^$/d' | sort)"
+  actual="$(pin_folder_names "$(remote_source_directory)/pins" | sort)"
+  [[ "$expected" == "$actual" ]] ||
+    die "the listener's pins are not the active certificates of the pin list; it stays closed. Run the command again."
+  remote_check assert "${answers[PROXY_CLIENTS]}" <"$(remote_source_directory)/caddy.json" >/dev/null ||
+    die "the listener's configuration lacks a check ADR 0114 §1 requires; it stays closed."
+  if [[ -n "$(pin_lines active)" ]]; then
+    if output="$(remote_probe "$@")"; then
+      say "    Verified in the verification container:"
+    else
+      sed 's/^/      /' <<<"$output"
+      die "the verification container's checks failed (see above); the listener stays closed. Run the command again."
+    fi
+    sed 's/^/      /' <<<"$output"
+  fi
+  fault_point proxy-client verified
+  # 5. Open, if everything allows it.
+  remote_decide
+  if [[ "$remote_decision" == open ]]; then
+    open_remote
+    remote_published_now=1
+    say "    The listener is open on ${answers[PROXY_LISTEN]}, and refuses this host at the handshake."
+  else
+    say "    The listener stays closed: ${remote_reason}."
+  fi
+  remote_record_assessment
+}
+
+command_proxy_client_list() {
+  local name serial fingerprint start end state
+  remote_command_setup
+  say "Certificates of instance ${instance}'s proxies on other machines ($(pins_file)):"
+  [[ -n "$(pin_lines)" ]] || say "  none yet."
+  while read -r name serial fingerprint start end state; do
+    [[ -n "$name" ]] || continue
+    say "  ${name}  serial ${serial}  sha256:${fingerprint}  ${start} to ${end}  ${state}"
+  done < <(pin_lines)
+  remote_certificate_warnings
+  say "Listener: $(remote_status_words)."
+  say "$(remote_assessment_words "$(remote_assessment)")."
+}
+
+# issue and renew: a certificate from a request (or a key made here), pinned active, then the
+# configuration regenerated, and the listener reopened if it was open.
+proxy_client_issue() {
+  local renewing="$1" was request="-" serial name="$proxy_client_name"
+  valid_proxy_name "$name" ||
+    usage
+  [[ -n "$proxy_client_csr" || "$proxy_client_generate" == 1 ]] && [[ -z "$proxy_client_csr" || "$proxy_client_generate" == 0 ]] ||
+    usage
+  remote_command_setup
+  if ((renewing)); then
+    [[ -n "$(pin_lines active | N="$name" awk '$1 == ENVIRON["N"]')" ]] ||
+      die "${name} has no active certificate to renew; issue one with ekklesia-install proxy-client issue. Nothing was changed."
+  else
+    [[ -z "$(pin_lines active | N="$name" awk '$1 == ENVIRON["N"]')" ]] ||
+      die "${name} has an active certificate already; renew it with ekklesia-install proxy-client renew. Nothing was changed."
+  fi
+  [[ -z "$proxy_client_csr" ]] || request="$proxy_client_csr"
+  was="$(remote_gate_state 2>/dev/null || true)"
+  issue_pinned "$name" "$CLIENT_CERTIFICATE_MINUTES" "$request" active
+  serial="$issued_serial"
+  say "Issued ${name}'s certificate ${serial}, for client authentication alone, valid for 397 days:"
+  say "  $(pin_certificate "$name" "$serial")"
+  if [[ "$request" == - ]]; then
+    say "  Its key, made on this host, root's and readable by root alone: $(pin_key "$name" "$serial")."
+    say "  Move it to ${name}'s machine, then delete it here. A request made on that machine (--csr) is better."
+  fi
+  ((renewing == 0)) ||
+    say "  Both of ${name}'s certificates are active. Once ${name} uses the new one, revoke the old: proxy-client revoke --name ${name} --serial <old serial>."
+  regenerate_remote "$was"
+  reopen_remote
+}
+
+# revoke: ADR 0104 §13's five steps. Closed first; the revocation persisted, and never undone;
+# regenerated; verified; opened. Interrupted, it stays closed, and revoke or reopen finishes it.
+command_proxy_client_revoke() {
+  local name="$proxy_client_name" targets serial key_copy="" certificate=""
+  valid_proxy_name "$name" || usage
+  remote_command_setup
+  targets="$(pin_lines active revoked | N="$name" S="$proxy_client_serial" awk '$1 == ENVIRON["N"] && (ENVIRON["S"] == "" || $2 == ENVIRON["S"]) { print $2, $6 }')"
+  [[ -n "$targets" ]] || die "${name} has no certificate${proxy_client_serial:+ with serial ${proxy_client_serial}}; nothing was changed."
+  confirm_instance "This revokes ${name}'s certificate${proxy_client_serial:+ ${proxy_client_serial}}${proxy_client_serial:-s}: the listener for proxies on other machines closes, ending every connection, until it is verified without it"
+  say "Revoking ${name}'s certificate${proxy_client_serial:+ ${proxy_client_serial}}${proxy_client_serial:-s}:"
+  # 1. Closed, with nothing accepting.
+  [[ -n "$(remote_hold)" ]] || set_remote_hold revocation "$name"
+  regenerate_remote_close
+  # 2. Persisted, never undone.
+  while read -r serial _; do
+    [[ -n "$serial" ]] || continue
+    pin_set_state "$serial" revoked
+    rm -f -- "$(pin_key "$name" "$serial")"
+    certificate="$(pin_certificate "$name" "$serial")"
+  done <<<"$targets"
+  sync -- "$(routing_directory)"
+  fault_point proxy-client revoked
+  say "    Revoked in $(pins_file)."
+  # 3. Regenerated from the persisted list.
+  write_remote_source "$(remote_source_directory)" open "${answers[PROXY_CLIENTS]}" active
+  fault_point proxy-client regenerated
+  # 4 and 5. Verified, with a real refused connection when the revoked certificate's key is given.
+  if [[ -n "$proxy_client_check_key" ]]; then
+    key_copy="$(revoked_key_copy_file)"
+    with_credential_file "$proxy_client_check_key" --check-key copy_check_key "$key_copy"
+    certificate=""
+    while read -r serial _; do
+      [[ -n "$serial" ]] || continue
+      if cmp -s <(openssl pkey -in "$key_copy" -pubout 2>/dev/null) \
+        <(openssl x509 -in "$(pin_certificate "$name" "$serial")" -noout -pubkey 2>/dev/null); then
+        certificate="$(pin_certificate "$name" "$serial")"
+      fi
+    done <<<"$targets"
+    [[ -n "$certificate" ]] || {
+      rm -f -- "$key_copy"
+      die "--check-key is not the key of a certificate this revoked; the revocation stands, and the listener stays closed. Run revoke again with the right key, or without it."
+    }
+  fi
+  [[ "$(remote_hold)" != revocation ]] || clear_remote_hold_after_revocation
+  if [[ -n "$key_copy" ]]; then
+    reopen_remote "$certificate" "$key_copy"
+  else
+    say "    No key of the revoked certificate was given (--check-key): its refusal is shown by the effective pins and the"
+    say "    configuration, which no longer hold it."
+    reopen_remote
+  fi
+  rm -f -- "$key_copy"
+}
+
+# copy_check_key <copy> <descriptor>: the operator's key, copied root-only for the verification container.
+copy_check_key() {
+  write_file "$1" 600 root:root <"/proc/self/fd/${2}"
+}
+
+regenerate_remote_close() {
+  close_remote
+  wait_remote_closed || {
+    die "after closed was written, the listener still accepted on ${answers[PROXY_LISTEN]} ${REMOTE_CLOSE_WAIT_SECONDS} seconds later: the gate is not enforced. The record stays closed; nothing more was done."
+  }
+  say "    Closed: nothing accepts on ${answers[PROXY_LISTEN]}."
+}
+
+# The revocation's hold is lifted only once the revocation is persisted and the configuration regenerated
+# from it: reopen_remote then opens only through every other check.
+clear_remote_hold_after_revocation() { clear_remote_hold; }
+
+# reopen: finishes an interrupted revocation, or reopens after an enforcement failure once it is fixed,
+# from the persisted state. Never after a restore (confirm) or an invalidated check (verify-source).
+command_proxy_client_reopen() {
+  local hold
+  remote_command_setup
+  hold="$(remote_hold)"
+  case "$hold" in
+  restore) die "instance ${instance} was restored: review its certificates, then ekklesia-install proxy-client confirm. Nothing was changed." ;;
+  invalidated) die "$(remote_hold_words invalidated). Nothing was changed." ;;
+  esac
+  say "Reopening instance ${instance}'s listener for proxies on other machines:"
+  regenerate_remote_close
+  write_remote_source "$(remote_source_directory)" open "${answers[PROXY_CLIENTS]}" active
+  [[ -z "$hold" ]] || clear_remote_hold
+  reopen_remote
+}
+
+# confirm: after a restore, the attended review of every restored certificate, then the reopening.
+command_proxy_client_confirm() {
+  remote_command_setup
+  [[ "$(remote_hold)" == restore ]] ||
+    die "instance ${instance} is not waiting for a confirmation after a restore; nothing was changed."
+  say "Instance ${instance} was restored. Its certificates, as restored ($(pins_file)):"
+  local name serial fingerprint start end state
+  while read -r name serial fingerprint start end state; do
+    [[ -n "$name" ]] || continue
+    say "  ${name}  serial ${serial}  sha256:${fingerprint}  ${start} to ${end}  ${state}"
+  done < <(pin_lines)
+  say "A backup can be older than a revocation made since: revoke every certificate above that must no longer connect"
+  say "(proxy-client revoke) before confirming."
+  confirm_instance "This confirms that every active certificate above may connect again, and reopens the listener"
+  regenerate_remote_close
+  write_remote_source "$(remote_source_directory)" open "${answers[PROXY_CLIENTS]}" active
+  clear_remote_hold
+  reopen_remote
+}
+
+# verify-source (ADR 0114 §3): the attended check, from another machine, that the listener sees each
+# remote machine's own address, and refuses one not in PROXY_CLIENTS that holds a valid certificate.
+command_proxy_client_verify_source() {
+  local hold prior serial digest started seen status=0 line typed record before after address port host
+  remote_command_setup
+  [[ -z "$remote_problem" ]] || die "${remote_problem} (ADR 0114 §2): fix that first. Nothing was changed."
+  hold="$(remote_hold)"
+  case "$hold" in
+  "" | invalidated) ;;
+  *) die "$(remote_hold_words "$hold"). Do that first; nothing was changed." ;;
+  esac
+  [[ -n "$(pin_lines active)" ]] ||
+    die "no proxy has a certificate yet: issue one first (proxy-client issue), for the authorized machine to use. Nothing was changed."
+  prior="${hold:-none}"
+  address="$(remote_address)"
+  port="$(remote_port)"
+  host="${answers[HOSTNAME]}"
+  say "Verifying the client address of instance ${instance}'s listener from other machines (ADR 0114 §3)."
+  # 1. Closed, then the verification certificate and the verify configuration.
+  set_remote_hold verification "$prior"
+  regenerate_remote_close
+  issue_pinned verify "$VERIFY_CERTIFICATE_MINUTES" - verify
+  serial="$issued_serial"
+  write_remote_source "$(remote_source_directory)" verify "${answers[PROXY_CLIENTS]}" active verify
+  digest="$(source_digest "$(remote_source_directory)")"
+  remote_gate_digest="$digest"
+  started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  write_remote_gate "verify ${digest}"
+  fault_point proxy-client verifying
+  wait_remote_open "$digest" || verification_failed "the listener did not start in its verify configuration within ${REMOTE_OPEN_WAIT_SECONDS} seconds"
+  remote_host_refused || verification_failed "from this host, ${answers[PROXY_LISTEN]} did not refuse the handshake, as it must for an address not in PROXY_CLIENTS"
+  # What the result will depend on, read now, while the verify listener runs and before any probe.
+  before="$(verification_configuration)" ||
+    verification_failed "the configuration the result depends on could not be read, or the listener is not published on exactly ${answers[PROXY_LISTEN]}"
+  # 2. The commands.
+  say ""
+  say "The listener runs its verify configuration: one route, answering with the address it sees and the certificate."
+  say "Carry these to the test machines, root-only, and delete them there afterwards. This command deletes them here:"
+  say "  the installation CA:            ${etc_directory}/tls/ca.crt"
+  say "  the verification certificate:   $(pin_certificate verify "$serial") (valid for one hour)"
+  say "  its key:                        $(pin_key verify "$serial")"
+  say ""
+  say "1. From each authorized proxy machine (one of $(tr ',' ' ' <<<"${answers[PROXY_CLIENTS]}")), with its own certificate and key,"
+  say "   then with the verification certificate and key:"
+  say "     curl --cacert ca.crt --cert <certificate> --key <key> --resolve ${host}:${port}:${address} https://${host}:${port}/"
+  say "   Each must answer \"peer <that machine's own address>\"."
+  say "2. From a machine NOT in PROXY_CLIENTS, with the verification certificate and key:"
+  say "     openssl s_client -connect ${address}:${port} -servername ${host} -CAfile ca.crt -cert <certificate> -key <key> </dev/null"
+  say "   It must be refused during the handshake: an alert, and no server certificate."
+  say ""
+  verification_read "When both have been run, press Enter" typed
+  # 3. What the listener saw.
+  seen="$(docker logs --since "$started" "$(remote_service_id)" 2>&1 | remote_check seen "${answers[PROXY_CLIENTS]}")" || status=$?
+  say "The listener accepted:"
+  [[ -n "$seen" ]] || say "  nothing."
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && say "  ${line}"
+  done <<<"$seen"
+  ((status == 0)) ||
+    verification_failed "the listener accepted a connection from an address not in PROXY_CLIENTS: on this host, the address it sees is not the client's own, and the source check cannot hold"
+  S="$serial" awk '$2 == ENVIRON["S"] { found = 1 } END { exit !found }' <<<"$seen" ||
+    verification_failed "no connection with the verification certificate was seen: run the commands above again, then this command"
+  [[ -n "$(S="$serial" awk '$2 != ENVIRON["S"]' <<<"$seen" | awk 'NR == FNR { a[$2] = 1; next } a[$2]' <(pin_lines active) -)" ]] ||
+    verification_failed "no connection with an authorized proxy's own certificate was seen: run the commands above again, then this command"
+  # 4. Confirmed, by typing.
+  verification_read "Is each address above the authorized machine's own address, as that machine itself reports it? Type yes" typed
+  [[ "$typed" == yes ]] || verification_failed "the addresses seen were not confirmed as the machines' own"
+  verification_read "Was the machine not in PROXY_CLIENTS refused during the handshake? Type yes" typed
+  [[ "$typed" == yes ]] || verification_failed "the refusal of a machine not in PROXY_CLIENTS was not confirmed"
+  # 5. The same configuration as the probes ran against, then recorded; then closed, the verification pin
+  # revoked and its key deleted.
+  after="$(verification_configuration)" ||
+    verification_failed "the configuration the result depends on could not be read, or the listener is no longer published on exactly ${answers[PROXY_LISTEN]}"
+  verification_unchanged "$before" "$after" ||
+    verification_failed "the configuration the result depends on changed during the verification (PROXY_LISTEN's interface, the published binding, or Docker): run this command again"
+  record="$(printf 'verified-at=%s\nseen=%s\n%s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$(awk '{ print $1 }' <<<"$seen" | sort -u | paste -sd ' ' -)" "$before")"
+  write_if_changed "$(source_record_file)" 600 root:root "$record"
+  fault_point proxy-client recorded
+  write_remote_gate closed
+  lapse_pins verify
+  write_remote_source "$(remote_source_directory)" open "${answers[PROXY_CLIENTS]}" active
+  clear_remote_hold
+  remote_record_assessment
+  say "Recorded in $(source_record_file): the addresses seen, Docker $(marker_get "$(source_record_file)" docker-version), and the networking"
+  say "configuration the result depends on. The verification certificate is revoked and its key deleted; delete your copies."
+  say "The listener is closed: it opens at the next install run, or with ekklesia-install proxy-client reopen."
+}
+
+# verification_read <prompt> <variable>: one line from the operator, who runs this command attended.
+verification_read() {
+  local reply=""
+  read -r -u "$operator_input" -p "${1}: " reply || verification_failed "the command needs a person to answer it; nothing was recorded"
+  printf -v "$2" '%s' "$reply"
+}
+
+# verification_failed <why>: closed, the verification pin revoked, its key deleted, the configuration
+# replaced, and nothing recorded.
+verification_failed() {
+  local prior
+  prior="$(marker_get "$(remote_hold_file)" detail)"
+  write_remote_gate closed
+  lapse_pins verify
+  write_remote_source "$(remote_source_directory)" open "${answers[PROXY_CLIENTS]}" active
+  if [[ "$prior" == invalidated ]]; then set_remote_hold invalidated failed-verification; else clear_remote_hold; fi
+  remote_record_assessment
+  die "${1}. Nothing was recorded; the listener is closed, and the verification certificate revoked."
+}
+
+command_proxy_client() {
+  case "$proxy_client_action" in
+  issue) proxy_client_issue 0 ;;
+  renew) proxy_client_issue 1 ;;
+  list) command_proxy_client_list ;;
+  revoke) command_proxy_client_revoke ;;
+  reopen) command_proxy_client_reopen ;;
+  confirm) command_proxy_client_confirm ;;
+  verify-source) command_proxy_client_verify_source ;;
+  esac
 }
 
 # --- PROXY=tunnel: an existing Cloudflare Tunnel, C1 (ADR 0104 §7, §12; ADR 0109 §7, §8, §11; ADR 0113;
@@ -2323,12 +4029,18 @@ verify_tunnel() {
 publish_step_description() {
   if [[ "${answers[PROXY]}" == tunnel ]]; then
     printf "opening your tunnel's path, now that Doctor's required checks have passed and the initial owner exists"
+  elif remote_enabled; then
+    printf "the listener for proxies on other machines: open only with the attended check recorded (ADR 0114 §3)"
   else
     printf 'nothing to publish (PROXY=%s)' "${answers[PROXY]}"
   fi
 }
 
 inputs_publish() {
+  if remote_enabled; then
+    printf 'publish remote %s %s\n' "${answers[PROXY_LISTEN]}" "${answers[PROXY_CLIENTS]}" | digest_of
+    return 0
+  fi
   if [[ "${answers[PROXY]}" != tunnel ]]; then
     printf 'publish none' | digest_of
     return 0
@@ -2379,6 +4091,11 @@ open_tunnel_path() {
 }
 
 act_publish() {
+  if remote_enabled; then
+    act_remote_publish
+    remote_published_now=1
+    return 0
+  fi
   [[ "${answers[PROXY]}" == tunnel ]] || return 0
   ! fence_present ||
     die "the tunnel is fenced, so nothing is published. Reopen it with ekklesia-install tunnel-provision."
@@ -2390,6 +4107,10 @@ act_publish() {
 # and local readiness through the gate. Whether the connector reaches Cloudflare is not: a connector that
 # cannot (Cloudflare unreachable, a revoked token) exits and is started again, and the report says so.
 verify_publish() {
+  if remote_enabled; then
+    verify_remote_publish
+    return
+  fi
   [[ "${answers[PROXY]}" == tunnel ]] || return 0
   clearance_valid && ! fence_present && [[ "$(journal_get exposure)" == cleared ]] &&
     [[ "$(token_copy_state)" == present ]] && [[ -n "$(tunnel_service_ids tunnel 2>/dev/null)" ]] &&
@@ -2489,7 +4210,6 @@ report_tunnel_readiness() {
 # tunnel_command_setup: what both commands need: this installation, with PROXY=tunnel recorded, its
 # host names (from its own settings), and no foreign directory or resource.
 tunnel_command_setup() {
-  local settings
   require_root
   take_lock
   set_installation_id "$(installation_id)"
@@ -2501,13 +4221,7 @@ tunnel_command_setup() {
   answers[TUNNEL]="$(recorded_network tunnel)"
   answers[ORIGINS]="$(recorded_network origins)"
   answers[PRIVATE]="$(recorded_network private)"
-  settings="$etc_directory/env/ekklesia.env"
-  if [[ -f "$settings" ]]; then
-    answers[HOSTNAME]="$(env_get "$settings" EKKLESIA_IDENTITY_BASE_URL | sed 's#^https://##')"
-    answers[STORAGE_HOSTNAME]="$(env_get "$settings" S3_DELIVERY_ENDPOINT | sed 's#^https://##')"
-    [[ "${answers[ORIGINS]}" != split ]] ||
-      answers[DASHBOARD_HOSTNAME]="$(env_get "$settings" EKKLESIA_DASHBOARD_ORIGIN | sed 's#^https://##')"
-  fi
+  recorded_hostname_answers
   add_ingress_overlay
   refuse_foreign_directories
   refuse_foreign_resources
@@ -2654,6 +4368,8 @@ routes_directory() { printf '%s/routes' "$etc_directory"; }
 ingress_description() {
   if [[ "${answers[PROXY]}" == existing ]]; then
     printf "your proxy's routes (%s), and nothing published" "$(routes_directory)/Caddyfile"
+  elif [[ "${answers[PROXY]}" == other ]] && remote_enabled; then
+    printf "the routing endpoint (%s), for group %s alone, and the listener for proxies on other machines, published on %s alone" "$(routing_socket)" "$routing_gid" "${answers[PROXY_LISTEN]}"
   elif [[ "${answers[PROXY]}" == other ]]; then
     printf "the routing endpoint (%s), for group %s alone, and nothing published" "$(routing_socket)" "$routing_gid"
   elif [[ "${answers[PROXY]}" == tunnel ]]; then
@@ -2677,22 +4393,31 @@ routes_content() {
 }
 
 # publication_problems: one line for each container of the project, stopped ones too, that publishes
-# a port or uses the host's network. A container Docker cannot describe is a problem too.
+# a port or uses the host's network. A container Docker cannot describe is a problem too. The expected
+# set (ADR 0104 §13): routing-remote's one binding, on exactly PROXY_LISTEN, and nothing else.
 publication_problems() {
-  local ids id line name mode bindings ports
-  ids="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}")" || {
+  local ids id line name mode bindings ports service configured published expected
+  ids="$( {
+    docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" &&
+      docker ps --all --quiet --no-trunc --filter "label=${PROJECT_LABEL}=${project}"
+  } | sort -u)" || {
     echo "Docker could not list the project's containers"
     return 0
   }
   for id in $ids; do
-    line="$(docker inspect --format '{{.Name}}|{{.HostConfig.NetworkMode}}|{{json .HostConfig.PortBindings}}|{{json .NetworkSettings.Ports}}' "$id")" || {
+    line="$(docker inspect --format '{{.Name}}|{{.HostConfig.NetworkMode}}|{{json .HostConfig.PortBindings}}|{{json .NetworkSettings.Ports}}|{{index .Config.Labels "com.docker.compose.service"}}|{{range $port, $bindings := .HostConfig.PortBindings}}{{range $bindings}}{{.HostIp}}:{{.HostPort}}/{{$port}} {{end}}{{end}}|{{range $port, $bindings := .NetworkSettings.Ports}}{{range $bindings}}{{.HostIp}}:{{.HostPort}}/{{$port}} {{end}}{{end}}' "$id")" || {
       echo "container ${id:0:12} could not be inspected"
       continue
     }
-    IFS='|' read -r name mode bindings ports <<<"$line"
+    IFS='|' read -r name mode bindings ports service configured published <<<"$line"
     name="${name#/}"
     [[ "$mode" != host ]] || echo "${name} uses the host's network"
-    if [[ ( "$bindings" != "{}" && "$bindings" != null ) || "$ports" == *HostPort* ]]; then
+    expected=""
+    if [[ "$service" == routing-remote ]] && remote_enabled; then
+      expected="$(remote_expected_binding) "
+      [[ "$configured" == "$expected" && ( -z "$published" || "$published" == "$expected" ) ]] ||
+        echo "${name} publishes something other than ${answers[PROXY_LISTEN]} alone"
+    elif [[ ( "$bindings" != "{}" && "$bindings" != null ) || "$ports" == *HostPort* ]]; then
       echo "${name} publishes a port"
     fi
   done
@@ -2716,6 +4441,7 @@ inputs_ingress() {
     elif [[ "${answers[PROXY]}" == other ]]; then
       recorded_network ingress-subnet
       printf 'endpoint %s %s\n' "$(routing_socket)" "$routing_gid"
+      ! remote_enabled || printf 'remote %s\n' "${answers[PROXY_LISTEN]}"
     elif [[ "${answers[PROXY]}" == tunnel ]]; then
       recorded_network ingress-subnet
       recorded_network tunnel-subnet
@@ -2744,7 +4470,13 @@ verify_ingress() {
   problems="$(publication_problems)"
   if [[ -n "$problems" ]]; then
     while IFS= read -r line; do note "$line"; done <<<"$problems"
-    note "PROXY=${answers[PROXY]} publishes no port, and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
+    if remote_enabled; then
+      # A detected enforcement failure (ADR 0114 §3, V1): the listener closes at once.
+      close_remote enforcement publication
+      note "PROXY=other publishes ${answers[PROXY_LISTEN]} alone, for proxies on other machines (ADR 0104 §13); the listener is closed, and held closed until ekklesia-install proxy-client reopen."
+    else
+      note "PROXY=${answers[PROXY]} publishes no port, and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
+    fi
     return 1
   fi
   if [[ "${answers[PROXY]}" == other ]]; then
@@ -2791,6 +4523,7 @@ report_routing_readiness() {
     say "Not verified externally: from this host, by the installation's host names. DNS and your proxy are yours to manage:"
   fi
   sed 's/^/  /' <<<"$output"
+  ! remote_enabled || report_remote_readiness
 }
 
 # Local readiness is checked through the operator's proxy at its address on the ingress network:
@@ -2975,6 +4708,9 @@ project_resources() {
   local listing
   listing="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}")" || return 1
   printf '%s\n' "$listing" | sed '/^$/d; s/^/container /'
+  # The verification container of a proxy on another machine, started outside Compose (ADR 0104 §13).
+  listing="$(docker ps --all --quiet --no-trunc --filter "label=${PROJECT_LABEL}=${project}")" || return 1
+  printf '%s\n' "$listing" | sed '/^$/d; s/^/container /'
   listing="$(docker volume ls --format "{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
   printf '%s\n' "$listing" | PROJECT="$project" awk -F'\t' '
     $2 == ENVIRON["PROJECT"] || $1 == ENVIRON["PROJECT"] "_postgres-data" ||
@@ -2985,7 +4721,7 @@ project_resources() {
     $3 == ENVIRON["PROJECT"] || $2 == ENVIRON["PROJECT"] "_data" || $2 == ENVIRON["PROJECT"] "_storage" ||
       $2 == ENVIRON["PROJECT"] "_egress" || $2 == ENVIRON["PROJECT"] "_ingress" ||
       $2 == ENVIRON["PROJECT"] "_tunnel" || $2 == ENVIRON["PROJECT"] "_tunnel-origin" ||
-      $2 == ENVIRON["PROJECT"] "_tunnel-egress" { print "network " $1 }'
+      $2 == ENVIRON["PROJECT"] "_tunnel-egress" || $2 == ENVIRON["PROJECT"] "_remote" { print "network " $1 }'
   if [[ -n "$image_tag" ]]; then
     listing="$(docker image ls --quiet --no-trunc "$image_tag")" || return 1
     printf '%s\n' "$listing" | sed '/^$/d; s/^/image /' | sort -u
@@ -4723,12 +6459,23 @@ wait_healthy() {
 # restart_service <service>: restarted, and healthy again. After the database, the audit worker too:
 # it holds its claims in database sessions (ADR 0084 P4), which the restart ended. Restarted, it takes
 # them again at once, not at its next pass a minute later, while Doctor finds no worker holding them
-# and an install run would stop at its doctor step. That restart never fails the database's.
+# and an install run would stop at its doctor step. After the routing service, routing-remote too, the
+# listener for proxies on other machines (ADR 0114): it serves the same certificate, bound as a file, so
+# only a restart puts the new one in service there. Neither restart ever fails the first one's.
 restart_service() {
   compose restart --timeout 30 "$1" >>"$(certificate_log)" 2>&1 && wait_healthy "$1" || return 1
-  [[ "$1" == postgres && -n "$(service_container audit)" ]] || return 0
-  compose restart --timeout 30 audit >>"$(certificate_log)" 2>&1 && wait_healthy audit ||
-    note "the audit worker did not become healthy again after the database restarted; see $(certificate_log)."
+  case "$1" in
+  postgres)
+    [[ -n "$(service_container audit)" ]] || return 0
+    compose restart --timeout 30 audit >>"$(certificate_log)" 2>&1 && wait_healthy audit ||
+      note "the audit worker did not become healthy again after the database restarted; see $(certificate_log)."
+    ;;
+  routing)
+    [[ -n "$(recorded_network proxy-listen)" && -n "$(service_container routing-remote)" ]] || return 0
+    compose restart --timeout 30 routing-remote >>"$(certificate_log)" 2>&1 && wait_healthy routing-remote ||
+      note "routing-remote, the listener for proxies on other machines, did not become healthy again with the renewed certificate; see $(certificate_log)."
+    ;;
+  esac
   return 0
 }
 
@@ -5056,16 +6803,14 @@ certificates_section() {
   printf '}'
 }
 
-# report_content <report>: an installation report with the certificates section added. Every report
-# the installer writes goes through here.
+# report_content <report>: an installation report with the certificates section added, then the remote
+# proxy's (with_remote_section). Every report the installer writes goes through here.
 report_content() {
-  local section=""
+  local section="" report="$1"
   [[ ! -d "$(tls_directory)" ]] || section="$(certificates_section)" || section=""
-  if [[ -z "$section" ]]; then
-    printf '%s' "$1"
-    return 0
-  fi
-  printf '%s,"certificates":%s}' "${1%\}}" "$section"
+  [[ -z "$section" ]] || report="$(printf '%s,"certificates":%s}' "${report%\}}" "$section")"
+  # The remote proxy's section last: refresh_remote_report replaces it at the end of the file.
+  with_remote_section "$report"
 }
 
 # write_certificates_report: the report again, its storage-encryption part exactly as the last
@@ -5109,6 +6854,8 @@ inputs_tls() {
       file_digest "$scripts_directory/init-tls.sh"
       file_digest "$scripts_directory/server-certificate.sh"
       installation_hostnames
+      # A proxy on another machine adds the client CA; without one, the inputs are what they were.
+      ! remote_enabled || file_digest "$scripts_directory/client-certificate.sh"
     } | digest_of
   else
     { file_digest "$scripts_directory/init-tls.sh"; file_digest "$scripts_directory/server-certificate.sh"; } | digest_of
@@ -5133,6 +6880,7 @@ act_tls() {
   ! has_routing_service || ensure_directory 700 root:root "$(routing_directory)"
   renew_due_certificates
   report_certificates
+  ! remote_enabled || ensure_client_ca
 }
 
 # verify_tls: the material is intact (every certificate chains to the installation's trust and is for
@@ -5156,6 +6904,7 @@ verify_tls() {
     *) return 1 ;;
     esac
   done
+  ! remote_enabled || client_ca_ready
 }
 
 # The trust bundle as one env value, exactly as init-tls.sh prints it: the CA's certificate, or during a
@@ -5248,7 +6997,13 @@ installation_trust_copies() {
 installation_external_verifiers() {
   case "${answers[PROXY]:-$(recorded_network proxy)}" in
   existing) printf 'your proxy, which verifies the installation against %s/ca.crt\n' "$(routes_directory)" ;;
-  other) printf 'your proxy on this host, which verifies the routing endpoint against %s/ca.crt\n' "$(routing_endpoint_directory)" ;;
+  other)
+    printf 'your proxy on this host, which verifies the routing endpoint against %s/ca.crt\n' "$(routing_endpoint_directory)"
+    # The listener for proxies on other machines: each holds its own copy of the CA (ADR 0114).
+    [[ -z "$(recorded_network proxy-listen)" ]] ||
+      printf 'each proxy on another machine, which verifies %s against the copy of %s/ca.crt it was given\n' \
+        "$(recorded_network proxy-listen)" "$(tls_directory)"
+    ;;
   esac
 }
 
@@ -5279,8 +7034,10 @@ publish_installation_trust() {
     copy_if_changed "$(tls_directory)/ca.crt" "$copy" 644 root:root
   done < <(installation_trust_copies)
   fault_point ca-rotate published
-  for service in api audit routing; do
+  for service in api audit routing routing-remote; do
     [[ "$service" != routing ]] || has_routing_service || continue
+    # routing-remote verifies api and object storage against the same file (ADR 0114).
+    [[ "$service" != routing-remote || -n "$(recorded_network proxy-listen)" ]] || continue
     [[ -z "$(service_container "$service")" ]] || services+=("$service")
   done
   if ((${#services[@]})); then
@@ -5799,6 +7556,7 @@ inputs_compose() {
     resources_content
     [[ "${answers[PROXY]:-none}" != existing ]] || ingress_content
     [[ "${answers[PROXY]:-none}" != other ]] || { routing_content; routing_caddyfile_content; printf 'endpoint %s %s\n' "$(routing_endpoint_directory)" "$routing_gid"; }
+    ! remote_enabled || inputs_remote
     [[ "${answers[PROXY]:-none}" != tunnel ]] || { tunnel_content; routing_caddyfile_content; }
     cat -- "$checkout/deploy/compose.yaml" "$checkout/deploy/postgres/pg_hba.conf"
   } | digest_of
@@ -5815,6 +7573,7 @@ act_compose() {
     # Its configuration and endpoint first: the overlay that starts it comes after.
     write_if_changed "$(routing_directory)/Caddyfile" 644 root:root "$(routing_caddyfile_content)"
     ensure_routing_endpoint
+    ! remote_enabled || act_remote_compose
     write_if_changed "$(overlay_file other)" 600 root:root "$(routing_content)"
   fi
   if [[ "${answers[PROXY]}" == tunnel ]]; then
@@ -5842,7 +7601,7 @@ verify_compose() {
     { [[ "${answers[PROXY]}" != other ]] || {
       [[ "$(cat -- "$(overlay_file other)" 2>/dev/null)" == "$(routing_content)" ]] &&
         [[ "$(cat -- "$(routing_directory)/Caddyfile" 2>/dev/null)" == "$(routing_caddyfile_content)" ]] &&
-        routing_endpoint_ready
+        routing_endpoint_ready && { ! remote_enabled || verify_remote_compose; }
     }; } &&
     { [[ "${answers[PROXY]}" != tunnel ]] || verify_tunnel_compose; } &&
     cmp -s -- "$etc_directory/compose/compose.yaml" "$checkout/deploy/compose.yaml" &&
@@ -6058,6 +7817,7 @@ act_services() {
 verify_services() {
   healthy api audit postgres object-storage &&
     { [[ "${answers[PROXY]}" != other ]] || healthy routing; } &&
+    { ! remote_enabled || healthy routing-remote; } &&
     { [[ "${answers[PROXY]}" != tunnel ]] || verify_tunnel_services; }
 }
 
@@ -6597,6 +8357,7 @@ command_install() {
     say "Instance ${instance} (installation ${install_id}): checking every step, and finishing any that is not done."
   fi
   tunnel_preflight
+  remote_preflight
   step_number=0
   local step first_install=0 storage_summary
   [[ -n "$(step_recorded_inputs doctor 2>/dev/null || true)" ]] || first_install=1
@@ -6691,6 +8452,9 @@ command_status() {
   say "Breach check:  $(recorded_first_use password-breach-check || true) (change it with: ekklesia-install configure --password-breach-check <value>)"
   say "Compose:       docker compose ${compose_args[*]}"
   [[ "$(recorded_network proxy)" != tunnel ]] || say "Tunnel:        $(tunnel_status_words)"
+  if [[ "$(recorded_network proxy)" == other && -n "$(recorded_network proxy-listen)" ]]; then
+    status_remote
+  fi
   say ""
   storage_encryption_status
   if [[ -n "$(step_recorded_inputs tls 2>/dev/null || true)" ]]; then
@@ -6704,6 +8468,24 @@ command_status() {
     compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require "$DOCTOR_GATE" 2>&1 |
       grep -E '^(Result:|Required check)' || true
   fi
+}
+
+# status_remote: the listener for proxies on other machines, and V1's comparison (ADR 0114 §3). A change
+# that invalidates the attended check closes the listener here too: closing is the one thing status
+# writes, the gate record and its hold, and the comparison Doctor reads.
+status_remote() {
+  local assessment
+  answers[PROXY]=other
+  answers[PRIVATE]="$(recorded_network private)"
+  answers[PROXY_LISTEN]="$(recorded_network proxy-listen)"
+  answers[PROXY_CLIENTS]="$(recorded_network proxy-clients)"
+  resolve_remote_answers
+  remote_close_if_invalid >/dev/null
+  assessment="$(remote_assessment)"
+  say "Remote proxy:  listener $(remote_status_words); $(remote_assessment_words "$assessment")"
+  [[ -z "$(remote_hold)" ]] || say "               held closed: $(remote_hold_words "$(remote_hold)")"
+  remote_certificate_warnings
+  remote_record_assessment
 }
 
 # disconnect_from_network <network>: every container still on it that is not the project's own, which
@@ -6850,6 +8632,8 @@ command_discard() {
   # A backup also forbids discarding (ADR 0102 §5); this release makes none.
 
   say "Discarding instance ${instance} (installation ${install_id})."
+  # A listener for proxies on other machines closes first, ending every connection (ADR 0104 §13).
+  [[ -z "$(recorded_network proxy-listen)" ]] || close_remote
   if [[ "$(recorded_network proxy)" == tunnel ]]; then
     # Closing comes first (ADR 0109 §8, ADR 0113 §3): every connection through the tunnel ends before
     # anything is removed.
@@ -7057,6 +8841,7 @@ command_configure() {
 
 main() {
   local command="${1-}" answers_file="" instance_option="" release_option="" option
+  proxy_client_action=""
   # The operator's input on its own descriptor; every child gets /dev/null as its standard input.
   exec {operator_input}<&0 </dev/null
   [[ -n "$command" ]] || usage
@@ -7066,6 +8851,13 @@ main() {
   maintenance)
     [[ "${1-}" == certificates ]] || usage
     shift
+    ;;
+  proxy-client)
+    proxy_client_action="${1-}"
+    case "$proxy_client_action" in
+    issue | renew | list | revoke | reopen | confirm | verify-source) shift ;;
+    *) usage ;;
+    esac
     ;;
   confirm)
     [[ "${1-}" == storage-encryption ]] || usage
@@ -7115,7 +8907,8 @@ main() {
       shift
       ;;
     --confirm)
-      [[ "$command" == discard || "$command" == tunnel-remove || "$command" == tunnel-provision || "$command" == ca-rotate ]] && [[ $# -ge 2 ]] || usage
+      [[ "$command" == discard || "$command" == tunnel-remove || "$command" == tunnel-provision || "$command" == ca-rotate ||
+        "$proxy_client_action" == revoke || "$proxy_client_action" == confirm ]] && [[ $# -ge 2 ]] || usage
       confirm_name="$2"
       rotate_confirm="$2"
       shift
@@ -7128,6 +8921,29 @@ main() {
       [[ "$command" == maintenance && $# -ge 2 ]] || usage
       maintenance_reissue="$2"
       shift
+      ;;
+    --name | --csr | --serial | --check-key)
+      [[ "$command" == proxy-client && $# -ge 2 ]] || usage
+      case "$option" in
+      --name) proxy_client_name="$2" ;;
+      --csr)
+        [[ "$proxy_client_action" == issue || "$proxy_client_action" == renew ]] || usage
+        proxy_client_csr="$2"
+        ;;
+      --serial)
+        [[ "$proxy_client_action" == revoke && "$2" =~ ^[0-9a-f]{1,40}$ ]] || usage
+        proxy_client_serial="$2"
+        ;;
+      --check-key)
+        [[ "$proxy_client_action" == revoke ]] || usage
+        proxy_client_check_key="$2"
+        ;;
+      esac
+      shift
+      ;;
+    --generate-key)
+      [[ "$proxy_client_action" == issue || "$proxy_client_action" == renew ]] || usage
+      proxy_client_generate=1
       ;;
     --password-breach-check)
       [[ "$command" == configure && $# -ge 2 ]] || usage
@@ -7185,6 +9001,13 @@ main() {
   tunnel-provision)
     [[ -n "$answers_file" ]] || usage
     command_tunnel_provision
+    ;;
+  proxy-client)
+    case "$proxy_client_action" in
+    issue | renew | revoke) [[ -n "$proxy_client_name" ]] || usage ;;
+    *) [[ -z "$proxy_client_name" ]] || usage ;;
+    esac
+    command_proxy_client
     ;;
   esac
 }

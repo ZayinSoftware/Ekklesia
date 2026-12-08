@@ -717,6 +717,30 @@ describe("the installer's renewal: failed renewal", () => {
     ]);
   });
 
+  it("restarts routing-remote after the routing service, which serves the same certificate (PROXY_LISTEN)", async () => {
+    const installation = await Installation.create("other");
+    const output = await installation.ok(`
+      eval "$(sed -n '/^restart_service() {/,/^}/p' "$WORK/installer.sh")"
+      compose() { record "compose $*"; }
+      wait_healthy() { record "healthy $*"; }
+      restart_service routing && echo no-listener
+      recorded_network() { [[ "$1" != proxy-listen ]] || printf '192.0.2.10:8443'; }
+      restart_service routing && echo listener
+      touch "$WORK/fake/stopped-routing-remote"
+      restart_service routing && echo listener-stopped`);
+    expect(output).toBe("no-listener\nlistener\nlistener-stopped\n");
+    expect(await installation.calls()).toEqual([
+      "compose restart --timeout 30 routing",
+      "healthy routing",
+      "compose restart --timeout 30 routing",
+      "healthy routing",
+      "compose restart --timeout 30 routing-remote",
+      "healthy routing-remote",
+      "compose restart --timeout 30 routing",
+      "healthy routing",
+    ]);
+  });
+
   it("restarts nothing and reports nothing for a service that is not running", async () => {
     const installation = await Installation.create();
     await installation.fake("stopped-postgres");
@@ -877,6 +901,22 @@ trust_holds() {
     await installation.fake("stopped-tunnel");
     await installation.ok(`${command("")}`);
     expect(await installation.calls()).not.toContain("compose restart --timeout 30 tunnel");
+  });
+
+  it("gives routing-remote the bundle and names each proxy on another machine among the verifiers (PROXY_LISTEN)", async () => {
+    const installation = await rotating();
+    const listener = `recorded_network() { [[ "$1" != proxy-listen ]] || printf '192.0.2.10:8443'; }`;
+    const begin = await installation.ok(`${TRUST}\n${listener}\n${command("")}\ntrust_holds`);
+    expect(begin).toContain(
+      "each proxy on another machine, which verifies 192.0.2.10:8443 against the copy of",
+    );
+    expect(begin).toMatch(/trust=2 ok\n$/u);
+    expect(await installation.calls()).toEqual([
+      "recreate --no-deps --force-recreate api audit routing routing-remote",
+      "verify postgres against tls/ca.crt",
+      "verify object-storage against tls/ca.crt",
+      "verify routing against tls/ca.crt",
+    ]);
   });
 
   it("begins with old and new trusted everywhere, reissues from the new CA, and finishes only after the overlap", async () => {
