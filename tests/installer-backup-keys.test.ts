@@ -1,0 +1,430 @@
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { Installation, removeScratch } from "./backup-test-support.js";
+
+/**
+ * Removing the keys the recovery record does not name, `maintenance keys` (ADR 0102 §15 "The backup
+ * service": the old host's keys are removed in maintenance; slice S12-3b), with restic stubbed at
+ * Compose. The operator types R and then R′, each of which must open its repository directly on the
+ * share and be the key this installation recorded; this host's own unattended keys, read first through
+ * the backup service, are never removed, nor is the recovery key; nothing is removed until the
+ * operator types the instance's name; R and R′ reach restic's standard input alone, never an argument
+ * or the output. The real restic removes an old host's real keys in scripts/test-backup-share-host.sh.
+ */
+
+afterAll(removeScratch);
+
+const HEX = (character: string) => character.repeat(64);
+const R = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH";
+const R_GROUPED = "abcde-fghij-klmno-pqrst-uvwxy-z2345-67abc-defgh";
+const R_PRIME = "QRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWX";
+const OTHER = "MNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST";
+
+/** Each repository's keys: R or R′ (recorded), this host's own, and an old host's. */
+const KEYS = {
+  data: { recovery: HEX("d"), own: HEX("c"), old: HEX("1") },
+  anchors: { recovery: HEX("e"), own: HEX("b"), old: HEX("2") },
+};
+
+const SHARE = "$WORK/state-root/.backup/main/ekklesia-backups";
+const WORK_DIRECTORY = "$WORK/state/backup-keys/work";
+
+/**
+ * restic, stubbed at Compose: given one repository on the share and the work directory alone, with
+ * the password on standard input. `$WORK/keys-<repository>` holds its keys as `<id> <password>`
+ * lines (`-` for a key no one types); the line whose password was given is the current key. Each call
+ * also records whether the anchors' lock was free.
+ */
+const STUBS = [
+  "backups_set_up() { :; }; check_backup_transport() { printf encrypted; }",
+  `repository_unattended_key() { case "$1" in data) printf ${KEYS.data.own} ;; anchors) printf ${KEYS.anchors.own} ;; esac; }`,
+  "backup_compose() {",
+  "  local password args command repository keys id line current",
+  '  password="$(cat)"',
+  '  args="$*"',
+  '  command="${args#*--password-file /dev/stdin }"',
+  '  case "$args" in',
+  `  "--profile prune run --rm --no-deps -T --volume ${SHARE}/church-server/ekklesia:/repository --volume ${WORK_DIRECTORY}:/work prune --password-file /dev/stdin "*) repository=data ;;`,
+  `  "--profile prune run --rm --no-deps -T --volume ${SHARE}/church-server-anchors/ekklesia:/repository --volume ${WORK_DIRECTORY}:/work prune --password-file /dev/stdin "*) repository=anchors ;;`,
+  '  *) echo "UNEXPECTED $args" >>"$WORK/restic"; return 9 ;;',
+  "  esac",
+  `  [[ -d "${WORK_DIRECTORY}/cache" && -d "${WORK_DIRECTORY}/tmp" ]] || return 9`,
+  '  echo "$repository $command" >>"$WORK/restic"',
+  '  echo "$password" >>"$WORK/passwords"',
+  '  flock -n "$WORK/state/anchors.lock" true && echo "anchors lock free" >>"$WORK/restic"',
+  '  keys="$WORK/keys-$repository"',
+  '  current="$(awk -v p="$password" \'$2 == p { print $1 }\' "$keys")"',
+  '  [[ -n "$current" ]] || return 12',
+  '  [[ -z "${FAIL-}" || "$repository $command" != "$FAIL"* ]] || return 1',
+  '  case "$command" in',
+  '  "key list --json")',
+  "    printf '['",
+  '    line=""',
+  "    while read -r id _; do",
+  `      line+="$(printf '{"current":%s,"id":"%s","userName":"root","hostName":"4f2a9c1d0e3b","created":"2026-12-0%s 10:00:00"}' "$([[ "$id" == "$current" ]] && echo true || echo false)" "$id" "\${id:0:1}" | tr -d '\\n'),"`,
+  '    done <"$keys"',
+  "    printf '%s]' \"${line%,}\"",
+  "    ;;",
+  '  "unlock --remove-all") ;;',
+  '  "key remove "*)',
+  '    id="${command#key remove }"',
+  '    [[ "$id" != "$current" ]] || { echo "refusing to remove key currently used" >&2; return 1; }',
+  '    [[ "${KEEP-}" == "$id" ]] || sed -i "/^$id /d" "$keys"',
+  "    ;;",
+  '  *) echo "fake restic: not faked: $command" >&2; return 1 ;;',
+  "  esac",
+  "}",
+].join("\n");
+
+async function configured(
+  keys: { data: string[]; anchors: string[] } = {
+    data: [
+      `${KEYS.data.recovery} ${R}`,
+      `${KEYS.data.own} -`,
+      `${KEYS.data.old} -`,
+      `${HEX("a")} ${OTHER}`,
+    ],
+    anchors: [
+      `${KEYS.anchors.old} -`,
+      `${KEYS.anchors.recovery} ${R_PRIME}`,
+      `${KEYS.anchors.own} -`,
+    ],
+  },
+): Promise<Installation> {
+  const installation = await Installation.create();
+  await installation.recordDestination();
+  const etc = path.join(installation.work, "etc", "backup");
+  await writeFile(
+    path.join(etc, "repositories"),
+    `computer=church-server\ndata=${HEX("7")}\nanchors=${HEX("8")}\n`,
+  );
+  await writeFile(
+    path.join(etc, "recovery"),
+    `made=2026-12-01T10:00:00Z\ndata-key=${KEYS.data.recovery}\nanchors-key=${KEYS.anchors.recovery}\n`,
+  );
+  for (const repository of ["church-server", "church-server-anchors"]) {
+    const directory = path.join(
+      installation.work,
+      "state-root/.backup/main/ekklesia-backups",
+      repository,
+      "ekklesia",
+    );
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, "config"), "encrypted\n");
+  }
+  await writeFile(
+    path.join(installation.work, "keys-data"),
+    keys.data.map((line) => `${line}\n`).join(""),
+  );
+  await writeFile(
+    path.join(installation.work, "keys-anchors"),
+    keys.anchors.map((line) => `${line}\n`).join(""),
+  );
+  return installation;
+}
+
+async function removeKeys(
+  installation: Installation,
+  typed: string[] | undefined,
+  settings = "",
+): Promise<{ code: number | null; output: string }> {
+  return installation.run(`${STUBS}\n${settings}\ncommand_maintenance_keys`, {
+    ...(typed === undefined ? {} : { typed }),
+  });
+}
+
+/** The ids each repository still has. */
+async function left(installation: Installation, repository: "data" | "anchors"): Promise<string[]> {
+  return (await installation.lines(`keys-${repository}`)).map((line) => line.split(" ")[0] ?? "");
+}
+
+describe("maintenance keys", () => {
+  it("with R, R′ and the instance's name, removes every key the record does not name but this host's own, and reads both repositories back", async () => {
+    const installation = await configured();
+    const result = await removeKeys(installation, [R_GROUPED, R_PRIME.toLowerCase(), "main"]);
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.lines("restic")).toEqual([
+      "data key list --json",
+      "anchors key list --json",
+      "data unlock --remove-all",
+      `data key remove ${KEYS.data.old}`,
+      `data key remove ${HEX("a")}`,
+      "anchors unlock --remove-all",
+      `anchors key remove ${KEYS.anchors.old}`,
+      "data key list --json",
+      "anchors key list --json",
+    ]);
+    expect(await left(installation, "data")).toEqual([KEYS.data.recovery, KEYS.data.own]);
+    expect(await left(installation, "anchors")).toEqual([KEYS.anchors.recovery, KEYS.anchors.own]);
+    // Each shown, by its short identifier and when it was added, before the name is asked.
+    expect(result.output).toContain("  data    2 key(s)");
+    expect(result.output).toContain(
+      `            ${KEYS.data.old.slice(0, 8)}, added 2026-12-01 10:00:00`,
+    );
+    expect(result.output).toContain(
+      `            ${HEX("a").slice(0, 8)}, added 2026-12-0a 10:00:00`,
+    );
+    expect(result.output).toContain("  anchors 1 key(s)");
+    expect(result.output).toContain(
+      "Kept: R, R′ and this host's own keys. Remove the others only once the host that holds them is fenced or gone",
+    );
+    expect(result.output).toContain(
+      "Removed 3 key(s) the record did not name: 2 from the data repository and 1 from the anchors repository.",
+    );
+    expect(result.output).not.toContain(KEYS.data.own.slice(0, 8));
+    // R and R′ went to restic's standard input alone, R only to the data repository, R′ only to the
+    // anchors repository; neither is in the output or any argument.
+    expect(await installation.lines("passwords")).toEqual([
+      R,
+      R_PRIME,
+      R,
+      R,
+      R,
+      R_PRIME,
+      R_PRIME,
+      R,
+      R_PRIME,
+    ]);
+    for (const value of [R, R_PRIME]) {
+      expect(result.output).not.toContain(value);
+      expect((await installation.read("restic")) ?? "").not.toContain(value);
+    }
+    // The anchors' lock is held throughout, and the screen cleared after each key is typed.
+    expect(await installation.read("restic")).not.toContain("anchors lock free");
+    expect(((await installation.read("terminal")) ?? "").split("\u001b[3J")).toHaveLength(3);
+    const status = await installation.lines("state/backup-keys-status");
+    expect(status[0]).toMatch(/^removed=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u);
+    expect(status.slice(1)).toEqual(["data=2", "anchors=1"]);
+    expect(await installation.mode("state/backup-keys-status")).toBe("600");
+    expect(await installation.exists("state/backup-keys/work")).toBe(false);
+  });
+
+  it("removes nothing unless the instance's name is typed", async () => {
+    const installation = await configured();
+    const result = await removeKeys(installation, [R, R_PRIME, "yes"]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("not confirmed; nothing was removed.");
+    expect(await installation.lines("restic")).toEqual([
+      "data key list --json",
+      "anchors key list --json",
+    ]);
+    expect(await left(installation, "data")).toHaveLength(4);
+    expect(await installation.exists("state/backup-keys-status")).toBe(false);
+    expect(await installation.exists("state/backup-keys/work")).toBe(false);
+  });
+
+  it("refuses a key that opens nothing, and one that opens its repository but is not the one recorded", async () => {
+    const cases: [string[], string, string[]][] = [
+      [
+        ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+        "R does not open the data repository on the share; nothing was removed. Check it against record 1.",
+        ["data key list --json"],
+      ],
+      [
+        [OTHER],
+        "the key typed opens the data repository, but it is not R as this installation recorded it; nothing was removed.",
+        ["data key list --json"],
+      ],
+      [
+        [R, R],
+        "R′ does not open the anchors repository on the share",
+        ["data key list --json", "anchors key list --json"],
+      ],
+    ];
+    for (const [typed, message, calls] of cases) {
+      const installation = await configured();
+      const result = await removeKeys(installation, [...typed, "main"]);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(message);
+      expect(await installation.lines("restic")).toEqual(calls);
+      for (const value of typed) expect(result.output).not.toContain(value);
+      expect(await left(installation, "data")).toHaveLength(4);
+      expect(await installation.exists("state/backup-keys/work")).toBe(false);
+    }
+  });
+
+  it("never removes this host's own key: it reads it first, and refuses a share where it is missing", async () => {
+    // Unreadable through the backup service: nothing is asked.
+    let installation = await configured();
+    let result = await removeKeys(
+      installation,
+      [R, R_PRIME, "main"],
+      "repository_unattended_key() { :; }",
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "this host's own key in the data repository could not be read through the backup service (is it running?); nothing was removed.",
+    );
+    expect(await installation.exists("restic")).toBe(false);
+    expect(await installation.exists("terminal")).toBe(false);
+
+    // Not among the repository's keys on the share: not where this host backs up.
+    installation = await configured({
+      data: [`${KEYS.data.recovery} ${R}`, `${KEYS.data.old} -`],
+      anchors: [`${KEYS.anchors.recovery} ${R_PRIME}`, `${KEYS.anchors.own} -`],
+    });
+    result = await removeKeys(installation, [R, R_PRIME, "main"]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "this host's own key is not among the data repository's keys on the share, so the share is not where this host backs up; nothing was removed.",
+    );
+    expect(await installation.lines("restic")).toEqual(["data key list --json"]);
+  });
+
+  it("says so, and asks no name, when there is nothing to remove", async () => {
+    const installation = await configured({
+      data: [`${KEYS.data.own} -`, `${KEYS.data.recovery} ${R}`],
+      anchors: [`${KEYS.anchors.recovery} ${R_PRIME}`, `${KEYS.anchors.own} -`],
+    });
+    const result = await removeKeys(installation, [R, R_PRIME]);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "Neither repository has a key the record does not name: each holds its recovery key and this host's own. Nothing was removed.",
+    );
+    expect(result.output).not.toContain("type the instance's name");
+    expect(await installation.lines("restic")).toEqual([
+      "data key list --json",
+      "anchors key list --json",
+    ]);
+    const status = await installation.lines("state/backup-keys-status");
+    expect(status.slice(1)).toEqual(["data=0", "anchors=0"]);
+    expect(status[0]).toMatch(/^checked=/u);
+  });
+
+  it("records nothing as removed when a removal fails or a removed key is still listed", async () => {
+    for (const [settings, message] of [
+      [
+        "FAIL='anchors key remove'",
+        `restic could not remove key ${KEYS.anchors.old.slice(0, 8)} from the anchors repository; run maintenance keys again.`,
+      ],
+      [
+        `KEEP=${KEYS.data.old}`,
+        `key ${KEYS.data.old.slice(0, 8)} is still in the data repository after its removal; run maintenance keys again.`,
+      ],
+    ] as const) {
+      const installation = await configured();
+      const result = await removeKeys(installation, [R, R_PRIME, "main"], settings);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(message);
+      expect(await installation.exists("state/backup-keys-status")).toBe(false);
+      expect(await installation.exists("state/backup-keys/work")).toBe(false);
+      expect(await left(installation, "data")).toContain(KEYS.data.own);
+    }
+  });
+
+  it("is attended: it never asks for R without an operator at a terminal, or with shell tracing on", async () => {
+    let installation = await configured();
+    let result = await removeKeys(installation, undefined);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("removing keys is attended");
+    expect(await installation.exists("restic")).toBe(false);
+
+    installation = await configured();
+    result = await removeKeys(installation, [R, R_PRIME, "main"], "set -x");
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("removing keys never runs with shell tracing on");
+    expect(await installation.exists("restic")).toBe(false);
+  });
+
+  it("refuses before asking when the share is not encrypted, a repository is missing, or the record names no anchors key", async () => {
+    const cases: [string, string, string][] = [
+      [
+        "",
+        "check_backup_transport() { printf plain; }",
+        "the backup share is not mounted with encryption required; nothing was removed.",
+      ],
+      [
+        "anchors-directory",
+        "",
+        "the anchors repository is not on the share where it was made (ekklesia-backups/church-server-anchors/ekklesia); nothing was removed.",
+      ],
+      ["anchors-key", "", "names no anchors key; nothing was removed."],
+    ];
+    for (const [change, settings, message] of cases) {
+      const installation = await configured();
+      if (change === "anchors-directory") {
+        await rm(
+          path.join(
+            installation.work,
+            "state-root/.backup/main/ekklesia-backups/church-server-anchors/ekklesia/config",
+          ),
+        );
+      }
+      if (change === "anchors-key") {
+        await writeFile(
+          path.join(installation.work, "etc/backup/recovery"),
+          `made=2026-12-01T10:00:00Z\ndata-key=${KEYS.data.recovery}\n`,
+        );
+      }
+      const result = await removeKeys(installation, [R, R_PRIME, "main"], settings);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(message);
+      expect(await installation.exists("terminal")).toBe(false);
+      expect(await installation.exists("restic")).toBe(false);
+    }
+  });
+
+  it("refuses a fenced instance", async () => {
+    const installation = await configured();
+    await writeFile(
+      path.join(installation.work, "state", "fenced"),
+      "state=fenced\nat=2026-12-08T05:00:00Z\n",
+    );
+    const result = await removeKeys(installation, [R, R_PRIME, "main"]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("instance main is fenced (since 2026-12-08T05:00:00Z)");
+    expect(await installation.exists("restic")).toBe(false);
+  });
+
+  it("shows the last removal in status, and points at it for each key the record does not name", async () => {
+    const installation = await configured();
+    await writeFile(
+      path.join(installation.work, "state", "backup-keys-status"),
+      "removed=2026-12-08T06:00:00Z\ndata=1\nanchors=1\n",
+    );
+    const result = await installation.run(
+      `${STUBS}\nrepository_keys() { case "$1" in data) printf '%s\\n' ${KEYS.data.recovery} ${KEYS.data.own} ${KEYS.data.old} ;; anchors) printf '%s\\n' ${KEYS.anchors.recovery} ${KEYS.anchors.own} ;; esac; }\nbackup_recovery_status`,
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `  data                a key the record does not name: ${KEYS.data.old.slice(0, 8)}. Remove it at a terminal: ekklesia-install maintenance keys.`,
+    );
+    expect(result.output).toContain(
+      "  old keys removed    2026-12-08T06:00:00Z: 1 from data, 1 from anchors, at a terminal",
+    );
+  });
+});
+
+describe("key_lines", () => {
+  it("reads restic's key list: the current key first, then the others with when each was added", async () => {
+    const installation = await Installation.create();
+    const listing = JSON.stringify([
+      {
+        current: false,
+        id: HEX("1"),
+        userName: "root",
+        hostName: 'odd"{host',
+        created: "2026-12-06 00:00:00",
+      },
+      {
+        current: true,
+        id: HEX("2"),
+        userName: "root",
+        hostName: "x",
+        created: "2026-12-05 00:00:00",
+      },
+      { current: false, id: "abc", userName: "root" },
+      { current: false, id: HEX("3"), userName: "root", hostName: "x", created: "<b>" },
+    ]);
+    await writeFile(path.join(installation.work, "listing"), listing);
+    const result = await installation.run('key_lines <"$WORK/listing"');
+    expect(result.code, result.output).toBe(0);
+    expect(result.output.split("\n")).toEqual([
+      `${HEX("2")}\tcurrent`,
+      `${HEX("1")}\t2026-12-06 00:00:00`,
+      `${HEX("3")}\t?b?`,
+      "",
+    ]);
+  });
+});

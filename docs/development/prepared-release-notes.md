@@ -5,6 +5,18 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Removing an old host's backup keys (ADR 0102 §15, slice S12-3b)
+
+**For operators:** `ekklesia-install maintenance keys` is new. After a takeover, it removes the old
+host's keys from the data and anchors repositories, which the append-only backup service never does:
+at a terminal, with R and then R′ typed from record 1, directly on the share, in a container with no
+network. It never removes this host's own keys or a recovery key; it shows every other key with when
+it was added, and removes them only once you type the instance's name, then reads both repositories
+back. Run it once the old host is fenced or gone. `status` now points each key the record does not
+name at this command, and shows the last removal (deploy/README.md, "Removing an old host's keys").
+
+No migration, and no API, permission, or module contract changes.
+
 ## Fencing the old host (ADR 0102 §15, slice S12-3a)
 
 **For operators:** `ekklesia-install fence --answers <file>` is new. It stops an installation on its
@@ -36,8 +48,8 @@ credentials and unattended keys; the install, at a terminal, adds this host's ke
 typed from record 1, proves K from record 2 against the keys repository, and makes records 1 and 2
 again: the same R, R′ and K, with the share's new password and a new keys REST password. Write both
 down twice and type them back as at enrollment, then destroy the old copies. The old host's keys stay
-in the repositories, and `status` lists them as keys the record does not name: removing them is
-attended maintenance in a later slice. A takeover is attended: without a terminal, the install run
+in the repositories, and `status` lists them as keys the record does not name: `maintenance keys`
+removes them (above). A takeover is attended: without a terminal, the install run
 changes nothing. An in-place restore still takes `--plan` alone. No migration, permission, or contract
 changes.
 

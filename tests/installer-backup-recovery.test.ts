@@ -351,7 +351,7 @@ describe("the recovery keys and records", () => {
     const status = await installation.run("backup_recovery_status");
     for (const id of ["0", "b", "f"]) {
       expect(status.output).toContain(
-        `data                a key the record does not name: ${id.repeat(8)}. Removing it is attended maintenance.`,
+        `data                a key the record does not name: ${id.repeat(8)}. Remove it at a terminal: ekklesia-install maintenance keys.`,
       );
     }
     expect(status.output.match(/a key the record does not name/g)).toHaveLength(3);
