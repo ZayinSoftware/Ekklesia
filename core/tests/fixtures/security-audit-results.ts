@@ -24,12 +24,14 @@ export const CLEAN_SECURITY_AUDIT_VERIFICATION: SecurityAuditVerification = Obje
     valid: 0,
     invalid: 0,
     untrustedKey: 0,
+    suspectKey: 0,
     unsigned: 0,
     newest: null,
     signedThrough: null,
   }),
   anchors: Object.freeze([]),
   trustedKeys: Object.freeze([]),
+  suspectKeys: Object.freeze({ marker: "none", keys: Object.freeze([]) }),
   assurance: Object.freeze({
     state: "completeness-cannot-be-established",
     verifiedThrough: null,
@@ -62,6 +64,7 @@ export const CLEAN_SECURITY_AUDIT_VERIFICATION: SecurityAuditVerification = Obje
     rolesWithoutCreation: 0,
   }),
   restoreGaps: Object.freeze([]),
+  suspectRecords: Object.freeze([]),
 });
 
 const KEY_ID = "b".repeat(64);
@@ -111,6 +114,7 @@ export const HEALTHY_SECURITY_AUDIT_DIAGNOSIS: SecurityAuditDiagnosis = Object.f
       truncated: false,
       unavailable: false,
     },
+    suspectKeys: Object.freeze({ status: "missing" }),
   }),
   fileComparison: "matches",
   restoreGaps: Object.freeze([]),

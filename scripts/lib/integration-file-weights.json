@@ -74,6 +74,7 @@
   "core/tests/security-audit-integrity.integration.ts": 64.0,
   "core/tests/security-audit-privileges.integration.ts": 12.7,
   "core/tests/security-audit-restore.integration.ts": 15.9,
+  "core/tests/security-audit-suspect-key.integration.ts": 6.0,
   "core/tests/security-audit-worker.integration.ts": 53.6,
   "core/tests/security-audit.integration.ts": 26.8,
   "core/tests/snapshot-reader-functions.integration.ts": 12.3,

@@ -205,3 +205,51 @@ export async function registerSecurityAuditSigningKey(
     }),
   );
 }
+
+/**
+ * `pnpm audit:suspect-key` (ADR 0080 A8's necessary part, ADR 0102 §15, decision C2; slice S12-2):
+ * appends `audit.signing-key.suspect`, the key, *T*, and how much evidence was given and held. The
+ * record only says the marker was made: the marker on the audit worker's host, written by
+ * `beforeCommit` before the record commits, is what verification applies. If the marker cannot be
+ * written, nothing is recorded.
+ */
+export async function recordSecurityAuditSuspectKey(
+  pool: Pool,
+  input: {
+    readonly keyId: string;
+    /** *T*, at microsecond precision in UTC. */
+    readonly from: string;
+    readonly evidence: number;
+    readonly held: number;
+    readonly operator: SecurityAuditOperator;
+    readonly beforeCommit: (recordId: string) => Promise<void>;
+  },
+): Promise<string> {
+  if (
+    !/^[0-9a-f]{64}$/u.test(input.keyId) ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u.test(input.from)
+  ) {
+    throw new SecurityAuditError("SECURITY_AUDIT_RECORD_INVALID");
+  }
+  return inTransaction(pool, async (client) => {
+    const recordId = await appendSecurityAuditRecordWith(client, {
+      action: "audit.signing-key.suspect",
+      actor: { kind: "operator" },
+      authority: "operator",
+      operatorLabel: { label: input.operator.label, systemUser: input.operator.systemUser },
+      correlationId: `cli-${randomUUID()}`,
+      metadata: {
+        keyId: input.keyId,
+        from: input.from,
+        evidence: input.evidence,
+        held: input.held,
+      },
+    });
+    try {
+      await input.beforeCommit(recordId);
+    } catch {
+      throw new SecurityAuditError("SECURITY_AUDIT_SUSPECT_KEY_UNRECORDED");
+    }
+    return recordId;
+  });
+}

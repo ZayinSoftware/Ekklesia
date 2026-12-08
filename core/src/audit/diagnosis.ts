@@ -377,6 +377,7 @@ export async function readSecurityAuditDiagnosis(
       : await verifySecurityAudit(pool, {
           anchors: host.anchors,
           trustedKeys: host.trustedKeys,
+          ...(host.suspectKeys.status === "ok" ? { suspectKeyMarker: host.suspectKeys.file } : {}),
         });
   return Object.freeze({ ...summary, verification });
 }

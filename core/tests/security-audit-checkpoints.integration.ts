@@ -1539,6 +1539,7 @@ async function standaloneVerifier(): Promise<string> {
     "audit/host-evidence.js",
     "audit/signing-key.js",
     "audit/supplied-evidence.js",
+    "audit/suspect-keys.js",
     "cli/audit-arguments.js",
     "cli/audit-verify-export.js",
   ];

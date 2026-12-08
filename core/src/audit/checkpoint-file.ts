@@ -43,7 +43,8 @@ export const SECURITY_AUDIT_RETAINED_DIRECTORY = "retained";
 /** The most retained files read back, newest first. */
 export const SECURITY_AUDIT_RETAINED_FILES_READ = 64;
 
-const temporaryPattern = /^\.(?:checkpoints\.json|signing-key\.pub)\.\d+\.[0-9a-f]{16}\.tmp$/u;
+const temporaryPattern =
+  /^\.(?:checkpoints\.json|signing-key\.pub|suspect-keys\.json)\.\d+\.[0-9a-f]{16}\.tmp$/u;
 const retainedPattern =
   /^checkpoints-(restore-gap|unreadable|divergent)-\d{8}T\d{6}Z(?:-\d{1,3})?\.json$/u;
 
