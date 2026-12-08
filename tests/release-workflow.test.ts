@@ -90,7 +90,7 @@ describe("who can start a release, and from where", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
   });
 
-  it("takes the version (required) and optional title, notes, pre-release, dry-run, abandon and staging evidence inputs", async () => {
+  it("takes the version (required) and optional title, notes, pre-release, dry-run, abandon, staging evidence and restage inputs", async () => {
     const inputs = (await workflow()).on.workflow_dispatch?.inputs ?? {};
     expect(Object.keys(inputs)).toEqual([
       "version",
@@ -100,9 +100,13 @@ describe("who can start a release, and from where", () => {
       "dry_run",
       "abandon",
       "evidence_sha256",
+      "restage",
     ]);
     // A first run gives none: the draft's evidence is used only at a SHA-256 the maintainer gives.
     expect(inputs.evidence_sha256?.default).toBe("");
+    // Nothing is staged again unless the maintainer names it (#139).
+    expect(inputs.restage?.default).toBe("");
+    expect(inputs.restage?.type).toBe("string");
     // Abandoning is never the default: a version is given up only when someone ticks it.
     expect(inputs.abandon?.default).toBe(false);
     expect(inputs.version?.required).toBe(true);
@@ -366,7 +370,15 @@ describe("inputs are data, never shell text", () => {
       }
     }
     const text = await workflowText();
-    for (const input of ["version", "title", "notes", "prerelease", "dry_run", "evidence_sha256"]) {
+    for (const input of [
+      "version",
+      "title",
+      "notes",
+      "prerelease",
+      "dry_run",
+      "evidence_sha256",
+      "restage",
+    ]) {
       expect(text).toContain(`\${{ inputs.${input} }}`);
     }
   });
@@ -714,11 +726,36 @@ describe("the order that keeps a release consistent", () => {
     // Staging takes the earlier evidence only at the SHA-256 the restore checked.
     const stage = publish.steps.find((entry) => entry.name === "Stage the packages") as Step;
     expect(stage.env?.RESTORED_EVIDENCE_SHA256).toBe("${{ steps.restore.outputs.sha256 }}");
-    expect(JSON.stringify(stage)).not.toContain("inputs.");
+    // The only input staging reads is restage, below: never the evidence or its SHA-256.
+    expect(JSON.stringify(stage).match(/inputs\.[a-z_]+/gu)).toEqual(["inputs.restage"]);
     const evidence = (stage.run ?? "").match(/--evidence [^\n)]*/gu) ?? [];
     expect(evidence).toEqual([
       '--evidence staging-evidence.json --evidence-sha256 "$RESTORED_EVIDENCE_SHA256"',
     ]);
+  });
+
+  it("stages again only the packages the maintainer names in restage, through the tool's checks (#139)", async () => {
+    // A rejected submission would otherwise spend the version: the evidence says staged, npm no
+    // longer holds it, and the tool stages it again only when the run names it. The names reach the
+    // tool through an environment variable, and only when given; the tool refuses any that is not a
+    // package of the train or that the evidence does not record as staged, and npm refuses while
+    // it still holds the submission.
+    const publish = (await workflow()).jobs.publish as Job;
+    const stage = publish.steps.find((entry) => entry.name === "Stage the packages") as Step;
+    expect(stage.env?.RESTAGE).toBe("${{ inputs.restage }}");
+    const run = stage.run ?? "";
+    expect(run).toContain('if [ -n "$RESTAGE" ]; then again=(--restage "$RESTAGE"); fi');
+    expect(run.match(/--restage[^\n]*/gu)).toEqual(['--restage "$RESTAGE"); fi']);
+    expect(run).toMatch(
+      /publish-package-train\.ts stage [^\n]*"\$\{earlier\[@\]\}" \\\n\s+"\$\{again\[@\]\}" /u,
+    );
+    // No other job reads it: verifying, authorizing and finalizing work from what was staged.
+    for (const [name, job] of Object.entries((await workflow()).jobs)) {
+      for (const step of job.steps) {
+        if (name === "publish" && step.name === "Stage the packages") continue;
+        expect(JSON.stringify(step), `${name}: ${step.name}`).not.toContain("inputs.restage");
+      }
+    }
   });
 
   it("keeps each attempt's staging evidence as the run's own artifact, which a rerun reads (§9)", async () => {

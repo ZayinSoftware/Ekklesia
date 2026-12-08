@@ -68,6 +68,9 @@ name: Release Ekklesia
 #                    .github/unfinished-releases.txt records the version as abandoned or withdrawn:
 #                    deletes the draft release, keeps the tag, branch and packages (the version is
 #                    spent), and lists the staged submissions to reject on npm. Nothing else runs.
+#   Restage          optional; when running again after you rejected a submission this release
+#                    staged: the rejected packages, comma-separated (such as @ekklesia/ui). Only
+#                    those are staged again, with the sealed bytes; with Staging evidence.
 #
 # Credentials and settings (docs/development/releases.md, "Settings the release needs"):
 #   vars.EKKLESIA_RELEASE_APP_ID     the release App's numeric ID, by which `plan` and `record` find
@@ -115,6 +118,11 @@ on:
         type: boolean
       evidence_sha256:
         description: Staging evidence, when running again after packages were staged (the last SHA-256 the earlier run's summary states for it)
+        required: false
+        default: ""
+        type: string
+      restage:
+        description: Restage (optional; only packages this release staged whose submission you rejected on npm, comma-separated, such as @ekklesia/ui)
         required: false
         default: ""
         type: string
@@ -356,11 +364,16 @@ jobs:
       # release commit, before it sends anything. It stages only what is neither published nor
       # already staged, never replaces a package, and stages nothing from a run whose commit is not
       # the release's base. Nothing is public after this step.
+      # A package the earlier evidence records as staged is staged again only when the maintainer
+      # rejected its submission on npm and names it in the restage input (§9). The tool refuses a
+      # name that is not a package of the train or that the evidence does not record as staged, and
+      # npm refuses while it still holds the submission.
       - name: Stage the packages
         env:
           NPM_STAGE_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
           NPM_CLI: ${{ steps.npm.outputs.npm_cli }}
           RESTORED_EVIDENCE_SHA256: ${{ steps.restore.outputs.sha256 }}
+          RESTAGE: ${{ inputs.restage }}
         run: |
           train=(
             --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)"
@@ -375,8 +388,10 @@ jobs:
           if [ -f staging-evidence.json ]; then
             earlier=(--evidence staging-evidence.json --evidence-sha256 "$RESTORED_EVIDENCE_SHA256")
           fi
+          again=()
+          if [ -n "$RESTAGE" ]; then again=(--restage "$RESTAGE"); fi
           node scripts/publish-package-train.ts stage "${train[@]}" "${auth[@]}" "${earlier[@]}" \
-            --base "$RELEASE_BASE" --npm-cli "$NPM_CLI" --out staging-evidence.json
+            "${again[@]}" --base "$RELEASE_BASE" --npm-cli "$NPM_CLI" --out staging-evidence.json
 
       # Whatever staging did, what it staged is kept before anything else can fail.
       - name: Keep the staging evidence
