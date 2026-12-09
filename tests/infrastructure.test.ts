@@ -97,9 +97,9 @@ describe("development infrastructure", () => {
     expect(migration?.needs).toBe("verify");
     expect(migration?.["timeout-minutes"]).toBe(25);
     // The installer's whole acceptance suite took 23 to 38 minutes as one job (#345), so it runs as
-    // three parts at once (tests/ci-installer-parts.test.ts), each well within its limit; no coverage
-    // is reduced for time.
-    expect(workflow.jobs?.["installer-part"]?.["timeout-minutes"]).toBe(30);
+    // parts at once (tests/ci-installer-parts.test.ts). The builder part grew to 21 to 26 minutes and
+    // passed 30 on a slow runner, so its limit is 45; no coverage is reduced for time.
+    expect(workflow.jobs?.["installer-part"]?.["timeout-minutes"]).toBe(45);
     expect(migrationActions).toEqual(verifyActions);
     expect(migrationCommands).toContain("pnpm install --frozen-lockfile");
     expect(migrationCommands).toContain("pnpm test:migrations:integration");

@@ -523,7 +523,7 @@ describe("what PROXY=tunnel writes (ADR 0113 §5)", () => {
     }
   });
 
-  it("issues the routing certificate for tunnel as for other, and keeps every other path's inputs", async () => {
+  it("issues the routing certificate for tunnel as for other, and every path's tls inputs name the renewal script", async () => {
     const result = await withInstaller(
       [
         setup(),
@@ -540,9 +540,11 @@ describe("what PROXY=tunnel writes (ADR 0113 §5)", () => {
     expect(result.code, result.output).toBe(0);
     const [tunnelTls, noneTls, steps] = result.output.split("---\n");
     expect(tunnelTls).toBe(
-      "digest-of-init-tls.sh\ndigest-of-issue-routing-certificate.sh\nekklesia.example.org\nstorage.example.org\n",
+      "digest-of-init-tls.sh\ndigest-of-server-certificate.sh\nekklesia.example.org\nstorage.example.org\n",
     );
-    expect(noneTls).toBe("digest-of-init-tls.sh\n");
+    // ADR 0112 §8: every path's tls step now renews through server-certificate.sh, so it acts once on
+    // an installation made before (renewing nothing that is not due; tests/installer-certificates.test.ts).
+    expect(noneTls).toBe("digest-of-init-tls.sh\ndigest-of-server-certificate.sh\n");
     expect(steps).toContain("tunnel existing 10.249.222.0/24\n");
     expect(steps).toContain("tunnel none\npublish none\n");
   });
@@ -553,14 +555,12 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
     const code = await installer();
     const steps =
       /readonly STEPS=\(([^)]*)\)/u.exec(code)?.[1]?.split(/\s+/u).filter(Boolean) ?? [];
-    expect(steps.slice(-6)).toEqual([
-      "services",
-      "ingress",
-      "tunnel",
-      "doctor",
-      "owner",
-      "publish",
-    ]);
+    const services = steps.indexOf("services");
+    expect(steps.slice(services, services + 3)).toEqual(["services", "ingress", "tunnel"]);
+    // The backups' steps come between the tunnel and Doctor (ADR 0102 §11); publish is still last.
+    expect(steps.indexOf("tunnel")).toBeLessThan(steps.indexOf("doctor"));
+    expect(steps.indexOf("doctor")).toBeLessThan(steps.indexOf("owner"));
+    expect(steps.at(-1)).toBe("publish");
     const install = code.slice(code.indexOf("command_install() {"));
     expect(install.indexOf("tunnel_preflight")).toBeLessThan(
       install.indexOf('for step in "${STEPS[@]}"'),

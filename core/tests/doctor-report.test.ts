@@ -172,6 +172,10 @@ Outbound email
   ○ Outbound email not configured
     No EKKLESIA_SMTP_HOST is set. The platform runs and the bootstrap owner can sign in, but email verification and account recovery cannot deliver.
 
+Proxy on another machine
+  ○ Proxy on another machine not recorded
+    No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE).
+
 Security
   ✓ Encryption not activated
     Encryption is activated in a later release. Until then this installation stores no encrypted data, and workflows that need it are unavailable.
@@ -179,6 +183,14 @@ Security
   ○ Storage encryption not recorded
     No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE). The installer writes one when it inspects the host; a manual deployment has none.
     Doctor does not examine the host's storage itself.
+
+Backups
+  ○ Backup storage not recorded
+    No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE). The installer writes one with the backup destination it configured; a manual deployment has none.
+
+Certificates
+  ○ Internal certificates not recorded
+    No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE). The installer records its certificates there; a manual deployment manages its own.
 
 Security audit
   ○ Security audit skipped

@@ -10,8 +10,9 @@ import path from "node:path";
  * reads it is then skipped.
  *
  * **One format.** Each part of the installation the installer reports on is one optional section of
- * this report, validated here: `storageEncryption` (S10) now, and backups (S6) and recovery (S7)
- * later. A new section is added to this file, never as a second report.
+ * this report, validated here: `storageEncryption` (S10), `backups` (S6, ADR 0103 §3),
+ * `remoteProxy` (S3a part 2c) and `certificates` (S3b, ADR 0112 §8) now, and recovery (S7) later.
+ * A new section is added to this file, never as a second report.
  *
  * **Strict.** The report is read whole or not at all: a wrong format or version, anything larger
  * than {@link INSTALLATION_REPORT_MAX_BYTES}, an unknown key, a missing or repeated location, a
@@ -118,9 +119,224 @@ export interface StorageEncryptionSection {
   readonly summary: StorageEncryptionSummary;
 }
 
+/**
+ * The operator's protections of the backup storage (ADR 0103 §1's right column), in the report's
+ * order. Ekklesia never checks one: each is operator-confirmed, known absent or unverified (§3).
+ */
+export const BACKUP_PROTECTIONS = Object.freeze([
+  "storage-security",
+  "deletion-protection",
+  "redundancy",
+  "offsite-retention",
+  "capacity",
+  "monitoring",
+] as const);
+export type BackupProtectionId = (typeof BACKUP_PROTECTIONS)[number];
+
+/** ADR 0103 §3's states for what only the operator can establish: never `verified`. */
+export type BackupProtectionState = "operator-confirmed" | "known-absent" | "unverified";
+
+/** The operator's own record of a protection: who, when, and a note (ADR 0103 §3). */
+export interface BackupProtectionRecord {
+  readonly recordedAt: string;
+  readonly by: string;
+  readonly note: string;
+}
+
+export interface BackupProtection {
+  readonly id: BackupProtectionId;
+  readonly state: BackupProtectionState;
+  /** Present exactly when the operator recorded one: operator-confirmed or known absent. */
+  readonly record?: BackupProtectionRecord | undefined;
+}
+
+/**
+ * Ekklesia's own transport to the share, as the installer last read it from the live mount: SMB 3
+ * with encryption required by the client, or not, or not mounted.
+ */
+export type BackupTransportState = "encrypted" | "not-encrypted" | "not-mounted";
+
+export interface BackupTransport {
+  readonly state: BackupTransportState;
+  /** When the installer read the live mount, RFC 3339 in UTC. */
+  readonly checkedAt: string;
+}
+
+export type BackupsSection =
+  | { readonly destination: "not-configured" }
+  | {
+      readonly destination: "share";
+      /** Absent until the installer has read the mount. */
+      readonly transport?: BackupTransport | undefined;
+      /** Every protection, each exactly once, in {@link BACKUP_PROTECTIONS}' order. */
+      readonly protections: readonly BackupProtection[];
+    };
+
+export const BACKUP_NOTE_MAX_LENGTH = 500;
+
+/**
+ * The installation's own server certificates (ADR 0112 §8), each signed by its installation CA: the
+ * database's, object storage's, and, with an operator's proxy, the routing service's. In the order
+ * Doctor lists them.
+ */
+export const INTERNAL_CERTIFICATES = Object.freeze([
+  "postgres",
+  "object-storage",
+  "routing",
+] as const);
+export type InternalCertificateId = (typeof INTERNAL_CERTIFICATES)[number];
+/** The two every installation has; the routing service's exists only with an operator's proxy. */
+const REQUIRED_INTERNAL_CERTIFICATES: readonly InternalCertificateId[] = [
+  "postgres",
+  "object-storage",
+];
+
+/** Why the installation CA can't sign (`deploy/scripts/server-certificate.sh authority`). */
+export const CERTIFICATE_AUTHORITY_DAMAGE = Object.freeze([
+  "missing-certificate",
+  "unreadable-certificate",
+  "unreadable-key",
+  "key-mismatch",
+] as const);
+/** Why a server certificate is due for renewal now (`server-certificate.sh check`). */
+export const SERVER_CERTIFICATE_DUE_REASONS = Object.freeze([
+  "key-mismatch",
+  "untrusted",
+  "issuer",
+  "names",
+  "expired",
+  "last-third",
+  "beyond-authority",
+] as const);
+/** Why a server certificate can't be read at all, which renewal alone never repairs. */
+export const SERVER_CERTIFICATE_DAMAGE = Object.freeze([
+  "missing-key",
+  "unreadable-key",
+  "missing-certificate",
+  "unreadable-certificate",
+] as const);
+/** Why the last renewal failed: the service refused the new pair (which was rolled back), the CA's
+ * key was not there to sign with, or the new pair could not be issued. Or why it is not done yet:
+ * `unverified`, the new pair in place and its service restarted, but not yet verified everywhere it is
+ * served; the previous pair is kept to put back, and every run verifies it again. */
+export const CERTIFICATE_RENEWAL_FAILURES = Object.freeze([
+  "refused",
+  "authority-key",
+  "issue",
+  "unverified",
+] as const);
+/** `ekklesia-install ca-rotate`'s phases (ADR 0112 §8), `none` when no rotation is under way. */
+export const CERTIFICATE_ROTATION_PHASES = Object.freeze([
+  "none",
+  "begun",
+  "confirmed",
+  "reissued",
+  "finishing",
+] as const);
+
+export type CertificateAuthorityDamage = (typeof CERTIFICATE_AUTHORITY_DAMAGE)[number];
+export type ServerCertificateDueReason = (typeof SERVER_CERTIFICATE_DUE_REASONS)[number];
+export type ServerCertificateDamage = (typeof SERVER_CERTIFICATE_DAMAGE)[number];
+export type CertificateRenewalFailureReason = (typeof CERTIFICATE_RENEWAL_FAILURES)[number];
+export type CertificateRotationPhase = (typeof CERTIFICATE_ROTATION_PHASES)[number];
+
+/** A certificate's own dates, RFC 3339 in UTC. */
+export interface CertificateValidity {
+  readonly notBefore: string;
+  readonly notAfter: string;
+}
+
+/**
+ * The installation CA that signs: `valid`, `keyless` when its key is kept off this server (nothing
+ * can be renewed here until it is back), or `damaged`.
+ */
+export type CertificateAuthorityRecord =
+  | ({ readonly state: "valid" } & CertificateValidity & CertificateRotation)
+  | ({
+      readonly state: "keyless";
+      readonly reason: "missing-key";
+    } & Partial<CertificateValidity> &
+      CertificateRotation)
+  | ({
+      readonly state: "damaged";
+      readonly reason: CertificateAuthorityDamage;
+    } & CertificateRotation);
+
+interface CertificateRotation {
+  readonly rotation: CertificateRotationPhase;
+}
+
+export type ServerCertificateRecord =
+  | ({ readonly id: InternalCertificateId; readonly state: "valid" } & CertificateValidity)
+  | ({
+      readonly id: InternalCertificateId;
+      readonly state: "due";
+      readonly reason: ServerCertificateDueReason;
+    } & Partial<CertificateValidity>)
+  | {
+      readonly id: InternalCertificateId;
+      readonly state: "damaged";
+      readonly reason: ServerCertificateDamage;
+    };
+
+export interface CertificateRenewalFailure {
+  readonly id: InternalCertificateId;
+  readonly reason: CertificateRenewalFailureReason;
+  /** When it failed, RFC 3339 in UTC. */
+  readonly at: string;
+}
+
+export interface CertificatesSection {
+  /** When the installer last read the certificates, RFC 3339 in UTC. */
+  readonly inspectedAt: string;
+  readonly authority: CertificateAuthorityRecord;
+  /** Each server certificate the installation has, once, in {@link INTERNAL_CERTIFICATES}' order. */
+  readonly servers: readonly ServerCertificateRecord[];
+  /** The last renewal that failed, kept until that certificate is renewed. */
+  readonly renewalFailure?: CertificateRenewalFailure | undefined;
+}
+
+/**
+ * A proxy on another machine (ADR 0104 §13, ADR 0114 §3): the installer's last comparison of the
+ * attended source-address check with the configuration as it now is, which Doctor cannot see from
+ * inside its container. Present only for an installation with `PROXY_LISTEN`. No address, interface,
+ * version or certificate is in it.
+ */
+export type RemoteProxyVerification =
+  /** No attended check recorded for the current listener and clients. */
+  | "unverified"
+  /** A networking or security change invalidated the recorded check: the listener is closed. */
+  | "invalidated"
+  /** Docker's version changed since the check: the listener stays open, and the check is due again. */
+  | "revalidate"
+  | "verified"
+  /** The configuration could not be compared: never counted as verified. */
+  | "unknown";
+
+/** Why the listener is held closed whatever else is in order, and what reopens it. */
+export type RemoteProxyHold =
+  | "revocation"
+  | "restore"
+  | "verification"
+  | "invalidated"
+  | "enforcement";
+
+export interface RemoteProxySection {
+  readonly verification: RemoteProxyVerification;
+  readonly listener: "open" | "closed";
+  readonly hold: RemoteProxyHold | null;
+  /** When the installer last compared, RFC 3339 in UTC. */
+  readonly checkedAt: string;
+  /** When the attended check was recorded, if ever. */
+  readonly verifiedAt: string | null;
+}
+
 export interface InstallationReport {
   readonly version: typeof INSTALLATION_REPORT_VERSION;
   readonly storageEncryption?: StorageEncryptionSection | undefined;
+  readonly backups?: BackupsSection | undefined;
+  readonly certificates?: CertificatesSection | undefined;
+  readonly remoteProxy?: RemoteProxySection | undefined;
 }
 
 /** Why a report could not be used. Each has one fixed sentence in Doctor; none carries the file's
@@ -145,7 +361,10 @@ export type InstallationReportRule =
   | "location-missing"
   | "result"
   | "confirmation"
-  | "summary";
+  | "summary"
+  | "backups"
+  | "remote-proxy"
+  | "certificates";
 
 export type InstallationReportReading =
   | { readonly kind: "not-configured" }
@@ -213,7 +432,11 @@ function timestamp(value: unknown): string {
 const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /** An operator's own words: one trimmed line of printable text, within a length. */
-function operatorText(value: unknown, maximum: number): string {
+function operatorText(
+  value: unknown,
+  maximum: number,
+  rule: InstallationReportRule = "confirmation",
+): string {
   if (
     typeof value !== "string" ||
     value.length === 0 ||
@@ -221,7 +444,7 @@ function operatorText(value: unknown, maximum: number): string {
     value.trim() !== value ||
     UNPRINTABLE.test(value)
   ) {
-    invalid("confirmation");
+    invalid(rule);
   }
   return value;
 }
@@ -338,9 +561,222 @@ function storageEncryptionSection(value: unknown): StorageEncryptionSection {
   });
 }
 
+/** A certificate's dates: both or neither, each a real instant, the start not after the end. */
+function validity(
+  entry: Record<string, unknown>,
+  required: boolean,
+): CertificateValidity | undefined {
+  const has = [Object.hasOwn(entry, "notBefore"), Object.hasOwn(entry, "notAfter")];
+  if (has[0] !== has[1] || (required && !has[0])) invalid("certificates");
+  if (!has[0]) return undefined;
+  let dates: CertificateValidity;
+  try {
+    dates = { notBefore: timestamp(entry.notBefore), notAfter: timestamp(entry.notAfter) };
+  } catch {
+    invalid("certificates");
+  }
+  if (dates.notBefore > dates.notAfter) invalid("certificates");
+  return dates;
+}
+
+function certificateAuthority(value: unknown): CertificateAuthorityRecord {
+  if (!isRecord(value)) invalid("structure");
+  const rotation = oneOf(value.rotation, CERTIFICATE_ROTATION_PHASES, "certificates");
+  switch (value.state) {
+    case "valid": {
+      const entry = exactObject(value, ["state", "notBefore", "notAfter", "rotation"]);
+      const dates = validity(entry, true) as CertificateValidity;
+      return Object.freeze({ state: "valid", ...dates, rotation });
+    }
+    case "keyless": {
+      const entry = exactObject(value, ["state", "reason", "rotation"], ["notBefore", "notAfter"]);
+      const reason = oneOf(entry.reason, ["missing-key"] as const, "certificates");
+      return Object.freeze({ state: "keyless", reason, ...validity(entry, false), rotation });
+    }
+    case "damaged": {
+      const entry = exactObject(value, ["state", "reason", "rotation"]);
+      const reason = oneOf(entry.reason, CERTIFICATE_AUTHORITY_DAMAGE, "certificates");
+      return Object.freeze({ state: "damaged", reason, rotation });
+    }
+    default:
+      return invalid("certificates");
+  }
+}
+
+function serverCertificate(value: unknown): ServerCertificateRecord {
+  if (!isRecord(value)) invalid("structure");
+  const id = oneOf(value.id, INTERNAL_CERTIFICATES, "certificates");
+  switch (value.state) {
+    case "valid": {
+      const entry = exactObject(value, ["id", "state", "notBefore", "notAfter"]);
+      return Object.freeze({
+        id,
+        state: "valid",
+        ...(validity(entry, true) as CertificateValidity),
+      });
+    }
+    case "due": {
+      const entry = exactObject(value, ["id", "state", "reason"], ["notBefore", "notAfter"]);
+      const reason = oneOf(entry.reason, SERVER_CERTIFICATE_DUE_REASONS, "certificates");
+      return Object.freeze({ id, state: "due", reason, ...validity(entry, false) });
+    }
+    case "damaged": {
+      const entry = exactObject(value, ["id", "state", "reason"]);
+      const reason = oneOf(entry.reason, SERVER_CERTIFICATE_DAMAGE, "certificates");
+      return Object.freeze({ id, state: "damaged", reason });
+    }
+    default:
+      return invalid("certificates");
+  }
+}
+
+function certificatesSection(value: unknown): CertificatesSection {
+  const section = exactObject(value, ["inspectedAt", "authority", "servers"], ["renewalFailure"]);
+  const inspectedAt = timestamp(section.inspectedAt);
+  const authority = certificateAuthority(section.authority);
+  if (!Array.isArray(section.servers)) invalid("structure");
+  const servers = section.servers.map(serverCertificate);
+  const seen = new Set(servers.map((entry) => entry.id));
+  if (seen.size !== servers.length) invalid("certificates");
+  if (REQUIRED_INTERNAL_CERTIFICATES.some((id) => !seen.has(id))) invalid("certificates");
+  let renewalFailure: CertificateRenewalFailure | undefined;
+  if (section.renewalFailure !== undefined) {
+    const entry = exactObject(section.renewalFailure, ["id", "reason", "at"]);
+    const id = oneOf(entry.id, INTERNAL_CERTIFICATES, "certificates");
+    // A failure is the installation's own certificate's, so one it doesn't have is not a record.
+    if (!seen.has(id)) invalid("certificates");
+    let at: string;
+    try {
+      at = timestamp(entry.at);
+    } catch {
+      invalid("certificates");
+    }
+    renewalFailure = Object.freeze({
+      id,
+      reason: oneOf(entry.reason, CERTIFICATE_RENEWAL_FAILURES, "certificates"),
+      at,
+    });
+  }
+  return Object.freeze({
+    inspectedAt,
+    authority,
+    servers: Object.freeze(
+      [...servers].sort(
+        (a, b) => INTERNAL_CERTIFICATES.indexOf(a.id) - INTERNAL_CERTIFICATES.indexOf(b.id),
+      ),
+    ),
+    ...(renewalFailure === undefined ? {} : { renewalFailure }),
+  });
+}
+
+const REMOTE_PROXY_VERIFICATIONS: readonly RemoteProxyVerification[] = [
+  "unverified",
+  "invalidated",
+  "revalidate",
+  "verified",
+  "unknown",
+];
+const REMOTE_PROXY_HOLDS: readonly RemoteProxyHold[] = [
+  "revocation",
+  "restore",
+  "verification",
+  "invalidated",
+  "enforcement",
+];
+
+function remoteProxySection(value: unknown): RemoteProxySection {
+  const section = exactObject(value, [
+    "verification",
+    "listener",
+    "hold",
+    "checkedAt",
+    "verifiedAt",
+  ]);
+  const verification = oneOf(section.verification, REMOTE_PROXY_VERIFICATIONS, "remote-proxy");
+  const listener = oneOf(section.listener, ["open", "closed"] as const, "remote-proxy");
+  const hold =
+    section.hold === null ? null : oneOf(section.hold, REMOTE_PROXY_HOLDS, "remote-proxy");
+  const checkedAt = timestamp(section.checkedAt);
+  const verifiedAt = section.verifiedAt === null ? null : timestamp(section.verifiedAt);
+  // ADR 0114 §3: open only with a check that holds (or one due again after a Docker version change),
+  // and nothing holding it closed. A report that says otherwise was not written by these rules.
+  if (
+    listener === "open" &&
+    (hold !== null || (verification !== "verified" && verification !== "revalidate"))
+  ) {
+    invalid("remote-proxy");
+  }
+  if ((verification === "verified" || verification === "revalidate") && verifiedAt === null) {
+    invalid("remote-proxy");
+  }
+  return Object.freeze({ checkedAt, hold, listener, verification, verifiedAt });
+}
+
 /**
  * Validates a parsed report. Throws nothing: an unusable report is a reading, with a fixed reason.
  */
+/** One protection: its id in the report's order, and the operator's record exactly when there is one. */
+function backupProtection(value: unknown, expected: BackupProtectionId): BackupProtection {
+  if (!isRecord(value) || value.id !== expected) invalid("backups");
+  const state = oneOf(value.state, ["operator-confirmed", "known-absent", "unverified"], "backups");
+  if (state === "unverified") {
+    if (Object.keys(value).length !== 2) invalid("backups");
+    return Object.freeze({ id: expected, state });
+  }
+  const entry = exactObject(value, ["id", "state", "recordedAt", "by", "note"]);
+  let recordedAt: string;
+  try {
+    recordedAt = timestamp(entry.recordedAt);
+  } catch {
+    invalid("backups");
+  }
+  return Object.freeze({
+    id: expected,
+    state,
+    record: Object.freeze({
+      recordedAt,
+      by: operatorText(entry.by, CONFIRMATION_BY_MAX_LENGTH, "backups"),
+      note: operatorText(entry.note, BACKUP_NOTE_MAX_LENGTH, "backups"),
+    }),
+  });
+}
+
+function backupsSection(value: unknown): BackupsSection {
+  if (!isRecord(value)) invalid("structure");
+  if (value.destination === "not-configured") {
+    exactObject(value, ["destination"]);
+    return Object.freeze({ destination: "not-configured" });
+  }
+  if (value.destination !== "share") invalid("backups");
+  const section = exactObject(value, ["destination", "protections"], ["transport"]);
+  let transport: BackupTransport | undefined;
+  if (section.transport !== undefined) {
+    const entry = exactObject(section.transport, ["state", "checkedAt"]);
+    const state = oneOf(entry.state, ["encrypted", "not-encrypted", "not-mounted"], "backups");
+    let checkedAt: string;
+    try {
+      checkedAt = timestamp(entry.checkedAt);
+    } catch {
+      invalid("backups");
+    }
+    transport = Object.freeze({ state, checkedAt });
+  }
+  if (
+    !Array.isArray(section.protections) ||
+    section.protections.length !== BACKUP_PROTECTIONS.length
+  ) {
+    invalid("backups");
+  }
+  const protections = BACKUP_PROTECTIONS.map((id, index) =>
+    backupProtection((section.protections as unknown[])[index], id),
+  );
+  return Object.freeze({
+    destination: "share",
+    ...(transport === undefined ? {} : { transport }),
+    protections: Object.freeze(protections),
+  });
+}
+
 export function parseInstallationReport(value: unknown): InstallationReportReading {
   try {
     if (!isRecord(value) || value.format !== INSTALLATION_REPORT_FORMAT) {
@@ -349,7 +785,11 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
     if (value.version !== INSTALLATION_REPORT_VERSION) {
       throw new InvalidReport("unsupported-version");
     }
-    const report = exactObject(value, ["format", "version"], ["storageEncryption"]);
+    const report = exactObject(
+      value,
+      ["format", "version"],
+      ["storageEncryption", "backups", "remoteProxy", "certificates"],
+    );
     return Object.freeze({
       kind: "read",
       report: Object.freeze({
@@ -357,6 +797,13 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
         ...(report.storageEncryption === undefined
           ? {}
           : { storageEncryption: storageEncryptionSection(report.storageEncryption) }),
+        ...(report.backups === undefined ? {} : { backups: backupsSection(report.backups) }),
+        ...(report.remoteProxy === undefined
+          ? {}
+          : { remoteProxy: remoteProxySection(report.remoteProxy) }),
+        ...(report.certificates === undefined
+          ? {}
+          : { certificates: certificatesSection(report.certificates) }),
       }),
     });
   } catch (error) {

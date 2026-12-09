@@ -41,6 +41,7 @@ import {
   RELEASE_TAG,
   registryCopyProblems,
   registryReader,
+  restageNames,
   STAGE_TOKEN_VARIABLE,
   type StagingEvidence,
   stagePackageTrain,
@@ -963,6 +964,36 @@ describe("staging", () => {
     expect(again.packages.slice(0, 8)).toEqual(first.packages.slice(0, 8));
   });
 
+  it("stages nothing beside this release's own submission that npm still holds (#139)", async () => {
+    // Named in restage while npm still holds the submission: it was never rejected and may still be
+    // approved, so npm refuses a second one and the tool says so, not that the release lost it.
+    const { npm, options } = await stagingSetup();
+    const first = await stagePackageTrain(options);
+    await npm.behave({ stage: "E409" });
+    const refused = await stagePackageTrain({
+      ...options,
+      evidence: first,
+      restage: ["@ekklesia/ui"],
+    }).catch((caught: unknown) => caught);
+    expect(refused).toMatchObject({ code: "STAGE_CONFLICT" });
+    const message = (refused as Error).message;
+    expect(message).toContain("still holds this release's submission of @ekklesia/ui");
+    expect(message).toContain(first.packages.at(-1)?.stageId as string);
+    expect(message).toContain("Reject it on npm first");
+    expect(message).not.toContain("did not record");
+    // Only the named package was tried; the others kept their earlier submissions.
+    expect(npm.calls()).toHaveLength(10);
+  });
+
+  it("reads the restage names as the workflow input is typed (#139)", () => {
+    expect(restageNames("@ekklesia/ui")).toEqual(["@ekklesia/ui"]);
+    expect(restageNames(" @ekklesia/ui , @ekklesia/contracts,")).toEqual([
+      "@ekklesia/ui",
+      "@ekklesia/contracts",
+    ]);
+    expect(restageNames(" , ")).toEqual([]);
+  });
+
   it("stages nothing from a run at another commit than the release's base (ADR 0108 §6)", async () => {
     const { npm, options } = await stagingSetup();
     const base = "b".repeat(40);
@@ -1125,7 +1156,10 @@ describe("staging", () => {
     await npm.behave({ stage: "E409" });
     const conflict = await stagePackageTrain(options).catch((caught: unknown) => caught);
     expect(conflict).toMatchObject({ code: "STAGE_CONFLICT" });
-    expect((conflict as Error).message).toContain("restage");
+    // The evidence does not record it, so once rejected, running again stages it: naming it in
+    // restage would be refused (#139).
+    expect((conflict as Error).message).toContain("reject it, and run again");
+    expect((conflict as Error).message).not.toContain("run again naming");
 
     // npm refused, and the version is now public from a submission this release never recorded.
     const raced = await stagingSetup();
@@ -1641,6 +1675,7 @@ describe("when the real registry can be written to", () => {
     }
     expect(run).not.toContain("--allow-http");
     expect(run).not.toContain("--no-provenance");
-    expect(run).not.toContain("--restage");
+    // A package is staged again only when the maintainer names it in the restage input (#139).
+    expect(run.match(/--restage[^\n]*/gu)).toEqual(['--restage "$RESTAGE"); fi']);
   });
 });

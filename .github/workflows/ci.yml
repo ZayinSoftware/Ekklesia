@@ -127,14 +127,16 @@ jobs:
   # itself and runs in a harness container that sees the daemon's paths (scripts/test-installer.sh).
   # The whole acceptance suite runs on every pull request, the migration-lock refusal and the
   # uninterrupted comparison install included. As one job it took 23 to 37 minutes and alone set how
-  # long CI took, so it runs as three parts at once, each on its own runner, each making every
-  # instance it uses. `installer`, below, is the required check that stands for all three.
+  # long CI took, so it runs as four parts at once, each on its own runner, each making every
+  # instance it uses. `installer`, below, is the required check that stands for all of them.
   installer-part:
     name: installer-part (${{ matrix.part }})
     needs: verify
     runs-on: ubuntu-24.04
-    # Each part took 9 to 12 minutes when timed; this leaves room for a slow runner.
-    timeout-minutes: 30
+    # When timed, the remote part took 6 minutes, the lifecycle and releases parts 10 to 15, and the
+    # builder part 21 (with the tunnel section, #132; about 26 with the certificate section, #135). On a
+    # slow runner the builder part passed 30 minutes, so the limit leaves room for one.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -145,6 +147,8 @@ jobs:
             key: inst-l
           - part: builder
             key: inst-b
+          - part: remote
+            key: inst-p
     env:
       # Names this leg's stacks, so its final step removes exactly these (scripts/lib/ci-project.sh).
       # Kept short: the suite's builder names contain it and may be at most 63 characters.
@@ -555,7 +559,9 @@ jobs:
   # needs root and changes the runner's mounts and swap, which a fresh hosted runner allows. Last, it
   # runs the installer's probe of Docker (slice S10c, and PROXY=other's check, which shares it) against
   # the runner's own Docker: two volumes and a few short containers, which it removes itself; it starts
-  # no stack, so it has no stack to sweep.
+  # no stack, so it has no stack to sweep. Then the backup share's transport (ADR 0103 §4, slice S6a):
+  # the installer's mount unit with real systemd and mount.cifs, against two disposable SMB 3 servers,
+  # one that encrypts and one that does not, which it removes itself.
   # Short, so it is listed last.
   storage-encryption:
     needs: verify
@@ -574,7 +580,10 @@ jobs:
       - name: Install the tools that build the test storage
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs
+          sudo apt-get install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs cifs-utils
 
       - name: Judge real encrypted, plain, layered and memory storage, swap, and Docker's storage
         run: sudo bash scripts/test-storage-encryption-host.sh
+
+      - name: Mount a real SMB 3 backup share only with encryption required, and read it back
+        run: sudo bash scripts/test-backup-share-host.sh
