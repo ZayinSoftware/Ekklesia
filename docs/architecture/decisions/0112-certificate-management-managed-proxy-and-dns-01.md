@@ -1,10 +1,10 @@
 # 0112: Certificate management, the managed proxy and DNS-01 (S3b)
 
-- Status: **Proposed** (2026-12-06). It records the maintainer's decisions D1–D8 of 2026-12-06, which
-  approved this design with the clarifications quoted in each section. It also records his
+- Status: **Accepted** (2026-12-09, when the maintainer approved the pull request that records it,
+  S3b part 1, #135). Proposed 2026-12-06. It records the maintainer's decisions D1–D8 of 2026-12-06,
+  which approved this design with the clarifications quoted in each section. It also records his
   clarification of D2 the same day: a private CA for browsers (§3a), whose setting name,
-  `CERTIFICATES=private-ca`, he approved on 2026-12-07. It becomes Accepted when the
-  maintainer approves the pull request that records it.
+  `CERTIFICATES=private-ca`, he approved on 2026-12-07.
   - D4 of 2026-12-05 gave certificate management and DNS-01 an ADR of their own, outside ADR 0104.
   - Design only. No certificate request to a real CA, and no DNS change.
 - Date: 2026-12-06
