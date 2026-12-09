@@ -10227,13 +10227,16 @@ backup_run() {
     "$BACKUP_FILES_SCRIPT" | tail -n 1)" || die "the files could not be backed up (run ${run})."
   read -r _ files count <<<"$line"
   [[ "$files" =~ ^[0-9a-f]{64}$ && "$count" =~ ^[0-9]+$ ]] || die "the files' snapshot could not be read (run ${run})."
+  # The repository is checked before the manifest is written: the manifest, on the share, is what marks
+  # a run complete for a restore that has nothing of this host, so it is written only for a run whose
+  # parts are in a repository that passed. A run stopped before it has none.
+  say "Backup run ${run}: checking the repository."
+  backup_job data 'restic check --no-cache --no-lock' >/dev/null 2>&1 ||
+    die "restic check found the data repository damaged after run ${run}; no manifest was written, so the run is incomplete."
   manifest="$(backup_manifest "$run" "$started" "$database" "$entries" "$files" "$count" "$staged_mail" |
     backup_job data "${names[@]}" "$BACKUP_MANIFEST_SCRIPT" | tail -n 1)" ||
     die "the run's manifest could not be written (run ${run}); the run is incomplete."
   [[ "$manifest" =~ ^manifest\ [0-9a-f]{64}$ ]] || die "the run's manifest could not be read (run ${run}); the run is incomplete."
-  say "Backup run ${run}: checking the repository."
-  backup_job data 'restic check --no-cache --no-lock' >/dev/null 2>&1 ||
-    die "restic check found the data repository damaged after run ${run}."
   printf '%s %s %s\n' "${manifest#manifest }" "$database" "$files" >"$result"
 }
 

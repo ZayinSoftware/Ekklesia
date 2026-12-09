@@ -826,12 +826,15 @@ has three parts, each a restic snapshot tagged `ekklesia-run=<run>` and `ekklesi
 2. **The files:** every bucket under the installation's prefix, exported through object storage's
    **read-only backup identity** (it can list and read, and is refused anything that writes); the
    configuration, named file by file; and module storage, read-only. The snapshot's file count is
-   checked against what was staged.
+   checked against what was staged. Object storage's listing is read to its end: a page that says
+   the listing continues without saying where stops the run.
 3. **The manifest, last:** a small snapshot naming the run, its kind (`online`), each part's
-   snapshot and checks, the composition, and when it completed. **A run without a manifest is
-   incomplete,** and is never a restore source.
+   snapshot and checks, the composition, and when it completed. It is written only after
+   `restic check` has checked the repository's structure with both parts in it, so a manifest on the
+   share always marks a checked run, whatever this host still holds. **A run without a manifest is
+   incomplete,** and is never a restore source: a run stopped or failed before it has none.
 
-Then `restic check` checks the repository's structure. The result goes to
+The result goes to
 `<STATE_ROOT>/<instance>/backup-status`, a failed run's with its reason, including a run that could
 not start (the share not mounted with encryption, the backup service down), and with the last
 successful run carried forward. **A failed run never stops the installation.**
