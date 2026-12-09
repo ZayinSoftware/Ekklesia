@@ -213,11 +213,10 @@ export { ServerError };
 
 /** A Git command that failed, with Git's exit status when it ran to one. */
 export class GitError extends Error {
-  constructor(
-    message: string,
-    readonly exitCode: number | undefined,
-  ) {
+  readonly exitCode: number | undefined;
+  constructor(message: string, exitCode: number | undefined) {
     super(message);
+    this.exitCode = exitCode;
   }
 }
 
