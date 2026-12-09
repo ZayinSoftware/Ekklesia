@@ -4801,16 +4801,23 @@ refuse_unowned() {
   done <<<"$2"
 }
 
+# refuse_foreign_backup_resources: anything of the backup service's own project that this
+# installation did not create stops the run: `up` would take over a same-named project's containers
+# and network, and discard's `down` would remove them.
+refuse_foreign_backup_resources() {
+  local resources
+  resources="$(backup_project_resources)" ||
+    die "Docker could not list project $(backup_project)'s containers or networks; nothing was changed. Is the daemon reachable?"
+  refuse_unowned "$(backup_project)" "$resources"
+}
+
 # Refuses any Docker resource of the project, or the instance's image tag, that this installation
-# did not create: the installer never adopts. The backup service's project too: `up` would take over
-# a same-named project's containers and network, and discard's `down` would remove them.
+# did not create: the installer never adopts. The backup service's project too.
 refuse_foreign_resources() {
   local resources
   resources="$(list_project_resources)"
   refuse_unowned "$project" "$resources"
-  resources="$(backup_project_resources)" ||
-    die "Docker could not list project $(backup_project)'s containers or networks; nothing was changed. Is the daemon reachable?"
-  refuse_unowned "$(backup_project)" "$resources"
+  refuse_foreign_backup_resources
 }
 
 # A directory an interrupted run was creating before its marker was renamed into place: empty, or
@@ -10255,6 +10262,8 @@ backup_ready() {
     die "the backup share is not mounted with encryption required; nothing was backed up."
   }
   require_local_docker "A backup share" - "$(backup_mount_point)"
+  # The backup command runs no install-time checks: the backup project is checked here, before `up`.
+  refuse_foreign_backup_resources
   backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" rest-server >/dev/null 2>&1 ||
     die "the backup service did not start; nothing was backed up."
   verify_backup_job || die "object storage is not running with the backup's storage identity: run the installer first."

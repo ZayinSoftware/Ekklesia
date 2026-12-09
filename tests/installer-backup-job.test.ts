@@ -23,6 +23,15 @@ afterAll(removeScratch);
 const HEX = (character: string) => character.repeat(64);
 
 /** An installation as the install run leaves it with a share: what the job's checks look for. */
+/** Docker's listings, for the installer's ownership checks: see the fixture's own comment. */
+const dockerListings = path.join(
+  repositoryRoot,
+  "tests",
+  "fixtures",
+  "backup-service",
+  "docker-listings.sh",
+);
+
 async function configured(): Promise<Installation> {
   const installation = await Installation.create();
   await installation.recordDestination();
@@ -330,6 +339,25 @@ describe("a backup run", () => {
         "check_backup_transport() { printf not-mounted; }",
         "the backup share is not mounted with encryption required; nothing was backed up",
         async () => {},
+      ],
+      [
+        // Docker's listings stubbed: a same-named backup project another installation left.
+        `source ${JSON.stringify(dockerListings)}`,
+        "a Docker container of project ekklesia-main_backup exists that this installation did not create",
+        async (installation) => {
+          await writeFile(
+            path.join(
+              installation.work,
+              "fake",
+              "docker-ps-label=com.docker.compose.project=ekklesia-main_backup",
+            ),
+            "c1\n",
+          );
+          await writeFile(
+            path.join(installation.work, "fake", "docker-owner-c1"),
+            "7d1e9b2c-3a4f-4e5d-9c6b-0a1f2e3d4c5b",
+          );
+        },
       ],
     ];
     for (const [index, [override, reason, prepare]] of cases.entries()) {
