@@ -555,14 +555,12 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
     const code = await installer();
     const steps =
       /readonly STEPS=\(([^)]*)\)/u.exec(code)?.[1]?.split(/\s+/u).filter(Boolean) ?? [];
-    expect(steps.slice(-6)).toEqual([
-      "services",
-      "ingress",
-      "tunnel",
-      "doctor",
-      "owner",
-      "publish",
-    ]);
+    const services = steps.indexOf("services");
+    expect(steps.slice(services, services + 3)).toEqual(["services", "ingress", "tunnel"]);
+    // The backups' steps come between the tunnel and Doctor (ADR 0102 §11); publish is still last.
+    expect(steps.indexOf("tunnel")).toBeLessThan(steps.indexOf("doctor"));
+    expect(steps.indexOf("doctor")).toBeLessThan(steps.indexOf("owner"));
+    expect(steps.at(-1)).toBe("publish");
     const install = code.slice(code.indexOf("command_install() {"));
     expect(install.indexOf("tunnel_preflight")).toBeLessThan(
       install.indexOf('for step in "${STEPS[@]}"'),

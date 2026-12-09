@@ -468,9 +468,9 @@ backup-credential-isolated)
 
 # installation-report <etc directory> <state directory> <instance>: the report Doctor reads (ADR 0102
 # §16, S10c). Root's, readable, replaced whole in a directory of its own; exactly the record's last
-# inspection, without the verifications' bookkeeping, and the certificates as the installer last
-# inspected them (ADR 0112 §8: a fresh installation's, every one valid); no path, storage identity or
-# secret in it. It reaches `migrate` alone, read-only, where Doctor is told where it is.
+# inspection, without the verifications' bookkeeping, and its backups section, without the share and
+# the unit; and the certificates as the installer last inspected them (ADR 0112 §8: a fresh
+# installation's, every one valid); no path, storage identity or secret in it. It reaches `migrate` alone, read-only, where Doctor is told where it is.
 installation-report)
   etc="$1" state="$2" instance="$3" report="$2/report/installation-report.json"
   [[ "$(stat -c '%a %U:%G' -- "$state/report")" == "755 root:root" ]] || fail "the report's directory is not root's, 755."
@@ -480,8 +480,9 @@ installation-report)
     fail "the inspection is not root's alone."
   jq -e --slurpfile record "$state/installation.json" \
     'del(.certificates) == {format: "ekklesia-installation-report", version: 1,
-      storageEncryption: ($record[0].storageEncryption | del(.verifications))}' "$report" >/dev/null ||
-    fail "the report is not the record's last inspection."
+      storageEncryption: ($record[0].storageEncryption | del(.verifications)),
+      backups: ($record[0].backups | del(.share, .mountUnit))}' "$report" >/dev/null ||
+    fail "the report is not the record's last inspection and backups section."
   jq -e '(.certificates | keys) == ["authority", "inspectedAt", "servers"]
       and .certificates.authority.state == "valid" and .certificates.authority.rotation == "none"
       and ([.certificates.servers[].id] | index("postgres") != null and index("object-storage") != null)
@@ -508,7 +509,7 @@ installation-report)
       fail "${service} is given the installation report."
     fi
   done
-  echo "ok   the report is root's, the record's last inspection and the certificates, holds no path or storage identity, and reaches migrate alone, read-only"
+  echo "ok   the report is root's, the record's last inspection, backups section and certificates, holds no path or storage identity, and reaches migrate alone, read-only"
   ;;
 
 # before-the-report <etc directory> <state directory>: makes an installation look as one made before

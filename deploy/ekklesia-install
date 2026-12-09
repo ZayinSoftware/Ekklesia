@@ -8,6 +8,7 @@
 #   sudo deploy/ekklesia-install status  [--answers FILE] [--instance NAME]
 #   sudo deploy/ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install confirm storage-encryption [--instance NAME] --location ID --by NAME --how TEXT
+#   sudo deploy/ekklesia-install confirm backup-storage [--instance NAME] --protection ID --state confirmed|absent --by NAME --note TEXT
 #   sudo deploy/ekklesia-install maintenance certificates [--instance NAME] [--reissue NAME]
 #   sudo deploy/ekklesia-install ca-rotate [--instance NAME] [--confirm NAME] [--finish]
 #   sudo deploy/ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
@@ -23,8 +24,9 @@
 #   - development: a DEVELOPMENT BUILD of a development line's checkout, never a release, labelled
 #     `org.ekklesia.build=development`; Doctor reports it as such. A release commit is refused here.
 # Either image is built locally from exactly the commit (`git archive`), in a buildx builder whose
-# container carries BUILD_CPUS and BUILD_MEMORY, with no swap. The proxy, the initial owner, modules, backups and
-# upgrades come with later slices; their commands say so.
+# container carries BUILD_CPUS and BUILD_MEMORY, with no swap. Backups begin with their destination
+# (BACKUP_SHARE, slice S6a): an SMB 3 share mounted with encryption required; making and restoring
+# them, and upgrades, come with later slices, and their commands say so.
 #
 # It is a host-side orchestrator and adds no mechanism of its own. Every action is one of:
 #   - the reference deployment's scripts: init-tls.sh, gen-secrets.sh, create-audit-key.sh,
@@ -39,11 +41,12 @@
 #     release from GitHub's fixed origins and verifies its release authorization with the pinned
 #     verifier, the GitHub CLI's `gh attestation verify`;
 #   - writing its own files: the instance's env files, Compose settings, record and installation
-#     report.
+#     report, and the backup share's systemd mount unit, which systemctl starts and enables.
 #
 # Runs as root, on the Docker host: the paths it writes are the paths it hands the Docker daemon.
 # Needs Docker with Compose 2.24 or later and buildx, OpenSSL, git, tar, timeout and flock; with a
-# proxy (PROXY=existing, other or tunnel), iproute2 too (ip, and ss for PROXY=other with PRIVATE=yes).
+# proxy (PROXY=existing, other or tunnel), iproute2 too (ip, and ss for PROXY=other with PRIVATE=yes); with
+# a backup share, systemd and cifs-utils (mount.cifs).
 #
 # Every step is check, act, verify. A step already done is verified again, never skipped on its
 # marker alone. A lock stops two runs of one instance at once, and no child process inherits it, so
@@ -95,7 +98,7 @@ readonly MARKER_NAME=".ekklesia-installation"
 # nothing. `publish` is last: nothing is exposed before Doctor's required checks pass and the initial
 # owner exists.
 readonly STEPS=(directories image modules tls secrets audit-key compose data-services cluster-isolation
-  provision migrations superuser-password services ingress tunnel doctor owner publish)
+  provision migrations superuser-password services ingress tunnel backup-destination doctor owner publish)
 # The checks ADR 0102 §6 requires before an install reports success.
 readonly DOCTOR_GATE="database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker"
 
@@ -149,6 +152,9 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID
                         --by NAME --how TEXT [--replace]
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID --revoke
+       ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID
+                        --state confirmed|absent --by NAME --note TEXT [--replace]
+       ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID --revoke
        ekklesia-install maintenance certificates [--answers FILE] [--instance NAME] [--reissue NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --confirm NAME
@@ -286,6 +292,7 @@ answer_known() {
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER") return 0 ;;
   MODULE_[1-9]) return 0 ;;
+  BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS) return 0 ;;
   esac
   local entry service
   for entry in "${DEFAULT_LIMITS[@]}"; do
@@ -469,13 +476,19 @@ valid_answer() {
       return 1
     }
     ;;
+  BACKUP_SHARE)
+    [[ "$value" == later ]] || valid_backup_share "$value" || {
+      echo "BACKUP_SHARE must be later, or an SMB share such as //nas.example.org/backups, without credentials or options."
+      return 1
+    }
+    ;;
   TUNNEL)
     [[ "$value" == existing || "$value" == managed ]] || {
       echo "TUNNEL must be existing (a tunnel you made in Cloudflare's dashboard) or managed."
       return 1
     }
     ;;
-  RELEASE_CA_FILE | MODULE_CA_FILE | PROXY_CA_FILE | "$TUNNEL_TOKEN_ANSWER")
+  RELEASE_CA_FILE | MODULE_CA_FILE | PROXY_CA_FILE | BACKUP_SHARE_CREDENTIALS | "$TUNNEL_TOKEN_ANSWER")
     valid_root "$value" || {
       echo "${key} must be an absolute file path without . or .. components."
       return 1
@@ -4864,6 +4877,8 @@ record_content() {
     # the report builder writes it as JSON. Null before the first inspection.
     storage_section="$(rendered_value record "$(storage_encryption_rendered || true)" || true)"
     printf '\n  "storageEncryption": %s,' "${storage_section:-null}"
+    # The backup destination and the operator's records of its storage (ADR 0103 §3), on one line.
+    printf '\n  "backups": %s,' "$(backup_section record)"
     printf '\n  "steps": ['
     first=1
     for step in "${STEPS[@]}"; do
@@ -6955,16 +6970,6 @@ certificates_section() {
   printf '}'
 }
 
-# report_content <report>: an installation report with the certificates section added, then the remote
-# proxy's (with_remote_section). Every report the installer writes goes through here.
-report_content() {
-  local section="" report="$1"
-  [[ ! -d "$(tls_directory)" ]] || section="$(certificates_section)" || section=""
-  [[ -z "$section" ]] || report="$(printf '%s,"certificates":%s}' "${report%\}}" "$section")"
-  # The remote proxy's section last: refresh_remote_report replaces it at the end of the file.
-  with_remote_section "$report"
-}
-
 # write_certificates_report: the report again, its storage-encryption part exactly as the last
 # transition left it (nothing, while one is under way), and the certificates section as it is now.
 write_certificates_report() {
@@ -8098,8 +8103,10 @@ rendered_value() {
 # storage_rendered: the report builder's lines for the last inspection and the recorded verifications,
 # whatever state a transition is in; status 1 when there is no inspection, or it cannot be read.
 storage_rendered() {
+  local share=()
   [[ -f "$(storage_inspection_file)" ]] || return 1
-  without_lock bash "$scripts_directory/storage-encryption-report.sh" "$(storage_inspection_file)" \
+  ! backup_configured || share=(--backup-share)
+  without_lock bash "$scripts_directory/storage-encryption-report.sh" "${share[@]}" "$(storage_inspection_file)" \
     "$(storage_verifications_file)" 2>/dev/null
 }
 
@@ -8378,6 +8385,539 @@ storage_encryption_status() {
   fi
 }
 
+# --- Step: backup-destination (ADR 0102 §11, ADR 0103; slice S6a) --------------------------------
+# Where backups go: a directory the operator provides off this host (ADR 0103 §2). In 2.5a that is an
+# SMB 3 share this host mounts with encryption required by the client (`seal`): the installer writes
+# the mount as a systemd unit that waits for the network at boot (ADR 0102 §11), with the share
+# account's credential in a root-only copy, and reads the encryption back from the live mount. The
+# share, and everything it does on its own, is the operator's (ADR 0103 §1): its protections are what
+# the operator records (`confirm backup-storage`), never probed from here.
+#
+# BACKUP_SHARE=later, the default, leaves backups unconfigured, which Doctor's backup.storage warns
+# about; a later install run can configure them. The destination is recorded once its mount is
+# verified, and from then on no install run changes it.
+
+# The operator's storage protections, in ADR 0103 §1's order: each is operator-confirmed, known
+# absent, or unverified, never verified (§3).
+readonly BACKUP_PROTECTIONS=(storage-security deletion-protection redundancy offsite-retention capacity monitoring)
+readonly BACKUP_NOTE_MAX=500
+readonly BACKUP_MOUNT_SECONDS=120
+# Where systemd reads the units this installer writes, and where the kernel reports this host's mounts.
+systemd_directory=/etc/systemd/system
+mountinfo_file=/proc/self/mountinfo
+
+backup_directory() { printf '%s/backup' "$etc_directory"; }
+backup_destination_file() { printf '%s/destination' "$(backup_directory)"; }
+backup_credentials_file() { printf '%s/share.credentials' "$(backup_directory)"; }
+backup_protections_file() { printf '%s/protections' "$(backup_directory)"; }
+# The last check of the live mount: `<timestamp> <transport>`.
+backup_transport_file() { printf '%s/backup-transport' "$state_directory"; }
+# Outside the instance's directories, so nothing that removes them can reach into the share.
+backup_mount_point() { printf '%s/.backup/%s' "$state_root" "$instance"; }
+backup_mount_unit() { systemd-escape --path --suffix=mount -- "$(backup_mount_point)"; }
+# The installation's claim on its mount unit: the unit's name, written before the unit is, so a run
+# that was interrupted can tell its own unit from one that was there before.
+backup_unit_claim_file() { printf '%s/mount-unit' "$(backup_directory)"; }
+backup_unit_header() {
+  printf '# Written by ekklesia-install for instance %s (installation %s). Do not edit.' "$instance" "$install_id"
+}
+recorded_backup() { marker_get "$(backup_destination_file)" "$1"; }
+backup_configured() { [[ -n "$(recorded_backup share)" ]]; }
+
+# valid_backup_share <value>: //<host>/<share>[/<directory>...], with nothing that could be an option
+# or a credential.
+valid_backup_share() {
+  local host='[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?' part='[A-Za-z0-9._-]{1,80}'
+  [[ "$1" =~ ^//${host}/${part}(/${part}){0,8}$ && "$1/" != */../* && "$1/" != */./* ]]
+}
+
+# resolve_backup_answers: the recorded destination, which a run's answers may repeat but never change;
+# otherwise BACKUP_SHARE (later by default) and, for a share, its credentials file.
+resolve_backup_answers() {
+  local recorded command
+  recorded="$(recorded_backup share)"
+  if [[ -n "$recorded" ]]; then
+    [[ -z "${answers[BACKUP_SHARE]+set}" || "${answers[BACKUP_SHARE]}" == "$recorded" ]] ||
+      die "BACKUP_SHARE differs from the backup destination this installation recorded; an install run never changes it (deploy/README.md, \"Backups\")."
+    answers[BACKUP_SHARE]="$recorded"
+  else
+    answer BACKUP_SHARE "" later
+    [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
+    answer BACKUP_SHARE_CREDENTIALS "The share account's credentials file"
+    check_share_credentials "${answers[BACKUP_SHARE_CREDENTIALS]}"
+  fi
+  for command in systemctl systemd-escape mount.cifs; do
+    command -v "$command" >/dev/null 2>&1 ||
+      die "${command} is required on this host for a backup share (systemd, and cifs-utils for mount.cifs)."
+  done
+}
+
+# check_share_credentials <file>: the operator's file for the share's own account, in mount.cifs's
+# credentials format: username= and password= once each, and domain= at most once, nothing else. It
+# must be root's alone. Its contents are never shown, copied anywhere but the installation's root-only
+# copy, or made an argument.
+check_share_credentials() {
+  local file="$1" line username=0 password=0 domain=0
+  [[ -f "$file" && ! -L "$file" && -O "$file" ]] ||
+    die "BACKUP_SHARE_CREDENTIALS must name a regular file owned by root, not a link."
+  [[ "$(stat -c '%a %h' -- "$file")" =~ ^[46]00\ 1$ ]] ||
+    die "BACKUP_SHARE_CREDENTIALS must be readable by root alone (mode 600 or 400), with one link."
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+    username=?*) username=$((username + 1)) ;;
+    password=?*) password=$((password + 1)) ;;
+    domain=?*) domain=$((domain + 1)) ;;
+    *) die "BACKUP_SHARE_CREDENTIALS must hold only username=, password= and domain= lines (mount.cifs's credentials format); nothing of it is shown." ;;
+    esac
+  done <"$file"
+  ((username == 1 && password == 1 && domain <= 1)) ||
+    die "BACKUP_SHARE_CREDENTIALS must hold username= and password= once each, and domain= at most once; nothing of it is shown."
+}
+
+# backup_unit_content: the mount. SMB 3 (`vers=3`, any SMB 3 dialect) with `seal`, so the client
+# refuses a server that will not encrypt; the share's files are root's alone, and nothing on it runs.
+# It waits for the network, and mounts at boot with the remote file systems.
+backup_unit_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Backup destination of Ekklesia instance %s\n' "$instance"
+  printf 'Wants=network-online.target\nAfter=network-online.target\n\n'
+  printf '[Mount]\nWhat=%s\nWhere=%s\nType=cifs\n' "${answers[BACKUP_SHARE]}" "$(backup_mount_point)"
+  printf 'Options=credentials=%s,vers=3,seal,uid=0,gid=0,forceuid,forcegid,file_mode=0600,dir_mode=0700,nosuid,nodev,noexec,_netdev\n' \
+    "$(backup_credentials_file)"
+  printf 'TimeoutSec=%s\n\n[Install]\nWantedBy=remote-fs.target\n' "$BACKUP_MOUNT_SECONDS"
+}
+
+# backup_mount_line: what is mounted at the mount point now, as the kernel reports it (the last mount
+# there is the one in use): `<fstype> <source> <options>`, or nothing.
+backup_mount_line() {
+  POINT="$(backup_mount_point)" awk '
+    $5 == ENVIRON["POINT"] {
+      for (i = 7; i <= NF; i++) if ($i == "-") break
+      line = $(i + 1) " " $(i + 2) " " $(i + 3)
+    }
+    END { print line }' "$mountinfo_file" 2>/dev/null || true
+}
+
+# backup_transport: what is mounted at the mount point now: `encrypted` (the share, over SMB 3 with
+# `seal`), `not-encrypted` (anything else), or `not-mounted`.
+backup_transport() {
+  local found fstype source options share
+  found="$(backup_mount_line)"
+  if [[ -z "$found" ]]; then
+    printf 'not-mounted'
+    return 0
+  fi
+  read -r fstype source options <<<"$found"
+  share="${answers[BACKUP_SHARE]-}"
+  [[ -n "$share" && "$share" != later ]] || share="$(recorded_backup share)"
+  if [[ "$fstype" =~ ^(cifs|smb3)$ && -n "$share" && "${source,,}" == "${share,,}" &&
+    ",${options}," == *,seal,* && ",${options}," =~ ,vers=3(\.[0-9.]+)?, ]]; then
+    printf 'encrypted'
+  else
+    printf 'not-encrypted'
+  fi
+}
+
+# check_backup_transport: the live mount's transport, recorded with when it was read.
+check_backup_transport() {
+  local transport
+  transport="$(backup_transport)"
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$transport" |
+    write_file "$(backup_transport_file)" 600 root:root
+  printf '%s' "$transport"
+}
+
+# backup_unit_state <unit>: whose the unit by that name is. `ours`: this installation's claim names
+# it, and the file in systemd's directory is a regular file that starts with this installation's
+# header. `absent`: there is no such file and systemd loads no unit by that name from anywhere else.
+# `foreign`: anything else (a unit that was there before, a link, an fstab line or a unit elsewhere),
+# which this installation never changes, starts, stops or removes. A file system mounted by hand at
+# the mount point leaves only the name systemd gives what it reads from the kernel's mount table
+# (its source /proc/self/mountinfo): that is no unit anyone wrote, so it is `absent`, and the mount
+# itself is what the callers refuse.
+backup_unit_state() {
+  local unit="$1" file="${systemd_directory:?}/${1:?}" first="" claim="" source=""
+  claim="$(cat -- "$(backup_unit_claim_file)" 2>/dev/null)" || claim=""
+  if [[ -L "$file" ]]; then
+    printf 'foreign'
+  elif [[ -e "$file" ]]; then
+    [[ ! -f "$file" ]] || IFS= read -r first <"$file" || true
+    if [[ -f "$file" && "$first" == "$(backup_unit_header)" && "$claim" == "$unit" ]]; then
+      printf 'ours'
+    else
+      printf 'foreign'
+    fi
+  else
+    source="$(systemctl show --property=SourcePath --value -- "$unit" 2>/dev/null || true)"
+    [[ "$source" != /proc/self/mountinfo ]] || source=""
+    if [[ -n "$(systemctl show --property=FragmentPath --value -- "$unit" 2>/dev/null)" || -n "$source" ]]; then
+      printf 'foreign'
+    else
+      printf 'absent'
+    fi
+  fi
+}
+
+# backup_unit_loaded <unit>: systemd loads the unit from this installation's file alone, with nothing
+# from anywhere else added to it.
+backup_unit_loaded() {
+  [[ "$(systemctl show --property=FragmentPath --value -- "$1" 2>/dev/null)" == "${systemd_directory}/$1" &&
+    -z "$(systemctl show --property=DropInPaths --value -- "$1" 2>/dev/null)" ]]
+}
+
+# check_backup_mount_point: the way to the mount point holds no link, and the mount point is a
+# directory; with nothing mounted there, an empty one, so nothing written there could pass for the
+# share's.
+check_backup_mount_point() {
+  local point path
+  point="$(backup_mount_point)"
+  [[ "$(realpath -m -- "$point")" == "$point" ]] ||
+    refuse_backup_destination "${point}: its path goes through a symbolic link or is not normalized; the backup share is mounted only where the installer names it directly. Nothing was changed."
+  for path in "${state_root}/.backup" "$point"; do
+    [[ ! -e "$path" || -d "$path" ]] ||
+      refuse_backup_destination "${path} is not a directory; the backup share is never mounted there. Nothing was changed."
+  done
+  [[ -n "$(backup_mount_line)" || ! -d "$point" || -z "$(ls -A -- "$point")" ]] ||
+    refuse_backup_destination "${point} holds files while nothing is mounted there; they are not the backup share's, so nothing was mounted over them. Nothing was changed."
+}
+
+# record_backup_failure <message>: the live mount read again and reported as it is now, so the report
+# never keeps a reading the failure made untrue; then the failure.
+record_backup_failure() {
+  check_backup_transport >/dev/null
+  write_backup_report
+  die "$1"
+}
+
+# refuse_backup_destination <message>: the report's reading of the transport voided, and the report
+# written so; then the refusal. A run that finds the destination not as this installation made it
+# (a unit, a mount or a path that is not its own) never leaves an earlier run's encrypted reading in
+# the report, and never touches what it found.
+refuse_backup_destination() {
+  rm -f -- "$(backup_transport_file)"
+  write_backup_report
+  die "$1"
+}
+
+# check_owned_backup_mount <unit>: before this installation's unit is stopped, what stopping it would
+# unmount is the share it mounts. systemd loads the unit from this installation's file alone, the
+# mount point's path is its own, and what is mounted there now, if anything, is that unit's share
+# over SMB: `systemctl stop` unmounts whatever is mounted on top at the mount point.
+check_owned_backup_mount() {
+  local unit="$1" found fstype source what
+  backup_unit_loaded "$unit" ||
+    refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; it was not stopped, and nothing more was removed. Remove the other unit or its drop-ins, then try again."
+  check_backup_mount_point
+  found="$(backup_mount_line)"
+  [[ -n "$found" ]] || return 0
+  read -r fstype source _ <<<"$found"
+  what="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
+  [[ "$fstype" =~ ^(cifs|smb3)$ && -n "$what" && "${source,,}" == "${what,,}" ]] ||
+    refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, ${unit} was not stopped, and nothing more was removed. Unmount it, then try again."
+}
+
+# check_backup_mount_removable <unit> <consequence>: what remove_backup_mount would refuse, refused
+# now, changing nothing on the host: a unit that is not this installation's, one systemd loads from
+# elsewhere or with drop-ins, a mount point's path through a link, something mounted there that the
+# unit did not mount, or files left in it. <consequence> ends each refusal, saying what was not done.
+# discard runs it before it removes anything, so a refusal leaves the database and every Docker
+# resource as they were; remove_backup_mount checks again just before it unmounts.
+check_backup_mount_removable() {
+  local unit="$1" consequence="$2" point
+  point="$(backup_mount_point)"
+  case "$(backup_unit_state "$unit")" in
+  ours)
+    check_owned_backup_mount "$unit"
+    return 0
+    ;;
+  foreign)
+    refuse_backup_destination "${unit} is not a unit this installation wrote; it was left as it is, and ${consequence}"
+    ;;
+  esac
+  [[ -z "$(backup_mount_line)" ]] ||
+    refuse_backup_destination "something is mounted at ${point} that this installation's unit did not mount; it was left mounted, and ${consequence}"
+  [[ ! -d "$point" || -L "$point" || -z "$(ls -A -- "$point")" ]] ||
+    refuse_backup_destination "${point} holds files while nothing is mounted there; it was left as it is, and ${consequence}"
+}
+
+# discard_backup_unit: the backup mount unit discard removes at its end, if any: the recorded one, or
+# one this installation wrote but never recorded (an interrupted run). A unit that is not this
+# installation's, with no destination recorded, is left as it is.
+discard_backup_unit() {
+  if [[ -n "$(recorded_backup unit)" ]]; then
+    recorded_backup unit
+  elif command -v systemd-escape >/dev/null 2>&1 && [[ "$(backup_unit_state "$(backup_mount_unit)")" == ours ]]; then
+    backup_mount_unit
+  fi
+}
+
+# remove_backup_mount <unit>: stops and removes this installation's unit, and the empty mount point.
+# Nothing on the share is touched: it is unmounted first, and the mount point is only ever removed
+# empty. A unit that is not this installation's is never stopped or removed.
+remove_backup_mount() {
+  local unit="$1"
+  case "$(backup_unit_state "$unit")" in
+  ours)
+    check_owned_backup_mount "$unit"
+    # From here, the report holds no reading of a mount that is going: published before the unit
+    # stops, as before a restart, so an interruption never leaves the earlier reading in it.
+    rm -f -- "$(backup_transport_file)"
+    write_backup_report
+    timeout "$BACKUP_MOUNT_SECONDS" systemctl disable --now --quiet "$unit" ||
+      refuse_backup_destination "the backup share's mount (${unit}) could not be stopped; nothing more was removed."
+    rm -f -- "${systemd_directory:?}/${unit:?}"
+    systemctl daemon-reload
+    ;;
+  foreign)
+    refuse_backup_destination "${unit} is not a unit this installation wrote; it was left as it is, and nothing more was removed."
+    ;;
+  esac
+  [[ -z "$(backup_mount_line)" ]] ||
+    refuse_backup_destination "something is still mounted at $(backup_mount_point); nothing more was removed."
+  rm -f -- "$(backup_unit_claim_file)"
+  if [[ -d "$(backup_mount_point)" && ! -L "$(backup_mount_point)" ]]; then
+    rmdir -- "$(backup_mount_point)" || refuse_backup_destination "$(backup_mount_point) is not empty; it was not removed."
+  fi
+}
+
+inputs_backup_destination() {
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    printf 'later'
+  else
+    backup_unit_content | digest_of
+  fi
+}
+
+act_backup_destination() {
+  local unit transport current credentials state found previous
+  credentials="$(backup_credentials_file)"
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    # A share an earlier run began, but never verified, goes again; a unit that is not this
+    # installation's stays as it is.
+    if command -v systemd-escape >/dev/null 2>&1; then
+      unit="$(backup_mount_unit)"
+      case "$(backup_unit_state "$unit")" in
+      ours) remove_backup_mount "$unit" ;;
+      absent) rm -f -- "$(backup_unit_claim_file)" ;;
+      esac
+    fi
+    rm -f -- "${credentials:?}"
+    write_backup_report
+    return 0
+  fi
+  # Nothing this installation did not make is taken over: not a unit by its unit's name, not a link
+  # on the way to the mount point, and not a file system someone else mounted there.
+  unit="$(backup_mount_unit)"
+  state="$(backup_unit_state "$unit")"
+  [[ "$state" != foreign ]] ||
+    refuse_backup_destination "a unit named ${unit} exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere, such as an fstab line); it was left as it is. Remove it, then run the installer again."
+  check_backup_mount_point
+  found="$(backup_mount_line)"
+  if [[ -n "$found" ]]; then
+    read -r _ found _ <<<"$found"
+    previous="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
+    [[ "$state" == ours && "${found,,}" == "${previous,,}" ]] ||
+      refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, and nothing was changed. Unmount it, then run the installer again."
+  fi
+  ensure_directory 700 root:root "$(backup_directory)"
+  # The operator's file is read until the destination is recorded; from then on, only the copy.
+  backup_configured || copy_if_changed "${answers[BACKUP_SHARE_CREDENTIALS]}" "$credentials" 600 root:root
+  ensure_directory 700 root:root "${state_root}/.backup"
+  ensure_directory 700 root:root "$(backup_mount_point)"
+  # The claim first, so the unit is this installation's whenever it exists.
+  write_if_changed "$(backup_unit_claim_file)" 600 root:root "$unit"
+  current="$(cat -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
+  write_if_changed "$systemd_directory/$unit" 644 root:root "$(backup_unit_content)"
+  systemctl daemon-reload
+  backup_unit_loaded "$unit" ||
+    refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; nothing was mounted. Remove the other unit or its drop-ins, then run the installer again."
+  systemctl enable --quiet "$unit"
+  if [[ "$current" != "$(backup_unit_content)" || "$(backup_transport)" != encrypted ]]; then
+    # The report's reading of the transport is void from here until the live mount is read again.
+    rm -f -- "$(backup_transport_file)"
+    write_backup_report
+    timeout "$BACKUP_MOUNT_SECONDS" systemctl restart "$unit" ||
+      record_backup_failure "the backup share could not be mounted. Check BACKUP_SHARE, the share account's credentials, and that the server offers SMB 3 with encryption; \`journalctl -u ${unit}\` says why."
+  fi
+  transport="$(check_backup_transport)"
+  if [[ "$transport" != encrypted ]]; then
+    # Refused (ADR 0103 §4): nothing is ever written to a share mounted without encryption.
+    timeout "$BACKUP_MOUNT_SECONDS" systemctl stop "$unit" || true
+    transport="$(check_backup_transport)"
+    write_backup_report
+    [[ "$transport" != not-mounted ]] ||
+      die "the backup share is mounted without SMB 3 encryption required by the client (not encrypted), so it was refused and unmounted."
+    die "the backup share is mounted without SMB 3 encryption required by the client (not encrypted), so it was refused, but it could not be unmounted: nothing is written there. Stop it (\`systemctl stop ${unit}\`), then run the installer again."
+  fi
+  if ! backup_configured; then
+    printf 'share=%s\nmount-point=%s\nunit=%s\n' "${answers[BACKUP_SHARE]}" "$(backup_mount_point)" "$unit" |
+      write_file "$(backup_destination_file)" 600 root:root
+  fi
+  write_backup_report
+}
+
+verify_backup_destination() {
+  local unit transport
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    ! backup_configured
+    return
+  fi
+  unit="$(recorded_backup unit)"
+  # The live mount is read only through this installation's own unit, as it wrote it; otherwise the
+  # report's reading is void, never an encrypted mount that is not this installation's.
+  if [[ -n "$unit" && "$(backup_unit_state "$unit")" == ours ]] && backup_unit_loaded "$unit" &&
+    [[ "$(cat -- "$systemd_directory/$unit" 2>/dev/null)" == "$(backup_unit_content)" ]]; then
+    transport="$(check_backup_transport)"
+  else
+    rm -f -- "$(backup_transport_file)"
+    transport=""
+  fi
+  write_backup_report
+  [[ "$transport" == encrypted ]] &&
+    [[ -O "$(backup_credentials_file)" && "$(stat -c '%a' -- "$(backup_credentials_file)")" == 600 ]] &&
+    systemctl is-enabled --quiet "$unit"
+}
+
+# --- Backup storage: the operator's records, and the report's and the record's section -------------
+
+# json_text <printable ASCII>: as a JSON string: an operator's own words, and a unit name, whose
+# systemd escapes (`\x2d`) hold backslashes.
+json_text() {
+  local text="${1//\\/\\\\}"
+  printf '"%s"' "${text//\"/\\\"}"
+}
+
+# backup_protection_lines: the valid recorded line for each protection, `ID STATE AT BY NOTE`, tab
+# separated, with STATE `confirmed` or `absent`. A line that is not valid is never applied, and a
+# protection recorded twice counts as unverified.
+backup_protection_lines() {
+  local file id state at by note extra seen=" " twice=" "
+  file="$(backup_protections_file)"
+  [[ -f "$file" ]] || return 0
+  while IFS=$'\t' read -r id state at by note extra || [[ -n "$id" ]]; do
+    [[ "$seen" != *" $id "* ]] || twice+="$id "
+    seen+="$id "
+  done <"$file"
+  while IFS=$'\t' read -r id state at by note extra || [[ -n "$id" ]]; do
+    [[ -z "$extra" && " ${BACKUP_PROTECTIONS[*]} " == *" $id "* && "$twice" != *" $id "* &&
+      "$state" =~ ^(confirmed|absent)$ && "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || continue
+    valid_operator_text "$by" "$CONFIRMATION_BY_MAX" && valid_operator_text "$note" "$BACKUP_NOTE_MAX" || continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$state" "$at" "$by" "$note"
+  done <"$file"
+}
+
+# backup_protection <id> <lines>: that protection's STATE AT BY NOTE, tab separated, or `unverified`.
+backup_protection() {
+  local id state at by note
+  while IFS=$'\t' read -r id state at by note; do
+    if [[ "$id" == "$1" ]]; then
+      printf '%s\t%s\t%s\t%s' "$state" "$at" "$by" "$note"
+      return 0
+    fi
+  done <<<"$2"
+  printf 'unverified'
+}
+
+# backup_section [record]: the report's `backups` section, one line of JSON; with `record`, the
+# installation record's, which also names the share and its mount unit.
+backup_section() {
+  local lines id state at by note first=1 checked="" transport=""
+  if ! backup_configured; then
+    printf '{"destination":"not-configured"}'
+    return 0
+  fi
+  printf '{"destination":"share",'
+  [[ "${1-}" != record ]] ||
+    printf '"share":%s,"mountUnit":%s,' "$(json_text "$(recorded_backup share)")" "$(json_text "$(recorded_backup unit)")"
+  [[ ! -f "$(backup_transport_file)" ]] || read -r checked transport <"$(backup_transport_file)" || true
+  if [[ "$checked" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ &&
+    "$transport" =~ ^(encrypted|not-encrypted|not-mounted)$ ]]; then
+    printf '"transport":{"state":"%s","checkedAt":"%s"},' "$transport" "$checked"
+  fi
+  printf '"protections":['
+  lines="$(backup_protection_lines)"
+  for id in "${BACKUP_PROTECTIONS[@]}"; do
+    ((first)) || printf ','
+    first=0
+    IFS=$'\t' read -r state at by note <<<"$(backup_protection "$id" "$lines")"
+    case "$state" in
+    confirmed | absent)
+      [[ "$state" == confirmed ]] && state=operator-confirmed || state=known-absent
+      printf '{"id":"%s","state":"%s","recordedAt":"%s","by":%s,"note":%s}' \
+        "$id" "$state" "$at" "$(json_text "$by")" "$(json_text "$note")"
+      ;;
+    *) printf '{"id":"%s","state":"unverified"}' "$id" ;;
+    esac
+  done
+  printf ']}'
+}
+
+# report_content <report>: an installation report with the backups section added, then the
+# certificates section, then the remote proxy's (with_remote_section). Every report the installer
+# writes goes through here, so whatever writes its storage-encryption part keeps these.
+report_content() {
+  local section="" report
+  report="$(printf '%s,"backups":%s}' "${1%\}}" "$(backup_section)")"
+  [[ ! -d "$(tls_directory)" ]] || section="$(certificates_section)" || section=""
+  [[ -z "$section" ]] || report="$(printf '%s,"certificates":%s}' "${report%\}}" "$section")"
+  # The remote proxy's section last: refresh_remote_report replaces it at the end of the file.
+  with_remote_section "$report"
+}
+
+# write_backup_report: the report again, its storage-encryption part exactly as the last transition
+# left it (nothing, while one is under way), and the backups section as it is now; then the record's.
+write_backup_report() {
+  local rendered report=""
+  ensure_directory 755 root:root "$(report_directory)"
+  if [[ ! -e "$(storage_pending_file)" ]] && rendered="$(storage_rendered)"; then
+    report="$(rendered_value report "$rendered")" || report=""
+  fi
+  write_if_changed "$(report_directory)/$REPORT_NAME" 644 root:root "$(report_content "${report:-$EMPTY_REPORT}")"
+  refresh_record_backups
+}
+
+# refresh_record_backups: the record's backups line, rebuilt in place, as
+# refresh_record_storage_encryption rebuilds its own.
+refresh_record_backups() {
+  local record="$state_directory/installation.json" line content="" found=0
+  [[ -f "$record" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == '  "backups": '* ]]; then
+      line="  \"backups\": $(backup_section record),"
+      found=1
+    fi
+    content+="${line}"$'\n'
+  done <"$record"
+  ((found)) || return 0
+  [[ "$(cat -- "$record")"$'\n' != "$content" ]] || return 0
+  printf '%s' "$content" | write_file "$record" 600 root:root
+}
+
+# backup_storage_status: the destination, its transport now, and each protection, as status shows them.
+backup_storage_status() {
+  local lines id state at by note
+  if ! backup_configured; then
+    say "Backups:       not configured (BACKUP_SHARE=later); Doctor's backup.storage warns until they are."
+    return 0
+  fi
+  say "Backups:       $(recorded_backup share), mounted at $(recorded_backup mount-point) ($(recorded_backup unit))"
+  case "$(backup_transport)" in
+  encrypted) say "  transport           verified: SMB 3 with encryption required by the client, read from the live mount" ;;
+  not-mounted) say "  transport           the share is not mounted now" ;;
+  *) say "  transport           NOT ENCRYPTED: what is mounted there does not require SMB 3 encryption" ;;
+  esac
+  lines="$(backup_protection_lines)"
+  for id in "${BACKUP_PROTECTIONS[@]}"; do
+    IFS=$'\t' read -r state at by note <<<"$(backup_protection "$id" "$lines")"
+    case "$state" in
+    confirmed) say "  $(printf '%-19s' "$id") operator-confirmed by ${by}, recorded ${at}: ${note}" ;;
+    absent) say "  $(printf '%-19s' "$id") known absent, recorded by ${by} ${at}: ${note}" ;;
+    *) say "  $(printf '%-19s' "$id") unverified (record it: confirm backup-storage --protection ${id})" ;;
+    esac
+  done
+  say "  The storage's protections are the operator's (ADR 0103): recorded here, never checked."
+}
+
 # --- Step: doctor --------------------------------------------------------------------------------
 # Always run: Doctor is how every earlier step is verified once more.
 
@@ -8541,6 +9081,7 @@ command_install() {
   resolve_composition
   resolve_first_use
   resolve_network_answers
+  resolve_backup_answers
   refuse_used_hostnames
   verify_composition
   refuse_unintended_upgrade
@@ -8583,6 +9124,13 @@ command_install() {
     superuser-password) run_step "$step" "removing the superuser's network password (remove-superuser-password.sh)" ;;
     services) run_step "$step" "starting every service" ;;
     ingress) run_step "$step" "$(ingress_description)" ;;
+    backup-destination)
+      if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+        run_step "$step" "none yet (BACKUP_SHARE=later)"
+      else
+        run_step "$step" "mounting ${answers[BACKUP_SHARE]} over SMB 3 with encryption required"
+      fi
+      ;;
     doctor)
       # Not a step: reported, never required, and never recorded as done.
       current_step=""
@@ -8660,6 +9208,8 @@ command_status() {
     say ""
     certificates_status
   fi
+  say ""
+  backup_storage_status
   say ""
   compose ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Health}}' 2>/dev/null || true
   if [[ -z "$pending_steps" ]]; then
@@ -8767,7 +9317,7 @@ release_account_fence() {
 }
 
 command_discard() {
-  local typed="${confirm_name:-}" resources remaining started directory discarded_tunnel=0
+  local typed="${confirm_name:-}" resources remaining started directory discarded_tunnel=0 backup_unit
   require_root
   take_lock
   set_installation_id "$(installation_id)"
@@ -8790,6 +9340,11 @@ command_discard() {
   refuse_foreign_directories
   # Every resource must carry this installation's id, the image included (it is kept, not removed).
   refuse_foreign_resources
+  # The backup share's mount goes at the end, but is checked now: one discard would refuse to stop or
+  # remove refuses the discard before anything is closed or removed (it is checked again just before
+  # it is unmounted).
+  backup_unit="$(discard_backup_unit)"
+  [[ -z "$backup_unit" ]] || check_backup_mount_removable "$backup_unit" "nothing was removed."
   if [[ -z "$typed" ]]; then
     [[ -t "$operator_input" ]] || die "discarding needs the instance's name typed: --confirm ${instance}, or a terminal."
     read -r -u "$operator_input" -p "This removes instance ${instance}'s containers, volumes, configuration and state. Type its name to confirm: " typed
@@ -8851,6 +9406,10 @@ command_discard() {
   resources="$(list_project_resources)"
   remaining="$(printf '%s\n' "$resources" | grep -v -e '^image ' -e '^$' || true)"
   [[ -z "$remaining" ]] || die "some of project ${project}'s Docker resources could not be removed; run discard again."
+  # The backup share's mount goes before the directories, so nothing removed below is ever on the
+  # share. A unit this installation did not write is never removed: with a destination recorded, it
+  # stopped the discard above; without one, it is left as it is.
+  [[ -z "$backup_unit" ]] || remove_backup_mount "$backup_unit"
   for directory in "$(routing_endpoint_directory)" "${state_root}/.routing/.${instance}.installing" \
     "$state_directory" "${state_root}/.${instance}.installing" \
     "${etc_root}/.${instance}.installing" "$etc_directory"; do
@@ -8877,7 +9436,12 @@ command_discard() {
 command_confirm() {
   local location="$confirm_location" by="$confirm_by" how="$confirm_how" file rendered line kind id
   local result detail identity inspected host kept="" existing=0 recorded state
-  [[ "$confirm_subject" == storage-encryption && -n "$location" ]] || usage
+  if [[ "$confirm_subject" == backup-storage ]]; then
+    command_confirm_backup_storage
+    return
+  fi
+  [[ "$confirm_subject" == storage-encryption && -n "$location" && -z "${confirm_protection-}" &&
+    -z "${confirm_state-}" && -z "${confirm_note-}" ]] || usage
   if ((confirm_revoke)); then
     [[ -z "$by" && -z "$how" && "$confirm_replace" == 0 ]] || usage
   else
@@ -8968,6 +9532,75 @@ command_confirm() {
   say "voids it for good, and a reboot does not."
 }
 
+# confirm backup-storage: records, replaces or revokes the operator's record of one of the backup
+# storage's protections (ADR 0103 §1, §3; deploy/README.md, "Backups"): operator-confirmed (--state
+# confirmed) or known absent (--state absent), by whom, when, and a note, such as a retention period
+# or "exists, behaviour untested". Ekklesia never checks it, and every report says so. Attended: only
+# this command, run by a person with their own name and words, records one. A record names only the
+# storage behind this installation's backup destination, so there must be one. It doesn't expire: the
+# operator replaces it (--replace) when the storage changes.
+command_confirm_backup_storage() {
+  local id="$confirm_protection" state="$confirm_state" by="$confirm_by" note="$confirm_note"
+  local file line kept="" existing=0 at
+  [[ -n "$id" && -z "$confirm_location" && -z "$confirm_how" ]] || usage
+  if ((confirm_revoke)); then
+    [[ -z "${state}${by}${note}" && "$confirm_replace" == 0 ]] || usage
+  else
+    [[ -n "$state" && -n "$by" && -n "$note" ]] || usage
+  fi
+  require_root
+  [[ " ${BACKUP_PROTECTIONS[*]} " == *" $id "* ]] || die "--protection is one of: ${BACKUP_PROTECTIONS[*]}."
+  if ((!confirm_revoke)); then
+    [[ "$state" == confirmed || "$state" == absent ]] ||
+      die "--state is confirmed (the protection is in place) or absent (it is not)."
+    valid_operator_text "$by" "$CONFIRMATION_BY_MAX" ||
+      die "--by is one line of printable ASCII, at most ${CONFIRMATION_BY_MAX} characters, with no space at either end."
+    valid_operator_text "$note" "$BACKUP_NOTE_MAX" ||
+      die "--note is one line of printable ASCII, at most ${BACKUP_NOTE_MAX} characters, with no space at either end."
+  fi
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  backup_configured ||
+    die "instance ${instance} has no backup destination yet (BACKUP_SHARE), and a record names only the storage behind it; nothing was recorded."
+  file="$(backup_protections_file)"
+  if [[ -f "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      if [[ "$line" == "$id"$'\t'* ]]; then
+        existing=1
+      elif [[ -n "$line" ]]; then
+        kept+="${line}"$'\n'
+      fi
+    done <"$file"
+  fi
+  if ((confirm_revoke)); then
+    ((existing)) || die "no record of ${id} exists; nothing was changed."
+  else
+    ((existing == 0 || confirm_replace)) ||
+      die "a record of ${id} exists. Replace it with --replace, or remove it with --revoke; nothing was changed."
+    at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    kept+="${id}"$'\t'"${state}"$'\t'"${at}"$'\t'"${by}"$'\t'"${note}"$'\n'
+  fi
+  if [[ -n "$kept" ]]; then
+    printf '%s' "$kept" | write_file "$file" 600 root:root
+  else
+    rm -f -- "${file:?}"
+    sync -- "$(backup_directory)"
+  fi
+  check_backup_transport >/dev/null
+  write_backup_report
+  if ((confirm_revoke)); then
+    say "The record of ${id} is revoked: Doctor reports it as unverified."
+  elif [[ "$state" == confirmed ]]; then
+    say "Recorded, as of ${at}: ${id} is in place, confirmed by ${by}. Note: ${note}"
+    say "This is your record of the operator's storage; Ekklesia has not checked it, and Doctor says so."
+  else
+    say "Recorded, as of ${at}: ${id} is known absent, recorded by ${by}. Note: ${note}"
+    say "Doctor warns about it until a new record replaces this one (--replace)."
+  fi
+}
+
 # refuse_confirmation <why>: completes the transition confirm began, with its fresh inspection, and
 # records nothing.
 refuse_confirmation() {
@@ -9039,7 +9672,7 @@ command_configure() {
 }
 
 main() {
-  local command="${1-}" answers_file="" instance_option="" release_option="" option
+  local command="${1-}" answers_file="" instance_option="" release_option="" option subject=
   proxy_client_action=""
   # The operator's input on its own descriptor; every child gets /dev/null as its standard input.
   exec {operator_input}<&0 </dev/null
@@ -9059,7 +9692,8 @@ main() {
     esac
     ;;
   confirm)
-    [[ "${1-}" == storage-encryption ]] || usage
+    [[ "${1-}" == storage-encryption || "${1-}" == backup-storage ]] || usage
+    subject="$1"
     shift
     ;;
   upgrade | rollback | backup | restore | fence | rotate | keys)
@@ -9077,12 +9711,15 @@ main() {
   confirm_how=""
   confirm_replace=0
   confirm_revoke=0
+  confirm_protection=""
+  confirm_state=""
+  confirm_note=""
+  confirm_subject="$subject"
   maintenance_subject=""
   maintenance_reissue=""
   rotate_confirm=""
   rotate_finish=0
   rotate_ca=installation
-  [[ "$command" != confirm ]] || confirm_subject=storage-encryption
   [[ "$command" != maintenance ]] || maintenance_subject=certificates
   while (($# > 0)); do
     option="$1"
@@ -9149,12 +9786,15 @@ main() {
       configure_breach_check="$2"
       shift
       ;;
-    --location | --by | --how)
+    --location | --by | --how | --protection | --state | --note)
       [[ "$command" == confirm && $# -ge 2 ]] || usage
       case "$option" in
       --location) confirm_location="$2" ;;
       --by) confirm_by="$2" ;;
       --how) confirm_how="$2" ;;
+      --protection) confirm_protection="$2" ;;
+      --state) confirm_state="$2" ;;
+      --note) confirm_note="$2" ;;
       esac
       shift
       ;;
