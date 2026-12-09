@@ -211,6 +211,16 @@ export const pinnedAuthorizationVerifier: AuthorizationVerifier = async (input) 
 export type { ReleaseObject };
 export { ServerError };
 
+/** A Git command that failed, with Git's exit status when it ran to one. */
+export class GitError extends Error {
+  constructor(
+    message: string,
+    readonly exitCode: number | undefined,
+  ) {
+    super(message);
+  }
+}
+
 /** `git`, with the credential in the environment and never in an argument or a file. */
 export async function git(
   environment: ReleaseEnvironment,
@@ -257,7 +267,11 @@ export async function git(
       .slice(0, 12)
       .join(" | ");
     for (const secret of secrets) if (secret) reason = reason.replaceAll(secret, "***");
-    throw new Error(`git ${args[0]} failed: ${reason.slice(0, 800) || "git failed"}`);
+    const status = (error as { code?: unknown }).code;
+    throw new GitError(
+      `git ${args[0]} failed: ${reason.slice(0, 800) || "git failed"}`,
+      typeof status === "number" ? status : undefined,
+    );
   }
 }
 
@@ -774,10 +788,14 @@ export async function checkFinished(
       `its release commit ${commit.slice(0, 8)} does not have the base ${base.slice(0, 8)} its authorization names as its only parent`,
     );
   }
+  // Git answers 1 only when the base is not an ancestor; any other failure decides nothing.
   const inMain = await git(environment, ["merge-base", "--is-ancestor", base, mainCommit]).then(
     () => true,
-    () => false,
+    (error: unknown) => (error instanceof GitError && error.exitCode === 1 ? false : undefined),
   );
+  if (inMain === undefined) {
+    return unread(`whether its base ${base.slice(0, 8)} is in main's history could not be read`);
+  }
   if (!inMain) return refused(`its base ${base.slice(0, 8)} is not in main's history`);
   return { problems: [], undecided: false };
 }

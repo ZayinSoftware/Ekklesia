@@ -2507,6 +2507,14 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     expect(
       await problems(authorizedAs({ base: offMain, commit: onOffMain }), {}, atOnOffMain),
     ).toEqual(refusedAs(`its base ${offMain.slice(0, 8)} is not in main's history`));
+    // Git answers 1 only for a base that is not in main's history. When it cannot answer, here
+    // because it does not have the main commit named, nothing is decided.
+    const absentMain = "e".repeat(40);
+    expect(await checkFinished(serving, release, refs, absentMain)).toEqual(
+      unreadAs(
+        `whether its base ${prepared.manifest.base.slice(0, 8)} is in main's history could not be read`,
+      ),
+    );
     // The tag and the branch, each missing or elsewhere.
     expect(
       await problems(release, {}, new Map([["refs/heads/release/v0.2.11", prepared.state.commit]])),
