@@ -2462,6 +2462,37 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(draftsFor("v0.2.11")).toHaveLength(1);
   });
 
+  it("never reads an attestation store it could not list as empty, whatever this run knew before (#181)", async () => {
+    const { authorized } = await authorizedDraft();
+    await storeAttestation(authorized.bundle.bytes);
+    // One run's credential: the repository is public when it first asks, and the store holds the
+    // authorization.
+    const app = appEnv();
+    expect(await refusal(abandonRelease(app, "0.2.11", ACTORS))).toMatch(NEVER_ABANDONED);
+    // Made private during the run: every listing is now GitHub's 404, which the same run asks
+    // about again before reading it as none.
+    bench.github.setVisibility(REPOSITORY, "private");
+    expect(await refusal(abandonRelease(app, "0.2.11", ACTORS))).toContain(
+      `${REPOSITORY} is not public, so this step cannot read GitHub's attestation store without a credential`,
+    );
+    bench.github.setVisibility(REPOSITORY, "public");
+    // A success that is not a listing refuses too: only an array of attestations is read.
+    for (const answer of ["{}", '{"attestations":null}', "not json"]) {
+      const odd = appEnv({
+        fetch: (input, init) =>
+          String(input).includes("/attestations/")
+            ? Promise.resolve(
+                new Response(answer, { headers: { "content-type": "application/json" } }),
+              )
+            : fetch(input, init),
+      });
+      expect(await refusal(abandonRelease(odd, "0.2.11", ACTORS)), answer).toContain(
+        "GitHub's attestation store gave an answer this run cannot read",
+      );
+    }
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
+
   it("never abandons or withdraws an authorized version: the store, the draft and the kept copy each refuse", async () => {
     const { authorized, prepared } = await authorizedDraft();
     // Signed, and the run stopped: only GitHub's attestation store holds it, found by a draft file.
