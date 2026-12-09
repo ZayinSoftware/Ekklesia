@@ -394,6 +394,8 @@ const routes: readonly Route[] = [
           source_type: "Repository",
           source: repository.fullName,
           enforcement: ruleset.enforcement,
+          created_at: ruleset.created_at,
+          updated_at: ruleset.updated_at,
         })),
       );
       return json(200, page, headers);
@@ -420,6 +422,8 @@ const routes: readonly Route[] = [
         current_user_can_bypass: canBypass(ruleset, request.actor, repository, state.users)
           ? "always"
           : "never",
+        created_at: ruleset.created_at,
+        updated_at: ruleset.updated_at,
       });
     },
   },

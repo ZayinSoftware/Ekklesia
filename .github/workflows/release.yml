@@ -81,6 +81,12 @@ name: Release Ekklesia
 #                                    Its token may write this repository's contents and nothing else,
 #                                    and is never given push access to main: the workflow never writes
 #                                    to main.
+#   EKKLESIA_RELEASE_AUTHORIZATION_RULESETS
+#                                    a variable of the `release` environment: the rulesets that protect
+#                                    release-authorization/v*, as a repository administrator verified
+#                                    them with `release.ts rulesets` (it reads who may bypass them,
+#                                    which the App's token is not shown). `finalize` keeps nothing
+#                                    unless each is unchanged since.
 #   NPM_STAGE_TOKEN                  a secret of the `release` environment, for the first publication
 #                                    only (ADR 0108 §5): the one-day, stage-only npm token. Only the
 #                                    staging and promoting steps receive it. Every later release uses
@@ -788,12 +794,14 @@ jobs:
 
       # Before anything moves, the authorization and every file it covers go where Write cannot
       # delete them: release-authorization/v<version>, which only the App creates and nobody updates
-      # or deletes (ADR 0108 §20). Refused unless the rules protect it.
+      # or deletes (ADR 0108 §20). Refused unless the rulesets an administrator verified protect it,
+      # unchanged since.
       - name: Keep the authorization beyond Write's reach
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_AUTHORIZATION_RULESETS: ${{ vars.EKKLESIA_RELEASE_AUTHORIZATION_RULESETS }}
         run: >-
           node scripts/release.ts authorization keep
           --staging-evidence release-staged/staging-evidence.json

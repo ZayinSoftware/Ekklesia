@@ -44,9 +44,10 @@ and serves until it is stopped. The same control methods are called with `POST
 - **Rulesets**, which add up as on GitHub. A ref covered by several is refused when any of them
   forbids the change and the actor cannot bypass that one, whatever the others allow. Bypass actors
   can be organization owners, repository roles, or apps (the GitHub Actions app, id 15368, for job
-  tokens). Only administrators see a ruleset's bypass list. The rules are enforced alike for REST ref
-  changes, for tags a release creates when it is published, and for Git pushes, which are refused
-  with GitHub's `GH013` wording.
+  tokens). Only administrators see a ruleset's bypass list. Each change to a ruleset, its bypass
+  list included, moves its `updated_at` on. The rules are enforced alike for REST ref changes, for
+  tags a release creates when it is published, and for Git pushes, which are refused with GitHub's
+  `GH013` wording.
 - **Releases.** Drafts are invisible to readers and to tag lookups. Publishing creates the tag from
   `target_commitish` as the caller, through the rulesets. A writer may publish a release for a tag
   that already exists. With the repository's immutable-releases setting on, a published release

@@ -227,8 +227,10 @@ release manifest and the files the authorization names, byte for byte
   copy. Before it changes anything, `finalize` runs `release.ts authorization keep`: the bundle and
   every file it covers go into one commit with no parent on the branch
   `release-authorization/v<version>`, which only the release App may create and nobody, the App
-  included, may update or delete. It refuses unless the branch's rules say so: a creation rule, and
-  update and deletion rules that GitHub reports the App's own token can never bypass. A copy already
+  included, may update or delete. It refuses unless the rulesets a repository administrator verified
+  ([Verifying the rulesets](#verifying-the-rulesets)) still say so, none of them changed since: a
+  creation rule whose only bypass actor is the release App, and update and deletion rules with no
+  bypass at all, which GitHub also reports the App's own token can never bypass. A copy already
   there must hold exactly these files. `authorize` and `finalize` read it first, and **Publish the
   release** publishes nothing unless it is there and matches.
 - **The release carries exactly what was authorized,** and the bundle as
@@ -543,7 +545,7 @@ states no SHA-256 for that copy.
 | **Verify the published packages** | all packages, a draft | Run again |
 | **Look for an earlier authorization**: "already authorized ... for another release manifest" or "with other files" | an authorization signed by another run or attempt | Re-run the failed jobs of the run that signed it ([One authorization per version](#one-authorization-per-version)). Never sign again |
 | **Sign the release authorization**, **Verify the authorization** (network, Sigstore) | all packages, a draft; perhaps an authorization in GitHub's store | Re-run this run's failed jobs: it hands on what this run signed |
-| **Keep the authorization beyond Write's reach**: "No rule ... stops anyone" | an authorization, nothing kept | Add the `release-authorization/v*` rulesets ([Configuration](#configuration-the-release-relies-on)), then re-run the failed jobs |
+| **Keep the authorization beyond Write's reach**: "No repository administrator has verified the rulesets", "changed after a repository administrator verified it", or "No verified ruleset ... stops anyone" | an authorization, nothing kept | Add or correct the `release-authorization/v*` rulesets ([Configuration](#configuration-the-release-relies-on)), [verify them](#verifying-the-rulesets), then re-run the failed jobs |
 | **Promote**, **Publish the release** | all packages, an authorization kept | Re-run this run's failed jobs |
 | **Record**: "the files it signed are not kept" | an authorized draft, nothing kept | Re-run the failed jobs of the run that authorized it, not a new run. If it can no longer run, record the version `unavailable` ([below](#an-authorized-release-that-is-gone)) |
 | **Record**, **Restore** or **Keep the staging evidence**: "keeps the authorization of another release" or "is not the evidence ... release authorization covers" | an authorization kept for this version | Stop: the version is fixed to its kept release. Look at what changed since; a new version ships the change |
@@ -678,6 +680,9 @@ The maintainer makes these settings when publishing is enabled, not before (ADR 
   only bypass is the release App, and one with update and deletion rules and no bypass at all, so the
   App cannot move or delete the kept copy either. `finalize` refuses to keep an authorization
   without them ([One authorization per version](#one-authorization-per-version)).
+- **The `release` environment's variable `EKKLESIA_RELEASE_AUTHORIZATION_RULESETS`:** those
+  rulesets as a repository administrator verified them, set to what `release.ts rulesets` prints
+  ([below](#verifying-the-rulesets)), and set again after any change to them.
 - **Immutable releases** on for the repository.
 - **The release App** (one for Core, one for Signage), owned by the organization, installed on its
   one repository with the repository permission Contents: Read and write and nothing else, and not
@@ -690,6 +695,32 @@ The maintainer makes these settings when publishing is enabled, not before (ADR 
 - **npm:** the `@ekklesia` organization, the one-day stage-only token for the first publication, then
   a trusted publisher for each package naming this repository, `release.yml` and the `release`
   environment, with tokens disallowed.
+
+### Verifying the rulesets
+
+GitHub shows who may bypass a ruleset only to someone who may edit it, so neither the release App
+nor a job token can see whether anyone else may create, move or delete a kept authorization. A
+repository administrator checks the `release-authorization/v*` rulesets with their own credential,
+and the release keeps that check as the `release` environment's variable. From a clone of this
+repository with its dependencies installed, signed in to `gh` as an administrator:
+
+```bash
+GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=ZayinSoftware/Ekklesia \
+RELEASE_APP_ID=<the App's numeric ID> RELEASE_TOKEN="$(gh auth token)" \
+node scripts/release.ts rulesets
+```
+
+It reads only, and refuses, printing no value, unless a ruleset restricts creating
+`release-authorization/v*` with the release App as its only bypass actor, and rulesets with no
+bypass at all restrict updating and deleting it. Otherwise it prints one line: each such ruleset,
+the rules it was checked for, and when GitHub last changed it. Set that line as the variable, for
+example with
+`gh variable set EKKLESIA_RELEASE_AUTHORIZATION_RULESETS --env release --body '<the line>'`.
+
+**Keep the authorization beyond Write's reach** compares each ruleset's last change with the line.
+Any change to one of them, its bypass list included, makes it refuse until an administrator
+verifies them again and sets the new line. GitHub lets only a repository administrator set an
+environment's variables, so nobody with Write can change what the release trusts.
 
 ### Minor and major releases
 
