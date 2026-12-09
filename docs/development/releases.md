@@ -493,8 +493,15 @@ Before you approve, check that what npm holds is what the release sealed
 3. Approve what it says to approve, on npmjs.com or with `npm stage approve <id>`. Reject what it
    says to reject (`npm stage reject <id>`).
 4. Run the release again, with **Staging evidence** set to the last SHA-256 the summary states for
-   it. The workflow cannot yet stage a package again after you rejected a submission this release
-   staged: it has no input for `--restage` ([#139](https://github.com/ZayinSoftware/Ekklesia/issues/139)).
+   it. If you rejected a submission this release staged (because the inspection said to, or by
+   mistake), also name each such package in **Restage**, comma-separated, such as `@ekklesia/ui`.
+   Only those are staged again, with the sealed bytes, and you inspect them as before. A rejected
+   submission this release did not record needs no name: the run stages whatever its evidence does
+   not record. The run refuses a name that is not one of the nine packages or that the evidence
+   does not record as staged, and npm refuses while it still holds that package's submission, so
+   reject it first. Like all staging, it stages only from a run of the release's base commit: if
+   `main` has moved on since, the version cannot be finished
+   ([A release that cannot be completed](#a-release-that-cannot-be-completed)).
 
 ### When a release fails
 
@@ -532,6 +539,7 @@ states no SHA-256 for that copy.
 | **Restore the staging evidence**: "is not the one the earlier run kept", or "someone removed it" | a draft whose evidence was changed | Stop: someone changed the draft. Look at it. To go on without that evidence, delete it from the draft, reject every pending submission of the version on npm, and start a new run with **Staging evidence** empty: it stages again whatever is not published. If `main` has moved on since the release's base, nothing can be staged again: resolve the version ([below](#a-release-that-cannot-be-completed)) |
 | **Stage the packages**: "burned version" | a package with other bytes | Stop. That version can never be completed: resolve it ([below](#a-release-that-cannot-be-completed)) and release the next one. Never delete the package |
 | **Wait for approval**: still waiting (exit 75) | staged packages | Approve them on npm, run again with **Staging evidence** (above) |
+| **Stage the packages**: "only a rejected submission is staged again" | staged packages | A package named in **Restage** still has its submission on npm. Approve it, or reject it on npm, and run again with **Staging evidence** (and that package in **Restage** only if you rejected it) |
 | **Verify the published packages** | all packages, a draft | Run again |
 | **Look for an earlier authorization**: "already authorized ... for another release manifest" or "with other files" | an authorization signed by another run or attempt | Re-run the failed jobs of the run that signed it ([One authorization per version](#one-authorization-per-version)). Never sign again |
 | **Sign the release authorization**, **Verify the authorization** (network, Sigstore) | all packages, a draft; perhaps an authorization in GitHub's store | Re-run this run's failed jobs: it hands on what this run signed |
@@ -959,8 +967,10 @@ registry is anonymous: what a release relies on is what anyone can read.
    (`--evidence`) is taken only with `--evidence-sha256`, the SHA-256 the earlier run's summary
    states for it, and only when its bytes have that SHA-256. If npm refuses a submission this release did not record (it already
    holds a pending one), or a version became public from one, the tool stops with exit 4 and says
-   what to inspect. A package is staged again only when the maintainer has rejected its submission
-   and the run names it in `--restage`.
+   what to inspect. A package the evidence records as staged is staged again only when the
+   maintainer has rejected its submission and the run names it in `--restage` (the workflow's
+   **Restage** input). While npm still holds that submission, npm refuses, and the tool says to
+   reject it first.
 2. **`await --evidence <evidence> --out <evidence>`.** Waits, up to `--timeout-seconds`, while the
    maintainer approves each staged version on npmjs.com. Each package is judged on its own, because
    one approval of a batch can fail. A version that appears is checked against the sealed bytes at
