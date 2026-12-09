@@ -5,9 +5,9 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { AuthorizationError } from "../deploy/scripts/release-authorization.mjs";
 import { GITHUB_ACTIONS_APP } from "../scripts/lib/fake-github/model.ts";
 import { FakeGitHub, type Origins } from "../scripts/lib/fake-github/server.ts";
-import { AuthorizationError } from "../deploy/scripts/release-authorization.mjs";
 import {
   type AuthorizationVerifier,
   claimOf,
