@@ -836,8 +836,9 @@ pnpm audit:suspect-key -- --key <fingerprint> --from <time> --operator <label> [
   suspected, in ISO 8601 with its zone (`2026-12-01T09:30Z`).
 - `--evidence` gives copies of the checkpoint file kept off the host from before *T*: the anchors
   copies in a backup share snapshot taken before *T*, the offsite copy's version from before *T*, or a
-  file a reviewer kept. Each is read, its SHA-256 recorded, and every checkpoint of the key in it is
-  checked against the key's public half (from the file's own keys, this server's checkpoint files, or
+  file a reviewer kept. Each is read once, through one descriptor: the SHA-256 recorded is of the very
+  bytes that were parsed and checked, and the path is never opened again. Every checkpoint of the key
+  in it is checked against the key's public half (from the file's own keys, this server's checkpoint files, or
   `--public-key`). A failing signature, or a checkpoint of the key made at or after *T*, refuses the
   command and records nothing: the file is not from before *T*, or *T* is wrong. *T* is used for that
   check alone. With no evidence, none of the key's checkpoints is relied on.
@@ -845,6 +846,9 @@ pnpm audit:suspect-key -- --key <fingerprint> --from <time> --operator <label> [
   `audit.signing-key.suspect` (the operator, the key, *T*, and how many evidence files and held
   checkpoints) and, before that commits, writes the marker, `suspect-keys.json`, beside the checkpoint
   file. If the marker cannot be written, nothing is recorded.
+- **One marker update at a time.** The transaction takes a lock first and holds it until it commits:
+  under it, the marker is read again as it is then, this key's entry merged in, and the file
+  replaced. Two overlapping runs therefore update it one after the other, and neither entry is lost.
 - It refuses the key this server signs with (replace the key first, so that the audit worker signs
   with the new one), a marker it cannot read (restore it from the audit directory's backup first), and
   a marker of another installation. Marking the same key again replaces its entry, evidence and all.

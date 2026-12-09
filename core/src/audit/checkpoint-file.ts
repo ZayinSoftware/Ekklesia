@@ -93,6 +93,14 @@ export async function readSecurityAuditAnchorFile(
   } finally {
     await handle.close().catch(() => undefined);
   }
+  return parseSecurityAuditAnchorText(text);
+}
+
+/**
+ * An anchor input's text, already read: an anchor file, or printed reference lines. Never throws; a
+ * fixed code says what was wrong.
+ */
+export function parseSecurityAuditAnchorText(text: string): SecurityAuditAnchorFileRead {
   try {
     const trimmed = text.trimStart();
     const file =

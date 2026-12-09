@@ -22,6 +22,10 @@ import {
 import { readSecurityAuditDiagnosis } from "../src/audit/diagnosis.js";
 import { readSecurityAuditHostEvidence } from "../src/audit/host-evidence.js";
 import {
+  SECURITY_AUDIT_SUSPECT_KEY_LOCK_KEY,
+  SECURITY_AUDIT_SUSPECT_KEY_LOCK_NAMESPACE,
+} from "../src/audit/operations.js";
+import {
   appendSecurityAuditRecordWith,
   recordSecurityAuditSuspectKey,
   type SecurityAuditCheckpointer,
@@ -516,6 +520,65 @@ describe("a replaced signing key marked suspect (ADR 0080 A8, ADR 0102 §15; sli
       expect(failed?.status).toBe("failure");
       expect(failed?.details.join(" ")).toContain("suspect-key marker cannot be read");
     } finally {
+      await audit.close();
+    }
+  });
+
+  it("serializes overlapping marks: each merges its entry into the marker as it is under the lock, so none is lost", async () => {
+    const audit = await installation("overlap");
+    const { key: first, path: firstPath } = await newKey();
+    const { key: second, path: secondPath } = await newKey();
+    const lock = [SECURITY_AUDIT_SUSPECT_KEY_LOCK_NAMESPACE, SECURITY_AUDIT_SUSPECT_KEY_LOCK_KEY];
+    try {
+      const from = formatSecurityAuditCheckpointTime(new Date(Date.now() - 60 * 60_000));
+      const mark = (keyId: string, publicKey: string) =>
+        cli(
+          "audit-suspect-key.js",
+          ["--key", keyId, "--from", from, "--public-key", publicKey, "--operator", "ops"],
+          { EKKLESIA_SEALER_DATABASE_URL: audit.sealerUrl, EKKLESIA_AUDIT_DIR: audit.directory },
+        );
+      // The marker's lock, held here: both runs read the marker (none yet) and check it before they
+      // reach the lock, then wait for it. Each must merge into the marker as it is once it holds the
+      // lock, or the second would replace the first's entry with its own early reading.
+      await audit.admin.query("BEGIN");
+      await audit.admin.query("SELECT pg_advisory_xact_lock($1::integer, $2::integer)", lock);
+      const runs = Promise.all([
+        mark(first.keyId, `${firstPath}.pub`),
+        mark(second.keyId, `${secondPath}.pub`),
+      ]);
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const [{ waiting = 0 } = {}] = await rows<{ waiting: number }>(
+          audit.admin,
+          `SELECT count(*)::int AS waiting FROM pg_locks
+            WHERE locktype = 'advisory' AND classid = $1 AND objid = $2 AND objsubid = 2 AND NOT granted`,
+          lock,
+        );
+        if (waiting === 2) {
+          break;
+        }
+        if (Date.now() > deadline) {
+          throw new Error("The two runs never both waited for the marker's lock.");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await audit.admin.query("COMMIT");
+      const ran = await runs;
+      expect(ran.map((result) => [result.code, result.stderr])).toEqual([
+        [0, ""],
+        [0, ""],
+      ]);
+      const records = await suspectRecords(audit);
+      expect(records).toHaveLength(2);
+      const read = await readSecurityAuditSuspectKeys(audit.directory);
+      expect(read.status).toBe("ok");
+      const keys = read.status === "ok" ? read.file.keys : [];
+      expect(keys.map((key) => key.keyId).sort()).toEqual([first.keyId, second.keyId].sort());
+      expect(keys.map((key) => key.recordId).sort()).toEqual(
+        records.map((record) => record.id).sort(),
+      );
+    } finally {
+      await audit.admin.query("ROLLBACK").catch(() => undefined);
       await audit.close();
     }
   });

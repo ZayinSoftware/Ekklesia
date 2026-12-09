@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import { constants, promises as fs } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { SECURITY_AUDIT_PUBLIC_KEY_FILE } from "../audit/checkpoint-file.js";
@@ -16,6 +14,7 @@ import { recordSecurityAuditSuspectKey } from "../audit/operations.js";
 import { loadSecurityAuditPublicKey } from "../audit/signing-key.js";
 import { loadSuppliedEvidence } from "../audit/supplied-evidence.js";
 import {
+  readSecurityAuditSuspectKeys,
   SECURITY_AUDIT_SUSPECT_KEY_MAX_HELD,
   SECURITY_AUDIT_SUSPECT_KEYS_MAX_KEYS,
   type SecurityAuditSuspectKey,
@@ -48,34 +47,22 @@ import {
  * the key's holder could not have written: the anchors copies in a backup share snapshot taken
  * before *T* (or the offsite copy's version from before *T*), a printed reference, or an export a
  * reviewer kept.
- * Each is read here, its SHA-256 taken, and every checkpoint of the key in it checked against the
- * key's public half. One with a failing signature, or one made at or after *T* (so the file is not
+ * Each is read here once, through one descriptor, and its SHA-256 taken from the very bytes that
+ * were parsed; every checkpoint of the key in it is checked against the key's public half. One with a failing signature, or one made at or after *T* (so the file is not
  * from before *T*, or *T* is wrong), refuses the whole command, recording nothing. Without evidence,
  * none of the key's checkpoints is relied on.
  *
  * It runs **in the audit service**, which alone writes the audit directory: it appends
  * `audit.signing-key.suspect`, and before that commits writes the marker, `suspect-keys.json`, which is
- * what `pnpm audit:verify` and Doctor apply. A record in the database alone counts for nothing. It
+ * what `pnpm audit:verify` and Doctor apply. The marker is read again, merged and replaced under a
+ * lock the record's transaction holds to commit, so overlapping runs never lose an entry. A record in
+ * the database alone counts for nothing. It
  * refuses the key this server signs with: replace the key first. Marking a key again replaces its
  * entry, with the new evidence.
  */
 
 const usage =
   "Usage: pnpm audit:suspect-key -- --key <fingerprint> --from <time> --operator <label> [--evidence <file>…] [--public-key <file>…]";
-
-/** Reads a file without following a symbolic link and returns its SHA-256, in hex. */
-async function digest(path: string): Promise<string> {
-  const handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const hash = createHash("sha256");
-    for await (const chunk of handle.createReadStream({ autoClose: false })) {
-      hash.update(chunk as Buffer);
-    }
-    return hash.digest("hex");
-  } finally {
-    await handle.close().catch(() => undefined);
-  }
-}
 
 /** The key's public half, raw, from the first source here that carries it. */
 function rawPublicKey(
@@ -254,7 +241,12 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     const held = new Map<string, SecurityAuditCheckpoint>();
     const evidence: { label: string; sha256: string; checkpoints: number }[] = [];
     for (const [index, anchor] of supplied.anchors.entries()) {
-      const path = evidencePaths[index] ?? "";
+      // The digest of the very bytes this evidence was parsed from: the path is not read again.
+      const sha256 = supplied.anchorDigests[index];
+      if (sha256 === undefined) {
+        console.error(`${anchor.label} could not be read. Nothing was recorded.`);
+        return 1;
+      }
       if (anchor.file.installationId !== installationId) {
         console.error(`${anchor.label} belongs to another installation. Nothing was recorded.`);
         return 1;
@@ -275,13 +267,6 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
         }
         held.set(securityAuditCheckpointIdentity(checkpoint), checkpoint);
       }
-      let sha256: string;
-      try {
-        sha256 = await digest(path);
-      } catch {
-        console.error(`${anchor.label} could not be read again. Nothing was recorded.`);
-        return 1;
-      }
       evidence.push({ label: anchor.label, sha256, checkpoints: mine.length });
     }
     if (evidence.length > 16) {
@@ -294,37 +279,67 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       );
       return 1;
     }
-    const others = (existing?.keys ?? []).filter((key) => key.keyId !== keyId);
-    if (others.length + 1 > SECURITY_AUDIT_SUSPECT_KEYS_MAX_KEYS) {
-      console.error(
-        `The marker already names ${SECURITY_AUDIT_SUSPECT_KEYS_MAX_KEYS} keys. Nothing was recorded.`,
-      );
+    const tooMany = `The marker already names ${SECURITY_AUDIT_SUSPECT_KEYS_MAX_KEYS} keys. Nothing was recorded.`;
+    if (
+      (existing?.keys ?? []).filter((key) => key.keyId !== keyId).length + 1 >
+      SECURITY_AUDIT_SUSPECT_KEYS_MAX_KEYS
+    ) {
+      console.error(tooMany);
       return 1;
     }
-    const replaced = existing?.keys.find((key) => key.keyId === keyId);
     const heldCheckpoints = [...held.values()].sort(compareSecurityAuditCheckpoints);
-    const recordId = await recordSecurityAuditSuspectKey(pool, {
-      keyId,
-      from,
-      evidence: evidence.length,
-      held: heldCheckpoints.length,
-      operator: { label, systemUser: operatingSystemUser() },
-      // The marker, on this host, before the record commits: if it cannot be written, nothing is.
-      beforeCommit: async (id) => {
-        const entry: SecurityAuditSuspectKey = {
-          keyId,
-          from,
-          recordId: id,
-          markedAt: formatSecurityAuditCheckpointTime(new Date()),
-          evidence,
-          held: heldCheckpoints,
-        };
-        await writeSecurityAuditSuspectKeys(directory, {
-          installationId,
-          keys: [...others, entry],
-        });
-      },
-    });
+    let replaced: SecurityAuditSuspectKey | undefined;
+    let refusal: string | undefined;
+    let recordId: string;
+    try {
+      recordId = await recordSecurityAuditSuspectKey(pool, {
+        keyId,
+        from,
+        evidence: evidence.length,
+        held: heldCheckpoints.length,
+        operator: { label, systemUser: operatingSystemUser() },
+        // The marker, on this host, before the record commits: if it cannot be written, nothing is.
+        // This runs under the marker's lock, held to commit: the marker is read again here, as it
+        // is now, and this key's entry merged into it, so another run's entry is never lost.
+        beforeCommit: async (id) => {
+          const current = await readSecurityAuditSuspectKeys(directory);
+          if (current.status === "unreadable") {
+            refusal = `The audit directory's suspect-key marker cannot be read (${current.code}); writing a new one would lose what it holds. Restore it from the audit directory's backup first. Nothing was recorded.`;
+            throw new Error(refusal);
+          }
+          const marker = current.status === "ok" ? current.file : undefined;
+          if (marker !== undefined && marker.installationId !== installationId) {
+            refusal =
+              "The audit directory's suspect-key marker belongs to another installation. Nothing was recorded.";
+            throw new Error(refusal);
+          }
+          const others = (marker?.keys ?? []).filter((key) => key.keyId !== keyId);
+          if (others.length + 1 > SECURITY_AUDIT_SUSPECT_KEYS_MAX_KEYS) {
+            refusal = tooMany;
+            throw new Error(refusal);
+          }
+          replaced = marker?.keys.find((key) => key.keyId === keyId);
+          const entry: SecurityAuditSuspectKey = {
+            keyId,
+            from,
+            recordId: id,
+            markedAt: formatSecurityAuditCheckpointTime(new Date()),
+            evidence,
+            held: heldCheckpoints,
+          };
+          await writeSecurityAuditSuspectKeys(directory, {
+            installationId,
+            keys: [...others, entry],
+          });
+        },
+      });
+    } catch (error) {
+      if (refusal !== undefined) {
+        console.error(refusal);
+        return 1;
+      }
+      throw error;
+    }
     console.log(
       `Recorded audit.signing-key.suspect ${recordId} for key ${keyId}, suspected exposed from ${from}.`,
     );
