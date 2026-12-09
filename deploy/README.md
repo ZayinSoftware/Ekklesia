@@ -442,8 +442,9 @@ secret.
   this release does not do.
 
 **It never adopts anything.** It refuses a directory, Compose project, volume or network it didn't
-create. It labels everything it creates with the installation's id (`org.ekklesia.install.id`), and
-checks that label on every later run. Several instances can share a host. Each has its own
+create, the backup service's own project (`ekklesia-<instance>_backup`) included. It labels
+everything it creates with the installation's id (`org.ekklesia.install.id`), and checks that label
+on every later run. Several instances can share a host. Each has its own
 PostgreSQL cluster.
 
 **What differs from an installation made by hand:**

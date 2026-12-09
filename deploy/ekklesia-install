@@ -4771,19 +4771,44 @@ resource_install_id() { # resource_install_id <kind> <id>
   esac
 }
 
-# Refuses any Docker resource of the project, or the instance's image tag, that this installation
-# did not create: the installer never adopts.
-refuse_foreign_resources() {
-  local kind id owner resources
-  resources="$(list_project_resources)"
+# backup_project_resources: `kind id` for every container and network of the backup service's own
+# Compose project (backup_project), and for a network with the name Compose gives its network,
+# whoever created it. It declares no volume, and neither `up` nor `down` touches one it doesn't
+# declare. From full listings, like project_resources: a listing that fails makes it fail.
+backup_project_resources() {
+  local listing name
+  name="$(backup_project)"
+  listing="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${name}")" || return 1
+  printf '%s\n' "$listing" | sed '/^$/d; s/^/container /'
+  listing="$(docker network ls --no-trunc --format "{{.ID}}	{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
+  printf '%s\n' "$listing" | PROJECT="$name" awk -F'\t' '
+    $3 == ENVIRON["PROJECT"] || $2 == ENVIRON["PROJECT"] "_backup" { print "network " $1 }'
+}
+
+# refuse_unowned <project> <resources>: stops at the first resource that does not carry this
+# installation's id.
+refuse_unowned() {
+  local kind id owner
   while read -r kind id; do
     [[ -n "$kind" ]] || continue
     # An inspection that fails leaves the owner unknown, which is refused like a foreign one.
     owner="$(resource_install_id "$kind" "$id" 2>/dev/null || true)"
     if [[ -z "$install_id" || "$owner" != "$install_id" ]]; then
-      die "a Docker ${kind} of project ${project} exists that this installation did not create (or Docker could not say who did); the installer never adopts one. Choose another instance name."
+      die "a Docker ${kind} of project ${1} exists that this installation did not create (or Docker could not say who did); the installer never adopts one. Choose another instance name."
     fi
-  done <<<"$resources"
+  done <<<"$2"
+}
+
+# Refuses any Docker resource of the project, or the instance's image tag, that this installation
+# did not create: the installer never adopts. The backup service's project too: `up` would take over
+# a same-named project's containers and network, and discard's `down` would remove them.
+refuse_foreign_resources() {
+  local resources
+  resources="$(list_project_resources)"
+  refuse_unowned "$project" "$resources"
+  resources="$(backup_project_resources)" ||
+    die "Docker could not list project $(backup_project)'s containers or networks; nothing was changed. Is the daemon reachable?"
+  refuse_unowned "$(backup_project)" "$resources"
 }
 
 # A directory an interrupted run was creating before its marker was renamed into place: empty, or

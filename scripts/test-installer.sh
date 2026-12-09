@@ -17,7 +17,8 @@
 # What it proves (ADR 0102 S1's acceptance, and the owner's S1b list):
 #   - refusals before anything is made: unknown or malformed answers, a command not in this release,
 #     Compose older than 2.24 (with a stub CLI reporting each version), a checkout with uncommitted
-#     changes, and a directory or volume the installer did not create (it never adopts one);
+#     changes, and a directory, volume or backup service network the installer did not create (it
+#     never adopts one);
 #   - one instance killed at every step, at the points a step can be interrupted (before it acts, in
 #     the middle of writing a file, after it acted but before it was recorded), and once by its own
 #     process id while Compose starts the services, re-run each time until it reaches Doctor with
@@ -465,12 +466,18 @@ docker volume create "${label[@]}" "ekklesia-${d}_postgres-data" >/dev/null
 installer foreign-volume 1 install --answers "${stage}/answers/d.env"
 expect_output "a foreign volume" "that this installation did not create (or Docker could not say who did); the installer never adopts one"
 docker volume rm "ekklesia-${d}_postgres-data" >/dev/null
+# The backup service's own project too: a network another installation left, as Compose names it.
+docker network create "${label[@]}" --label "com.docker.compose.project=ekklesia-${d}_backup" \
+  "ekklesia-${d}_backup_backup" >/dev/null
+installer foreign-backup-network 1 install --answers "${stage}/answers/d.env"
+expect_output "a foreign backup network" "a Docker network of project ekklesia-${d}_backup exists that this installation did not create"
+docker network rm "ekklesia-${d}_backup_backup" >/dev/null
 hrun mkdir -p "${etc_root}/${d}"
 installer foreign-directory 1 install --answers "${stage}/answers/d.env"
 expect_output "a foreign directory" "was not created by this installation; the installer never adopts a directory"
 nothing_made="$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${d}")"
 [[ -z "$nothing_made" ]] || fail "a refused install started containers."
-pass "a volume and a directory the installer did not create are refused, and nothing is started"
+pass "a volume, a backup service network and a directory the installer did not create are refused, and nothing is started"
 
 # --- Instance A: killed at every step ------------------------------------------------------------
 

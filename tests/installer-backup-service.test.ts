@@ -34,6 +34,14 @@ const SECRET = /[0-9a-f]{64}/g;
 
 /** Docker, stubbed: see the fixture's own comment. */
 const dockerStub = path.join(repositoryRoot, "tests", "fixtures", "backup-service", "docker");
+/** Docker's listings, for the installer's ownership checks: see the fixture's own comment. */
+const dockerListings = path.join(
+  repositoryRoot,
+  "tests",
+  "fixtures",
+  "backup-service",
+  "docker-listings.sh",
+);
 
 class Installation {
   private constructor(readonly work: string) {}
@@ -597,5 +605,71 @@ describe("the backup repositories", () => {
     expect(await installation.lines("order")).toEqual(["down"]);
     expect(await installation.exists("share/_church-server_ekklesia")).toBe(true);
     expect(await installation.exists("share/_church-server-anchors_ekklesia")).toBe(true);
+  });
+});
+
+describe("the backup service's own Compose project", () => {
+  const OTHER = "7d1e9b2c-3a4f-4e5d-9c6b-0a1f2e3d4c5b";
+  const CONTAINERS = "docker-ps-label=com.docker.compose.project=ekklesia-main_backup";
+  const REFUSE = `source ${JSON.stringify(dockerListings)}\nrefuse_foreign_resources && echo NOTHING-REFUSED`;
+
+  async function listing(installation: Installation, files: Record<string, string>) {
+    await rm(path.join(installation.work, "fake"), { recursive: true, force: true });
+    await mkdir(path.join(installation.work, "fake"));
+    for (const [name, content] of Object.entries(files)) {
+      await writeFile(path.join(installation.work, "fake", name), content);
+    }
+  }
+
+  it("is refused when anything of it, or a network with its network's name, is not this installation's", async () => {
+    const installation = await Installation.create();
+    // Nothing there; this installation's own server and network; another instance's backup project.
+    for (const files of [
+      {},
+      {
+        [CONTAINERS]: "c1\n",
+        "docker-owner-c1": INSTALLATION,
+        "docker-networks": "n1\tekklesia-main_backup_backup\tekklesia-main_backup\n",
+        "docker-owner-n1": INSTALLATION,
+      },
+      {
+        "docker-networks": "n2\tekklesia-other_backup_backup\tekklesia-other_backup\n",
+        "docker-owner-n2": OTHER,
+      },
+    ]) {
+      await listing(installation, files);
+      const result = await installation.run(REFUSE);
+      expect(result.code, JSON.stringify(files)).toBe(0);
+      expect(result.output).toContain("NOTHING-REFUSED");
+    }
+    for (const [files, kind] of [
+      // A same-named project of another installation, or of none.
+      [{ [CONTAINERS]: "c1\n", "docker-owner-c1": OTHER }, "container"],
+      [{ [CONTAINERS]: "c1\n" }, "container"],
+      [
+        {
+          "docker-networks": "n1\tekklesia-main_backup_backup\tekklesia-main_backup\n",
+          "docker-owner-n1": OTHER,
+        },
+        "network",
+      ],
+      [{ "docker-networks": "n1\tanother-name\tekklesia-main_backup\n" }, "network"],
+      // Made by hand, with the name Compose would give its network.
+      [{ "docker-networks": "n1\tekklesia-main_backup_backup\t\n" }, "network"],
+    ] as const) {
+      await listing(installation, files);
+      const result = await installation.run(REFUSE);
+      expect(result.code, JSON.stringify(files)).not.toBe(0);
+      expect(result.output).toContain(
+        `a Docker ${kind} of project ekklesia-main_backup exists that this installation did not create (or Docker could not say who did); the installer never adopts one.`,
+      );
+    }
+    // A listing that fails is never read as nothing there.
+    await listing(installation, { [CONTAINERS.replace("docker-ps-", "docker-fail-")]: "" });
+    const failed = await installation.run(REFUSE);
+    expect(failed.code).not.toBe(0);
+    expect(failed.output).toContain(
+      "Docker could not list project ekklesia-main_backup's containers or networks; nothing was changed.",
+    );
   });
 });

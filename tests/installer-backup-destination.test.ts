@@ -889,6 +889,48 @@ describe("discarding an installation with a backup share", () => {
     }
   });
 
+  it("refuses the discard before anything is closed or removed beside a same-named backup project that is not its own", async () => {
+    const listings = path.join(
+      repositoryRoot,
+      "tests",
+      "fixtures",
+      "backup-service",
+      "docker-listings.sh",
+    );
+    // Its own ownership checks, with Docker's listings stubbed, in place of the harness's stub.
+    const discard = `source ${JSON.stringify(listings)}\n${DISCARD.replace("refuse_foreign_resources() { :; }; ", "")}`;
+    expect(discard).not.toContain("refuse_foreign_resources() {");
+    for (const [kind, files] of [
+      [
+        "container",
+        {
+          "docker-ps-label=com.docker.compose.project=ekklesia-main_backup": "c1\n",
+          "docker-owner-c1": "7d1e9b2c-3a4f-4e5d-9c6b-0a1f2e3d4c5b",
+        },
+      ],
+      ["network", { "docker-networks": "n1\tekklesia-main_backup_backup\tekklesia-main_backup\n" }],
+    ] as const) {
+      const installation = await Installation.create();
+      expect((await installation.run(STEP)).code, kind).toBe(0);
+      await rm(path.join(installation.work, "systemctl-calls"));
+      for (const [name, content] of Object.entries(files)) {
+        await installation.fake(name, content);
+      }
+      const mounted = await installation.read("mountinfo");
+      const result = await installation.run(discard);
+      expect(result.code, kind).not.toBe(0);
+      expect(result.output, kind).toContain(
+        `a Docker ${kind} of project ekklesia-main_backup exists that this installation did not create`,
+      );
+      expect(result.output, kind).not.toContain("Discarding instance");
+      // The database, every Docker resource, the backup service, the tunnel and the listener are as
+      // they were, and so is the share's mount.
+      expect(await installation.read("removed"), kind).toBeUndefined();
+      expect(await installation.read("mountinfo"), kind).toBe(mounted);
+      expect(await installation.changes(), kind).toEqual([]);
+    }
+  });
+
   it("removes the database and every Docker resource first, then the backup service and the share's mount, then the directories", async () => {
     const installation = await Installation.create();
     expect((await installation.run(STEP)).code).toBe(0);
