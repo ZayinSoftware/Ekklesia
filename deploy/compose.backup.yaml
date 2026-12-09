@@ -1,0 +1,113 @@
+# The backup service (ADR 0102 §11, §12; slice S6a): restic's REST server, in a Compose project of its
+# own (`ekklesia-<instance>_backup`), so upgrading or restoring Ekklesia never touches it. The
+# installer runs it; it is not part of the reference deployment's base project (compose.yaml).
+#
+# `rest-server` stores the repositories on the backup share the host mounts with SMB 3 encryption
+# required (deploy/README.md, "The backup destination"): `EKKLESIA_BACKUP_DATA_DIR` is a directory on
+# that share, never created by Compose. Every start goes through the gate in its entrypoint first,
+# whoever starts it (the installer, Docker's restart policy, a reboot): the server runs only when this
+# container's own mount table shows `/data` on the share `EKKLESIA_BACKUP_SHARE`, mounted over SMB 3
+# with `seal`. With the share missing, replaced, or mounted without encryption, or a directory on the
+# host's own disk in its place, it exits (status 78) and writes nothing. It is append-only for every user, each user reaches only its own
+# path (`--private-repos`), passwords are bcrypt, and it speaks TLS 1.3 with a certificate from the
+# backup service's own CA. It publishes no port: it is reachable only on its internal network, from
+# the one-shot `restic` clients the installer and the backup job run there.
+#
+# `restic` is that client, never a running service (`--profile client`, `compose run --rm`): each run
+# is given only the credentials it needs, as files, by the run itself (`--volume`). Its repository
+# URL, which holds the REST user's password, comes from RESTIC_REPOSITORY_FILE and its key from
+# RESTIC_PASSWORD_FILE, so no credential is ever an argument or an environment variable.
+
+name: ekklesia-backup
+
+x-backup-hardening: &backup-hardening
+  init: true
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  deploy:
+    resources:
+      limits:
+        cpus: "0.5"
+        memory: 256M
+
+services:
+  rest-server:
+    <<: *backup-hardening
+    image: restic/rest-server:0.15.0@sha256:5922067eb6f1ed8a632bc56101677ab4968a3b88a28806423e95ebb5eeecdebb
+    environment:
+      EKKLESIA_BACKUP_SHARE: ${EKKLESIA_BACKUP_SHARE:?the backup share's address}
+    entrypoint:
+      - /bin/sh
+      - -euc
+      - |
+        mounted="$$(awk '$$5 == "/data" { for (i = 7; i <= NF; i++) if ($$i == "-") break; m = $$(i + 1) " " $$(i + 2) " " $$(i + 3) } END { print m }' /proc/self/mountinfo)"
+        fstype="$${mounted%% *}"
+        rest="$${mounted#* }"
+        source="$$(printf '%s' "$${rest%% *}" | tr 'A-Z' 'a-z')"
+        options=",$${rest#* },"
+        share="$$(printf '%s' "$${EKKLESIA_BACKUP_SHARE:-}" | tr 'A-Z' 'a-z')"
+        case "$$fstype" in cifs | smb3) ;; *) fstype="" ;; esac
+        case "$$options" in *,seal,*) ;; *) fstype="" ;; esac
+        case "$$options" in *,vers=3,* | *,vers=3.*) ;; *) fstype="" ;; esac
+        if [ -z "$$fstype" ] || [ -z "$$share" ] || [ "$$source" != "$$share" ]; then
+          echo "The backup service did not start: /data is not the backup share mounted over SMB 3 with encryption required by the client." >&2
+          exit 78
+        fi
+        exec rest-server "$$@"
+      - rest-server
+    command:
+      - --path=/data
+      - --htpasswd-file=/config/htpasswd
+      - --append-only
+      - --private-repos
+      - --tls
+      - --tls-cert=/config/tls/server.crt
+      - --tls-key=/config/tls/server.key
+      - --tls-min-ver=1.3
+      - --listen=:8000
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${EKKLESIA_BACKUP_DATA_DIR:?the backup share's directory}
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EKKLESIA_BACKUP_CONFIG_DIR:?the backup service's configuration}/service
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      backup:
+        aliases:
+          - backup
+
+  restic:
+    <<: *backup-hardening
+    image: restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+    profiles:
+      - client
+    environment:
+      RESTIC_CACERT: /ca/ca.crt
+      RESTIC_REPOSITORY_FILE: /credentials/repository
+      RESTIC_PASSWORD_FILE: /credentials/key
+      RESTIC_CACHE_DIR: /tmp/restic-cache
+    tmpfs:
+      - /tmp
+    volumes:
+      - type: bind
+        source: ${EKKLESIA_BACKUP_CONFIG_DIR:?the backup service's configuration}/ca/ca.crt
+        target: /ca/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - backup
+
+networks:
+  backup:
+    internal: true

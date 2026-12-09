@@ -20,10 +20,20 @@
 #   4. nothing the installation did not make is taken over: a share mounted by hand where the
 #      instance's share belongs is refused and left mounted, and a unit by the instance's unit name
 #      that the installation did not write is refused, and left as it is by BACKUP_SHARE=later and
-#      by a discard's removal.
+#      by a discard's removal;
+#   5. the backup service runs on that share, from the pinned images: TLS from its own CA (a client
+#      given another CA is refused), append-only (a snapshot cannot be forgotten), each REST user
+#      confined to its own repository, on an internal network with no published port; the data and
+#      anchors repositories are made there and recorded once; a re-run verifies them again without
+#      restarting the server; every start of the server, as Docker's restart policy or a reboot makes
+#      it, goes through its gate, which refuses the host's own disk where the share belongs and a
+#      share mounted without `seal`; another installation that names the same computer is refused
+#      and leaves them untouched; and removing the service and the mount leaves the repositories on
+#      the share.
 #
-# Needs: Docker (it builds a small image and runs two containers, and removes them), systemd,
-# mount.cifs (cifs-utils), and a kernel with the cifs file system.
+# Needs: Docker (it builds a small image, runs two containers and the backup service's, pulls the
+# pinned images, and removes them), systemd, mount.cifs (cifs-utils), and a kernel with the cifs file
+# system.
 
 set -Eeuo pipefail
 export LC_ALL=C
@@ -52,7 +62,12 @@ grep -qw cifs /proc/filesystems || fail "this kernel has no cifs file system."
 work="$(mktemp -d /var/tmp/ekklesia-backup-share.XXXXXX)"
 servers=(ekklesia-test-share-sealed ekklesia-test-share-plain)
 cleanup() {
-  local unit
+  local unit project
+  # The backup service's containers hold the share's mounts: they go first.
+  for project in ekklesia-service_backup ekklesia-other_backup; do
+    docker ps --all --quiet --filter "label=com.docker.compose.project=${project}" | xargs -r docker rm -f >/dev/null 2>&1 || true
+    docker network rm "${project}_backup" >/dev/null 2>&1 || true
+  done
   for unit in /etc/systemd/system/*ekklesia\\x2dbackup\\x2dshare*.mount; do
     [[ -f "$unit" ]] || continue
     systemctl disable --now --quiet "$(basename -- "$unit")" 2>/dev/null || true
@@ -108,10 +123,13 @@ installer() {
     etc_root="$work/etc"; state_root="$work/ekklesia-backup-share"
     etc_directory="$etc_root/$instance"; state_directory="$state_root/$instance"
     scripts_directory="$(dirname -- "$5")/scripts"
+    checkout="$(cd -- "$(dirname -- "$5")/.." && pwd)"
     mkdir -p "$etc_directory" "$state_directory"
-    operator_input=0
+    # A descriptor of its own, as the installer has: its docker wrapper closes it.
+    exec {operator_input}</dev/null
     answers[BACKUP_SHARE]="$4"
     answers[BACKUP_SHARE_CREDENTIALS]="$work/share.credentials"
+    [[ "$4" == later ]] || answers[BACKUP_COMPUTER]="${computer:-church-server}"
     eval "$6"' bash "$work/installer.sh" "$work" "$1" "$2" "$installer" "$3"
 }
 
@@ -200,3 +218,119 @@ installer stranger later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later fai
 rm -f -- "/etc/systemd/system/$stranger_unit"
 systemctl daemon-reload
 pass "a share mounted by hand where the instance's belongs is refused and left mounted, and a unit the installation did not write is refused, kept by later and by a discard's removal"
+
+# 5. The backup service on the encrypted share, from the pinned images.
+steps="act_backup_destination && verify_backup_destination && act_backup_service && verify_backup_service && act_backup_repositories && verify_backup_repositories"
+output="$(installer service //127.0.0.1/backups "$steps" 2>&1)" || fail "the backup service and its repositories were not made: ${output}"
+server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
+[[ -n "$server" && "$server" != *$'\n'* ]] || fail "the backup service is not running."
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}} {{json .NetworkSettings.Ports}}' "$server")" =~ ^(\{\}|null)\ (\{\}|null|\{\"8000/tcp\":null\})$ ]] ||
+  fail "the backup service publishes a port."
+[[ "$(docker network inspect --format '{{.Internal}}' ekklesia-service_backup_backup)" == true ]] ||
+  fail "the backup service's network is not internal."
+for repository in church-server/ekklesia church-server-anchors/ekklesia; do
+  docker exec "${servers[0]}" test -f "/srv/backups/ekklesia-backups/${repository}/config" ||
+    fail "the ${repository} repository is not on the share's server."
+done
+recorded="$(cat "$work/etc/service/backup/repositories")"
+[[ "$recorded" =~ ^computer=church-server$'\n'data=[0-9a-f]{64}$'\n'anchors=[0-9a-f]{64}$ ]] ||
+  fail "the repositories were not recorded: ${recorded}"
+pass "the backup service runs on the encrypted share with no published port, on an internal network, and the data and anchors repositories are made there and recorded"
+
+# What the unattended credentials may do: back up, and read, never forget.
+printf 'a backup through the service\n' |
+  installer service //127.0.0.1/backups 'restic_run data backup --quiet --stdin --stdin-filename proof' >/dev/null 2>&1 ||
+  fail "a backup could not be made with the unattended credentials."
+snapshots() { installer service //127.0.0.1/backups 'restic_run data snapshots --json --quiet' 2>/dev/null | jq length; }
+[[ "$(snapshots)" == 1 ]] || fail "the backup is not in the repository."
+snapshot="$(installer service //127.0.0.1/backups 'restic_run data snapshots --json --quiet' 2>/dev/null | jq -r '.[0].id')"
+output="$(installer service //127.0.0.1/backups "restic_run data forget ${snapshot}" 2>&1)" || true
+[[ "$(snapshots)" == 1 ]] || fail "forgetting a snapshot through the append-only service removed it."
+[[ "$output" == *403* || "$output" == *Forbidden* ]] || fail "the refusal is not the service's: ${output}"
+pass "the unattended credentials back up and read, and forgetting a snapshot is refused by the append-only service"
+
+# Each REST user reaches its own repository alone, and only a client trusting the service's CA connects.
+# restic retries a refused connection for minutes: the time limit inside its container ends it.
+client() {
+  installer service //127.0.0.1/backups "backup_compose --profile client run --rm --no-deps -T $1 --volume \"$2:/credentials:ro\" --entrypoint timeout restic 30 restic --no-cache cat config" 2>&1
+}
+probe="$work/probe-credentials"
+mkdir -m 700 "$probe"
+data_credentials="$work/etc/service/backup/credentials/data"
+sed 's#/church-server/ekklesia/$#/church-server-anchors/ekklesia/#' "$data_credentials/repository" >"$probe/repository"
+cp "$data_credentials/key" "$probe/key"
+output="$(client "" "$probe")" && fail "the data repository's REST user reached the anchors repository."
+[[ "$output" == *401* ]] || fail "the anchors repository was refused for another reason: ${output}"
+cp "$data_credentials/repository" "$probe/repository"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$probe/other.key" -out "$probe/other.crt" \
+  -days 1 -subj "/CN=Another CA" 2>/dev/null
+output="$(client "-e RESTIC_CACERT=/credentials/other.crt" "$probe")" && fail "a client that trusts another CA connected."
+[[ "$output" == *certificate* || "$output" == *x509* ]] || fail "the other CA's client was refused for another reason: ${output}"
+output="$(client "" "$probe")" || fail "the data repository's own credentials were refused: ${output}"
+pass "each REST user reaches only its own repository, and a client trusting another CA is refused"
+
+# A re-run verifies everything again without restarting the server or making anything new.
+installer service //127.0.0.1/backups "$steps" >/dev/null 2>&1 || fail "a re-run did not verify the service and repositories again."
+[[ "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)" == "$server" ]] ||
+  fail "a re-run restarted the backup service."
+[[ "$(cat "$work/etc/service/backup/repositories")" == "$recorded" ]] || fail "a re-run changed the recorded repositories."
+pass "a re-run verifies the service and the repositories again without restarting the server"
+
+# The server's gate, on every start however it is started: with the share gone and the host's own
+# disk in its place, or a share mounted without seal, the server exits and writes nothing there.
+service_point="$work/ekklesia-backup-share/.backup/service"
+service_unit="$(installer service //127.0.0.1/backups 'recorded_backup unit')"
+gate_refuses() {
+  local waited=0
+  docker start "$server" >/dev/null 2>&1 || true
+  until [[ "$(docker inspect --format '{{.State.ExitCode}}' "$server")" == 78 ]]; do
+    ((waited++ < 60)) || fail "$1"
+    sleep 0.5
+  done
+  docker stop "$server" >/dev/null
+  [[ "$(docker logs "$server" 2>&1)" == *"/data is not the backup share mounted over SMB 3 with encryption required by the client"* ]] ||
+    fail "the server stopped for another reason than its gate."
+}
+docker stop "$server" >/dev/null
+systemctl stop "$service_unit"
+! findmnt -rn --mountpoint "$service_point" >/dev/null || fail "the share is still mounted."
+mkdir "$service_point/ekklesia-backups"
+gate_refuses "the server started on the host's own disk where the share belongs."
+[[ -z "$(ls -A "$service_point/ekklesia-backups")" ]] || fail "the server wrote to the host's own disk."
+rmdir "$service_point/ekklesia-backups"
+mount -t cifs //127.0.0.2/backups "$service_point" -o "credentials=$work/share.credentials,vers=3.1.1"
+mkdir -p "$service_point/ekklesia-backups"
+gate_refuses "the server started on a share mounted without seal."
+umount "$service_point"
+systemctl start "$service_unit"
+docker start "$server" >/dev/null
+waited=0
+until installer service //127.0.0.1/backups 'restic_reaches data' >/dev/null 2>&1; do
+  ((waited++ < 30)) || fail "the server did not start again on the encrypted share."
+  sleep 1
+done
+[[ "$(snapshots)" == 1 ]] || fail "the repository changed while the server was refused."
+pass "every start of the server goes through its gate: the host's own disk and a share mounted without seal are refused, and it starts again on the encrypted share"
+
+# Another installation naming the same computer: refused, and the repositories are as they were.
+config="$(docker exec "${servers[0]}" sha256sum /srv/backups/ekklesia-backups/church-server/ekklesia/config)"
+if output="$(computer=church-server installer other //127.0.0.1/backups "$steps" 2>&1)"; then
+  fail "another installation took over this one's repositories."
+fi
+[[ "$output" == *"already holds a repository at /church-server/ekklesia that this installation's key doesn't open"* ]] ||
+  fail "the other installation was refused for another reason: ${output}"
+[[ ! -e "$work/etc/other/backup/repositories" ]] || fail "the other installation recorded repositories it cannot open."
+[[ "$(docker exec "${servers[0]}" sha256sum /srv/backups/ekklesia-backups/church-server/ekklesia/config)" == "$config" &&
+  "$(snapshots)" == 1 ]] || fail "the other installation changed this one's repository."
+pass "another installation that names the same computer is refused, records nothing and leaves the repositories untouched"
+
+# Removing the service and the mount leaves the repositories on the share.
+for instance in other service; do
+  installer "$instance" //127.0.0.1/backups 'remove_backup_service && remove_backup_mount "$(recorded_backup unit)"' >/dev/null 2>&1 ||
+    fail "instance ${instance}'s backup service or mount could not be removed."
+done
+[[ -z "$(docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-service_backup)" ]] ||
+  fail "the backup service's containers remain."
+docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server/ekklesia/config ||
+  fail "removing the service changed the share's repositories."
+pass "removing the backup service and the mount leaves the repositories on the share"

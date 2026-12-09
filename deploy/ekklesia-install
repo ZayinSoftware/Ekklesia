@@ -98,7 +98,8 @@ readonly MARKER_NAME=".ekklesia-installation"
 # nothing. `publish` is last: nothing is exposed before Doctor's required checks pass and the initial
 # owner exists.
 readonly STEPS=(directories image modules tls secrets audit-key compose data-services cluster-isolation
-  provision migrations superuser-password services ingress tunnel backup-destination doctor owner publish)
+  provision migrations superuser-password services ingress tunnel backup-destination backup-service
+  backup-repositories doctor owner publish)
 # The checks ADR 0102 §6 requires before an install reports success.
 readonly DOCTOR_GATE="database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker"
 
@@ -292,7 +293,7 @@ answer_known() {
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER") return 0 ;;
   MODULE_[1-9]) return 0 ;;
-  BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS) return 0 ;;
+  BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS | BACKUP_COMPUTER) return 0 ;;
   esac
   local entry service
   for entry in "${DEFAULT_LIMITS[@]}"; do
@@ -479,6 +480,12 @@ valid_answer() {
   BACKUP_SHARE)
     [[ "$value" == later ]] || valid_backup_share "$value" || {
       echo "BACKUP_SHARE must be later, or an SMB share such as //nas.example.org/backups, without credentials or options."
+      return 1
+    }
+    ;;
+  BACKUP_COMPUTER)
+    valid_backup_computer "$value" || {
+      echo "BACKUP_COMPUTER must be 1 to 40 lower-case letters, digits and single hyphens, starting with a letter, and not ending in -anchors or -keys: this computer's name in the backup repositories' paths."
       return 1
     }
     ;;
@@ -709,7 +716,7 @@ resolve_network_answers() {
     [[ -z "${answers[PROXY_GROUP]+set}" ]] || die "PROXY_GROUP is only for PROXY=other."
     [[ -z "${answers[PROXY_PORTS]+set}" ]] || die "PROXY_PORTS is only for PROXY=other."
     resolve_tunnel_token
-    require_local_docker tunnel 0
+    require_local_docker PROXY=tunnel 0
     add_ingress_overlay
   else
     [[ -z "${answers[PROXY_GROUP]+set}" ]] || die "PROXY_GROUP is only for PROXY=other."
@@ -728,19 +735,20 @@ resolve_network_answers() {
 # back through a bind mount with the same content, owner and group. A remote daemon, or one remapping
 # ids, is refused before anything is made.
 #
-# PROXY=tunnel needs it too (require_local_docker tunnel 0): its guard binds the installation to this
+# PROXY=tunnel needs it too (require_local_docker PROXY=tunnel 0): its guard binds the installation to this
 # host (ADR 0109 §7) through this host's own files, and its state is read by uid 0 in its containers.
 require_local_docker() {
-  local why path="${1:-other}" group="${2:-$routing_gid}"
+  local why what="${1:-PROXY=other}" gid="${2:-$routing_gid}"
+  (($# < 2)) || shift 2
   pinned_postgres_image >/dev/null || die "compose.yaml names no single pinned PostgreSQL image."
-  probe_docker_locality missing "$group"
+  probe_docker_locality missing "$gid" "$@"
   case "${docker_kernel}/${docker_view}" in
   this-host/same) return 0 ;;
   elsewhere/*) why="it runs on another kernel (a remote daemon)" ;;
   this-host/other) why="a file this run wrote did not read back the same through a bind mount (a daemon remapping ids, or seeing other files)" ;;
   *) why="that could not be shown (the probe could not be written, or its container did not run)" ;;
   esac
-  die "PROXY=${path} needs the Docker daemon on this host, with this host's user and group ids: ${why}. Nothing was changed."
+  die "${what} needs the Docker daemon on this host, with this host's user and group ids: ${why}. Nothing was changed."
 }
 
 # resolve_proxy_ports: PROXY_PORTS, the ports the operator's proxy listens on besides 80 and 443, for
@@ -4763,19 +4771,44 @@ resource_install_id() { # resource_install_id <kind> <id>
   esac
 }
 
-# Refuses any Docker resource of the project, or the instance's image tag, that this installation
-# did not create: the installer never adopts.
-refuse_foreign_resources() {
-  local kind id owner resources
-  resources="$(list_project_resources)"
+# backup_project_resources: `kind id` for every container and network of the backup service's own
+# Compose project (backup_project), and for a network with the name Compose gives its network,
+# whoever created it. It declares no volume, and neither `up` nor `down` touches one it doesn't
+# declare. From full listings, like project_resources: a listing that fails makes it fail.
+backup_project_resources() {
+  local listing name
+  name="$(backup_project)"
+  listing="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${name}")" || return 1
+  printf '%s\n' "$listing" | sed '/^$/d; s/^/container /'
+  listing="$(docker network ls --no-trunc --format "{{.ID}}	{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
+  printf '%s\n' "$listing" | PROJECT="$name" awk -F'\t' '
+    $3 == ENVIRON["PROJECT"] || $2 == ENVIRON["PROJECT"] "_backup" { print "network " $1 }'
+}
+
+# refuse_unowned <project> <resources>: stops at the first resource that does not carry this
+# installation's id.
+refuse_unowned() {
+  local kind id owner
   while read -r kind id; do
     [[ -n "$kind" ]] || continue
     # An inspection that fails leaves the owner unknown, which is refused like a foreign one.
     owner="$(resource_install_id "$kind" "$id" 2>/dev/null || true)"
     if [[ -z "$install_id" || "$owner" != "$install_id" ]]; then
-      die "a Docker ${kind} of project ${project} exists that this installation did not create (or Docker could not say who did); the installer never adopts one. Choose another instance name."
+      die "a Docker ${kind} of project ${1} exists that this installation did not create (or Docker could not say who did); the installer never adopts one. Choose another instance name."
     fi
-  done <<<"$resources"
+  done <<<"$2"
+}
+
+# Refuses any Docker resource of the project, or the instance's image tag, that this installation
+# did not create: the installer never adopts. The backup service's project too: `up` would take over
+# a same-named project's containers and network, and discard's `down` would remove them.
+refuse_foreign_resources() {
+  local resources
+  resources="$(list_project_resources)"
+  refuse_unowned "$project" "$resources"
+  resources="$(backup_project_resources)" ||
+    die "Docker could not list project $(backup_project)'s containers or networks; nothing was changed. Is the daemon reachable?"
+  refuse_unowned "$(backup_project)" "$resources"
 }
 
 # A directory an interrupted run was creating before its marker was renamed into place: empty, or
@@ -8442,9 +8475,20 @@ resolve_backup_answers() {
     answers[BACKUP_SHARE]="$recorded"
   else
     answer BACKUP_SHARE "" later
-    [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
+    if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+      [[ -z "${answers[BACKUP_COMPUTER]+set}" ]] || die "BACKUP_COMPUTER is only for a backup share."
+      return 0
+    fi
     answer BACKUP_SHARE_CREDENTIALS "The share account's credentials file"
     check_share_credentials "${answers[BACKUP_SHARE_CREDENTIALS]}"
+  fi
+  recorded="$(recorded_repository computer)"
+  if [[ -n "$recorded" ]]; then
+    [[ -z "${answers[BACKUP_COMPUTER]+set}" || "${answers[BACKUP_COMPUTER]}" == "$recorded" ]] ||
+      die "BACKUP_COMPUTER differs from the name this installation's backup repositories were made under; an install run never changes it."
+    answers[BACKUP_COMPUTER]="$recorded"
+  else
+    answer BACKUP_COMPUTER "This computer's name in the backup repositories' paths (for example: church-server)"
   fi
   for command in systemctl systemd-escape mount.cifs; do
     command -v "$command" >/dev/null 2>&1 ||
@@ -8827,8 +8871,14 @@ backup_section() {
     return 0
   fi
   printf '{"destination":"share",'
-  [[ "${1-}" != record ]] ||
+  if [[ "${1-}" == record ]]; then
     printf '"share":%s,"mountUnit":%s,' "$(json_text "$(recorded_backup share)")" "$(json_text "$(recorded_backup unit)")"
+    if [[ -n "$(recorded_repository computer)" ]]; then
+      printf '"computer":%s,"repositories":[' "$(json_text "$(recorded_repository computer)")"
+      printf '{"name":"data","path":%s,"id":%s},' "$(json_text "$(backup_repository_path data)")" "$(json_text "$(recorded_repository data)")"
+      printf '{"name":"anchors","path":%s,"id":%s}],' "$(json_text "$(backup_repository_path anchors)")" "$(json_text "$(recorded_repository anchors)")"
+    fi
+  fi
   [[ ! -f "$(backup_transport_file)" ]] || read -r checked transport <"$(backup_transport_file)" || true
   if [[ "$checked" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ &&
     "$transport" =~ ^(encrypted|not-encrypted|not-mounted)$ ]]; then
@@ -8916,6 +8966,415 @@ backup_storage_status() {
     esac
   done
   say "  The storage's protections are the operator's (ADR 0103): recorded here, never checked."
+  backup_service_status
+}
+
+# --- Steps: backup-service, backup-repositories (ADR 0102 §11, §12; slice S6a) ---------------------
+# The backup service is restic's REST server (deploy/compose.backup.yaml) in a Compose project of its
+# own, `ekklesia-<instance>_backup` (an instance name has no `_`, so it is never another instance's
+# project), storing its repositories on the share: append-only, private repositories, bcrypt
+# passwords, TLS from its own CA, and no published port. Two repositories are made with the unattended
+# credentials, each with its own REST user and key (ADR 0102 §12): `/<computer>/ekklesia` for the
+# data backups (key U) and `/<computer>-anchors/ekklesia` for the anchors (key U′). The recovery keys,
+# the keys repository and the recovery records are attended, and come next.
+#
+# BACKUP_COMPUTER names this computer in those paths. It is recorded with the repositories, and no run
+# changes it afterwards. A repository already on the share that this installation's key doesn't open
+# is never touched: another computer's, or one whose credentials were lost.
+
+readonly BACKUP_REPOSITORIES=(data anchors)
+readonly BACKUP_SERVICE_SECONDS=60
+# How long a check waits for the service before it counts as unreachable.
+readonly BACKUP_REACH_SECONDS=60
+readonly BACKUP_CERTIFICATE_DAYS=825
+# Reissued when it has less than this left (30 days).
+readonly BACKUP_CERTIFICATE_RENEW_SECONDS=2592000
+readonly BACKUP_BCRYPT_COST=10
+readonly BACKUP_CONFIGURATION_LABEL="org.ekklesia.backup.configuration"
+
+backup_project() { printf '%s_backup' "$project"; }
+# On the share, never created by Compose: with the share unmounted, the service cannot start.
+backup_data_directory() { printf '%s/ekklesia-backups' "$(backup_mount_point)"; }
+backup_repositories_file() { printf '%s/repositories' "$(backup_directory)"; }
+recorded_repository() { marker_get "$(backup_repositories_file)" "$1"; }
+backup_credentials() { printf '%s/credentials/%s' "$(backup_directory)" "$1"; }
+
+# backup_rest_user <repository>: its REST user, which is also the first part of its path.
+backup_rest_user() {
+  case "$1" in
+  data) printf '%s' "$(backup_computer)" ;;
+  anchors) printf '%s-anchors' "$(backup_computer)" ;;
+  esac
+}
+backup_repository_path() { printf '/%s/ekklesia' "$(backup_rest_user "$1")"; }
+
+# backup_computer: the recorded name, or BACKUP_COMPUTER's.
+backup_computer() {
+  local recorded
+  recorded="$(recorded_repository computer)"
+  printf '%s' "${recorded:-${answers[BACKUP_COMPUTER]-}}"
+}
+
+valid_backup_computer() {
+  [[ "$1" =~ ^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$ && "$1" != *--* && "$1" != *-anchors && "$1" != *-keys ]]
+}
+
+backup_compose() {
+  docker compose --project-name "$(backup_project)" --project-directory "$(backup_directory)/compose" \
+    --env-file "$(backup_directory)/compose.env" --file "$(backup_directory)/compose/compose.backup.yaml" \
+    --file "$(backup_directory)/resources.yaml" "$@"
+}
+
+backup_compose_env_content() {
+  printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
+  printf 'EKKLESIA_BACKUP_DATA_DIR=%s\nEKKLESIA_BACKUP_CONFIG_DIR=%s\n' "$(backup_data_directory)" "$(backup_directory)"
+  # The share the server's gate requires at /data, on every start.
+  printf 'EKKLESIA_BACKUP_SHARE=%s\n' "${answers[BACKUP_SHARE]}"
+}
+
+# backup_service_configuration: a digest of what the server reads only as it starts (its certificate,
+# its key, its password file). As a label on its container, a change makes Compose start it again.
+backup_service_configuration() {
+  cat -- "$(backup_directory)/service/htpasswd" "$(backup_directory)/service/tls/server.crt" \
+    "$(backup_directory)/service/tls/server.key" 2>/dev/null | digest_of
+}
+
+# The installation's labels on everything of the backup project, as resources.yaml puts them on the
+# base project's, and the server's configuration digest on the server.
+backup_resources_content() {
+  local labels service
+  labels="      ${ID_LABEL}: \"${install_id}\"
+      ${INSTANCE_LABEL}: \"${instance}\""
+  printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
+  printf 'services:\n'
+  for service in rest-server restic; do
+    printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
+    [[ "$service" != rest-server ]] ||
+      printf '      %s: "%s"\n' "$BACKUP_CONFIGURATION_LABEL" "$(backup_service_configuration)"
+  done
+  printf 'networks:\n  backup:\n    labels:\n%s\n' "$labels"
+}
+
+# restic_run [--within <seconds>] <repository> <restic arguments...>: a one-shot client on the backup
+# network, given that repository's credentials alone, read-only. restic retries a failed connection
+# (TLS refused, service away) for many minutes; --within ends it sooner, inside its container, so
+# Compose still removes it.
+restic_run() {
+  local repository within="" limit=()
+  if [[ "$1" == --within ]]; then
+    within="$2"
+    limit=(--entrypoint timeout)
+    shift 2
+  fi
+  repository="$1"
+  shift
+  backup_compose --profile client run --rm --no-deps -T \
+    --volume "$(backup_credentials "$repository"):/credentials:ro" "${limit[@]}" restic \
+    ${within:+"$within" restic} --no-cache "$@"
+}
+
+# new_secret: 64 hex characters from OpenSSL's generator.
+new_secret() { openssl rand -hex 32; }
+
+# ensure_backup_credentials <repository>: its REST user's password, in the repository URL, and its
+# unattended key, each generated once, in root-only files. Once the repository is recorded, they are
+# never generated again: new ones would open nothing.
+ensure_backup_credentials() {
+  local repository="$1" directory user htpasswd
+  directory="$(backup_credentials "$repository")"
+  user="$(backup_rest_user "$repository")"
+  if [[ -f "$directory/repository" && -f "$directory/key" ]]; then
+    return 0
+  fi
+  [[ -z "$(recorded_repository "$repository")" ]] ||
+    die "the ${repository} repository's credentials (${directory}) are gone; new ones would open nothing. Restore them from a backup of this host's configuration, or read the repository with its recovery key."
+  ensure_directory 700 root:root "$(backup_directory)/credentials"
+  ensure_directory 700 root:root "$directory"
+  printf 'rest:https://%s:%s@backup:8000%s/\n' "$user" "$(new_secret)" "$(backup_repository_path "$repository")" |
+    write_file "$directory/repository" 600 root:root
+  new_secret | write_file "$directory/key" 600 root:root
+  # An entry left from credentials an interrupted run made would refuse the new password.
+  htpasswd="$(backup_directory)/service/htpasswd"
+  if [[ -f "$htpasswd" ]] && grep -q -- "^${user}:" "$htpasswd"; then
+    write_if_changed "$htpasswd" 600 root:root "$(grep -v -- "^${user}:" "$htpasswd" || true)"
+  fi
+}
+
+# backup_rest_password <repository>: the password in its repository URL. Never printed by the caller.
+backup_rest_password() {
+  local url
+  url="$(cat -- "$(backup_credentials "$1")/repository")"
+  url="${url#rest:https://*:}"
+  printf '%s' "${url%%@*}"
+}
+
+# same_public_key <certificate> <key>: the key is the certificate's.
+same_public_key() {
+  local certified held
+  certified="$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null)" &&
+    held="$(openssl pkey -pubout -in "$2" 2>/dev/null)" && [[ -n "$certified" && "$certified" == "$held" ]]
+}
+
+# backup_ca_valid: the backup service's CA certificate and key are there, and are one pair.
+backup_ca_valid() {
+  local ca
+  ca="$(backup_directory)/ca"
+  [[ -f "$ca/ca.key" && -f "$ca/ca.crt" ]] && same_public_key "$ca/ca.crt" "$ca/ca.key"
+}
+
+# backup_tls_valid: the server's certificate is from the backup service's CA, names `backup` and
+# nothing else, is not yet due to be issued again, and its key is the one beside it.
+backup_tls_valid() {
+  local tls names
+  tls="$(backup_directory)/service/tls"
+  [[ -f "$tls/server.crt" && -f "$tls/server.key" ]] &&
+    openssl verify -CAfile "$(backup_directory)/ca/ca.crt" "$tls/server.crt" >/dev/null 2>&1 &&
+    openssl x509 -checkend "$BACKUP_CERTIFICATE_RENEW_SECONDS" -noout -in "$tls/server.crt" >/dev/null 2>&1 &&
+    same_public_key "$tls/server.crt" "$tls/server.key" &&
+    names="$(openssl x509 -noout -ext subjectAltName -in "$tls/server.crt" 2>/dev/null | sed 1d | tr -d '[:space:]')" &&
+    [[ "$names" == DNS:backup ]]
+}
+
+# ensure_backup_tls: the backup service's own CA, and its server certificate for `backup`, issued
+# again when it nears its end. The CA's key stays in the configuration directory; only the certificate
+# reaches the clients, and only the server's own key the server. Each pair is written key first, and
+# a pair that is not one (a run interrupted between the two, or anything else) is made again whole,
+# so an interrupted run always converges. This CA is the backup service's alone, apart from the
+# installation's own (ADR 0102 §12).
+ensure_backup_tls() {
+  local ca tls work
+  ca="$(backup_directory)/ca"
+  tls="$(backup_directory)/service/tls"
+  ensure_directory 700 root:root "$ca"
+  ensure_directory 700 root:root "$(backup_directory)/service"
+  ensure_directory 700 root:root "$tls"
+  if ! backup_ca_valid; then
+    work="$(mktemp -d "$(backup_directory)/.ca.XXXXXX")"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$work/ca.key" \
+      -out "$work/ca.crt" -days 3650 -subj "/CN=Ekklesia ${instance} backup service CA" \
+      -addext basicConstraints=critical,CA:TRUE,pathlen:0 -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null ||
+      die "the backup service's CA could not be made."
+    write_file "$ca/ca.key" 600 root:root <"$work/ca.key"
+    write_file "$ca/ca.crt" 644 root:root <"$work/ca.crt"
+    rm -rf -- "${work:?}"
+    rm -f -- "$tls/server.crt"
+  fi
+  backup_tls_valid && return 0
+  work="$(mktemp -d "$(backup_directory)/.tls.XXXXXX")"
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$work/server.key" \
+    -out "$work/server.csr" -subj "/CN=backup" 2>/dev/null &&
+    printf 'subjectAltName=DNS:backup\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature\n' >"$work/extensions" &&
+    openssl x509 -req -in "$work/server.csr" -CA "$ca/ca.crt" -CAkey "$ca/ca.key" -set_serial "0x$(openssl rand -hex 16)" \
+      -out "$work/server.crt" -days "$BACKUP_CERTIFICATE_DAYS" -extfile "$work/extensions" 2>/dev/null ||
+    die "the backup service's certificate could not be made."
+  write_file "$tls/server.key" 600 root:root <"$work/server.key"
+  write_file "$tls/server.crt" 644 root:root <"$work/server.crt"
+  rm -rf -- "${work:?}"
+  backup_tls_valid || die "the backup service's certificate could not be made."
+}
+
+# ensure_backup_htpasswd: a bcrypt entry for each unattended REST user, made with the server image's
+# own htpasswd from the password on its standard input. An entry is made once; the service's check
+# (restic_reaches) shows it still matches.
+ensure_backup_htpasswd() {
+  local file repository user content="" image
+  file="$(backup_directory)/service/htpasswd"
+  image="$(sed -n 's/^[[:space:]]*image: \(restic\/rest-server:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$(backup_directory)/compose/compose.backup.yaml")"
+  [[ -n "$image" ]] || die "compose.backup.yaml names no pinned rest-server image."
+  [[ ! -f "$file" ]] || content="$(cat -- "$file")"
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    user="$(backup_rest_user "$repository")"
+    [[ $'\n'"$content" != *$'\n'"${user}:"* ]] || continue
+    content+="${content:+$'\n'}$(backup_rest_password "$repository" |
+      docker run --rm -i --pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --label "${INSTANCE_LABEL}=${instance}" --entrypoint htpasswd "$image" -niBC "$BACKUP_BCRYPT_COST" "$user" 2>/dev/null)" ||
+      die "the backup service's password file could not be made."
+  done
+  write_if_changed "$file" 600 root:root "$content"
+}
+
+# restic_reaches <repository>: 0 when the repository opens with its unattended credentials, 10 when the
+# service answers but holds no such repository, 12 when one is there that its key doesn't open, and
+# anything else when the service, its TLS or its REST user failed, or it did not answer within
+# BACKUP_REACH_SECONDS (restic's own exit statuses, or the time limit's).
+restic_reaches() {
+  local status=0
+  restic_run --within "$BACKUP_REACH_SECONDS" "$1" cat config >/dev/null 2>&1 || status=$?
+  return "$status"
+}
+
+inputs_backup_service() {
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    printf 'later'
+    return 0
+  fi
+  # Not its certificate or passwords: verify shows they are current, and act renews them.
+  {
+    cat -- "$checkout/deploy/compose.backup.yaml"
+    backup_compose_env_content
+    printf '%s %s %s\n' "$install_id" "$instance" "$(backup_computer)"
+  } | digest_of
+}
+
+act_backup_service() {
+  local repository
+  [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
+  [[ "$(check_backup_transport)" == encrypted ]] ||
+    die "the backup share is not mounted with encryption required; the backup service never starts without it."
+  require_local_docker "A backup share" - "$(backup_mount_point)"
+  ensure_directory 700 root:root "$(backup_data_directory)"
+  ensure_directory 755 root:root "$(backup_directory)/compose"
+  copy_if_changed "$checkout/deploy/compose.backup.yaml" "$(backup_directory)/compose/compose.backup.yaml" 644 root:root
+  write_if_changed "$(backup_directory)/compose.env" 600 root:root "$(backup_compose_env_content)"
+  ensure_backup_tls
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do ensure_backup_credentials "$repository"; done
+  ensure_backup_htpasswd
+  # After them: its label carries their digest, so a run that changed them (or an interrupted one
+  # that did) starts the server again.
+  write_if_changed "$(backup_directory)/resources.yaml" 644 root:root "$(backup_resources_content)"
+  backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" rest-server ||
+    die "the backup service did not start."
+}
+
+verify_backup_service() {
+  local repository status container
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    [[ ! -f "$(backup_directory)/compose/compose.backup.yaml" ]]
+    return
+  fi
+  cmp -s -- "$(backup_directory)/compose/compose.backup.yaml" "$checkout/deploy/compose.backup.yaml" || return 1
+  cmp -s -- "$(backup_directory)/resources.yaml" <(backup_resources_content) || return 1
+  # Its CA a pair, and its certificate from it, for `backup`, with its own key, not yet due again.
+  backup_ca_valid && backup_tls_valid || return 1
+  container="$(backup_compose ps --status running --quiet rest-server 2>/dev/null)"
+  [[ -n "$container" && "$container" != *$'\n'* ]] || return 1
+  # Running with the certificate and passwords there now.
+  [[ "$(docker inspect --format "{{index .Config.Labels \"${BACKUP_CONFIGURATION_LABEL}\"}}" "$container" 2>/dev/null)" == \
+    "$(backup_service_configuration)" ]] || return 1
+  # Reached over TLS from its CA, each REST user accepted: the repository opens, is not there yet, or
+  # is there under another key (which the backup-repositories step refuses).
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    status=0
+    restic_reaches "$repository" || status=$?
+    [[ "$status" == 0 || "$status" == 10 || "$status" == 12 ]] || return 1
+  done
+}
+
+inputs_backup_repositories() {
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    printf 'later'
+  else
+    printf '%s %s %s' "$(backup_computer)" "$(backup_repository_path data)" "$(backup_repository_path anchors)" | digest_of
+  fi
+}
+
+# repository_id <repository>: its restic identifier, from its config.
+repository_id() {
+  restic_run --within "$BACKUP_REACH_SECONDS" "$1" cat config 2>/dev/null | sed -n 's/^[[:space:]]*"id": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p'
+}
+
+# check_backup_repository <repository>: what the share holds at its path, checked against the record
+# before anything is made: `absent` (nothing there, and nothing recorded), or `present` (it opens
+# with the unattended key and, when recorded, is the recorded repository). Anything else stops the
+# run: a recorded repository that is gone, or is not the one recorded (a repository its credentials
+# open, put in its place), one the key doesn't open, or a service that can't be reached.
+check_backup_repository() {
+  local repository="$1" status=0 id recorded
+  recorded="$(recorded_repository "$repository")"
+  restic_reaches "$repository" || status=$?
+  case "$status" in
+  0)
+    id="$(repository_id "$repository")"
+    [[ "$id" =~ ^[0-9a-f]{64}$ ]] || die "the ${repository} repository's identifier could not be read."
+    [[ -z "$recorded" || "$id" == "$recorded" ]] ||
+      die "the ${repository} repository at $(backup_repository_path "$repository") is not the one this installation made: its identifier differs from the recorded one, though its credentials open it. Nothing was made or recorded, and the record of the original was kept; see deploy/README.md (Backups)."
+    printf 'present'
+    ;;
+  10)
+    [[ -z "$recorded" ]] ||
+      die "the ${repository} repository this installation made ($(backup_repository_path "$repository")) is gone from the share. Nothing was made in its place; see deploy/README.md (Backups)."
+    printf 'absent'
+    ;;
+  12) die "the share already holds a repository at $(backup_repository_path "$repository") that this installation's key doesn't open: another computer's, or one whose credentials were lost. It was not touched; choose another BACKUP_COMPUTER." ;;
+  *) die "the backup service could not be reached for the ${repository} repository (restic exit status ${status})." ;;
+  esac
+}
+
+# record_backup_repository <repository> <id>: its identifier added to the record at once, with the
+# computer's name on the first, so a run interrupted before the next repository keeps what it made.
+record_backup_repository() {
+  local file content
+  file="$(backup_repositories_file)"
+  if [[ -f "$file" ]]; then
+    content="$(cat -- "$file")"$'\n'
+  else
+    content="computer=$(backup_computer)"$'\n'
+  fi
+  printf '%s%s=%s\n' "$content" "$1" "$2" | write_file "$file" 600 root:root
+}
+
+act_backup_repositories() {
+  local repository id state
+  [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
+  # Every repository is checked against the record before anything is made or recorded.
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    state="$(check_backup_repository "$repository")" || exit 1
+  done
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    [[ -z "$(recorded_repository "$repository")" ]] || continue
+    state="$(check_backup_repository "$repository")" || exit 1
+    if [[ "$state" == absent ]]; then
+      restic_run "$repository" init >/dev/null 2>&1 || die "the ${repository} repository could not be made."
+    fi
+    id="$(repository_id "$repository")"
+    [[ "$id" =~ ^[0-9a-f]{64}$ ]] || die "the ${repository} repository's identifier could not be read."
+    record_backup_repository "$repository" "$id"
+  done
+  write_backup_report
+}
+
+verify_backup_repositories() {
+  local repository
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    [[ ! -f "$(backup_repositories_file)" ]]
+    return
+  fi
+  [[ "$(recorded_repository computer)" == "$(backup_computer)" ]] || return 1
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    [[ -n "$(recorded_repository "$repository")" && "$(repository_id "$repository")" == "$(recorded_repository "$repository")" ]] || return 1
+  done
+}
+
+# backup_service_status: the service and the repositories, as status shows them.
+backup_service_status() {
+  local repository status words
+  [[ -f "$(backup_directory)/compose/compose.backup.yaml" ]] || return 0
+  if [[ -n "$(backup_compose ps --status running --quiet rest-server 2>/dev/null)" ]]; then
+    say "  service             running ($(backup_project)), append-only, TLS from its own CA, no published port"
+  else
+    say "  service             NOT RUNNING ($(backup_project)); the next install run starts it"
+    return 0
+  fi
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    status=0
+    restic_reaches "$repository" || status=$?
+    case "$status" in
+    0) words="opens with its unattended key" ;;
+    10) words="not made yet" ;;
+    12) words="DOES NOT OPEN with this installation's key" ;;
+    *) words="could not be reached (restic exit status ${status})" ;;
+    esac
+    say "  $(printf '%-19s' "$repository") $(backup_repository_path "$repository"): ${words}"
+  done
+}
+
+# remove_backup_service: the backup project's containers and network, never anything on the share.
+remove_backup_service() {
+  [[ -f "$(backup_directory)/compose/compose.backup.yaml" ]] || return 0
+  backup_compose --profile client down --remove-orphans >/dev/null 2>&1 ||
+    die "the backup service (project $(backup_project)) could not be removed; nothing more was removed."
+  [[ -z "$(docker ps --all --quiet --filter "label=${COMPOSE_PROJECT_LABEL}=$(backup_project)" 2>/dev/null)" ]] ||
+    die "the backup service's containers (project $(backup_project)) remain; nothing more was removed."
 }
 
 # --- Step: doctor --------------------------------------------------------------------------------
@@ -9131,6 +9590,8 @@ command_install() {
         run_step "$step" "mounting ${answers[BACKUP_SHARE]} over SMB 3 with encryption required"
       fi
       ;;
+    backup-service) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup service: append-only, private repositories, TLS from its own CA")" ;;
+    backup-repositories) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the data and anchors repositories, with their unattended keys")" ;;
     doctor)
       # Not a step: reported, never required, and never recorded as done.
       current_step=""
@@ -9407,8 +9868,10 @@ command_discard() {
   remaining="$(printf '%s\n' "$resources" | grep -v -e '^image ' -e '^$' || true)"
   [[ -z "$remaining" ]] || die "some of project ${project}'s Docker resources could not be removed; run discard again."
   # The backup share's mount goes before the directories, so nothing removed below is ever on the
-  # share. A unit this installation did not write is never removed: with a destination recorded, it
-  # stopped the discard above; without one, it is left as it is.
+  # share; the backup service, which stores its repositories there, before it. The repositories stay
+  # on the share. A unit this installation did not write is never removed: with a destination
+  # recorded, it stopped the discard above; without one, it is left as it is.
+  remove_backup_service
   [[ -z "$backup_unit" ]] || remove_backup_mount "$backup_unit"
   for directory in "$(routing_endpoint_directory)" "${state_root}/.routing/.${instance}.installing" \
     "$state_directory" "${state_root}/.${instance}.installing" \

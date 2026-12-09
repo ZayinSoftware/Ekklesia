@@ -10,6 +10,7 @@ specific to one organization.
 | [`compose.yaml`](compose.yaml) | The base: `api`, `postgres`, `object-storage`, and the operator-only `migrate`, `migrations`, and `provision`. Publishes no port. |
 | [`compose.proxy.yaml`](compose.proxy.yaml) | Overlay: Caddy as the TLS proxy, the only service with published ports. |
 | [`compose.tunnel.yaml`](compose.tunnel.yaml) | Overlay on top of the proxy: a Cloudflare Tunnel connector. |
+| [`compose.backup.yaml`](compose.backup.yaml) | The backup service, a Compose project of its own that the installer runs: restic's REST server and its one-shot `restic` client ([The backup service](#the-backup-service)). Publishes no port. |
 | [`Caddyfile.example`](Caddyfile.example) | The proxy's configuration for the default same-origin topology; copy to `Caddyfile`. |
 | [`Caddyfile.split.example`](Caddyfile.split.example) | The proxy's configuration when the Dashboard and the API have separate hostnames ([Split Dashboard and API origins](#split-dashboard-and-api-origins)); copy to `Caddyfile` instead. |
 | [`postgres/pg_hba.conf`](postgres/pg_hba.conf) | PostgreSQL client authentication: TLS only, SCRAM passwords. |
@@ -224,9 +225,10 @@ initial owner ([First use](#first-use-the-initial-owner-the-breach-check-and-fir
 how browsers reach the installation ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)):
 no proxy yet, publishing nothing, a reverse proxy you already run, on this host or
 [on another machine](#a-proxy-on-another-machine), or a Cloudflare Tunnel you already made
-([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up only
-the destination, an encrypted share ([The backup destination](#the-backup-destination)); the rest
-comes with later slices, and its other commands (`upgrade`, `backup`, and so on) say so.
+([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up the
+destination, an encrypted share ([The backup destination](#the-backup-destination)), and the backup
+service and its repositories there ([The backup service](#the-backup-service)); the rest comes with
+later slices, and its other commands (`upgrade`, `backup`, and so on) say so.
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
@@ -256,7 +258,8 @@ It runs as root on the Docker host, and needs:
 - tar, timeout and flock;
 - with a proxy (`PROXY=existing` or `PROXY=other`), iproute2: `ip`, and `ss` for `PROXY=other` with
   `PRIVATE=yes`;
-- with a backup share (`BACKUP_SHARE`), systemd and cifs-utils.
+- with a backup share (`BACKUP_SHARE`), systemd and cifs-utils. The backup service's images
+  (`restic/rest-server`, `restic/restic`, pinned in `deploy/compose.backup.yaml`) are pulled.
 
 Run it from a clean git checkout. A checkout with uncommitted changes is refused.
 
@@ -385,6 +388,7 @@ secret.
 | `LIMIT_<SERVICE>_CPUS`, `LIMIT_<SERVICE>_MEMORY` | One service's limits, such as `LIMIT_OBJECT_STORAGE_MEMORY=1G` ([below](#resource-limits)) | the defaults |
 | `BACKUP_SHARE` | `later`, or the SMB 3 share backups go to, such as `//nas.example.org/backups` ([The backup destination](#the-backup-destination)). Recorded once mounted; an install run never changes it | `later` |
 | `BACKUP_SHARE_CREDENTIALS` | With a share: the path of a file holding the share's own account, `username=`, `password=` and optionally `domain=` lines, root's alone (mode 600 or 400). Copied once; never shown | asked with a share |
+| `BACKUP_COMPUTER` | With a share: this computer's name in the backup repositories' paths, such as `church-server`: lowercase letters, digits and single hyphens, at most 40, starting with a letter, not ending in `-anchors` or `-keys` ([The backup service](#the-backup-service)). Recorded with the repositories; an install run never changes it | asked with a share |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -409,6 +413,8 @@ secret.
 | `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. Prints your routes' origin settings. Nothing is opened. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
+| `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
+| `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
@@ -436,8 +442,9 @@ secret.
   this release does not do.
 
 **It never adopts anything.** It refuses a directory, Compose project, volume or network it didn't
-create. It labels everything it creates with the installation's id (`org.ekklesia.install.id`), and
-checks that label on every later run. Several instances can share a host. Each has its own
+create, the backup service's own project (`ekklesia-<instance>_backup`) included. It labels
+everything it creates with the installation's id (`org.ekklesia.install.id`), and checks that label
+on every later run. Several instances can share a host. Each has its own
 PostgreSQL cluster.
 
 **What differs from an installation made by hand:**
@@ -662,6 +669,61 @@ sudo deploy/ekklesia-install confirm backup-storage --instance main --protection
   overwritten without it. `--by` and `--note` are one line of printable ASCII each, at most 120 and
   500 characters.
 
+#### The backup service
+
+Once the share is mounted, the installer runs the backup service on it (ADR 0102 §11): restic's
+REST server, in a Compose project of its own, `ekklesia-<instance>_backup`, from
+`deploy/compose.backup.yaml`. Upgrading or restoring the installation never touches it. It:
+
+- **never starts unless the share is mounted with encryption required,** however it is started.
+  The installer checks the live mount before it starts it, and the server's own entrypoint checks
+  again on every start, including Docker's restarts and a reboot: it runs only when its own mount
+  table shows its storage on the recorded share (`EKKLESIA_BACKUP_SHARE` in its `compose.env`),
+  mounted over SMB 3 with `seal`. Otherwise it exits with status 78 and writes nothing, and Docker
+  tries again, until the share is back. Its storage is a directory on the share, `ekklesia-backups`,
+  which Compose never creates, so with the share unmounted it doesn't start at all, and a directory
+  someone made on this host's own disk in its place is refused by that check;
+- **is append-only:** what is written there can't be deleted or rewritten through it, by the backup
+  job or by anything else this host holds. Removing old backups (pruning) is attended, and comes
+  with a later slice;
+- **speaks TLS 1.3 only,** with a certificate from its own CA (`<ETC_ROOT>/<instance>/backup/ca/`;
+  the CA's key never leaves that directory). The certificate is issued again when it has less than
+  30 days left, names anything but `backup`, or isn't the pair of the key beside it (a run interrupted
+  between the two), and the server restarted; a CA whose key and certificate aren't one pair is made
+  again, with a new server certificate. This CA is the backup service's alone, apart from the
+  installation's own;
+- **publishes no port:** it is reachable only on its internal network, from the one-shot `restic`
+  clients the installer and the backup job run there;
+- **confines each user to its own repository** (`--private-repos`), with bcrypt passwords.
+
+`BACKUP_COMPUTER` names this computer in the repositories' paths, so several installations can share
+one share: the **data** repository, `/<computer>/ekklesia`, and the **anchors** repository,
+`/<computer>-anchors/ekklesia`, each with a REST user of its own. Their REST passwords and unattended
+keys are generated once, in `<ETC_ROOT>/<instance>/backup/credentials/`, root's alone, and are never
+an argument, an environment variable or output: each client run is given its repository's files
+alone. The repositories are then made, and recorded by their identifiers in
+`<ETC_ROOT>/<instance>/backup/repositories`, the record and `status`. From then on:
+
+- an install run never changes `BACKUP_COMPUTER`, and never makes new credentials: new ones would
+  open nothing. If they are lost, the run stops; restore them from a copy of this host's
+  configuration;
+- a repository at those paths that this installation's key doesn't open, another computer's or one
+  whose credentials were lost, is **never touched**: the run stops and says so. Choose another
+  `BACKUP_COMPUTER`;
+- a recorded repository that is gone from the share is **never replaced:** the run stops. Find out
+  what removed it first;
+- a repository its credentials open but whose identifier isn't the recorded one (one put in the
+  recorded one's place) is **never recorded:** the run stops, and the record of the original is
+  kept.
+
+Every repository is checked against the record before anything is made, and each one's identifier
+is recorded as soon as it is made, so a run interrupted between them keeps what it made.
+
+Every install run verifies the server again, through its CA, with each user. `status` shows whether
+it is running and whether each repository opens. The repositories hold no backup until the backup
+job's slice; the recovery keys, the keys repository for the audit signing key, and the recovery
+records you keep off this host come before it.
+
 #### Internal certificates
 
 The installation's own CA, in `<ETC_ROOT>/<instance>/tls/`, signs the database's and object storage's
@@ -791,15 +853,16 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   `tunnel-remove` does ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)): every
   connection through the tunnel ends. It never touches Cloudflare: your tunnel and its routes remain
   in your account, to delete or rotate there.
-- **A backup share is unmounted,** and its unit and empty mount point removed, before the instance's
-  directories are: nothing on the share is touched. It refuses, unmounting nothing, if the recorded
-  unit is not one the installation wrote, if systemd loads it from elsewhere or adds drop-ins to it,
-  if something other than the share is mounted on top of the mount point, or if the unmounted mount
-  point holds files. **It checks this first, before it asks for the name,** so such a refusal leaves
-  the database, every Docker resource and the tunnel as they were; and again just before it
-  unmounts. It stops if the share can't be unmounted. Whenever it refuses or stops, the report's
-  reading of the share's transport is voided, and the voided reading is in the report before the
-  unit is stopped.
+- **The backup service is removed and a backup share unmounted,** and its unit and empty mount point
+  removed, before the instance's directories are: nothing on the share is touched, so its
+  repositories stay there. It stops if the service can't be removed. It refuses, unmounting nothing,
+  if the recorded unit is not one the installation wrote, if systemd loads it from elsewhere or adds
+  drop-ins to it, if something other than the share is mounted on top of the mount point, or if the
+  unmounted mount point holds files. **It checks this first, before it asks for the name,** so such a
+  refusal leaves the database, every Docker resource and the tunnel as they were; and again just
+  before it unmounts. It stops if the share can't be unmounted. Whenever it refuses or stops there,
+  the report's reading of the share's transport is voided, and the voided reading is in the report
+  before the unit is stopped.
 - It keeps the image. Remove it with `docker image rm` once nothing uses it.
 - It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
   could let two runs both believe they hold it.
@@ -1870,9 +1933,10 @@ docker compose run --rm migrations node core/dist/cli/permission-records.js --ac
 ### Backups
 
 The installer configures the backup destination, an encrypted SMB 3 share, and records its storage's
-protections ([The backup destination](#the-backup-destination); ADR 0102 §11, ADR 0103). The
-backup service, its repositories and recovery keys, the scheduled backup job and restore come with
-the rest of ADR 0102's slices S6 and S8. Until then, take a `pg_dump`, a copy of every bucket, and a
+protections ([The backup destination](#the-backup-destination); ADR 0102 §11, ADR 0103), and runs
+the backup service and makes its repositories there ([The backup service](#the-backup-service)).
+The recovery keys, the scheduled backup job and restore come with the rest of ADR 0102's slices S6
+and S8. Until then, take a `pg_dump`, a copy of every bucket, and a
 copy of module storage before each upgrade by hand.
 
 **Restoring with the database roles (ADR 0084 §7).** `pg_dump` carries no roles. Restore in this

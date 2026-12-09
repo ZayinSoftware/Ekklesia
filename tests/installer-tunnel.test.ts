@@ -221,7 +221,7 @@ describe("the networking answers of PROXY=tunnel (ADR 0104 §2, §6, §9; ADR 01
   it("accepts an existing tunnel, public, with exactly its host names and a token file", async () => {
     const result = await resolve(tunnel);
     expect(result.code, result.output).toBe(0);
-    expect(result.output).toBe("local docker checked: tunnel 0\nresolved\n");
+    expect(result.output).toBe("local docker checked: PROXY=tunnel 0\nresolved\n");
   });
 
   it.each([

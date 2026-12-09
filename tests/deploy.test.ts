@@ -1,6 +1,9 @@
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
@@ -15,6 +18,7 @@ interface ComposeService {
   cap_add?: string[];
   cap_drop?: string[];
   command?: string[];
+  entrypoint?: string[];
   env_file?: (string | { path: string; required?: boolean })[];
   environment?: Record<string, string>;
   healthcheck?: { disable?: boolean; test?: string[] };
@@ -311,6 +315,147 @@ describe("reference deployment compose files", () => {
  * segment, then anything. Checked against real paths below so the regular expression itself is
  * tested, not just its spelling. */
 const DASHBOARD_PAGE_PATTERN = "^/[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:/.*)?$";
+
+describe("the backup service (ADR 0102 §11, §12)", () => {
+  it("runs a pinned, hardened, append-only REST server over TLS 1.3, on an internal network with no port", async () => {
+    const backup = await compose("compose.backup.yaml");
+    const services = backup.services ?? {};
+    expect(Object.keys(services).sort()).toEqual(["rest-server", "restic"]);
+    expect(backup.networks?.backup?.internal).toBe(true);
+    for (const [name, service] of Object.entries(services)) {
+      expect(service.image, name).toMatch(DIGEST_PINNED);
+      expect(service.ports, name).toBeUndefined();
+      expect(service.build, name).toBeUndefined();
+      expect(service.read_only, name).toBe(true);
+      expect(service.cap_drop, name).toEqual(["ALL"]);
+      expect(service.security_opt, name).toContain("no-new-privileges:true");
+      expect(service.network_mode, name).toBeUndefined();
+    }
+    const server = services["rest-server"];
+    expect(server?.image).toMatch(/^restic\/rest-server:/u);
+    expect(server?.command).toEqual(
+      expect.arrayContaining([
+        "--append-only",
+        "--private-repos",
+        "--tls",
+        "--tls-min-ver=1.3",
+        "--htpasswd-file=/config/htpasswd",
+        "--path=/data",
+      ]),
+    );
+    expect(server?.command?.some((argument) => /no-auth|prometheus-no-auth/u.test(argument))).toBe(
+      false,
+    );
+    expect(Object.keys(server?.networks ?? {})).toEqual(["backup"]);
+    const volumes = (server?.volumes ?? []) as ComposeVolume[];
+    // The share's directory is never created by Compose, so an unmounted share stops the service;
+    // its configuration is read-only.
+    expect(volumes.find((volume) => volume.target === "/data")).toMatchObject({
+      type: "bind",
+      source: expect.stringMatching(/^\$\{EKKLESIA_BACKUP_DATA_DIR:\?/u),
+      bind: { create_host_path: false },
+    });
+    expect(volumes.find((volume) => volume.target === "/config")).toMatchObject({
+      type: "bind",
+      read_only: true,
+      bind: { create_host_path: false },
+    });
+  });
+
+  it("starts the server only through its gate, which requires the share at /data over SMB 3 with seal", async () => {
+    const server = (await compose("compose.backup.yaml")).services?.["rest-server"];
+    expect(server?.environment).toEqual({
+      EKKLESIA_BACKUP_SHARE: expect.stringMatching(/^\$\{EKKLESIA_BACKUP_SHARE:\?/u),
+    });
+    const entrypoint = server?.entrypoint ?? [];
+    expect(entrypoint).toHaveLength(4);
+    expect(entrypoint.slice(0, 2)).toEqual(["/bin/sh", "-euc"]);
+    expect(entrypoint[3]).toBe("rest-server");
+    // The gate as Compose passes it ($$ is a literal $), reading a mount table of the test's own.
+    const work = await mkdtemp(path.join(tmpdir(), "ekklesia-backup-gate-"));
+    try {
+      const gate = (entrypoint[2] ?? "")
+        .replaceAll("$$", "$")
+        .replace("/proc/self/mountinfo", path.join(work, "mountinfo"));
+      expect(gate.trimEnd().split("\n").at(-1)).toBe('exec rest-server "$@"');
+      await writeFile(path.join(work, "rest-server"), '#!/bin/sh\necho "STARTED $*"\n');
+      await chmod(path.join(work, "rest-server"), 0o755);
+      const SEALED =
+        "rw,vers=3.1.1,cache=strict,username=backup,uid=0,forceuid,gid=0,forcegid,addr=192.0.2.10,seal,rsize=4194304";
+      const start = async (mountLine: string, share = "//nas.example.org/Backups") => {
+        await writeFile(
+          path.join(work, "mountinfo"),
+          `22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n${mountLine}\n`,
+        );
+        try {
+          const { stdout } = await promisify(execFile)(
+            "sh",
+            ["-euc", gate, "rest-server", "--path=/data", "--append-only"],
+            {
+              env: {
+                PATH: `${work}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+                EKKLESIA_BACKUP_SHARE: share,
+              },
+            },
+          );
+          return { code: 0, output: stdout };
+        } catch (error) {
+          const failure = error as { code?: number; stderr?: string };
+          return { code: failure.code, output: failure.stderr ?? "" };
+        }
+      };
+      const at = (fstype: string, source: string, options: string) =>
+        `100 25 0:50 /ekklesia-backups /data rw,nosuid,nodev,noexec,relatime - ${fstype} ${source} ${options}`;
+      // The share, over SMB 3 with seal: the server starts, with its arguments.
+      expect(await start(at("cifs", "//NAS.example.org/backups", SEALED))).toEqual({
+        code: 0,
+        output: "STARTED --path=/data --append-only\n",
+      });
+      expect(
+        (await start(at("smb3", "//nas.example.org/backups", SEALED.replace("3.1.1", "3")))).code,
+      ).toBe(0);
+      // Anything else: the server never starts.
+      for (const [line, share] of [
+        [at("cifs", "//nas.example.org/backups", SEALED.replace(",seal", "")), undefined],
+        [
+          at("cifs", "//nas.example.org/backups", SEALED.replace("vers=3.1.1", "vers=2.1")),
+          undefined,
+        ],
+        [at("cifs", "//other.example.org/backups", SEALED), undefined],
+        [at("ext4", "/dev/sda1", "rw,seal,vers=3"), undefined],
+        ["30 22 8:1 /var/lib/ekklesia /data rw - ext4 /dev/sda1 rw", undefined],
+        ["", undefined],
+        [at("cifs", "//nas.example.org/backups", SEALED), ""],
+      ] as const) {
+        const result = await start(line, share);
+        expect(result.code, line).toBe(78);
+        expect(result.output).toContain(
+          "/data is not the backup share mounted over SMB 3 with encryption required by the client",
+        );
+        expect(result.output).not.toContain("STARTED");
+      }
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("gives the restic client its credentials only as files, never as values", async () => {
+    const client = (await compose("compose.backup.yaml")).services?.restic;
+    expect(client?.profiles).toEqual(["client"]);
+    expect(client?.image).toMatch(/^restic\/restic:/u);
+    expect(client?.environment).toEqual({
+      RESTIC_CACERT: "/ca/ca.crt",
+      RESTIC_REPOSITORY_FILE: "/credentials/repository",
+      RESTIC_PASSWORD_FILE: "/credentials/key",
+      RESTIC_CACHE_DIR: "/tmp/restic-cache",
+    });
+    expect(client?.env_file).toBeUndefined();
+    const volumes = (client?.volumes ?? []) as ComposeVolume[];
+    // Only the CA's certificate: each run mounts its own repository's credentials.
+    expect(volumes).toHaveLength(1);
+    expect(volumes[0]).toMatchObject({ target: "/ca/ca.crt", read_only: true });
+  });
+});
 
 describe("the proxies' Dashboard-page matcher", () => {
   const matcher = new RegExp(DASHBOARD_PAGE_PATTERN, "u");
