@@ -1,24 +1,35 @@
 #!/usr/bin/env bash
-# Docker, stubbed for tests/installer-backup-service.test.ts (the installer's `docker` wrapper runs
-# `command docker`). `run` is the rest-server image's htpasswd: it hashes its standard input and
-# refuses an empty one. `compose up` starts the server when its configuration label differs from the
-# running one. `compose run` is restic: it checks the REST user's password against the password file
-# the server would read, keeps each repository as a file under $WORK/share, and answers with restic's
-# exit statuses (10 no repository, 12 wrong key, 1 refused). Every call is logged to
-# $WORK/docker-calls, so a test can show no secret was ever an argument.
+# Docker, stubbed for the installer's backup tests (tests/backup-test-support.ts); the installer's
+# `docker` wrapper runs `command docker`.
+#   - `run` is the rest-server image's htpasswd: it hashes its standard input, and refuses an empty
+#     one, so a closed standard input can't pass unnoticed.
+#   - `compose up` starts the server when its configuration label differs from the running one.
+#   - `compose run ... restic` runs ./restic, the fake restic beside this file, as the container would:
+#     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, through
+#     `timeout` for --entrypoint timeout, and a script for --entrypoint sh, its /tmp a fresh
+#     directory standing in for the container's memory-backed one. As Compose's attached standard
+#     input, a run that reads none of it still empties it.
+# Every call's arguments are logged to $WORK/docker-calls, so a test can show no secret was ever one.
 set -u
 printf '%s\n' "$*" >>"$WORK/docker-calls"
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 digest() { sha256sum | cut -c1-64; }
 case "$1" in
 run)
-  user="${@: -1}"
+  user="${*: -1}"
   password="$(cat)"
   [[ -n "$password" ]] || exit 3
   printf '%s:$stub$%s\n\n' "$user" "$(printf '%s' "$password" | digest)"
   exit 0
   ;;
-inspect) cat "$WORK/fake/running-label" 2>/dev/null; exit 0 ;;
-ps) [[ ! -e "$WORK/fake/running-label" ]] || echo c0ffee; exit 0 ;;
+inspect)
+  cat "$WORK/fake/running-label" 2>/dev/null
+  exit 0
+  ;;
+ps)
+  [[ ! -e "$WORK/fake/running-label" ]] || echo c0ffee
+  exit 0
+  ;;
 compose) shift ;;
 *) exit 1 ;;
 esac
@@ -26,7 +37,10 @@ resources=""
 while (($#)); do
   case "$1" in
   --project-name | --project-directory | --env-file | --profile) shift 2 ;;
-  --file) [[ "$2" != *resources.yaml ]] || resources="$2"; shift 2 ;;
+  --file)
+    [[ "$2" != *resources.yaml ]] || resources="$2"
+    shift 2
+    ;;
   *) break ;;
   esac
 done
@@ -42,41 +56,52 @@ up)
   fi
   ;;
 ps) [[ ! -e "$WORK/fake/running-label" ]] || echo c0ffee ;;
-down) rm -f "$WORK/fake/running-label"; echo down >>"$WORK/order" ;;
+down)
+  rm -f -- "$WORK/fake/running-label"
+  echo down >>"$WORK/order"
+  ;;
 run)
-  volume=""
+  volume="" entrypoint=restic
   while [[ "$1" != restic ]]; do
-    [[ "$1" != --volume ]] || { volume="$2"; shift; }
+    case "$1" in
+    --volume)
+      volume="$2"
+      shift
+      ;;
+    --entrypoint)
+      entrypoint="$2"
+      shift
+      ;;
+    esac
     shift
   done
   shift
-  # --within: `--entrypoint timeout restic <seconds> restic ...`.
-  [[ ! "$1" =~ ^[0-9]+$ ]] || shift 2
-  [[ "$1" != --no-cache ]] || shift
-  [[ -e "$WORK/fake/running-label" ]] || exit 1
-  credentials="${volume%%:*}"
-  url="$(cat "$credentials/repository")"
-  key="$(cat "$credentials/key")"
-  rest="${url#rest:https://}"
-  user="${rest%%:*}"
-  rest="${rest#*:}"
-  password="${rest%%@*}"
-  repository="${rest#*@backup:8000}"
-  repository="${repository%/}"
-  grep -qxF "${user}:\$stub\$$(printf '%s' "$password" | digest)" "$WORK/etc/backup/service/htpasswd" ||
-    { echo "unexpected HTTP response (401)" >&2; exit 1; }
-  [[ "$repository" == "/${user}/"* ]] || { echo "unexpected HTTP response (401)" >&2; exit 1; }
-  state="$WORK/share/${repository//\//_}"
-  case "$1" in
-  cat)
-    [[ -f "$state" ]] || exit 10
-    [[ "$(sed -n 1p "$state")" == "$key" ]] || exit 12
-    printf '{\n  "version": 2,\n  "id": "%s",\n  "chunker_polynomial": "3c657535c4d6f5"\n}\n' "$(sed -n 2p "$state")"
-    ;;
-  init)
-    [[ ! -f "$state" ]] || exit 1
-    printf '%s\n%s\n' "$key" "$(printf '%s %s' "$repository" "$RANDOM$RANDOM" | digest)" >"$state"
-    echo init "$repository" >>"$WORK/inits"
+  [[ -e "$WORK/fake/running-label" ]] || {
+    echo "the server is not running" >&2
+    exit 1
+  }
+  if [[ -n "$volume" ]]; then
+    export RESTIC_REPOSITORY_FILE="${volume%%:*}/repository" RESTIC_PASSWORD_FILE="${volume%%:*}/key"
+  else
+    unset RESTIC_REPOSITORY_FILE RESTIC_PASSWORD_FILE
+  fi
+  # Compose attaches the caller's standard input to the container whatever it runs, so a run that
+  # reads none of it still empties it.
+  if [[ "$entrypoint" != sh && " $* " != *" /dev/stdin "* ]]; then
+    cat >/dev/null
+  fi
+  case "$entrypoint" in
+  restic) exec "$here/restic" "$@" ;;
+  timeout) exec "$here/restic" "${@:3}" ;;
+  sh)
+    [[ "$1" == -euc ]] || exit 1
+    container_tmp="$(mktemp -d "$WORK/container-tmp.XXXXXX")"
+    script="${2//\/tmp\//${container_tmp}/}"
+    shift 2
+    status=0
+    RESTIC="$here/restic" bash -euc "restic() { \"\$RESTIC\" \"\$@\"; }; timeout() { shift; \"\$@\"; }; ${script}" "$@" || status=$?
+    rm -r -f -- "${container_tmp:?}"
+    exit "$status"
     ;;
   *) exit 1 ;;
   esac

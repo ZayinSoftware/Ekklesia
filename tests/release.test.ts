@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -61,6 +61,7 @@ import {
   STAGING_EVIDENCE,
   sealRelease,
   sha256,
+  spentProblems,
   subjectChecksums,
   tagsProblem,
   trustedEvidenceSha256,
@@ -196,6 +197,39 @@ async function recordOnMain(text: string, files: Record<string, Uint8Array> = {}
   ci(bench, sha);
   return sha;
 }
+
+/** How main's record can land as something no run can read. */
+type UnreadableRecord = "not UTF-8" | "directory" | "symbolic link";
+
+/**
+ * main's record lands through a reviewed change as something no run can read: bytes that are not
+ * UTF-8, or a directory or a symbolic link where the file belongs. Each names 0.2.11 if read
+ * loosely, so a run that took it for a missing record would let a resolved version through.
+ */
+async function unreadableRecordOnMain(shape: UnreadableRecord): Promise<string> {
+  const file = path.join(repository.checkout, UNFINISHED_RELEASES_FILE);
+  await rm(file, { force: true, recursive: true });
+  if (shape === "not UTF-8") {
+    await writeFile(file, Buffer.from("0.2.11 abandoned 2026-12-05 d\xe9fect\n", "latin1"));
+  } else if (shape === "directory") {
+    await mkdir(file);
+    await writeFile(path.join(file, "0.2.11"), "0.2.11 abandoned 2026-12-05 defect\n");
+  } else {
+    await writeFile(path.join(path.dirname(file), "record"), "0.2.11 abandoned 2026-12-05 x\n");
+    await symlink("record", file);
+  }
+  await runGit(repository.checkout, ["add", "--all", path.dirname(UNFINISHED_RELEASES_FILE)]);
+  await runGit(repository.checkout, ["commit", "--quiet", "-m", `Record as ${shape} (#9)`]);
+  await runGit(repository.checkout, ["push", "--quiet", "origin", "main"]);
+  const sha = await runGit(repository.checkout, ["rev-parse", "HEAD"]);
+  ci(bench, sha);
+  return sha;
+}
+const UNREADABLE: readonly [UnreadableRecord, string][] = [
+  ["not UTF-8", "is not UTF-8 text"],
+  ["directory", "is not a regular file"],
+  ["symbolic link", "is not a regular file"],
+];
 
 /** A release as an administrator makes one by hand on GitHub. */
 async function adminRelease(body: Record<string, unknown>): Promise<ReleaseObject> {
@@ -828,15 +862,21 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
     });
     expect(
       unfinishedReleasesFromFile(
-        "v0.2.11 withdrawn 2026-12-05 x\n0.2.11 deleted 2026-12-05 x\n0.2.11 withdrawn yesterday x\n0.2.11 withdrawn 2026-12-05\n0.2.12 abandoned 2026-12-05 a\n0.2.12 abandoned 2026-12-05 b\n",
+        "v0.2.11 withdrawn 2026-12-05 x\n0.2.11 deleted 2026-12-05 x\n0.2.11 withdrawn yesterday x\n0.2.11 withdrawn 2026-12-05\n0.2.11 abandoned 2026-13-40 x\n0.2.11 abandoned 2026-02-29 x\n0.2.12 abandoned 2026-12-05 a\n0.2.12 abandoned 2026-12-05 b\n",
       ).problems,
     ).toEqual([
       expect.stringMatching(/"v0\.2\.11 withdrawn/u),
       expect.stringMatching(/"0\.2\.11 deleted/u),
       expect.stringMatching(/"0\.2\.11 withdrawn yesterday/u),
       expect.stringMatching(/"0\.2\.11 withdrawn 2026-12-05"/u),
+      expect.stringMatching(
+        /"0\.2\.11 abandoned 2026-13-40 x", whose date 2026-13-40 is not a calendar date/u,
+      ),
+      expect.stringMatching(/whose date 2026-02-29 is not a calendar date/u),
       expect.stringMatching(/lists 0\.2\.12 twice/u),
     ]);
+    // A leap day is a calendar date.
+    expect(unfinishedReleasesFromFile("0.2.11 abandoned 2028-02-29 x\n").problems).toEqual([]);
   });
 
   it("reads an unavailable record with the release manifest it names, and refuses one without it", () => {
@@ -869,6 +909,18 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
       /records 0\.2\.8 as unavailable, but main has no \.github\/release-authorizations\/v0\.2\.8\.sigstore\.json/u;
     expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toMatch(missing);
     expect(await refusal(abandonRelease(appEnv(), "0.2.8", ACTORS))).toMatch(missing);
+  });
+
+  it("refuses to plan or abandon while the record cannot be read: it is never taken for a missing one", async () => {
+    for (const [shape, said] of UNREADABLE) {
+      const main = await unreadableRecordOnMain(shape);
+      expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toContain(
+        `${UNFINISHED_RELEASES_FILE} in the checkout ${said}`,
+      );
+      expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toContain(
+        `${UNFINISHED_RELEASES_FILE} on main at ${main.slice(0, 8)} ${said}`,
+      );
+    }
   });
 
   it("refuses to plan a version while another is unresolved, whatever the credential and the drafts", async () => {
@@ -2002,6 +2054,30 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     }
   });
 
+  it("refuses, as the authorization job does, once main's record of this version cannot be read (ADR 0108 §20)", async () => {
+    const prepared = await ready();
+    const records = await authorizedTrain(prepared);
+    // Recorded and authorized, then main's record gains a line for this version with an impossible
+    // date. Dropped, it would let a version the maintainer meant to resolve be published.
+    await recordOnMain("0.2.11 abandoned 2026-13-40 defect found during approval\n");
+    const cannotTell =
+      ".github/unfinished-releases.txt on main is not a record this run can read, so whether 0.2.11 is spent cannot be told";
+    expect(await refusal(finalize(prepared, records))).toContain(cannotTell);
+    expect(await spentProblems(appEnv(), "0.2.11")).toEqual([
+      expect.stringContaining(cannotTell),
+      expect.stringMatching(/whose date 2026-13-40 is not a calendar date/u),
+    ]);
+    // A record that is not text, or not a file, is never taken for a missing one either.
+    for (const [shape, said] of UNREADABLE) {
+      const main = await unreadableRecordOnMain(shape);
+      const where = `${UNFINISHED_RELEASES_FILE} on main at ${main.slice(0, 8)} ${said}`;
+      expect(await refusal(finalize(prepared, records))).toContain(where);
+      expect(await refusal(spentProblems(appEnv(), "0.2.11"))).toContain(where);
+    }
+    // Nothing was published: the draft is all there is.
+    expect(repositoryState().releases.map((release) => release.draft)).toEqual([true]);
+  });
+
   it("makes a release GitHub's latest, and is safe to run again with the authorized files only", async () => {
     const prepared = await ready({ prerelease: false });
     const records = await authorizedTrain(prepared);
@@ -3130,6 +3206,26 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
     await expect(abandonRelease(appEnv(), "0.2.11", ACTORS)).resolves.toMatchObject({
       deleted: 0,
     });
+  });
+
+  it("never abandons in a dry run: it refuses before it reads or deletes anything (#183)", async () => {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
+    // Even with no credential and no maintainer: a dry run is refused first.
+    for (const [environment, actors] of [
+      [appEnv(), ACTORS],
+      [env({ token: undefined }), { actor: "x", triggeringActor: "x" }],
+    ] as const) {
+      expect(await refusal(abandonRelease(environment, "0.2.11", actors, { dryRun: true }))).toBe(
+        "The release is refused:\n  - Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run.",
+      );
+    }
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+    // Without it, the draft goes.
+    await expect(
+      abandonRelease(appEnv(), "0.2.11", ACTORS, { dryRun: false }),
+    ).resolves.toMatchObject({ deleted: 1 });
   });
 
   it("withdraws a partly public version only once its public packages are deprecated", async () => {
