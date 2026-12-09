@@ -764,7 +764,8 @@ For an owner who has lost their password when mail can't deliver a reset link, a
 recovery after `accounts:invalidate-passwords` (`--reason compromise`). It needs only the database:
 no mail, no running API.
 
-- **A platform owner only.** An unrevoked owner, not deactivated, with a password sign-in. Any other
+- **A platform owner only.** An unrevoked owner, not deactivated, with a password sign-in: a password
+  credential record that holds a password, never one without (that would add a sign-in). Any other
   Account is refused before a password is asked for, and again inside the transaction, with nothing
   changed. Other Accounts reset theirs with the emailed link.
 - **The host operator only.** It runs on the server, with the `migrate` service's connection, the

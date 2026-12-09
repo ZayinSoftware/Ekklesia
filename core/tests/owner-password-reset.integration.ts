@@ -398,7 +398,7 @@ describe.sequential("the operator's reset of a platform owner's password (ADR 01
     const audit = await installation("owner-only");
     try {
       await seedInstallation(audit.runtime);
-      // A revoked owner, a deactivated owner, and an owner with no password sign-in.
+      // A revoked owner, a deactivated owner, and owners with no password sign-in.
       await seedUser(audit.runtime, "u_cy");
       await seedCredential(audit.runtime, "u_cy");
       await seedOwner(audit.runtime, "u_cy");
@@ -412,6 +412,20 @@ describe.sequential("the operator's reset of a platform owner's password (ADR 01
       await seedUser(audit.runtime, "u_ed");
       await seedCredential(audit.runtime, "u_ed", "example-provider");
       await seedOwner(audit.runtime, "u_ed");
+      // Credential records that hold no usable password: Better Auth signs in with neither, and its
+      // reset would give each one, adding a sign-in method.
+      for (const [id, password] of [
+        ["u_fy", null],
+        ["u_gu", ""],
+      ] as const) {
+        await seedUser(audit.runtime, id);
+        await seedCredential(audit.runtime, id);
+        await audit.owner.query(
+          "UPDATE ekklesia_core_account SET password = $2 WHERE user_id = $1",
+          [id, password],
+        );
+        await seedOwner(audit.runtime, id);
+      }
       const before = await snapshot(audit.owner);
       const passwords = await rows(audit.owner, "SELECT id, password FROM ekklesia_core_account");
       const start = await head(audit.owner);
@@ -422,6 +436,8 @@ describe.sequential("the operator's reset of a platform owner's password (ADR 01
         ["u_cy@example.test", "OWNER_PASSWORD_RESET_NOT_OWNER"],
         ["u_di@example.test", "OWNER_PASSWORD_RESET_DEACTIVATED"],
         ["u_ed@example.test", "OWNER_PASSWORD_RESET_NO_PASSWORD_SIGN_IN"],
+        ["u_fy@example.test", "OWNER_PASSWORD_RESET_NO_PASSWORD_SIGN_IN"],
+        ["u_gu@example.test", "OWNER_PASSWORD_RESET_NO_PASSWORD_SIGN_IN"],
       ] as const) {
         expect(await outcome(findOwnerForPasswordReset(audit.db, email)), email).toMatchObject({
           code,

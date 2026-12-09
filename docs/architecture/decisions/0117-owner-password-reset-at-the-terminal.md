@@ -86,8 +86,10 @@ docker compose run --rm -it migrate node core/dist/cli/reset-owner-password.js \
   - an Account that isn't an owner, or whose ownership was revoked;
   - a deactivated owner (0088). The operator reactivates it first with `accounts:reactivate`, so a
     status decision stays with the status command;
-  - an owner with no password sign-in method. Ekklesia creates none today. Better Auth's reset would
-    add one, and adding a sign-in method isn't this command's job.
+  - an owner with no password sign-in method: no password credential record, or one that holds no
+    password (Better Auth's schema allows a null one, and signs in with neither a null nor an empty
+    one). Ekklesia creates neither today. Better Auth's reset would add a password, and adding a
+    sign-in method isn't this command's job.
 - **No exception.** No option names another Account, and no flag lifts the rule.
 - **Other Accounts** reset through the emailed link, as today. A later decision may give them a path
   that needs no mail.
@@ -267,7 +269,7 @@ The command and its documentation say so.
 
 | Safeguard (2026-12-08) | Section | Proved by |
 | --- | --- | --- |
-| Owner only | §2 | Refusals of a non-owner, a revoked owner, an unknown address and a deactivated owner, with nothing changed |
+| Owner only | §2 | Refusals of a non-owner, a revoked owner, an unknown address, a deactivated owner and an owner whose password credential is missing, null or empty, with nothing changed |
 | Operator access | §3 | No route or API import, checked by a test. The command connects to the database itself |
 | Shared reset logic | §4 | The seam's `/reset-password` evaluation and refusal on real PostgreSQL. The options builder's guard lists the new instance |
 | Secure password entry | §5 | Refusal of a pipe and of `--password`. No password in output or records |

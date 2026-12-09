@@ -127,8 +127,8 @@ interface UserRow {
 /**
  * The owner rule (ADR 0117 §2), read on `executor`. With `lock`, inside the reset's transaction, the
  * user row is taken `FOR UPDATE` first, as an Account status change takes it (ADR 0088 §4), and the
- * ownership row `FOR SHARE`: a concurrent deactivation or revocation waits, or committed first and is
- * seen here. Refusals throw; nothing is written either way.
+ * ownership and password rows `FOR SHARE`: a concurrent deactivation, revocation or change of the
+ * password record waits, or committed first and is seen here. Refusals throw; nothing is written either way.
  */
 async function ownerByEmail(
   executor: Executor,
@@ -160,8 +160,13 @@ async function ownerByEmail(
   if (status.rows.length > 0) {
     throw new OwnerPasswordResetError("OWNER_PASSWORD_RESET_DEACTIVATED");
   }
+  // A password sign-in is a credential record that holds a password (ADR 0117 §2). Better Auth signs
+  // in with neither a missing one nor an empty one, and its reset would give either a password: so
+  // the reset would add a sign-in method rather than replace one, which is refused.
   const credentials = await executor.execute(
-    sql`SELECT 1 FROM ekklesia_core_account WHERE user_id = ${user.id} AND provider_id = 'credential'`,
+    lock
+      ? sql`SELECT 1 FROM ekklesia_core_account WHERE user_id = ${user.id} AND provider_id = 'credential' AND password IS NOT NULL AND password <> '' FOR SHARE`
+      : sql`SELECT 1 FROM ekklesia_core_account WHERE user_id = ${user.id} AND provider_id = 'credential' AND password IS NOT NULL AND password <> ''`,
   );
   if (credentials.rows.length === 0) {
     throw new OwnerPasswordResetError("OWNER_PASSWORD_RESET_NO_PASSWORD_SIGN_IN");
