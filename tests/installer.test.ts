@@ -696,9 +696,12 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       /readonly STEPS=\(([^)]*)\)/u.exec(code)?.[1]?.split(/\s+/u).filter(Boolean) ?? [];
     expect(steps.indexOf("modules")).toBe(steps.indexOf("image") + 1);
     expect(steps.indexOf("modules")).toBeLessThan(steps.indexOf("migrations"));
-    // Doctor, then the owner, then publish (ADR 0109 §12, ADR 0113 §1): nothing is published before
-    // the owner exists.
-    expect(steps.slice(-3)).toEqual(["doctor", "owner", "publish"]);
+    expect(steps.indexOf("owner")).toBe(steps.indexOf("doctor") + 1);
+    // The attended backup-recovery step after the owner: neither stops the run when pending.
+    expect(steps.indexOf("backup-recovery")).toBe(steps.indexOf("owner") + 1);
+    // Doctor, then the owner, then publish last (ADR 0109 §12, ADR 0113 §1): nothing is published
+    // before the owner exists.
+    expect(steps.at(-1)).toBe("publish");
     // Doctor's step stops the run when a required check fails, so the owner step is never reached.
     expect(code).toContain(
       'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}).',
@@ -759,10 +762,13 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(modules).not.toMatch(/grep[^\n]*\$\{?(id|entry|pin)\b/u);
     expect(code).not.toMatch(/sed -n "s\/\^package=\$\{id\}/u);
     expect(modules).toContain('if [[ "${recorded_ids[$index]}" == "$1" ]]; then');
-    // Module storage is listed only through a listing whose failure is a refusal, never "empty".
+    // Module storage is listed only through a listing whose failure is a refusal, never "empty"; so
+    // is the keys repository on the backup share, which discard reads (keys_repository_snapshots).
     const listings = code.split("\n").filter((line) => line.includes("-mindepth 1 -maxdepth 1"));
     expect(listings.map((line) => line.trim())).toEqual([
       "find \"$storage\" -mindepth 1 -maxdepth 1 -printf '%f\\n'",
+      'found="$(find "$directory" -mindepth 1 -maxdepth 1 -name "$part" -print 2>/dev/null)" || return 1',
+      'found="$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1',
     ]);
     expect(code).toContain('[[ -d "$storage" && ! -L "$storage" ]] || return 1');
     for (const call of code
