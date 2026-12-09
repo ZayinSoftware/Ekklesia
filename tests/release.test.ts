@@ -2377,6 +2377,32 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     ).toMatch(/keeps another authorization, or other files, than this run's. It is never changed/u);
   });
 
+  it("reads nothing as the kept copy but one commit of its own: a commit with history refuses (#179)", async () => {
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    await keepAuthorization(appEnv(), prepared.state, files, bundle, ACTORS);
+    // The same files, in a commit with a parent, where the copy was: only a change on the server
+    // itself can put it there, since nobody may move the ref.
+    const { gitDir } = repositoryState();
+    const tree = await runGit(gitDir, ["rev-parse", `${keptRef}^{tree}`]);
+    const withHistory = await runGit(gitDir, [
+      "commit-tree",
+      tree,
+      "-p",
+      repository.main,
+      "-m",
+      "Not kept by the release tool",
+    ]);
+    await runGit(gitDir, ["update-ref", keptRef, withHistory]);
+    const said = `${keptRef} is a commit with history, so it is not a copy this tool kept.`;
+    expect(await refusal(readKeptCopy(env(), "0.2.11"))).toContain(said);
+    // Neither keeping again nor authorize's search reads it as the copy.
+    expect(
+      await refusal(keepAuthorization(appEnv(), prepared.state, files, bundle, ACTORS)),
+    ).toContain(said);
+  });
+
   it("keeps nothing unless rules stop everyone, the App included, moving or deleting it", async () => {
     const id = repositoryState().rulesets.find(
       (ruleset) => ruleset.name === "release authorizations: never moved",
