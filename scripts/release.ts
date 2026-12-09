@@ -2709,17 +2709,51 @@ export interface EarlierAuthorization extends AuthorizationClaim {
  */
 const STORE_PAGE = 100;
 
+/** Each environment's answer to whether its repository is public, asked once per run. */
+const publicRepository = new WeakMap<ReleaseEnvironment, Promise<void>>();
+
+/**
+ * Refuses unless the repository is public as anyone reads it, without a credential. GitHub answers
+ * a repository it does not show with 404, which in the attestation store would read as "none
+ * signed": so the store is read without a credential only once the repository is known public.
+ */
+function requirePublic(environment: ReleaseEnvironment): Promise<void> {
+  let known = publicRepository.get(environment);
+  if (known === undefined) {
+    known = api<{ private?: unknown; visibility?: unknown }>(environment, "GET", "", {
+      accept404: true,
+      anonymous: true,
+    }).then((repository) => {
+      if (repository?.private !== false || repository.visibility !== "public") {
+        throw new ReleaseRefusal([
+          `${environment.repository} is not public, so this step cannot read GitHub's attestation store without a credential, and the release App's token may not read it. Nothing was changed.`,
+        ]);
+      }
+    });
+    publicRepository.set(environment, known);
+  }
+  return known;
+}
+
 /**
  * The first page of GitHub's attestation store for one subject; none is an empty listing, and an
- * unreadable store refuses. `authorize` reads it with the job's token, which may read attestations;
- * `record` and `abandon` with the App's, which GitHub lets read a public repository's attestations.
+ * unreadable store refuses. `authorize` reads it with the job's token, which may read attestations.
+ * Every other step reads it without a credential (`anonymous`): the release App's token holds
+ * Contents only, and GitHub asks for Attestations: read (#181). That read is made only once the
+ * repository is known to be public, so a repository it cannot see never reads as an empty store.
  */
-async function storeListing(environment: ReleaseEnvironment, digest: string): Promise<unknown[]> {
+async function storeListing(
+  environment: ReleaseEnvironment,
+  digest: string,
+  options: { readonly anonymous?: boolean } = {},
+): Promise<unknown[]> {
+  const anonymous = options.anonymous === true;
+  if (anonymous) await requirePublic(environment);
   const body = await api<{ attestations?: unknown }>(
     environment,
     "GET",
     `/attestations/sha256:${digest}?per_page=${STORE_PAGE}`,
-    { accept404: true },
+    { accept404: true, anonymous },
   );
   return Array.isArray(body?.attestations) ? body.attestations : [];
 }
@@ -3062,13 +3096,15 @@ export async function keepAuthorization(
 /**
  * Whether GitHub's attestation store holds an authorization of the version with this subject. A full
  * page is more than one page can show: counted as one, never as none. An unreadable store refuses.
+ * `record`, `push-evidence` and `abandon` ask it holding the release App's token, so it is read
+ * without a credential (#181).
  */
 async function storeAuthorizes(
   environment: ReleaseEnvironment,
   version: string,
   digest: string,
 ): Promise<boolean> {
-  const listed = await storeListing(environment, digest);
+  const listed = await storeListing(environment, digest, { anonymous: true });
   if (listed.length >= STORE_PAGE) return true;
   return listed.some((entry) => isRecord(entry) && claimOf(entry.bundle, version) !== undefined);
 }

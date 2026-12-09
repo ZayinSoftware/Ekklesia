@@ -2435,6 +2435,33 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
   const NEVER_ABANDONED =
     /v0\.2\.11 has a release authorization, so it is never abandoned or withdrawn: finish it by re-running/u;
 
+  it("reads the attestation store without a credential where it holds the App's token, and only while the repository is public (#181)", async () => {
+    const { authorized, prepared } = await authorizedDraft();
+    // The draft carries the staging evidence the authorization covers, and the store holds it.
+    await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, []));
+    await storeAttestation(authorized.bundle.bytes);
+    // GitHub refuses the release App's Contents-only token on the store; abandon reads it without
+    // one, and finds the authorization.
+    const store = `${bench.origins.api}/repos/${REPOSITORY}/attestations/sha256:${prepared.state.releaseManifest.sha256}`;
+    const withApp = await fetch(store, { headers: { Authorization: `Bearer ${bench.appToken}` } });
+    expect(withApp.status).toBe(403);
+    expect(await abandoned()).toContain(
+      "GitHub's attestation store holds one for a file on the draft release of v0.2.11.",
+    );
+    // push-evidence reads it the same way: evidence the stored authorization covers stays.
+    const other = evidence(prepared.state, ["@ekklesia/ui"]);
+    expect(await refusal(pushEvidence(appEnv(), prepared.state, other))).toContain(
+      "holds the staging evidence its release authorization covers. It is never replaced.",
+    );
+    // A store that cannot be read without a credential refuses: GitHub's 404 for a repository it
+    // does not show is never read as "none signed".
+    bench.github.setVisibility(REPOSITORY, "private");
+    const notPublic = `${REPOSITORY} is not public, so this step cannot read GitHub's attestation store without a credential`;
+    expect(await abandoned()).toContain(notPublic);
+    expect(await refusal(pushEvidence(appEnv(), prepared.state, other))).toContain(notPublic);
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
+
   it("never abandons or withdraws an authorized version: the store, the draft and the kept copy each refuse", async () => {
     const { authorized, prepared } = await authorizedDraft();
     // Signed, and the run stopped: only GitHub's attestation store holds it, found by a draft file.
