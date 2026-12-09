@@ -584,7 +584,9 @@ stay.
    and `main`'s protection is what makes the record trustworthy. Every run checks every line against
    npm: an `abandoned` version has no public package, and a `withdrawn` one has each public package
    deprecated and no dist-tag but `ekklesia-staging`.
-5. **Remove the draft.** Run **Release Ekklesia** with the version and **Abandon** ticked. It refuses
+5. **Remove the draft.** Run **Release Ekklesia** with the version and **Abandon** ticked, and
+   **Dry run** unticked: abandoning deletes, and a dry run changes nothing, so it refuses the two
+   together before it checks anything out. It refuses
    unless `main` records the version and every record agrees with npm. It also refuses a version whose
    release authorization was signed: when the kept copy, a draft's bundle, or GitHub's attestation
    store (read by every file on the draft) holds one, the version is finished by re-running its run,

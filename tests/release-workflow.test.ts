@@ -130,6 +130,36 @@ describe("who can start a release, and from where", () => {
     expect(jobs.prepare?.if).toBe("${{ !inputs.abandon }}");
   });
 
+  it("never abandons in a dry run: it refuses before anything is checked out or any token minted (#183)", async () => {
+    const abandon = (await workflow()).jobs.abandon as Job;
+    const at = abandon.steps.findIndex((step) => step.name === "Refuse a dry run");
+    // Right after the step that refuses while publishing is not enabled.
+    expect(at).toBe(1);
+    const refuse = abandon.steps[at] as Step;
+    expect(refuse.if).toBe("${{ inputs.dry_run }}");
+    const checkout = abandon.steps.findIndex((step) => step.uses?.startsWith("actions/checkout"));
+    const credential = abandon.steps.findIndex((step) =>
+      /secrets\.|github\.token|steps\.app\./u.test(JSON.stringify(step)),
+    );
+    expect(at).toBeLessThan(checkout);
+    expect(at).toBeLessThan(credential);
+    // Run as a job runs it, the step fails, and says why.
+    const ran = spawnSync(
+      "bash",
+      ["--noprofile", "--norc", "-eo", "pipefail", "-c", refuse.run ?? ""],
+      {
+        encoding: "utf8",
+      },
+    );
+    expect(ran.status).not.toBe(0);
+    expect(ran.stdout).toContain(
+      "::error::Abandon deletes the version's draft release, and a dry run changes nothing",
+    );
+    // The tool is told, and refuses it too.
+    const step = abandon.steps.find((entry) => entry.name === "Abandon the version") as Step;
+    expect(step.env?.RELEASE_DRY_RUN).toBe("${{ inputs.dry_run }}");
+  });
+
   it("checks both the actor and the user who triggered the attempt, before any credential is used", async () => {
     const { jobs } = await workflow();
     const plan = jobs.prepare?.steps.find((step) => step.id === "plan") as Step;
