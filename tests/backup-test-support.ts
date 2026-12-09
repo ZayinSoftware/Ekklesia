@@ -122,8 +122,10 @@ export class Installation {
       'etc_root="$WORK"; etc_directory="$WORK/etc"; state_directory="$WORK/state"; state_root="$WORK/state-root"',
       `instance=main; project=ekklesia-main; install_id=${INSTALLATION}`,
       `checkout=${JSON.stringify(repositoryRoot)}; mountinfo_file="$WORK/mountinfo"`,
-      // A descriptor of its own, as the installer's: its docker wrapper closes it, and stdin must stay.
+      // A descriptor of its own, as the installer's: its docker wrapper closes it. Every child gets
+      // /dev/null as its standard input, as main() gives it (the fake Compose empties what it is given).
       attended ? 'exec {operator_input}<"$WORK/typed"' : "exec {operator_input}</dev/null",
+      "exec </dev/null",
       attended
         ? 'recovery_attended() { :; }; recovery_terminal_path="$WORK/terminal"'
         : "recovery_attended() { return 1; }",

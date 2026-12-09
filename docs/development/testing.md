@@ -1709,7 +1709,9 @@ against a real provenance bundle npm made (`tests/fixtures/provenance/`), offlin
 that npm embeds (`tests/package-publication.integration.ts`). The tool's own rules are unit-tested
 with a stand-in npm and registry in `tests/package-publication.test.ts`, and the verifier's and the
 inspection's in `tests/verify-provenance.test.ts` and `tests/inspect-staged.test.ts`, all part of
-`pnpm verify`. Both scripts share `scripts/lib/npm-staging/registry.sh`, which fetches the pinned npm
+`pnpm verify`. The verifier's signer identity (the repository's numeric IDs, workflow, ref, trigger
+and runner) is built from the one definition the release authorization pins
+(`deploy/scripts/release-authorization.mjs`), and a test proves the two agree. Both scripts share `scripts/lib/npm-staging/registry.sh`, which fetches the pinned npm
 and starts Verdaccio.
 
 `pnpm test:npm-staging` (a step of the same CI job) proves the npm registry the GitHub-native release
@@ -1746,14 +1748,33 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   manifest, recording the draft, branch and tag before npm (concurrently, and with a ruleset that
   would stop it), the staging evidence kept in the draft and used again only at the SHA-256 the
   earlier run's summary states, or on a rerun that of the copy the run kept as its own artifact
-  (never one swapped in, nor one removed), finalizing to an immutable release, the
+  (never one swapped in, nor one removed), one release authorization per version (the statement
+  built by its one definition from the checked records, an earlier authorization in the kept copy or
+  GitHub's attestation store handed on only when it covers exactly this release and refused
+  otherwise, a draft manifest that was authorized never replaced, the copy kept on
+  `release-authorization/v<version>` only under rules the release App itself cannot bypass, and
+  never moved or deleted by the App or an owner, a new run of a kept version finishing it with the
+  kept manifest, evidence and records instead of its own, and a kept copy of another release, with
+  another sealed file or with files missing or added publishing nothing), finalizing to an
+  immutable release that carries exactly the authorized files and the bundle, the
   module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
-  command the workflow runs, whatever its variables), an `unavailable` record refused until the
-  tooling can verify authorizations, no credential sent off GitHub's API hosts, and the workflow's
-  own guarantees (manual start only, read-only `prepare` and `verify`, no job with write access of
-  its own, the release App's token minted only in `publish`, `finalize` and `abandon` and given only
-  to the release tool's writing steps, the `release` environment only in those jobs, the npm token in
-  the staging and promoting steps only, only the pinned npm and the allowed actions pinned by commit,
+  command the workflow runs, whatever its variables, with the pinned verifier), what the gate's
+  verifier requires of a module release before it reads the range from the package's own manifest
+  (`tests/release-module-verifier.test.ts`), an `unavailable` record resolving its version
+  only once main's bundle verifies over the release manifest main keeps beside it at the digest the
+  line names (never read from the kept copy or a draft, and refused when missing or altered), its
+  packages on npm are the authorized ones and no release was published for it, and then refused by
+  `plan` and `finalize` and abandoned by deleting the draft alone, a version signed but never kept
+  still resolved once that draft, its only other copy, is deleted (ADR 0116) (the pinned verifier is
+  stood in for here, and proved by `pnpm test:release-authorization`), no credential sent off
+  GitHub's API hosts, and the workflow's
+  own guarantees (manual start only, read-only `prepare` and `verify`, no job with write access to
+  contents of its own, `attestations: write` and the pinned `actions/attest` only in `authorize`,
+  which signs only when no authorization exists and verifies what it hands on with the pinned
+  verifier, the release App's token minted only in `publish`, `finalize` and `abandon` and given only
+  to the release tool's writing steps, the `release` environment only in those jobs and `authorize`,
+  the npm token in the staging and promoting steps only, only the pinned npm and the allowed actions
+  pinned by commit,
   no install or cache after `prepare`, every handed-on file checked at the digest its job reported
   before use, each attempt's staging evidence kept as the run's own artifact for a rerun, no
   staging from a run that is not at the base, the classification from the sealed
@@ -1766,15 +1787,21 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   write leaves nothing behind, the first publication with the stage-only token survives an
   interrupted stage and a new job (resuming from the evidence in the draft, only at the SHA-256 the
   earlier run's summary states: a draft copy with one stage ID swapped stages nothing and gets no
-  SHA-256 in the summary), the release is published
-  immutable only after the maintainer's approval, a lost run is finished by a new one from the
-  recorded commit with trusted publishing and the notes a maintainer wrote, an unresolved version
+  SHA-256 in the summary), the release is authorized once (a rerun of `authorize` finds the
+  authorization in GitHub's attestation store, then in the copy `finalize` keeps on
+  `release-authorization/v<version>` before promoting) and published immutable, with the bundle,
+  only after the maintainer's approval, a lost run is finished by a new one from the
+  recorded commit with trusted publishing and the notes a maintainer wrote, and a run lost once its
+  authorization was kept is finished by a third, which publishes the kept release manifest and
+  records rather than its own, an unresolved version
   stops every other one (a deleted draft changes nothing) until the maintainer's record on `main`
   resolves it, an abandoned version is spent, a version someone published by hand is never
   overwritten and is withdrawn only once deprecated, a later job refuses files that are not the ones
-  an earlier job reported, and a minor line is released from its reviewed change. The disposable
-  registry has no Sigstore, so the provenance record stands in for `scripts/verify-provenance.ts`'s,
-  which its own tests prove against signed bundles.
+  an earlier job reported, a minor line is released from its reviewed change, and only the release
+  App ever created a tag, a release branch or a kept authorization, each holding the bundle the
+  release carries. The disposable registry and GitHub have no Sigstore, so the provenance record
+  stands in for `scripts/verify-provenance.ts`'s, and a bundle that carries the statement unsigned
+  for `actions/attest`'s; their own tests prove both against signed bundles.
 - The release authorization (ADR 0108 §18): `tests/release-authorization.test.ts` judges what the
   verifier requires of a verified result (every identity field from the certificate, the public-good
   authority and a log time, and a predicate that agrees with the release manifest and with every
@@ -1845,7 +1872,7 @@ These need Docker and build images locally; nothing is pushed or published.
   daemon's paths, so it works the same on a workstation and in a CI job container. It proves:
   - refusals before anything is made: unknown and malformed answers, Compose older than 2.24 (a stub
     CLI reports each version), too little free space in Docker's own storage, a dirty checkout, and a
-    directory or volume the installer didn't create;
+    directory, volume or backup service network the installer didn't create;
   - one instance killed at every step: before a step acts, in the middle of writing a file, after it
     acted, and once by its own process id while Compose starts the services. It is re-run each time,
     and converges on Doctor passing the five checks ADR 0102 §6 requires. The lock is free straight
@@ -1896,17 +1923,47 @@ These need Docker and build images locally; nothing is pushed or published.
       - **an installer killed mid-build:** its instance lock is free at once, and its build goes on
         running with the builder's lock. Another installation, whose limits would replace the
         builder, waits for as long as that build runs, and replaces the builder only after it ends;
-  - **release compositions (S2a)**, against a disposable release server: Gitea behind TLS with the
-    test's own CA, on the Docker host's loopback (`scripts/lib/release-server.compose.yaml`).
-    - 15 refusals, each before anything is made: no prerelease opt-in, no CA, `http://`, a version the
-      files don't state, a local tag only, a tag or branch at another commit, no release, a draft, and
-      a manifest for another commit, from modified source, malformed, oversized or missing. A
-      development build of a release commit is refused too.
-    - The release then installs, verified, labelled and recorded as that release, and passes Doctor.
-    - A re-run, and the release's promotion, change nothing. Another release, or a change of kind, is
-      refused as an upgrade.
+  - **release compositions (S2a; ADR 0108 §18)**, against a disposable GitHub
+    (`scripts/lib/installer-github.ts`, ADR 0108 §15): the fake GitHub
+    (`scripts/lib/fake-github`) in a container on a Docker network of its own, whose aliases are
+    GitHub's host names, on port 443 with the test's own CA. The installer reaches it exactly as it
+    reaches GitHub, through name resolution and the CA file it is given (`RELEASE_CA_FILE`,
+    `MODULE_CA_FILE`), so product code has no test-only switch. The fake holds `ZayinSoftware/Ekklesia`
+    with a release commit per case, its tag, branch and release, each authorized by a release
+    authorization a test Sigstore instance signs (`tests/test-sigstore.ts`); the module's releases in
+    `ZayinSoftware/Signage`; and the pinned verifier's real archive in `cli/cli`. The archive is
+    downloaded from the GitHub CLI's release (or given as `EKKLESIA_TEST_GH_ARCHIVE`), and the fake
+    serves it only if its SHA-256 is the installer's pin. The harness runs its own copy of the
+    installer, committed in each fixture checkout, that differs from the shipped one in two lines
+    only: its release helpers run on the test's network, and its verifier is given the test
+    Sigstore instance's trust root. `tests/installer.test.ts` proves the shipped installer passes no
+    custom trust root.
+    - Refused before anything is made, leaving no working directory behind: no prerelease opt-in, no
+      CA, a release server other than GitHub (`http://`, another host, a `.git` address), a version
+      the files don't state, a tag only on this host, a tag or branch at another commit, no release,
+      a draft, a manifest for another commit, a mutable release; a manifest malformed, oversized or
+      missing; a missing bundle; a bad signature; another workflow, ref or runner (self-hosted); a
+      re-created repository (another repository ID); an authorization signed for another manifest (a
+      wrong digest); a manifest without `main`'s protection record; an incomplete composition; a
+      run started by another trigger; a train missing a package; a repository whose Git redirects
+      (never followed); a prerelease GitHub flags as a full release; a release commit whose parent
+      is not its base; a base commit not in `main`'s history; and a development build of a release
+      commit.
+    - **`verify-release`**, run from a release checkout's own copy of the installer as `main`'s would
+      be: it checks the verified release's tag out into a new directory, at the verified commit,
+      clean, and keeps nothing of any installation. No tag, a mutable release, another trigger, a
+      partial train, a redirecting repository, and an `--into` that exists are each refused, without
+      saying the release verified and without leaving a directory or a working directory behind.
+    - The release then installs, verified, labelled and recorded as that release, its verifier and
+      trust state kept with it, and passes Doctor.
+    - **Its kept trust state fails closed:** missing, a symbolic link, or another mode, a re-run
+      refuses and changes nothing. With the record removed and a keep left half done, a re-run keeps
+      them again, whole.
+    - A re-run verifies it again with the kept verifier and changes nothing. GitHub's prerelease flag
+      changed after publication changes nothing either: the signed manifest classifies a release.
+      Another release, or a change of kind, is refused as an upgrade.
     - A re-run without `RELEASE_REPOSITORY` keeps the recorded one. Another repository is refused
-      before any server is contacted;
+      before GitHub is contacted;
   - **first use (S2b):**
     - every converging run without a password ends with the owner pending, exit status 3;
     - **the breach check** is off by default and recorded. An install run that would change it is
@@ -1917,11 +1974,13 @@ These need Docker and build images locally; nothing is pushed or published.
       per-run password appears in no output, answers, configuration, state, record, container
       environment, arguments or log;
     - **first modules**, from a disposable module: the template, packaged by the canonical packager,
-      published as a prerelease on the disposable release server, and named in a fixture catalog
-      committed on a copy of the commit under test. The same mechanism as a real module, with no
-      test-only path.
+      released as a prerelease of `ZayinSoftware/Signage` on the disposable GitHub, authorized for
+      Signage's identity, and named in a fixture catalog committed on a copy of the commit under
+      test. The same mechanism as a real module, with no test-only path.
       - Refused before anything is made: a wrong digest, a module or repository not in the catalog,
-        a prerelease without its opt-in, and an unverified server.
+        a server other than GitHub, a prerelease without its opt-in, an unverified server, a package
+        its authorization does not cover, an authorization signed by another repository's workflow,
+        and no release.
       - A package the verifier refuses installs nothing, and its pin may be corrected.
       - Killed once its pins were recorded, and again once its package was in module storage, a run
         with other pins is refused, changing nothing. The run with the recorded pins resumes, and
@@ -1960,14 +2019,16 @@ These need Docker and build images locally; nothing is pushed or published.
     It leaves nothing behind but the lock file after interruptions at four points, and refuses once
     an owner exists.
 
-  CI runs the suite in three parts at once, one `installer-part` job each, on its own runner:
+  CI runs the suite in four parts at once, one `installer-part` job each, on its own runner:
   `lifecycle` (the refusals, instance A killed at every step, B beside it, credentials and limits,
-  discard, and the damaged installation), `builder` (the image builder), and `releases` (release
+  discard, and the damaged installation), `builder` (the image builder, a proxy on this host, and
+  an existing Cloudflare Tunnel), `remote` (a proxy on another machine), and `releases` (release
   composition, first modules, first use, and networking). Each part makes every instance it uses.
-  The required check is `installer`, which passes only when all three parts have, so branch
+  The required check is `installer`, which passes only when every part has, so branch
   protection names one check. `EKKLESIA_INSTALLER_PART=builder pnpm test:installer` runs one part;
   without it, every part runs in one go, as CI ran it before the split. Each part prints its
-  duration and its number of installer runs, and the parts' runs add up to one full run's.
+  duration and its number of installer runs, and the parts' runs add up to one full run's, but for
+  H's install, which `remote` makes again when it runs without `builder`.
 
   It prints the services' memory peaks under their limits.
 - `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-encryption`, a required check:

@@ -7,9 +7,12 @@
 #   - `compose run ... restic` runs ./restic, the fake restic beside this file, as the container would:
 #     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, through
 #     `timeout` for --entrypoint timeout, and a script for --entrypoint sh, its /tmp a fresh
-#     directory standing in for the container's memory-backed one.
+#     directory standing in for the container's memory-backed one. As Compose's attached standard
+#     input, a run that reads none of it still empties it.
 #   - `create`, `cp` and `rm` are the pinned restic image's container the backup job's binary is
 #     copied out of: `cp` streams a tar holding `restic`, a small script standing in for the binary.
+#   - `ps`, `container inspect` and `network ls` answer the installer's ownership check of the backup
+#     project: the running server, labelled with the installation's id, and no network.
 # Every call's arguments are logged to $WORK/docker-calls, so a test can show no secret was ever one.
 set -u
 printf '%s\n' "$*" >>"$WORK/docker-calls"
@@ -44,6 +47,16 @@ cp)
   exit 0
   ;;
 rm) exit 0 ;;
+container)
+  # `container inspect` of the server, for the installer's ownership check: the installation id its
+  # labels carry, from resources.yaml, as Compose would put it there.
+  sed -n 's/^ *org\.ekklesia\.install\.id: "\(.*\)"$/\1/p' "$WORK/etc/backup/resources.yaml" 2>/dev/null | head -n 1
+  exit 0
+  ;;
+network)
+  # `network ls`, for the same check: no network is listed.
+  exit 0
+  ;;
 compose) shift ;;
 *) exit 1 ;;
 esac
@@ -98,6 +111,11 @@ run)
     export RESTIC_REPOSITORY_FILE="${volume%%:*}/repository" RESTIC_PASSWORD_FILE="${volume%%:*}/key"
   else
     unset RESTIC_REPOSITORY_FILE RESTIC_PASSWORD_FILE
+  fi
+  # Compose attaches the caller's standard input to the container whatever it runs, so a run that
+  # reads none of it still empties it.
+  if [[ "$entrypoint" != sh && " $* " != *" /dev/stdin "* ]]; then
+    cat >/dev/null
   fi
   case "$entrypoint" in
   restic) exec "$here/restic" "$@" ;;
