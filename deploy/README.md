@@ -16,6 +16,7 @@ specific to one organization.
 | [`postgres/pg_hba.conf`](postgres/pg_hba.conf) | PostgreSQL client authentication: TLS only, SCRAM passwords. |
 | [`env/`](env/) | Commented examples of every env file. No values. |
 | [`scripts/init-tls.sh`](scripts/init-tls.sh) | Creates the installation-private CA and the `postgres` and `object-storage` server certificates. |
+| [`scripts/server-certificate.sh`](scripts/server-certificate.sh) | Issues, checks and atomically replaces a server certificate from a CA the installation keeps; the installer renews through it ([Internal certificates](#internal-certificates)). |
 | [`scripts/gen-secrets.sh`](scripts/gen-secrets.sh) | Prints freshly generated secrets to paste into the env files. Writes nothing. |
 | [`scripts/provision-database.sh`](scripts/provision-database.sh) | Provisions the database's owner and runtime roles ([Database roles](#database-roles)). Idempotent; runs no migration. |
 | [`ekklesia-install`](ekklesia-install) | The installer: installs, reports on, and discards a named instance ([The installer](#the-installer)). Builds development builds only, for now. |
@@ -214,15 +215,17 @@ for what it does.
 
 It installs one of two compositions, chosen by `COMPOSITION`:
 - **a release** ([Release compositions](#release-compositions)), from a clean checkout of a published
-  release's commit, verified against the release server before anything is made;
+  release's commit, its release authorization verified on GitHub before anything is made
+  ([Before a first install](#before-a-first-install) says how to check it out, verified, from `main`);
 - **a development build** of a development line's checkout
   ([Development builds](#development-builds)), never presented as a release.
 
 It also sets up first use (ADR 0102 §8): the password breach check, the first modules, and the
 initial owner ([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)), and
 how browsers reach the installation ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)):
-no proxy yet, publishing nothing, a reverse proxy you already run, or a Cloudflare Tunnel you already
-made ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up the
+no proxy yet, publishing nothing, a reverse proxy you already run, on this host or
+[on another machine](#a-proxy-on-another-machine), or a Cloudflare Tunnel you already made
+([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up the
 destination, an encrypted share ([The backup destination](#the-backup-destination)), and the backup
 service and its repositories there ([The backup service](#the-backup-service)); the rest comes with
 later slices, and its other commands (`upgrade`, `backup`, and so on) say so.
@@ -236,9 +239,13 @@ sudo deploy/ekklesia-install confirm storage-encryption --instance main --locati
   --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
 sudo deploy/ekklesia-install confirm backup-storage --instance main --protection redundancy \
   --state confirmed --by "A. Operator" --note "Two disks, mirrored"
+sudo deploy/ekklesia-install maintenance certificates --instance main   # the daily task
+sudo deploy/ekklesia-install ca-rotate --instance main   # attended; see Internal certificates
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
 sudo deploy/ekklesia-install tunnel-remove --instance main             # PROXY=tunnel: close it here
 sudo deploy/ekklesia-install tunnel-provision --answers provision.env  # PROXY=tunnel: a new token
+sudo deploy/ekklesia-install proxy-client issue --instance main --name edge1 --csr edge1.csr  # PROXY_LISTEN
+sudo deploy/ekklesia-install proxy-client verify-source --instance main  # attended, from other machines
 ```
 
 An install that leaves the installation healthy but its initial owner pending, because no password
@@ -255,6 +262,46 @@ It runs as root on the Docker host, and needs:
   (`restic/rest-server`, `restic/restic`, pinned in `deploy/compose.backup.yaml`) are pulled.
 
 Run it from a clean git checkout. A checkout with uncommitted changes is refused.
+
+#### Before a first install
+
+The installer is itself release code, so a release's own installer cannot vouch for that release (ADR
+0108 §18). A first install starts from `main` instead. Clone `main` from GitHub, and let its installer
+verify the release and check it out: `verify-release` verifies the release exactly as `install` does,
+with the same pinned verifier, identity and checks, before any of the release's code is on the host.
+Only then does it clone the release's tag into a new directory, at the commit it verified. Run the
+install from that checkout, which verifies everything again.
+
+**The trust root is `main` on GitHub,** as GitHub serves it over verified HTTPS: its installer, the
+verifier's pin and the signer's numeric repository and owner IDs in
+`deploy/scripts/release-authorization.mjs`, and the Node image `deploy/Dockerfile` pins. Nothing from
+the release is trusted until that installer has verified it.
+
+```sh
+bash -euo pipefail <<'SCRIPT'
+V=0.2.11                                   # the release to install
+main="$(mktemp -d)"
+# main, from GitHub over HTTPS only, following no redirect, with this host's Git configuration ignored.
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.followRedirects=false \
+  -c protocol.allow=never -c protocol.https.allow=always \
+  clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git "$main"
+sudo "$main/deploy/ekklesia-install" verify-release --release "$V" --into "$PWD/ekklesia-$V" </dev/null
+SCRIPT
+```
+
+The block must succeed, and print `Release <version> verified:` and `Checked out at`. Otherwise stop,
+install nothing, and report it. A refusal says why, leaves no checkout behind, and never says the
+release verified. A prerelease needs `PRERELEASE=yes`, and another release repository, CA file or
+configuration root needs its answer: give them with `--answers`, as your install will.
+`verify-release` reads and keeps nothing of any installation. Its verifier and trust state are its
+own, from the pinned verifier's embedded trust root, and are removed when it ends. Like the installer,
+it needs root, Docker and git.
+
+Then install from the checkout it made:
+
+```sh
+sudo "ekklesia-0.2.11/deploy/ekklesia-install" install --answers answers.env
+```
 
 The image is built locally from exactly that commit: an archive of it, never the working tree, so
 nothing ignored or uncommitted can reach it. It is labelled with the commit. The build runs in a
@@ -324,18 +371,20 @@ secret.
 | `PROXY_CA_FILE` | With `PROXY=existing`: a PEM file of the CA your proxy's certificate chains to, only if that is a private CA, for the readiness check. Verification stays on | the system's CAs |
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
 | `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
+| `PROXY_LISTEN` | With `PROXY=other`, for reverse proxies on other machines: `<IPv4 address>:<port>`, an address of this host's own, where the installation's one published listener answers ([A proxy on another machine](#a-proxy-on-another-machine)). With `PRIVATE=yes`, a private address. IPv6 is deferred. Recorded; an install run never changes it | none |
+| `PROXY_CLIENTS` | With `PROXY_LISTEN`: those proxies' own IPv4 addresses, separated by commas, at most 16. Exact addresses only: never this host's, a Docker network's or a gateway's, nor a loopback, link-local, multicast or broadcast one. Recorded; an install run never changes it | asked with `PROXY_LISTEN` |
 | `ETC_ROOT`, `STATE_ROOT` | Where the instances' directories go | `/etc/ekklesia`, `/var/lib/ekklesia` |
 | `CONFIRM_MIGRATIONS` | `yes` applies the migration plan it has just shown; `no` stops there. Without it, it asks. | asked |
 | `COMPOSITION` | `release` or `development`. An existing installation keeps its own; it never changes kind. | asked for a new installation |
 | `RELEASE` | The release to install, such as `0.3.0` (a release composition only) | asked |
-| `PRERELEASE` | `yes` to install a release the server marks as a prerelease | `no` |
-| `RELEASE_REPOSITORY` | The release repository's https address. Part of the composition: never changed by a re-run | `https://github.com/ZayinSoftware/Ekklesia`, or the recorded one |
-| `RELEASE_CA_FILE` | A PEM file of the CAs that sign the release server's certificate, only for a server with a private CA. Validation stays on: these CAs replace the system's, for that server alone. | the system's CAs |
+| `PRERELEASE` | `yes` to install a release whose signed release manifest classifies it as a prerelease. GitHub's editable flag is never read | `no` |
+| `RELEASE_REPOSITORY` | The release repository on GitHub, exactly `https://github.com/<owner>/<repository>`: no other server is trusted. Part of the composition: never changed by a re-run | `https://github.com/ZayinSoftware/Ekklesia`, or the recorded one |
+| `RELEASE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them (an inspecting proxy). Validation stays on: these CAs replace the system's, for GitHub alone, and for fetching the pinned verifier | the system's CAs |
 | `BUILDER`, `BUILD_CPUS`, `BUILD_MEMORY` | The image builder's name and limits | `ekklesia-install`, `2`, `4G` |
 | `OWNER_EMAIL` | The address the initial owner is bootstrapped with. Recorded as the bootstrap's setting, which an install run keeps; it places no restriction on the owner's Account email afterwards | asked |
 | `PASSWORD_BREACH_CHECK` | `off`, `haveibeenpwned`, or your range server's `https://` address ([The password breach check](#the-password-breach-check-optional)). Recorded; an install run never changes it, `configure` does | asked on a terminal, after saying what it sends; otherwise `off` |
-| `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository> <SHA-256 of the package>`, and `prerelease` to accept one. Recorded once installed | none |
-| `MODULE_CA_FILE` | A PEM file of the CAs that sign the module repositories' certificates, only for a server with a private CA. Validation stays on | the system's CAs |
+| `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>> <SHA-256 of the package>`, and `prerelease` to accept one its signed release manifest classifies as a prerelease. Recorded once installed | none |
+| `MODULE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them, for the modules' releases. Validation stays on | the system's CAs |
 | `LIMIT_<SERVICE>_CPUS`, `LIMIT_<SERVICE>_MEMORY` | One service's limits, such as `LIMIT_OBJECT_STORAGE_MEMORY=1G` ([below](#resource-limits)) | the defaults |
 | `BACKUP_SHARE` | `later`, or the SMB 3 share backups go to, such as `//nas.example.org/backups` ([The backup destination](#the-backup-destination)). Recorded once mounted; an install run never changes it | `later` |
 | `BACKUP_SHARE_CREDENTIALS` | With a share: the path of a file holding the share's own account, `username=`, `password=` and optionally `domain=` lines, root's alone (mode 600 or 400). Copied once; never shown | asked with a share |
@@ -346,11 +395,11 @@ secret.
 | Step | What | By hand |
 | --- | --- | --- |
 | `directories` | The instance's two directories, each created under a temporary name with its marker and then renamed | [First boot](#first-boot) 4–5 |
-| (before any step) | The composition: for a release, its tag, branch and manifest, verified against the release server; for either, compared with the one recorded. The networking answers, and every host name against the root's other installations | — |
+| (before any step) | The composition: for a release, its release authorization, tag, branch and history, verified on GitHub; for either, compared with the one recorded. Each first module's release, verified the same way, and its package fetched. The networking answers, and every host name against the root's other installations | — |
 | (after `directories`) | The host names claimed under the root's lock, with the networking answers, in `<ETC_ROOT>/<instance>/network` | — |
 | `image` | Built from an archive of the commit in the limited builder, labelled `org.ekklesia.build=<release or development>`, its commit and, for a release, its version; tagged `ekklesia-<instance>:<release or development>-<id>` | [Building](#building) |
-| `modules` | The pinned first modules: each package's SHA-256 (checked before anything was made), then the image's own verifier, then its identity from its own files, then installed into module storage. None pinned, nothing | [Installed modules](#installed-modules) |
-| `tls` | `init-tls.sh` | First boot 2 |
+| `modules` | The pinned first modules: each package's release authorization and SHA-256 (checked before anything was made), then the image's own verifier, then its identity from its own files, then installed into module storage. None pinned, nothing | [Installed modules](#installed-modules) |
+| `tls` | `init-tls.sh`, then any server certificate that is due renewed ([Internal certificates](#internal-certificates)) | First boot 2 |
 | `secrets` | `gen-secrets.sh`, run once: all six env files, `backup.env` included, written together and put in place with one rename | First boot 3–4 |
 | `audit-key` | `create-audit-key.sh`. It prints the public key line to keep off the server. | [The audit signing key](#the-audit-signing-key-and-the-audit-directory) |
 | `compose` | A copy of `compose.yaml` and `postgres/pg_hba.conf`, the instance's `compose.env`, and `resources.yaml`: the limits, and labels naming the installation | `deploy/.env` |
@@ -360,7 +409,7 @@ secret.
 | `migrations` | Plans, shows the plan, asks, applies | First boot 7 |
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
-| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run. With `PROXY_LISTEN`, that one binding alone is published, and its listener's container is made with its gate closed; any other binding closes it | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
 | `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. Prints your routes' origin settings. Nothing is opened. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
@@ -369,7 +418,7 @@ secret.
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
-| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. Never removes a fence. Skipped while the owner is pending. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
+| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
 
 **Re-runs and interruptions.** Run it again after any failure or interruption:
 - A step already done is verified again. One whose inputs changed, such as a limit, is done again.
@@ -394,8 +443,9 @@ secret.
   this release does not do.
 
 **It never adopts anything.** It refuses a directory, Compose project, volume or network it didn't
-create. It labels everything it creates with the installation's id (`org.ekklesia.install.id`), and
-checks that label on every later run. Several instances can share a host. Each has its own
+create, the backup service's own project (`ekklesia-<instance>_backup`) included. It labels
+everything it creates with the installation's id (`org.ekklesia.install.id`), and checks that label
+on every later run. Several instances can share a host. Each has its own
 PostgreSQL cluster.
 
 **What differs from an installation made by hand:**
@@ -754,6 +804,105 @@ restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>/ekklesia snapshots 
 restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snapshots      # K
 ```
 
+#### Internal certificates
+
+The installation's own CA, in `<ETC_ROOT>/<instance>/tls/`, signs the database's and object storage's
+server certificates, and with `PROXY=other` or `PROXY=tunnel` the routing service's (ADR 0112 §8). It
+is never the CA of a certificate a browser sees. The installer keeps these certificates current:
+
+- **Renewed automatically.** Every install run's `tls` step, and `maintenance certificates` below,
+  renew a server certificate once less than a third of its lifetime is left, or when it no longer
+  matches its key, its CA or its names. The new pair is issued from `ca.key`, for exactly the same
+  names, and written beside the old one. It is put in place by a journal and two renames, and the
+  service that serves it is restarted. Only once the service is verified, from where its clients
+  connect, to serve the new certificate by name and chain does the renewal count as done. The routing
+  service's is served by `routing-remote` too, the listener for proxies on other machines
+  (`PROXY_LISTEN`): it is restarted onto the new certificate, and checked to hold it, healthy, first.
+  A configured `routing-remote` whose container is not running never counts as serving it, and the
+  installer does not start a listener that was stopped: the renewal waits until it runs again.
+  What this check proves, and what it does not: its listener refuses this host's own handshake by
+  design (ADR 0114), so it is not a handshake. It reads, from inside `routing-remote`, the digests of
+  the certificate and trust files it loaded when it started, and compares them with the ones on disk;
+  the name and chain are the ones verified at the routing service, from the same file. A live
+  handshake from a permitted proxy is the attended check's (`proxy-client verify-source`).
+- **Pending until verified.** When the new certificate cannot be verified yet (the API, the tunnel's
+  exposure gate or the installation's image is not running), or `routing-remote` is not running or does
+  not hold it, the
+  renewal is not counted as done. The previous pair is kept to put back, it is reported at once, as for
+  a failure, and every run (and `maintenance certificates`) verifies it again until it is done; one
+  the service turns out to refuse is rolled back then. While a renewal is pending, no other is begun,
+  and the CA's rotation does not reissue or finish.
+- **Never a mix.** A renewal interrupted at any point is finished by the next run: the old pair or
+  the new one is in place, never a key beside another's certificate. A pair the service refuses is
+  rolled back, and the old one served again.
+- **Failures reported at once.** A renewal that fails keeps the certificate in use. It is reported in
+  that run, by `status`, and by Doctor's `certificates.internal`, until a renewal succeeds. It fails
+  when the CA's key is not on the server, or when the service refuses the new pair. A pending one is
+  reported the same way until it is verified.
+- **Expired is not damaged.** An expired certificate is renewed. Only missing or unreadable material
+  stops a run. The run then says what to restore, or how to have a new pair issued from the CA:
+  `maintenance certificates --reissue <certificate>`. It never advises discarding an installation
+  whose CA can still renew or rotate.
+- **Nothing is stopped** because a certificate is near its end, and TLS verification is never turned
+  off. An expired certificate fails its clients' verification until it is renewed.
+- **Keep `ca.key` on the server**, root-only: every renewal signs with it. Keep a copy offline as
+  well. Without it, renewals fail and are reported, and what was issued keeps serving until it ends.
+
+**The CA's end.** The CA lasts 3650 days, a server certificate 825. A server certificate is never
+issued past its CA's end: once the CA has less than 825 days left, new certificates end with it.
+Every run, `status`, Doctor and `maintenance certificates` report the CA's end date:
+
+- a warning from 12 months before it;
+- an error from 3 months before it. Doctor's result is then NOT READY, and an install run stops at
+  its `doctor` step. The installation keeps running.
+
+Rotate it before then.
+
+**The daily task.** `maintenance certificates` runs unattended: it asks nothing, and needs no
+terminal. It takes the instance's lock, so it never runs beside an install run, a backup or a
+restore check. It:
+
+- finishes any replacement an interruption left;
+- renews what is due;
+- reports the CA's end, and writes what Doctor reads.
+
+It exits 1 when you are needed: a failed or pending renewal, damaged material, or a CA within 3
+months of its end. Otherwise it exits 0, with any warning printed. Slice 6's schedule will run it daily, after the
+nightly backup. Until then, run it daily from a timer of your own.
+
+```sh
+sudo deploy/ekklesia-install maintenance certificates --instance main
+sudo deploy/ekklesia-install maintenance certificates --instance main --reissue postgres
+```
+
+**Rotating the CA** (`ca-rotate`) is attended, because verifiers outside the installation trust the
+CA too: your proxy, through the `ca.crt` the installer gives it (`<ETC_ROOT>/<instance>/routes/` with
+`PROXY=existing`, the routing endpoint with `PROXY=other`), and each proxy on another machine
+(`PROXY_LISTEN`), through the copy of `tls/ca.crt` you gave it. It has four phases. Running the same
+command again resumes an interrupted one.
+
+1. **Begin:** `ca-rotate --instance main`. A new CA is made beside the old one. A trust bundle of
+   both is given to everything the installation controls: the database CA in the API's, the audit
+   worker's and migrations' settings, the tunnel's connector (`PROXY=tunnel`), `routing-remote`
+   (`PROXY_LISTEN`), and the copies your proxy reads. The services that read it are restarted, and
+   every server is verified by name and chain. It lists the verifiers outside the installation that must take the bundle.
+2. **Give the bundle to each of them.** A proxy reads its `ca.crt` when it starts or reloads.
+3. **Confirm:** `ca-rotate --instance main --confirm main`, typing the instance's name. The new CA
+   then signs, and every server certificate is reissued from it and verified against the new CA
+   alone. It waits while any renewal is pending; a server that cannot be verified now, or
+   `routing-remote` not holding its certificate, leaves the rotation where it is.
+4. **Finish,** at least 24 hours later: `ca-rotate --instance main --finish --confirm main`. Every
+   running server is verified against the new CA alone again first, as in step 3; if any is not, the
+   old CA stays trusted and nothing changes. Then the old CA leaves every bundle, and is archived,
+   root-only, in `tls/archive/`. Your proxies may then drop it.
+
+Trust is never narrowed before the certificates that need the new CA exist, and never wider than the
+old CA and the new.
+
+**Backups keep all of it** (ADR 0112 §7): the CA's key and certificate, the server certificates and
+keys, a rotation under way, and the archived CAs. A restore that finds this trust missing or damaged
+never makes new trust silently.
+
 #### Discard
 
 `discard` removes the instance's containers, networks, volumes and directories, after you type its
@@ -790,11 +939,14 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   in your account, to delete or rotate there.
 - **The backup service is removed and a backup share unmounted,** and its unit and empty mount point
   removed, before the instance's directories are: nothing on the share is touched, so its
-  repositories stay there. It stops if the service can't be removed. It stops, unmounting nothing,
+  repositories stay there. It stops if the service can't be removed. It refuses, unmounting nothing,
   if the recorded unit is not one the installation wrote, if systemd loads it from elsewhere or adds
-  drop-ins to it, or if something other than the share is mounted on top of the mount point; and it
-  stops if the share can't be unmounted. Whenever it stops there, the report's reading of the
-  share's transport is voided.
+  drop-ins to it, if something other than the share is mounted on top of the mount point, or if the
+  unmounted mount point holds files. **It checks this first, before it asks for the name,** so such a
+  refusal leaves the database, every Docker resource and the tunnel as they were; and again just
+  before it unmounts. It stops if the share can't be unmounted. Whenever it refuses or stops there,
+  the report's reading of the share's transport is voided, and the voided reading is in the report
+  before the unit is stopped.
 - It keeps the image. Remove it with `docker image rm` once nothing uses it.
 - It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
   could let two runs both believe they hold it.
@@ -804,30 +956,69 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
 `COMPOSITION=release` with `RELEASE=<version>` installs a published release (ADR 0102 §4), from a clean
 checkout of its commit.
 
-**Before anything is made,** the installer verifies the release against the release server, never
-against local git references:
+**Before anything is made,** the installer verifies the release on GitHub, never against local git
+references or anything the checkout says about itself (ADR 0108 §11, §18):
 - **the checkout's own files state that version;**
-- **the server's tag and branch:** `git ls-remote` shows the tag `v<version>` (peeled, if it is
+- **GitHub's tag and branch:** `git ls-remote` shows the tag `v<version>` (peeled, if it is
   annotated) and the branch `release/v<version>`, both at the checkout's commit. git's own
   configuration is ignored for this: no `insteadOf`, credential helper or certificate override
   applies, and only HTTPS, with certificates verified, is allowed;
-- **the published release itself:** it must not be a draft, which is never installable. Its
-  package-train manifest (`ekklesia-package-train.json`) must name that version and commit, and say
-  it was built from unmodified source.
-  - The release and its manifest are read by `scripts/release-metadata.mjs`, in the Node image
-    `deploy/Dockerfile` pins by digest, on the host's own network.
-  - It sends no credential, reads at most 1 MiB of each, refuses a malformed answer, and follows a
-    redirect only within the same server. It gives up on a connection idle for 30 seconds, and on
-    the whole read if it takes longer than 2 minutes.
-  - It downloads the manifest from the server's own download path, never from an address a response
-    names.
-- **a prerelease** needs `PRERELEASE=yes`. Promoting it later (unticking the flag) changes nothing for
-  an installation.
+- **the published release and its release authorization:** the release must be published and
+  immutable (a draft is never installable), with its release manifest
+  (`ekklesia-release-manifest.json`) and its release authorization's Sigstore bundle
+  (`ekklesia-release-authorization.sigstore.json`) each listed once, uploaded, with GitHub's SHA-256.
+  Both are downloaded and must have that SHA-256. The pinned verifier then requires everything
+  [Verifying a release authorization](../docs/development/releases.md#verifying-a-release-authorization)
+  lists: a signature through Sigstore's public-good instance, by
+  `ZayinSoftware/Ekklesia/.github/workflows/release.yml` on `main`, started by hand on a GitHub-hosted
+  runner, from the repository and owner the installer pins by their numeric IDs (a renamed,
+  transferred or re-created repository fails), at the manifest's base commit; a statement covering
+  exactly this manifest and its assets; and a manifest for this version that records `main`'s
+  protection and CI evidence;
+- **the verified manifest names the checkout's commit,** whose only parent is the manifest's base
+  commit, and that base commit is in `main`'s history on GitHub. The installer fetches commits only
+  (`--filter=tree:0`), never a tree or a file, and runs nothing it fetched;
+- **a prerelease** needs `PRERELEASE=yes`. Whether a release is one is its signed manifest's to say:
+  GitHub's pre-release flag can be edited after publication, so it is never read, and promoting a
+  release changes nothing for an installation.
 
-**Releases are not independently signed: trust ends at the release server and its TLS** (#204). The
-installer says so whenever it verifies one.
+**What it reaches, and how.** Only GitHub's fixed origins: `api.github.com` for the release, anonymously
+and at most 1 MiB; `github.com/<repository>/releases/download/<tag>/<file>` for each file, following
+one redirect to GitHub's asset hosts, at most 1 MiB for the manifest and 256 MiB for a package; and
+GitHub's Git, over HTTPS. A stale or failed read is refused, never retried; run the installer again
+later. No credential is sent. Release reads run in
+`deploy/scripts/release-authorization.mjs`, in the Node image `deploy/Dockerfile` pins by digest, on
+the host's own network, as an unprivileged user with no capability and a read-only root.
 
-**A re-run verifies the release again,** so the release server must be reachable. The composition
+**The pinned verifier** is the GitHub CLI 2.105.0's `gh attestation verify`, its archive pinned by
+SHA-256 in the installer. The installer downloads it from the GitHub CLI's own release the first
+time and checks it against its pin before every use. The verifier and its Sigstore trust state are
+kept with the installation, in `<STATE_ROOT>/<instance>/release-verification` (owned by root, with
+the two directories inside it owned by the unprivileged user the verifier runs as), so a later run
+renews Sigstore's trust root from the last one it trusted. It reaches only `tuf-repo-cdn.sigstore.dev`
+for that. A verifier that cannot be obtained, or a trust root that cannot be renewed, refuses the
+run. Nothing in the answers can skip, weaken or replace a check, the trust root or the identity.
+
+#### The release verifier's trust state
+
+Once an installation has kept its verifier and trust state, `<ETC_ROOT>/<instance>/release-verification`
+records it, and every later run uses only those. A run refuses, and changes nothing, when they are
+missing, reached through a symbolic link, or not root's `700` directory holding `verifier` and
+`trust`, each the unprivileged user's own with mode `700`. It never starts them again by itself: a
+trust state started again trusts the pinned verifier's embedded root, not the last one this
+installation renewed to. Restore them from a backup of the installation. Only once you know why they
+were lost, remove that record, and the next run starts them again from the pinned verifier's own
+trust root and keeps them.
+
+A run interrupted while it kept them has written no record yet. The next run replaces what it left.
+
+Each refusal says why, from a fixed list: no published release, not yet immutable, a file missing,
+repeated, unfinished or too large, a signature or identity that does not verify
+(`AUTHORIZATION_REFUSED`), an authorization that does not cover what was read
+(`AUTHORIZATION_MISMATCH`), a manifest without `main`'s protection record (`MANIFEST_UNPROTECTED`),
+or a commit that is not the base's only child on `main`. Nothing is made.
+
+**A re-run verifies the release again,** with the kept verifier, so GitHub must be reachable. The composition
 recorded in `<ETC_ROOT>/<instance>/composition` (the version, commit, manifest digest and release
 repository) must match. A different release is an upgrade, which this release of the installer
 refuses. So is changing an installation's kind.
@@ -836,6 +1027,9 @@ refuses. So is changing an installation's kind.
 the recorded one. A different one is refused before anything is contacted: an ordinary run never
 changes an installation's trusted release source. `RELEASE_CA_FILE` may change, for a renewed CA,
 and TLS verification stays on.
+
+A release installed before the installer required release authorizations (Core up to 0.2.10) is
+never acquired again by it: only a release from 0.2.11 on carries one.
 
 The image is built with the release's version and commit. Doctor reports `Release <version>`.
 
@@ -861,16 +1055,21 @@ ADR 0102 §8. The installer asks, and records, two first-use answers before anyt
   and the record, and recreates the API.
 
 **First modules are optional:** Core installs with none.
-- **Pinning:** each is pinned (`MODULE_1` to `MODULE_9`) by its id, version, target, repository and
-  the SHA-256 of its package, copied from the module's release. Add `prerelease` to accept one the
-  release marks as a prerelease.
+- **Pinning:** each is pinned (`MODULE_1` to `MODULE_9`) by its id, version, target, repository on
+  GitHub and the SHA-256 of its package, copied from the module's release. Add `prerelease` to
+  accept one whose signed release manifest classifies it as a prerelease.
 - **Eligibility:** only a reviewed first-party module is installed. The module, with that
   repository, must be in `deploy/module-catalog` of the commit being installed; the catalog changes
   only in a reviewed pull request.
-- **Before anything is made,** each package is fetched from its module's own release (never a
-  draft) by `scripts/module-package.mjs`. That helper runs in the same pinned Node image as the
-  release check, with HTTPS validated and no credential, and reads at most the format's 256 MiB.
-  Its SHA-256 must be the pin's.
+- **Before anything is made,** each package is fetched from its module's own release on GitHub,
+  exactly as a Core release is read ([Release compositions](#release-compositions)): published and
+  immutable, never a draft, at most the format's 256 MiB. Its release authorization must verify with
+  the pinned verifier, signed by the module's own `release.yml` on its `main`, from the repository and
+  owner pinned by their numeric IDs for each repository in `.github/first-party-modules.txt`, and
+  covering the package. The release's tag and branch must name its verified release commit, whose
+  only parent is its base commit, in its `main`'s history. Only then is its SHA-256 checked against
+  the pin, a second check, and only then does anything open it. A module release from before its
+  first GitHub release carries no authorization, and is never acquired.
 - **Then, right after the image is built, and so before the first migration plan,** the image's own
   verifier checks each package again and extracts it. The package's identity, from its own files,
   must be the pin's. It is installed into module storage as [Installed modules](#installed-modules)
@@ -955,6 +1154,10 @@ them; one that omits them uses the recorded ones.
   service of its own, and your proxy reaches that over a Unix socket, which only members of
   `PROXY_GROUP` can open. Nothing is published
   ([Behind a proxy on this host](#behind-a-proxy-on-this-host)).
+  - **With `PROXY_LISTEN` and `PROXY_CLIENTS`, reverse proxies on other machines** reach the same
+    routes through one published listener, which admits only those machines' addresses, each with a
+    client certificate the installation issued. It opens only after an attended check from another
+    machine ([A proxy on another machine](#a-proxy-on-another-machine)).
 - **`PROXY=tunnel`, `TUNNEL=existing`: a Cloudflare Tunnel you made in Cloudflare's dashboard.** Its
   connector reaches the same routing service, over HTTPS verified against the installation's CA,
   through an exposure gate that keeps it closed until the installation is ready and its initial owner
@@ -1009,7 +1212,10 @@ installations started at once cannot both take one, and discarding an installati
    It creates the CA once and a certificate for each of `postgres` and `object-storage`, gives each
    key to its server's uid (PostgreSQL 70, SeaweedFS 1000) with mode 600, and prints the exact
    `EKKLESIA_DATABASE_CA="…"` line. It never overwrites an existing key or certificate and never
-   prints a private key. `ca.key` is needed only to issue certificates: keep a copy offline.
+   prints a private key. `ca.key` signs every certificate issued later, so keep it, root-only, and a
+   copy offline. The certificates last 825 days. The installer renews them
+   ([Internal certificates](#internal-certificates)); without it, renew them yourself before then,
+   with `scripts/server-certificate.sh`.
 3. **Generate secrets** with `sh deploy/scripts/gen-secrets.sh`, and paste each line into the file
    named above it. It prints five different database passwords: the superuser's (`postgres.env`),
    the owner role's (`migrations.env`), the runtime role's (`ekklesia.env`), the sealer role's
@@ -1913,9 +2119,10 @@ a proxy that runs in Docker.
   routes of `Caddyfile.example` (or `Caddyfile.split.example`), so the storage CORS rules, the
   forwarding-header rules and the split topology's paths are the same as with every other proxy.
 - **Its certificate:** issued by the installation CA for exactly the installation's host names
-  (`deploy/scripts/issue-routing-certificate.sh`). Installation runs renew it when fewer than 30
-  days remain, so keep the installation CA's `ca.key` in `<ETC_ROOT>/<instance>/tls/`. Without it,
-  the run says so and stops.
+  (`deploy/scripts/server-certificate.sh`), and renewed with the installation's other server
+  certificates ([Internal certificates](#internal-certificates)). Keep the installation CA's `ca.key`
+  in `<ETC_ROOT>/<instance>/tls/`. Without it, a renewal fails and is reported, and the certificate
+  in use stays.
 - **Its socket:** `<STATE_ROOT>/.routing/<instance>/routing.sock`. The directory holds only the
   socket, `ca.crt` (the installation CA, for your proxy) and the installer's marker. The installer
   checks on every run:
@@ -2013,6 +2220,252 @@ it cannot reach from here is reported as *not verified externally*.
 
 **Discard** removes the routing service, the ingress network and the socket's directory with the
 rest of the instance.
+
+### A proxy on another machine
+
+With `PROXY=other`, `PROXY_LISTEN` and `PROXY_CLIENTS` add one listener for reverse proxies that run
+on other machines (ADR 0104 §13, as ADR 0114 amends it). It is the only thing of the installation
+that publishes a port. The socket for a proxy on this host stays as it is, and both can be used.
+
+**What the installation runs.**
+- **`routing-remote`:** the same pinned Caddy as the routing service, serving the same routes over
+  HTTPS, with the routing service's certificate from the installation CA. Docker publishes it on
+  exactly `PROXY_LISTEN`, and nowhere else. It serves HTTP/1.1 and HTTP/2, never HTTP/3.
+- **Every connection must pass each check,** and any one refuses it:
+  - **its source address,** the TCP peer's and nothing else, must be in `PROXY_CLIENTS`. It is checked
+    during the TLS handshake: an unlisted address is refused before any certificate is sent, so it
+    learns nothing, not even the server's certificate;
+  - **a client certificate** from the installation's own **client CA**, which is trusted for nothing
+    else;
+  - **exactly that certificate:** its fingerprint must be an active pin;
+  - **the source address again,** as the first thing its one route does.
+- **`X-Forwarded-For`** is trusted only on those connections, and its rightmost entry is taken. A
+  forwarded header never says where a connection comes from.
+- **An exposure gate.** The listener listens only while `<ETC_ROOT>/<instance>/routing/gate/state`
+  says `open` for exactly the configuration in `routing/remote/`. Inside the container, an enforcer,
+  its init process, kills the listener within 3 seconds of anything else: the record closed, the
+  configuration changed, the guard that reads them hung, blocked or dead. Every established
+  connection ends with it.
+
+**The answers.**
+- **`PROXY_LISTEN`** is `<IPv4 address>:<port>`, such as `10.0.20.5:9443`: an address of this host's
+  own, on the interface your proxies reach. Never every address (`0.0.0.0`), a host name, a loopback
+  address, or one inside a Docker network. With `PRIVATE=yes`, a private address. IPv6
+  (`[<address>]:<port>`) is deferred (ADR 0114 §2), and refused with a message saying so.
+- **`PROXY_CLIENTS`** holds the proxies' own IPv4 addresses, separated by commas, such as
+  `10.0.20.21,10.0.20.22`. Exact addresses, no ranges. It refuses an address that is:
+  - loopback, unspecified, link-local, multicast or broadcast;
+  - one of this host's own;
+  - inside any Docker network, or a Docker gateway's;
+  - `PROXY_LISTEN`'s own.
+
+  Connections that this host or Docker relays carry such addresses, so one of them would admit
+  anything.
+- **Both are recorded** with the other networking answers. An install run never changes them.
+
+**Docker must be root's, without user-id remapping.** The source check rests on Docker publishing the
+port through its own packet filter rules, which keep a remote client's address. A rootless daemon,
+or one that remaps user ids, relays connections instead: it is refused before anything is made. A
+configuration that relays them some other way (Docker's `iptables` option turned off, for example) is
+caught by the attended check, because the address the listener sees is then not the remote machine's.
+
+**Every proxy with a certificate has trusted client-address authority.** It is believed when it names
+the client in `X-Forwarded-For`, as a member of `PROXY_GROUP` is on the socket. Issue a certificate
+only to your proxy, and keep its key on that machine.
+
+**Setting it up, in order.**
+1. **Install** with `PROXY=other`, `PROXY_LISTEN` and `PROXY_CLIENTS`. The listener's container
+   exists, but its gate is closed, so nothing answers on `PROXY_LISTEN`. Every run reports *remote
+   client address: unverified; the listener stays closed*.
+2. **Issue each proxy a certificate.** Make its key on the proxy's machine, and bring only the
+   request:
+
+   ```sh
+   # On the proxy's machine:
+   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+     -keyout edge1.key -out edge1.csr -subj /CN=edge1
+   # On this host:
+   sudo deploy/ekklesia-install proxy-client issue --instance main --name edge1 --csr edge1.csr
+   ```
+
+   The request's key must be EC P-256, or RSA of 3072 bits or more. Its subject and extensions are
+   ignored: the certificate is for client authentication alone, named for the proxy, and valid for
+   397 days. It is written to `<ETC_ROOT>/<instance>/routing/clients/edge1/<serial>.crt`. Where a
+   request is not practical, `--generate-key` makes the key on this host instead, root-only beside the
+   certificate, to be moved to the proxy's machine and deleted here.
+3. **Configure the proxy** (below), with its certificate and key, and the installation CA,
+   `<ETC_ROOT>/<instance>/tls/ca.crt`, to verify the listener.
+4. **Run the attended check,** `verify-source` (below), with that proxy and with a machine not in
+   `PROXY_CLIENTS`.
+5. **It opens** at the install run's final `publish` step, once Doctor's checks passed and the
+   initial owner exists, as a tunnel does. After that step has run once, `proxy-client reopen` opens
+   it too. A command never opens it before.
+
+**The attended check: `proxy-client verify-source`.** Only another machine can show that the listener
+sees each machine's own address, which the source check rests on (ADR 0114 §3). Run it on this host,
+at a terminal, with both test machines at hand:
+
+```sh
+sudo deploy/ekklesia-install proxy-client verify-source --instance main
+```
+
+1. It closes the listener, issues a **verification certificate** valid for one hour, and starts the
+   listener in its verify configuration: the same checks, and one route, which answers with the
+   address it saw and the certificate's fingerprint. No application route runs.
+2. It prints the files to carry to the test machines, and the commands to run there:
+   - **from each authorized proxy machine,** with its own certificate, then with the verification
+     certificate: each must answer `peer <that machine's own address>`;
+   - **from a machine not in `PROXY_CLIENTS`,** with the verification certificate, which is valid:
+     it must be refused during the handshake, with an alert and no server certificate.
+3. When you press Enter, it shows every connection the listener accepted: its address and
+   certificate. It fails if one came from an address not in `PROXY_CLIENTS`, or if it did not see
+   both certificates.
+4. You confirm, by typing `yes`, that each address shown is the authorized machine's own, as that
+   machine reports it, and that the other machine was refused.
+5. It reads the configuration the result depends on twice: once the verify listener runs, before your
+   commands, and again after you confirm. If either read fails, or they differ (another interface for
+   `PROXY_LISTEN`, another published binding, or another Docker), it records nothing and the listener
+   stays closed: run it again. Otherwise it records the result in
+   `<ETC_ROOT>/<instance>/routing/source-verified`: the date, the addresses
+   seen, the Docker engine's version, and the networking configuration the result depends on (the
+   answers, this host's addresses and the interface holding `PROXY_LISTEN`, the daemon's rootless and
+   user-namespace state, every Docker network's subnet and gateway, and the published binding). It
+   then closes the listener, revokes the verification certificate and deletes its key. Delete your
+   copies.
+
+A failed or interrupted check leaves the listener closed and the verification certificate revoked.
+The next `proxy-client` command cleans up after an interrupted one. Accepting the feature for
+operational use needs this check to have passed on the real machines.
+
+**What keeps it verified, and what closes it** (ADR 0114 §3). Every install run, `status` and
+`proxy-client` command compare the recorded configuration with the current one:
+- **A restart** of the container, Docker or the host never changes anything.
+- **A new Docker engine version** keeps the listener open, but marks the check as needing
+  revalidation. Every run, `status` and Doctor say so, and recommend `verify-source` again. The record
+  keeps the version it was verified under until the check passes again.
+- **A networking or security change** the result depends on closes the listener until
+  `verify-source` passes again: `PROXY_LISTEN` no longer this host's, or on another interface; the
+  daemon now rootless or remapping ids; a `PROXY_CLIENTS` address now this host's own, or inside a
+  Docker network; another published binding.
+- **A detected enforcement failure** closes it at once, and holds it closed until
+  `proxy-client reopen`, once its cause is fixed: another published binding, a running configuration
+  without the handshake's source check, client authentication or the exact pins, a listener running
+  without a current lease, or a gate record that cannot be read or validated.
+
+**Certificates.**
+
+```sh
+sudo deploy/ekklesia-install proxy-client list --instance main
+sudo deploy/ekklesia-install proxy-client renew --instance main --name edge1 --csr edge1-new.csr
+sudo deploy/ekklesia-install proxy-client revoke --instance main --name edge1 --serial <serial>
+sudo deploy/ekklesia-install proxy-client reopen --instance main
+```
+
+- **`list`** shows every certificate ever issued, with its serial, fingerprint, dates and state.
+  Every install run and `status` warn from 30 days before an active one ends.
+- **`renew`** issues a second certificate. Both are active until you revoke the old one, so the proxy
+  is never cut off while it changes over.
+- **`revoke`** asks you to type the instance's name, then: closes the listener, ending every
+  connection; records the revocation, which is never undone, and deletes a key made here; regenerates
+  the configuration without it; and reopens through every check above. With
+  `--check-key <the revoked certificate's key>`, it also shows a real connection with that certificate
+  being refused. Interrupted, the listener stays closed, and `revoke` or `reopen` finishes it.
+- **`reopen`** finishes an interrupted revocation, or reopens after an enforcement failure once it is
+  fixed. Never after a change that invalidated the attended check: that needs `verify-source`.
+- **After a restore** (a later slice of the installer), the listener stays closed until you review the
+  restored certificates, revoke any that must no longer connect, and run `proxy-client confirm`. A
+  backup can be older than a revocation.
+
+**Your proxy.** It connects to `PROXY_LISTEN` over HTTPS, with its client certificate and key, verifies
+the listener against the installation CA with the request's host name as the TLS server name, keeps
+the `Host` header, and sends the client's address as the last entry of `X-Forwarded-For`. For nginx:
+
+```nginx
+location / {
+  proxy_pass https://10.0.20.5:9443;
+  proxy_http_version 1.1;
+  proxy_buffering off;
+  proxy_read_timeout 1h;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $remote_addr;
+  proxy_ssl_certificate /etc/nginx/ekklesia/edge1.crt;
+  proxy_ssl_certificate_key /etc/nginx/ekklesia/edge1.key;
+  proxy_ssl_trusted_certificate /etc/nginx/ekklesia/ca.crt;
+  proxy_ssl_verify on;
+  proxy_ssl_server_name on;
+  proxy_ssl_name $host;
+}
+```
+
+For Caddy, `reverse_proxy https://10.0.20.5:9443` with `header_up Host {http.request.host}` and a
+`transport http` block of `tls_client_auth <certificate> <key>`, `tls_trust_pool file <ca.crt>` and
+`tls_server_name {http.request.host}`. The installer suite drives the listener with clients of its
+own, not with these proxies, so check them against your configuration.
+
+**Your firewall: defense in depth.** The listener's own checks are what refuse other machines. The
+installer never changes the host's firewall (R5). You can also drop other machines' connections
+before they reach it. Docker forwards a published port before the host's `INPUT` rules see it, so a
+rule for it must match the connection's original destination, after Docker's address translation.
+With `PROXY_LISTEN=10.0.20.5:9443` and `PROXY_CLIENTS=10.0.20.21,10.0.20.22`:
+
+- **iptables,** in Docker's `DOCKER-USER` chain, which Docker's own rules leave to you. A rule for each
+  proxy, then one that drops every other new connection:
+
+  ```sh
+  sudo iptables -I DOCKER-USER 1 -p tcp -m conntrack --ctstate NEW --ctorigdst 10.0.20.5 \
+    --ctorigdstport 9443 --ctorigsrc 10.0.20.21 -j RETURN
+  sudo iptables -I DOCKER-USER 2 -p tcp -m conntrack --ctstate NEW --ctorigdst 10.0.20.5 \
+    --ctorigdstport 9443 --ctorigsrc 10.0.20.22 -j RETURN
+  sudo iptables -I DOCKER-USER 3 -p tcp -m conntrack --ctstate NEW --ctorigdst 10.0.20.5 \
+    --ctorigdstport 9443 -j DROP
+  ```
+
+- **nftables,** in a table of your own, whose forward chain runs before Docker's. It does not depend
+  on Docker's chains, so it suits Docker's nftables backend too, which has no `DOCKER-USER` chain:
+
+  ```nft
+  table ip ekklesia_remote_main {
+  	chain forward {
+  		type filter hook forward priority filter - 1; policy accept;
+  		ct state new ct original ip daddr 10.0.20.5 ct original proto-dst 9443 meta l4proto tcp ip saddr != { 10.0.20.21, 10.0.20.22 } drop
+  	}
+  }
+  ```
+
+Both were checked on Docker 29, with its default iptables backend, against a published port and two
+client addresses: the listed one was answered, the other dropped. Make them persistent the way your distribution keeps firewall rules. The listener
+binds an IPv4 address alone, so Docker publishes nothing for it over IPv6, and IPv6 rules play no
+part for it.
+
+**Checking it from another machine.** From each proxy's machine,
+`curl --cacert ca.crt --cert edge1.crt --key edge1.key --resolve ekklesia.example.org:9443:10.0.20.5
+https://ekklesia.example.org:9443/` must reach the installation. From a machine not in
+`PROXY_CLIENTS`, `openssl s_client -connect 10.0.20.5:9443 -servername ekklesia.example.org
+</dev/null` must show no server certificate: an alert during the handshake or, with the firewall
+rules above, no answer at all. This host is never in `PROXY_CLIENTS`, so from here it is always
+refused at the handshake; every run checks that itself.
+
+**Status and Doctor.** `status`, every install run and `proxy-client list` show whether the listener
+is open, and the attended check's state: unverified, verified, needing revalidation, or invalidated.
+The installer writes that to the installation report, so Doctor's `network.remote-proxy` reports it
+too, with the last comparison's time: it passes only when the check is verified and the listener open,
+and warns otherwise. Without the report, or without a listener, Doctor skips it.
+
+**Its files,** in `<ETC_ROOT>/<instance>/routing/`:
+
+| Path | What |
+| --- | --- |
+| `client-ca/` | The client CA, root-only. Its key is used only by `proxy-client`, on this host, and never mounted into a container |
+| `clients/<proxy>/<serial>.crt` | Each issued certificate, and its key while one made here (`--generate-key`) has not been deleted |
+| `clients.pins` | Every certificate ever issued: name, serial, fingerprint, dates, state |
+| `gate/state` | The gate record: `closed`, `verify <digest>` or `open <digest>` |
+| `remote/` | The listener's configuration and the pins it admits: never a key |
+| `source-verified` | The attended check's record. It holds no secret |
+| `source-assessment` | The last comparison with the current configuration |
+| `remote-hold` | Present while something holds the listener closed, and what releases it |
+
+**Discard** closes the listener first, then removes `routing-remote` and its network with the rest of
+the instance.
 
 ### Behind an existing reverse proxy
 

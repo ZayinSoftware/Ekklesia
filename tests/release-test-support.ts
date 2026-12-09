@@ -99,7 +99,7 @@ async function copyVersionedFilesAsIs(destination: string, source: string): Prom
 // A fake GitHub and a stand-in registry, as the release runs against them
 // ---------------------------------------------------------------------------------------------
 
-export const OWNER = "Zayin";
+export const OWNER = "ZayinSoftware";
 export const REPOSITORY = `${OWNER}/Ekklesia`;
 export const MAINTAINER = "Zayin_Admin";
 /** Releases made before the seeded repository "moved to GitHub": the next release is 0.2.11. */
@@ -272,6 +272,8 @@ export function protect(bench: Pick<Bench, "github" | "app">): void {
   for (const [name, target, include] of [
     ["release tags", "tag", "refs/tags/v*"],
     ["release branches", "branch", "refs/heads/release/v*"],
+    // The copy of each release authorization beyond Write's reach (ADR 0108 §20).
+    ["release authorizations", "branch", "refs/heads/release-authorization/v*"],
   ] as const) {
     // Created only by the release App; never updated or deleted, by anyone.
     github.addRuleset(REPOSITORY, {
@@ -432,4 +434,24 @@ export function environmentFor(
     workdir: repository.checkout,
     ...overrides,
   };
+}
+
+/**
+ * What `actions/attest` returns for a statement, without Sigstore: a bundle whose DSSE envelope
+ * carries the statement, signed by nothing. The release tool reads a bundle's statement only to find
+ * and match authorizations; the signature is the pinned verifier's to check, and that verifier is
+ * proved against real Sigstore bundles by `pnpm test:release-authorization`.
+ */
+export function standInBundle(statement: unknown): Buffer {
+  return Buffer.from(
+    `${JSON.stringify({
+      dsseEnvelope: {
+        payload: Buffer.from(JSON.stringify(statement)).toString("base64"),
+        payloadType: "application/vnd.in-toto+json",
+        signatures: [{ sig: Buffer.from("stand-in").toString("base64") }],
+      },
+      mediaType: "application/vnd.dev.sigstore.bundle.v0.3+json",
+      verificationMaterial: {},
+    })}\n`,
+  );
 }

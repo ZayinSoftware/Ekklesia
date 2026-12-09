@@ -394,6 +394,8 @@ describe("Ekklesia Doctor diagnostics", () => {
       "security.encryption",
       "storage.encryption",
       "backup.storage",
+      "network.remote-proxy",
+      "certificates.internal",
       "audit.store",
       "audit.capture",
       "audit.sealing",
@@ -2173,6 +2175,115 @@ describe("Ekklesia Doctor: permission classification and encryption (Stage 2 pla
         }),
       );
       expect(check(report, "storage.encryption").status).toBe("warning");
+      expect(check(report, "network.remote-proxy").status).toBe("skipped");
+      expect(JSON.stringify(report)).not.toContain("mount-5d2f");
+    });
+
+    it("reads the proxy on another machine from the same report, once, and never fails on it", async () => {
+      const base = recorded({ result: "detected", detail: "dm-crypt" });
+      const readInstallationReport = vi.fn(async () =>
+        base.kind === "read"
+          ? {
+              ...base,
+              report: {
+                ...base.report,
+                remoteProxy: {
+                  checkedAt: "2026-12-07T10:00:00Z",
+                  hold: null,
+                  listener: "closed" as const,
+                  verification: "unverified" as const,
+                  verifiedAt: null,
+                },
+              },
+            }
+          : base,
+      );
+      const report = await diagnoseEkklesia(
+        { ...options(), installationReportFile: "/run/ekklesia/installation-report.json" },
+        dependencies({ readInstallationReport }),
+      );
+      expect(readInstallationReport).toHaveBeenCalledTimes(1);
+      expect(check(report, "storage.encryption").status).toBe("pass");
+      expect(check(report, "network.remote-proxy")).toMatchObject({
+        status: "warning",
+        summary: "Proxy on another machine: client address unverified; the listener stays closed",
+      });
+      expect(doctorExitCode(report)).toBe(0);
+    });
+  });
+
+  describe("certificates.internal, from the installer's last reading of its certificates (ADR 0112 §8)", () => {
+    const day = 86_400_000;
+    function at(days: number): string {
+      return `${new Date(Date.now() + days * day).toISOString().slice(0, 19)}Z`;
+    }
+    function recorded(caDays: number): InstallationReportReading {
+      return {
+        kind: "read",
+        report: {
+          certificates: {
+            authority: {
+              notAfter: at(caDays),
+              notBefore: at(-100),
+              rotation: "none",
+              state: "valid",
+            },
+            inspectedAt: at(0),
+            servers: [
+              { id: "postgres", notAfter: at(700), notBefore: at(-100), state: "valid" },
+              { id: "object-storage", notAfter: at(700), notBefore: at(-100), state: "valid" },
+            ],
+          },
+          version: 1,
+        },
+      };
+    }
+
+    it("reads the report once for every check that uses it, and passes on valid certificates", async () => {
+      const readInstallationReport = vi.fn(async () => recorded(3000));
+      const report = await diagnoseEkklesia(
+        { ...options(), installationReportFile: "/run/ekklesia/installation-report.json" },
+        dependencies({ readInstallationReport }),
+      );
+      expect(readInstallationReport).toHaveBeenCalledTimes(1);
+      expect(check(report, "certificates.internal").status).toBe("pass");
+    });
+
+    it("makes a CA with less than 3 months left NOT READY, and one with less than 12 months a warning", async () => {
+      const soon = await diagnoseEkklesia(
+        { ...options(), installationReportFile: "/run/ekklesia/installation-report.json" },
+        dependencies({ readInstallationReport: vi.fn(async () => recorded(60)) }),
+      );
+      expect(check(soon, "certificates.internal").status).toBe("failure");
+      expect(soon.result).toBe("not-ready");
+      expect(doctorExitCode(soon)).toBe(1);
+
+      const later = await diagnoseEkklesia(
+        { ...options(), installationReportFile: "/run/ekklesia/installation-report.json" },
+        dependencies({ readInstallationReport: vi.fn(async () => recorded(200)) }),
+      );
+      expect(check(later, "certificates.internal").status).toBe("warning");
+      expect(later.result).not.toBe("not-ready");
+    });
+
+    it("is skipped without a report", async () => {
+      const report = await diagnoseEkklesia(options(), dependencies());
+      expect(check(report, "certificates.internal")).toMatchObject({
+        status: "skipped",
+        summary: "Internal certificates not recorded",
+      });
+    });
+
+    it("reports a reader that fails unexpectedly as a warning, naming nothing it said", async () => {
+      const report = await diagnoseEkklesia(
+        { ...options(), installationReportFile: "/run/ekklesia/installation-report.json" },
+        dependencies({
+          readInstallationReport: vi.fn(async () => {
+            throw new Error("EACCES: permission denied, open '/private/mount-5d2f/report.json'");
+          }),
+        }),
+      );
+      expect(check(report, "certificates.internal").status).toBe("warning");
       expect(JSON.stringify(report)).not.toContain("mount-5d2f");
     });
   });
