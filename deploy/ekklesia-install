@@ -6428,6 +6428,8 @@ clear_certificate_failure() {
   local recorded
   recorded="$(cut -d ' ' -f 1 "$(certificate_failure_file)" 2>/dev/null || true)"
   [[ "$recorded" == "$1" ]] || return 0
+  # A pending renewal stays reported until it is verified.
+  ! leaf_unverified "$1" || return 0
   rm -f -- "$(certificate_failure_file)"
   sync -- "$state_directory"
 }
@@ -6459,24 +6461,79 @@ wait_healthy() {
 # restart_service <service>: restarted, and healthy again. After the database, the audit worker too:
 # it holds its claims in database sessions (ADR 0084 P4), which the restart ended. Restarted, it takes
 # them again at once, not at its next pass a minute later, while Doctor finds no worker holding them
-# and an install run would stop at its doctor step. After the routing service, routing-remote too, the
-# listener for proxies on other machines (ADR 0114): it serves the same certificate, bound as a file, so
-# only a restart puts the new one in service there. Neither restart ever fails the first one's.
+# and an install run would stop at its doctor step. That restart never fails the database's.
 restart_service() {
   compose restart --timeout 30 "$1" >>"$(certificate_log)" 2>&1 && wait_healthy "$1" || return 1
-  case "$1" in
-  postgres)
-    [[ -n "$(service_container audit)" ]] || return 0
-    compose restart --timeout 30 audit >>"$(certificate_log)" 2>&1 && wait_healthy audit ||
-      note "the audit worker did not become healthy again after the database restarted; see $(certificate_log)."
-    ;;
-  routing)
-    [[ -n "$(recorded_network proxy-listen)" && -n "$(service_container routing-remote)" ]] || return 0
-    compose restart --timeout 30 routing-remote >>"$(certificate_log)" 2>&1 && wait_healthy routing-remote ||
-      note "routing-remote, the listener for proxies on other machines, did not become healthy again with the renewed certificate; see $(certificate_log)."
-    ;;
-  esac
+  [[ "$1" == postgres && -n "$(service_container audit)" ]] || return 0
+  compose restart --timeout 30 audit >>"$(certificate_log)" 2>&1 && wait_healthy audit ||
+    note "the audit worker did not become healthy again after the database restarted; see $(certificate_log)."
   return 0
+}
+
+# remote_listener_holds <name>: whether routing-remote, the listener for proxies on other machines
+# (ADR 0114), is healthy and holds the routing service's certificate, and the installation's trust, as
+# they are on disk. It serves that certificate, and verifies the API and object storage against that
+# trust, from files bound when it starts, so after a renewal only a restart puts the new one in service
+# there. Its live listener admits no handshake but PROXY_CLIENTS' (this host's is refused too, by
+# design), so what it holds is read from inside it, by digest; the certificate's name and chain are the
+# ones verify_served checked at the routing service, from the same file. True when there is no such
+# listener, or it is not running: it binds the files as they are when it starts.
+remote_listener_holds() {
+  local container held
+  [[ "$1" == routing && -n "$(recorded_network proxy-listen)" ]] || return 0
+  container="$(service_container routing-remote)"
+  [[ -n "$container" ]] || return 0
+  healthy routing-remote || return 1
+  held="$(docker exec "$container" sha256sum /etc/caddy/routing/routing.crt /etc/caddy/ekklesia-ca.crt 2>/dev/null |
+    cut -d ' ' -f 1)" || return 1
+  [[ "$held" == "$(sha256sum -- "$(routing_directory)/routing.crt" "$(tls_directory)/ca.crt" | cut -d ' ' -f 1)" ]]
+}
+
+# serve_remote_listener <name>: routing-remote restarted when it does not hold the certificate on disk,
+# and checked again.
+serve_remote_listener() {
+  remote_listener_holds "$1" && return 0
+  compose restart --timeout 30 routing-remote >>"$(certificate_log)" 2>&1 && wait_healthy routing-remote &&
+    remote_listener_holds "$1"
+}
+
+unverifiable_words() { printf "the API, the tunnel's exposure gate or the installation's image is not running or not there"; }
+
+# leaf_unverified <name>: whether its renewal is pending: put in place and its service restarted, but
+# not yet verified everywhere it is served (activate_leaf).
+leaf_unverified() {
+  leaf_spec "$1"
+  [[ -e "$leaf_directory/$1.unverified" && -e "$leaf_directory/$1.renewal" ]]
+}
+
+# settle_leaf <name>: a replacement ended: its journal, the previous pair and any pending mark removed.
+settle_leaf() {
+  local name="$1"
+  leaf_spec "$name"
+  certificate_script settle "$leaf_directory" "$name"
+  rm -f -- "${leaf_directory:?}/${name:?}.unverified"
+  sync -- "$leaf_directory"
+}
+
+# leaf_pending <name> remote|unverifiable: the renewal is not counted as done. Its journal and the
+# previous pair are kept, to put back should a later check find the service refusing the new one; the
+# failure is reported at once, and every run verifies it again until it is done.
+leaf_pending() {
+  local name="$1" why recorded
+  leaf_spec "$name"
+  [[ -e "$leaf_directory/$name.unverified" ]] ||
+    printf 'since=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$leaf_directory/$name.unverified" 600 root:root
+  case "$2" in
+  remote) why="routing-remote, the listener for proxies on other machines, does not serve it yet (not healthy, or still holding the previous one; see $(certificate_log))" ;;
+  *) why="it cannot be verified from where its clients connect now ($(unverifiable_words))" ;;
+  esac
+  note "${name}: the renewed certificate is in place, but ${why}. It is not counted as done: the previous certificate is kept to put back, and the next run, or ekklesia-install maintenance certificates, verifies it again."
+  recorded="$(cut -d ' ' -f 1-2 "$(certificate_failure_file)" 2>/dev/null || true)"
+  if [[ "$recorded" == "${name} unverified" ]]; then
+    certificate_problems=1
+  else
+    record_certificate_failure "$name" unverified
+  fi
 }
 
 # certificate_fingerprint <file>: its SHA-256 fingerprint, as tls-check.mjs prints it.
@@ -6530,42 +6587,70 @@ verify_served() {
   [[ "$output" == "ok ${target} ${expected}" ]]
 }
 
-# activate_leaf <name>: a committed replacement put in service: its service restarted and verified to
-# serve it. Refused, the previous pair is put back and served again, and the failure reported.
+# activate_leaf <name> [verify]: a committed replacement put in service: its service restarted and
+# verified to serve it, by name and chain from where its clients connect, and every other listener that
+# serves it holding it (routing-remote). Only then is the renewal done, and its journal and the previous
+# pair removed. Refused by its service, the previous pair is put back and served again, and the failure
+# reported (status 1). Not verifiable now, or not yet served everywhere, it is pending (leaf_pending,
+# status 3). With `verify` (a renewal an earlier run left pending), the service is restarted only when it
+# does not serve the new pair already.
 activate_leaf() {
-  local name="$1" container status=0
+  local name="$1" mode="${2-}" container status=0
   leaf_spec "$name"
   container="$(service_container "$leaf_service")"
   if [[ -z "$container" ]]; then
-    certificate_script settle "$leaf_directory" "$name"
+    if ! serve_remote_listener "$name"; then
+      leaf_pending "$name" remote
+      return 3
+    fi
+    settle_leaf "$name"
     say "    ${name}: renewed. ${leaf_service} is not running; it serves the new certificate when it starts."
     clear_certificate_failure "$name"
     return 0
   fi
-  fault_point certificates restart
-  if restart_service "$leaf_service"; then
+  if [[ "$mode" == verify ]]; then
     verify_served "$name" || status=$?
-  else
-    status=1
+    ((status != 1)) || { status=0; mode=""; }
   fi
-  if ((status == 0 || status == 2)); then
-    certificate_script settle "$leaf_directory" "$name"
-    clear_certificate_failure "$name"
-    if ((status == 0)); then
-      say "    ${name}: renewed; ${leaf_service} restarted and serves it, verified by name and chain."
+  if [[ "$mode" != verify ]]; then
+    fault_point certificates restart
+    if restart_service "$leaf_service"; then
+      verify_served "$name" || status=$?
     else
-      say "    ${name}: renewed, and ${leaf_service} restarted; not verified from its clients now (the API is not running)."
+      status=1
+    fi
+  fi
+  ((status != 0)) || serve_remote_listener "$name" || status=3
+  case "$status" in
+  0)
+    settle_leaf "$name"
+    clear_certificate_failure "$name"
+    if [[ "$mode" == verify ]]; then
+      say "    ${name}: its renewal is verified now: ${leaf_service} serves it, verified by name and chain."
+    else
+      say "    ${name}: renewed; ${leaf_service} restarted and serves it, verified by name and chain."
     fi
     return 0
-  fi
+    ;;
+  2)
+    leaf_pending "$name" unverifiable
+    return 3
+    ;;
+  3)
+    leaf_pending "$name" remote
+    return 3
+    ;;
+  esac
   note "${name}: ${leaf_service} did not serve the renewed certificate, verified by name and chain. The previous certificate is put back."
   if certificate_script rollback "$leaf_directory" "$name" >>"$(certificate_log)" 2>&1; then
     restart_service "$leaf_service" ||
       note "${leaf_service} did not become healthy again with its previous certificate either; see $(certificate_log)."
+    serve_remote_listener "$name" ||
+      note "routing-remote did not become healthy again with the previous certificate either; see $(certificate_log)."
   else
     note "the previous certificate of ${name} was not kept, so it could not be put back; see $(certificate_log)."
   fi
-  certificate_script settle "$leaf_directory" "$name"
+  settle_leaf "$name"
   record_certificate_failure "$name" refused
   return 1
 }
@@ -6576,6 +6661,11 @@ renew_leaf() {
   local name="$1" reason
   leaf_spec "$name"
   ca_spec "$leaf_ca"
+  if leaf_unverified "$name"; then
+    note "${name}: its last renewal is not verified yet (reported above), so no other is begun."
+    certificate_problems=1
+    return 3
+  fi
   if ! certificate_script stage "$ca_directory" "$leaf_directory" "$name" "$leaf_owner" "$leaf_days" \
     "$leaf_common_name" "${leaf_names[@]}" >>"$(certificate_log)" 2>&1; then
     reason=issue
@@ -6603,16 +6693,24 @@ resume_certificate_replacements() {
       die "an interrupted replacement of ${name}'s certificate in ${leaf_directory} could not be finished; see $(certificate_log). Nothing more was changed."
     case "$state" in
     installed)
-      say "    ${name}: finishing a renewal an earlier run began."
-      activate_leaf "$name" || true
+      if [[ -e "$leaf_directory/$name.unverified" ]]; then
+        say "    ${name}: verifying a renewal an earlier run could not verify."
+        activate_leaf "$name" verify || true
+      else
+        say "    ${name}: finishing a renewal an earlier run began."
+        activate_leaf "$name" || true
+      fi
       ;;
     rolled-back)
       say "    ${name}: finishing the return to its previous certificate, which an earlier run began."
       [[ -z "$(service_container "$leaf_service")" ]] || restart_service "$leaf_service" ||
         note "${leaf_service} did not become healthy with its previous certificate; see $(certificate_log)."
-      certificate_script settle "$leaf_directory" "$name"
+      serve_remote_listener "$name" ||
+        note "routing-remote did not become healthy with the previous certificate either; see $(certificate_log)."
+      settle_leaf "$name"
       [[ -f "$(certificate_failure_file)" ]] || record_certificate_failure "$name" refused
       ;;
+    *) rm -f -- "${leaf_directory:?}/${name:?}.unverified" ;;
     esac
   done
 }
@@ -6758,13 +6856,18 @@ report_certificates() {
   [[ "$level" != error ]] || certificate_problems=1
   if [[ -f "$(certificate_failure_file)" ]]; then
     read -r name reason at <"$(certificate_failure_file)"
-    say "    WARNING: the last renewal of ${name}'s certificate failed at ${at} ($(failure_words "$reason")); the certificate it had is still in use."
+    if [[ "$reason" == unverified ]]; then
+      say "    WARNING: the renewal of ${name}'s certificate at ${at} is not verified yet ($(failure_words "$reason"))."
+    else
+      say "    WARNING: the last renewal of ${name}'s certificate failed at ${at} ($(failure_words "$reason")); the certificate it had is still in use."
+    fi
   fi
 }
 
 failure_words() {
   case "$1" in
   refused) printf 'its service did not serve the renewed one, so the previous one was put back' ;;
+  unverified) printf 'the renewed one is in place but not yet verified everywhere it is served; the previous one is kept to put back, and every run verifies it again' ;;
   authority-key) printf "the installation CA's key is not on this server" ;;
   *) printf 'it could not be issued' ;;
   esac
@@ -6896,7 +6999,10 @@ verify_tls() {
   fi
   for name in $(internal_leaves); do
     leaf_spec "$name"
-    [[ ! -e "$leaf_directory/$name.renewal" ]] || return 1
+    # A pending renewal (leaf_pending) was tried and reported by this run; any other is unfinished.
+    if [[ -e "$leaf_directory/$name.renewal" ]]; then
+      ((tls_acted)) && leaf_unverified "$name" || return 1
+    fi
     read -r state _ <<<"$(leaf_check "$name")"
     case "$state" in
     valid) ;;
@@ -7057,18 +7163,44 @@ publish_installation_trust() {
     die "not every server verified by name and chain against the installation's trust; see $(certificate_log). Run ekklesia-install ca-rotate again once that is fixed."
 }
 
-# verify_all_served <ca> [CA file]: every running server that CA signs serves its certificate,
-# verified by name and chain (against the CA file given, or its directory's ca.crt).
+# verify_all_served <ca> [CA file] [strict]: every running server that CA signs serves its certificate,
+# verified by name and chain (against the CA file given, or its directory's ca.crt). `strict` is for the
+# steps of a rotation that end trust (the reissue, and the finish): there, a server that cannot be
+# verified now fails too, and so do a renewal still pending and a listener that does not hold the
+# certificate on disk (routing-remote).
 verify_all_served() {
-  local name status failed=0
+  local name status failed=0 strict="${3-}"
   for name in $(ca_leaves "$1"); do
     leaf_spec "$name"
-    [[ -n "$(service_container "$leaf_service")" ]] || continue
+    if [[ -n "$strict" ]] && leaf_unverified "$name"; then
+      note "${name}: its last renewal is not verified yet."
+      failed=1
+      continue
+    fi
+    if [[ -z "$(service_container "$leaf_service")" ]]; then
+      [[ -z "$strict" ]] || remote_listener_holds "$name" || {
+        note "${name}: routing-remote, the listener for proxies on other machines, does not hold its certificate."
+        failed=1
+      }
+      continue
+    fi
     status=0
     verify_served "$name" "${2-}" || status=$?
+    [[ "$status" != 0 || -z "$strict" ]] || remote_listener_holds "$name" || status=3
     case "$status" in
     0) say "    ${name}: verified by name and chain." ;;
-    2) say "    ${name}: not verified now (the API is not running)." ;;
+    2)
+      if [[ -n "$strict" ]]; then
+        note "${name}: cannot be verified now ($(unverifiable_words))."
+        failed=1
+      else
+        say "    ${name}: not verified now ($(unverifiable_words))."
+      fi
+      ;;
+    3)
+      note "${name}: routing-remote, the listener for proxies on other machines, does not hold its certificate."
+      failed=1
+      ;;
     *)
       note "${name}: not served as it must be, verified by name and chain."
       failed=1
@@ -7076,6 +7208,14 @@ verify_all_served() {
     esac
   done
   return "$failed"
+}
+
+# pending_renewals <ca>: the server certificates that CA signs whose renewal is pending, one per line.
+pending_renewals() {
+  local name
+  for name in $(ca_leaves "$1"); do
+    ! leaf_unverified "$name" || printf '%s\n' "$name"
+  done
 }
 
 # bundle_of <certificate file>...: their certificates, in order, as one PEM file's content.
@@ -7131,6 +7271,9 @@ rotation_reissue() {
   ca_spec "$authority"
   directory="$ca_directory"
   rotation="$(rotation_directory)"
+  [[ -z "$(pending_renewals "$authority")" ]] ||
+    die "the renewal of $(pending_renewals "$authority" | paste -sd ' ' -) is not verified yet (see above): the rotation waits until it is. Run ekklesia-install maintenance certificates --instance ${instance} once its service is running and healthy, then ekklesia-install ca-rotate --confirm ${instance} again. Nothing more was changed."
+  ca_spec "$authority"
   [[ "$(rotation_phase "$authority")" == confirmed ]] || write_rotation_state confirmed
   # The new CA's key signs from here on. The old key is kept, root-only, until the rotation is finished.
   if [[ "$(openssl pkey -pubout -in "$directory/ca.key" 2>/dev/null)" != "$(openssl pkey -pubout -in "$rotation/ca.key" 2>/dev/null)" ]]; then
@@ -7151,7 +7294,7 @@ rotation_reissue() {
     [[ "$state" == valid ]] ||
       die "${name} is not issued by the new CA as it must be (${reason}); run ekklesia-install ca-rotate --confirm ${instance} again."
   done
-  verify_all_served "$authority" "$rotation/ca.crt" ||
+  verify_all_served "$authority" "$rotation/ca.crt" strict ||
     die "not every server verifies by name and chain against the new CA alone; see $(certificate_log). Run ekklesia-install ca-rotate --confirm ${instance} again."
   ca_spec "$authority"
   write_rotation_state reissued
@@ -7216,6 +7359,11 @@ command_ca_rotate() {
       remaining=$((reissued + ca_overlap_seconds - $(date -u +%s)))
       ((remaining <= 0)) ||
         die "the old CA stays trusted for $((ca_overlap_seconds / 3600)) hours after the reissue, until $(date -u -d "@$((reissued + ca_overlap_seconds))" +%Y-%m-%dT%H:%M:%SZ). Finish it after that; nothing was changed."
+      # Nothing may still need the old CA: every server is verified against the new CA alone, now.
+      say "Verifying every server against the new CA alone before the old one leaves the trust."
+      verify_all_served "$authority" "$(rotation_directory)/ca.crt" strict ||
+        die "not every server verifies by name and chain against the new CA alone (see above and $(certificate_log)), so the old CA stays trusted. Fix that, and finish the rotation again. Nothing was changed."
+      ca_spec "$authority"
     fi
     say "Finishing the rotation of instance ${instance}'s CA."
     rotation_finish "$authority"

@@ -52,7 +52,8 @@
 #     says, an unlisted stand-in is refused at the handshake with a valid certificate), failing and
 #     interrupted; this host refused at the handshake through the published port; held connections
 #     ended within 3 s of closed, a hung guard and a killed enforcer (measured and printed); a re-run
-#     changing nothing; restarts; revocation; and V1's Docker version and networking changes.
+#     changing nothing; restarts; revocation; V1's Docker version and networking changes; and a renewal
+#     of the routing service's certificate served by the listener too before it counts as done.
 
 set -Eeuo pipefail
 
@@ -2140,8 +2141,44 @@ verify_finished
 installer h-install-verified 0 install --answers "${stage}/answers/h-remote.env"
 remote_listening || fail "the install run after a passing verification did not open the listener."
 host_refused || fail "this host was not refused at the handshake after the listener reopened."
-docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
 pass "verify-source passing again clears the hold, and the next install run opens the listener"
+
+# A renewal of the routing service's certificate is done only once the listener serves it too (ADR 0112
+# §8): routing-remote, which binds the same file, is restarted onto it, and the listed stand-in is served
+# the renewed certificate, verified by name and chain against the installation's trust.
+remote_served() { # the SHA-256 fingerprint of what the listener serves the listed stand-in, verified
+  docker run --rm --network "container:${project}-source-listed" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+    -v "${h_ca}:/check/ca.crt:ro" -v "${h_routing}/clients/edge2/${edge2_serial}.crt:/check/client.crt:ro" \
+    -v "${stage}/edge2.key:/check/client.key:ro" --entrypoint node "$(image_of "$h")" -e '
+      const tls = require("node:tls");
+      const { readFileSync } = require("node:fs");
+      const [host, port, servername] = process.argv.slice(1);
+      const socket = tls.connect({ host, port: Number(port), servername, ca: readFileSync("/check/ca.crt"),
+        cert: readFileSync("/check/client.crt"), key: readFileSync("/check/client.key"), timeout: 10000 }, () => {
+        process.stdout.write(`${socket.getPeerCertificate().fingerprint256}\n`);
+        socket.end();
+      });
+      socket.on("timeout", () => socket.destroy(new Error("timeout")));
+      socket.on("error", (error) => { process.stdout.write(`failed: ${error.code ?? error.message}\n`); process.exitCode = 1; });' \
+    "$rr_ip" "$remote_port" "${h}.installer.test"
+}
+routing_fingerprint() { hrun openssl x509 -noout -fingerprint -sha256 -in "${h_routing}/routing.crt" | sed 's/^[^=]*=//'; }
+before_renewal="$(remote_served)" || fail "the listed stand-in was not served a certificate that verifies: ${before_renewal}"
+[[ "$before_renewal" == "$(routing_fingerprint)" ]] || fail "before the renewal, the listener serves another certificate than the routing service's."
+installer h-remote-renewal 0 maintenance certificates --answers "${stage}/answers/h-remote.env" --reissue routing
+expect_output "a renewal with the listener open" "routing: renewed; routing restarted and serves it, verified by name and chain."
+expect_output "a renewal with the listener open" "Certificates: nothing needs the operator."
+[[ "$(routing_fingerprint)" != "$before_renewal" ]] || fail "--reissue routing did not issue a new certificate."
+remote_routes || fail "the route back to the stand-ins could not be added again after routing-remote restarted."
+for _ in $(seq 1 20); do remote_listening && break; sleep 0.5; done
+remote_listening || fail "the listener did not open again after routing-remote restarted onto the renewed certificate."
+served="$(remote_served)" || fail "after the renewal, the listed stand-in was not served a certificate that verifies: ${served}"
+[[ "$served" == "$(routing_fingerprint)" ]] || fail "after the renewal, the listener serves ${served}, not the renewed certificate."
+hrun sh -c 'ls "$1" | grep -e "\.previous$" -e "\.renewal$" -e "\.unverified$"' list "$h_routing" &&
+  fail "the renewal left its journal, previous pair or pending mark behind."
+host_refused || fail "this host was not refused at the handshake after the renewal."
+docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
+pass "a renewal of the routing service's certificate restarts routing-remote onto it, and a proxy on another machine is served it, verified by name and chain, before it counts as done"
 
 fi # remote
 if runs_part lifecycle; then

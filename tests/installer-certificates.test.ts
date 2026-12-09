@@ -413,7 +413,8 @@ describe("server-certificate.sh: interrupted renewal", () => {
  * pair on its disk: restarting it records the restart, and verifying it checks, as its clients do, the
  * certificate on disk against the trust given (by chain, name and time) and that its key is the one
  * beside it. `fake/` files make a step fail: `restart-fails-<service>`, `refuse-<name>` (the service
- * does not serve the renewed pair), `stopped-<service>`.
+ * does not serve the renewed pair), `unverifiable-<name>` (it cannot be verified now: verify_served's
+ * status 2, as when the API is not running), `stopped-<service>`.
  */
 class Installation {
   private constructor(
@@ -493,6 +494,7 @@ verify_served() {
   local name="$1" trust="\${2:-$(tls_directory)/ca.crt}"
   leaf_spec "$name"
   record "verify $name against $(basename -- "$(dirname -- "$trust")")/$(basename -- "$trust")"
+  [[ ! -e "$WORK/fake/unverifiable-$name" ]] || return 2
   [[ ! -e "$WORK/fake/refuse-$name" ]] || return 1
   openssl verify -CAfile "$trust" -verify_hostname "\${leaf_names[0]}" "$leaf_directory/$name.crt" >/dev/null 2>&1 &&
     [[ "$(openssl x509 -noout -pubkey -in "$leaf_directory/$name.crt")" == "$(openssl pkey -pubout -in "$leaf_directory/$name.key" 2>/dev/null)" ]]
@@ -717,30 +719,6 @@ describe("the installer's renewal: failed renewal", () => {
     ]);
   });
 
-  it("restarts routing-remote after the routing service, which serves the same certificate (PROXY_LISTEN)", async () => {
-    const installation = await Installation.create("other");
-    const output = await installation.ok(`
-      eval "$(sed -n '/^restart_service() {/,/^}/p' "$WORK/installer.sh")"
-      compose() { record "compose $*"; }
-      wait_healthy() { record "healthy $*"; }
-      restart_service routing && echo no-listener
-      recorded_network() { [[ "$1" != proxy-listen ]] || printf '192.0.2.10:8443'; }
-      restart_service routing && echo listener
-      touch "$WORK/fake/stopped-routing-remote"
-      restart_service routing && echo listener-stopped`);
-    expect(output).toBe("no-listener\nlistener\nlistener-stopped\n");
-    expect(await installation.calls()).toEqual([
-      "compose restart --timeout 30 routing",
-      "healthy routing",
-      "compose restart --timeout 30 routing",
-      "healthy routing",
-      "compose restart --timeout 30 routing-remote",
-      "healthy routing-remote",
-      "compose restart --timeout 30 routing",
-      "healthy routing",
-    ]);
-  });
-
   it("restarts nothing and reports nothing for a service that is not running", async () => {
     const installation = await Installation.create();
     await installation.fake("stopped-postgres");
@@ -753,6 +731,193 @@ describe("the installer's renewal: failed renewal", () => {
     );
     expect(output).toContain("postgres valid ok matched");
     expect(await installation.calls()).toEqual([]);
+  });
+});
+
+/**
+ * routing-remote, the listener for proxies on other machines (ADR 0114), stubbed: it holds the routing
+ * certificate and the trust it bound when it last started, in `$WORK/held/`, and reports their digests
+ * from inside, as `docker exec` does. `fake/` files: `restart-fails-routing-remote`,
+ * `stale-routing-remote` (it restarts, and still holds what it held), `unhealthy-routing-remote`.
+ */
+const REMOTE = `
+recorded_network() { [[ "$1" != proxy-listen ]] || printf '192.0.2.10:8443'; }
+hold() { mkdir -p "$WORK/held"; cp "$(routing_directory)/routing.crt" "$(tls_directory)/ca.crt" "$WORK/held/"; }
+healthy() { [[ ! -e "$WORK/fake/unhealthy-$1" ]]; }
+wait_healthy() { record "healthy $*"; healthy "$@"; }
+compose() {
+  record "compose $*"
+  [[ "$*" == "restart --timeout 30 routing-remote" ]] || return 0
+  [[ ! -e "$WORK/fake/restart-fails-routing-remote" ]] || return 1
+  [[ -e "$WORK/fake/stale-routing-remote" ]] || hold
+}
+compose_up() {
+  shift
+  record "recreate $*"
+  [[ " $* " != *" routing-remote "* ]] || hold
+}
+docker() {
+  [[ "$1 $3" == "exec sha256sum" ]] || return 1
+  sha256sum "$WORK/held/routing.crt" "$WORK/held/ca.crt"
+}
+`;
+
+/** Shell lines that print the replacement files left beside a leaf's pair: its journal, the previous
+ * pair, and its pending mark. */
+const LEFT = (name: string) =>
+  `leaf_spec ${name}; { ls "$leaf_directory" | grep -e "^${name}\\.renewal$" -e "^${name}\\..*\\.previous$" -e "^${name}\\.unverified$" || echo none; } | paste -sd ' ' -`;
+
+describe("the installer's renewal: not done until verified everywhere it is served", () => {
+  async function withListener(): Promise<Installation> {
+    const installation = await Installation.create("other");
+    await installation.ok(`mkdir -p "$(routing_directory)"
+      renew_due_certificates >/dev/null`);
+    await installation.calls();
+    return installation;
+  }
+
+  it("puts routing-remote on the renewed certificate, and only then counts the renewal done (PROXY_LISTEN)", async () => {
+    const installation = await withListener();
+    const output = await installation.ok(`${PLANT}${REMOTE}
+      hold
+      renew_leaf routing && echo renewed
+      cmp -s "$WORK/held/routing.crt" "$(routing_directory)/routing.crt" && echo remote-holds-it
+      ${LEFT("routing")}
+      [ ! -e "$(certificate_failure_file)" ] && echo no-failure`);
+    expect(output).toContain(
+      "routing: renewed; routing restarted and serves it, verified by name and chain.",
+    );
+    expect(output).toMatch(/renewed\nremote-holds-it\nnone\nno-failure\n$/u);
+    expect(await installation.calls()).toEqual([
+      "restart routing",
+      "verify routing against tls/ca.crt",
+      "compose restart --timeout 30 routing-remote",
+      "healthy routing-remote",
+    ]);
+  });
+
+  it.each([
+    ["restart-fails-routing-remote", "its restart fails"],
+    ["stale-routing-remote", "it still holds the previous certificate"],
+    ["unhealthy-routing-remote", "it is not healthy"],
+  ])("keeps the renewal pending, with the previous pair to put back, when routing-remote does not serve it: %s (%s)", async (fake) => {
+    const installation = await withListener();
+    await installation.fake(fake);
+    const pending = await installation.ok(`${PLANT}${REMOTE}
+      hold
+      renew_leaf routing && echo done || echo "pending $?"
+      leaf_unverified routing && echo unverified
+      ${LEFT("routing")}
+      cut -d ' ' -f 1,2 "$(certificate_failure_file)"
+      echo "problems=$certificate_problems"
+      report_certificates
+      # A later pass finds the certificate on disk valid; it is still not done.
+      renew_due_certificates
+      cut -d ' ' -f 1,2 "$(certificate_failure_file)"`);
+    expect(pending).toContain(
+      "routing: the renewed certificate is in place, but routing-remote, the listener for proxies on other machines, does not serve it yet",
+    );
+    expect(pending).toContain(
+      "pending 3\nunverified\nrouting.crt.previous routing.key.previous routing.renewal routing.unverified\nrouting unverified\nproblems=1\n",
+    );
+    expect(pending).toMatch(
+      /WARNING: the renewal of routing's certificate at \S+ is not verified yet \(the renewed one is in place but not yet verified everywhere it is served; the previous one is kept to put back, and every run verifies it again\)\./u,
+    );
+    expect(pending).toMatch(/\nrouting unverified\n$/u);
+    expect((await installation.calls()).filter((call) => call === "restart routing")).toEqual([
+      "restart routing",
+    ]);
+
+    // The next run verifies it again, restarting only routing-remote, and then it is done.
+    await installation.unfake(fake);
+    const next = await installation.ok(`${REMOTE}
+      resume_certificate_replacements
+      cmp -s "$WORK/held/routing.crt" "$(routing_directory)/routing.crt" && echo remote-holds-it
+      ${LEFT("routing")}
+      [ ! -e "$(certificate_failure_file)" ] && echo no-failure`);
+    expect(next).toContain("routing: verifying a renewal an earlier run could not verify.");
+    expect(next).toContain(
+      "routing: its renewal is verified now: routing serves it, verified by name and chain.",
+    );
+    expect(next).toMatch(/remote-holds-it\nnone\nno-failure\n$/u);
+    // routing-remote is restarted again only where it does not hold the renewed certificate yet.
+    const calls = await installation.calls();
+    expect(calls).not.toContain("restart routing");
+    expect(calls[0]).toBe("verify routing against tls/ca.crt");
+    expect(calls.includes("compose restart --timeout 30 routing-remote")).toBe(
+      fake !== "unhealthy-routing-remote",
+    );
+  });
+
+  it("keeps a renewal it cannot verify now pending, never settled, and verifies it on a later run", async () => {
+    const installation = await Installation.create();
+    await installation.fake("unverifiable-postgres");
+    const pending = await installation.ok(`${PLANT}
+      ${plantLeaf(installation.tls, "postgres", -400, -1)}
+      renew_due_certificates
+      ${LEFT("postgres")}
+      cat "$(certificate_failure_file)" >"$WORK/failure.first"
+      cut -d ' ' -f 1,2 "$(certificate_failure_file)"
+      echo "problems=$certificate_problems"
+      ${LEAVES}`);
+    expect(pending).toContain(
+      "postgres: the renewed certificate is in place, but it cannot be verified from where its clients connect now (the API, the tunnel's exposure gate or the installation's image is not running or not there).",
+    );
+    expect(pending).toContain(
+      "postgres.crt.previous postgres.key.previous postgres.renewal postgres.unverified\npostgres unverified\nproblems=1\n",
+    );
+    expect(pending).toContain("postgres valid ok matched");
+    expect(await installation.calls()).toEqual([
+      "restart postgres",
+      "verify postgres against tls/ca.crt",
+    ]);
+
+    // Still not verifiable: still pending, reported since it first was, and not restarted again.
+    const still = await installation.ok(`resume_certificate_replacements
+      ${LEFT("postgres")}
+      cmp -s "$(certificate_failure_file)" "$WORK/failure.first" && echo same-report
+      echo "problems=$certificate_problems"`);
+    expect(still).toContain("postgres: verifying a renewal an earlier run could not verify.");
+    expect(still).toMatch(/postgres\.unverified\nsame-report\nproblems=1\n$/u);
+    expect(await installation.calls()).toEqual(["verify postgres against tls/ca.crt"]);
+
+    // Verifiable again: verified as it is served, without another restart, and done.
+    await installation.unfake("unverifiable-postgres");
+    const done = await installation.ok(`resume_certificate_replacements
+      ${LEFT("postgres")}
+      [ ! -e "$(certificate_failure_file)" ] && echo no-failure`);
+    expect(done).toContain(
+      "postgres: its renewal is verified now: postgres serves it, verified by name and chain.",
+    );
+    expect(done).toMatch(/none\nno-failure\n$/u);
+    expect(await installation.calls()).toEqual(["verify postgres against tls/ca.crt"]);
+  });
+
+  it("puts the previous pair back when a pending renewal turns out to be refused", async () => {
+    const installation = await Installation.create();
+    await installation.fake("unverifiable-postgres");
+    await installation.ok(`${PLANT}
+      ${plantLeaf(installation.tls, "postgres", -70, 20)}
+      fingerprint "$etc_directory/tls/postgres.crt" >"$WORK/before"
+      renew_due_certificates`);
+    await installation.calls();
+    await installation.unfake("unverifiable-postgres");
+    await installation.fake("refuse-postgres");
+    const output = await installation.ok(`${PLANT}
+      resume_certificate_replacements
+      [ "$(cat "$WORK/before")" = "$(fingerprint "$etc_directory/tls/postgres.crt")" ] && echo previous-in-service
+      ${LEFT("postgres")}
+      cut -d ' ' -f 1,2 "$(certificate_failure_file)"`);
+    expect(output).toContain(
+      "postgres: postgres did not serve the renewed certificate, verified by name and chain. The previous certificate is put back.",
+    );
+    expect(output).toMatch(/previous-in-service\nnone\npostgres refused\n$/u);
+    expect(await installation.calls()).toEqual([
+      "verify postgres against tls/ca.crt",
+      "restart postgres",
+      "verify postgres against tls/ca.crt",
+      "restart postgres",
+    ]);
   });
 });
 
@@ -993,6 +1158,76 @@ trust_holds() {
         `cmp "$(tls_directory)/ca.crt" "$(routing_endpoint_directory)/ca.crt" && echo same`,
       ),
     ).toBe("same\n");
+  });
+
+  it("waits for a pending renewal before the new CA signs, and the old CA stays", async () => {
+    const installation = await rotating();
+    await installation.ok(command(""));
+    await installation.fake("unverifiable-postgres");
+    await installation.ok("renew_leaf postgres || true");
+    const refused = await installation.run(`${TRUST}\n${command("rotate_confirm=main")}`);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      "the renewal of postgres is not verified yet (see above): the rotation waits until it is.",
+    );
+    const held = await installation.ok(`${TRUST}\ntrust_holds\nrotation_phase; echo
+      ca_spec installation
+      [[ "$(openssl pkey -pubout -in "$(tls_directory)/ca.key")" != "$(openssl pkey -pubout -in "$(rotation_directory)/ca.key")" ]] && echo old-ca-signs`);
+    expect(held).toBe("trust=2 ok\nbegun\nold-ca-signs\n");
+
+    await installation.unfake("unverifiable-postgres");
+    const confirmed = await installation.ok(
+      `${TRUST}\n${command("rotate_confirm=main")}\ntrust_holds\nrotation_phase; echo`,
+    );
+    expect(confirmed).toContain("postgres: its renewal is verified now");
+    expect(confirmed).toMatch(/trust=2 ok\nreissued\n$/u);
+  });
+
+  it("keeps the old CA trusted until every server, routing-remote included, verifies against the new CA alone", async () => {
+    const installation = await rotating();
+    const listener = `${REMOTE}\n[[ -e "$WORK/held" ]] || hold`;
+    await installation.ok(`${listener}\n${command("")}`);
+    await installation.ok(`${listener}\n${command("rotate_confirm=main")}`);
+    await installation.ok(
+      `ca_spec installation; sed -i 's/^reissued=.*/reissued=2000-01-01T00:00:00Z/' "$(rotation_state_file)"`,
+    );
+    await installation.calls();
+
+    // A server that cannot be verified now: the finish is refused, and nothing changes.
+    await installation.fake("unverifiable-object-storage");
+    const unverifiable = await installation.run(
+      `${listener}\n${command("rotate_finish=1; rotate_confirm=main")}`,
+    );
+    expect(unverifiable.code).toBe(1);
+    expect(unverifiable.stdout).toContain("object-storage: cannot be verified now");
+    expect(unverifiable.stderr).toContain("so the old CA stays trusted");
+    await installation.unfake("unverifiable-object-storage");
+
+    // routing-remote still holding a certificate other than the one on disk: refused too.
+    await installation.ok(`printf 'stale\\n' >>"$WORK/held/routing.crt"`);
+    const stale = await installation.run(
+      `${listener}\n${command("rotate_finish=1; rotate_confirm=main")}`,
+    );
+    expect(stale.code).toBe(1);
+    expect(stale.stdout).toContain(
+      "routing: routing-remote, the listener for proxies on other machines, does not hold its certificate.",
+    );
+    expect(await installation.ok(`${TRUST}\ntrust_holds\nrotation_phase; echo`)).toBe(
+      "trust=2 ok\nreissued\n",
+    );
+    await installation.calls();
+
+    // Served as it must be everywhere: verified against the new CA alone, and then finished.
+    const finish = await installation.ok(
+      `${TRUST}\n${listener}\nhold\n${command("rotate_finish=1; rotate_confirm=main")}\ntrust_holds\nrotation_phase; echo`,
+    );
+    expect(finish).toContain("The rotation is finished.");
+    expect(finish).toMatch(/trust=1 ok\nnone\n$/u);
+    expect((await installation.calls()).slice(0, 3)).toEqual([
+      "verify postgres against rotation/ca.crt",
+      "verify object-storage against rotation/ca.crt",
+      "verify routing against rotation/ca.crt",
+    ]);
   });
 
   it.each([

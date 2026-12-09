@@ -27,7 +27,8 @@ import { installationReportProblemDetails } from "./storage-encryption-check.js"
  * - **A server certificate:** a warning when less than a third of its lifetime is left or it is
  *   otherwise due for renewal; a failure under 7 days, once expired, or when it is damaged.
  * - **A renewal that failed:** a warning at once, not at a threshold (D5), until that certificate is
- *   renewed.
+ *   renewed. So is a renewal not yet verified everywhere its certificate is served (`unverified`),
+ *   until it is.
  *
  * It reports; it stops nothing (ADR 0112 §6). A failure makes Doctor's result NOT READY, which is
  * what it is: an installation whose own TLS is about to fail, or has. No service is stopped, and no
@@ -93,6 +94,8 @@ const FAILURES: Readonly<Record<CertificateRenewalFailureReason, string>> = Obje
   refused: "the service did not accept the new certificate, so the one before it was put back",
   "authority-key": "the installation CA's key was not on the server to sign it",
   issue: "the new certificate could not be issued",
+  unverified:
+    "the new certificate is in place, but not yet verified everywhere it is served; the one before it is kept to put back",
 });
 
 const ROTATION: Readonly<Record<Exclude<CertificateRotationPhase, "none">, string>> = Object.freeze(
@@ -221,7 +224,11 @@ function server(record: ServerCertificateRecord, now: Date): [Severity, string] 
 }
 
 function failure(record: CertificateRenewalFailure): string {
-  return `The last renewal of the ${NAMES[record.id].charAt(0).toLowerCase()}${NAMES[record.id].slice(1)} failed, at ${record.at}: ${FAILURES[record.reason]}. The certificate in use was kept. This is reported until a renewal succeeds.`;
+  const name = `${NAMES[record.id].charAt(0).toLowerCase()}${NAMES[record.id].slice(1)}`;
+  if (record.reason === "unverified") {
+    return `The renewal of the ${name}, at ${record.at}, is not finished: ${FAILURES[record.reason]}. The installer verifies it again on its next run, or ekklesia-install maintenance certificates now. This is reported until it is verified.`;
+  }
+  return `The last renewal of the ${name} failed, at ${record.at}: ${FAILURES[record.reason]}. The certificate in use was kept. This is reported until a renewal succeeds.`;
 }
 
 function unusable(details: readonly string[]): CertificatesCheck {

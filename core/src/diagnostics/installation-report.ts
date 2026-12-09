@@ -161,11 +161,14 @@ export const SERVER_CERTIFICATE_DAMAGE = Object.freeze([
   "unreadable-certificate",
 ] as const);
 /** Why the last renewal failed: the service refused the new pair (which was rolled back), the CA's
- * key was not there to sign with, or the new pair could not be issued. */
+ * key was not there to sign with, or the new pair could not be issued. Or why it is not done yet:
+ * `unverified`, the new pair in place and its service restarted, but not yet verified everywhere it is
+ * served; the previous pair is kept to put back, and every run verifies it again. */
 export const CERTIFICATE_RENEWAL_FAILURES = Object.freeze([
   "refused",
   "authority-key",
   "issue",
+  "unverified",
 ] as const);
 /** `ekklesia-install ca-rotate`'s phases (ADR 0112 §8), `none` when no rotation is under way. */
 export const CERTIFICATE_ROTATION_PHASES = Object.freeze([

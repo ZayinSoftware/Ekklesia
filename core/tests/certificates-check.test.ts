@@ -339,6 +339,16 @@ describe("certificates.internal", () => {
     );
   });
 
+  it("reports a renewal not yet verified everywhere it is served, until it is, never as finished", () => {
+    const result = check(
+      section({ renewalFailure: { id: "object-storage", reason: "unverified", at: at(-1) } }),
+    );
+    expect(result.status).toBe("warning");
+    expect(result.details).toContain(
+      `The renewal of the object storage's certificate, at ${at(-1)}, is not finished: the new certificate is in place, but not yet verified everywhere it is served; the one before it is kept to put back. The installer verifies it again on its next run, or ekklesia-install maintenance certificates now. This is reported until it is verified.`,
+    );
+  });
+
   it("is skipped without a report, and never passes on one it can't use", () => {
     expect(certificatesCheck({ kind: "not-configured" }, NOW)).toMatchObject({
       status: "skipped",

@@ -355,7 +355,12 @@ the `tls` step and by the daily task (§6):
 - **atomically:** the new key and certificate are written to temporary names, synced and renamed, and
   the owning service is restarted, or reloaded where it can be, in a controlled order;
 - **then verified:** the database's `verify-full` connection and object storage's HTTPS, by name and
-  chain, before the renewal counts as done.
+  chain, before the renewal counts as done; and every other listener that serves the same
+  certificate (the routing certificate's remote-proxy listener, ADR 0114) holding it, healthy.
+- **Pending until verified.** A renewal that cannot be verified yet (its clients' vantage is not
+  running), or that a listener does not serve yet, is not done: the previous pair is kept to put back,
+  it is reported at once as a failure is, and every run verifies it again. No other renewal of that
+  certificate begins, and a rotation neither reissues nor finishes, while one is pending.
 - **An interrupted renewal** leaves either the old pair or the new one, never a mix. The next run
   finishes it.
 - **A failed renewal** keeps the old pair in service and reports it at once.
@@ -392,8 +397,8 @@ dashboard settings. `ekklesia-install ca-rotate`:
    bundle.
 3. **Reissue.** Every server certificate is reissued from the new CA, as leaf renewal does, verified
    by name and chain.
-4. **Finish.** After a stated overlap, removes the old CA from every bundle, then archives it,
-   root-only.
+4. **Finish.** After a stated overlap, and once every running server verifies against the new CA
+   alone again, removes the old CA from every bundle, then archives it, root-only.
 
 **Rules for rotation:**
 - **One mechanism for every CA:** the installation CA, the site CA (§3a) and, later, the remote

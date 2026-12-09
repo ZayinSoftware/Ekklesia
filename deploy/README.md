@@ -597,16 +597,25 @@ is never the CA of a certificate a browser sees. The installer keeps these certi
   renew a server certificate once less than a third of its lifetime is left, or when it no longer
   matches its key, its CA or its names. The new pair is issued from `ca.key`, for exactly the same
   names, and written beside the old one. It is put in place by a journal and two renames, and the
-  service that serves it is restarted (the routing service's together with `routing-remote`, the
-  listener for proxies on other machines, which serves the same certificate). Only once the service
-  is verified, from where its clients connect, to serve the new certificate by name and chain does the
-  renewal count as done.
+  service that serves it is restarted. Only once the service is verified, from where its clients
+  connect, to serve the new certificate by name and chain does the renewal count as done. The routing
+  service's is served by `routing-remote` too, the listener for proxies on other machines
+  (`PROXY_LISTEN`): it is restarted onto the new certificate, and checked to hold it, healthy, first.
+  Its listener refuses this host's own handshake by design (ADR 0114), so that check reads the
+  certificate it holds from inside it; the name and chain are the ones verified at the routing service.
+- **Pending until verified.** When the new certificate cannot be verified yet (the API, the tunnel's
+  exposure gate or the installation's image is not running), or `routing-remote` does not hold it, the
+  renewal is not counted as done. The previous pair is kept to put back, it is reported at once, as for
+  a failure, and every run (and `maintenance certificates`) verifies it again until it is done; one
+  the service turns out to refuse is rolled back then. While a renewal is pending, no other is begun,
+  and the CA's rotation does not reissue or finish.
 - **Never a mix.** A renewal interrupted at any point is finished by the next run: the old pair or
   the new one is in place, never a key beside another's certificate. A pair the service refuses is
   rolled back, and the old one served again.
 - **Failures reported at once.** A renewal that fails keeps the certificate in use. It is reported in
   that run, by `status`, and by Doctor's `certificates.internal`, until a renewal succeeds. It fails
-  when the CA's key is not on the server, or when the service refuses the new pair.
+  when the CA's key is not on the server, or when the service refuses the new pair. A pending one is
+  reported the same way until it is verified.
 - **Expired is not damaged.** An expired certificate is renewed. Only missing or unreadable material
   stops a run. The run then says what to restore, or how to have a new pair issued from the CA:
   `maintenance certificates --reissue <certificate>`. It never advises discarding an installation
@@ -634,8 +643,8 @@ restore check. It:
 - renews what is due;
 - reports the CA's end, and writes what Doctor reads.
 
-It exits 1 when you are needed: a failed renewal, damaged material, or a CA within 3 months of its
-end. Otherwise it exits 0, with any warning printed. Slice 6's schedule will run it daily, after the
+It exits 1 when you are needed: a failed or pending renewal, damaged material, or a CA within 3
+months of its end. Otherwise it exits 0, with any warning printed. Slice 6's schedule will run it daily, after the
 nightly backup. Until then, run it daily from a timer of your own.
 
 ```sh
@@ -657,10 +666,12 @@ command again resumes an interrupted one.
 2. **Give the bundle to each of them.** A proxy reads its `ca.crt` when it starts or reloads.
 3. **Confirm:** `ca-rotate --instance main --confirm main`, typing the instance's name. The new CA
    then signs, and every server certificate is reissued from it and verified against the new CA
-   alone.
-4. **Finish,** at least 24 hours later: `ca-rotate --instance main --finish --confirm main`. The old
-   CA leaves every bundle, and is archived, root-only, in `tls/archive/`. Your proxies may then drop
-   it.
+   alone. It waits while any renewal is pending; a server that cannot be verified now, or
+   `routing-remote` not holding its certificate, leaves the rotation where it is.
+4. **Finish,** at least 24 hours later: `ca-rotate --instance main --finish --confirm main`. Every
+   running server is verified against the new CA alone again first, as in step 3; if any is not, the
+   old CA stays trusted and nothing changes. Then the old CA leaves every bundle, and is archived,
+   root-only, in `tls/archive/`. Your proxies may then drop it.
 
 Trust is never narrowed before the certificates that need the new CA exist, and never wider than the
 old CA and the new.
