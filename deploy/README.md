@@ -227,8 +227,9 @@ no proxy yet, publishing nothing, a reverse proxy you already run, on this host 
 [on another machine](#a-proxy-on-another-machine), or a Cloudflare Tunnel you already made
 ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up the
 destination, an encrypted share ([The backup destination](#the-backup-destination)), and the backup
-service and its repositories there ([The backup service](#the-backup-service)); the rest comes with
-later slices, and its other commands (`upgrade`, `backup`, and so on) say so.
+service and its repositories there ([The backup service](#the-backup-service)), and makes a backup
+on demand ([The backup job](#the-backup-job)); the rest comes with later slices, and its other
+commands (`upgrade`, `restore`, and so on) say so.
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
@@ -415,6 +416,7 @@ secret.
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
+| `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
@@ -807,6 +809,62 @@ sudo mount -t cifs //nas.example.org/backups /mnt/backups -o ro,vers=3.1.1,seal,
 restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>/ekklesia snapshots           # R
 restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snapshots      # K
 ```
+
+#### The backup job
+
+`ekklesia-install backup` makes one **online backup run** into the data repository (ADR 0102 §11),
+under the instance's lock, while the installation keeps serving. It runs only when backups are
+configured, the recovery keys are enrolled (so the backup can be read without this host), and the
+share is mounted with encryption required; it starts the backup service if it isn't running. A run
+has three parts, each a restic snapshot tagged `ekklesia-run=<run>` and `ekklesia-part=<part>`:
+
+1. **The database:** `pg_dump` in custom format, as the backup role, over the database network's TLS
+   (verified against the installation CA), **streamed into restic**: the dump is never written to a
+   disk. The backup role's password is read from its env file into a file in the job container's
+   memory, never an argument or an environment variable. The snapshot is then **read back** from
+   the repository into `pg_restore --list`.
+2. **The files:** every bucket under the installation's prefix, exported through object storage's
+   **read-only backup identity** (it can list and read, and is refused anything that writes); the
+   configuration, named file by file; and module storage, read-only. The snapshot's file count is
+   checked against what was staged. Object storage's listing is read to its end: a page that says
+   the listing continues without saying where stops the run.
+3. **The manifest, last:** a small snapshot naming the run, its kind (`online`), each part's
+   snapshot and checks, the composition, and when it completed. It is written only after
+   `restic check` has checked the repository's structure with both parts in it, so a manifest on the
+   share always marks a checked run, whatever this host still holds. **A run without a manifest is
+   incomplete,** and is never a restore source: a run stopped or failed before it has none.
+
+The result goes to
+`<STATE_ROOT>/<instance>/backup-status`, a failed run's with its reason, including a run that could
+not start (the share not mounted with encryption, the backup service down), and with the last
+successful run carried forward. **A failed run never stops the installation.**
+
+**What the configuration part holds** (`<ETC_ROOT>/<instance>/`): the env files (`ekklesia`,
+`audit`, `backup`, `migrations`, `postgres`, `object-storage`), `compose.env`, `resources.yaml`,
+the Compose files under `compose/`, the TLS material under `tls/` (the installation CA and the
+certificates: trust state is backed up), the proxy's and routing's files (`ingress.yaml`,
+`routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`,
+`storage-encryption.verifications` and the overlay; and from `<STATE_ROOT>/<instance>/`, the
+installation record and Dashboard mail's `mail/mail.json` when no change of it is under way (ADR 0107
+§6). **Never:** the audit signing key's directory (`audit-key/`, which has its own repository), the
+backup's own credentials (`backup/`), the tunnel's connector token (`env/tunnel.env`), and DNS-01
+tokens (`routing/dns/`). The run stops if any of those is in what it staged. So the data repository
+holds every other installation secret, which is why its recovery key R is kept off this host.
+
+**Plaintext on the way.** The objects and configuration pass through
+`<STATE_ROOT>/<instance>/backup-staging/<run>/`, root's, mode 700, in the instance's own data
+directory, so it is on the storage that storage encryption reports. It is removed when the run ends,
+whether it succeeded or not; one a crashed run left is removed by the next run, which says so and
+records it. Staged files keep their owners and modes (the database's TLS key is PostgreSQL's, for
+example), and the snapshot records them, so a restore puts each back as it was; the job's container
+is given one capability, `DAC_READ_SEARCH`, to read them, and sees nothing of the host but its
+read-only mounts.
+
+**Consistency.** The dump is one consistent snapshot of the database; the objects, module storage
+and configuration are copied after it. An object deleted in between can be named by a restored row
+and be missing, and one created in between can be present without its row. A quiesced run, which
+stops every writer first, comes with a later slice, as do the nightly timer and Doctor's
+`backup.recent`.
 
 #### Internal certificates
 
