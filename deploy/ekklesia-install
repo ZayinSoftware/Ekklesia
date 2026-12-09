@@ -6470,31 +6470,80 @@ restart_service() {
   return 0
 }
 
-# remote_listener_holds <name>: whether routing-remote, the listener for proxies on other machines
-# (ADR 0114), is healthy and holds the routing service's certificate, and the installation's trust, as
-# they are on disk. It serves that certificate, and verifies the API and object storage against that
-# trust, from files bound when it starts, so after a renewal only a restart puts the new one in service
-# there. Its live listener admits no handshake but PROXY_CLIENTS' (this host's is refused too, by
-# design), so what it holds is read from inside it, by digest; the certificate's name and chain are the
-# ones verify_served checked at the routing service, from the same file. True when there is no such
-# listener, or it is not running: it binds the files as they are when it starts.
-remote_listener_holds() {
-  local container held
-  [[ "$1" == routing && -n "$(recorded_network proxy-listen)" ]] || return 0
+# remote_listener_state <name>: what routing-remote, the listener for proxies on other machines (ADR
+# 0114), holds of <name>'s certificate. It serves the routing service's certificate, and verifies the
+# API and object storage against the installation's trust, from files bound when it starts, so after a
+# renewal only a restart puts the new one in service there.
+#   none       no listener is configured (no PROXY_LISTEN recorded), or it has no container at all: that
+#              holds nothing, and a container made later binds the files as they are then;
+#   holds      running and healthy, holding the routing certificate and the trust as they are on disk;
+#   stale      running and healthy, holding others;
+#   unhealthy  running, and not healthy;
+#   stopped    configured, and its container there but not running (exited, restarting, created, paused
+#              or dead), or Docker could not say: nothing shows what it would serve, so it never counts
+#              as serving a renewal, and nothing here starts a listener that was stopped.
+# The verification boundary: this reads what it holds, not what a handshake is served. Its listener
+# admits no handshake but PROXY_CLIENTS' (this host's is refused too, by design), so the files it bound
+# are read from inside it, by digest. Caddy there loads them when it starts, and a renewal never rewrites
+# a file in place, so they are what it serves; the certificate's name and chain are the ones
+# verify_served checked at the routing service, from the same file. A live handshake from a permitted
+# proxy is the attended check's (ADR 0114 §3) and the installer suite's.
+remote_listener_state() {
+  local container state held
+  if [[ "$1" != routing || -z "$(recorded_network proxy-listen)" ]]; then
+    printf 'none'
+    return 0
+  fi
   container="$(service_container routing-remote)"
-  [[ -n "$container" ]] || return 0
-  healthy routing-remote || return 1
+  if [[ -z "$container" ]]; then
+    state="$(docker ps --all --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+      --filter "label=com.docker.compose.service=routing-remote" --format '{{.State}}' 2>/dev/null)" || state=unknown
+    if [[ -z "$state" ]]; then printf 'none'; else printf 'stopped'; fi
+    return 0
+  fi
+  if ! healthy routing-remote; then
+    printf 'unhealthy'
+    return 0
+  fi
   held="$(docker exec "$container" sha256sum /etc/caddy/routing/routing.crt /etc/caddy/ekklesia-ca.crt 2>/dev/null |
-    cut -d ' ' -f 1)" || return 1
-  [[ "$held" == "$(sha256sum -- "$(routing_directory)/routing.crt" "$(tls_directory)/ca.crt" | cut -d ' ' -f 1)" ]]
+    cut -d ' ' -f 1)" || held=""
+  if [[ -n "$held" && "$held" == "$(sha256sum -- "$(routing_directory)/routing.crt" "$(tls_directory)/ca.crt" | cut -d ' ' -f 1)" ]]; then
+    printf 'holds'
+  else
+    printf 'stale'
+  fi
 }
 
-# serve_remote_listener <name>: routing-remote restarted when it does not hold the certificate on disk,
-# and checked again.
+# remote_listener_words <state>: why routing-remote does not serve a certificate, after its name.
+remote_listener_words() {
+  case "$1" in
+  stopped) printf 'is configured but its container is not running, so nothing shows what it would serve: start it, or see docker logs %s-routing-remote-1' "$project" ;;
+  unhealthy) printf 'is not healthy: see docker logs %s-routing-remote-1 and %s' "$project" "$(certificate_log)" ;;
+  *) printf 'holds another certificate or trust than the ones on disk' ;;
+  esac
+}
+
+# remote_listener_holds <name>: whether no listener holds anything but <name>'s certificate as on disk.
+remote_listener_holds() {
+  case "$(remote_listener_state "$1")" in
+  none | holds) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+# serve_remote_listener <name>: routing-remote restarted when it runs and does not hold the certificate
+# on disk, and checked again; `remote_listener_last` is what it was found to hold last. A stopped one is
+# left as it is, and never counts as serving it.
+remote_listener_last=""
 serve_remote_listener() {
-  remote_listener_holds "$1" && return 0
-  compose restart --timeout 30 routing-remote >>"$(certificate_log)" 2>&1 && wait_healthy routing-remote &&
-    remote_listener_holds "$1"
+  remote_listener_last="$(remote_listener_state "$1")"
+  case "$remote_listener_last" in
+  none | holds) return 0 ;;
+  stopped) return 1 ;;
+  esac
+  { compose restart --timeout 30 routing-remote >>"$(certificate_log)" 2>&1 && wait_healthy routing-remote; } || true
+  remote_listener_last="$(remote_listener_state "$1")"
+  [[ "$remote_listener_last" == none || "$remote_listener_last" == holds ]]
 }
 
 unverifiable_words() { printf "the API, the tunnel's exposure gate or the installation's image is not running or not there"; }
@@ -6524,7 +6573,7 @@ leaf_pending() {
   [[ -e "$leaf_directory/$name.unverified" ]] ||
     printf 'since=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$leaf_directory/$name.unverified" 600 root:root
   case "$2" in
-  remote) why="routing-remote, the listener for proxies on other machines, does not serve it yet (not healthy, or still holding the previous one; see $(certificate_log))" ;;
+  remote) why="routing-remote, the listener for proxies on other machines, $(remote_listener_words "$remote_listener_last")" ;;
   *) why="it cannot be verified from where its clients connect now ($(unverifiable_words))" ;;
   esac
   note "${name}: the renewed certificate is in place, but ${why}. It is not counted as done: the previous certificate is kept to put back, and the next run, or ekklesia-install maintenance certificates, verifies it again."
@@ -6646,7 +6695,7 @@ activate_leaf() {
     restart_service "$leaf_service" ||
       note "${leaf_service} did not become healthy again with its previous certificate either; see $(certificate_log)."
     serve_remote_listener "$name" ||
-      note "routing-remote did not become healthy again with the previous certificate either; see $(certificate_log)."
+      note "routing-remote, the listener for proxies on other machines, does not serve the previous certificate either: it $(remote_listener_words "$remote_listener_last")."
   else
     note "the previous certificate of ${name} was not kept, so it could not be put back; see $(certificate_log)."
   fi
@@ -6706,7 +6755,7 @@ resume_certificate_replacements() {
       [[ -z "$(service_container "$leaf_service")" ]] || restart_service "$leaf_service" ||
         note "${leaf_service} did not become healthy with its previous certificate; see $(certificate_log)."
       serve_remote_listener "$name" ||
-        note "routing-remote did not become healthy with the previous certificate either; see $(certificate_log)."
+        note "routing-remote, the listener for proxies on other machines, does not serve the previous certificate either: it $(remote_listener_words "$remote_listener_last")."
       settle_leaf "$name"
       [[ -f "$(certificate_failure_file)" ]] || record_certificate_failure "$name" refused
       ;;
@@ -7169,7 +7218,7 @@ publish_installation_trust() {
 # verified now fails too, and so do a renewal still pending and a listener that does not hold the
 # certificate on disk (routing-remote).
 verify_all_served() {
-  local name status failed=0 strict="${3-}"
+  local name status failed=0 strict="${3-}" remote
   for name in $(ca_leaves "$1"); do
     leaf_spec "$name"
     if [[ -n "$strict" ]] && leaf_unverified "$name"; then
@@ -7177,16 +7226,18 @@ verify_all_served() {
       failed=1
       continue
     fi
+    remote=none
+    [[ -z "$strict" ]] || remote="$(remote_listener_state "$name")"
     if [[ -z "$(service_container "$leaf_service")" ]]; then
-      [[ -z "$strict" ]] || remote_listener_holds "$name" || {
-        note "${name}: routing-remote, the listener for proxies on other machines, does not hold its certificate."
+      if [[ "$remote" != none && "$remote" != holds ]]; then
+        note "${name}: routing-remote, the listener for proxies on other machines, $(remote_listener_words "$remote")."
         failed=1
-      }
+      fi
       continue
     fi
     status=0
     verify_served "$name" "${2-}" || status=$?
-    [[ "$status" != 0 || -z "$strict" ]] || remote_listener_holds "$name" || status=3
+    [[ "$status" != 0 || "$remote" == none || "$remote" == holds ]] || status=3
     case "$status" in
     0) say "    ${name}: verified by name and chain." ;;
     2)
@@ -7198,7 +7249,7 @@ verify_all_served() {
       fi
       ;;
     3)
-      note "${name}: routing-remote, the listener for proxies on other machines, does not hold its certificate."
+      note "${name}: routing-remote, the listener for proxies on other machines, $(remote_listener_words "$remote")."
       failed=1
       ;;
     *)

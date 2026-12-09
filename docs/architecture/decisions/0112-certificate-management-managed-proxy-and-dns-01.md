@@ -356,7 +356,10 @@ the `tls` step and by the daily task (§6):
   the owning service is restarted, or reloaded where it can be, in a controlled order;
 - **then verified:** the database's `verify-full` connection and object storage's HTTPS, by name and
   chain, before the renewal counts as done; and every other listener that serves the same
-  certificate (the routing certificate's remote-proxy listener, ADR 0114) holding it, healthy.
+  certificate (the routing certificate's remote-proxy listener, ADR 0114) holding it, healthy. That
+  listener refuses the host's own handshake by design, so what it holds is read from inside it by the
+  digests of the files it loaded, not by a handshake; a configured one that is not running never
+  counts as serving it.
 - **Pending until verified.** A renewal that cannot be verified yet (its clients' vantage is not
   running), or that a listener does not serve yet, is not done: the previous pair is kept to put back,
   it is reported at once as a failure is, and every run verifies it again. No other renewal of that

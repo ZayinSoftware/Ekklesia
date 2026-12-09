@@ -471,7 +471,7 @@ class Installation {
 source ${q(path.join(this.work, "installer.sh"))}
 WORK=${q(this.work)}
 etc_root="$WORK"; etc_directory="$WORK/etc"; state_directory="$WORK/state"; state_root="$WORK/state-root"
-instance=main; install_id=test-installation; image_tag=test; checkout="$WORK/checkout"
+instance=main; project=ekklesia-main; install_id=test-installation; image_tag=test; checkout="$WORK/checkout"
 scripts_directory="$WORK/scripts"
 export EKKLESIA_INSTALL_FAULT=${q(fault)}
 exec {operator_input}</dev/null
@@ -737,7 +737,9 @@ describe("the installer's renewal: failed renewal", () => {
 /**
  * routing-remote, the listener for proxies on other machines (ADR 0114), stubbed: it holds the routing
  * certificate and the trust it bound when it last started, in `$WORK/held/`, and reports their digests
- * from inside, as `docker exec` does. `fake/` files: `restart-fails-routing-remote`,
+ * from inside, as `docker exec` does. `fake/` files: `restart-fails-routing-remote` (its restart fails,
+ * and leaves its container not running: `stopped-routing-remote`), `stopped-routing-remote` (its
+ * container is there, exited), `absent-routing-remote` (with `stopped-`: it has no container at all),
  * `stale-routing-remote` (it restarts, and still holds what it held), `unhealthy-routing-remote`.
  */
 const REMOTE = `
@@ -748,7 +750,10 @@ wait_healthy() { record "healthy $*"; healthy "$@"; }
 compose() {
   record "compose $*"
   [[ "$*" == "restart --timeout 30 routing-remote" ]] || return 0
-  [[ ! -e "$WORK/fake/restart-fails-routing-remote" ]] || return 1
+  if [[ -e "$WORK/fake/restart-fails-routing-remote" ]]; then
+    touch "$WORK/fake/stopped-routing-remote"
+    return 1
+  fi
   [[ -e "$WORK/fake/stale-routing-remote" ]] || hold
 }
 compose_up() {
@@ -757,8 +762,11 @@ compose_up() {
   [[ " $* " != *" routing-remote "* ]] || hold
 }
 docker() {
-  [[ "$1 $3" == "exec sha256sum" ]] || return 1
-  sha256sum "$WORK/held/routing.crt" "$WORK/held/ca.crt"
+  case "$1" in
+  ps) [[ -e "$WORK/fake/absent-routing-remote" ]] || printf 'exited\n' ;;
+  exec) [[ "$3" == sha256sum ]] && sha256sum "$WORK/held/routing.crt" "$WORK/held/ca.crt" ;;
+  *) return 1 ;;
+  esac
 }
 `;
 
@@ -797,7 +805,6 @@ describe("the installer's renewal: not done until verified everywhere it is serv
   });
 
   it.each([
-    ["restart-fails-routing-remote", "its restart fails"],
     ["stale-routing-remote", "it still holds the previous certificate"],
     ["unhealthy-routing-remote", "it is not healthy"],
   ])("keeps the renewal pending, with the previous pair to put back, when routing-remote does not serve it: %s (%s)", async (fake) => {
@@ -815,7 +822,7 @@ describe("the installer's renewal: not done until verified everywhere it is serv
       renew_due_certificates
       cut -d ' ' -f 1,2 "$(certificate_failure_file)"`);
     expect(pending).toContain(
-      "routing: the renewed certificate is in place, but routing-remote, the listener for proxies on other machines, does not serve it yet",
+      `routing: the renewed certificate is in place, but routing-remote, the listener for proxies on other machines, ${fake === "stale-routing-remote" ? "holds another certificate or trust than the ones on disk" : "is not healthy"}`,
     );
     expect(pending).toContain(
       "pending 3\nunverified\nrouting.crt.previous routing.key.previous routing.renewal routing.unverified\nrouting unverified\nproblems=1\n",
@@ -847,6 +854,71 @@ describe("the installer's renewal: not done until verified everywhere it is serv
     expect(calls.includes("compose restart --timeout 30 routing-remote")).toBe(
       fake !== "unhealthy-routing-remote",
     );
+  });
+
+  it("keeps the renewal pending while routing-remote is configured and not running, after its restart failed, and never starts it", async () => {
+    const installation = await withListener();
+    await installation.fake("restart-fails-routing-remote");
+    const failed = await installation.ok(`${PLANT}${REMOTE}
+      hold
+      renew_leaf routing && echo done || echo "pending $?"
+      ${LEFT("routing")}
+      cut -d ' ' -f 1,2 "$(certificate_failure_file)"`);
+    expect(failed).toContain(
+      "routing: the renewed certificate is in place, but routing-remote, the listener for proxies on other machines, is configured but its container is not running, so nothing shows what it would serve: start it, or see docker logs ekklesia-main-routing-remote-1.",
+    );
+    expect(failed).toMatch(
+      /pending 3\nrouting\.crt\.previous routing\.key\.previous routing\.renewal routing\.unverified\nrouting unverified\n$/u,
+    );
+    expect(await installation.calls()).toEqual([
+      "restart routing",
+      "verify routing against tls/ca.crt",
+      "compose restart --timeout 30 routing-remote",
+    ]);
+
+    // The next run: its container is still not running. Not absent, so not settled; not started here;
+    // and the rotation's strict check, which guards the finish, fails on it too.
+    await installation.unfake("restart-fails-routing-remote");
+    const next = await installation.ok(`${REMOTE}
+      resume_certificate_replacements
+      ${LEFT("routing")}
+      cut -d ' ' -f 1,2 "$(certificate_failure_file)"
+      echo "problems=$certificate_problems"
+      verify_all_served installation "" strict && echo strict-passed || echo "strict-failed $?"`);
+    expect(next).toContain("routing: verifying a renewal an earlier run could not verify.");
+    expect(next).toMatch(
+      /routing\.crt\.previous routing\.key\.previous routing\.renewal routing\.unverified\nrouting unverified\nproblems=1\n/u,
+    );
+    expect(next).toContain("routing: its last renewal is not verified yet.");
+    expect(next).toMatch(/strict-failed 1\n$/u);
+    expect(await installation.calls()).not.toContain("compose restart --timeout 30 routing-remote");
+
+    // Started again (as Docker starts it, binding the files as they are now): verified, and done.
+    await installation.unfake("stopped-routing-remote");
+    const started = await installation.ok(`${REMOTE}
+      hold
+      resume_certificate_replacements
+      ${LEFT("routing")}
+      [ ! -e "$(certificate_failure_file)" ] && echo no-failure`);
+    expect(started).toContain(
+      "routing: its renewal is verified now: routing serves it, verified by name and chain.",
+    );
+    expect(started).toMatch(/none\nno-failure\n$/u);
+  });
+
+  it("counts a configured routing-remote with no container at all as holding nothing, so the renewal is done", async () => {
+    const installation = await withListener();
+    await installation.fake("stopped-routing-remote");
+    await installation.fake("absent-routing-remote");
+    const output = await installation.ok(`${PLANT}${REMOTE}
+      renew_leaf routing && echo renewed
+      ${LEFT("routing")}
+      [ ! -e "$(certificate_failure_file)" ] && echo no-failure`);
+    expect(output).toMatch(/renewed\nnone\nno-failure\n$/u);
+    expect(await installation.calls()).toEqual([
+      "restart routing",
+      "verify routing against tls/ca.crt",
+    ]);
   });
 
   it("keeps a renewal it cannot verify now pending, never settled, and verifies it on a later run", async () => {
@@ -1203,6 +1275,18 @@ trust_holds() {
     expect(unverifiable.stderr).toContain("so the old CA stays trusted");
     await installation.unfake("unverifiable-object-storage");
 
+    // routing-remote configured, and its container not running: refused too.
+    await installation.fake("stopped-routing-remote");
+    const stopped = await installation.run(
+      `${listener}\n${command("rotate_finish=1; rotate_confirm=main")}`,
+    );
+    expect(stopped.code).toBe(1);
+    expect(stopped.stdout).toContain(
+      "routing: routing-remote, the listener for proxies on other machines, is configured but its container is not running",
+    );
+    expect(stopped.stderr).toContain("so the old CA stays trusted");
+    await installation.unfake("stopped-routing-remote");
+
     // routing-remote still holding a certificate other than the one on disk: refused too.
     await installation.ok(`printf 'stale\\n' >>"$WORK/held/routing.crt"`);
     const stale = await installation.run(
@@ -1210,7 +1294,7 @@ trust_holds() {
     );
     expect(stale.code).toBe(1);
     expect(stale.stdout).toContain(
-      "routing: routing-remote, the listener for proxies on other machines, does not hold its certificate.",
+      "routing: routing-remote, the listener for proxies on other machines, holds another certificate or trust than the ones on disk.",
     );
     expect(await installation.ok(`${TRUST}\ntrust_holds\nrotation_phase; echo`)).toBe(
       "trust=2 ok\nreissued\n",

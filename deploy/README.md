@@ -601,10 +601,16 @@ is never the CA of a certificate a browser sees. The installer keeps these certi
   connect, to serve the new certificate by name and chain does the renewal count as done. The routing
   service's is served by `routing-remote` too, the listener for proxies on other machines
   (`PROXY_LISTEN`): it is restarted onto the new certificate, and checked to hold it, healthy, first.
-  Its listener refuses this host's own handshake by design (ADR 0114), so that check reads the
-  certificate it holds from inside it; the name and chain are the ones verified at the routing service.
+  A configured `routing-remote` whose container is not running never counts as serving it, and the
+  installer does not start a listener that was stopped: the renewal waits until it runs again.
+  What this check proves, and what it does not: its listener refuses this host's own handshake by
+  design (ADR 0114), so it is not a handshake. It reads, from inside `routing-remote`, the digests of
+  the certificate and trust files it loaded when it started, and compares them with the ones on disk;
+  the name and chain are the ones verified at the routing service, from the same file. A live
+  handshake from a permitted proxy is the attended check's (`proxy-client verify-source`).
 - **Pending until verified.** When the new certificate cannot be verified yet (the API, the tunnel's
-  exposure gate or the installation's image is not running), or `routing-remote` does not hold it, the
+  exposure gate or the installation's image is not running), or `routing-remote` is not running or does
+  not hold it, the
   renewal is not counted as done. The previous pair is kept to put back, it is reported at once, as for
   a failure, and every run (and `maintenance certificates`) verifies it again until it is done; one
   the service turns out to refuse is rolled back then. While a renewal is pending, no other is begun,
