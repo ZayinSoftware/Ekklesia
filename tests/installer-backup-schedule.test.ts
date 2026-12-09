@@ -17,7 +17,8 @@ import {
  * - the timer and its service: written once the claim names them, enabled, verified again, and
  *   never a unit this installation did not write;
  * - the tick (`maintenance due`): nothing while the instance is busy or nothing is due; a due slot
- *   recorded before its run; a failed run's exit status;
+ *   recorded before its run; a failed run's exit status; the certificates' daily task after the
+ *   slot's backup, once a slot (#135's contract);
  * - what the report gives Doctor's backup.recent.
  *
  * The real timer, on real systemd, ticks in scripts/test-backup-share-host.sh.
@@ -367,6 +368,8 @@ describe("the tick", () => {
     'lock_file="$WORK/.main.lock"',
     'backup_now() { printf "run\\n" >>"$WORK/runs"; backup_failed="${FAILS:-0}"; }',
     'backup_recovery_enrolled() { [[ -z "${PENDING-}" ]]; }',
+    // #135's daily task, as S6 calls it: plainly, reading certificate_problems afterwards.
+    'maintenance_certificates() { printf "certificates\\n" >>"$WORK/runs"; certificate_problems="${NEEDED:-0}"; }',
     "maintenance_due",
   ].join("\n");
 
@@ -386,13 +389,16 @@ describe("the tick", () => {
     const installation = await ready();
     const first = await installation.run(TICK);
     expect(first.code, first.output).toBe(0);
-    const slot = (await installation.read("state/maintenance")) ?? "";
-    expect(slot).toMatch(/^backup-slot=\d{4}-\d{2}-\d{2}\n$/u);
+    const state = (await installation.read("state/maintenance")) ?? "";
+    const slot = /^backup-slot=(\d{4}-\d{2}-\d{2})\n/u.exec(state)?.[1];
+    expect(slot).toBeDefined();
+    expect(state).toBe(`backup-slot=${slot}\ncertificates-day=${slot}\n`);
     expect(await installation.mode("state/maintenance")).toBe("600");
-    expect(await installation.lines("runs")).toEqual(["run"]);
+    // The certificates' daily task after the backup, once for the slot, like it.
+    expect(await installation.lines("runs")).toEqual(["run", "certificates"]);
     const second = await installation.run(TICK);
     expect(second.code).toBe(0);
-    expect(await installation.lines("runs")).toEqual(["run"]);
+    expect(await installation.lines("runs")).toEqual(["run", "certificates"]);
   });
 
   it("exits 1 when the run it started failed, and does not try that slot again", async () => {
@@ -400,6 +406,40 @@ describe("the tick", () => {
     const failed = await installation.run(`FAILS=1\n${TICK}`);
     expect(failed.code).toBe(1);
     expect((await installation.run(`FAILS=1\n${TICK}`)).code).toBe(0);
+    // A failed backup still has the certificates' task run after it.
+    expect(await installation.lines("runs")).toEqual(["run", "certificates"]);
+  });
+
+  it("exits 1 when the certificates need the operator, and does not run them again that slot", async () => {
+    const installation = await ready();
+    const needed = await installation.run(`NEEDED=1\n${TICK}`);
+    expect(needed.code, needed.output).toBe(1);
+    expect((await installation.run(`NEEDED=1\n${TICK}`)).code).toBe(0);
+    expect(await installation.lines("runs")).toEqual(["run", "certificates"]);
+  });
+
+  it("runs the certificates' task in a slot whose backup an earlier release's tick already made", async () => {
+    // An installation upgraded from the release whose tick only backed up: its slot is recorded,
+    // and no certificates day yet.
+    const installation = await ready();
+    expect((await installation.run(TICK)).code).toBe(0);
+    const state = (await installation.read("state/maintenance")) ?? "";
+    await writeFile(
+      path.join(installation.work, "state", "maintenance"),
+      state.replace(/^certificates-day=.*\n/mu, ""),
+    );
+    const result = await installation.run(TICK);
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.lines("runs")).toEqual(["run", "certificates", "certificates"]);
+    expect(await installation.read("state/maintenance")).toBe(state);
+  });
+
+  it("runs the real certificates' task under errexit, exiting 1 when it needs someone", async () => {
+    // Unstubbed: an installation with no TLS material yet needs the installer run, and says so.
+    const installation = await ready();
+    const result = await installation.run(TICK.replace(/^maintenance_certificates\(\).*\n/mu, ""));
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain("has no TLS material yet: run the installer first.");
     expect(await installation.lines("runs")).toEqual(["run"]);
   });
 
@@ -432,7 +472,8 @@ describe("the tick", () => {
     const waiting = await installation.run(`PENDING=yes\n${TICK}`);
     expect(waiting.code, waiting.output).toBe(0);
     expect(waiting.output).toContain("waits for the installer to finish setting backups up");
-    expect(await installation.exists("runs")).toBe(false);
+    // Nothing backed up; the certificates' task still runs after the slot.
+    expect(await installation.lines("runs")).toEqual(["certificates"]);
     expect(await installation.read("state/maintenance")).not.toBe("backup-slot=2000-01-01\n");
   });
 

@@ -896,6 +896,10 @@ forward, so the timer doesn't name the backup's time. It is
 - **Never two at once.** The tick takes the instance's lock, which every install run and backup on
   demand holds: while one does, the tick does nothing and the next one tries again. Before the
   recovery keys are enrolled, a due night is recorded and nothing is backed up.
+- **Then the certificates.** After the night's backup, whether it ran, failed or waited, the same
+  tick runs the certificates' [daily task](#internal-certificates) once for that night, recorded
+  before it starts like the backup. The service shows a failure when the backup failed or the
+  certificates need you.
 
 `status` shows the schedule and the last run; the installation report gives Doctor the limit, the
 last run's identifier, result and end, the last success, and whether a stopped run had left its
@@ -976,8 +980,9 @@ restore check. It:
 - reports the CA's end, and writes what Doctor reads.
 
 It exits 1 when you are needed: a failed or pending renewal, damaged material, or a CA within 3
-months of its end. Otherwise it exits 0, with any warning printed. Slice 6's schedule will run it daily, after the
-nightly backup. Until then, run it daily from a timer of your own.
+months of its end. Otherwise it exits 0, with any warning printed. With a backup share, the
+[nightly backup's schedule](#the-nightly-backup) runs it once a night, after the backup. Without
+one (`BACKUP_SHARE=later`), run it daily from a timer of your own.
 
 ```sh
 sudo deploy/ekklesia-install maintenance certificates --instance main

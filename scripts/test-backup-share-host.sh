@@ -558,9 +558,16 @@ done
 [[ "$(cat "$slot_file")" == "backup-slot=${now_slot}" ]] ||
   fail "the schedule did not start from now: $(cat "$slot_file")"
 before="$(sed -n 's/^run=//p' "$status_file")"
-systemctl start "${maintenance}.service" || fail "a tick with nothing due failed."
+# The first tick has no backup due, but the night's certificates task (#135's daily task), which no
+# tick has run yet: it runs it, for real, and records the night.
+ticked_state="backup-slot=${now_slot}"$'\n'"certificates-day=${now_slot}"
+systemctl start "${maintenance}.service" ||
+  fail "a tick with no backup due failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
 [[ "$(sed -n 's/^run=//p' "$status_file")" == "$before" ]] || fail "a schedule set up now started a run at once."
-pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, and start from now"
+[[ "$(cat "$slot_file")" == "$ticked_state" ]] || fail "the tick did not record the night's certificates: $(cat "$slot_file")"
+journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Certificates: nothing needs the operator." ||
+  fail "the tick's journal does not show the certificates' daily task."
+pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, start from now, and run the certificates' daily task"
 
 # A night since: the tick runs it, under systemd, and records it; the next tick finds nothing due.
 printf 'backup-slot=2000-01-01\n' >"$slot_file"
@@ -569,7 +576,7 @@ systemctl start "${maintenance}.service" ||
 ticked="$(sed -n 's/^run=//p' "$status_file")"
 [[ "$ticked" != "$before" ]] && grep -qx 'result=succeeded' "$status_file" ||
   fail "the tick did not run the night's backup: $(cat "$status_file")"
-[[ "$(cat "$slot_file")" == "backup-slot=${now_slot}" ]] || fail "the tick did not record the night it ran."
+[[ "$(cat "$slot_file")" == "$ticked_state" ]] || fail "the tick did not record the night it ran: $(cat "$slot_file")"
 journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Backed up: run ${ticked}, complete and checked" ||
   fail "the tick's journal does not say what it backed up."
 systemctl start "${maintenance}.service" || fail "a second tick failed."

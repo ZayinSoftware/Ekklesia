@@ -9861,9 +9861,11 @@ verify_backup_schedule() {
 }
 
 # --- Command: maintenance due (the timer's tick; slice S6b) ---------------------------------------
-# What the timer runs every 15 minutes: the nightly backup when its slot has no run yet (above). It
-# exits 1 only when a run it started failed, so the unit shows the failure; a busy instance, or one
-# with nothing due, exits 0.
+# What the timer runs every 15 minutes: the nightly backup when its slot has no run yet (above), then
+# the certificates' daily task (`maintenance certificates`, ADR 0112 §8) once a slot, after that
+# slot's backup. Each is tried once a slot, recorded before it starts, never again in it, whatever
+# becomes of it. It exits 1 when a backup it started failed or the certificates need the operator, so
+# the unit shows the failure; a busy instance, or one with nothing due, exits 0.
 
 command_maintenance() {
   case "$maintenance_subject" in
@@ -9890,16 +9892,23 @@ maintenance_due() {
     die "the nightly backup's schedule ($(backup_schedule_file)) is damaged; run the installer again to rewrite it."
   slot="$(backup_slot "$(date +%s)" "$time")"
   recorded="$(marker_get "$(maintenance_state_file)" backup-slot)"
-  backup_slot_due "$slot" "$recorded" || return 0
-  # Recorded before the run: one attempt a slot, whatever becomes of it.
-  maintenance_record backup-slot "$slot"
-  if [[ ! -f "$(backup_repositories_file)" ]] || ! backup_recovery_enrolled; then
-    say "The nightly backup of ${slot} waits for the installer to finish setting backups up (the recovery keys are enrolled at a terminal); nothing was backed up."
-    return 0
+  if backup_slot_due "$slot" "$recorded"; then
+    # Recorded before the run: one attempt a slot, whatever becomes of it.
+    maintenance_record backup-slot "$slot"
+    if [[ ! -f "$(backup_repositories_file)" ]] || ! backup_recovery_enrolled; then
+      say "The nightly backup of ${slot} waits for the installer to finish setting backups up (the recovery keys are enrolled at a terminal); nothing was backed up."
+    else
+      say "The nightly backup of ${slot} (BACKUP_TIME ${time}, local time)."
+      backup_now
+    fi
   fi
-  say "The nightly backup of ${slot} (BACKUP_TIME ${time}, local time)."
-  backup_now
-  ((backup_failed == 0)) || exit 1
+  # The certificates after the slot's backup, whether it ran, failed or waited. Called plainly, never
+  # in a condition: maintenance_certificates relies on errexit (#135's contract).
+  if backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" certificates-day)"; then
+    maintenance_record certificates-day "$slot"
+    maintenance_certificates
+  fi
+  ((backup_failed == 0 && certificate_problems == 0)) || exit 1
 }
 
 # --- Step: backup-recovery (ADR 0102 §12; decision B3; slice S6a) --------------------------------
