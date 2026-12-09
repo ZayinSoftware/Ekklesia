@@ -155,9 +155,40 @@ describe("who can start a release, and from where", () => {
     expect(ran.stdout).toContain(
       "::error::Abandon deletes the version's draft release, and a dry run changes nothing",
     );
-    // The tool is told, and refuses it too.
+    // The tool is told, and refuses it too, before it reads anything or needs a credential:
+    // anything but a plain "no" is a dry run, since abandoning deletes.
     const step = abandon.steps.find((entry) => entry.name === "Abandon the version") as Step;
     expect(step.env?.RELEASE_DRY_RUN).toBe("${{ inputs.dry_run }}");
+    const abandonWith = (dryRun: string) =>
+      spawnSync(process.execPath, [path.join(repositoryRoot, "scripts/release.ts"), "abandon"], {
+        cwd: repositoryRoot,
+        encoding: "utf8",
+        env: {
+          // Nothing is reached: the addresses are unroutable and there is no credential.
+          EKKLESIA_PACKAGES_REGISTRY: "http://127.0.0.1:9/",
+          GITHUB_API_URL: "http://127.0.0.1:9",
+          GITHUB_REPOSITORY: "ZayinSoftware/Ekklesia",
+          GITHUB_SERVER_URL: "http://127.0.0.1:9",
+          PATH: process.env.PATH ?? "",
+          RELEASE_DRY_RUN: dryRun,
+          RELEASE_UPLOADS_URL: "http://127.0.0.1:9",
+          RELEASE_VERSION: "0.2.11",
+        },
+      });
+    for (const value of ["true", "TRUE", " yes ", "1", "on", "maybe"]) {
+      const ran = abandonWith(value);
+      expect(ran.status, value).toBe(1);
+      expect(ran.stderr, value).toContain(
+        "Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run.",
+      );
+    }
+    // Only a plain "no" gets past it, to the next refusal: here, that there is no credential.
+    for (const value of ["", "false", "False", "0", "no"]) {
+      const ran = abandonWith(value);
+      expect(ran.status, value).toBe(1);
+      expect(ran.stderr, value).not.toContain("a dry run changes nothing");
+      expect(ran.stderr, value).toContain("Abandoning a release needs a credential.");
+    }
   });
 
   it("checks both the actor and the user who triggered the attempt, before any credential is used", async () => {

@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AuthorizationError } from "../deploy/scripts/release-authorization.mjs";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
@@ -3047,35 +3045,6 @@ describe("artifacts: every job checks what it received before using it (ADR 0108
 });
 
 describe("abandon: removes the draft of a version main's record resolved (ADR 0108 §20)", () => {
-  /** `node scripts/release.ts abandon` as the workflow's step runs it, with Dry run as `dryRun`. */
-  const abandonCommand = (dryRun: string) =>
-    promisify(execFile)(
-      process.execPath,
-      [path.join(repositoryRoot, "scripts/release.ts"), "abandon"],
-      {
-        cwd: repository.checkout,
-        env: {
-          EKKLESIA_PACKAGES_REGISTRY: bench.registry.url,
-          GITHUB_API_URL: bench.origins.api,
-          GITHUB_REPOSITORY: REPOSITORY,
-          GITHUB_SERVER_URL: bench.origins.web,
-          PATH: process.env.PATH ?? "",
-          RELEASE_ACTOR: MAINTAINER,
-          RELEASE_DRY_RUN: dryRun,
-          RELEASE_TOKEN: bench.appToken,
-          RELEASE_TRIGGERING_ACTOR: MAINTAINER,
-          RELEASE_UPLOADS_URL: bench.origins.uploads,
-          RELEASE_VERSION: "0.2.11",
-        },
-      },
-    ).then(
-      ({ stdout }) => ({ code: 0, output: stdout }),
-      (error: { code?: number; stdout?: string; stderr?: string }) => ({
-        code: error.code ?? 1,
-        output: `${error.stdout ?? ""}${error.stderr ?? ""}`,
-      }),
-    );
-
   it("refuses until main records the version, then deletes the draft and names the submissions to reject", async () => {
     const prepared = await prepare();
     await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
@@ -3117,14 +3086,6 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
       expect(await refusal(abandonRelease(environment, "0.2.11", actors, { dryRun: true }))).toBe(
         "The release is refused:\n  - Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run.",
       );
-    }
-    expect(draftsFor("v0.2.11")).toHaveLength(1);
-    // The command line reads Dry run as the workflow passes it, and anything but a plain "no" is
-    // a dry run.
-    for (const value of ["true", "TRUE", " yes ", "1", "on", "maybe"]) {
-      const result = await abandonCommand(value);
-      expect(result.code, value).toBe(1);
-      expect(result.output, value).toContain("a dry run changes nothing");
     }
     expect(draftsFor("v0.2.11")).toHaveLength(1);
     // Without it, the draft goes.
