@@ -141,6 +141,11 @@ import {
   unavailableAccountIdentifierChecks,
 } from "./account-identifier-checks.js";
 import { type BuildIdentity, describeBuildIdentity } from "./build-identity.js";
+import {
+  type CertificatesCheckId,
+  certificatesCheck,
+  unreadableCertificatesCheck,
+} from "./certificates-check.js";
 import { dashboardMailStateCheck, mailRefusalWords } from "./mail-checks.js";
 import {
   type DatabaseRoleCheckId,
@@ -204,6 +209,7 @@ export type DoctorCheckId =
   | "security.encryption"
   | StorageEncryptionCheckId
   | RemoteProxyCheckId
+  | CertificatesCheckId
   | SecurityAuditCheckId
   | EventLogCheckId
   | AccountIdentifierCheckId
@@ -2285,21 +2291,25 @@ export async function diagnoseEkklesia(
     }
   }
 
-  // The installer's last recorded inspection of the host's storage (ADR 0102 §16): read from its
-  // report, never measured here, since this process can't see the host's block devices.
-  // The listener for proxies on other machines (ADR 0114 §3) comes from the same report: the
-  // installer's last comparison, never made here.
+  // The installer's last recorded inspection of the host's storage (ADR 0102 §16) and of the
+  // installation's own certificates (ADR 0112 §8): read from its report, never measured here, since
+  // this process can't see the host's block devices or the TLS directory. The listener for proxies on
+  // other machines (ADR 0114 §3) comes from the same report: the installer's last comparison, never
+  // made here. The report is read once, for all three.
   let storageEncryption: DoctorCheck;
   let remoteProxy: DoctorCheck;
+  let certificates: DoctorCheck;
   try {
     const reading = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
       options.installationReportFile,
     );
     storageEncryption = storageEncryptionCheck(reading);
     remoteProxy = remoteProxyCheck(reading);
+    certificates = certificatesCheck(reading);
   } catch {
     storageEncryption = unreadableStorageEncryptionCheck();
     remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
+    certificates = unreadableCertificatesCheck();
   }
 
   return publishReport([
@@ -2329,6 +2339,7 @@ export async function diagnoseEkklesia(
     encryptionActivationCheck(),
     storageEncryption,
     remoteProxy,
+    certificates,
     ...auditChecks,
     inventoryCheck,
     ...eventChecks,

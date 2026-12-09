@@ -85,7 +85,7 @@ tree)
   for file in "${inspected[@]:1:2}"; do
     [[ -f "$directory/$file" ]] || continue
     printf '%s  %s, without its time\n' \
-      "$(jq -S 'del(.storageEncryption.detectedAt, .remoteProxy.checkedAt)' "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
+      "$(jq -S 'del(.storageEncryption.detectedAt, .remoteProxy.checkedAt, .certificates.inspectedAt)' "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
   done
   if [[ -f "$directory/${inspected[3]}" ]]; then
     printf '%s  %s, without its time\n' "$(grep -v '^checked-at=' -- "$directory/${inspected[3]}" | sha256sum | cut -d ' ' -f 1)" "${inspected[3]}"
@@ -468,8 +468,9 @@ backup-credential-isolated)
 
 # installation-report <etc directory> <state directory> <instance>: the report Doctor reads (ADR 0102
 # §16, S10c). Root's, readable, replaced whole in a directory of its own; exactly the record's last
-# inspection, without the verifications' bookkeeping; no path, storage identity or secret in it. It
-# reaches `migrate` alone, read-only, where Doctor is told where it is.
+# inspection, without the verifications' bookkeeping, and the certificates as the installer last
+# inspected them (ADR 0112 §8: a fresh installation's, every one valid); no path, storage identity or
+# secret in it. It reaches `migrate` alone, read-only, where Doctor is told where it is.
 installation-report)
   etc="$1" state="$2" instance="$3" report="$2/report/installation-report.json"
   [[ "$(stat -c '%a %U:%G' -- "$state/report")" == "755 root:root" ]] || fail "the report's directory is not root's, 755."
@@ -478,9 +479,14 @@ installation-report)
   [[ "$(stat -c '%a %U:%G' -- "$state/storage-encryption.inspection")" == "600 root:root" ]] ||
     fail "the inspection is not root's alone."
   jq -e --slurpfile record "$state/installation.json" \
-    '. == {format: "ekklesia-installation-report", version: 1,
+    'del(.certificates) == {format: "ekklesia-installation-report", version: 1,
       storageEncryption: ($record[0].storageEncryption | del(.verifications))}' "$report" >/dev/null ||
     fail "the report is not the record's last inspection."
+  jq -e '(.certificates | keys) == ["authority", "inspectedAt", "servers"]
+      and .certificates.authority.state == "valid" and .certificates.authority.rotation == "none"
+      and ([.certificates.servers[].id] | index("postgres") != null and index("object-storage") != null)
+      and all(.certificates.servers[]; .state == "valid")' "$report" >/dev/null ||
+    fail "the report's certificates are not the installation's, each valid."
   if grep -q -e "$etc" -e "$state" -e sha256 -e /dev/ -- "$report"; then
     fail "the report holds a path or a storage identity."
   fi
@@ -502,7 +508,7 @@ installation-report)
       fail "${service} is given the installation report."
     fi
   done
-  echo "ok   the report is root's, the record's last inspection, holds no path or storage identity, and reaches migrate alone, read-only"
+  echo "ok   the report is root's, the record's last inspection and the certificates, holds no path or storage identity, and reaches migrate alone, read-only"
   ;;
 
 # before-the-report <etc directory> <state directory>: makes an installation look as one made before
@@ -520,6 +526,66 @@ before-the-report)
   rm -f -- "$state/report/installation-report.json" "$state/storage-encryption.inspection"
   rmdir -- "$state/report"
   echo "ok   the installation now looks as one made before the report"
+  ;;
+
+# plant-leaf <CA directory> <leaf directory> <name> <owner uid> <from days> <to days> <host name>...:
+# TEST-ONLY (ADR 0112 §9). A new key and a server certificate from that CA with the dates given, in days
+# from now, negative in the past: the suite's only source of an expired or nearly expired certificate.
+# No answer or setting of the installer can make one.
+plant-leaf)
+  ca="$1" directory="$2" name="$3" owner="$4" from="$5" to="$6"
+  shift 6
+  work="$(mktemp -d)"
+  sans=""
+  for host_name in "$@"; do sans="${sans:+${sans},}DNS:${host_name}"; done
+  mkdir -p "$work/new"
+  : >"$work/index"
+  echo 1000 >"$work/serial"
+  cat >"$work/conf" <<CONF
+[ ca ]
+default_ca = local
+[ local ]
+database = $work/index
+new_certs_dir = $work/new
+serial = $work/serial
+default_md = sha256
+policy = any
+unique_subject = no
+email_in_dn = no
+[ any ]
+commonName = supplied
+[ leaf ]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+subjectAltName = $sans
+CONF
+  openssl ecparam -name prime256v1 -genkey -noout -out "$work/key"
+  openssl req -new -key "$work/key" -subj "/CN=${name}" -out "$work/request" 2>/dev/null
+  openssl ca -batch -config "$work/conf" -cert "$ca/ca.crt" -keyfile "$ca/ca.key" -notext -extensions leaf \
+    -startdate "$(date -u -d "${from} days" +%Y%m%d%H%M%SZ)" -enddate "$(date -u -d "${to} days" +%Y%m%d%H%M%SZ)" \
+    -in "$work/request" -out "$work/certificate" 2>/dev/null || fail "the TEST-ONLY certificate for ${name} could not be made."
+  chown "${owner}:${owner}" "$work/key"
+  chmod 600 "$work/key"
+  chmod 644 "$work/certificate"
+  mv -f "$work/key" "$directory/${name}.key"
+  mv -f "$work/certificate" "$directory/${name}.crt"
+  rm -rf -- "${work:?}"
+  echo "ok   ${name}: a TEST-ONLY certificate from ${from} to ${to} days from now"
+  ;;
+
+# leaf-state <CA directory> <leaf directory> <name> <host name>...: the certificate's state and reason
+# (server-certificate.sh check), and whether its key and certificate are one pair: `matched` or `mixed`.
+leaf-state)
+  ca="$1" directory="$2" name="$3"
+  shift 3
+  read -r state reason _ < <(sh deploy/scripts/server-certificate.sh check "$ca" "$directory" "$name" "$@")
+  pair=mixed
+  [[ "$(openssl x509 -noout -pubkey -in "$directory/${name}.crt" 2>/dev/null)" != \
+    "$(openssl pkey -pubout -in "$directory/${name}.key" 2>/dev/null)" ]] || pair=matched
+  echo "${state} ${reason} ${pair}"
   ;;
 
 # limits <instance> <service> <memory bytes> <nano CPUs>: the running container's limits.
