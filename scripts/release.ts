@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   appendFile,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
@@ -382,37 +383,97 @@ export function earlierReleasesFromFile(text: string): { versions: string[]; pro
   return { problems, versions };
 }
 
-async function readListedFile(environment: ReleaseEnvironment, file: string): Promise<string> {
-  return readFile(path.join(environment.workdir, file), "utf8").catch(() => "");
+/**
+ * A record file's text, or a refusal when it is not UTF-8: a byte sequence it cannot decode is
+ * never read as something else (ADR 0108 §20).
+ */
+function recordText(bytes: Uint8Array, where: string): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new ReleaseRefusal([`${where} is not UTF-8 text, so this run cannot read it.`]);
+  }
 }
 
 /**
- * A file as `main` holds it at `commit`, or empty when it has none. A missing record lists nothing,
- * which only leaves more versions unresolved: it can never let a release through.
+ * A file's exact bytes as the checkout holds it, or undefined only when it has none. A file that is
+ * there but cannot be read, or is not a regular file, refuses: it is never taken for a missing one.
  */
-async function mainFile(
+async function workdirFileBytes(
   environment: ReleaseEnvironment,
-  commit: string,
   file: string,
-): Promise<string> {
-  return git(environment, ["show", `${commit}:${file}`]).catch(() => "");
+): Promise<Uint8Array | undefined> {
+  const where = path.join(environment.workdir, file);
+  let regular: boolean;
+  try {
+    regular = (await lstat(where)).isFile();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new ReleaseRefusal([`${file} could not be read from the checkout.`]);
+  }
+  if (!regular) {
+    throw new ReleaseRefusal([`${file} in the checkout is not a regular file.`]);
+  }
+  return readFile(where).catch(() => {
+    throw new ReleaseRefusal([`${file} could not be read from the checkout.`]);
+  });
 }
 
-/** A file's exact bytes as `main` holds it at `commit`, or undefined when it has none. */
+/** A listed file's text as the checkout holds it, or empty only when it has none. */
+async function readListedFile(environment: ReleaseEnvironment, file: string): Promise<string> {
+  const bytes = await workdirFileBytes(environment, file);
+  return bytes === undefined ? "" : recordText(bytes, `${file} in the checkout`);
+}
+
+/**
+ * A file's exact bytes as `main` holds it at `commit`, or undefined only when `main` has nothing at
+ * that path. A file that cannot be read, or that is not a regular file, refuses: the record is
+ * authenticated by `main`'s protection, and evidence that cannot be read never counts as a missing
+ * record, which could leave a version the maintainer resolved looking unrecorded (ADR 0108 §20).
+ */
 async function mainFileBytes(
   environment: ReleaseEnvironment,
   commit: string,
   file: string,
 ): Promise<Uint8Array | undefined> {
-  return execFileAsync("git", ["show", `${commit}:${file}`], {
+  const where = `${file} on main at ${commit.slice(0, 8)}`;
+  const unreadable = () => new ReleaseRefusal([`${where} could not be read.`]);
+  let listed: string;
+  try {
+    listed = await git(environment, ["ls-tree", "-z", commit, "--", file]);
+  } catch {
+    throw unreadable();
+  }
+  const entries = listed.split("\0").filter((entry) => entry !== "");
+  if (entries.length === 0) return undefined;
+  // "<mode> <type> <object>\t<path>": only a regular file's blob, at exactly this path, is read.
+  const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.*)$/su.exec(entries[0] as string);
+  if (entries.length !== 1 || match === null || match[4] !== file) throw unreadable();
+  const [, mode, type, object] = match;
+  if (type !== "blob" || (mode !== "100644" && mode !== "100755")) {
+    throw new ReleaseRefusal([`${where} is not a regular file.`]);
+  }
+  return execFileAsync("git", ["cat-file", "blob", object as string], {
     cwd: environment.workdir,
     encoding: "buffer",
     env: { ...(process.env as Record<string, string>), GIT_TERMINAL_PROMPT: "0" },
     maxBuffer: 16 * 1024 * 1024,
   }).then(
     ({ stdout }) => stdout,
-    () => undefined,
+    () => {
+      throw unreadable();
+    },
   );
+}
+
+/** A file's text as `main` holds it at `commit`, or empty only when it has none (see `mainFileBytes`). */
+async function mainFile(
+  environment: ReleaseEnvironment,
+  commit: string,
+  file: string,
+): Promise<string> {
+  const bytes = await mainFileBytes(environment, commit, file);
+  return bytes === undefined ? "" : recordText(bytes, `${file} on main at ${commit.slice(0, 8)}`);
 }
 
 /**
@@ -461,6 +522,12 @@ export const recordedAuthorizationPath = (version: string) =>
 export const recordedManifestPath = (version: string) =>
   `.github/release-authorizations/v${version}.manifest.json`;
 
+/** `YYYY-MM-DD` naming a day that exists, such as 2026-12-05 and never 2026-13-40. */
+const isCalendarDate = (text: string) => {
+  const day = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === text;
+};
+
 /**
  * The maintainer's record, `<version> abandoned|withdrawn <YYYY-MM-DD> <reason>` or `<version>
  * unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>` per line, or why it is not
@@ -492,12 +559,19 @@ export function unfinishedReleasesFromFile(text: string): {
       continue;
     }
     const version = match[1] as string;
+    const date = match[3] as string;
+    if (!isCalendarDate(date)) {
+      problems.push(
+        `${UNFINISHED_RELEASES_FILE} has "${line}", whose date ${date} is not a calendar date.`,
+      );
+      continue;
+    }
     if (records.some((record) => record.version === version)) {
       problems.push(`${UNFINISHED_RELEASES_FILE} lists ${version} twice.`);
       continue;
     }
     records.push({
-      date: match[3] as string,
+      date,
       ...(unavailable ? { manifestSha256: match[4] as string } : {}),
       reason: (match[5] as string).trim(),
       resolution: match[2] as Resolution,
@@ -720,11 +794,23 @@ export async function unavailableProblems(
  * A version `main`'s record resolves is spent (§20): no run records, authorizes or publishes it,
  * so none makes another composition of it.
  */
-async function spentProblems(environment: ReleaseEnvironment, version: string): Promise<string[]> {
+export async function spentProblems(
+  environment: ReleaseEnvironment,
+  version: string,
+): Promise<string[]> {
   const mainCommit = await fetchMain(environment);
-  const record = unfinishedReleasesFromFile(
+  const unfinished = unfinishedReleasesFromFile(
     await mainFile(environment, mainCommit, UNFINISHED_RELEASES_FILE),
-  ).records.find((entry) => entry.version === version);
+  );
+  // A record this run cannot read could hide this version's line, so it decides nothing: the run
+  // refuses until a reviewed pull request corrects it.
+  if (unfinished.problems.length > 0) {
+    return [
+      `${UNFINISHED_RELEASES_FILE} on main is not a record this run can read, so whether ${version} is spent cannot be told: nothing is authorized or published until a reviewed pull request corrects it (ADR 0108 §20).`,
+      ...unfinished.problems,
+    ];
+  }
+  const record = unfinished.records.find((entry) => entry.version === version);
   return record === undefined
     ? []
     : [
@@ -984,7 +1070,7 @@ export async function planRelease(
   problems.push(...states.problems);
   problems.push(
     ...(await unavailableProblems(environment, unfinished.records, registry, (file) =>
-      readFile(path.join(environment.workdir, file)).catch(() => undefined),
+      workdirFileBytes(environment, file),
     )),
   );
   const blocking = states.unresolved.filter((entry) => entry !== version);

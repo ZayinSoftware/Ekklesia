@@ -583,7 +583,11 @@ stay.
    version is public, and `withdrawn` otherwise. Review and merge it: the file is yours as code owner,
    and `main`'s protection is what makes the record trustworthy. Every run checks every line against
    npm: an `abandoned` version has no public package, and a `withdrawn` one has each public package
-   deprecated and no dist-tag but `ekklesia-staging`.
+   deprecated and no dist-tag but `ekklesia-staging`. A record a run cannot read stops every run,
+   including the authorization and publication of a version already recorded, until a reviewed pull
+   request corrects it: a line in neither form, a date that is not a calendar date, bytes that are
+   not UTF-8 text, or anything but a regular file at that path. A record that cannot be read is
+   never taken for a missing one.
 5. **Remove the draft.** Run **Release Ekklesia** with the version and **Abandon** ticked. It refuses
    unless `main` records the version and every record agrees with npm. It also refuses a version whose
    release authorization was signed: when the kept copy, a draft's bundle, or GitHub's attestation
