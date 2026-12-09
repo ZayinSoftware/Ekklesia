@@ -2,8 +2,10 @@ import { describeSecurityAuditIntegrityProblem } from "../audit/integrity.js";
 import type { EventLogDiagnosis } from "../events/log.js";
 import { type EventConsumerView, reconcilerPastBudget } from "../events/operations.js";
 import {
+  CLEAN_RECHECK_LIMIT,
   databaseBehindRelease,
   databaseBehindReleaseLine,
+  EXPECTED_UPGRADE_DIFFERENCE_LINE,
   type ReleaseMigrationState,
 } from "./release-migrations.js";
 
@@ -186,12 +188,14 @@ function storageChecks(
     databaseBehindRelease(release)
   ) {
     // A database behind this release differs from it exactly as a changed one would (#44): keep the
-    // failure and every object's name, and say which it may be.
+    // failure and every object's name, and say which it may be. Applying the migrations first is only
+    // for a difference known to be the upgrade's: they replace the evidence of anything else.
     return Object.freeze([
       check("failure", "Event log protections differ from this release: migrations pending", [
         ...diagnosis.protectionProblems.map(describeSecurityAuditIntegrityProblem),
         databaseBehindReleaseLine(release),
-        "Apply the pending migrations, then run Doctor again. Anything above that is still listed then is a changed protection: Account changes made while capture was changed produced no events, and nothing can tell which. Preserve the database as it is, restore the objects from the release's migrations, not from this database, and have every consumer reconcile (ADR 0085 §2.6).",
+        EXPECTED_UPGRADE_DIFFERENCE_LINE,
+        `Otherwise, or if you can't tell: Account changes made while capture was changed produced no events, and nothing can tell which. Preserve the database as it is first, before applying anything: the migrations replace these objects, and with them the evidence of what they were. Then restore the objects from the release's migrations, not from this database, and have every consumer reconcile (ADR 0085 §2.6). ${CLEAN_RECHECK_LIMIT}`,
       ]),
     ]);
   }

@@ -1099,9 +1099,16 @@ describe("what is reported", () => {
       expect(behind[1]?.details[sentences.length]).toBe(
         "This database is behind this release: 2 Core migrations are not applied yet (postgresql.plan). A release's migrations replace and add protections like these, so until they are applied this release cannot tell an upgrade from a change.",
       );
+      // Applying the migrations first is only for a difference known to be the upgrade's.
       expect(behind[1]?.details[sentences.length + 1]).toBe(
-        "Apply the pending migrations, then run Doctor again. Anything above that is still listed then is a changed protection: preserve the database as it is, and restore the objects from the release's migrations, not from this database. Sealing has stopped until they match this release.",
+        "If every difference above is one the pending migrations make (this database is being upgraded, the earlier release's Doctor found its protections in place just before, and this release's notes name these objects), apply them, then run Doctor again.",
       );
+      // Anything else is preserved first, before anything is applied, and a clean recheck proves
+      // only the current protections (review of #160).
+      expect(behind[1]?.details[sentences.length + 2]).toBe(
+        "Otherwise, or if you can't tell, preserve the database as it is first, before applying anything: the migrations replace these objects, and with them the evidence of what they were. Then restore the objects from the release's migrations, not from this database. Doctor passing after the migrations shows only that the protections now match this release, not that nothing went uncaptured while they differed. Sealing has stopped until they match this release.",
+      );
+      expect(behind[1]?.details).toHaveLength(sentences.length + 3);
       expect(behind[2]).toMatchObject({ id: "audit.sealing", status: "warning" });
       expect(behind[2]?.details[0]).toBe(
         "An audit protection differs from this release while its migrations are pending (see audit.capture).",
@@ -1111,8 +1118,8 @@ describe("what is reported", () => {
         status: "warning",
         summary: "Audit chain cannot be relied on",
       });
-      expect(behind[3]?.details.join(" ")).toContain(
-        "Until they are applied and Doctor finds the protections as this release installs them, records may have been dropped",
+      expect(behind[3]?.details).toContain(
+        "An audit protection differs from this release while its migrations are pending (see audit.capture). Unless the difference is known to be the upgrade's, records may have been dropped, or changed before they were sealed, and the chain cannot show it. Doctor passing after the migrations shows only that the protections now match this release, not that nothing went uncaptured while they differed.",
       );
 
       // A current database, or one Doctor could not plan, keeps the tampering wording unchanged.

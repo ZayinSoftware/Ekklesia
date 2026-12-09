@@ -3,8 +3,10 @@ import type { SecurityAuditDiagnosis } from "../audit/diagnosis.js";
 import { describeSecurityAuditIntegrityProblem } from "../audit/integrity.js";
 import { securityAuditFindingIsExpectedTruncation } from "../audit/restore-classification.js";
 import {
+  CLEAN_RECHECK_LIMIT,
   databaseBehindRelease,
   databaseBehindReleaseLine,
+  EXPECTED_UPGRADE_DIFFERENCE_LINE,
   type ReleaseMigrationState,
 } from "./release-migrations.js";
 
@@ -125,7 +127,8 @@ export function securityAuditChecks(
 
   const integrity = diagnosis.integrity;
   // A database behind this release differs from it exactly as a changed one would (#44): the checks
-  // keep their failure and name every object, and say which it may be.
+  // keep their failure and name every object, and say which it may be. Applying the migrations first
+  // is only for a difference known to be the upgrade's: they replace the evidence of anything else.
   const behind = databaseBehindRelease(release);
   const boundaryLine = `Boundary records in the last 24 h: ${diagnosis.boundary.suppressed} held back by flood bounds · ${diagnosis.boundary.lost} lost`;
   const protections = `${integrity?.triggersChecked ?? 0} triggers and ${integrity?.functionsChecked ?? 0} functions as this release installs them · nothing else acting on ${integrity?.tablesChecked ?? 0} protected tables`;
@@ -138,7 +141,8 @@ export function securityAuditChecks(
       [
         ...integrity.problems.map(describeSecurityAuditIntegrityProblem),
         databaseBehindReleaseLine(release),
-        "Apply the pending migrations, then run Doctor again. Anything above that is still listed then is a changed protection: preserve the database as it is, and restore the objects from the release's migrations, not from this database. Sealing has stopped until they match this release.",
+        EXPECTED_UPGRADE_DIFFERENCE_LINE,
+        `Otherwise, or if you can't tell, preserve the database as it is first, before applying anything: the migrations replace these objects, and with them the evidence of what they were. Then restore the objects from the release's migrations, not from this database. ${CLEAN_RECHECK_LIMIT} Sealing has stopped until they match this release.`,
       ],
     );
   } else if (integrity !== null && !integrity.ok) {
@@ -262,7 +266,7 @@ export function securityAuditChecks(
       chain = check("audit.integrity", "warning", "Audit chain cannot be relied on", [
         ...chainLines,
         behind
-          ? "An audit protection differs from this release while its migrations are pending (see audit.capture). Until they are applied and Doctor finds the protections as this release installs them, records may have been dropped, or changed before they were sealed, and the chain cannot show it."
+          ? `An audit protection differs from this release while its migrations are pending (see audit.capture). Unless the difference is known to be the upgrade's, records may have been dropped, or changed before they were sealed, and the chain cannot show it. ${CLEAN_RECHECK_LIMIT}`
           : "An audit protection changed (see audit.capture): records may have been dropped, or changed before they were sealed, and the chain cannot show it.",
         ...(baseline.matches ? [] : [baselineProblem]),
         ...(inconsistent ? [inconsistentLine] : ["Run pnpm audit:verify."]),

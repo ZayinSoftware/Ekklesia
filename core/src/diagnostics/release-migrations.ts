@@ -42,3 +42,18 @@ export function databaseBehindReleaseLine(release: ReleaseMigrationState): strin
   const count = release.pendingCoreMigrations;
   return `This database is behind this release: ${count} Core ${count === 1 ? "migration is" : "migrations are"} not applied yet (postgresql.plan). A release's migrations replace and add protections like these, so until they are applied this release cannot tell an upgrade from a change.`;
 }
+
+/**
+ * When the difference is known to be the upgrade's: every object named is one the pending migrations
+ * change, in a database the earlier release's Doctor found in place just before. Only then is applying
+ * them first the way on.
+ */
+export const EXPECTED_UPGRADE_DIFFERENCE_LINE =
+  "If every difference above is one the pending migrations make (this database is being upgraded, the earlier release's Doctor found its protections in place just before, and this release's notes name these objects), apply them, then run Doctor again.";
+
+/**
+ * Doctor passing once the migrations are applied shows that the protections now match this release.
+ * It never shows that capture was complete while they differed.
+ */
+export const CLEAN_RECHECK_LIMIT =
+  "Doctor passing after the migrations shows only that the protections now match this release, not that nothing went uncaptured while they differed.";

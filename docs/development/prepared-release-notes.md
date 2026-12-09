@@ -12,10 +12,14 @@ the release it belongs to, never with the database. Run before that release's mi
 it used to report a function a migration replaces, or a trigger one adds, with wording meant for
 tampering. Now, when its own migration section finds Core migrations not yet applied, `audit.capture`
 and `events.log` say "protections differ from this release: migrations pending" and that this
-database is behind this release: apply the pending migrations, then run Doctor again. Both checks
-still fail, and still name every object; anything still listed after the migrations is a changed
-protection, with the same remediation as before. A pending module migration does not count, and a
-database with no pending Core migration gets the earlier wording unchanged.
+database is behind this release. Both checks still fail, and still name every object. Apply the
+migrations first only where every object listed is one they replace or add, in a database the
+earlier release's Doctor found in place just before the upgrade. Otherwise, or if you can't tell,
+preserve the database as it is before applying anything, since the migrations replace the objects and
+the evidence of what they were, then follow the same remediation as before. Doctor passing after the
+migrations shows only that the protections match this release, not that nothing went uncaptured
+before. A pending module migration does not count, and a database with no pending Core migration gets
+the earlier wording unchanged.
 
 ## Settings → General and Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c)
 
@@ -269,7 +273,9 @@ migrations:apply`** (the reference deployment's `migrations` service), as every 
   or migrated.**
 - **Until it is applied,** this release's Doctor fails `events.log` and `audit.capture`: it sees the
   two capture functions as changed and the creation rule as missing, shows 0024 pending, and says
-  the database is behind this release (#285, GitHub #44). Applying it clears both.
+  the database is behind this release (#285, GitHub #44). If those are all it lists and the earlier
+  release's Doctor passed both checks just before the upgrade, applying it clears both; otherwise
+  preserve the database first.
 - **Accounts whose identifier this database's locale counted as whitespace at an end** can again
   have their name and email changed, be deleted, and be deactivated and reactivated. Doctor's
   capture warning retires once the migration is applied.

@@ -1284,7 +1284,9 @@ Module storage is installation state: back it up with the database and the bucke
 ### Upgrading
 
 1. **Pull or build the new image**, and change `EKKLESIA_IMAGE` in `deploy/.env`. Keep the old tag.
-   Installed modules stay where they are, in module storage.
+   Installed modules stay where they are, in module storage. Before you change it, run the old
+   image's Doctor (`docker compose run --rm migrate node core/dist/cli/doctor.js`) and keep what it
+   says: step 3 relies on its `audit.capture` and `events.log` passing.
 2. **Back up** ([Backups](#backups)).
 3. **Check the installed modules against the new platform:**
    `docker compose run --rm migrate node core/dist/cli/validate-modules.js`. A module whose
@@ -1294,8 +1296,12 @@ Module storage is installation state: back it up with the database and the bucke
    `docker compose run --rm migrate node core/dist/cli/doctor.js` also names each installed module
    that does not support the *next* minor release (`modules.compatibility`), before you get there.
    Until step 4, that Doctor also fails `audit.capture` and `events.log` when a pending Core
-   migration replaces or adds a protection, and says the database is behind this release. Run it
-   again after step 4: anything it still lists then is a changed protection.
+   migration replaces or adds a protection, and says the database is behind this release. Go on to
+   step 4 only if the old image's Doctor passed both in step 1 and every object listed is one the new
+   release's notes say its migrations replace or add. Otherwise, or if you can't tell, stop and
+   preserve the database as it is: the migrations replace those objects, and with them the evidence
+   of what they were. Then follow Doctor's remediation. Doctor passing after step 4 shows only that
+   the protections match the new release, not that nothing went uncaptured before.
 4. **Plan, review, then apply:** `docker compose run --rm migrations` with the new image, then
    `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`.
    **Upgrading across migration `core:0017_device_module_audit`: stop the API first**
@@ -1325,8 +1331,10 @@ administrator reviews it.
   never converts an encoding; moving the data into a new UTF-8 database is a reviewed backup and
   restore. The reference deployment's `postgres` creates UTF-8 databases.
 - **Until it is applied,** the new image's Doctor fails the event log's and the audit's protection
-  checks, shows 0024 pending, and says the database is behind this release (#285, GitHub #44).
-  Applying it clears both; anything still listed afterwards is a changed protection.
+  checks, shows 0024 pending, and says the database is behind this release (#285, GitHub #44). It
+  names the two capture functions as changed and the creation rule as missing. If those are all it
+  lists and the old image's Doctor passed both checks (step 1), applying it clears both; otherwise
+  preserve the database first (step 3).
 - **From then on** the database refuses a new Account identifier outside the creation rule, for every
   role and every import, and no existing identifier is checked or changed.
 

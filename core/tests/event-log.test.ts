@@ -316,10 +316,16 @@ describe("Doctor's events.log", () => {
     expect(behind?.details[2]).toBe(
       "This database is behind this release: 1 Core migration is not applied yet (postgresql.plan). A release's migrations replace and add protections like these, so until they are applied this release cannot tell an upgrade from a change.",
     );
-    // What to do if it was a change after all stays: preserve, restore from the release, reconcile.
-    expect(behind?.details[3]).toMatch(/^Apply the pending migrations, then run Doctor again\./u);
-    expect(behind?.details[3]).toContain("Preserve the database as it is");
-    expect(behind?.details[3]).toContain("have every consumer reconcile (ADR 0085 §2.6)");
+    // Applying the migrations first is only for a difference known to be the upgrade's.
+    expect(behind?.details[3]).toBe(
+      "If every difference above is one the pending migrations make (this database is being upgraded, the earlier release's Doctor found its protections in place just before, and this release's notes name these objects), apply them, then run Doctor again.",
+    );
+    // Anything else keeps the full guidance, preserving first, before anything is applied; and a
+    // clean recheck never stands in for reconciling (review of #160).
+    expect(behind?.details[4]).toBe(
+      "Otherwise, or if you can't tell: Account changes made while capture was changed produced no events, and nothing can tell which. Preserve the database as it is first, before applying anything: the migrations replace these objects, and with them the evidence of what they were. Then restore the objects from the release's migrations, not from this database, and have every consumer reconcile (ADR 0085 §2.6). Doctor passing after the migrations shows only that the protections now match this release, not that nothing went uncaptured while they differed.",
+    );
+    expect(behind?.details).toHaveLength(5);
     expect(
       eventLogChecks({ ...healthy, protectionProblems: problems }, { pendingCoreMigrations: 3 })[0]
         ?.details[2],
