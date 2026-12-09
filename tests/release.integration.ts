@@ -173,6 +173,13 @@ async function newRun(version: string, inputs: Record<string, string> = {}): Pro
 /** The run's summary, which only the run writes and the maintainer reads. */
 const summaryOf = (workflow: WorkflowRun) => path.join(work, `summary-${workflow.runId}.md`);
 
+/**
+ * The pinned verifier's stand-in, loaded into every release tool process: the disposable GitHub has
+ * no Sigstore, so it checks everything of an authorization but the signature, which
+ * `pnpm test:release-authorization` proves (release-automation-verifier.ts).
+ */
+const VERIFIER_STAND_IN = new URL("./release-automation-verifier.ts", import.meta.url).href;
+
 function releaseEnvironment(
   workflow: WorkflowRun,
   token: string | undefined,
@@ -188,6 +195,7 @@ function releaseEnvironment(
     GITHUB_RUN_ID: workflow.runId,
     GITHUB_SERVER_URL: origins.web,
     GITHUB_SHA: currentMain,
+    NODE_OPTIONS: `--import=${VERIFIER_STAND_IN}`,
     RELEASE_ACTOR: MAINTAINER,
     RELEASE_APP_ID: String(app.id),
     RELEASE_SETTLE_ATTEMPTS: "3",
