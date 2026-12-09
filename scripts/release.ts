@@ -3456,6 +3456,9 @@ export async function finalizeRelease(
 // abandon: removes the draft of a version the maintainer resolved (§20)
 // ---------------------------------------------------------------------------------------------
 
+const ABANDON_DRY_RUN =
+  "Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run.";
+
 export interface AbandonResult {
   readonly version: string;
   readonly resolution: Resolution;
@@ -3469,12 +3472,17 @@ export interface AbandonResult {
  * every record agrees with npm, and the release is not finished. Then it deletes the version's
  * drafts and names the submissions an earlier run staged. The tag, the branch and every package
  * stay: the version is spent. Deleting the draft resolves nothing by itself; the record does.
+ *
+ * A dry run changes nothing, and abandoning deletes, so a dry run is refused before anything is
+ * read (#183).
  */
 export async function abandonRelease(
   environment: ReleaseEnvironment,
   version: string,
   actors: Actors,
+  options: { readonly dryRun?: boolean } = {},
 ): Promise<AbandonResult> {
+  if (options.dryRun === true) throw new ReleaseRefusal([ABANDON_DRY_RUN]);
   if (environment.token === undefined)
     throw new ReleaseRefusal(["Abandoning a release needs a credential."]);
   const problems = await actorProblems(environment, actors);
@@ -3956,10 +3964,16 @@ async function main(argv: readonly string[]): Promise<void> {
       break;
     }
     case "abandon": {
+      // Anything but a plain "no" is a dry run here: abandoning deletes, so a value this cannot
+      // read never lets it through.
+      const dryRun = !["", "false", "0", "no"].includes(
+        (process.env.RELEASE_DRY_RUN ?? "").trim().toLowerCase(),
+      );
       const result = await abandonRelease(
         environment,
         (process.env.RELEASE_VERSION ?? "").trim(),
         actorsFromProcess(),
+        { dryRun },
       );
       process.stdout.write(
         [

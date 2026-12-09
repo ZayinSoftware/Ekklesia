@@ -3150,6 +3150,26 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
     });
   });
 
+  it("never abandons in a dry run: it refuses before it reads or deletes anything (#183)", async () => {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
+    // Even with no credential and no maintainer: a dry run is refused first.
+    for (const [environment, actors] of [
+      [appEnv(), ACTORS],
+      [env({ token: undefined }), { actor: "x", triggeringActor: "x" }],
+    ] as const) {
+      expect(await refusal(abandonRelease(environment, "0.2.11", actors, { dryRun: true }))).toBe(
+        "The release is refused:\n  - Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run.",
+      );
+    }
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+    // Without it, the draft goes.
+    await expect(
+      abandonRelease(appEnv(), "0.2.11", ACTORS, { dryRun: false }),
+    ).resolves.toMatchObject({ deleted: 1 });
+  });
+
   it("withdraws a partly public version only once its public packages are deprecated", async () => {
     const prepared = await prepare();
     await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });

@@ -594,7 +594,8 @@ stay.
    store (read by every file on the draft) holds one, the version is finished by re-running its run,
    or is [an authorized release that is gone](#an-authorized-release-that-is-gone). It deletes the
    draft and lists the staged submissions the run's evidence names: check that you rejected each one
-   in step 2.
+   in step 2. Leave **Dry run** unticked: abandoning deletes, and a dry run changes nothing, so the run
+   refuses the two together before it checks anything out.
 6. **Fix forward.** The fix ships in the next version, which the workflow now allows.
 
 A recorded version is spent: the workflow refuses it, and it no longer stops other versions. A
