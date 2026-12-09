@@ -155,6 +155,8 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
 
   const supplied = await loadSuppliedEvidence({
     anchorPaths: evidencePaths,
+    // Each file's digest, from the one pass that parses it: an export is read to its end for it.
+    digests: true,
     publicKeyPaths,
     auditDirectory: directory,
   });
@@ -242,7 +244,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     const evidence: { label: string; sha256: string; checkpoints: number }[] = [];
     for (const [index, anchor] of supplied.anchors.entries()) {
       // The digest of the very bytes this evidence was parsed from: the path is not read again.
-      const sha256 = supplied.anchorDigests[index];
+      const sha256 = supplied.anchorDigests?.[index];
       if (sha256 === undefined) {
         console.error(`${anchor.label} could not be read. Nothing was recorded.`);
         return 1;
