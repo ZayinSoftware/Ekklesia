@@ -7,6 +7,14 @@ import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import {
+  GITHUB_ACTIONS_ISSUER,
+  GITHUB_HOSTED,
+  RELEASE_REF,
+  RELEASE_TRIGGER,
+  RELEASE_WORKFLOW,
+  signerOf,
+} from "../deploy/scripts/release-authorization.mjs";
 import { PUBLIC_PACKAGES } from "./package-release.ts";
 import {
   normalizeRegistry,
@@ -58,7 +66,8 @@ export const IN_TOTO_STATEMENT_V1 = "https://in-toto.io/Statement/v1";
 export const SLSA_PROVENANCE_V1 = "https://slsa.dev/provenance/v1";
 export const GITHUB_WORKFLOW_BUILD_TYPE =
   "https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1";
-export const GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com";
+/** The issuer of every GitHub Actions signing certificate, as the release authorization pins it. */
+export { GITHUB_ACTIONS_ISSUER };
 /** The name of the release manifest in the release's artifacts (`scripts/release.ts`). */
 export const RELEASE_MANIFEST_FILE = "ekklesia-release-manifest.json";
 
@@ -76,17 +85,28 @@ export interface ReleaseIdentity {
   readonly runner: string;
 }
 
-/** Ekklesia's release workflow (ADR 0108 §6 and §18). A change here is a reviewed change to main. */
-export const EKKLESIA_RELEASE_IDENTITY: ReleaseIdentity = Object.freeze({
-  ownerId: "364608089",
-  ref: "refs/heads/main",
-  repository: "ZayinSoftware/Ekklesia",
-  repositoryId: "1482789428",
-  runner: "github-hosted",
-  server: "https://github.com",
-  trigger: "workflow_dispatch",
-  workflowPath: ".github/workflows/release.yml",
-});
+/**
+ * A release workflow's identity, from the one definition the release authorization pins
+ * (`deploy/scripts/release-authorization.mjs`, ADR 0108 §18): the repository's numeric IDs, its
+ * workflow, `main`, a start by hand and a GitHub-hosted runner. A repository it does not pin is
+ * refused. A change to any of them is a reviewed change to that file.
+ */
+export function releaseIdentity(repository: string): ReleaseIdentity {
+  const signer = signerOf(repository);
+  return Object.freeze({
+    ownerId: signer.ownerId,
+    ref: RELEASE_REF,
+    repository,
+    repositoryId: signer.repositoryId,
+    runner: GITHUB_HOSTED,
+    server: "https://github.com",
+    trigger: RELEASE_TRIGGER,
+    workflowPath: RELEASE_WORKFLOW,
+  });
+}
+
+/** Ekklesia's release workflow (ADR 0108 §6 and §18), the one whose packages npm carries. */
+export const EKKLESIA_RELEASE_IDENTITY: ReleaseIdentity = releaseIdentity("ZayinSoftware/Ekklesia");
 
 /** The certificate identity the workflow's signing certificate must carry. */
 export function signerIdentity(identity: ReleaseIdentity): string {

@@ -15,6 +15,7 @@ specific to one organization.
 | [`postgres/pg_hba.conf`](postgres/pg_hba.conf) | PostgreSQL client authentication: TLS only, SCRAM passwords. |
 | [`env/`](env/) | Commented examples of every env file. No values. |
 | [`scripts/init-tls.sh`](scripts/init-tls.sh) | Creates the installation-private CA and the `postgres` and `object-storage` server certificates. |
+| [`scripts/server-certificate.sh`](scripts/server-certificate.sh) | Issues, checks and atomically replaces a server certificate from a CA the installation keeps; the installer renews through it ([Internal certificates](#internal-certificates)). |
 | [`scripts/gen-secrets.sh`](scripts/gen-secrets.sh) | Prints freshly generated secrets to paste into the env files. Writes nothing. |
 | [`scripts/provision-database.sh`](scripts/provision-database.sh) | Provisions the database's owner and runtime roles ([Database roles](#database-roles)). Idempotent; runs no migration. |
 | [`ekklesia-install`](ekklesia-install) | The installer: installs, reports on, and discards a named instance ([The installer](#the-installer)). Builds development builds only, for now. |
@@ -236,6 +237,8 @@ sudo deploy/ekklesia-install confirm storage-encryption --instance main --locati
   --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
 sudo deploy/ekklesia-install confirm backup-storage --instance main --protection redundancy \
   --state confirmed --by "A. Operator" --note "Two disks, mirrored"
+sudo deploy/ekklesia-install maintenance certificates --instance main   # the daily task
+sudo deploy/ekklesia-install ca-rotate --instance main   # attended; see Internal certificates
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
 sudo deploy/ekklesia-install tunnel-remove --instance main             # PROXY=tunnel: close it here
 sudo deploy/ekklesia-install tunnel-provision --answers provision.env  # PROXY=tunnel: a new token
@@ -392,7 +395,7 @@ secret.
 | (after `directories`) | The host names claimed under the root's lock, with the networking answers, in `<ETC_ROOT>/<instance>/network` | — |
 | `image` | Built from an archive of the commit in the limited builder, labelled `org.ekklesia.build=<release or development>`, its commit and, for a release, its version; tagged `ekklesia-<instance>:<release or development>-<id>` | [Building](#building) |
 | `modules` | The pinned first modules: each package's release authorization and SHA-256 (checked before anything was made), then the image's own verifier, then its identity from its own files, then installed into module storage. None pinned, nothing | [Installed modules](#installed-modules) |
-| `tls` | `init-tls.sh` | First boot 2 |
+| `tls` | `init-tls.sh`, then any server certificate that is due renewed ([Internal certificates](#internal-certificates)) | First boot 2 |
 | `secrets` | `gen-secrets.sh`, run once: all six env files, `backup.env` included, written together and put in place with one rename | First boot 3–4 |
 | `audit-key` | `create-audit-key.sh`. It prints the public key line to keep off the server. | [The audit signing key](#the-audit-signing-key-and-the-audit-directory) |
 | `compose` | A copy of `compose.yaml` and `postgres/pg_hba.conf`, the instance's `compose.env`, and `resources.yaml`: the limits, and labels naming the installation | `deploy/.env` |
@@ -658,6 +661,105 @@ sudo deploy/ekklesia-install confirm backup-storage --instance main --protection
   doesn't expire. When the storage changes, replace it (`--replace`); an existing record is never
   overwritten without it. `--by` and `--note` are one line of printable ASCII each, at most 120 and
   500 characters.
+
+#### Internal certificates
+
+The installation's own CA, in `<ETC_ROOT>/<instance>/tls/`, signs the database's and object storage's
+server certificates, and with `PROXY=other` or `PROXY=tunnel` the routing service's (ADR 0112 §8). It
+is never the CA of a certificate a browser sees. The installer keeps these certificates current:
+
+- **Renewed automatically.** Every install run's `tls` step, and `maintenance certificates` below,
+  renew a server certificate once less than a third of its lifetime is left, or when it no longer
+  matches its key, its CA or its names. The new pair is issued from `ca.key`, for exactly the same
+  names, and written beside the old one. It is put in place by a journal and two renames, and the
+  service that serves it is restarted. Only once the service is verified, from where its clients
+  connect, to serve the new certificate by name and chain does the renewal count as done. The routing
+  service's is served by `routing-remote` too, the listener for proxies on other machines
+  (`PROXY_LISTEN`): it is restarted onto the new certificate, and checked to hold it, healthy, first.
+  A configured `routing-remote` whose container is not running never counts as serving it, and the
+  installer does not start a listener that was stopped: the renewal waits until it runs again.
+  What this check proves, and what it does not: its listener refuses this host's own handshake by
+  design (ADR 0114), so it is not a handshake. It reads, from inside `routing-remote`, the digests of
+  the certificate and trust files it loaded when it started, and compares them with the ones on disk;
+  the name and chain are the ones verified at the routing service, from the same file. A live
+  handshake from a permitted proxy is the attended check's (`proxy-client verify-source`).
+- **Pending until verified.** When the new certificate cannot be verified yet (the API, the tunnel's
+  exposure gate or the installation's image is not running), or `routing-remote` is not running or does
+  not hold it, the
+  renewal is not counted as done. The previous pair is kept to put back, it is reported at once, as for
+  a failure, and every run (and `maintenance certificates`) verifies it again until it is done; one
+  the service turns out to refuse is rolled back then. While a renewal is pending, no other is begun,
+  and the CA's rotation does not reissue or finish.
+- **Never a mix.** A renewal interrupted at any point is finished by the next run: the old pair or
+  the new one is in place, never a key beside another's certificate. A pair the service refuses is
+  rolled back, and the old one served again.
+- **Failures reported at once.** A renewal that fails keeps the certificate in use. It is reported in
+  that run, by `status`, and by Doctor's `certificates.internal`, until a renewal succeeds. It fails
+  when the CA's key is not on the server, or when the service refuses the new pair. A pending one is
+  reported the same way until it is verified.
+- **Expired is not damaged.** An expired certificate is renewed. Only missing or unreadable material
+  stops a run. The run then says what to restore, or how to have a new pair issued from the CA:
+  `maintenance certificates --reissue <certificate>`. It never advises discarding an installation
+  whose CA can still renew or rotate.
+- **Nothing is stopped** because a certificate is near its end, and TLS verification is never turned
+  off. An expired certificate fails its clients' verification until it is renewed.
+- **Keep `ca.key` on the server**, root-only: every renewal signs with it. Keep a copy offline as
+  well. Without it, renewals fail and are reported, and what was issued keeps serving until it ends.
+
+**The CA's end.** The CA lasts 3650 days, a server certificate 825. A server certificate is never
+issued past its CA's end: once the CA has less than 825 days left, new certificates end with it.
+Every run, `status`, Doctor and `maintenance certificates` report the CA's end date:
+
+- a warning from 12 months before it;
+- an error from 3 months before it. Doctor's result is then NOT READY, and an install run stops at
+  its `doctor` step. The installation keeps running.
+
+Rotate it before then.
+
+**The daily task.** `maintenance certificates` runs unattended: it asks nothing, and needs no
+terminal. It takes the instance's lock, so it never runs beside an install run, a backup or a
+restore check. It:
+
+- finishes any replacement an interruption left;
+- renews what is due;
+- reports the CA's end, and writes what Doctor reads.
+
+It exits 1 when you are needed: a failed or pending renewal, damaged material, or a CA within 3
+months of its end. Otherwise it exits 0, with any warning printed. Slice 6's schedule will run it daily, after the
+nightly backup. Until then, run it daily from a timer of your own.
+
+```sh
+sudo deploy/ekklesia-install maintenance certificates --instance main
+sudo deploy/ekklesia-install maintenance certificates --instance main --reissue postgres
+```
+
+**Rotating the CA** (`ca-rotate`) is attended, because verifiers outside the installation trust the
+CA too: your proxy, through the `ca.crt` the installer gives it (`<ETC_ROOT>/<instance>/routes/` with
+`PROXY=existing`, the routing endpoint with `PROXY=other`), and each proxy on another machine
+(`PROXY_LISTEN`), through the copy of `tls/ca.crt` you gave it. It has four phases. Running the same
+command again resumes an interrupted one.
+
+1. **Begin:** `ca-rotate --instance main`. A new CA is made beside the old one. A trust bundle of
+   both is given to everything the installation controls: the database CA in the API's, the audit
+   worker's and migrations' settings, the tunnel's connector (`PROXY=tunnel`), `routing-remote`
+   (`PROXY_LISTEN`), and the copies your proxy reads. The services that read it are restarted, and
+   every server is verified by name and chain. It lists the verifiers outside the installation that must take the bundle.
+2. **Give the bundle to each of them.** A proxy reads its `ca.crt` when it starts or reloads.
+3. **Confirm:** `ca-rotate --instance main --confirm main`, typing the instance's name. The new CA
+   then signs, and every server certificate is reissued from it and verified against the new CA
+   alone. It waits while any renewal is pending; a server that cannot be verified now, or
+   `routing-remote` not holding its certificate, leaves the rotation where it is.
+4. **Finish,** at least 24 hours later: `ca-rotate --instance main --finish --confirm main`. Every
+   running server is verified against the new CA alone again first, as in step 3; if any is not, the
+   old CA stays trusted and nothing changes. Then the old CA leaves every bundle, and is archived,
+   root-only, in `tls/archive/`. Your proxies may then drop it.
+
+Trust is never narrowed before the certificates that need the new CA exist, and never wider than the
+old CA and the new.
+
+**Backups keep all of it** (ADR 0112 §7): the CA's key and certificate, the server certificates and
+keys, a rotation under way, and the archived CAs. A restore that finds this trust missing or damaged
+never makes new trust silently.
 
 #### Discard
 
@@ -960,7 +1062,10 @@ installations started at once cannot both take one, and discarding an installati
    It creates the CA once and a certificate for each of `postgres` and `object-storage`, gives each
    key to its server's uid (PostgreSQL 70, SeaweedFS 1000) with mode 600, and prints the exact
    `EKKLESIA_DATABASE_CA="…"` line. It never overwrites an existing key or certificate and never
-   prints a private key. `ca.key` is needed only to issue certificates: keep a copy offline.
+   prints a private key. `ca.key` signs every certificate issued later, so keep it, root-only, and a
+   copy offline. The certificates last 825 days. The installer renews them
+   ([Internal certificates](#internal-certificates)); without it, renew them yourself before then,
+   with `scripts/server-certificate.sh`.
 3. **Generate secrets** with `sh deploy/scripts/gen-secrets.sh`, and paste each line into the file
    named above it. It prints five different database passwords: the superuser's (`postgres.env`),
    the owner role's (`migrations.env`), the runtime role's (`ekklesia.env`), the sealer role's
@@ -1863,9 +1968,10 @@ a proxy that runs in Docker.
   routes of `Caddyfile.example` (or `Caddyfile.split.example`), so the storage CORS rules, the
   forwarding-header rules and the split topology's paths are the same as with every other proxy.
 - **Its certificate:** issued by the installation CA for exactly the installation's host names
-  (`deploy/scripts/issue-routing-certificate.sh`). Installation runs renew it when fewer than 30
-  days remain, so keep the installation CA's `ca.key` in `<ETC_ROOT>/<instance>/tls/`. Without it,
-  the run says so and stops.
+  (`deploy/scripts/server-certificate.sh`), and renewed with the installation's other server
+  certificates ([Internal certificates](#internal-certificates)). Keep the installation CA's `ca.key`
+  in `<ETC_ROOT>/<instance>/tls/`. Without it, a renewal fails and is reported, and the certificate
+  in use stays.
 - **Its socket:** `<STATE_ROOT>/.routing/<instance>/routing.sock`. The directory holds only the
   socket, `ca.crt` (the installation CA, for your proxy) and the installer's marker. The installer
   checks on every run:

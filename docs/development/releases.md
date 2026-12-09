@@ -234,15 +234,25 @@ release manifest and the files the authorization names, byte for byte
 - **The release carries exactly what was authorized,** and the bundle as
   `ekklesia-release-authorization.sigstore.json`. A file on the draft with other bytes, the staging
   evidence included, is refused rather than published or replaced.
-- **The draft's release manifest is never replaced once authorized.** **Record** refuses a new run of
-  the version when the draft's manifest is the subject of an authorization, or the version has a kept
-  copy.
+- **The draft's release manifest is never replaced once authorized.** A later run's own release
+  manifest names its own run and its records were written at another time, so neither is ever
+  published for an authorized version.
 
 So once a run is authorized, finish it by **re-running that run's failed jobs**: the rerun keeps the
-run's artifacts, finds its authorization and hands it on. A new run of an authorized version is
-refused until a later change lets it publish the authorized manifest instead of its own. If that run
-can no longer be re-run, the version is resolved as `unavailable`
-([below](#an-authorized-release-that-is-gone)).
+run's artifacts, finds its authorization and hands it on. Once `finalize` has kept the authorization,
+**a new run** of the version finishes it too, and publishes the kept release, not its own:
+
+- **Record** checks that the kept release manifest describes exactly this run's release (the same
+  version, commit, classification, files and packages) and puts it on the draft in place of any
+  other.
+- **Restore the staging evidence** takes the kept evidence, whatever the draft holds, and
+  **Keep the staging evidence** never replaces it.
+- `authorize` hands on the kept authorization, and `finalize` publishes the kept manifest, the kept
+  evidence and records, the sealed files (which must be this run's byte for byte) and the bundle.
+
+A new run is refused while the authorization is signed but not yet kept, because the records it
+signed are only the signing run's. If that run can no longer be re-run, the version is resolved as
+`unavailable` ([below](#an-authorized-release-that-is-gone)).
 
 ### Verifying a release authorization
 
@@ -387,10 +397,16 @@ reading the module's releases anonymously (ADR 0108 §12):
 
 - Its **latest release** is the highest `MAJOR.MINOR.PATCH`, never the most recently published one,
   and never a draft.
-- A **GitHub release** of the module counts only once its release authorization is verified, and its
-  range is then read from the verified manifest. Until the verifier is part of the release tooling, no
-  GitHub release of a module can be verified, so one at or above the reviewed record stops the gate:
-  it is neither trusted nor skipped.
+- A **GitHub release** of the module counts only once its release authorization is verified, exactly
+  as an installer verifies it ([Verifying a release authorization](#verifying-a-release-authorization)):
+  read from GitHub's fixed origins, published and immutable, signed by the module's own
+  `release.yml` on its `main` with the identity and checks pinned for its repository, and covering
+  its one Module Package (`<id>-<version>-<target>.tar.gz`) at the SHA-256 that was read. Its range
+  is then read from `<id>/ekklesia.module.json` inside those verified bytes, never from release
+  metadata (`scripts/release-module-verifier.ts`). The pinned verifier and Sigstore's trust state are
+  kept in a private directory of the run's own, and fetched only when a module has a GitHub release
+  to verify. A release that does not verify, at or above the reviewed record, stops the gate with its
+  reason: it is neither trusted nor skipped.
 - A module whose latest release was made **before the move to GitHub** is described by a reviewed
   record in [`.github/first-party-module-releases.json`](../../.github/first-party-module-releases.json):
   the module's version, its compatibility ranges, its manifest's SHA-256, and where and when the
@@ -477,15 +493,23 @@ Before you approve, check that what npm holds is what the release sealed
 3. Approve what it says to approve, on npmjs.com or with `npm stage approve <id>`. Reject what it
    says to reject (`npm stage reject <id>`).
 4. Run the release again, with **Staging evidence** set to the last SHA-256 the summary states for
-   it. The workflow cannot yet stage a package again after you rejected a submission this release
-   staged: it has no input for `--restage` ([#139](https://github.com/ZayinSoftware/Ekklesia/issues/139)).
+   it. If you rejected a submission this release staged (because the inspection said to, or by
+   mistake), also name each such package in **Restage**, comma-separated, such as `@ekklesia/ui`.
+   Only those are staged again, with the sealed bytes, and you inspect them as before. A rejected
+   submission this release did not record needs no name: the run stages whatever its evidence does
+   not record. The run refuses a name that is not one of the nine packages or that the evidence
+   does not record as staged, and npm refuses while it still holds that package's submission, so
+   reject it first. Like all staging, it stages only from a run of the release's base commit: if
+   `main` has moved on since, the version cannot be finished
+   ([A release that cannot be completed](#a-release-that-cannot-be-completed)).
 
 ### When a release fails
 
 Nothing is ever moved or overwritten, so **run the workflow again with the same version**: it reads
 what exists and finishes the release. The run's log says where it stopped. Once a run's `authorize`
-job has signed, **re-run that run's failed jobs** instead: a new run of an authorized version is
-refused ([One authorization per version](#one-authorization-per-version)).
+job has signed, **re-run that run's failed jobs** instead. A new run of an authorized version is
+refused until `finalize` has kept the authorization, and then it publishes the kept release
+([One authorization per version](#one-authorization-per-version)).
 
 Once a run has staged packages, start a new run with **Staging evidence** set to the last SHA-256
 that run's summary states for its staging evidence ("Staging evidence of v<version> kept in the
@@ -515,12 +539,14 @@ states no SHA-256 for that copy.
 | **Restore the staging evidence**: "is not the one the earlier run kept", or "someone removed it" | a draft whose evidence was changed | Stop: someone changed the draft. Look at it. To go on without that evidence, delete it from the draft, reject every pending submission of the version on npm, and start a new run with **Staging evidence** empty: it stages again whatever is not published. If `main` has moved on since the release's base, nothing can be staged again: resolve the version ([below](#a-release-that-cannot-be-completed)) |
 | **Stage the packages**: "burned version" | a package with other bytes | Stop. That version can never be completed: resolve it ([below](#a-release-that-cannot-be-completed)) and release the next one. Never delete the package |
 | **Wait for approval**: still waiting (exit 75) | staged packages | Approve them on npm, run again with **Staging evidence** (above) |
+| **Stage the packages**: "only a rejected submission is staged again" | staged packages | A package named in **Restage** still has its submission on npm. Approve it, or reject it on npm, and run again with **Staging evidence** (and that package in **Restage** only if you rejected it) |
 | **Verify the published packages** | all packages, a draft | Run again |
 | **Look for an earlier authorization**: "already authorized ... for another release manifest" or "with other files" | an authorization signed by another run or attempt | Re-run the failed jobs of the run that signed it ([One authorization per version](#one-authorization-per-version)). Never sign again |
 | **Sign the release authorization**, **Verify the authorization** (network, Sigstore) | all packages, a draft; perhaps an authorization in GitHub's store | Re-run this run's failed jobs: it hands on what this run signed |
 | **Keep the authorization beyond Write's reach**: "No rule ... stops anyone" | an authorization, nothing kept | Add the `release-authorization/v*` rulesets ([Configuration](#configuration-the-release-relies-on)), then re-run the failed jobs |
 | **Promote**, **Publish the release** | all packages, an authorization kept | Re-run this run's failed jobs |
-| **Record**: "release authorization signed. It is never replaced" | an authorized draft | Re-run the failed jobs of the run that authorized it, not a new run |
+| **Record**: "the files it signed are not kept" | an authorized draft, nothing kept | Re-run the failed jobs of the run that authorized it, not a new run. If it can no longer run, record the version `unavailable` ([below](#an-authorized-release-that-is-gone)) |
+| **Record**, **Restore** or **Keep the staging evidence**: "keeps the authorization of another release" or "is not the evidence ... release authorization covers" | an authorization kept for this version | Stop: the version is fixed to its kept release. Look at what changed since; a new version ships the change |
 | **Verify provenance**: "has no valid provenance" or "npm audit signatures did not pass" | public packages, a draft | Stop. Running again cannot cure it: withdraw the version ([below](#a-release-that-cannot-be-completed)) and release the next one |
 | The version is "already released" | everything | Done: nothing to do |
 
@@ -582,16 +608,46 @@ impossible to publish
 - it was authorized but never published, and its authorized files are lost and cannot be rebuilt
   byte for byte.
 
-The version is then recorded `unavailable`: one line,
-`<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>`, in
-`.github/unfinished-releases.txt`, with a copy of its authorization bundle as
-`.github/release-authorizations/v<version>.sigstore.json`, in one reviewed pull request. Nothing is
-deprecated, unpublished, signed again or tagged again, and the next version ships as usual. Its
-authorization stays as it was, and no installer can install the version.
+The version is then recorded `unavailable`, in one reviewed pull request that adds three files
+([ADR 0116](../architecture/decisions/0116-unavailable-record-keeps-the-authorized-manifest.md)):
 
-That record is checked with the release authorization verifier, which the release tooling does not
-have yet. Until it does, the workflow refuses an `unavailable` record, so releases stay stopped
-rather than let anything through. Publishing stays disabled until then too.
+- one line, `<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>`, in
+  `.github/unfinished-releases.txt`;
+- a copy of its authorization bundle, as `.github/release-authorizations/v<version>.sigstore.json`;
+- a copy of the release manifest it authorized, byte for byte, as
+  `.github/release-authorizations/v<version>.manifest.json`.
+
+Take the bundle and the manifest from wherever a copy survives: the copy kept on
+`release-authorization/v<version>`, the draft, the `release-prepared` artifact of the run that sealed
+it (kept for 90 days), or a copy anyone kept. Any copy of the manifest whose SHA-256 is the
+authorization's is the authorized one. Nothing is deprecated, unpublished, signed again or tagged
+again, and the next version ships as usual. Its authorization stays as it was, and no installer can
+install the version.
+
+If no copy of the manifest survives, the version cannot be recorded, because its record cannot be
+checked. It stays unresolved and stops every release, and no run withdraws, abandons or signs it
+again. The maintainer decides how to resolve it in a new ADR (ADR 0116).
+
+Every run that reads the record (`plan`, `record` and `abandon`) checks an `unavailable` line
+against the evidence, and the record resolves nothing until every check passes:
+
+- `main` holds `.github/release-authorizations/v<version>.manifest.json`, and its SHA-256 is the
+  line's.
+- `main` holds `.github/release-authorizations/v<version>.sigstore.json`, and it verifies with the
+  pinned verifier, as an installer verifies an authorization, over that manifest. Only the checks
+  that need the release's other files are left out. The run fetches the verifier at its pin, and the
+  verifier reaches only Sigstore's TUF origin (ADR 0115).
+- Both are read from `main` only, never from the kept copy or a draft, so deleting the draft changes
+  nothing about the record.
+- The manifest's packages are the recorded version, and each one is on npm with the sha512 it
+  names. A package that npm no longer lists, or lists with no sha512, is no evidence: the record
+  resolves nothing.
+- No published release names the tag. If one appears, every run stops until the maintainer has
+  looked at it.
+
+Once it verifies, the version no longer stops other versions, and it is spent: `plan`, `record`,
+`authorize` and `finalize` refuse it. `abandon` checks the record the same way, then deletes a
+leftover draft and nothing else: no package is deprecated and nothing is named to reject on npm.
 
 ### Credentials
 
@@ -911,8 +967,10 @@ registry is anonymous: what a release relies on is what anyone can read.
    (`--evidence`) is taken only with `--evidence-sha256`, the SHA-256 the earlier run's summary
    states for it, and only when its bytes have that SHA-256. If npm refuses a submission this release did not record (it already
    holds a pending one), or a version became public from one, the tool stops with exit 4 and says
-   what to inspect. A package is staged again only when the maintainer has rejected its submission
-   and the run names it in `--restage`.
+   what to inspect. A package the evidence records as staged is staged again only when the
+   maintainer has rejected its submission and the run names it in `--restage` (the workflow's
+   **Restage** input). While npm still holds that submission, npm refuses, and the tool says to
+   reject it first.
 2. **`await --evidence <evidence> --out <evidence>`.** Waits, up to `--timeout-seconds`, while the
    maintainer approves each staged version on npmjs.com. Each package is judged on its own, because
    one approval of a batch can fail. A version that appears is checked against the sealed bytes at

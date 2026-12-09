@@ -68,6 +68,9 @@ name: Release Ekklesia
 #                    .github/unfinished-releases.txt records the version as abandoned or withdrawn:
 #                    deletes the draft release, keeps the tag, branch and packages (the version is
 #                    spent), and lists the staged submissions to reject on npm. Nothing else runs.
+#   Restage          optional; when running again after you rejected a submission this release
+#                    staged: the rejected packages, comma-separated (such as @ekklesia/ui). Only
+#                    those are staged again, with the sealed bytes; with Staging evidence.
 #
 # Credentials and settings (docs/development/releases.md, "Settings the release needs"):
 #   vars.EKKLESIA_RELEASE_APP_ID     the release App's numeric ID, by which `plan` and `record` find
@@ -115,6 +118,11 @@ on:
         type: boolean
       evidence_sha256:
         description: Staging evidence, when running again after packages were staged (the last SHA-256 the earlier run's summary states for it)
+        required: false
+        default: ""
+        type: string
+      restage:
+        description: Restage (optional; only packages this release staged whose submission you rejected on npm, comma-separated, such as @ekklesia/ui)
         required: false
         default: ""
         type: string
@@ -356,11 +364,16 @@ jobs:
       # release commit, before it sends anything. It stages only what is neither published nor
       # already staged, never replaces a package, and stages nothing from a run whose commit is not
       # the release's base. Nothing is public after this step.
+      # A package the earlier evidence records as staged is staged again only when the maintainer
+      # rejected its submission on npm and names it in the restage input (§9). The tool refuses a
+      # name that is not a package of the train or that the evidence does not record as staged, and
+      # npm refuses while it still holds the submission.
       - name: Stage the packages
         env:
           NPM_STAGE_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
           NPM_CLI: ${{ steps.npm.outputs.npm_cli }}
           RESTORED_EVIDENCE_SHA256: ${{ steps.restore.outputs.sha256 }}
+          RESTAGE: ${{ inputs.restage }}
         run: |
           train=(
             --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)"
@@ -375,8 +388,10 @@ jobs:
           if [ -f staging-evidence.json ]; then
             earlier=(--evidence staging-evidence.json --evidence-sha256 "$RESTORED_EVIDENCE_SHA256")
           fi
+          again=()
+          if [ -n "$RESTAGE" ]; then again=(--restage "$RESTAGE"); fi
           node scripts/publish-package-train.ts stage "${train[@]}" "${auth[@]}" "${earlier[@]}" \
-            --base "$RELEASE_BASE" --npm-cli "$NPM_CLI" --out staging-evidence.json
+            "${again[@]}" --base "$RELEASE_BASE" --npm-cli "$NPM_CLI" --out staging-evidence.json
 
       # Whatever staging did, what it staged is kept before anything else can fail.
       - name: Keep the staging evidence
@@ -557,6 +572,9 @@ jobs:
       attestations: write
     outputs:
       authorization_sha256: ${{ steps.authorized.outputs.authorization_sha256 }}
+      # The release manifest the authorization signed: this run's own, or the kept one of an earlier
+      # run of the version, which finalize publishes instead (ADR 0108 §20).
+      authorized_manifest_sha256: ${{ steps.earlier.outputs.manifest_sha256 }}
     env:
       TRAIN_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -608,7 +626,9 @@ jobs:
           --provenance-record release-verified/provenance-record.json
 
       # The copy beyond Write's reach first, then GitHub's attestation store (§20). With the job's own
-      # read token: it signs nothing and writes nothing.
+      # read token: it signs nothing and writes nothing. It writes every file the release will carry
+      # to one directory: this run's own, or, once an earlier run of the version was authorized and
+      # kept, the kept copy's.
       - name: Look for an earlier authorization of this version
         id: earlier
         env:
@@ -621,6 +641,7 @@ jobs:
           --bundle release-authorized/ekklesia-release-authorization.sigstore.json
           --predicate "$RUNNER_TEMP/authorization-predicate.json"
           --subjects "$RUNNER_TEMP/authorization-subjects.txt"
+          --files "$RUNNER_TEMP/release-files"
 
       - name: Sign the release authorization
         id: attest
@@ -649,16 +670,14 @@ jobs:
           assets=()
           while IFS= read -r -d '' file; do
             assets+=(--asset "$file")
-          done < <(find release-prepared/package-train -mindepth 2 -maxdepth 2 -type f -print0 | sort -z)
+          done < <(find "$RUNNER_TEMP/release-files" -mindepth 1 -maxdepth 1 -type f \
+            ! -name ekklesia-release-manifest.json -print0 | sort -z)
           node deploy/scripts/release-authorization.mjs verify \
             --verifier "$RUNNER_TEMP/verifier.tar.gz" --trust-state "$RUNNER_TEMP/sigstore-trust" \
             --repository "$GITHUB_REPOSITORY" --version "$TRAIN_VERSION" \
-            --manifest release-prepared/ekklesia-release-manifest.json \
+            --manifest "$RUNNER_TEMP/release-files/ekklesia-release-manifest.json" \
             --bundle release-authorized/ekklesia-release-authorization.sigstore.json \
-            "${assets[@]}" \
-            --asset release-staged/staging-evidence.json \
-            --asset release-verified/publication-record.json \
-            --asset release-verified/provenance-record.json
+            "${assets[@]}"
 
       - name: Hand the authorization on
         id: authorized
@@ -680,7 +699,7 @@ jobs:
         run: |
           echo "The release was not authorized by this attempt. Nothing was overwritten or deleted."
           echo "Re-run this run's failed jobs: it hands on any authorization this run already signed."
-          echo "Once one is signed, a new run of the version is refused (one authorization per version)."
+          echo "Once one is signed, it is the version's only one: a new run publishes it only once finalize kept it."
           echo "See docs/development/releases.md, 'When a release fails' and 'One authorization per version'."
 
   finalize:
@@ -747,6 +766,7 @@ jobs:
           PUBLICATION_RECORD_SHA256: ${{ needs.verify.outputs.publication_record_sha256 }}
           PROVENANCE_RECORD_SHA256: ${{ needs.verify.outputs.provenance_record_sha256 }}
           AUTHORIZATION_SHA256: ${{ needs.authorize.outputs.authorization_sha256 }}
+          AUTHORIZED_MANIFEST_SHA256: ${{ needs.authorize.outputs.authorized_manifest_sha256 }}
         run: >-
           node scripts/release.ts artifacts
           --staging-evidence release-staged/staging-evidence.json
@@ -843,7 +863,7 @@ jobs:
         if: failure()
         run: |
           echo "The release did not finish. Nothing was overwritten or deleted."
-          echo "This run's release is authorized: re-run its failed jobs. A new run of the version is refused."
+          echo "This run's release is authorized: re-run its failed jobs. Once kept, a new run publishes the kept release."
           echo "See docs/development/releases.md, 'When a release fails' and 'One authorization per version'."
 
   abandon:
