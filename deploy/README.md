@@ -792,11 +792,14 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   connection through the tunnel ends. It never touches Cloudflare: your tunnel and its routes remain
   in your account, to delete or rotate there.
 - **A backup share is unmounted,** and its unit and empty mount point removed, before the instance's
-  directories are: nothing on the share is touched. It stops, unmounting nothing, if the recorded
+  directories are: nothing on the share is touched. It refuses, unmounting nothing, if the recorded
   unit is not one the installation wrote, if systemd loads it from elsewhere or adds drop-ins to it,
-  or if something other than the share is mounted on top of the mount point; and it stops if the
-  share can't be unmounted. Whenever it stops, the report's reading of the share's transport is
-  voided.
+  if something other than the share is mounted on top of the mount point, or if the unmounted mount
+  point holds files. **It checks this first, before it asks for the name,** so such a refusal leaves
+  the database, every Docker resource and the tunnel as they were; and again just before it
+  unmounts. It stops if the share can't be unmounted. Whenever it refuses or stops, the report's
+  reading of the share's transport is voided, and the voided reading is in the report before the
+  unit is stopped.
 - It keeps the image. Remove it with `docker image rm` once nothing uses it.
 - It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
   could let two runs both believe they hold it.

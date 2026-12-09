@@ -8616,6 +8616,41 @@ check_owned_backup_mount() {
     refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, ${unit} was not stopped, and nothing more was removed. Unmount it, then try again."
 }
 
+# check_backup_mount_removable <unit> <consequence>: what remove_backup_mount would refuse, refused
+# now, changing nothing on the host: a unit that is not this installation's, one systemd loads from
+# elsewhere or with drop-ins, a mount point's path through a link, something mounted there that the
+# unit did not mount, or files left in it. <consequence> ends each refusal, saying what was not done.
+# discard runs it before it removes anything, so a refusal leaves the database and every Docker
+# resource as they were; remove_backup_mount checks again just before it unmounts.
+check_backup_mount_removable() {
+  local unit="$1" consequence="$2" point
+  point="$(backup_mount_point)"
+  case "$(backup_unit_state "$unit")" in
+  ours)
+    check_owned_backup_mount "$unit"
+    return 0
+    ;;
+  foreign)
+    refuse_backup_destination "${unit} is not a unit this installation wrote; it was left as it is, and ${consequence}"
+    ;;
+  esac
+  [[ -z "$(backup_mount_line)" ]] ||
+    refuse_backup_destination "something is mounted at ${point} that this installation's unit did not mount; it was left mounted, and ${consequence}"
+  [[ ! -d "$point" || -L "$point" || -z "$(ls -A -- "$point")" ]] ||
+    refuse_backup_destination "${point} holds files while nothing is mounted there; it was left as it is, and ${consequence}"
+}
+
+# discard_backup_unit: the backup mount unit discard removes at its end, if any: the recorded one, or
+# one this installation wrote but never recorded (an interrupted run). A unit that is not this
+# installation's, with no destination recorded, is left as it is.
+discard_backup_unit() {
+  if [[ -n "$(recorded_backup unit)" ]]; then
+    recorded_backup unit
+  elif command -v systemd-escape >/dev/null 2>&1 && [[ "$(backup_unit_state "$(backup_mount_unit)")" == ours ]]; then
+    backup_mount_unit
+  fi
+}
+
 # remove_backup_mount <unit>: stops and removes this installation's unit, and the empty mount point.
 # Nothing on the share is touched: it is unmounted first, and the mount point is only ever removed
 # empty. A unit that is not this installation's is never stopped or removed.
@@ -8624,8 +8659,10 @@ remove_backup_mount() {
   case "$(backup_unit_state "$unit")" in
   ours)
     check_owned_backup_mount "$unit"
-    # From here, the report holds no reading of a mount that is going.
+    # From here, the report holds no reading of a mount that is going: published before the unit
+    # stops, as before a restart, so an interruption never leaves the earlier reading in it.
     rm -f -- "$(backup_transport_file)"
+    write_backup_report
     timeout "$BACKUP_MOUNT_SECONDS" systemctl disable --now --quiet "$unit" ||
       refuse_backup_destination "the backup share's mount (${unit}) could not be stopped; nothing more was removed."
     rm -f -- "${systemd_directory:?}/${unit:?}"
@@ -9280,7 +9317,7 @@ release_account_fence() {
 }
 
 command_discard() {
-  local typed="${confirm_name:-}" resources remaining started directory discarded_tunnel=0
+  local typed="${confirm_name:-}" resources remaining started directory discarded_tunnel=0 backup_unit
   require_root
   take_lock
   set_installation_id "$(installation_id)"
@@ -9303,6 +9340,11 @@ command_discard() {
   refuse_foreign_directories
   # Every resource must carry this installation's id, the image included (it is kept, not removed).
   refuse_foreign_resources
+  # The backup share's mount goes at the end, but is checked now: one discard would refuse to stop or
+  # remove refuses the discard before anything is closed or removed (it is checked again just before
+  # it is unmounted).
+  backup_unit="$(discard_backup_unit)"
+  [[ -z "$backup_unit" ]] || check_backup_mount_removable "$backup_unit" "nothing was removed."
   if [[ -z "$typed" ]]; then
     [[ -t "$operator_input" ]] || die "discarding needs the instance's name typed: --confirm ${instance}, or a terminal."
     read -r -u "$operator_input" -p "This removes instance ${instance}'s containers, volumes, configuration and state. Type its name to confirm: " typed
@@ -9364,14 +9406,10 @@ command_discard() {
   resources="$(list_project_resources)"
   remaining="$(printf '%s\n' "$resources" | grep -v -e '^image ' -e '^$' || true)"
   [[ -z "$remaining" ]] || die "some of project ${project}'s Docker resources could not be removed; run discard again."
-  # The backup share's mount goes first, so nothing removed below is ever on the share.
-  # A unit this installation did not write is never removed: with a destination recorded, it stops
-  # the discard; without one, it is left as it is.
-  if [[ -n "$(recorded_backup unit)" ]]; then
-    remove_backup_mount "$(recorded_backup unit)"
-  elif command -v systemd-escape >/dev/null 2>&1 && [[ "$(backup_unit_state "$(backup_mount_unit)")" == ours ]]; then
-    remove_backup_mount "$(backup_mount_unit)"
-  fi
+  # The backup share's mount goes before the directories, so nothing removed below is ever on the
+  # share. A unit this installation did not write is never removed: with a destination recorded, it
+  # stopped the discard above; without one, it is left as it is.
+  [[ -z "$backup_unit" ]] || remove_backup_mount "$backup_unit"
   for directory in "$(routing_endpoint_directory)" "${state_root}/.routing/.${instance}.installing" \
     "$state_directory" "${state_root}/.${instance}.installing" \
     "${etc_root}/.${instance}.installing" "$etc_directory"; do
