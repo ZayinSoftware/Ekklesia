@@ -616,7 +616,7 @@ release that turns out wrong is fixed in the next version. A published release t
 its version is resolved like any other version that cannot be completed. Record it `abandoned` or
 `withdrawn` as npm shows; there is no draft left to remove, so skip step 5. Every run checks that its
 release still does not finish it, and refuses the record while that cannot be checked. If its release
-authorization was signed, it is never withdrawn, and no procedure resolves it yet (#ISSUE): releases
+authorization was signed, it is never withdrawn, and no procedure resolves it yet ([#191](https://github.com/ZayinSoftware/Ekklesia/issues/191)): releases
 stay stopped until one does.
 
 ### An authorized release that is gone
