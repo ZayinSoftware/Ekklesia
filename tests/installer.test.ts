@@ -762,10 +762,13 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(modules).not.toMatch(/grep[^\n]*\$\{?(id|entry|pin)\b/u);
     expect(code).not.toMatch(/sed -n "s\/\^package=\$\{id\}/u);
     expect(modules).toContain('if [[ "${recorded_ids[$index]}" == "$1" ]]; then');
-    // Module storage is listed only through a listing whose failure is a refusal, never "empty".
+    // Module storage is listed only through a listing whose failure is a refusal, never "empty"; so
+    // is the keys repository on the backup share, which discard reads (keys_repository_snapshots).
     const listings = code.split("\n").filter((line) => line.includes("-mindepth 1 -maxdepth 1"));
     expect(listings.map((line) => line.trim())).toEqual([
       "find \"$storage\" -mindepth 1 -maxdepth 1 -printf '%f\\n'",
+      'found="$(find "$directory" -mindepth 1 -maxdepth 1 -name "$part" -print 2>/dev/null)" || return 1',
+      'found="$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1',
     ]);
     expect(code).toContain('[[ -d "$storage" && ! -L "$storage" ]] || return 1');
     for (const call of code

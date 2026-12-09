@@ -787,6 +787,10 @@ each only when it matches its check code. A key an interrupted run already added
 recorded, never added again. Nothing confirmed is ever replaced, so no repository is left with a
 recovery key that your records don't hold. If you no longer have the records of an interrupted run,
 don't remove anything: replacing recovery keys is attended maintenance that comes with a later slice.
+The keys repository's identifiers are kept together, with the signing key's digest, or not at all: a
+run interrupted before they were kept writes the keys repository again. A run interrupted after it
+wrote the final record, before it removed `recovery.pending`, is finished by the next install run,
+which needs no value: it checks that the record matches the progress file, then removes it.
 
 **Afterwards.** Every install run verifies that R and R′ are still in their repositories, that the
 keys repository's key and the signing key's backup are on the share, and that the signing key is the
@@ -911,8 +915,8 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   the one an upgrade starts from, and is never discarded.
 - It refuses, too, once the instance has a backup (ADR 0102 §5): a snapshot in its data or anchors
   repository, or its audit signing key backed up in its keys repository. When that can't be
-  established, because the share isn't mounted with encryption or the backup service doesn't answer,
-  it refuses as well. It decides this first, before anything is held or removed.
+  established, because the share isn't mounted with encryption, the backup service doesn't answer,
+  or the keys repository's files on the share can't be read, it refuses as well. It decides this first, before anything is held or removed.
 - It also refuses when that can't be established, for example:
   - the database volume exists but PostgreSQL won't start;
   - migrations have run but one of the Account or owner tables is missing;

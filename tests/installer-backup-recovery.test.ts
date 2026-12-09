@@ -54,6 +54,20 @@ const RECOVERY = "act_backup_recovery && verify_backup_recovery && echo RECOVERY
 /** Enter, then record 1's values from each copy; Enter, then record 2's, the same way. */
 const CONFIRMED = ["", R, R2, R, R2, "", KEYS_PASSWORD, K, KEYS_PASSWORD, K];
 
+/** <function> as it is, then the run killed, as an interruption would end it. */
+function killAfter(name: string): string {
+  return [
+    `eval "original_$(declare -f ${name})"`,
+    `${name}() { original_${name} "$@"; kill -KILL "$$" "$BASHPID"; }`,
+  ].join("\n");
+}
+
+/** The recovery record written, then the run killed before anything more. */
+const killAfterRecord = [
+  'eval "original_$(declare -f write_file)"',
+  'write_file() { original_write_file "$@"; [[ "$1" != "$(backup_recovery_file)" ]] || kill -KILL "$$" "$BASHPID"; }',
+].join("\n");
+
 async function prepared(): Promise<Installation> {
   const installation = await Installation.create();
   await installation.recordDestination();
@@ -313,6 +327,75 @@ describe("the recovery keys and records", () => {
     expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
   });
 
+  it("writes the keys repository again when interrupted before keeping all it made, never sealing a record without the signing key's digest", async () => {
+    const installation = await prepared();
+    // Killed right after the keys repository was written, before its identifiers were kept.
+    const killed = await installation.run(`${killAfter("keys_repository_write")}\n${RECOVERY}`, {
+      typed: CONFIRMED,
+      values: VALUES,
+    });
+    expect(killed.code).not.toBe(0);
+    const pending = (await installation.read("etc/backup/recovery.pending")) ?? "";
+    expect(pending).toMatch(/^anchors-key=[0-9a-f]{64}$/mu);
+    expect(pending).not.toMatch(/^(keys-repository|keys-key|snapshot|signing-key)=/mu);
+    expect(await installation.exists("etc/backup/recovery")).toBe(false);
+    // As a run that kept the snapshot alone would leave it: still not finished.
+    await writeFile(
+      path.join(installation.work, "etc", "backup", "recovery.pending"),
+      `${pending}snapshot=${"d".repeat(64)}\n`,
+    );
+    const resumed = await installation.run(RECOVERY, {
+      typed: [KEYS_PASSWORD, K],
+      values: ["NEVERUSED"],
+    });
+    expect(resumed.code, resumed.output).toBe(0);
+    expect(resumed.output).toContain("RECOVERY-VERIFIED");
+    const digest = (await installation.run('file_digest "$(signing_key_file)"')).output.trim();
+    const recorded = (await installation.read("etc/backup/recovery")) ?? "";
+    expect(recorded).toContain(`\nsigning-key=${digest}\n`);
+    expect(recorded).not.toContain(`snapshot=${"d".repeat(64)}`);
+    expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
+    expect(await keyHashes(installation, "church-server-keys")).toEqual([sha256(K)]);
+  });
+
+  it("finishes a run interrupted after it wrote the record, asking for nothing", async () => {
+    const installation = await prepared();
+    // Killed right after the record was written, before the progress file was removed.
+    const killed = await installation.run(`${killAfterRecord}\n${RECOVERY}`, {
+      typed: CONFIRMED,
+      values: VALUES,
+    });
+    expect(killed.code).not.toBe(0);
+    const recorded = await installation.read("etc/backup/recovery");
+    expect(recorded).toMatch(/\nsigning-key=sha256:[0-9a-f]{64}\n$/u);
+    expect(await installation.exists("etc/backup/recovery.pending")).toBe(true);
+    expect(
+      (await installation.run("verify_backup_recovery || echo NOT-VERIFIED")).output,
+    ).toContain("NOT-VERIFIED");
+    expect((await installation.run("backup_recovery_status")).output).toContain(
+      "INTERRUPTED after the record was written; the next install run finishes it",
+    );
+
+    // A progress file that disagrees with the record: nothing is changed.
+    const pendingFile = path.join(installation.work, "etc", "backup", "recovery.pending");
+    const pending = (await installation.read("etc/backup/recovery.pending")) ?? "";
+    await writeFile(pendingFile, pending.replace(/^snapshot=.*$/mu, `snapshot=${"e".repeat(64)}`));
+    const disagreeing = await installation.run(RECOVERY);
+    expect(disagreeing.code).not.toBe(0);
+    expect(disagreeing.output).toContain("disagree; nothing was changed");
+    expect(await installation.exists("etc/backup/recovery.pending")).toBe(true);
+    await writeFile(pendingFile, pending);
+
+    // Without a terminal: it needs no value.
+    const finished = await installation.run(RECOVERY);
+    expect(finished.code, finished.output).toBe(0);
+    expect(finished.output).toContain("it is finished now");
+    expect(finished.output).toContain("RECOVERY-VERIFIED");
+    expect(await installation.read("etc/backup/recovery")).toBe(recorded);
+    expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
+    expect(await installation.read("values-used")).toBe("4\n");
+  });
+
   it("records R already in its repository instead of adding it twice", async () => {
     const installation = await prepared();
     // Interrupted after R was added, before its identifier was kept.
@@ -441,6 +524,52 @@ describe("discard, once there is a backup (ADR 0102 §5)", () => {
     expect(unsealed.output).toContain(
       "the backup share is not-encrypted, so whether instance main has a backup cannot be established",
     );
+  });
+
+  it("refuses when the keys repository's files can't be read, before any record is kept", async () => {
+    const installation = await prepared();
+    const refuse = "refuse_discard_with_backups && echo MAY-DISCARD";
+    // No keys repository: established by its parent's listing.
+    expect((await installation.run(refuse)).output).toContain("MAY-DISCARD");
+    // A listing of the share that fails (an I/O or permission error) is never read as nothing there.
+    const failing = (pattern: string) =>
+      `find() { [[ "$1" != ${pattern} ]] || return 1; command find "$@"; }\n${refuse}`;
+    const unread = await installation.run(failing("*/ekklesia-backups"));
+    expect(unread.code).not.toBe(0);
+    expect(unread.output).toContain(
+      "whether the keys repository holds the audit signing key's backup cannot be established",
+    );
+
+    // Killed after the signing key was backed up, before anything of it was kept on the host.
+    await installation.run(`${killAfter("keys_repository_write")}\n${RECOVERY}`, {
+      typed: CONFIRMED,
+      values: VALUES,
+    });
+    expect(await installation.exists("etc/backup/recovery")).toBe(false);
+    expect(await installation.read("etc/backup/recovery.pending")).not.toContain("snapshot=");
+    const shown = await installation.run(refuse);
+    expect(shown.code).not.toBe(0);
+    expect(shown.output).toContain("audit signing key is backed up in its keys repository");
+    for (const pattern of ["*/church-server-keys*", "*/snapshots"]) {
+      const result = await installation.run(failing(pattern));
+      expect(result.code, pattern).not.toBe(0);
+      expect(result.output, pattern).toContain(
+        "whether the keys repository holds the audit signing key's backup cannot be established",
+      );
+    }
+    // Something there that is not a plain directory.
+    const snapshots = path.join(
+      installation.work,
+      SHARE_DIRECTORY,
+      "church-server-keys",
+      "ekklesia",
+      "snapshots",
+    );
+    await rm(snapshots, { recursive: true });
+    await writeFile(snapshots, "");
+    const odd = await installation.run(refuse);
+    expect(odd.code).not.toBe(0);
+    expect(odd.output).toContain("cannot be established");
   });
 
   it("never asks about backups an installation without repositories can't have", async () => {

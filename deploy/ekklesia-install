@@ -9598,7 +9598,66 @@ set_keys_rest_user() {
     die "the backup service did not start with the keys repository's REST user."
 }
 
-recovery_progress_add() { printf '%s=%s\n' "$1" "$2" >>"$(backup_recovery_progress_file)"; }
+# recovery_progress_add <field> <value> [<field> <value>...]: the progress file written again whole,
+# with those fields in place of any earlier values, through write_file: an interruption leaves it as
+# it was or with every one of them, never with some.
+recovery_progress_add() {
+  local file content
+  file="$(backup_recovery_progress_file)"
+  content="$(cat -- "$file")"
+  while (($# >= 2)); do
+    content="$(printf '%s\n' "$content" | FIELD="$1" awk -F= '$1 != ENVIRON["FIELD"]')"$'\n'"$1=$2"
+    shift 2
+  done
+  printf '%s\n' "$content" | write_file "$file" 600 root:root
+}
+
+# The recovery record's fields, as the progress file collects them and the record keeps them.
+readonly RECOVERY_RECORD_FIELDS=(made data-key anchors-key keys-repository keys-key snapshot signing-key)
+
+# recovery_field_valid <field> <value>: the date it was made, the signing key's digest, or an
+# identifier of 64 hex digits.
+recovery_field_valid() {
+  case "$1" in
+  made) [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ;;
+  signing-key) [[ "$2" =~ ^sha256:[0-9a-f]{64}$ ]] ;;
+  *) [[ "$2" =~ ^[0-9a-f]{64}$ ]] ;;
+  esac
+}
+
+# keys_repository_written: whether the progress file holds everything of the keys repository's write
+# (its repository, K's key, the signing key's snapshot and the digest of what was backed up). Short of
+# all four, the write is done again.
+keys_repository_written() {
+  local field
+  for field in keys-repository keys-key snapshot signing-key; do
+    recovery_field_valid "$field" "$(recovery_progress "$field")" || return 1
+  done
+}
+
+# recovery_record_whole <file>: every field of the record there, and valid.
+recovery_record_whole() {
+  local field
+  for field in "${RECOVERY_RECORD_FIELDS[@]}"; do
+    recovery_field_valid "$field" "$(marker_get "$1" "$field")" || return 1
+  done
+}
+
+# finish_recovery_record: a run that wrote the record was interrupted before it removed the progress
+# file. The record was written whole (write_file), from that progress file: once each field matches
+# it, the progress file goes, and the record stands.
+finish_recovery_record() {
+  local field
+  recovery_record_whole "$(backup_recovery_file)" ||
+    die "the recovery record ($(backup_recovery_file)) is incomplete; nothing was changed. See deploy/README.md (Recovery keys and records)."
+  for field in "${RECOVERY_RECORD_FIELDS[@]}"; do
+    [[ "$(recorded_recovery "$field")" == "$(recovery_progress "$field")" ]] ||
+      die "the recovery record and an interrupted run's progress ($(backup_recovery_progress_file)) disagree; nothing was changed. See deploy/README.md (Recovery keys and records)."
+  done
+  rm -f -- "$(backup_recovery_progress_file)"
+  write_backup_report
+  say "    An earlier run wrote the recovery record and was interrupted before it finished; it is finished now."
+}
 
 inputs_backup_recovery() {
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
@@ -9610,8 +9669,12 @@ inputs_backup_recovery() {
 }
 
 act_backup_recovery() {
-  local made data anchors password key id output
+  local made data anchors password key id output digest field keys_repository keys_key snapshot
   [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
+  if [[ -f "$(backup_recovery_file)" && -f "$(backup_recovery_progress_file)" ]]; then
+    finish_recovery_record
+    return 0
+  fi
   if [[ -f "$(backup_recovery_file)" ]]; then
     [[ "$(file_digest "$(signing_key_file)")" == "$(recorded_recovery signing-key)" ]] ||
       die "the audit signing key is not the one backed up in the keys repository. Its replacement is backed up with the record's keys credentials (key rotation, a later slice); nothing was changed."
@@ -9645,7 +9708,7 @@ act_backup_recovery() {
       "What it did not finish needs values from them, typed here; nothing confirmed is replaced."
     [[ -n "$(recovery_progress data-key)" ]] || data="$(typed_value "R (record 1)" "$(recovery_progress data-check)")"
     [[ -n "$(recovery_progress anchors-key)" ]] || anchors="$(typed_value "R′ (record 1)" "$(recovery_progress anchors-check)")"
-    if [[ -z "$(recovery_progress snapshot)" ]]; then
+    if ! keys_repository_written; then
       password="$(typed_value "the keys REST password (record 2)" "$(recovery_progress password-check)")"
       key="$(typed_value "K (record 2)" "$(recovery_progress key-check)")"
     fi
@@ -9661,23 +9724,31 @@ act_backup_recovery() {
       die "R′ could not be added to the anchors repository; run the installer again at a terminal."
     recovery_progress_add anchors-key "$id"
   fi
-  if [[ -z "$(recovery_progress snapshot)" ]]; then
+  if ! keys_repository_written; then
     set_keys_rest_user "$password"
+    # The digest of what is backed up, taken before it is read: kept with the snapshot that holds it.
+    digest="$(file_digest "$(signing_key_file)")"
     output="$(keys_repository_write "$password" "$key")" ||
       die "the keys repository could not be written$([[ "$output" == refused* ]] && printf ' (a keys repository is there that K does not open)'); run the installer again at a terminal."
-    [[ "$output" =~ (^|$'\n')repository\ ([0-9a-f]{64}) ]] && recovery_progress_add keys-repository "${BASH_REMATCH[2]}"
-    [[ "$output" =~ (^|$'\n')key\ ([0-9a-f]{64}) ]] && recovery_progress_add keys-key "${BASH_REMATCH[2]}"
-    [[ "$output" =~ (^|$'\n')snapshot\ ([0-9a-f]{64}) ]] && recovery_progress_add snapshot "${BASH_REMATCH[2]}" ||
+    [[ "$output" =~ (^|$'\n')repository\ ([0-9a-f]{64}) ]] && keys_repository="${BASH_REMATCH[2]}" &&
+      [[ "$output" =~ (^|$'\n')key\ ([0-9a-f]{64}) ]] && keys_key="${BASH_REMATCH[2]}" &&
+      [[ "$output" =~ (^|$'\n')snapshot\ ([0-9a-f]{64}) ]] && snapshot="${BASH_REMATCH[2]}" &&
+      [[ "$(file_digest "$(signing_key_file)")" == "$digest" ]] ||
       die "the signing key's backup in the keys repository could not be confirmed; run the installer again at a terminal."
-    recovery_progress_add signing-key "$(file_digest "$(signing_key_file)")"
+    # All four at once: a run interrupted before this writes the keys repository again.
+    recovery_progress_add keys-repository "$keys_repository" keys-key "$keys_key" snapshot "$snapshot" \
+      signing-key "$digest"
   fi
   unset data anchors password key
   exec {recovery_terminal}>&-
+  recovery_record_whole "$(backup_recovery_progress_file)" ||
+    die "the recovery keys' progress ($(backup_recovery_progress_file)) is incomplete, so no record was written; run the installer again at a terminal."
   {
-    for field in made data-key anchors-key keys-repository keys-key snapshot signing-key; do
+    for field in "${RECOVERY_RECORD_FIELDS[@]}"; do
       printf '%s=%s\n' "$field" "$(recovery_progress "$field")"
     done
   } | write_file "$(backup_recovery_file)" 600 root:root
+  # An interruption here leaves both files: the next run finishes it (finish_recovery_record).
   rm -f -- "$(backup_recovery_progress_file)"
   write_backup_report
   say "    The recovery keys are in their repositories and the signing key is backed up. Keep the records' copies apart, off this host."
@@ -9713,7 +9784,9 @@ backup_recovery_status() {
   local repository id named own
   local -a ids
   [[ -f "$(backup_repositories_file)" ]] || return 0
-  if [[ -f "$(backup_recovery_progress_file)" ]]; then
+  if [[ -f "$(backup_recovery_progress_file)" && -f "$(backup_recovery_file)" ]]; then
+    say "  recovery            INTERRUPTED after the record was written; the next install run finishes it"
+  elif [[ -f "$(backup_recovery_progress_file)" ]]; then
     say "  recovery            INTERRUPTED after the records of $(recovery_progress made) were confirmed; run the installer at a terminal"
   elif [[ ! -f "$(backup_recovery_file)" ]]; then
     say "  recovery            PENDING: the recovery keys and records need a run of the installer at a terminal"
@@ -9744,10 +9817,27 @@ repository_unattended_key() {
     tr '{' '\n' | sed -n 's/^"current":true,"id":"\([0-9a-f]\{64\}\)".*/\1/p'
 }
 
+# keys_repository_snapshots: `none` when the keys repository holds no snapshot, `some` when it does.
+# Read from the share, one directory at a time down to its snapshots, each listing checked: a part
+# that is missing is established by its parent's listing, and a listing that fails, or a part that
+# is not a plain directory, makes it fail, never read as none.
+keys_repository_snapshots() {
+  local directory part found
+  directory="$(backup_data_directory)"
+  for part in "$(backup_computer)-keys" ekklesia snapshots; do
+    found="$(find "$directory" -mindepth 1 -maxdepth 1 -name "$part" -print 2>/dev/null)" || return 1
+    [[ -n "$found" ]] || { printf 'none'; return 0; }
+    [[ "$found" == "${directory}/${part}" && -d "$found" && ! -L "$found" ]] || return 1
+    directory="$found"
+  done
+  found="$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1
+  if [[ -z "$found" ]]; then printf 'none'; else printf 'some'; fi
+}
+
 # refuse_discard_with_backups: discard refuses once the instance has a backup (ADR 0102 §5): any snapshot
 # in any of its repositories. It refuses, too, when that can't be established.
 refuse_discard_with_backups() {
-  local repository listed transport
+  local repository listed transport keys
   [[ -f "$(backup_repositories_file)" ]] || return 0
   transport="$(check_backup_transport)"
   [[ "$transport" == encrypted ]] ||
@@ -9758,7 +9848,13 @@ refuse_discard_with_backups() {
     [[ "$listed" =~ ^\[[[:space:]]*\][[:space:]]*$ ]] ||
       die "instance ${instance} has backups in its ${repository} repository. It is never discarded (ADR 0102 §5)."
   done
-  [[ -z "$(find "$(keys_repository_directory)/snapshots" -type f 2>/dev/null | head -n 1)" && ! -f "$(backup_recovery_file)" ]] ||
+  # The keys repository can't be opened unattended: the record, an interrupted run's progress, and
+  # its files on the share say whether it holds the signing key.
+  [[ ! -f "$(backup_recovery_file)" && -z "$(recovery_progress snapshot)" ]] ||
+    die "instance ${instance}'s audit signing key is backed up in its keys repository. It is never discarded (ADR 0102 §5)."
+  keys="$(keys_repository_snapshots)" ||
+    die "whether the keys repository holds the audit signing key's backup cannot be established (its files on the share could not be read); nothing was removed."
+  [[ "$keys" == none ]] ||
     die "instance ${instance}'s audit signing key is backed up in its keys repository. It is never discarded (ADR 0102 §5)."
 }
 
