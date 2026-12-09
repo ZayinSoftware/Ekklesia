@@ -8,13 +8,21 @@
 // the module-ranges gate and the release workflow all use it.
 //
 //   node release-authorization.mjs acquire <archive>
+//   node release-authorization.mjs ensure <directory> [<CA file>]
 //   node release-authorization.mjs verify --verifier <archive> --trust-state <directory>
 //     --repository <owner>/<repository> --version <version> --manifest <file> --bundle <file>
 //     [--asset <file>]...
+//   node release-authorization.mjs release --verifier <archive> --trust-state <directory>
+//     --repository <owner>/<repository> --version <version> --out <directory> [--ca <CA file>]
+//     [--asset <name>]...
 //
-// `acquire` downloads the pinned GitHub CLI's release archive for this machine and keeps it only if
-// its SHA-256 is the pinned one. `verify` checks the archive against its pin again, unpacks it into a
-// private directory, and runs `gh attestation verify` with `--bundle`, so no GitHub sign-in is used:
+// `acquire` downloads the pinned GitHub CLI's release archive for this machine to <archive>, kept only
+// if its SHA-256 is the pinned one; the release workflow runs it. `ensure` keeps that archive in
+// <directory> for an installer: the one there when its SHA-256 is the pinned one, or else one it
+// downloads, kept only if it is. `release` reads the published release from GitHub's fixed origins
+// (github-release.mjs), downloads its manifest, its bundle and each named asset into <out>, and then
+// verifies them as `verify` does. `verify` checks the archive against its pin again, unpacks it into
+// a private directory, and runs `gh attestation verify` with `--bundle`, so no GitHub sign-in is used:
 //
 //   - gh verifies the bundle against Sigstore's public-good trust root: the certificate chain, its
 //     certificate timestamp, the transparency log entry and its time, and the statement's signature;
@@ -32,11 +40,16 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { downloadReleaseAsset, GitHubReleaseError } from "./github-release.mjs";
+import {
+  downloadReleaseAsset,
+  GitHubReleaseError,
+  readRelease,
+  saveReleaseAsset,
+} from "./github-release.mjs";
 
 export const AUTHORIZATION_PREDICATE_TYPE =
   "https://github.com/ZayinSoftware/Ekklesia/release-authorization/v1";
@@ -52,9 +65,17 @@ export const PUBLIC_GOOD_ORGANIZATION = "sigstore.dev";
 /** The one host the verifier may reach: Sigstore's TUF repository (ADR 0108 §11). */
 export const SIGSTORE_TUF_HOST = "tuf-repo-cdn.sigstore.dev";
 export const RELEASE_MANIFEST_FORMAT = 1;
+/**
+ * The release assets every authorized release carries, Core's and each first-party module's alike:
+ * its release manifest, and the Sigstore bundle of its release authorization.
+ */
+export const RELEASE_MANIFEST_NAME = "ekklesia-release-manifest.json";
+export const AUTHORIZATION_BUNDLE_NAME = "ekklesia-release-authorization.sigstore.json";
 export const LIMITS = Object.freeze({
   manifestBytes: 1024 * 1024,
   bundleBytes: 1024 * 1024,
+  /** Any other asset a caller uses: a Module Package's compressed limit, the largest of them. */
+  assetBytes: 256 * 1024 * 1024,
   verifierOutputBytes: 4 * 1024 * 1024,
   verifierArchiveBytes: 64 * 1024 * 1024,
   verifierMs: 120_000,
@@ -841,6 +862,123 @@ export async function acquireVerifier(out, { ca } = {}) {
   return archive;
 }
 
+const RELEASE_READ_CODES = Object.freeze({
+  NOT_FOUND: "ASSET_MISSING",
+});
+
+/**
+ * Reads release v<version> of `repository` from GitHub's fixed origins, downloads its manifest, its
+ * bundle and each asset named in `assets` into `out` (an empty directory), and verifies its release
+ * authorization with every one of those assets. Each download must have the SHA-256 GitHub's release
+ * lists for it, as well as the one the authorization attests. Returns what the verified release is,
+ * and each named asset's `{ name, sha256 }`.
+ */
+export async function fetchRelease({
+  verifierArchive: archivePath,
+  trustState,
+  repository,
+  version,
+  out,
+  ca,
+  assets = [],
+  deadlineMs,
+}) {
+  signerOf(repository);
+  if (typeof version !== "string" || !VERSION.test(version)) throw new AuthorizationError("USAGE");
+  const reserved = new Set([RELEASE_MANIFEST_NAME, AUTHORIZATION_BUNDLE_NAME]);
+  if (
+    !assets.every(
+      (name) => ASSET_NAME.test(name) && !name.startsWith(".") && !reserved.has(name),
+    ) ||
+    new Set(assets).size !== assets.length
+  ) {
+    throw new AuthorizationError("USAGE");
+  }
+  const tag = `v${version}`;
+  const wanted = [
+    { limit: LIMITS.manifestBytes, name: RELEASE_MANIFEST_NAME },
+    { limit: LIMITS.bundleBytes, name: AUTHORIZATION_BUNDLE_NAME },
+    ...assets.map((name) => ({ limit: LIMITS.assetBytes, name })),
+  ];
+  const refusal = (error) =>
+    error instanceof GitHubReleaseError
+      ? new AuthorizationError(
+          RELEASE_READ_CODES[error.code] ?? error.code,
+          error.asset === undefined ? [] : [`release asset ${error.asset}`],
+        )
+      : new AuthorizationError("FAILED");
+  let listed;
+  try {
+    listed = await readRelease({ ca, deadlineMs, repository, tag, wanted });
+  } catch (error) {
+    throw refusal(error);
+  }
+  const saved = new Map();
+  for (const { limit, name } of wanted) {
+    let file;
+    try {
+      file = await saveReleaseAsset({
+        ca,
+        deadlineMs,
+        file: name,
+        limit,
+        path: path.join(out, name),
+        repository,
+        tag,
+      });
+    } catch (error) {
+      await rm(path.join(out, name), { force: true });
+      const failure = refusal(error);
+      throw failure.problems.length > 0
+        ? failure
+        : new AuthorizationError(failure.code, [`release asset ${name}`]);
+    }
+    if (file.sha256 !== listed.get(name).sha256) {
+      throw new AuthorizationError("ASSET_DIGEST_MISMATCH", [
+        `release asset ${name} is not the file GitHub's release lists`,
+      ]);
+    }
+    saved.set(name, file.sha256);
+  }
+  const verified = await verifyReleaseAuthorization({
+    assets: assets.map((name) => path.join(out, name)),
+    bundlePath: path.join(out, AUTHORIZATION_BUNDLE_NAME),
+    manifestPath: path.join(out, RELEASE_MANIFEST_NAME),
+    repository,
+    trustState,
+    verifierArchive: archivePath,
+    version,
+  });
+  // What was verified is what was downloaded, at GitHub's digest; the caller uses only that.
+  if (verified.assets.some((asset) => saved.get(asset.name) !== asset.sha256)) {
+    throw new AuthorizationError("ASSET_DIGEST_MISMATCH", [
+      "a release asset changed between its download and its verification",
+    ]);
+  }
+  return verified;
+}
+
+/**
+ * This machine's pinned archive in `directory`: the one there when it matches its pin, or else one
+ * downloaded, kept only if it matches. Returns the archive's pin.
+ */
+export async function ensureVerifier(directory, { ca } = {}) {
+  const archive = verifierArchive();
+  if (archive === undefined) throw new AuthorizationError("VERIFIER_UNAVAILABLE");
+  const target = path.join(directory, archive.file);
+  const present = await readBounded(
+    target,
+    LIMITS.verifierArchiveBytes,
+    "VERIFIER_UNAVAILABLE",
+  ).catch(() => undefined);
+  if (present !== undefined && sha256(present) === archive.sha256) return archive;
+  const incoming = path.join(directory, `.${archive.file}.incoming`);
+  await rm(incoming, { force: true });
+  await acquireVerifier(incoming, { ca });
+  await rename(incoming, target);
+  return archive;
+}
+
 // --- The command line -------------------------------------------------------------------------
 
 const VERIFY_OPTIONS = Object.freeze({
@@ -853,13 +991,23 @@ const VERIFY_OPTIONS = Object.freeze({
   "--version": "version",
 });
 
-/** `verify`'s options: each required one exactly once, `--asset` any number of times, nothing else. */
-export function parseVerifyArguments(argv) {
+const RELEASE_OPTIONS = Object.freeze({
+  "--asset": "assets",
+  "--ca": "ca",
+  "--out": "out",
+  "--repository": "repository",
+  "--trust-state": "trustState",
+  "--verifier": "verifierArchive",
+  "--version": "version",
+});
+
+/** Each required option exactly once, `--asset` any number of times, the optional ones at most once. */
+function parseOptions(argv, known, optional = []) {
   const options = { assets: [] };
   for (let index = 0; index < argv.length; index += 2) {
     const flag = argv[index];
     const value = argv[index + 1];
-    const key = Object.hasOwn(VERIFY_OPTIONS, flag) ? VERIFY_OPTIONS[flag] : undefined;
+    const key = Object.hasOwn(known, flag) ? known[flag] : undefined;
     if (key === undefined || value === undefined || value.startsWith("--")) {
       throw new AuthorizationError("USAGE");
     }
@@ -867,10 +1015,65 @@ export function parseVerifyArguments(argv) {
     else if (Object.hasOwn(options, key)) throw new AuthorizationError("USAGE");
     else options[key] = value;
   }
-  for (const key of Object.values(VERIFY_OPTIONS)) {
-    if (key !== "assets" && options[key] === undefined) throw new AuthorizationError("USAGE");
+  for (const key of Object.values(known)) {
+    if (key !== "assets" && !optional.includes(key) && options[key] === undefined) {
+      throw new AuthorizationError("USAGE");
+    }
   }
   return options;
+}
+
+/** `verify`'s options: each required one exactly once, `--asset` any number of times, nothing else. */
+export function parseVerifyArguments(argv) {
+  return parseOptions(argv, VERIFY_OPTIONS);
+}
+
+/** `release`'s options: as `verify`'s, with `--out`, an optional `--ca`, and assets by name. */
+export function parseReleaseArguments(argv) {
+  return parseOptions(argv, RELEASE_OPTIONS, ["ca"]);
+}
+
+/** What a verified release is, as `name=value` lines. */
+function describe(verified) {
+  return [
+    "authorization=verified",
+    `repository=${verified.repository}`,
+    `version=${verified.version}`,
+    `tag=${verified.tag}`,
+    `commit=${verified.commit}`,
+    `base=${verified.base}`,
+    `prerelease=${verified.prerelease}`,
+    `manifest-sha256=${verified.manifestSha256}`,
+    `run=${verified.run.id}/${verified.run.attempt}`,
+    ...(verified.assets ?? []).map((asset) => `asset=${asset.name} ${asset.sha256}`),
+  ].join("\n");
+}
+
+async function readCa(file) {
+  return readBounded(file, LIMITS.manifestBytes, "CA_UNREADABLE");
+}
+
+/**
+ * The command line `main` runs, read without running anything. `acquire <archive>` writes the pinned
+ * archive to that file, as the release workflow gives it; `ensure <directory> [<CA file>]` keeps it in
+ * that directory, as an installer gives it; `verify` and `release` take their options. Anything else
+ * is USAGE. The release workflow's tests read its own invocations with this, so a command it gives
+ * that this file no longer accepts fails before a release does.
+ */
+export function parseCommandLine(argv) {
+  if (argv[0] === "acquire" && argv.length === 2) {
+    return { command: "acquire", archive: argv[1] };
+  }
+  if (argv[0] === "ensure" && (argv.length === 2 || argv.length === 3)) {
+    return { command: "ensure", directory: argv[1], ca: argv[2] };
+  }
+  if (argv[0] === "verify") {
+    return { command: "verify", options: parseVerifyArguments(argv.slice(1)) };
+  }
+  if (argv[0] === "release") {
+    return { command: "release", options: parseReleaseArguments(argv.slice(1)) };
+  }
+  throw new AuthorizationError("USAGE");
 }
 
 async function main(argv) {
@@ -883,32 +1086,26 @@ async function main(argv) {
     return code === "USAGE" ? 64 : 1;
   };
   try {
-    if (argv[0] === "acquire" && argv.length === 2) {
-      const archive = await acquireVerifier(argv[1]);
+    const line = parseCommandLine(argv);
+    if (line.command === "acquire" || line.command === "ensure") {
+      const archive =
+        line.command === "acquire"
+          ? await acquireVerifier(line.archive)
+          : await ensureVerifier(line.directory, {
+              ca: line.ca === undefined ? undefined : await readCa(line.ca),
+            });
       console.log(
         `verifier=gh ${VERIFIER.version}\narchive=${archive.file}\nsha256=${archive.sha256}`,
       );
       return 0;
     }
-    if (argv[0] === "verify") {
-      const verified = await verifyReleaseAuthorization(parseVerifyArguments(argv.slice(1)));
-      console.log(
-        [
-          "authorization=verified",
-          `repository=${verified.repository}`,
-          `version=${verified.version}`,
-          `tag=${verified.tag}`,
-          `commit=${verified.commit}`,
-          `base=${verified.base}`,
-          `prerelease=${verified.prerelease}`,
-          `manifest-sha256=${verified.manifestSha256}`,
-          `run=${verified.run.id}/${verified.run.attempt}`,
-          ...verified.assets.map((asset) => `asset=${asset.name} ${asset.sha256}`),
-        ].join("\n"),
-      );
+    if (line.command === "verify") {
+      console.log(describe(await verifyReleaseAuthorization(line.options)));
       return 0;
     }
-    throw new AuthorizationError("USAGE");
+    const ca = line.options.ca === undefined ? undefined : await readCa(line.options.ca);
+    console.log(describe(await fetchRelease({ ...line.options, ca })));
+    return 0;
   } catch (error) {
     return report(error);
   }

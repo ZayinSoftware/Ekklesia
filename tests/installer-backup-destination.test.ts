@@ -71,7 +71,8 @@ class Installation {
         'is-enabled) [[ -e "$WORK/enabled" ]] ;;',
         'restart) : >"$WORK/mountinfo"; [[ ! -e "$WORK/fake/mount-fails" ]] || exit 1; cat "$WORK/fake/mountline" >"$WORK/mountinfo" ;;',
         'stop) [[ -e "$WORK/fake/stuck" ]] || : >"$WORK/mountinfo" ;;',
-        'disable) [[ ! -e "$WORK/fake/disable-fails" ]] || exit 1; rm -f "$WORK/enabled"; [[ -e "$WORK/fake/stuck" ]] || : >"$WORK/mountinfo" ;;',
+        // The report as it stood when the unit was stopped.
+        'disable) cp "$WORK/state/report/installation-report.json" "$WORK/report-at-disable" 2>/dev/null || true; [[ ! -e "$WORK/fake/disable-fails" ]] || exit 1; rm -f "$WORK/enabled"; [[ -e "$WORK/fake/stuck" ]] || : >"$WORK/mountinfo" ;;',
         // What systemd loads for a unit: the file in its directory, unless the test says another
         // file (an fstab line's generated unit) or drop-ins.
         "show)",
@@ -215,6 +216,22 @@ class Installation {
 }
 
 const UNIT = "systemd/$(backup_mount_unit)";
+/**
+ * `discard` itself, with all it does but the backup mount stubbed: the account fence finds no
+ * Account, and each step that closes or removes anything of the installation (the remote listener,
+ * the tunnel, the database's container, every other Docker resource, the backup service) only notes
+ * itself in `removed`.
+ */
+const DISCARD = [
+  "refuse_foreign_directories() { :; }; refuse_foreign_resources() { :; }; add_ingress_overlay() { :; }",
+  "recorded_network() { :; }; list_project_resources() { :; }; compose_up() { :; }",
+  'volume_exists() { [[ "$1" == "${project}_postgres-data" ]]; }',
+  'start_account_fence() { fence_verdict=accounts=none; fence_pid=$$; }; release_account_fence() { fence_pid=""; }',
+  'for step in close_remote close_tunnel discard_remove_postgres discard_remove_resources remove_backup_service; do eval "${step}() { echo ${step} >>\"\$WORK/removed\"; }"; done',
+  'mkdir -p "$etc_directory/env"; : >"$etc_directory/compose.env"; : >"$etc_directory/resources.yaml"',
+  "image_tag=ekklesia:test; confirm_name=main",
+  "command_discard",
+].join("\n");
 const STEP =
   'act_backup_destination && verify_backup_destination && printf "verified %s\\n" "$(inputs_backup_destination)"';
 
@@ -819,6 +836,116 @@ describe("discarding an installation with a backup share", () => {
       expect((await installation.run(`[[ -f "$WORK/${UNIT}" ]]`)).code, kind).toBe(0);
       expect((await installation.report()).backups?.transport, kind).toBeUndefined();
     }
+  });
+
+  it("publishes the voided reading before its unit stops, so an interruption never leaves the earlier one", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(STEP)).code).toBe(0);
+    expect((await installation.report()).backups?.transport).toMatchObject({ state: "encrypted" });
+    const removed = await installation.run('remove_backup_mount "$(recorded_backup unit)"');
+    expect(removed.code, removed.output).toBe(0);
+    const atStop = JSON.parse((await installation.read("report-at-disable")) ?? "{}");
+    expect(atStop.backups).toMatchObject({ destination: "share" });
+    expect(atStop.backups.transport).toBeUndefined();
+  });
+
+  it("refuses the discard before anything is closed or removed when it would refuse to remove the mount", async () => {
+    for (const kind of ["drop-ins", "another share on top", "files in the mount point"] as const) {
+      const installation = await Installation.create();
+      expect((await installation.run(STEP)).code, kind).toBe(0);
+      await rm(path.join(installation.work, "systemctl-calls"));
+      const line = (source: string) =>
+        `100 25 0:50 / ${installation.work}/state-root/.backup/main rw,nosuid,nodev,noexec,relatime - cifs ${source} ${SEALED}`;
+      if (kind === "drop-ins") {
+        await installation.fake("dropins", "/etc/systemd/system/backup.mount.d/override.conf\n");
+      } else if (kind === "another share on top") {
+        await writeFile(
+          path.join(installation.work, "mountinfo"),
+          `${line(SHARE)}\n${line("//elsewhere.example.org/other")}\n`,
+        );
+      } else {
+        // The share not mounted, and the empty mount point no longer empty.
+        await writeFile(path.join(installation.work, "mountinfo"), "");
+        await writeFile(path.join(installation.work, "state-root", ".backup", "main", "left"), "");
+      }
+      const mounted = await installation.read("mountinfo");
+      const discard = await installation.run(DISCARD);
+      expect(discard.code, kind).not.toBe(0);
+      expect(discard.output, kind).toContain(
+        kind === "drop-ins"
+          ? "adds drop-ins to it; it was not stopped"
+          : kind === "another share on top"
+            ? "something this installation did not mount is mounted at"
+            : "holds files while nothing is mounted there",
+      );
+      expect(discard.output, kind).not.toContain("Discarding instance");
+      // The database, every Docker resource, the tunnel and the listener are as they were.
+      expect(await installation.read("removed"), kind).toBeUndefined();
+      expect(await installation.read("mountinfo"), kind).toBe(mounted);
+      expect(await installation.changes(), kind).toEqual([]);
+      expect((await installation.run(`[[ -f "$WORK/${UNIT}" ]]`)).code, kind).toBe(0);
+      expect(await installation.exists("etc/backup/mount-unit"), kind).toBe(true);
+      expect((await installation.report()).backups?.transport, kind).toBeUndefined();
+    }
+  });
+
+  it("refuses the discard before anything is closed or removed beside a same-named backup project that is not its own", async () => {
+    const listings = path.join(
+      repositoryRoot,
+      "tests",
+      "fixtures",
+      "backup-service",
+      "docker-listings.sh",
+    );
+    // Its own ownership checks, with Docker's listings stubbed, in place of the harness's stub.
+    const discard = `source ${JSON.stringify(listings)}\n${DISCARD.replace("refuse_foreign_resources() { :; }; ", "")}`;
+    expect(discard).not.toContain("refuse_foreign_resources() {");
+    for (const [kind, files] of [
+      [
+        "container",
+        {
+          "docker-ps-label=com.docker.compose.project=ekklesia-main_backup": "c1\n",
+          "docker-owner-c1": "7d1e9b2c-3a4f-4e5d-9c6b-0a1f2e3d4c5b",
+        },
+      ],
+      ["network", { "docker-networks": "n1\tekklesia-main_backup_backup\tekklesia-main_backup\n" }],
+    ] as const) {
+      const installation = await Installation.create();
+      expect((await installation.run(STEP)).code, kind).toBe(0);
+      await rm(path.join(installation.work, "systemctl-calls"));
+      for (const [name, content] of Object.entries(files)) {
+        await installation.fake(name, content);
+      }
+      const mounted = await installation.read("mountinfo");
+      const result = await installation.run(discard);
+      expect(result.code, kind).not.toBe(0);
+      expect(result.output, kind).toContain(
+        `a Docker ${kind} of project ekklesia-main_backup exists that this installation did not create`,
+      );
+      expect(result.output, kind).not.toContain("Discarding instance");
+      // The database, every Docker resource, the backup service, the tunnel and the listener are as
+      // they were, and so is the share's mount.
+      expect(await installation.read("removed"), kind).toBeUndefined();
+      expect(await installation.read("mountinfo"), kind).toBe(mounted);
+      expect(await installation.changes(), kind).toEqual([]);
+    }
+  });
+
+  it("removes the database and every Docker resource first, then the backup service and the share's mount, then the directories", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run(STEP)).code).toBe(0);
+    const discard = await installation.run(DISCARD);
+    expect(discard.code, discard.output).toBe(0);
+    expect(discard.output).toContain("Discarded.");
+    expect(await installation.read("removed")).toBe(
+      "discard_remove_postgres\ndiscard_remove_resources\nremove_backup_service\n",
+    );
+    expect(await installation.read("mountinfo")).toBe("");
+    expect(await installation.exists("state-root/.backup/main")).toBe(false);
+    expect(await installation.exists("etc")).toBe(false);
+    expect(
+      (await installation.changes()).filter((call) => call.startsWith("disable ")),
+    ).toHaveLength(1);
   });
 
   it("voids the report's reading when its own unit cannot be stopped, and removes nothing more", async () => {
