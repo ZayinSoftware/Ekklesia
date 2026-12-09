@@ -1,5 +1,6 @@
 export * from "./backup-storage-check.js";
 export * from "./build-identity.js";
+export * from "./certificates-check.js";
 export * from "./database-role-checks.js";
 export * from "./doctor.js";
 export * from "./doctor-report.js";
