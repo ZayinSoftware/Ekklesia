@@ -157,7 +157,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID
                         --state confirmed|absent --by NAME --note TEXT [--replace]
        ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID --revoke
-       ekklesia-install backup [--answers FILE] [--instance NAME]
+       ekklesia-install backup [--answers FILE] [--instance NAME] [--check]
        ekklesia-install maintenance due [--answers FILE] [--instance NAME]
        ekklesia-install maintenance certificates [--answers FILE] [--instance NAME] [--reissue NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME]
@@ -296,7 +296,7 @@ answer_known() {
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER") return 0 ;;
   MODULE_[1-9]) return 0 ;;
-  BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS | BACKUP_COMPUTER | BACKUP_TIME | BACKUP_WARN_HOURS) return 0 ;;
+  BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS | BACKUP_COMPUTER | BACKUP_TIME | BACKUP_WARN_HOURS | BACKUP_CHECK) return 0 ;;
   esac
   local entry service
   for entry in "${DEFAULT_LIMITS[@]}"; do
@@ -495,6 +495,12 @@ valid_answer() {
   BACKUP_TIME)
     [[ "$value" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || {
       echo "BACKUP_TIME must be a time of day, HH:MM in 24 hours (for example: 02:30): when the nightly backup runs, in this host's local time."
+      return 1
+    }
+    ;;
+  BACKUP_CHECK)
+    [[ "$value" =~ ^(mon|tue|wed|thu|fri|sat|sun)\ ([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || {
+      echo "BACKUP_CHECK must be a day and a time of day, such as \"sun 04:30\" (mon to sun, HH:MM in 24 hours): when the weekly restore check runs, in this host's local time."
       return 1
     }
     ;;
@@ -8499,7 +8505,7 @@ resolve_backup_answers() {
     answer BACKUP_SHARE "" later
     if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
       local key
-      for key in BACKUP_COMPUTER BACKUP_TIME BACKUP_WARN_HOURS; do
+      for key in BACKUP_COMPUTER BACKUP_TIME BACKUP_WARN_HOURS BACKUP_CHECK; do
         [[ -z "${answers[$key]+set}" ]] || die "${key} is only for a backup share."
       done
       return 0
@@ -8976,7 +8982,39 @@ backup_runs_json() {
     "${success_at-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
     printf ',"lastSuccess":{"run":"%s","completedAt":"%s"}' "$success_run" "$success_at"
   fi
+  backup_check_json
   printf ',"stagingLeft":%s},' "$left"
+}
+
+# backup_check_json: the weekly restore check's schedule and since when it has been scheduled, the
+# last check and the last that passed, as backup_runs_json gives the runs: identifiers, fixed words
+# and times only. No schedule (one written before the check) says that none is scheduled.
+backup_check_json() {
+  local status check result completed run pass_check pass_at pass_run schedule since
+  schedule="$(recorded_schedule check)"
+  if [[ "$schedule" =~ ^(mon|tue|wed|thu|fri|sat|sun)\ ([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; then
+    printf ',"checkSchedule":"%s"' "$schedule"
+    since="$(marker_get "$(maintenance_state_file)" check-since)"
+    [[ ! "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+      printf ',"checkScheduledAt":"%s"' "$since"
+  fi
+  status="$(backup_check_status_file)"
+  check="$(marker_get "$status" check)"
+  result="$(marker_get "$status" result)"
+  completed="$(marker_get "$status" completed)"
+  run="$(marker_get "$status" run)"
+  if [[ "$check" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ && "$result" =~ ^(passed|failed)$ &&
+    "$completed" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    printf ',"lastCheck":{"check":"%s","result":"%s","completedAt":"%s"' "$check" "$result" "$completed"
+    [[ ! "$run" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]] || printf ',"run":"%s"' "$run"
+    printf '}'
+  fi
+  read -r pass_check pass_at pass_run <<<"$(marker_get "$status" last-pass)" || true
+  if [[ "${pass_check-}" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ &&
+    "${pass_at-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ &&
+    "${pass_run-}" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]]; then
+    printf ',"lastCheckPass":{"check":"%s","completedAt":"%s","run":"%s"}' "$pass_check" "$pass_at" "$pass_run"
+  fi
 }
 
 write_backup_report() {
@@ -9063,6 +9101,31 @@ backup_runs_status() {
   fi
   [[ -z "$left" ]] || say "  staging             a crashed run (${left}) had left its staging; this run removed it"
   say "  last success        ${success:-none yet}"
+  backup_check_lines
+}
+
+# backup_check_lines: the weekly restore check, as status shows it.
+backup_check_lines() {
+  local status check
+  status="$(backup_check_status_file)"
+  check="$(recorded_schedule check)"
+  if [[ -n "$check" ]]; then
+    say "  restore check       weekly, ${check}, this host's local time (run one now: ekklesia-install backup --check)"
+  elif [[ -n "$(recorded_schedule time)" ]]; then
+    say "  restore check       NOT SCHEDULED: the schedule predates it; run the installer again to schedule it"
+  fi
+  [[ -n "$(marker_get "$status" check)" ]] || {
+    say "  last check          none yet"
+    return 0
+  }
+  if [[ "$(marker_get "$status" result)" == passed ]]; then
+    say "  last check          $(marker_get "$status" check), completed $(marker_get "$status" completed): passed, run $(marker_get "$status" run)"
+  else
+    say "  last check          $(marker_get "$status" check), $(marker_get "$status" completed): FAILED: $(marker_get "$status" reason)"
+  fi
+  [[ -z "$(marker_get "$status" cleanup)" ]] ||
+    say "  check cleanup       NOT DONE: $(marker_get "$status" cleanup)"
+  say "  last passing check  $(marker_get "$status" last-pass | awk '{ print $1 ", completed " $2 ", run " $3 }' | grep . || echo "none yet")"
 }
 
 # maintenance_certificates_status: what the nightly tick's certificate task last found, kept after the
@@ -9679,6 +9742,7 @@ verify_backup_job() {
 
 readonly BACKUP_TIME_DEFAULT="02:30"
 readonly BACKUP_WARN_HOURS_DEFAULT=26
+readonly BACKUP_CHECK_DEFAULT="sun 04:30"
 readonly MAINTENANCE_TICK="*:0/15"
 
 backup_schedule_file() { printf '%s/schedule' "$(backup_directory)"; }
@@ -9797,10 +9861,11 @@ write_maintenance_runner() {
 # recorded value, else the default.
 resolve_backup_schedule() {
   local key setting default
-  for key in BACKUP_TIME BACKUP_WARN_HOURS; do
+  for key in BACKUP_TIME BACKUP_WARN_HOURS BACKUP_CHECK; do
     case "$key" in
     BACKUP_TIME) setting=time default="$BACKUP_TIME_DEFAULT" ;;
     BACKUP_WARN_HOURS) setting=warn-hours default="$BACKUP_WARN_HOURS_DEFAULT" ;;
+    BACKUP_CHECK) setting=check default="$BACKUP_CHECK_DEFAULT" ;;
     esac
     if [[ -n "${answers[$key]+set}" ]]; then
       answer "$key" ""
@@ -9820,6 +9885,25 @@ backup_slot() {
     printf '%s' "$today"
   else
     date -d "${today} 12:00 1 day ago" +%F
+  fi
+}
+
+# backup_check_slot <epoch> <day HH:MM>: the local date of the latest weekly check slot at or before
+# that moment: that day of the week, at that time. Days back are counted from noon, as above.
+backup_check_slot() {
+  local today clock weekday day back time="${2#* }"
+  read -r today clock weekday < <(date -d "@$1" '+%F %H%M %u')
+  case "${2%% *}" in
+  mon) day=1 ;; tue) day=2 ;; wed) day=3 ;; thu) day=4 ;; fri) day=5 ;; sat) day=6 ;; sun) day=7 ;;
+  esac
+  back=$(((weekday - day + 7) % 7))
+  if ((back == 0 && 10#$clock < 10#${time/:/})); then
+    back=7
+  fi
+  if ((back == 0)); then
+    printf '%s' "$today"
+  else
+    date -d "${today} 12:00 ${back} days ago" +%F
   fi
 }
 
@@ -9858,7 +9942,8 @@ maintenance_answers_content() {
 }
 
 backup_schedule_content() {
-  printf 'time=%s\nwarn-hours=%s\n' "${answers[BACKUP_TIME]}" "${answers[BACKUP_WARN_HOURS]}"
+  printf 'time=%s\nwarn-hours=%s\ncheck=%s\n' "${answers[BACKUP_TIME]}" "${answers[BACKUP_WARN_HOURS]}" \
+    "${answers[BACKUP_CHECK]}"
 }
 
 # maintenance_units_state: whose the two units are. `ours`: the claim names them, and each that exists
@@ -9950,6 +10035,14 @@ act_backup_schedule() {
   if [[ "$(recorded_schedule time)" != "${answers[BACKUP_TIME]}" ]]; then
     maintenance_record backup-slot "$(backup_slot "$(date +%s)" "${answers[BACKUP_TIME]}")"
   fi
+  # The check's start, too: Doctor expects a first passing check within CHECK_WARN_HOURS of it. A
+  # state recorded before it had one starts now.
+  if [[ "$(recorded_schedule check)" != "${answers[BACKUP_CHECK]}" ]]; then
+    maintenance_record check-slot "$(backup_check_slot "$(date +%s)" "${answers[BACKUP_CHECK]}")"
+    maintenance_record check-since "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  elif [[ -z "$(marker_get "$(maintenance_state_file)" check-since)" ]]; then
+    maintenance_record check-since "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  fi
   write_if_changed "$(backup_schedule_file)" 600 root:root "$(backup_schedule_content)"
   write_if_changed "$(maintenance_answers_file)" 600 root:root "$(maintenance_answers_content)"
   # What the service runs, before the units that name it.
@@ -9982,16 +10075,19 @@ verify_backup_schedule() {
     "$(systemctl is-active -- "${base}.timer" 2>/dev/null)" == active ]]
 }
 
-# --- Command: maintenance due (the timer's tick; slice S6b) ---------------------------------------
-# What the timer runs every 15 minutes: the nightly backup when its slot has no run yet (above), then
-# the certificates' daily task (`maintenance certificates`, ADR 0112 §8) once a slot, after that
-# slot's backup. Each is tried once a slot, recorded before it starts, never again in it, whatever
-# becomes of it. It exits 1 when a backup it started failed or the certificates need the operator, so
-# the unit shows the failure; a busy instance, or one with nothing due, exits 0.
+# --- Command: maintenance due (the timer's tick; slices S6b, S6c) ---------------------------------
+# What the timer runs every 15 minutes, in this order, each when its slot has no attempt yet (above):
+# the nightly backup; then the certificates' daily task (`maintenance certificates`, ADR 0112 §8),
+# after that night's backup whether it ran, failed or waited; then the weekly restore check, so a
+# check due the same night checks that night's run. Each is recorded before it starts, never tried
+# again in its slot, whatever becomes of it. The tick exits 1 when something it started failed or the
+# certificates need the operator, so the unit shows the failure; a busy instance, or one with nothing
+# due, exits 0.
 #
 # A oneshot unit shows a failure only until its next tick succeeds, so each outcome is also kept where
-# `status` reads it: the backup's in its status file, the certificates' as `certificates-result`
-# (`<slot> started`, then `ok` or `needed`; `started` alone is a task that never finished).
+# `status` reads it: the backup's and the check's in their status files, the certificates' as
+# `certificates-result` (`<slot> started`, then `ok` or `needed`; `started` alone is a task that never
+# finished).
 
 command_maintenance() {
   case "$maintenance_subject" in
@@ -10001,8 +10097,8 @@ command_maintenance() {
   esac
 }
 
+maintenance_failed=0
 maintenance_due() {
-  local slot recorded time
   require_root
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
@@ -10013,34 +10109,354 @@ maintenance_due() {
     return 0
   fi
   backup_configured && [[ -f "$(backup_schedule_file)" ]] || return 0
+  # Each called plainly: inside an `if` or `||`, bash would ignore errexit for all they call.
+  maintenance_backup
+  maintenance_certificates_nightly
+  maintenance_check
+  ((maintenance_failed == 0)) || exit 1
+}
+
+# backups_set_up: the repositories are made and the recovery keys enrolled, so a run can be read
+# without this host.
+backups_set_up() { [[ -f "$(backup_repositories_file)" ]] && backup_recovery_enrolled; }
+
+maintenance_backup() {
+  local slot time
   time="$(recorded_schedule time)"
   [[ "$time" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] ||
     die "the nightly backup's schedule ($(backup_schedule_file)) is damaged; run the installer again to rewrite it."
   slot="$(backup_slot "$(date +%s)" "$time")"
-  recorded="$(marker_get "$(maintenance_state_file)" backup-slot)"
-  if backup_slot_due "$slot" "$recorded"; then
-    # Recorded before the run: one attempt a slot, whatever becomes of it.
-    maintenance_record backup-slot "$slot"
-    if [[ ! -f "$(backup_repositories_file)" ]] || ! backup_recovery_enrolled; then
-      say "The nightly backup of ${slot} waits for the installer to finish setting backups up (the recovery keys are enrolled at a terminal); nothing was backed up."
-    else
-      say "The nightly backup of ${slot} (BACKUP_TIME ${time}, local time)."
-      backup_now
+  backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" backup-slot)" || return 0
+  # Recorded before the run: one attempt a slot, whatever becomes of it.
+  maintenance_record backup-slot "$slot"
+  if ! backups_set_up; then
+    say "The nightly backup of ${slot} waits for the installer to finish setting backups up (the recovery keys are enrolled at a terminal); nothing was backed up."
+    return 0
+  fi
+  say "The nightly backup of ${slot} (BACKUP_TIME ${time}, local time)."
+  backup_now
+  ((backup_failed == 0)) || maintenance_failed=1
+}
+
+# maintenance_certificates_nightly: the certificates' daily task, once a night, after that night's
+# backup (#135's contract). maintenance_certificates is called plainly, never in a condition: it relies
+# on errexit.
+maintenance_certificates_nightly() {
+  local slot
+  slot="$(backup_slot "$(date +%s)" "$(recorded_schedule time)")"
+  backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" certificates-day)" || return 0
+  maintenance_record certificates-day "$slot"
+  maintenance_record certificates-result "${slot} started"
+  maintenance_certificates
+  if ((certificate_problems)); then
+    maintenance_record certificates-result "${slot} needed"
+    maintenance_failed=1
+  else
+    maintenance_record certificates-result "${slot} ok"
+  fi
+}
+
+maintenance_check() {
+  local slot check
+  check="$(recorded_schedule check)"
+  # A schedule written before the weekly check: nothing until the next install run records one.
+  [[ -n "$check" ]] || return 0
+  [[ "$check" =~ ^(mon|tue|wed|thu|fri|sat|sun)\ ([01][0-9]|2[0-3]):[0-5][0-9]$ ]] ||
+    die "the weekly check's schedule ($(backup_schedule_file)) is damaged; run the installer again to rewrite it."
+  slot="$(backup_check_slot "$(date +%s)" "$check")"
+  backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" check-slot)" || return 0
+  maintenance_record check-slot "$slot"
+  if ! backups_set_up; then
+    say "The weekly restore check of ${slot} waits for the installer to finish setting backups up; nothing was checked."
+    return 0
+  fi
+  say "The weekly restore check of ${slot} (BACKUP_CHECK ${check}, local time)."
+  backup_check_now
+  ((check_failed == 0)) || maintenance_failed=1
+}
+
+# --- Command: backup --check (the weekly restore check; ADR 0102 §11; slice S6c) -----------------
+# The newest complete run's dump, restored into a disposable PostgreSQL in database-trust-boundaries
+# §10.3's order (ADR 0102 §15 steps 0 to 3), and the migration plan against it, which must show
+# nothing pending. So each week proves that a backup restores into the schema this installation
+# runs, not only that its bytes are whole (restic check, after every run).
+#   - The newest complete run: its manifest's newest snapshot, every snapshot it names present. It is
+#     read with the unattended key U, which reads as it writes (the lab's finding), never R.
+#   - The disposable PostgreSQL is a Compose project of its own, `<project>_check`, made from the
+#     installation's own Compose file with only `postgres`, `provision` and `migrations`: its own
+#     internal networks and its own data, in `<STATE_ROOT>/<instance>/backup-check/<check>/`, root's
+#     and then PostgreSQL's, mode 700, in the instance's data directory as staging is (§11, "Plaintext
+#     on the way"). Its superuser has no password: the installation's pg_hba.conf lets it in only
+#     through its own socket. Removed when the check ends, whatever its result, and then seen to be
+#     gone: a check whose PostgreSQL or data stays has not passed, and keeps what stayed. One a
+#     crashed check left is removed by the next, which says so. Only what this installation made is
+#     ever removed or used (remove_check_project): a same-named project's resources are left alone,
+#     and the check fails.
+#   - The dump streams from restic, through this host's pipe, into pg_restore inside that PostgreSQL,
+#     as the owner role (--no-owner --no-privileges), between two provisionings. It never touches a
+#     disk.
+#   - The result goes to `<STATE_ROOT>/<instance>/backup-check-status`, with the last passing check
+#     carried forward. A check that fails never stops the installation.
+
+backup_check_status_file() { printf '%s/backup-check-status' "$state_directory"; }
+backup_check_root() { printf '%s/backup-check' "$state_directory"; }
+backup_check_overlay() { printf '%s/compose.check.yaml' "$(backup_check_root)"; }
+backup_check_project() { printf '%s_check' "$project"; }
+
+# The newest run, in the job's container, with U: its manifest, the newest the computer made, and
+# the database and files snapshots it names, which must all be present: `run <run> <manifest>
+# <database> <files>`. A newest manifest whose parts are missing fails the check; an older run is
+# never checked in its place.
+# shellcheck disable=SC2016
+readonly BACKUP_CHECK_FIND_SCRIPT='set -o pipefail
+ids() { grep -o "\"id\":\"[0-9a-f]\{64\}\"" | sed "s/.*\"\([0-9a-f]\{64\}\)\"/\1/"; }
+manifest="$(restic snapshots --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag ekklesia-part=manifest --latest 1 | ids | head -n 1)"
+[ -n "$manifest" ] || { echo "The data repository holds no run with a manifest." >&2; exit 1; }
+json="$(restic dump --no-cache "$manifest" /manifest.json)"
+run="$(printf "%s" "$json" | sed -n "s/^{\"format\":1,\"run\":\"\([0-9]\{8\}T[0-9]\{6\}Z-[0-9a-f]\{8\}\)\".*/\1/p")"
+database="$(printf "%s" "$json" | sed -n "s/.*{\"part\":\"database\",\"snapshot\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
+files="$(printf "%s" "$json" | sed -n "s/.*{\"part\":\"files\",\"snapshot\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
+[ -n "$run" ] && [ -n "$database" ] && [ -n "$files" ] || { echo "The newest manifest does not name its run and parts." >&2; exit 1; }
+found="$(restic snapshots --no-cache --json "$database" "$files" 2>/dev/null | ids | sort -u | wc -l)"
+[ "$found" -eq 2 ] || { echo "A snapshot the newest manifest names is missing." >&2; exit 1; }
+printf "run %s %s %s %s\n" "$run" "$manifest" "$database" "$files"'
+
+# The database part's dump, in the job's container, to its standard output.
+# shellcheck disable=SC2016
+readonly BACKUP_CHECK_DUMP_SCRIPT='exec restic dump --no-cache "$EKKLESIA_BACKUP_SNAPSHOT" /database.dump'
+
+backup_check_overlay_content() {
+  printf '# Written by ekklesia-install for instance %s'"'"'s weekly restore check. Removed with it.\n' "$instance"
+  printf 'services:\n  postgres:\n    environment:\n'
+  # The image refuses to make a cluster without a superuser password unless told it is trusted. It
+  # is not: the installation's own pg_hba.conf (hba_file) admits the superuser through the socket
+  # alone, and every network connection only over TLS with a password.
+  printf '      POSTGRES_HOST_AUTH_METHOD: trust\n      POSTGRES_PASSWORD: ""\n'
+  printf 'volumes:\n  postgres-data:\n    driver: local\n    driver_opts:\n'
+  printf '      type: none\n      o: bind\n      device: %s\n' "$1"
+}
+
+# check_compose <arguments...>: Compose for the check's own project.
+check_compose() {
+  docker compose --project-name "$(backup_check_project)" --project-directory "$etc_directory/compose" \
+    --env-file "$etc_directory/compose.env" --file "$etc_directory/compose/compose.yaml" \
+    --file "$etc_directory/resources.yaml" --file "$(backup_check_overlay)" "$@"
+}
+
+# check_args: the same, as provision-database.sh takes them.
+check_args() {
+  printf '%s\n' --project-name "$(backup_check_project)" --project-directory "$etc_directory/compose" \
+    --env-file "$etc_directory/compose.env" --file "$etc_directory/compose/compose.yaml" \
+    --file "$etc_directory/resources.yaml" --file "$(backup_check_overlay)"
+}
+
+# owner_role_and_database: the owner role's name and the database's, from migrations.env; never its
+# password.
+owner_role_and_database() {
+  local url rest user database
+  url="$(env_get "$etc_directory/env/migrations.env" EKKLESIA_MIGRATION_DATABASE_URL)"
+  rest="${url#*://}"
+  user="${rest%%:*}"
+  rest="${rest#*@}"
+  database="${rest#*/}"
+  database="${database%%\?*}"
+  unset url rest
+  [[ "$user" =~ ^[a-z_][a-z0-9_]{0,62}$ && "$database" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] ||
+    die "the owner role's database URL is not in the form the restore check reads."
+  printf '%s %s' "$user" "$database"
+}
+
+# check_project_resources: `kind id` for every container, volume and network of the check's own
+# Compose project (backup_check_project), and for a volume or network with a name Compose gives one of
+# that project's, whoever created it. From full listings, as backup_project_resources: a listing that
+# fails makes it fail.
+check_project_resources() {
+  local listing name
+  name="$(backup_check_project)"
+  listing="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${name}")" || return 1
+  printf '%s\n' "$listing" | sed '/^$/d; s/^/container /'
+  listing="$(docker volume ls --format "{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
+  printf '%s\n' "$listing" | PROJECT="$name" awk -F'\t' '
+    $2 == ENVIRON["PROJECT"] || $1 == ENVIRON["PROJECT"] "_postgres-data" ||
+      $1 == ENVIRON["PROJECT"] "_object-storage-data" { print "volume " $1 }'
+  listing="$(docker network ls --no-trunc --format "{{.ID}}	{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
+  printf '%s\n' "$listing" | PROJECT="$name" awk -F'\t' '
+    $3 == ENVIRON["PROJECT"] || $2 == ENVIRON["PROJECT"] "_data" || $2 == ENVIRON["PROJECT"] "_storage" ||
+      $2 == ENVIRON["PROJECT"] "_egress" { print "network " $1 }'
+}
+
+# remove_check_project: the check's own project, removed whole, whatever state a check left it in,
+# but only when everything in it is this installation's: resources.yaml labels everything Compose
+# makes for it with the installation's id, as it does the installation's own. A project name is not
+# proof: a container, volume or network of that name that this installation did not create is never
+# touched, and neither is anything beside it. Afterwards the listing must be empty. Returns 1, and
+# prints what stopped it, when Docker could not list the project, when something in it isn't this
+# installation's, or when something is still there after the removal.
+remove_check_project() {
+  local resources kind id owner left="" name
+  name="$(backup_check_project)"
+  resources="$(check_project_resources)" || {
+    printf "Docker could not list project %s's containers, volumes or networks, so none of them was removed" "$name"
+    return 1
+  }
+  while read -r kind id; do
+    [[ -n "$kind" ]] || continue
+    # An inspection that fails leaves the owner unknown, which is refused like a foreign one.
+    owner="$(resource_install_id "$kind" "$id" 2>/dev/null || true)"
+    if [[ -z "$install_id" || "$owner" != "$install_id" ]]; then
+      printf 'a Docker %s of project %s exists that this installation did not create (or Docker could not say who did); the check removes nothing of that project and never uses it. Remove that %s if nothing needs it, then run the check again' "$kind" "$name" "$kind"
+      return 1
+    fi
+  done <<<"$resources"
+  # The containers first, with their anonymous volumes; then what they used.
+  for kind in container volume network; do
+    while read -r id; do
+      [[ -n "$id" ]] || continue
+      case "$kind" in
+      container) docker rm --force --volumes "$id" </dev/null >/dev/null 2>&1 || true ;;
+      volume) docker volume rm "$id" </dev/null >/dev/null 2>&1 || true ;;
+      network) docker network rm "$id" </dev/null >/dev/null 2>&1 || true ;;
+      esac
+    done < <(printf '%s\n' "$resources" | KIND="$kind" awk '$1 == ENVIRON["KIND"] { print $2 }')
+  done
+  resources="$(check_project_resources)" || {
+    printf "Docker could not list project %s's containers, volumes or networks after removing them, so it is not known that they are gone" "$name"
+    return 1
+  }
+  [[ -n "$resources" ]] || return 0
+  while read -r kind id; do
+    left+="${left:+, }${kind} ${id:0:12}"
+  done <<<"$resources"
+  printf 'project %s still holds %s after its removal; remove them with docker, or let the next check try again' "$name" "$left"
+  return 1
+}
+
+# backup_check_run <check> <data directory> <result file>: dies on the first failure; what it checked,
+# `<run> <manifest>`, goes to the result file.
+backup_check_run() {
+  local check="$1" data="$2" result="$3" line run manifest database files owner name plan counts
+  say "Restore check ${check}: the newest complete run."
+  line="$(backup_job data --env "EKKLESIA_BACKUP_HOST=$(backup_computer)" "$BACKUP_CHECK_FIND_SCRIPT" | tail -n 1)" ||
+    die "the newest run could not be read whole from the data repository (check ${check})."
+  read -r _ run manifest database files <<<"$line"
+  [[ "$run" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ && "$manifest" =~ ^[0-9a-f]{64}$ &&
+    "$database" =~ ^[0-9a-f]{64}$ && "$files" =~ ^[0-9a-f]{64}$ ]] ||
+    die "the data repository holds no complete run (check ${check})."
+  printf '%s %s\n' "$run" "$manifest" >"$result"
+  read -r owner name <<<"$(owner_role_and_database)"
+  say "Restore check ${check}: run ${run}, into a disposable PostgreSQL."
+  backup_check_overlay_content "$data" | write_file "$(backup_check_overlay)" 600 root:root
+  check_compose up --detach --wait --wait-timeout 300 postgres >/dev/null 2>&1 ||
+    die "the check's disposable PostgreSQL did not start (check ${check})."
+  local args=()
+  mapfile -t args < <(check_args)
+  # §10.3's order: the roles, the dump as the owner role into the empty database, the roles again.
+  without_lock bash "$scripts_directory/provision-database.sh" "${args[@]}" >/dev/null ||
+    die "the roles could not be provisioned in the check's PostgreSQL (check ${check})."
+  backup_job data --env "EKKLESIA_BACKUP_SNAPSHOT=${database}" "$BACKUP_CHECK_DUMP_SCRIPT" |
+    check_compose exec -T postgres pg_restore --no-owner --no-privileges --exit-on-error --single-transaction \
+      --username "$owner" --dbname "$name" ||
+    die "run ${run}'s dump could not be restored as the owner role (check ${check})."
+  without_lock bash "$scripts_directory/provision-database.sh" "${args[@]}" >/dev/null ||
+    die "the roles could not be provisioned again after the restore (check ${check})."
+  plan="$(check_compose run --rm --no-deps -T migrations 2>&1)" ||
+    die "no migration plan could be made against the restored database (check ${check})."
+  counts="$(printf '%s\n' "$plan" | plan_counts)" ||
+    die "the migration plan against the restored database could not be read (check ${check})."
+  [[ "$counts" == "0 0" ]] ||
+    die "the migration plan against run ${run} is not empty (${counts% *} pending, ${counts#* } needing approval): the backup does not match this installation's schema (check ${check})."
+}
+
+# backup_check_now: one check, the instance's lock already held; like backup_now, its result goes to
+# its status file whatever happens, and check_failed says whether it failed. Call it plainly.
+check_failed=0
+backup_check=0
+backup_check_now() {
+  local check started status=0 leftover="" directory reason result completed run="" manifest="" last_pass
+  local root data problem cleanup="" failure=""
+  backup_configured && [[ -f "$(backup_repositories_file)" ]] ||
+    die "backups are not configured for instance ${instance} (BACKUP_SHARE=later); an install run with a share configures them."
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  root="$(backup_check_root)"
+  last_pass="$(marker_get "$(backup_check_status_file)" last-pass)"
+  check="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
+  started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  data="${root}/${check}"
+  reason="${state_directory}/.backup-check-${check}.reason"
+  result="${state_directory}/.backup-check-${check}.result"
+  set +e
+  (
+    set -e
+    die() {
+      printf '%s' "$*" >"$reason"
+      printf 'ekklesia-install: %s\n' "$*" >&2
+      exit 1
+    }
+    backup_ready
+    ensure_directory 700 root:root "$root"
+    # A crashed check's project and data, before this one's. Nothing starts in a project that
+    # isn't wholly this installation's, or that could not be emptied.
+    problem="$(remove_check_project)" || die "${problem}."
+    for directory in "$root"/*/; do
+      [[ -d "$directory" ]] || continue
+      directory="${directory%/}"
+      leftover+="${leftover:+ }${directory##*/}"
+      rm -rf -- "${directory:?}" 2>/dev/null || true
+      [[ ! -e "$directory" ]] || die "what an earlier check left in ${directory} could not be removed."
+    done
+    if [[ -n "$leftover" ]]; then
+      note "removed what a crashed restore check left behind: ${leftover}."
+      printf '%s' "$leftover" >"${result}.leftover"
+    fi
+    # PostgreSQL's own (uid 70 in its image), as the image makes its data directory.
+    ensure_directory 700 70:70 "$data"
+    backup_check_run "$check" "$data" "$result"
+  )
+  status=$?
+  set -e
+  # Removed, and then seen to be gone: the project, the restored data, and the overlay. A check
+  # whose disposable PostgreSQL is still there has not passed. What could not be removed is kept,
+  # data and overlay too, and named in the record, for the next check or the operator to remove.
+  if ! cleanup="$(remove_check_project)"; then
+    [[ ! -e "${root}/${check}" ]] || cleanup+="; the restored data in ${root}/${check} is kept with it"
+  else
+    rm -rf -- "${root:?}/${check:?}" "$(backup_check_overlay)" 2>/dev/null || true
+    if [[ -e "${root}/${check}" || -e "$(backup_check_overlay)" ]]; then
+      cleanup="the restored data in ${root}/${check}, or the overlay $(backup_check_overlay), could not be removed; remove them, or let the next check try again"
     fi
   fi
-  # The certificates after the slot's backup, whether it ran, failed or waited. Called plainly, never
-  # in a condition: maintenance_certificates relies on errexit (#135's contract).
-  if backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" certificates-day)"; then
-    maintenance_record certificates-day "$slot"
-    maintenance_record certificates-result "${slot} started"
-    maintenance_certificates
-    if ((certificate_problems)); then
-      maintenance_record certificates-result "${slot} needed"
-    else
-      maintenance_record certificates-result "${slot} ok"
-    fi
+  completed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [[ ! -f "$result" ]] || read -r run manifest <"$result" || true
+  [[ ! -f "${result}.leftover" ]] || leftover="$(cat -- "${result}.leftover")"
+  if ((status != 0)); then
+    failure="the check stopped before it completed"
+    [[ ! -s "$reason" ]] || failure="$(tr -d '\n' <"$reason")"
+  elif [[ -n "$cleanup" ]]; then
+    status=1
+    failure="the dump restored and the plan was empty, but the check's disposable PostgreSQL was not removed whole"
   fi
-  ((backup_failed == 0 && certificate_problems == 0)) || exit 1
+  [[ -z "$cleanup" ]] || note "the restore check's disposable PostgreSQL was not removed whole: ${cleanup}."
+  ((status != 0)) || last_pass="${check} ${completed} ${run}"
+  {
+    printf 'check=%s\nstarted=%s\ncompleted=%s\n' "$check" "$started" "$completed"
+    [[ -z "$run" ]] || printf 'run=%s\nmanifest=%s\n' "$run" "$manifest"
+    if ((status == 0)); then
+      printf 'result=passed\n'
+    else
+      printf 'result=failed\nreason=%s\n' "$failure"
+    fi
+    [[ -z "$cleanup" ]] || printf 'cleanup=%s\n' "$cleanup"
+    [[ -z "$leftover" ]] || printf 'left=%s\n' "$leftover"
+    [[ -z "$last_pass" ]] || printf 'last-pass=%s\n' "$last_pass"
+  } | write_file "$(backup_check_status_file)" 600 root:root
+  rm -f -- "$reason" "$result" "${result}.leftover"
+  write_backup_report
+  check_failed=0
+  if ((status != 0)); then
+    check_failed=1
+    return 0
+  fi
+  say "Restore check passed: run ${run}'s dump restores as the owner role, and the migration plan against it is empty."
 }
 
 # --- Step: backup-recovery (ADR 0102 §12; decision B3; slice S6a) --------------------------------
@@ -10718,8 +11134,13 @@ command_backup() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   take_lock
-  backup_now
-  ((backup_failed == 0)) || exit 1
+  if ((backup_check)); then
+    backup_check_now
+    ((check_failed == 0)) || exit 1
+  else
+    backup_now
+    ((backup_failed == 0)) || exit 1
+  fi
 }
 
 # backup_ready: what a run needs before it stages anything: the job set up, the recovery keys
@@ -11642,6 +12063,7 @@ main() {
   confirm_note=""
   confirm_subject="$subject"
   maintenance_subject="$subject"
+  backup_check=0
   maintenance_reissue=""
   rotate_confirm=""
   rotate_finish=0
@@ -11730,6 +12152,10 @@ main() {
     --revoke)
       [[ "$command" == confirm ]] || usage
       confirm_revoke=1
+      ;;
+    --check)
+      [[ "$command" == backup ]] || usage
+      backup_check=1
       ;;
     *) usage ;;
     esac

@@ -14,6 +14,10 @@ import { installationReportProblemDetails } from "./storage-encryption-check.js"
  *   nightly schedule is not set up; and when a configured report can't be used. A missing backup is
  *   a warning, never a failure: the installation still runs without one, and decision B4 asks for a
  *   warning.
+ * - **`warning`** too when no weekly restore check is scheduled, when the last one failed, when none
+ *   has passed for more than {@link CHECK_WARN_HOURS} hours, or when none has passed within
+ *   {@link CHECK_WARN_HOURS} hours of the check being scheduled (slice S6c): recent nightly backups
+ *   never stand in for a restore check that never ran. Before the first is due, it says by when.
  * - **`skipped`** when no report is configured, as in a manual deployment, and when backups are not
  *   configured or not reported, which `backup.storage` already warns about.
  *
@@ -38,6 +42,9 @@ const WHY = "`sudo deploy/ekklesia-install status` on the host says why the last
 
 const HOUR = 60 * 60 * 1000;
 
+/** A week and a day: one missed or late weekly check is not yet a warning; a second is. */
+export const CHECK_WARN_HOURS = 8 * 24;
+
 function check(
   status: BackupRecentCheck["status"],
   summary: string,
@@ -51,10 +58,14 @@ function check(
   });
 }
 
-/** Whole hours from then to now; none for a time after now, as a clock set back would give. */
 /** Milliseconds since `then`; a time after `now` (a clock set back) counts as just now. */
 function elapsedSince(then: string, now: number): number {
   return Math.max(0, now - Date.parse(then));
+}
+
+/** A moment as the installer records one: RFC 3339 in UTC, to the second. */
+function moment(milliseconds: number): string {
+  return new Date(milliseconds).toISOString().replace(/\.\d{3}Z$/u, "Z");
 }
 
 function hours(count: number): string {
@@ -79,6 +90,31 @@ function runsCheck(runs: BackupRuns, now: number): BackupRecentCheck {
       ? "Last successful backup: none yet."
       : `Last successful backup: ${lastSuccess.run}, completed ${lastSuccess.completedAt}, ${hours(age)} ago.`,
   ];
+  const { checkSchedule, checkScheduledAt, lastCheck, lastCheckPass } = runs;
+  const checkElapsed =
+    lastCheckPass === undefined ? undefined : elapsedSince(lastCheckPass.completedAt, now);
+  const checkAge = checkElapsed === undefined ? undefined : Math.floor(checkElapsed / HOUR);
+  // Before any check has passed, the first is due within CHECK_WARN_HOURS of the check's schedule:
+  // its first slot comes within a week, and a day more is the same allowance as between passes.
+  const sinceScheduled =
+    checkScheduledAt === undefined ? undefined : elapsedSince(checkScheduledAt, now);
+  details.push(
+    checkSchedule === undefined
+      ? "Weekly restore check: NOT SCHEDULED. The nightly schedule was set up before the check existed; run the installer again on the host to schedule it."
+      : `Weekly restore check: ${checkSchedule}, the host's local time (BACKUP_CHECK). The newest complete run's database is restored into a disposable PostgreSQL, and the migration plan against it must be empty.`,
+    lastCheck === undefined
+      ? "Last restore check: none yet. Run one now with `sudo deploy/ekklesia-install backup --check`."
+      : lastCheck.result === "passed"
+        ? `Last restore check: ${lastCheck.check}, completed ${lastCheck.completedAt}: passed, run ${lastCheck.run ?? "unknown"} restored and its migration plan empty.`
+        : `Last restore check: ${lastCheck.check}, ended ${lastCheck.completedAt}: FAILED. \`sudo deploy/ekklesia-install status\` on the host says why.`,
+    lastCheckPass !== undefined && checkAge !== undefined
+      ? `Last passing restore check: ${lastCheckPass.check}, run ${lastCheckPass.run}, ${hours(checkAge)} ago.`
+      : checkSchedule === undefined
+        ? "Last passing restore check: none yet."
+        : checkScheduledAt === undefined
+          ? "Last passing restore check: none yet, and when the check was scheduled is not recorded."
+          : `Last passing restore check: none yet. The first is due by ${moment(Date.parse(checkScheduledAt) + CHECK_WARN_HOURS * HOUR)}, ${hours(CHECK_WARN_HOURS)} after the check was scheduled (${checkScheduledAt}); Doctor warns if none has passed by then.`,
+  );
   if (stagingLeft) {
     details.push(
       "The last run found what an earlier, stopped run had left in the backup staging, and removed it. Something stopped that run before it finished: the host shutting down, or the run being killed.",
@@ -103,6 +139,39 @@ function runsCheck(runs: BackupRuns, now: number): BackupRecentCheck {
   }
   if (stagingLeft) {
     return check("warning", "A backup run was stopped before it finished", details);
+  }
+  if (lastCheck?.result === "failed") {
+    return check("warning", "Last restore check failed", details);
+  }
+  if (checkSchedule === undefined) {
+    return check("warning", "Weekly restore check not scheduled", details);
+  }
+  if (lastCheckPass === undefined) {
+    if (sinceScheduled === undefined) {
+      return check(
+        "warning",
+        "No restore check has passed, and when the first was due is not recorded",
+        details,
+      );
+    }
+    if (sinceScheduled > CHECK_WARN_HOURS * HOUR) {
+      return check(
+        "warning",
+        `No restore check has passed since it was scheduled, more than ${hours(CHECK_WARN_HOURS)} ago (${hours(Math.floor(sinceScheduled / HOUR))})`,
+        details,
+      );
+    }
+  }
+  if (
+    checkElapsed !== undefined &&
+    checkAge !== undefined &&
+    checkElapsed > CHECK_WARN_HOURS * HOUR
+  ) {
+    return check(
+      "warning",
+      `No restore check has passed for more than ${hours(CHECK_WARN_HOURS)} (${hours(checkAge)})`,
+      details,
+    );
   }
   return check("pass", `Last backup ${hours(age)} ago, read back and checked`, details);
 }

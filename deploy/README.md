@@ -228,8 +228,9 @@ no proxy yet, publishing nothing, a reverse proxy you already run, on this host 
 ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up the
 destination, an encrypted share ([The backup destination](#the-backup-destination)), and the backup
 service and its repositories there ([The backup service](#the-backup-service)), makes a backup
-on demand ([The backup job](#the-backup-job)), and runs one every night
-([The nightly backup](#the-nightly-backup)); the rest comes with later slices, and its other
+on demand ([The backup job](#the-backup-job)), runs one every night
+([The nightly backup](#the-nightly-backup)), and checks each week that the newest restores
+([The weekly restore check](#the-weekly-restore-check)); the rest comes with later slices, and its other
 commands (`upgrade`, `restore`, and so on) say so.
 
 ```sh
@@ -392,6 +393,7 @@ secret.
 | `BACKUP_SHARE_CREDENTIALS` | With a share: the path of a file holding the share's own account, `username=`, `password=` and optionally `domain=` lines, root's alone (mode 600 or 400). Copied once; never shown | asked with a share |
 | `BACKUP_COMPUTER` | With a share: this computer's name in the backup repositories' paths, such as `church-server`: lowercase letters, digits and single hyphens, at most 40, starting with a letter, not ending in `-anchors` or `-keys` ([The backup service](#the-backup-service)). Recorded with the repositories; an install run never changes it | asked with a share |
 | `BACKUP_TIME` | With a share: when the nightly backup runs, `HH:MM` in 24 hours, in this host's local time ([The nightly backup](#the-nightly-backup)). Recorded; a later install run may change it | `02:30` |
+| `BACKUP_CHECK` | With a share: when the weekly restore check runs, a day (`mon` to `sun`) and `HH:MM`, in this host's local time ([The weekly restore check](#the-weekly-restore-check)). Recorded; a later install run may change it | `sun 04:30` |
 | `BACKUP_WARN_HOURS` | With a share: how old, in hours, the last successful backup may be before Doctor's `backup.recent` warns, 25 to 168. Recorded; a later install run may change it | `26` |
 
 **What it does,** in this order. Each step is checked, done, and verified:
@@ -420,7 +422,7 @@ secret.
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
-| `backup-schedule` | With a share: the nightly backup's systemd timer and service, written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME` and `BACKUP_WARN_HOURS` recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
+| `backup-schedule` | With a share: the nightly backup's systemd timer and service, written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS` and `BACKUP_CHECK` recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
@@ -917,10 +919,58 @@ not write, or one systemd loads from elsewhere or with drop-ins, stops the step,
 enabled; it is left as it is. `discard`, and an install run with `BACKUP_SHARE=later`, remove the
 installation's own.
 
+The same tick runs the weekly restore check, after the night's backup when both are due
+([The weekly restore check](#the-weekly-restore-check)).
+
 ```sh
 systemctl list-timers 'ekklesia-*-maintenance.timer'      # when the next tick is
 journalctl -u 'ekklesia-main-*-maintenance.service'        # what each tick did
 sudo deploy/ekklesia-install status --instance main        # the schedule and the last run
+```
+
+#### The weekly restore check
+
+Each week, at `BACKUP_CHECK` (`sun 04:30` unless you give another), the timer's tick also runs the
+**restore check** (ADR 0102 §11). It proves that the newest backup restores into the schema this
+installation runs, not only that its bytes are whole, which `restic check` proves after every run:
+
+1. **The newest complete run:** the newest manifest this computer wrote, and the database and files
+   snapshots it names, which must all be in the data repository. If any is missing the check fails;
+   an older run is never checked in its place. It is read with the unattended key, never the recovery
+   key.
+2. **A disposable PostgreSQL** of its own: a Compose project, `<project>_check`, made from the
+   installation's own Compose file, with its own internal network and its own data in
+   `<STATE_ROOT>/<instance>/backup-check/<check>/`, in the instance's data directory, as backup
+   staging is. Its superuser has no password: the installation's own `pg_hba.conf` lets it in through
+   its socket alone.
+3. **In the restore's order** (database-trust-boundaries §10.3): the roles provisioned, the run's
+   dump restored as the owner role (`--no-owner --no-privileges`, in one transaction), streamed from
+   the repository straight into `pg_restore` and never written to a disk, and the roles provisioned
+   again.
+4. **The migration plan** against it, made by this installation's image, must show nothing pending
+   and nothing needing approval.
+
+The disposable PostgreSQL and its data are removed when the check ends, whatever its result, and the
+check then makes sure they are gone. A check whose disposable PostgreSQL or data is still there
+afterwards has **not passed**: it records what is left, keeps it, and `status` shows it. One that a
+check stopped part-way left is removed by the next check, which says so. The check removes only what
+this installation made: everything Compose makes for the project carries the installation's id, and
+the project's name alone is not proof. If a container, volume or network of `<project>_check` exists
+that this installation did not make, the check removes nothing of that project, never starts in it,
+and fails until that is removed. A week's check is tried once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
+night's run. Run one now with `ekklesia-install backup --check`; it takes the instance's lock, as a
+backup does.
+
+The result goes to `<STATE_ROOT>/<instance>/backup-check-status`, a failure's with why. `status`
+shows it. The report gives Doctor's `backup.recent` the check's schedule and when it was scheduled,
+the last check, and the last that passed, never a failure's reason. Recent nightly backups never stand
+in for a restore check that has not run: `backup.recent` warns when no check is scheduled (a schedule
+set up before the check; the next install run schedules it), when the last check failed, when none
+has passed for more than eight days, and when none has passed within eight days of the check being
+scheduled. Before the first is due, it says by when. **A failed check never stops the installation.**
+
+```sh
+sudo deploy/ekklesia-install backup --check --instance main     # a restore check now
 ```
 
 #### Internal certificates

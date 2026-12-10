@@ -157,7 +157,9 @@ describe("the schedule's answers", () => {
     const installation = await scheduled();
     const first = await installation.run(STEP);
     expect(first.code, first.output).toBe(0);
-    expect(await installation.read("etc/backup/schedule")).toBe("time=02:30\nwarn-hours=26\n");
+    expect(await installation.read("etc/backup/schedule")).toBe(
+      "time=02:30\nwarn-hours=26\ncheck=sun 04:30\n",
+    );
     expect(await installation.mode("etc/backup/schedule")).toBe("600");
     const again = await installation.run(
       `${STEP}\nprintf '%s %s' "\${answers[BACKUP_TIME]}" "\${answers[BACKUP_WARN_HOURS]}"`,
@@ -172,18 +174,19 @@ describe("the schedule's answers", () => {
     );
     expect(first.code, first.output).toBe(0);
     const now = /NOW=(\S+)/u.exec(first.output)?.[1];
-    expect(await installation.read("state/maintenance")).toBe(`backup-slot=${now}\n`);
-    expect(await installation.mode("state/maintenance")).toBe("600");
-    // A later run with the same time, or another limit, leaves what the ticks recorded.
-    await writeFile(
-      path.join(installation.work, "state", "maintenance"),
-      "backup-slot=2027-06-01\n",
+    expect(await installation.read("state/maintenance")).toMatch(
+      new RegExp(`^backup-slot=${now}\n`, "u"),
     );
+    expect(await installation.mode("state/maintenance")).toBe("600");
+    // A later run with the same time, or another limit, leaves what the ticks recorded (and the
+    // weekly check's start, installer-backup-check.test.ts).
+    const recorded = "backup-slot=2027-06-01\ncheck-since=2027-05-29T10:00:00Z\n";
+    await writeFile(path.join(installation.work, "state", "maintenance"), recorded);
     const same = await installation.run(STEP, {
       answers: { BACKUP_SHARE: "//nas.example.org/backups", BACKUP_WARN_HOURS: "48" },
     });
     expect(same.code, same.output).toBe(0);
-    expect(await installation.read("state/maintenance")).toBe("backup-slot=2027-06-01\n");
+    expect(await installation.read("state/maintenance")).toBe(recorded);
     // Another time starts again from now.
     const changed = await installation.run(
       `${STEP}\nprintf 'NOW=%s\\n' "$(backup_slot "$(date +%s)" 23:15)"`,
@@ -191,7 +194,9 @@ describe("the schedule's answers", () => {
     );
     expect(changed.code, changed.output).toBe(0);
     const again = /NOW=(\S+)/u.exec(changed.output)?.[1];
-    expect(await installation.read("state/maintenance")).toBe(`backup-slot=${again}\n`);
+    expect(await installation.read("state/maintenance")).toBe(
+      `backup-slot=${again}\ncheck-since=2027-05-29T10:00:00Z\n`,
+    );
   });
 
   it("changes when a later run gives another value", async () => {
@@ -205,7 +210,9 @@ describe("the schedule's answers", () => {
       },
     });
     expect(changed.code, changed.output).toBe(0);
-    expect(await installation.read("etc/backup/schedule")).toBe("time=23:15\nwarn-hours=50\n");
+    expect(await installation.read("etc/backup/schedule")).toBe(
+      "time=23:15\nwarn-hours=50\ncheck=sun 04:30\n",
+    );
   });
 
   it("refuses a time or a limit that is not one, and either without a share", async () => {
@@ -498,7 +505,8 @@ describe("the tick", () => {
     await writeFile(path.join(installation.work, "etc", "backup", "repositories"), "data=x\n");
     await writeFile(
       path.join(installation.work, "state", "maintenance"),
-      "backup-slot=2000-01-01\n",
+      // A night since, and a weekly check not due (its own tests: installer-backup-check).
+      "backup-slot=2000-01-01\ncheck-slot=9999-12-31\n",
     );
     return installation;
   }
@@ -511,7 +519,7 @@ describe("the tick", () => {
     const slot = /^backup-slot=(\d{4}-\d{2}-\d{2})\n/u.exec(state)?.[1];
     expect(slot).toBeDefined();
     expect(state).toBe(
-      `backup-slot=${slot}\ncertificates-day=${slot}\ncertificates-result=${slot} ok\n`,
+      `backup-slot=${slot}\ncheck-slot=9999-12-31\ncertificates-day=${slot}\ncertificates-result=${slot} ok\n`,
     );
     expect(await installation.mode("state/maintenance")).toBe("600");
     // The certificates' daily task after the backup, once for the slot, like it.
@@ -611,7 +619,9 @@ describe("the tick", () => {
     expect(busy.code, busy.output).toBe(0);
     expect(busy.output).toContain("is busy");
     expect(await installation.exists("runs")).toBe(false);
-    expect(await installation.read("state/maintenance")).toBe("backup-slot=2000-01-01\n");
+    expect(await installation.read("state/maintenance")).toBe(
+      "backup-slot=2000-01-01\ncheck-slot=9999-12-31\n",
+    );
   });
 
   it("refuses a damaged schedule rather than guess the time, and runs nothing", async () => {
@@ -624,7 +634,9 @@ describe("the tick", () => {
     expect(result.code).not.toBe(0);
     expect(result.output).toContain("is damaged; run the installer again to rewrite it");
     expect(await installation.exists("runs")).toBe(false);
-    expect(await installation.read("state/maintenance")).toBe("backup-slot=2000-01-01\n");
+    expect(await installation.read("state/maintenance")).toBe(
+      "backup-slot=2000-01-01\ncheck-slot=9999-12-31\n",
+    );
   });
 
   it("waits, recording the slot, while the recovery keys are not enrolled yet", async () => {
@@ -634,7 +646,7 @@ describe("the tick", () => {
     expect(waiting.output).toContain("waits for the installer to finish setting backups up");
     // Nothing backed up; the certificates' task still runs after the slot.
     expect(await installation.lines("runs")).toEqual(["certificates"]);
-    expect(await installation.read("state/maintenance")).not.toBe("backup-slot=2000-01-01\n");
+    expect(await installation.read("state/maintenance")).not.toContain("backup-slot=2000-01-01");
   });
 
   it("does nothing without a share or before the schedule is set up", async () => {
@@ -674,6 +686,9 @@ describe("what the report gives Doctor", () => {
         },
         lastSuccess: { run: "20270601T023000Z-00000001", completedAt: "2027-06-01T02:40:00Z" },
         stagingLeft: true,
+        // The weekly check's schedule and start (installer-backup-check.test.ts).
+        checkSchedule: "sun 04:30",
+        checkScheduledAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u),
       },
     });
     expect(result.output).not.toContain("database");
