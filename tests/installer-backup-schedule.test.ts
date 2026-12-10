@@ -350,13 +350,22 @@ describe("the timer and its service", () => {
     const refused = await installation.run(STEP);
     expect(refused.code).not.toBe(0);
     expect(refused.output).toContain(
-      "or a directory above it, belongs to someone other than root or can be written by someone else; the nightly maintenance, which runs as root, would run what they could change.",
+      "is reached through a link, or it or a directory above it belongs to someone other than root or can be written by someone else; the nightly maintenance, which runs as root, would run what they could change.",
     );
     expect(await installation.exists(RUNNER)).toBe(false);
     expect(await installation.exists(`systemd/${BASE}.service`)).toBe(false);
     await chmod(path.join(installation.work, "etc"), 0o755);
-    // Each directory as named and as resolved. The scratch directory is under the sticky /tmp, which
-    // root owns: it passes. A directory of another owner than root (here the tests' own user, once
+    // The configuration root reached through a link, whose target is root's alone: the unit would
+    // follow the link afresh on every start, so it is refused (review of #141).
+    const linked = await installation.run(
+      `ln -s "$WORK/etc" "$WORK/etc-link"; etc_directory="$WORK/etc-link"\n${STEP}`,
+    );
+    expect(linked.code).not.toBe(0);
+    expect(linked.output).toContain("is reached through a link");
+    expect(await installation.exists(RUNNER)).toBe(false);
+    expect(await installation.exists(`systemd/${BASE}.service`)).toBe(false);
+    // Every directory of a canonical path, never one with a link or another spelling. The scratch
+    // directory is under the sticky /tmp, which root owns: it passes. A directory of another owner than root (here the tests' own user, once
     // they stand for root no longer) never does, sticky or not.
     const root = process.getuid?.() === 0;
     const judged = await installation.run(
@@ -367,11 +376,13 @@ describe("the timer and its service", () => {
         'mkdir -m 1777 "$WORK/sticky"',
         'runner_owner_uid=0; root_only_path "$WORK/sticky" && echo "sticky" || echo "sticky refused"',
         'ln -s "$WORK/etc" "$WORK/linked"; chmod 777 "$WORK/etc"',
-        'runner_owner_uid="$(id -u)"; root_only_path "$WORK/linked" || echo "link target refused"',
+        'runner_owner_uid="$(id -u)"; root_only_path "$WORK/linked" || echo "link refused"',
+        'chmod 755 "$WORK/etc"; root_only_path "$WORK/linked" || echo "link to root-only refused"',
+        'root_only_path "$WORK/etc/" || echo "not canonical refused"',
       ].join("\n"),
     );
     expect(judged.output).toBe(
-      `scratch\n/\n${root ? "sticky" : "sticky refused"}\nlink target refused\n`,
+      `scratch\n/\n${root ? "sticky" : "sticky refused"}\nlink refused\nlink to root-only refused\nnot canonical refused\n`,
     );
   });
 

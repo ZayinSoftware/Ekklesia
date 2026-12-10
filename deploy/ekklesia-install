@@ -9701,32 +9701,30 @@ maintenance_unit_base() { printf 'ekklesia-%s-%s-maintenance' "$instance" "${ins
 # revision has it (`git archive` of the commit the run installs) to
 # <ETC_ROOT>/<instance>/backup/maintenance-runner, beside `.tree`, the revision's listing of it (`git
 # ls-tree`), and the service runs that copy. Every file and directory in it belongs to root, and no
-# one else can write to it or to any directory above it; every file is the revision's, byte for byte,
-# checked by its git object id. A checkout moved or updated changes nothing until the next install
+# one else can write to it or to any directory above it, which is named without a link; every file is
+# the revision's, byte for byte, checked by its git object id. A checkout moved or updated changes nothing until the next install
 # run, which copies the revision it installs.
 
 # The owner the runner must have: root. Tests, which run as someone else, give their own.
 runner_owner_uid=0
 
-# root_only_path <path>: <path> and every directory above it, as named and as resolved, belongs to root
-# and no one else can write to it. A directory anyone may write to counts only with its sticky bit,
-# where no one else can rename or remove what root owns in it (/tmp, /var/tmp). A link is judged by the
-# directory that holds it, and its target by the resolved path.
+# root_only_path <path>: <path> is canonical, with no link anywhere in it, and it and every directory
+# above it belongs to root and no one else can write to it. The unit names the path itself on every
+# start, so a link in it would be followed afresh each time: none is allowed, whatever it points to
+# now. A directory anyone may write to counts only with its sticky bit, where no one else can rename
+# or remove what root owns in it (/tmp, /var/tmp).
 root_only_path() {
-  local path mode owner
-  for path in "$1" "$(readlink -f -- "$1")"; do
-    [[ -n "$path" && -e "$path" ]] || return 1
-    while :; do
-      if [[ ! -L "$path" ]]; then
-        read -r owner mode < <(stat -c '%u %a' -- "$path") || return 1
-        [[ "$owner" == 0 || "$owner" == "$runner_owner_uid" ]] || return 1
-        if (((8#$mode & 8#022) != 0)); then
-          [[ "$owner" == 0 && -d "$path" ]] && (((8#$mode & 8#1000) != 0)) || return 1
-        fi
-      fi
-      [[ "$path" != / ]] || break
-      path="$(dirname -- "$path")"
-    done
+  local path="$1" mode owner
+  [[ "$path" == /* && -e "$path" && "$(readlink -f -- "$path")" == "$path" ]] || return 1
+  while :; do
+    [[ ! -L "$path" ]] || return 1
+    read -r owner mode < <(stat -c '%u %a' -- "$path") || return 1
+    [[ "$owner" == 0 || "$owner" == "$runner_owner_uid" ]] || return 1
+    if (((8#$mode & 8#022) != 0)); then
+      [[ "$owner" == 0 && -d "$path" ]] && (((8#$mode & 8#1000) != 0)) || return 1
+    fi
+    [[ "$path" != / ]] || break
+    path="$(dirname -- "$path")"
   done
 }
 
@@ -9771,7 +9769,7 @@ write_maintenance_runner() {
   local directory next previous listing
   directory="$(maintenance_runner_directory)"
   root_only_path "$(dirname -- "$directory")" ||
-    die "$(dirname -- "$directory"), or a directory above it, belongs to someone other than root or can be written by someone else; the nightly maintenance, which runs as root, would run what they could change. Give the configuration root to root alone, then run the installer again."
+    die "$(dirname -- "$directory") is reached through a link, or it or a directory above it belongs to someone other than root or can be written by someone else; the nightly maintenance, which runs as root, would run what they could change. Name the configuration root by its own path, give it to root alone, then run the installer again."
   listing="$(maintenance_runner_listing)" || die "the installed revision's deploy directory could not be listed."
   [[ -n "$listing" ]] || die "the installed revision's deploy directory could not be listed."
   ! cut -f 1 <<<"$listing" | grep -qv -e '^100644 blob ' -e '^100755 blob ' ||

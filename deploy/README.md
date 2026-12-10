@@ -911,7 +911,8 @@ which you may move or update. Each install run copies the `deploy` directory of 
 installs to `<ETC_ROOT>/<instance>/backup/maintenance-runner`, owned by root and writable by no one
 else, and checks every file against the commit; the service runs that copy. Updating or moving the
 checkout changes nothing until the next install run. The step refuses a configuration root that
-someone other than root owns or can write to, at any level. A unit by those names that this installation did
+someone other than root owns or can write to, at any level, or one reached through a link: give
+`ETC_ROOT` its own path. A unit by those names that this installation did
 not write, or one systemd loads from elsewhere or with drop-ins, stops the step, and nothing is
 enabled; it is left as it is. `discard`, and an install run with `BACKUP_SHARE=later`, remove the
 installation's own.
