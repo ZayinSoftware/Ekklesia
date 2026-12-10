@@ -225,19 +225,32 @@ Back navigation should reflect actual history/context rather than forcing a link
 
 ---
 
-## 2.8 Draft-first, publish deliberately
+## 2.8 Save as you go, publish deliberately
 
-For editable public/shared content, autosave should protect work but should not silently publish it.
+*Updated 2026-12-09 by the maintainer's decision on saving. PRINCIPLES §13 gives the reasons.*
 
-General pattern:
+Work saves itself while people make it, as in a shared online document. Nobody has to remember to save, and nobody loses work by leaving. Publishing stays a deliberate act.
 
-1. Editing automatically saves a draft when there is meaningful content to save.
-2. The UI communicates that the draft is saved.
-3. Published content remains unchanged until the user explicitly publishes the new revision.
-4. Publishing creates the new live state.
-5. Further edits become a new draft again.
+Saving:
 
-Empty abandoned records should not necessarily be persisted. Use common sense: an unnamed event with no date or meaningful content need not become permanent clutter.
+1. Edits save automatically as the person works, and the UI shows that they are saved (§7.6).
+2. Leaving a task never discards work and never asks about unsaved changes. A person can stop midway, do something else first, and come back to find the work as they left it (§7.7).
+3. A new item becomes a draft as soon as the person enters anything. A half-made event is a draft event, not lost work and not an error. A new item that is opened and left untouched leaves nothing behind.
+4. Drafts are saved with the church's data rather than in one browser, so work started on a phone can be continued on a computer.
+
+Publishing:
+
+5. Nothing is published automatically. Content becomes public, or reaches the people it is for, only when a person publishes it or deliberately schedules its publication.
+6. Editing something already published creates a draft of the change. The published version stays exactly as it is until the person publishes again.
+7. A scheduled publication publishes the version the person scheduled. Edits made after scheduling stay a draft, and the editor shows that they are not in the scheduled version until the person publishes or schedules them.
+8. Publishing, scheduling, submitting for approval, and sending (for example, a schedule sent to volunteers) are actions the person takes. Autosave never performs them, and an action labelled **Save** never publishes.
+
+Drafts:
+
+- A draft is never public. Until it is published it is visible only to people who may edit that content, it follows that content's permissions, and personal information in it is protected as it would be in the published item (PRINCIPLES §17).
+- A draft never keeps a password, sign-in code, or other secret. The person enters it again when they return.
+- Drafts do not clutter published views. Where an item normally lives, its draft is marked as a draft.
+- Discarding a draft is the person's choice and follows §8 in proportion to the work it removes, with Undo where practical. Discarding the draft of a published item returns to the published version; it never unpublishes the item.
 
 This model applies where appropriate to:
 
@@ -245,7 +258,14 @@ This model applies where appropriate to:
 - Website pages.
 - Announcements.
 - Media metadata.
+- Schedules before they are published or sent.
 - Other publishable content.
+
+Work with no separate published state, such as a person's record, a folder's organization, or a renamed image, saves each change as it is made, with its result shown near the change (§7.6).
+
+A change whose effect is immediate and church-wide, live, or security-relevant, such as church settings, access and roles, a display assignment, a live control, or a Signage operation, follows its domain contract and does not gain a Publish step (PRINCIPLES §13). Autosave never applies part of such a change. A change that only works complete, such as a mail server's connection details, takes effect when the person applies it, with its effect clear before they do. Leaving midway still asks nothing and keeps the person's unfinished input for them to continue, apart from any secret.
+
+Saving as you go is for people working in Ekklesia. A form that someone sends to the church, such as a guest's event registration, is stored only when they submit it.
 
 ---
 
@@ -376,6 +396,7 @@ The Dashboard shell owns:
 - Church-configured navigation groups.
 - Module navigation placement.
 - Routing/deep links.
+- The entry point for resuming unfinished work (§7.7).
 - Theme delivery.
 - Shared error boundary.
 - Shared loading behavior.
@@ -665,7 +686,26 @@ Additional guidance may be available through concise help text or hover/tap help
 
 Advanced/rarely used options belong behind an **Advanced** disclosure.
 
-For draft-capable content, autosave protects the draft and avoids navigation-loss prompts in normal use.
+Forms save as the person works (§2.8). A form does not need a Save button to keep work. Each change shows its state near where it was made: **Saving**, **Saved**, **Failed to save**, or **Pending sync** (PRINCIPLES §12). Success is never shown before the change is stored, and a failed save keeps the person's input on screen with a way to retry.
+
+In normal use, leaving a form never asks about unsaved changes. Work that has not reached the server yet, because the connection dropped or a save failed, is never lost silently; how it is protected when the page closes is open design work (§27).
+
+## 7.7 Resuming unfinished work
+
+*Added 2026-12-09 with the maintainer's decision on saving (§2.8).*
+
+People are interrupted: a phone call, a question at the door, a task that has to happen first. Coming back to what they were doing should take one step.
+
+- A person can see their own unfinished work in one place, most recent first: drafts they started, and published items with changes they have not published yet.
+- That place is reachable in one step from anywhere in the Dashboard, on phone, tablet, and desktop.
+- Choosing an item returns the person to where they left off: the same item, page, and step, with their place kept (§2.7).
+- Each item is recognizable: its name or preview, what kind of item it is, and when it was last changed. An unnamed draft gets a useful label, such as "Untitled event, started Tuesday".
+- Unfinished work also appears where it normally lives, marked as a draft. A half-made event can be found in Calendar as well.
+- The list is personal and shows only what the person may still open (PRINCIPLES §17). Its content is personal; it does not add personal layout customization (§5.1).
+- Nothing interrupts the person to remind them of a draft.
+- A draft can be discarded from the list, following §2.8.
+
+The shell owns this entry point. Modules list their own unfinished work through a supported platform contract, as they contribute widgets (§5.2), and the shell presents it.
 
 ---
 
@@ -1868,6 +1908,8 @@ The following are considered locked unless intentionally revisited:
 97. Normal module configuration lives at `/settings/<module-id>`; module lifecycle management does not.
 98. Discover is the canonical module lifecycle area, with Browse, Installed, and Updates at `/settings/discover/*`.
 99. `Settings → Discover → Updates` is the central software-update experience for module and platform updates.
+100. Work saves as people make it; leaving a task never discards work or asks about unsaved changes.
+101. Nothing is published automatically except a publication a person deliberately scheduled; edits to published content stay a draft until it is published again.
 
 ---
 
@@ -1894,6 +1936,10 @@ These items remain intentionally unresolved and should be settled through protot
 - Parent Call acknowledgment/timeout behavior.
 - Exact approval workflow for website publishing.
 - Exact recovery/purge windows for soft-deleted resources.
+- Exact placement of the entry point for resuming unfinished work (§7.7): shell, user/account area, an Overview widget, or a combination.
+- Whether a draft of shared content can be seen and continued by other editors before it is published, and how two people's edits to the same item are combined (PRINCIPLES §11).
+- Whether long-untouched drafts are ever cleaned up, and how the person is told before anything is removed.
+- How an edit that has not reached the server is protected when the page closes or the connection drops (for example, kept on the device until it can be sent, and how it is protected there), without browser-native dialogs (§8.1).
 
 When these are decided, update this file instead of relying on conversation history.
 
@@ -1921,6 +1967,8 @@ Before a first-party module/surface is considered UI-complete:
 - [ ] Meaningful destructive actions require deliberate confirmation.
 - [ ] Undo/recovery is provided where practical.
 - [ ] Draft/publish distinction is correct where applicable.
+- [ ] Work saves as the user goes; leaving midway loses nothing and asks nothing.
+- [ ] Unfinished work can be resumed from where it was left.
 - [ ] Shared resources are not recreated as module-local duplicates.
 - [ ] Settings are centralized.
 - [ ] Permissions are described in human terms.

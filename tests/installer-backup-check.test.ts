@@ -20,7 +20,13 @@ import { Installation, removeScratch } from "./backup-test-support.js";
 
 afterAll(removeScratch);
 
-const SYSTEMD = 'systemd_directory="$WORK/systemd"';
+// As in installer-backup-schedule.test.ts: the revision an install run gives the step, and the tests'
+// own user standing for root as the maintenance runner's owner.
+const SYSTEMD = [
+  'systemd_directory="$WORK/systemd"',
+  'runner_owner_uid="$(id -u)"',
+  'source_revision="$(git -c safe.directory="$checkout" -C "$checkout" rev-parse HEAD)"',
+].join("; ");
 const STEP = `${SYSTEMD}\nresolve_backup_schedule\nact_backup_schedule && verify_backup_schedule && echo SCHEDULE-VERIFIED`;
 const SYSTEMCTL = [
   "#!/usr/bin/env bash",
@@ -154,9 +160,13 @@ describe("the tick, with the weekly check", () => {
     'lock_file="$WORK/.main.lock"',
     'backup_now() { printf "backup\\n" >>"$WORK/order"; backup_failed="${FAILS:-0}"; }',
     'backup_check_now() { printf "check\\n" >>"$WORK/order"; check_failed="${CHECK_FAILS:-0}"; }',
+    'maintenance_certificates() { printf "certificates\\n" >>"$WORK/order"; certificate_problems=0; }',
     "backup_recovery_enrolled() { :; }",
     "maintenance_due",
   ].join("\n");
+
+  /** The certificates' daily task not due, where a test is about the backup and the check alone. */
+  const NO_CERTIFICATES = "certificates-day=9999-12-31\n";
 
   async function ready(slots: string): Promise<Installation> {
     const installation = await scheduled();
@@ -166,27 +176,29 @@ describe("the tick, with the weekly check", () => {
     return installation;
   }
 
-  it("backs up first, then checks, when both are due, recording each, and neither again", async () => {
-    const installation = await ready("backup-slot=2000-01-01\ncheck-slot=2000-01-02\n");
+  it("backs up first, then the certificates' daily task, then checks, when all are due, recording each, and none again", async () => {
+    const installation = await ready(
+      "backup-slot=2000-01-01\ncheck-slot=2000-01-02\ncertificates-day=2000-01-01\n",
+    );
     const first = await installation.run(TICK);
     expect(first.code, first.output).toBe(0);
-    expect(await installation.lines("order")).toEqual(["backup", "check"]);
+    expect(await installation.lines("order")).toEqual(["backup", "certificates", "check"]);
     expect(await installation.read("state/maintenance")).not.toContain("2000-01-0");
     expect((await installation.run(TICK)).code).toBe(0);
-    expect(await installation.lines("order")).toEqual(["backup", "check"]);
+    expect(await installation.lines("order")).toEqual(["backup", "certificates", "check"]);
   });
 
   it("checks after a failed backup, and exits 1 when either failed", async () => {
-    const both = await ready("backup-slot=2000-01-01\ncheck-slot=2000-01-02\n");
+    const both = await ready(`backup-slot=2000-01-01\ncheck-slot=2000-01-02\n${NO_CERTIFICATES}`);
     expect((await both.run(`FAILS=1\n${TICK}`)).code).toBe(1);
     expect(await both.lines("order")).toEqual(["backup", "check"]);
-    const check = await ready("backup-slot=9999-12-31\ncheck-slot=2000-01-02\n");
+    const check = await ready(`backup-slot=9999-12-31\ncheck-slot=2000-01-02\n${NO_CERTIFICATES}`);
     expect((await check.run(`CHECK_FAILS=1\n${TICK}`)).code).toBe(1);
     expect(await check.lines("order")).toEqual(["check"]);
   });
 
   it("does nothing for the week on a schedule written before the check, until a run records one", async () => {
-    const installation = await ready("backup-slot=9999-12-31\n");
+    const installation = await ready(`backup-slot=9999-12-31\n${NO_CERTIFICATES}`);
     await writeFile(
       path.join(installation.work, "etc", "backup", "schedule"),
       "time=02:30\nwarn-hours=26\n",
@@ -197,7 +209,9 @@ describe("the tick, with the weekly check", () => {
   });
 
   it("refuses a damaged check schedule, after the night's backup", async () => {
-    const installation = await ready("backup-slot=2000-01-01\ncheck-slot=2000-01-02\n");
+    const installation = await ready(
+      `backup-slot=2000-01-01\ncheck-slot=2000-01-02\n${NO_CERTIFICATES}`,
+    );
     await writeFile(
       path.join(installation.work, "etc", "backup", "schedule"),
       "time=02:30\nwarn-hours=26\ncheck=someday\n",

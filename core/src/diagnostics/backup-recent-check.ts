@@ -56,9 +56,9 @@ function check(
   });
 }
 
-/** Whole hours from then to now; none for a time after now, as a clock set back would give. */
-function hoursSince(then: string, now: number): number {
-  return Math.max(0, Math.floor((now - Date.parse(then)) / HOUR));
+/** Milliseconds since `then`; a time after `now` (a clock set back) counts as just now. */
+function elapsedSince(then: string, now: number): number {
+  return Math.max(0, now - Date.parse(then));
 }
 
 function hours(count: number): string {
@@ -67,7 +67,10 @@ function hours(count: number): string {
 
 function runsCheck(runs: BackupRuns, now: number): BackupRecentCheck {
   const { last, lastSuccess, stagingLeft, warnAfterHours } = runs;
-  const age = lastSuccess === undefined ? undefined : hoursSince(lastSuccess.completedAt, now);
+  // The limit is compared with the elapsed time itself; whole hours are only for display.
+  const elapsed =
+    lastSuccess === undefined ? undefined : elapsedSince(lastSuccess.completedAt, now);
+  const age = elapsed === undefined ? undefined : Math.floor(elapsed / HOUR);
   const details = [
     RECORDED_ONLY,
     `Doctor warns once the last successful, checked backup is more than ${hours(warnAfterHours)} old (BACKUP_WARN_HOURS).`,
@@ -81,8 +84,9 @@ function runsCheck(runs: BackupRuns, now: number): BackupRecentCheck {
       : `Last successful backup: ${lastSuccess.run}, completed ${lastSuccess.completedAt}, ${hours(age)} ago.`,
   ];
   const { lastCheck, lastCheckPass } = runs;
-  const checkAge =
-    lastCheckPass === undefined ? undefined : hoursSince(lastCheckPass.completedAt, now);
+  const checkElapsed =
+    lastCheckPass === undefined ? undefined : elapsedSince(lastCheckPass.completedAt, now);
+  const checkAge = checkElapsed === undefined ? undefined : Math.floor(checkElapsed / HOUR);
   details.push(
     lastCheck === undefined
       ? "Restore check: none yet. Each week the newest complete run's database is restored into a disposable PostgreSQL, and the migration plan against it must be empty; run one now with `sudo deploy/ekklesia-install backup --check`."
@@ -102,17 +106,17 @@ function runsCheck(runs: BackupRuns, now: number): BackupRecentCheck {
       "The last run found what an earlier, stopped run had left in the backup staging, and removed it. Something stopped that run before it finished: the host shutting down, or the run being killed.",
     );
   }
-  if (lastSuccess === undefined || age === undefined) {
+  if (lastSuccess === undefined || elapsed === undefined || age === undefined) {
     return check(
       "warning",
       last === undefined ? "No backup yet" : "No successful backup yet",
       details,
     );
   }
-  if (age > warnAfterHours) {
+  if (elapsed > warnAfterHours * HOUR) {
     return check(
       "warning",
-      `Last successful backup is ${hours(age)} old (more than ${hours(warnAfterHours)})`,
+      `Last successful backup is more than ${hours(warnAfterHours)} old (${hours(age)})`,
       details,
     );
   }
@@ -125,10 +129,14 @@ function runsCheck(runs: BackupRuns, now: number): BackupRecentCheck {
   if (lastCheck?.result === "failed") {
     return check("warning", "Last restore check failed", details);
   }
-  if (checkAge !== undefined && checkAge > CHECK_WARN_HOURS) {
+  if (
+    checkElapsed !== undefined &&
+    checkAge !== undefined &&
+    checkElapsed > CHECK_WARN_HOURS * HOUR
+  ) {
     return check(
       "warning",
-      `No restore check has passed for ${hours(checkAge)} (more than ${hours(CHECK_WARN_HOURS)})`,
+      `No restore check has passed for more than ${hours(CHECK_WARN_HOURS)} (${hours(checkAge)})`,
       details,
     );
   }

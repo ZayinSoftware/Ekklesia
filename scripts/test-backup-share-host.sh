@@ -560,18 +560,35 @@ for unit in "${maintenance}.timer" "${maintenance}.service"; do
   [[ "$(systemctl show -p FragmentPath --value "$unit")" == "/etc/systemd/system/${unit}" &&
     -z "$(systemctl show -p DropInPaths --value "$unit")" ]] || fail "${unit} is not loaded from the installation's file alone."
 done
+# The service runs the installation's own copy of the installed revision's deploy directory, never the
+# checkout, which belongs to the CI user here.
+runner="$work/etc/service/backup/maintenance-runner"
+[[ "$(systemctl show -p ExecStart --value "${maintenance}.service")" == *"path=${runner}/deploy/ekklesia-install ;"* ]] ||
+  fail "the service does not run the installation's runner: $(systemctl show -p ExecStart --value "${maintenance}.service")"
+[[ -z "$(find "$runner" \( ! -uid 0 -o -perm /022 \) -print -quit)" ]] || fail "the runner is not root's alone."
+[[ "$(cat "$runner/.tree")" == "$(git -c safe.directory="$repository_root" -C "$repository_root" ls-tree -r --full-tree HEAD -- deploy)" ]] ||
+  fail "the runner is not the installed revision's deploy directory."
 [[ "$(systemctl show -p TimersCalendar --value "${maintenance}.timer")" == *"OnCalendar=*-*-* *:00/15:00"* ]] ||
   fail "the timer does not tick every 15 minutes: $(systemctl show -p TimersCalendar --value "${maintenance}.timer")"
 [[ -n "$(systemctl show -p NextElapseUSecRealtime --value "${maintenance}.timer")" ]] || fail "the timer has no next tick."
 # The slots each part last ran for (the weekly check's, slice S6c, beside the night's).
 slot() { sed -n "s/^${1}-slot=//p" "$slot_file"; }
+field() { sed -n "s/^${1}=//p" "$slot_file"; }
 night_missed() { sed -i 's/^backup-slot=.*/backup-slot=2000-01-01/' "$slot_file"; }
 [[ "$(slot backup)" == "$now_slot" && -n "$(slot check)" ]] ||
   fail "the schedule did not start from now: $(cat "$slot_file")"
 before="$(sed -n 's/^run=//p' "$status_file")"
-systemctl start "${maintenance}.service" || fail "a tick with nothing due failed."
+# The first tick has no backup due, but the night's certificates task (#135's daily task), which no
+# tick has run yet: it runs it, for real, and records the night.
+systemctl start "${maintenance}.service" ||
+  fail "a tick with no backup due failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
 [[ "$(sed -n 's/^run=//p' "$status_file")" == "$before" ]] || fail "a schedule set up now started a run at once."
-pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, and start from now"
+[[ "$(slot backup)" == "$now_slot" && "$(field certificates-day)" == "$now_slot" &&
+  "$(field certificates-result)" == "${now_slot} ok" ]] ||
+  fail "the tick did not record the night's certificates: $(cat "$slot_file")"
+journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Certificates: nothing needs the operator." ||
+  fail "the tick's journal does not show the certificates' daily task."
+pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, start from now, and run the certificates' daily task"
 
 # A night since: the tick runs it, under systemd, and records it; the next tick finds nothing due.
 night_missed
@@ -580,7 +597,8 @@ systemctl start "${maintenance}.service" ||
 ticked="$(sed -n 's/^run=//p' "$status_file")"
 [[ "$ticked" != "$before" ]] && grep -qx 'result=succeeded' "$status_file" ||
   fail "the tick did not run the night's backup: $(cat "$status_file")"
-[[ "$(slot backup)" == "$now_slot" ]] || fail "the tick did not record the night it ran."
+[[ "$(slot backup)" == "$now_slot" && "$(field certificates-day)" == "$now_slot" ]] ||
+  fail "the tick did not record the night it ran: $(cat "$slot_file")"
 journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Backed up: run ${ticked}, complete and checked" ||
   fail "the tick's journal does not say what it backed up."
 systemctl start "${maintenance}.service" || fail "a second tick failed."
@@ -593,19 +611,40 @@ flock "$work/etc/.service.lock" systemctl start "${maintenance}.service" || fail
 [[ "$(sed -n 's/^run=//p' "$status_file")" == "$ticked" && "$(slot backup)" == "2000-01-01" ]] ||
   fail "a tick ran, or recorded the night, while the instance's lock was held."
 journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "is busy" || fail "the busy tick did not say so."
-# A run that fails leaves the service failed, so systemd shows it; the night is not tried again.
+# A night whose backup fails, and whose certificates need the operator, leaves the service failed, so
+# systemd shows it. The CA's key is made unreadable: a key that is only absent is an offline CA, which
+# needs no one until something is due.
 installer service //127.0.0.1/backups "${installation}; compose stop postgres" >/dev/null 2>&1 || fail "PostgreSQL could not be stopped."
+cp -p "$work/etc/service/tls/ca.key" "$work/ca.key.kept"
+printf 'not a key\n' >"$work/etc/service/tls/ca.key"
+sed -i 's/^certificates-day=.*/certificates-day=2000-01-01/' "$slot_file"
 systemctl start "${maintenance}.service" && fail "a tick whose run failed succeeded."
 systemctl is-failed --quiet "${maintenance}.service" || fail "the failed run did not leave the service failed."
 grep -qx 'result=failed' "$status_file" && [[ "$(sed -n 's/^last-success=//p' "$status_file")" == "${ticked} "* ]] ||
   fail "the tick's failed run is not recorded, or lost the last success: $(cat "$status_file")"
-systemctl reset-failed "${maintenance}.service"
-pass "a tick does nothing while the instance's lock is held, and a failed run leaves the service failed"
+failed_night="$(sed -n 's/^run=//p' "$status_file")"
+[[ "$(field certificates-result)" == "${now_slot} needed" ]] ||
+  fail "the tick did not record that the certificates need the operator: $(cat "$slot_file")"
+pass "a tick does nothing while the instance's lock is held, and a failed night leaves the service failed"
+
+# The next tick reruns neither, and succeeds, which clears the unit's failure: status still shows both.
+systemctl start "${maintenance}.service" ||
+  fail "the tick after a failed night failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
+! systemctl is-failed --quiet "${maintenance}.service" || fail "the tick after a failed night left the service failed."
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$failed_night" ]] || fail "the next tick ran the night's backup again."
+[[ "$(field certificates-result)" == "${now_slot} needed" ]] ||
+  fail "the next tick ran the certificates again, or lost what they found: $(cat "$slot_file")"
+output="$(installer service //127.0.0.1/backups "backup_runs_status" 2>&1)" || fail "status could not be read: ${output}"
+[[ "$output" == *"last run            ${failed_night}, "*": FAILED: "* &&
+  "$output" == *"certificates        checked after the backup of ${now_slot}: NEED THE OPERATOR"* ]] ||
+  fail "status does not keep the failed night: ${output}"
+mv "$work/ca.key.kept" "$work/etc/service/tls/ca.key"
+pass "the next tick reruns nothing and clears the unit's failure, and status still shows the failed night"
 
 # Removing them stops the timer and removes both units and the claim.
 installer service //127.0.0.1/backups 'remove_maintenance_units' >/dev/null 2>&1 || fail "the timer could not be removed."
 [[ ! -e "/etc/systemd/system/${maintenance}.timer" && ! -e "/etc/systemd/system/${maintenance}.service" &&
-  ! -e "$work/etc/service/backup/maintenance-units" ]] || fail "the timer's units or claim remain."
+  ! -e "$work/etc/service/backup/maintenance-units" && ! -e "$runner" ]] || fail "the timer's units, claim or runner remain."
 ! systemctl is-active --quiet "${maintenance}.timer" || fail "the removed timer is still active."
 pass "removing the timer stops it and removes its units and claim"
 
