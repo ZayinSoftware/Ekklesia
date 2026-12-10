@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Docker, stubbed for the installer's backup tests (tests/backup-test-support.ts); the installer's
+# `docker` wrapper runs `command docker`.
+#   - `run` is the rest-server image's htpasswd: it hashes its standard input, and refuses an empty
+#     one, so a closed standard input can't pass unnoticed.
+#   - `compose up` starts the server when its configuration label differs from the running one.
+#   - `compose run ... restic` runs ./restic, the fake restic beside this file, as the container would:
+#     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, through
+#     `timeout` for --entrypoint timeout, and a script for --entrypoint sh, its /tmp a fresh
+#     directory standing in for the container's memory-backed one. As Compose's attached standard
+#     input, a run that reads none of it still empties it.
+#   - `create`, `cp` and `rm` are the pinned restic image's container the backup job's binary is
+#     copied out of: `cp` streams a tar holding `restic`, a small script standing in for the binary.
+#   - `ps`, `container inspect` and `network ls` answer the installer's ownership check of the backup
+#     project: the running server, labelled with the installation's id, and no network.
+# Every call's arguments are logged to $WORK/docker-calls, so a test can show no secret was ever one.
+set -u
+printf '%s\n' "$*" >>"$WORK/docker-calls"
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+digest() { sha256sum | cut -c1-64; }
+case "$1" in
+run)
+  user="${*: -1}"
+  password="$(cat)"
+  [[ -n "$password" ]] || exit 3
+  printf '%s:$stub$%s\n\n' "$user" "$(printf '%s' "$password" | digest)"
+  exit 0
+  ;;
+inspect)
+  cat "$WORK/fake/running-label" 2>/dev/null
+  exit 0
+  ;;
+ps)
+  [[ ! -e "$WORK/fake/running-label" ]] || echo c0ffee
+  exit 0
+  ;;
+create)
+  [[ ! -e "$WORK/fake/create-fails" ]] || exit 1
+  echo c0ffee0000
+  exit 0
+  ;;
+cp)
+  binary="$(mktemp -d)"
+  printf '#!/bin/sh\necho "restic %s"\n' "$(cat "$WORK/fake/restic-version" 2>/dev/null || echo 0.20.0)" >"$binary/restic"
+  tar -C "$binary" -cf - restic
+  rm -rf -- "$binary"
+  exit 0
+  ;;
+rm) exit 0 ;;
+container)
+  # `container inspect` of the server, for the installer's ownership check: the installation id its
+  # labels carry, from resources.yaml, as Compose would put it there.
+  sed -n 's/^ *org\.ekklesia\.install\.id: "\(.*\)"$/\1/p' "$WORK/etc/backup/resources.yaml" 2>/dev/null | head -n 1
+  exit 0
+  ;;
+network)
+  # `network ls`, for the same check: no network is listed.
+  exit 0
+  ;;
+compose) shift ;;
+*) exit 1 ;;
+esac
+resources=""
+while (($#)); do
+  case "$1" in
+  --project-name | --project-directory | --env-file | --profile) shift 2 ;;
+  --file)
+    [[ "$2" != *resources.yaml ]] || resources="$2"
+    shift 2
+    ;;
+  *) break ;;
+  esac
+done
+command="$1"
+shift
+case "$command" in
+up)
+  [[ ! -e "$WORK/fake/up-fails" ]] || exit 1
+  label="$(sed -n 's/^ *org\.ekklesia\.backup\.configuration: "\(.*\)"$/\1/p' "$resources")"
+  if [[ "$(cat "$WORK/fake/running-label" 2>/dev/null)" != "$label" ]]; then
+    printf '%s' "$label" >"$WORK/fake/running-label"
+    echo started >>"$WORK/starts"
+  fi
+  ;;
+ps) [[ ! -e "$WORK/fake/running-label" ]] || echo c0ffee ;;
+down)
+  rm -f -- "$WORK/fake/running-label"
+  echo down >>"$WORK/order"
+  ;;
+run)
+  volume="" entrypoint=restic
+  while [[ "$1" != restic ]]; do
+    case "$1" in
+    --volume)
+      volume="$2"
+      shift
+      ;;
+    --entrypoint)
+      entrypoint="$2"
+      shift
+      ;;
+    esac
+    shift
+  done
+  shift
+  [[ -e "$WORK/fake/running-label" ]] || {
+    echo "the server is not running" >&2
+    exit 1
+  }
+  if [[ -n "$volume" ]]; then
+    export RESTIC_REPOSITORY_FILE="${volume%%:*}/repository" RESTIC_PASSWORD_FILE="${volume%%:*}/key"
+  else
+    unset RESTIC_REPOSITORY_FILE RESTIC_PASSWORD_FILE
+  fi
+  # Compose attaches the caller's standard input to the container whatever it runs, so a run that
+  # reads none of it still empties it.
+  if [[ "$entrypoint" != sh && " $* " != *" /dev/stdin "* ]]; then
+    cat >/dev/null
+  fi
+  case "$entrypoint" in
+  restic) exec "$here/restic" "$@" ;;
+  timeout) exec "$here/restic" "${@:3}" ;;
+  sh)
+    [[ "$1" == -euc ]] || exit 1
+    container_tmp="$(mktemp -d "$WORK/container-tmp.XXXXXX")"
+    script="${2//\/tmp\//${container_tmp}/}"
+    shift 2
+    status=0
+    RESTIC="$here/restic" bash -euc "restic() { \"\$RESTIC\" \"\$@\"; }; timeout() { shift; \"\$@\"; }; ${script}" "$@" || status=$?
+    rm -r -f -- "${container_tmp:?}"
+    exit "$status"
+    ;;
+  *) exit 1 ;;
+  esac
+  ;;
+*) exit 1 ;;
+esac

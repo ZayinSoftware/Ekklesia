@@ -73,6 +73,11 @@ let bootstrap: string;
 let reviewers: string;
 /** main's tip as the next run checks it out. */
 let currentMain: string;
+/**
+ * The release environment's EKKLESIA_RELEASE_AUTHORIZATION_RULESETS: what `release.ts rulesets`
+ * printed for the organization owner, the only kind of credential shown who may bypass a ruleset.
+ */
+let verifiedRulesets: string;
 
 // ---------------------------------------------------------------------------------------------
 // Processes, as the workflow runs them
@@ -173,6 +178,13 @@ async function newRun(version: string, inputs: Record<string, string> = {}): Pro
 /** The run's summary, which only the run writes and the maintainer reads. */
 const summaryOf = (workflow: WorkflowRun) => path.join(work, `summary-${workflow.runId}.md`);
 
+/**
+ * The pinned verifier's stand-in, loaded into every release tool process: the disposable GitHub has
+ * no Sigstore, so it checks everything of an authorization but the signature, which
+ * `pnpm test:release-authorization` proves (release-automation-verifier.ts).
+ */
+const VERIFIER_STAND_IN = new URL("./release-automation-verifier.ts", import.meta.url).href;
+
 function releaseEnvironment(
   workflow: WorkflowRun,
   token: string | undefined,
@@ -188,6 +200,7 @@ function releaseEnvironment(
     GITHUB_RUN_ID: workflow.runId,
     GITHUB_SERVER_URL: origins.web,
     GITHUB_SHA: currentMain,
+    NODE_OPTIONS: `--import=${VERIFIER_STAND_IN}`,
     RELEASE_ACTOR: MAINTAINER,
     RELEASE_APP_ID: String(app.id),
     RELEASE_SETTLE_ATTEMPTS: "3",
@@ -227,6 +240,21 @@ function release(
         : { RELEASE_MANIFEST_SHA256: workflow.outputs.release_manifest_sha256 }),
       ...options.env,
     }),
+  });
+}
+
+/** `release.ts rulesets`, a repository administrator's step, never the workflow's, with `token`. */
+function verifyRulesets(token: string): Promise<Outcome> {
+  return run("node", ["scripts/release.ts", "rulesets"], {
+    cwd: reviewers,
+    env: {
+      GITHUB_API_URL: origins.api,
+      GITHUB_REPOSITORY: REPOSITORY,
+      GITHUB_SERVER_URL: origins.web,
+      RELEASE_APP_ID: String(app.id),
+      RELEASE_TOKEN: token,
+      RELEASE_UPLOADS_URL: origins.uploads,
+    },
   });
 }
 
@@ -600,7 +628,17 @@ async function authorizeAndKeep(workflow: WorkflowRun): Promise<void> {
     flags: [...EVIDENCE_FLAGS, "--authorization", BUNDLE],
   });
   expect(handed.code, handed.stderr).toBe(0);
+  // Without the rulesets an administrator verified, nothing is kept.
+  const unverified = await release(workflow, "authorization", {
+    flags: ["keep", ...EVIDENCE_FLAGS, "--authorization", BUNDLE],
+    token: appToken(),
+  });
+  expect(unverified.code).toBe(1);
+  expect(unverified.stderr).toContain(
+    "No repository administrator has verified the rulesets that protect",
+  );
   const kept = await release(workflow, "authorization", {
+    env: { RELEASE_AUTHORIZATION_RULESETS: verifiedRulesets },
     flags: ["keep", ...EVIDENCE_FLAGS, "--authorization", BUNDLE],
     token: appToken(),
   });
@@ -814,6 +852,11 @@ beforeAll(async () => {
   currentMain = await git(reviewers, ["rev-parse", "HEAD"]);
   protect({ app, github });
   ci({ github }, currentMain);
+  // A repository administrator verifies the kept copy's rulesets with their own token and sets what
+  // it prints as the release environment's variable (issue #179).
+  const verified = await verifyRulesets(admin);
+  expect(verified.code, verified.stderr).toBe(0);
+  verifiedRulesets = verified.stdout.trim();
 
   const configuration = (await (
     await fetch(`${origins.actions}/.well-known/openid-configuration`)
@@ -862,6 +905,30 @@ describe("the protected main the release must work around", () => {
       expect(pushed.code).not.toBe(0);
     }
     expect((await serverRefs())["refs/heads/main"]).toBe(currentMain);
+  });
+
+  it("verifies the kept copy's rulesets only with an administrator's token, and prints only the record (#179)", async () => {
+    // The release App's token and a job's are not shown who may bypass a ruleset: nothing to set.
+    for (const token of [appToken(), jobToken()]) {
+      const refused = await verifyRulesets(token);
+      expect(refused.code).toBe(1);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).toContain("This credential is not shown who may bypass");
+    }
+    // The administrator's: one line, the record each keep step is given.
+    const verified = await verifyRulesets(admin);
+    expect(verified.code, verified.stderr).toBe(0);
+    expect(verified.stdout.trim()).toBe(verifiedRulesets);
+    expect(verified.stdout.trim().split("\n")).toHaveLength(1);
+    const record = JSON.parse(verifiedRulesets) as { holds: string[] }[];
+    expect(record.flatMap((entry) => entry.holds).sort()).toEqual([
+      "creation",
+      "deletion",
+      "update",
+    ]);
+    expect(verified.stderr).toContain(
+      "Set the release environment's variable EKKLESIA_RELEASE_AUTHORIZATION_RULESETS",
+    );
   });
 });
 
@@ -1302,6 +1369,7 @@ describe("release 0.2.12: a run that dies is finished by a new run, with trusted
     });
     expect(handed.code, handed.stderr).toBe(0);
     const kept = await release(third, "authorization", {
+      env: { RELEASE_AUTHORIZATION_RULESETS: verifiedRulesets },
       flags: ["keep", ...EVIDENCE_FLAGS, "--authorization", BUNDLE],
       token: appToken(),
     });

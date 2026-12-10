@@ -68,6 +68,7 @@ name: Release Ekklesia
 #                    .github/unfinished-releases.txt records the version as abandoned or withdrawn:
 #                    deletes the draft release, keeps the tag, branch and packages (the version is
 #                    spent), and lists the staged submissions to reject on npm. Nothing else runs.
+#                    Never with Dry run: the run refuses before it checks anything out.
 #   Restage          optional; when running again after you rejected a submission this release
 #                    staged: the rejected packages, comma-separated (such as @ekklesia/ui). Only
 #                    those are staged again, with the sealed bytes; with Staging evidence.
@@ -81,6 +82,12 @@ name: Release Ekklesia
 #                                    Its token may write this repository's contents and nothing else,
 #                                    and is never given push access to main: the workflow never writes
 #                                    to main.
+#   EKKLESIA_RELEASE_AUTHORIZATION_RULESETS
+#                                    a variable of the `release` environment: the rulesets that protect
+#                                    release-authorization/v*, as a repository administrator verified
+#                                    them with `release.ts rulesets` (it reads who may bypass them,
+#                                    which the App's token is not shown). `finalize` keeps nothing
+#                                    unless each is unchanged since.
 #   NPM_STAGE_TOKEN                  a secret of the `release` environment, for the first publication
 #                                    only (ADR 0108 §5): the one-day, stage-only npm token. Only the
 #                                    staging and promoting steps receive it. Every later release uses
@@ -788,12 +795,14 @@ jobs:
 
       # Before anything moves, the authorization and every file it covers go where Write cannot
       # delete them: release-authorization/v<version>, which only the App creates and nobody updates
-      # or deletes (ADR 0108 §20). Refused unless the rules protect it.
+      # or deletes (ADR 0108 §20). Refused unless the rulesets an administrator verified protect it,
+      # unchanged since.
       - name: Keep the authorization beyond Write's reach
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_AUTHORIZATION_RULESETS: ${{ vars.EKKLESIA_RELEASE_AUTHORIZATION_RULESETS }}
         run: >-
           node scripts/release.ts authorization keep
           --staging-evidence release-staged/staging-evidence.json
@@ -880,6 +889,14 @@ jobs:
           echo "::error::publishing is not enabled on GitHub yet (see the note at the top of release.yml)"
           exit 1
 
+      # A dry run changes nothing, and abandoning deletes the draft: refused before anything is
+      # checked out or any token minted (#183). The tool refuses it too.
+      - name: Refuse a dry run
+        if: ${{ inputs.dry_run }}
+        run: |
+          echo "::error::Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run."
+          exit 1
+
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -907,6 +924,7 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: node scripts/release.ts abandon

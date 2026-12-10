@@ -141,6 +141,11 @@ import {
   unavailableAccountIdentifierChecks,
 } from "./account-identifier-checks.js";
 import {
+  type BackupRecentCheckId,
+  backupRecentCheck,
+  unreadableBackupRecentCheck,
+} from "./backup-recent-check.js";
+import {
   type BackupStorageCheckId,
   backupStorageCheck,
   unreadableBackupStorageCheck,
@@ -215,6 +220,7 @@ export type DoctorCheckId =
   | "security.encryption"
   | StorageEncryptionCheckId
   | BackupStorageCheckId
+  | BackupRecentCheckId
   | RemoteProxyCheckId
   | CertificatesCheckId
   | SecurityAuditCheckId
@@ -2304,13 +2310,14 @@ export async function diagnoseEkklesia(
   }
 
   // The installer's last recorded inspection of the host's storage (ADR 0102 §16), of the backup
-  // destination (ADR 0103 §3) and of the installation's own certificates (ADR 0112 §8): read from its
-  // report, never measured here, since this process can't see the host's block devices, mounts or
-  // TLS directory. The listener for proxies on other machines (ADR 0114 §3) comes from the same
-  // report: the installer's last comparison, never made here. The report is read once, for every
-  // check it feeds.
+  // destination (ADR 0103 §3) and its runs (ADR 0102 §11), and of the installation's own certificates
+  // (ADR 0112 §8): read from its report, never measured here, since this process can't see the host's
+  // block devices, mounts or TLS directory. The listener for proxies on other machines (ADR 0114 §3)
+  // comes from the same report: the installer's last comparison, never made here. The report is read
+  // once, for every check it feeds.
   let storageEncryption: DoctorCheck;
   let backupStorage: DoctorCheck;
+  let backupRecent: DoctorCheck;
   let remoteProxy: DoctorCheck;
   let certificates: DoctorCheck;
   try {
@@ -2319,11 +2326,13 @@ export async function diagnoseEkklesia(
     );
     storageEncryption = storageEncryptionCheck(reading);
     backupStorage = backupStorageCheck(reading);
+    backupRecent = backupRecentCheck(reading, Date.now());
     remoteProxy = remoteProxyCheck(reading);
     certificates = certificatesCheck(reading);
   } catch {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
+    backupRecent = unreadableBackupRecentCheck();
     remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
     certificates = unreadableCertificatesCheck();
   }
@@ -2355,6 +2364,7 @@ export async function diagnoseEkklesia(
     encryptionActivationCheck(),
     storageEncryption,
     backupStorage,
+    backupRecent,
     remoteProxy,
     certificates,
     ...auditChecks,

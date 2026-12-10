@@ -165,6 +165,7 @@ const CONTROL_METHODS = [
   "createRepository",
   "setCollaborator",
   "addRuleset",
+  "updateRuleset",
   "removeRuleset",
   "setImmutableReleases",
   "setVisibility",
@@ -220,6 +221,8 @@ export class FakeGitHub {
   #oidc: OidcIssuer | undefined;
   #nextId = 1000;
   #seq = 0;
+  /** The last time a ruleset was stamped with: each change gets a later one, as on GitHub. */
+  #rulesetStamp = 0;
   readonly #users = new Map<string, UserAccount>();
   readonly #apps = new Map<string, { slug: string; id: number }>();
   readonly #owners = new Map<string, number>();
@@ -498,6 +501,7 @@ export class FakeGitHub {
 
   addRuleset(repository: string, input: RulesetInput): number {
     const id = this.#nextId++;
+    const stamp = this.#nextRulesetStamp();
     this.#repository(repository).rulesets.push({
       id,
       name: input.name,
@@ -508,8 +512,39 @@ export class FakeGitHub {
       },
       rules: [...input.rules],
       bypass_actors: [...(input.bypassActors ?? [])],
+      created_at: stamp,
+      updated_at: stamp,
     });
     return id;
+  }
+
+  /** Changes a ruleset, as an administrator editing it does: what `changes` names, and its `updated_at`. */
+  updateRuleset(repository: string, id: number, changes: Partial<RulesetInput>): void {
+    const rulesets = this.#repository(repository).rulesets;
+    const index = rulesets.findIndex((ruleset) => ruleset.id === id);
+    const current = rulesets[index];
+    if (current === undefined) throw new Error(`no ruleset ${id}`);
+    rulesets[index] = {
+      ...current,
+      name: changes.name ?? current.name,
+      target: changes.target ?? current.target,
+      enforcement: changes.enforcement ?? current.enforcement,
+      conditions: {
+        ref_name: {
+          include: [...(changes.include ?? current.conditions.ref_name.include)],
+          exclude: [...(changes.exclude ?? current.conditions.ref_name.exclude)],
+        },
+      },
+      rules: [...(changes.rules ?? current.rules)],
+      bypass_actors: [...(changes.bypassActors ?? current.bypass_actors)],
+      updated_at: this.#nextRulesetStamp(),
+    };
+  }
+
+  /** A whole second later than the last stamp, so a change always shows in `updated_at`. */
+  #nextRulesetStamp(): string {
+    this.#rulesetStamp = Math.max(Math.floor(Date.now() / 1000), this.#rulesetStamp + 1);
+    return new Date(this.#rulesetStamp * 1000).toISOString().replace(/\.000Z$/u, "Z");
   }
 
   removeRuleset(repository: string, id: number): void {

@@ -1872,7 +1872,7 @@ These need Docker and build images locally; nothing is pushed or published.
   daemon's paths, so it works the same on a workstation and in a CI job container. It proves:
   - refusals before anything is made: unknown and malformed answers, Compose older than 2.24 (a stub
     CLI reports each version), too little free space in Docker's own storage, a dirty checkout, and a
-    directory or volume the installer didn't create;
+    directory, volume or backup service network the installer didn't create;
   - one instance killed at every step: before a step acts, in the middle of writing a file, after it
     acted, and once by its own process id while Compose starts the services. It is re-run each time,
     and converges on Doctor passing the five checks ADR 0102 §6 requires. The lock is free straight

@@ -80,8 +80,9 @@ class Installation {
         '  case "$2" in',
         '  --property=FragmentPath) if [[ -e "$WORK/fake/fragment" ]]; then cat "$WORK/fake/fragment"; elif [[ -f "$WORK/systemd/$unit" ]]; then printf "%s\\n" "$WORK/systemd/$unit"; else echo; fi ;;',
         '  --property=DropInPaths) cat "$WORK/fake/dropins" 2>/dev/null || echo ;;',
-        // A file system mounted with no unit of its own gets a name from the kernel's mount table.
-        '  --property=SourcePath) if [[ -e "$WORK/fake/source" ]]; then cat "$WORK/fake/source"; elif [[ ! -e "$WORK/systemd/$unit" && -s "$WORK/mountinfo" ]]; then echo /proc/self/mountinfo; else echo; fi ;;',
+        // A file system mounted with no unit of its own gets a name from the kernel's mount table:
+        // a mount unit only, never the maintenance timer or its service.
+        '  --property=SourcePath) if [[ -e "$WORK/fake/source" ]]; then cat "$WORK/fake/source"; elif [[ "$unit" == *.mount && ! -e "$WORK/systemd/$unit" && -s "$WORK/mountinfo" ]]; then echo /proc/self/mountinfo; else echo; fi ;;',
         "  *) echo ;;",
         "  esac",
         "  ;;",
@@ -136,8 +137,10 @@ class Installation {
       'etc_root="$WORK"; etc_directory="$WORK/etc"; state_directory="$WORK/state"; state_root="$WORK/state-root"',
       `instance=main; project=ekklesia-main; install_id=${INSTALLATION}`,
       'scripts_directory="$WORK/scripts"; systemd_directory="$WORK/systemd"; mountinfo_file="$WORK/mountinfo"',
-      "operator_input=0",
+      // A descriptor of its own, as the installer's: its docker wrapper closes it, and stdin must stay.
+      "exec {operator_input}</dev/null",
       `answers[BACKUP_SHARE]=${JSON.stringify(share)}`,
+      share === "later" ? "" : "answers[BACKUP_COMPUTER]=church-server",
       'answers[BACKUP_SHARE_CREDENTIALS]="$WORK/share.credentials"',
       "chown() { :; }",
       'ensure_directory() { mkdir -p -- "$3"; }',
@@ -217,14 +220,15 @@ const UNIT = "systemd/$(backup_mount_unit)";
 /**
  * `discard` itself, with all it does but the backup mount stubbed: the account fence finds no
  * Account, and each step that closes or removes anything of the installation (the remote listener,
- * the tunnel, the database's container, every other Docker resource) only notes itself in `removed`.
+ * the tunnel, the database's container, every other Docker resource, the backup service) only notes
+ * itself in `removed`.
  */
 const DISCARD = [
   "refuse_foreign_directories() { :; }; refuse_foreign_resources() { :; }; add_ingress_overlay() { :; }",
   "recorded_network() { :; }; list_project_resources() { :; }; compose_up() { :; }",
   'volume_exists() { [[ "$1" == "${project}_postgres-data" ]]; }',
   'start_account_fence() { fence_verdict=accounts=none; fence_pid=$$; }; release_account_fence() { fence_pid=""; }',
-  'for step in close_remote close_tunnel discard_remove_postgres discard_remove_resources; do eval "${step}() { echo ${step} >>\"\$WORK/removed\"; }"; done',
+  'for step in close_remote close_tunnel discard_remove_postgres discard_remove_resources remove_backup_service; do eval "${step}() { echo ${step} >>\"\$WORK/removed\"; }"; done',
   'mkdir -p "$etc_directory/env"; : >"$etc_directory/compose.env"; : >"$etc_directory/resources.yaml"',
   "image_tag=ekklesia:test; confirm_name=main",
   "command_discard",
@@ -886,14 +890,56 @@ describe("discarding an installation with a backup share", () => {
     }
   });
 
-  it("removes the database and every Docker resource first, then the share's mount, then the directories", async () => {
+  it("refuses the discard before anything is closed or removed beside a same-named backup project that is not its own", async () => {
+    const listings = path.join(
+      repositoryRoot,
+      "tests",
+      "fixtures",
+      "backup-service",
+      "docker-listings.sh",
+    );
+    // Its own ownership checks, with Docker's listings stubbed, in place of the harness's stub.
+    const discard = `source ${JSON.stringify(listings)}\n${DISCARD.replace("refuse_foreign_resources() { :; }; ", "")}`;
+    expect(discard).not.toContain("refuse_foreign_resources() {");
+    for (const [kind, files] of [
+      [
+        "container",
+        {
+          "docker-ps-label=com.docker.compose.project=ekklesia-main_backup": "c1\n",
+          "docker-owner-c1": "7d1e9b2c-3a4f-4e5d-9c6b-0a1f2e3d4c5b",
+        },
+      ],
+      ["network", { "docker-networks": "n1\tekklesia-main_backup_backup\tekklesia-main_backup\n" }],
+    ] as const) {
+      const installation = await Installation.create();
+      expect((await installation.run(STEP)).code, kind).toBe(0);
+      await rm(path.join(installation.work, "systemctl-calls"));
+      for (const [name, content] of Object.entries(files)) {
+        await installation.fake(name, content);
+      }
+      const mounted = await installation.read("mountinfo");
+      const result = await installation.run(discard);
+      expect(result.code, kind).not.toBe(0);
+      expect(result.output, kind).toContain(
+        `a Docker ${kind} of project ekklesia-main_backup exists that this installation did not create`,
+      );
+      expect(result.output, kind).not.toContain("Discarding instance");
+      // The database, every Docker resource, the backup service, the tunnel and the listener are as
+      // they were, and so is the share's mount.
+      expect(await installation.read("removed"), kind).toBeUndefined();
+      expect(await installation.read("mountinfo"), kind).toBe(mounted);
+      expect(await installation.changes(), kind).toEqual([]);
+    }
+  });
+
+  it("removes the database and every Docker resource first, then the backup service and the share's mount, then the directories", async () => {
     const installation = await Installation.create();
     expect((await installation.run(STEP)).code).toBe(0);
     const discard = await installation.run(DISCARD);
     expect(discard.code, discard.output).toBe(0);
     expect(discard.output).toContain("Discarded.");
     expect(await installation.read("removed")).toBe(
-      "discard_remove_postgres\ndiscard_remove_resources\n",
+      "discard_remove_postgres\ndiscard_remove_resources\nremove_backup_service\n",
     );
     expect(await installation.read("mountinfo")).toBe("");
     expect(await installation.exists("state-root/.backup/main")).toBe(false);

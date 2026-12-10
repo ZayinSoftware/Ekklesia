@@ -5,9 +5,16 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { AuthorizationError } from "../deploy/scripts/release-authorization.mjs";
 import { GITHUB_ACTIONS_APP } from "../scripts/lib/fake-github/model.ts";
 import { FakeGitHub, type Origins } from "../scripts/lib/fake-github/server.ts";
-import type { ReleaseEnvironment } from "../scripts/release.ts";
+import {
+  type AuthorizationVerifier,
+  claimOf,
+  type ReleaseEnvironment,
+  sha256,
+  verifyAuthorizationRulesets,
+} from "../scripts/release.ts";
 
 const execFileAsync = promisify(execFile);
 export const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -345,6 +352,11 @@ export interface SeededRepository {
   readonly main: string;
   /** Commits of the seeded history by pull request number. */
   readonly pulls: Readonly<Record<number, string>>;
+  /**
+   * The release environment's EKKLESIA_RELEASE_AUTHORIZATION_RULESETS, as the organization owner
+   * verified the real rulesets: absent when the repository was seeded unprotected.
+   */
+  readonly authorizationRulesets?: string;
 }
 
 /**
@@ -414,16 +426,60 @@ export async function seedRepository(
   await runGit(seed, ["push", "--quiet", adminRemote, "main"]);
   if (options.protect !== false) protect(bench);
   await runGit(root, ["clone", "--quiet", adminRemote, checkout]);
-  return { adminRemote, checkout, main, pulls };
+  return {
+    adminRemote,
+    ...(options.protect === false ? {} : { authorizationRulesets: await verifiedRulesets(bench) }),
+    checkout,
+    main,
+    pulls,
+  };
 }
+
+/**
+ * What a repository administrator sets as the release environment's
+ * EKKLESIA_RELEASE_AUTHORIZATION_RULESETS: the record `release.ts rulesets` prints, read with the
+ * organization owner's token, the only kind shown who may bypass a ruleset.
+ */
+export async function verifiedRulesets(
+  bench: Pick<Bench, "admin" | "app" | "origins">,
+): Promise<string> {
+  const { problems, record } = await verifyAuthorizationRulesets(
+    {
+      apiUrl: bench.origins.api,
+      downloadOrigins: [bench.origins.objects],
+      fetch,
+      repository: REPOSITORY,
+      serverUrl: bench.origins.web,
+      token: bench.admin,
+      uploadsUrl: bench.origins.uploads,
+    },
+    bench.app.id,
+  );
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+  return JSON.stringify(record);
+}
+
+/**
+ * The pinned verifier, as far as these tests stand in for it: the bundle must be an authorization
+ * of the version naming the manifest given. Its signature is proved against signed bundles by
+ * `pnpm test:release-authorization`.
+ */
+export const standInVerifier: AuthorizationVerifier = async ({ bundle, manifest, version }) => {
+  if (claimOf(bundle, version)?.manifestSha256 !== sha256(manifest)) {
+    throw new AuthorizationError("AUTHORIZATION_MISMATCH");
+  }
+  return { manifestSha256: sha256(manifest), version };
+};
 
 export function environmentFor(
   bench: Bench,
-  repository: Pick<SeededRepository, "checkout">,
+  repository: Pick<SeededRepository, "checkout" | "authorizationRulesets">,
   overrides: Partial<ReleaseEnvironment> = {},
 ): ReleaseEnvironment {
   return {
     apiUrl: bench.origins.api,
+    // The tests have no Sigstore: what the pinned verifier does is proved on its own (above).
+    authorizationVerifier: standInVerifier,
     downloadOrigins: [bench.origins.objects],
     fetch,
     registry: bench.registry.url,
@@ -432,6 +488,9 @@ export function environmentFor(
     token: bench.readToken,
     uploadsUrl: bench.origins.uploads,
     workdir: repository.checkout,
+    ...(repository.authorizationRulesets === undefined
+      ? {}
+      : { authorizationRulesets: repository.authorizationRulesets }),
     ...overrides,
   };
 }

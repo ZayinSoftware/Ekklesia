@@ -162,12 +162,80 @@ export interface BackupTransport {
   readonly checkedAt: string;
 }
 
+/** A run's identifier, as the installer makes it: when it started, in UTC, and 8 random hex digits. */
+const BACKUP_RUN_PATTERN = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/u;
+/** BACKUP_CHECK as the installer records it: a day of the week and a 24-hour local time. */
+const BACKUP_CHECK_SCHEDULE_PATTERN = /^(mon|tue|wed|thu|fri|sat|sun) ([01]\d|2[0-3]):[0-5]\d$/u;
+
+/** BACKUP_WARN_HOURS' range (decision B4's default is 26): more than a night, at most a week. */
+export const BACKUP_WARN_HOURS_MIN = 25;
+export const BACKUP_WARN_HOURS_MAX = 168;
+
+/** A backup run, scheduled or on demand, as the installer recorded its end. */
+export interface BackupRun {
+  readonly run: string;
+  /** `succeeded` only for a run that completed and was read back and checked. */
+  readonly result: "succeeded" | "failed";
+  readonly completedAt: string;
+}
+
+/** The last run that succeeded and was checked. */
+export interface BackupSuccess {
+  readonly run: string;
+  readonly completedAt: string;
+}
+
+/** A weekly restore check (ADR 0102 §11; slice S6c): the newest complete run's dump restored into
+ * a disposable PostgreSQL, with an empty migration plan against it. */
+export interface BackupCheck {
+  readonly check: string;
+  readonly result: "passed" | "failed";
+  readonly completedAt: string;
+  /** The run it checked; absent when it failed before it found one. */
+  readonly run?: string | undefined;
+}
+
+export interface BackupCheckPass {
+  readonly check: string;
+  readonly completedAt: string;
+  readonly run: string;
+}
+
+/**
+ * The backup runs (ADR 0102 §11; decision B4; slice S6b), as the installer last recorded them. Only
+ * identifiers, fixed words and times: a failed run's reason stays on the host, where it may name a
+ * path.
+ */
+export interface BackupRuns {
+  /** BACKUP_WARN_HOURS: how old the last successful backup may be before Doctor warns. */
+  readonly warnAfterHours: number;
+  /** Absent before the first run. */
+  readonly last?: BackupRun | undefined;
+  /** Absent before the first successful run; carried forward through runs that fail after it. */
+  readonly lastSuccess?: BackupSuccess | undefined;
+  /** The last run found an earlier run's staging, left by a run that was stopped, and removed it. */
+  readonly stagingLeft: boolean;
+  /**
+   * The weekly restore check's BACKUP_CHECK, `<day> <HH:MM>` in the host's local time; absent when
+   * none is scheduled (a schedule written before the check).
+   */
+  readonly checkSchedule?: string | undefined;
+  /** When the check was scheduled, or given another time; only with {@link checkSchedule}. */
+  readonly checkScheduledAt?: string | undefined;
+  /** The last weekly restore check; absent before the first. */
+  readonly lastCheck?: BackupCheck | undefined;
+  /** The last that passed; carried forward through checks that fail after it. */
+  readonly lastCheckPass?: BackupCheckPass | undefined;
+}
+
 export type BackupsSection =
   | { readonly destination: "not-configured" }
   | {
       readonly destination: "share";
       /** Absent until the installer has read the mount. */
       readonly transport?: BackupTransport | undefined;
+      /** Absent until the installer has set up the nightly schedule. */
+      readonly runs?: BackupRuns | undefined;
       /** Every protection, each exactly once, in {@link BACKUP_PROTECTIONS}' order. */
       readonly protections: readonly BackupProtection[];
     };
@@ -741,6 +809,118 @@ function backupProtection(value: unknown, expected: BackupProtectionId): BackupP
   });
 }
 
+function backupTimestamp(value: unknown): string {
+  try {
+    return timestamp(value);
+  } catch {
+    invalid("backups");
+  }
+}
+
+function backupRunId(value: unknown): string {
+  if (typeof value !== "string" || !BACKUP_RUN_PATTERN.test(value)) invalid("backups");
+  return value;
+}
+
+/** The runs, consistent with themselves as the installer writes them: a run that succeeded is the
+ * last success, and only a run says it found an earlier run's staging. */
+function backupRuns(value: unknown): BackupRuns {
+  const entry = exactObject(
+    value,
+    ["warnAfterHours", "stagingLeft"],
+    ["last", "lastSuccess", "checkSchedule", "checkScheduledAt", "lastCheck", "lastCheckPass"],
+  );
+  const hours = entry.warnAfterHours;
+  if (
+    typeof hours !== "number" ||
+    !Number.isInteger(hours) ||
+    hours < BACKUP_WARN_HOURS_MIN ||
+    hours > BACKUP_WARN_HOURS_MAX
+  ) {
+    invalid("backups");
+  }
+  if (typeof entry.stagingLeft !== "boolean") invalid("backups");
+  let last: BackupRun | undefined;
+  if (entry.last !== undefined) {
+    const run = exactObject(entry.last, ["run", "result", "completedAt"]);
+    last = Object.freeze({
+      run: backupRunId(run.run),
+      result: oneOf(run.result, ["succeeded", "failed"], "backups"),
+      completedAt: backupTimestamp(run.completedAt),
+    });
+  }
+  let lastSuccess: BackupSuccess | undefined;
+  if (entry.lastSuccess !== undefined) {
+    const run = exactObject(entry.lastSuccess, ["run", "completedAt"]);
+    lastSuccess = Object.freeze({
+      run: backupRunId(run.run),
+      completedAt: backupTimestamp(run.completedAt),
+    });
+  }
+  if (
+    last?.result === "succeeded" &&
+    (lastSuccess?.run !== last.run || lastSuccess.completedAt !== last.completedAt)
+  ) {
+    invalid("backups");
+  }
+  if (entry.stagingLeft && last === undefined) invalid("backups");
+  let checkSchedule: string | undefined;
+  if (entry.checkSchedule !== undefined) {
+    if (
+      typeof entry.checkSchedule !== "string" ||
+      !BACKUP_CHECK_SCHEDULE_PATTERN.test(entry.checkSchedule)
+    ) {
+      invalid("backups");
+    }
+    checkSchedule = entry.checkSchedule;
+  }
+  let checkScheduledAt: string | undefined;
+  if (entry.checkScheduledAt !== undefined) {
+    // A start without a schedule contradicts itself.
+    if (checkSchedule === undefined) invalid("backups");
+    checkScheduledAt = backupTimestamp(entry.checkScheduledAt);
+  }
+  let lastCheck: BackupCheck | undefined;
+  if (entry.lastCheck !== undefined) {
+    const check = exactObject(entry.lastCheck, ["check", "result", "completedAt"], ["run"]);
+    lastCheck = Object.freeze({
+      check: backupRunId(check.check),
+      result: oneOf(check.result, ["passed", "failed"], "backups"),
+      completedAt: backupTimestamp(check.completedAt),
+      ...(check.run === undefined ? {} : { run: backupRunId(check.run) }),
+    });
+  }
+  let lastCheckPass: BackupCheckPass | undefined;
+  if (entry.lastCheckPass !== undefined) {
+    const pass = exactObject(entry.lastCheckPass, ["check", "completedAt", "run"]);
+    lastCheckPass = Object.freeze({
+      check: backupRunId(pass.check),
+      completedAt: backupTimestamp(pass.completedAt),
+      run: backupRunId(pass.run),
+    });
+  }
+  // A check that passed checked a run, and is the last that passed.
+  if (
+    lastCheck?.result === "passed" &&
+    (lastCheck.run === undefined ||
+      lastCheckPass?.check !== lastCheck.check ||
+      lastCheckPass.completedAt !== lastCheck.completedAt ||
+      lastCheckPass.run !== lastCheck.run)
+  ) {
+    invalid("backups");
+  }
+  return Object.freeze({
+    warnAfterHours: hours,
+    ...(last === undefined ? {} : { last }),
+    ...(lastSuccess === undefined ? {} : { lastSuccess }),
+    stagingLeft: entry.stagingLeft,
+    ...(checkSchedule === undefined ? {} : { checkSchedule }),
+    ...(checkScheduledAt === undefined ? {} : { checkScheduledAt }),
+    ...(lastCheck === undefined ? {} : { lastCheck }),
+    ...(lastCheckPass === undefined ? {} : { lastCheckPass }),
+  });
+}
+
 function backupsSection(value: unknown): BackupsSection {
   if (!isRecord(value)) invalid("structure");
   if (value.destination === "not-configured") {
@@ -748,7 +928,7 @@ function backupsSection(value: unknown): BackupsSection {
     return Object.freeze({ destination: "not-configured" });
   }
   if (value.destination !== "share") invalid("backups");
-  const section = exactObject(value, ["destination", "protections"], ["transport"]);
+  const section = exactObject(value, ["destination", "protections"], ["transport", "runs"]);
   let transport: BackupTransport | undefined;
   if (section.transport !== undefined) {
     const entry = exactObject(section.transport, ["state", "checkedAt"]);
@@ -773,6 +953,7 @@ function backupsSection(value: unknown): BackupsSection {
   return Object.freeze({
     destination: "share",
     ...(transport === undefined ? {} : { transport }),
+    ...(section.runs === undefined ? {} : { runs: backupRuns(section.runs) }),
     protections: Object.freeze(protections),
   });
 }

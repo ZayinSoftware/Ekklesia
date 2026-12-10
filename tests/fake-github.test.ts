@@ -327,6 +327,49 @@ describe("rulesets", () => {
     expect(asOwner.json.current_user_can_bypass).toBe("always");
   });
 
+  it("moves a ruleset's updated_at on with every change, its bypass list included", async () => {
+    const repository = await seedRepository("ruleset-changes");
+    const id = github.addRuleset(repository.fullName, {
+      name: "kept copies: created by the release App",
+      target: "branch",
+      include: ["refs/heads/kept/*"],
+      rules: [{ type: "creation" }],
+      bypassActors: [{ actor_type: "Integration", actor_id: releaseApp.id, bypass_mode: "always" }],
+    });
+    const read = async () =>
+      (
+        await call("GET", `/repos/${repository.fullName}/rulesets/${id}`, {
+          token: tokens.owner,
+        })
+      ).json as { created_at: string; updated_at: string; bypass_actors: unknown[] };
+    const made = await read();
+    expect(made.updated_at).toBe(made.created_at);
+    expect(Number.isNaN(Date.parse(made.updated_at))).toBe(false);
+    const listed = await call("GET", `/repos/${repository.fullName}/rulesets`, {
+      token: tokens.owner,
+    });
+    expect(listed.json).toContainEqual(
+      expect.objectContaining({ id, updated_at: made.updated_at }),
+    );
+
+    github.updateRuleset(repository.fullName, id, {
+      bypassActors: [
+        { actor_type: "Integration", actor_id: releaseApp.id, bypass_mode: "always" },
+        { actor_type: "OrganizationAdmin", actor_id: null, bypass_mode: "always" },
+      ],
+    });
+    const changed = await read();
+    expect(changed.bypass_actors).toHaveLength(2);
+    expect(changed.created_at).toBe(made.created_at);
+    expect(Date.parse(changed.updated_at)).toBeGreaterThan(Date.parse(made.updated_at));
+    // Whoever reads it is told when it last changed, though only an administrator sees how.
+    const asWriter = await call("GET", `/repos/${repository.fullName}/rulesets/${id}`, {
+      token: tokens.writer,
+    });
+    expect(asWriter.json.updated_at).toBe(changed.updated_at);
+    expect(asWriter.json.bypass_actors).toBeUndefined();
+  });
+
   it("refuses a Git push that a ruleset forbids, with GitHub's GH013 refusal, and moves nothing", async () => {
     const repository = await seedRepository("push-rules");
     github.addRuleset(repository.fullName, {
@@ -947,6 +990,27 @@ describe("Actions OIDC and attestations", () => {
     ).toBe(201);
     const found = await call("GET", `/repos/${repository.fullName}/attestations/sha256:${digest}`);
     expect(found.json.attestations).toEqual([{ bundle, repository_id: repository.id }]);
+    // A job's token reads it too; an App installation token, whose grant names Contents only, is
+    // refused, as GitHub refuses a token without Attestations: read.
+    expect(
+      (
+        await call("GET", `/repos/${repository.fullName}/attestations/sha256:${digest}`, {
+          token: job.token,
+        })
+      ).status,
+    ).toBe(200);
+    const app = github.issueAppToken(releaseApp.slug, {
+      contents: "write",
+      repositories: [repository.fullName],
+    });
+    const refused = await call(
+      "GET",
+      `/repos/${repository.fullName}/attestations/sha256:${digest}`,
+      {
+        token: app,
+      },
+    );
+    expect(refused.status).toBe(403);
     expect(
       (await call("GET", `/repos/${repository.fullName}/attestations/sha256:${"c".repeat(64)}`))
         .status,
