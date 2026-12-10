@@ -187,6 +187,8 @@ Security
 Backups
   ○ Backup storage not recorded
     No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE). The installer writes one with the backup destination it configured; a manual deployment has none.
+  ○ Backup runs not recorded
+    No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE). The installer writes one with every backup run it makes; a manual deployment has none.
 
 Certificates
   ○ Internal certificates not recorded

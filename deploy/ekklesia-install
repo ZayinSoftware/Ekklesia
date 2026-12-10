@@ -86,7 +86,8 @@ checkout="$(cd -- "$self_directory/.." && pwd)"
 scripts_directory="$self_directory/scripts"
 
 readonly RECORD_FORMAT=1
-# The exit status of an install that left the installation healthy, but its initial owner pending.
+# The exit status of an install that left the installation healthy, but an attended step pending: its
+# initial owner, or its backups' recovery keys.
 readonly OWNER_PENDING_STATUS=3
 readonly ID_LABEL="org.ekklesia.install.id"
 readonly INSTANCE_LABEL="org.ekklesia.install.instance"
@@ -99,7 +100,7 @@ readonly MARKER_NAME=".ekklesia-installation"
 # owner exists.
 readonly STEPS=(directories image modules tls secrets audit-key compose data-services cluster-isolation
   provision migrations superuser-password services ingress tunnel backup-destination backup-service
-  backup-repositories doctor owner publish)
+  backup-repositories backup-job backup-schedule doctor owner backup-recovery publish)
 # The checks ADR 0102 §6 requires before an install reports success.
 readonly DOCTOR_GATE="database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker"
 
@@ -156,6 +157,8 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID
                         --state confirmed|absent --by NAME --note TEXT [--replace]
        ekklesia-install confirm backup-storage [--answers FILE] [--instance NAME] --protection ID --revoke
+       ekklesia-install backup [--answers FILE] [--instance NAME]
+       ekklesia-install maintenance due [--answers FILE] [--instance NAME]
        ekklesia-install maintenance certificates [--answers FILE] [--instance NAME] [--reissue NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --confirm NAME
@@ -293,7 +296,7 @@ answer_known() {
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER") return 0 ;;
   MODULE_[1-9]) return 0 ;;
-  BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS | BACKUP_COMPUTER) return 0 ;;
+  BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS | BACKUP_COMPUTER | BACKUP_TIME | BACKUP_WARN_HOURS) return 0 ;;
   esac
   local entry service
   for entry in "${DEFAULT_LIMITS[@]}"; do
@@ -486,6 +489,18 @@ valid_answer() {
   BACKUP_COMPUTER)
     valid_backup_computer "$value" || {
       echo "BACKUP_COMPUTER must be 1 to 40 lower-case letters, digits and single hyphens, starting with a letter, and not ending in -anchors or -keys: this computer's name in the backup repositories' paths."
+      return 1
+    }
+    ;;
+  BACKUP_TIME)
+    [[ "$value" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || {
+      echo "BACKUP_TIME must be a time of day, HH:MM in 24 hours (for example: 02:30): when the nightly backup runs, in this host's local time."
+      return 1
+    }
+    ;;
+  BACKUP_WARN_HOURS)
+    [[ "$value" =~ ^[1-9][0-9]{0,2}$ ]] && ((value >= 25 && value <= 168)) || {
+      echo "BACKUP_WARN_HOURS must be a whole number of hours from 25 to 168: how old the last successful backup may be before Doctor warns."
       return 1
     }
     ;;
@@ -4799,16 +4814,23 @@ refuse_unowned() {
   done <<<"$2"
 }
 
+# refuse_foreign_backup_resources: anything of the backup service's own project that this
+# installation did not create stops the run: `up` would take over a same-named project's containers
+# and network, and discard's `down` would remove them.
+refuse_foreign_backup_resources() {
+  local resources
+  resources="$(backup_project_resources)" ||
+    die "Docker could not list project $(backup_project)'s containers or networks; nothing was changed. Is the daemon reachable?"
+  refuse_unowned "$(backup_project)" "$resources"
+}
+
 # Refuses any Docker resource of the project, or the instance's image tag, that this installation
-# did not create: the installer never adopts. The backup service's project too: `up` would take over
-# a same-named project's containers and network, and discard's `down` would remove them.
+# did not create: the installer never adopts. The backup service's project too.
 refuse_foreign_resources() {
   local resources
   resources="$(list_project_resources)"
   refuse_unowned "$project" "$resources"
-  resources="$(backup_project_resources)" ||
-    die "Docker could not list project $(backup_project)'s containers or networks; nothing was changed. Is the daemon reachable?"
-  refuse_unowned "$(backup_project)" "$resources"
+  refuse_foreign_backup_resources
 }
 
 # A directory an interrupted run was creating before its marker was renamed into place: empty, or
@@ -4951,7 +4973,8 @@ run_step() {
   say "==> [${step_number}/${#STEPS[@]}] ${step}: ${description}"
   fault_point "$step" before
   "act_${step//-/_}"
-  if [[ "$step" == owner ]] && ((owner_pending)); then
+  if { [[ "$step" == owner ]] && ((owner_pending)); } ||
+    { [[ "$step" == backup-recovery ]] && ((backup_recovery_pending)); }; then
     return 0
   fi
   fault_point "$step" after
@@ -7548,8 +7571,7 @@ maintenance_certificates() {
   fi
 }
 
-command_maintenance() {
-  [[ "$maintenance_subject" == certificates ]] || usage
+command_maintenance_certificates() {
   require_root
   take_lock
   set_installation_id "$(installation_id)"
@@ -8476,7 +8498,10 @@ resolve_backup_answers() {
   else
     answer BACKUP_SHARE "" later
     if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
-      [[ -z "${answers[BACKUP_COMPUTER]+set}" ]] || die "BACKUP_COMPUTER is only for a backup share."
+      local key
+      for key in BACKUP_COMPUTER BACKUP_TIME BACKUP_WARN_HOURS; do
+        [[ -z "${answers[$key]+set}" ]] || die "${key} is only for a backup share."
+      done
       return 0
     fi
     answer BACKUP_SHARE_CREDENTIALS "The share account's credentials file"
@@ -8490,6 +8515,7 @@ resolve_backup_answers() {
   else
     answer BACKUP_COMPUTER "This computer's name in the backup repositories' paths (for example: church-server)"
   fi
+  resolve_backup_schedule
   for command in systemctl systemd-escape mount.cifs; do
     command -v "$command" >/dev/null 2>&1 ||
       die "${command} is required on this host for a backup share (systemd, and cifs-utils for mount.cifs)."
@@ -8877,6 +8903,17 @@ backup_section() {
       printf '"computer":%s,"repositories":[' "$(json_text "$(recorded_repository computer)")"
       printf '{"name":"data","path":%s,"id":%s},' "$(json_text "$(backup_repository_path data)")" "$(json_text "$(recorded_repository data)")"
       printf '{"name":"anchors","path":%s,"id":%s}],' "$(json_text "$(backup_repository_path anchors)")" "$(json_text "$(recorded_repository anchors)")"
+      # Identifiers only: never a key, a password, or a record's content.
+      if [[ -f "$(backup_recovery_file)" ]]; then
+        printf '"recovery":{"state":"made","made":%s,"dataKey":%s,"anchorsKey":%s,"keysRepository":%s,"keysKey":%s,"signingKeySnapshot":%s},' \
+          "$(json_text "$(recorded_recovery made)")" "$(json_text "$(recorded_recovery data-key)")" \
+          "$(json_text "$(recorded_recovery anchors-key)")" "$(json_text "$(recorded_recovery keys-repository)")" \
+          "$(json_text "$(recorded_recovery keys-key)")" "$(json_text "$(recorded_recovery snapshot)")"
+      elif [[ -f "$(backup_recovery_progress_file)" ]]; then
+        printf '"recovery":{"state":"interrupted"},'
+      else
+        printf '"recovery":{"state":"pending"},'
+      fi
     fi
   fi
   [[ ! -f "$(backup_transport_file)" ]] || read -r checked transport <"$(backup_transport_file)" || true
@@ -8884,6 +8921,7 @@ backup_section() {
     "$transport" =~ ^(encrypted|not-encrypted|not-mounted)$ ]]; then
     printf '"transport":{"state":"%s","checkedAt":"%s"},' "$transport" "$checked"
   fi
+  backup_runs_json
   printf '"protections":['
   lines="$(backup_protection_lines)"
   for id in "${BACKUP_PROTECTIONS[@]}"; do
@@ -8916,6 +8954,31 @@ report_content() {
 
 # write_backup_report: the report again, its storage-encryption part exactly as the last transition
 # left it (nothing, while one is under way), and the backups section as it is now; then the record's.
+# backup_runs_json: the schedule's warning limit and the last run and last successful run, from the
+# status file, for Doctor's backup.recent; nothing before the schedule is set up. Only fixed words,
+# run identifiers and times: never a reason's text, which may name a path of this host.
+backup_runs_json() {
+  local status warn run result completed success_run success_at left=false
+  warn="$(recorded_schedule warn-hours)"
+  [[ "$warn" =~ ^[1-9][0-9]{0,2}$ ]] || return 0
+  status="$(backup_status_file)"
+  printf '"runs":{"warnAfterHours":%s' "$warn"
+  run="$(marker_get "$status" run)"
+  result="$(marker_get "$status" result)"
+  completed="$(marker_get "$status" completed)"
+  if [[ "$run" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ && "$result" =~ ^(succeeded|failed)$ &&
+    "$completed" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    printf ',"last":{"run":"%s","result":"%s","completedAt":"%s"}' "$run" "$result" "$completed"
+    [[ -z "$(marker_get "$status" staging-left)" ]] || left=true
+  fi
+  read -r success_run success_at <<<"$(marker_get "$status" last-success)" || true
+  if [[ "${success_run-}" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ &&
+    "${success_at-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    printf ',"lastSuccess":{"run":"%s","completedAt":"%s"}' "$success_run" "$success_at"
+  fi
+  printf ',"stagingLeft":%s},' "$left"
+}
+
 write_backup_report() {
   local rendered report=""
   ensure_directory 755 root:root "$(report_directory)"
@@ -8967,6 +9030,52 @@ backup_storage_status() {
   done
   say "  The storage's protections are the operator's (ADR 0103): recorded here, never checked."
   backup_service_status
+  backup_recovery_status
+  backup_runs_status
+}
+
+# backup_runs_status: the schedule, the last run and the last successful one, as status shows them.
+backup_runs_status() {
+  local status time warn run result completed reason left success
+  time="$(recorded_schedule time)"
+  warn="$(recorded_schedule warn-hours)"
+  status="$(backup_status_file)"
+  if [[ -n "$time" ]]; then
+    say "  schedule            nightly at ${time}, this host's local time ($(date +%Z)); Doctor warns after ${warn} hours without a successful backup"
+    maintenance_certificates_status
+  else
+    say "  schedule            not set up yet: the install run's backup-schedule step sets it"
+  fi
+  run="$(marker_get "$status" run)"
+  if [[ -z "$run" ]]; then
+    say "  last run            none yet (run one now: ekklesia-install backup)"
+    return 0
+  fi
+  result="$(marker_get "$status" result)"
+  completed="$(marker_get "$status" completed)"
+  reason="$(marker_get "$status" reason)"
+  left="$(marker_get "$status" staging-left)"
+  success="$(marker_get "$status" last-success)"
+  if [[ "$result" == succeeded ]]; then
+    say "  last run            ${run}, completed ${completed}: succeeded and checked"
+  else
+    say "  last run            ${run}, ${completed}: FAILED: ${reason}"
+  fi
+  [[ -z "$left" ]] || say "  staging             a crashed run (${left}) had left its staging; this run removed it"
+  say "  last success        ${success:-none yet}"
+}
+
+# maintenance_certificates_status: what the nightly tick's certificate task last found, kept after the
+# unit's next tick clears its failure.
+maintenance_certificates_status() {
+  local slot outcome
+  read -r slot outcome <<<"$(marker_get "$(maintenance_state_file)" certificates-result)" || true
+  case "$outcome" in
+  ok) say "  certificates        checked after the backup of ${slot}: nothing needed the operator" ;;
+  needed) say "  certificates        checked after the backup of ${slot}: NEED THE OPERATOR; run ekklesia-install maintenance certificates to see why" ;;
+  started) say "  certificates        the task after the backup of ${slot} stopped before it finished; run ekklesia-install maintenance certificates" ;;
+  *) say "  certificates        checked nightly, after the backup; not yet" ;;
+  esac
 }
 
 # --- Steps: backup-service, backup-repositories (ADR 0102 §11, §12; slice S6a) ---------------------
@@ -9030,6 +9139,10 @@ backup_compose_env_content() {
   printf 'EKKLESIA_BACKUP_DATA_DIR=%s\nEKKLESIA_BACKUP_CONFIG_DIR=%s\n' "$(backup_data_directory)" "$(backup_directory)"
   # The share the server's gate requires at /data, on every start.
   printf 'EKKLESIA_BACKUP_SHARE=%s\n' "${answers[BACKUP_SHARE]}"
+  # The backup job's (slice S6b): the pinned PostgreSQL image, the installation CA, the backup role's
+  # env file, and the installation's database network.
+  printf 'EKKLESIA_BACKUP_JOB_IMAGE=%s\nEKKLESIA_BACKUP_DATABASE_CA=%s\nEKKLESIA_BACKUP_DATABASE_ENV=%s\nEKKLESIA_BACKUP_DATA_NETWORK=%s\n' \
+    "$(pinned_postgres_image)" "$etc_directory/tls/ca.crt" "$etc_directory/env/backup.env" "${project}_data"
 }
 
 # backup_service_configuration: a digest of what the server reads only as it starts (its certificate,
@@ -9047,7 +9160,7 @@ backup_resources_content() {
       ${INSTANCE_LABEL}: \"${instance}\""
   printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
   printf 'services:\n'
-  for service in rest-server restic; do
+  for service in rest-server restic job; do
     printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
     [[ "$service" != rest-server ]] ||
       printf '      %s: "%s"\n' "$BACKUP_CONFIGURATION_LABEL" "$(backup_service_configuration)"
@@ -9377,6 +9490,1335 @@ remove_backup_service() {
     die "the backup service's containers (project $(backup_project)) remain; nothing more was removed."
 }
 
+# --- Step: backup-job (ADR 0102 §11; slice S6b) ----------------------------------------------------
+# What the backup job needs, made once a share is configured:
+#   - the backup's own storage identity: object storage gives it Read and List, nothing that writes.
+#     Its keys are made once (`<ETC_ROOT>/<instance>/backup/credentials/storage/credentials`, the
+#     image's user's, read-only, in root's directory), and object storage reads it from its own
+#     identities file, which holds it alone: the API's identity stays where it was, in
+#     object-storage.env;
+#   - object storage started with that file, by a Compose overlay of the installation's own project,
+#     `<ETC_ROOT>/<instance>/backup-storage.yaml`, which also holds the job's export service. It is in
+#     every Compose command once written, and only an installation with a share has it, so one without
+#     is never recreated;
+#   - restic's binary, copied once out of the pinned restic image, for the job's container, which is
+#     the pinned PostgreSQL image (compose.backup.yaml, `job`).
+
+readonly BACKUP_EXPORT_SERVICE=backup-export
+readonly STORAGE_IDENTITIES_TARGET=/run/ekklesia/backup/identities.json
+readonly BACKUP_STORAGE_LABEL="org.ekklesia.backup.storage-identity"
+
+backup_storage_credentials_file() { printf '%s/credentials/storage/credentials' "$(backup_directory)"; }
+backup_identities_file() { printf '%s/storage/identities.json' "$(backup_directory)"; }
+backup_overlay_file() { printf '%s/backup-storage.yaml' "$etc_directory"; }
+backup_restic_binary() { printf '%s/bin/restic' "$(backup_directory)"; }
+
+pinned_restic_image() {
+  local image
+  image="$(sed -n 's/^[[:space:]]*image: \(restic\/restic:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.backup.yaml")"
+  [[ "$image" == restic/restic:*@sha256:* && "$image" != *$'\n'* ]] || return 1
+  printf '%s' "$image"
+}
+
+# object_storage_command: object storage's command in compose.yaml, one argument a line, so the
+# overlay repeats it exactly, adding only the identities file.
+object_storage_command() {
+  awk '/^  object-storage:$/ { service = 1; next }
+    service && /^  [^ ]/ { service = 0 }
+    service && /^    command:$/ { command = 1; next }
+    command && /^      #/ { next }
+    command && /^      - / { sub(/^      - /, ""); print; next }
+    command { command = 0 }' "$checkout/deploy/compose.yaml"
+}
+
+# ekklesia_setting <name>: a setting from the API's env file that is not a secret (S3_ENDPOINT,
+# S3_REGION, S3_FORCE_PATH_STYLE, S3_BUCKET_PREFIX), for the export service.
+ekklesia_setting() { sed -n "s/^${1}=//p" "$etc_directory/env/ekklesia.env" | tail -n 1; }
+
+backup_identities_content() {
+  local access secret
+  { IFS= read -r access && IFS= read -r secret; } <"$(backup_storage_credentials_file)"
+  printf '{"identities":[{"name":"ekklesia-backup","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Read","List"]}]}\n' \
+    "$access" "$secret"
+}
+
+backup_overlay_content() {
+  local argument setting value
+  printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
+  printf '# Object storage also reads the backup storage identity, Read and List alone, and the backup job\n'
+  printf '# exports every bucket through it (ADR 0102 §11; deploy/README.md, "The backup job").\n'
+  printf 'services:\n  object-storage:\n    command:\n'
+  while IFS= read -r argument; do
+    printf '      - %s\n' "$argument"
+  done < <(object_storage_command)
+  printf '      - -s3.config=%s\n' "$STORAGE_IDENTITIES_TARGET"
+  # A digest of the identities file: when it changes, Compose starts object storage again to read it.
+  printf '    labels:\n      %s: "%s"\n' "$BACKUP_STORAGE_LABEL" "$(backup_identities_content | digest_of)"
+  printf '    volumes:\n      - type: bind\n        source: %s\n        target: %s\n        read_only: true\n        bind:\n          create_host_path: false\n' \
+    "$(backup_identities_file)" "$STORAGE_IDENTITIES_TARGET"
+  printf '  %s:\n' "$BACKUP_EXPORT_SERVICE"
+  printf '    image: ${EKKLESIA_IMAGE:?EKKLESIA_IMAGE is required}\n'
+  printf '    profiles:\n      - backup\n    init: true\n    read_only: true\n    cap_drop:\n      - ALL\n'
+  printf '    security_opt:\n      - no-new-privileges:true\n    restart: "no"\n    healthcheck:\n      disable: true\n'
+  printf '    environment:\n      NODE_EXTRA_CA_CERTS: /run/ekklesia/tls/ca.crt\n'
+  printf '      EKKLESIA_BACKUP_STORAGE_CREDENTIALS_FILE: /run/ekklesia/backup/credentials\n'
+  for setting in S3_ENDPOINT S3_REGION S3_FORCE_PATH_STYLE S3_BUCKET_PREFIX; do
+    value="$(ekklesia_setting "$setting")"
+    [[ -z "$value" ]] || printf '      %s: "%s"\n' "$setting" "$value"
+  done
+  printf '    volumes:\n'
+  printf '      - type: bind\n        source: %s\n        target: %s\n        read_only: true\n        bind:\n          create_host_path: false\n' \
+    "$etc_directory/tls/ca.crt" /run/ekklesia/tls/ca.crt "$(backup_storage_credentials_file)" /run/ekklesia/backup/credentials
+  printf '    networks:\n      storage: {}\n'
+  printf '    command: ["node", "core/dist/cli/storage-export.js", "--to", "/export"]\n'
+}
+
+# add_backup_overlay: once written, in every Compose command of the installation's own project.
+add_backup_overlay() {
+  local overlay argument
+  overlay="$(backup_overlay_file)"
+  [[ -f "$overlay" ]] || return 0
+  for argument in "${compose_args[@]}"; do
+    [[ "$argument" != "$overlay" ]] || return 0
+  done
+  compose_args+=(--file "$overlay")
+}
+
+ensure_backup_storage_identity() {
+  local file
+  file="$(backup_storage_credentials_file)"
+  [[ ! -f "$file" ]] || return 0
+  ensure_directory 700 root:root "$(backup_directory)/credentials"
+  ensure_directory 700 root:root "${file%/*}"
+  # The image's user reads it, through its own bind mount; root's directory keeps it from anyone else.
+  printf '%s\n%s\n' "$(openssl rand -hex 10)" "$(new_secret)" | write_file "$file" 400 1000:1000
+}
+
+# ensure_restic_binary: restic's own binary, from the pinned image, with that image and the binary's
+# digest recorded beside it; copied again only when either differs.
+ensure_restic_binary() {
+  local binary image container source
+  binary="$(backup_restic_binary)"
+  image="$(pinned_restic_image)" || die "the pinned restic image could not be read from compose.backup.yaml."
+  if [[ -f "$binary" && "$(cat -- "${binary}.source" 2>/dev/null)" == "${image} $(file_digest "$binary")" ]]; then
+    return 0
+  fi
+  ensure_directory 700 root:root "${binary%/*}"
+  container="$(docker create --pull missing --label "${INSTANCE_LABEL}=${instance}" "$image" 2>/dev/null)" ||
+    die "the pinned restic image could not be prepared for the backup job."
+  source="$(docker cp "${container}:/usr/bin/restic" - 2>/dev/null | tar -xOf - restic | {
+    cat >"${binary}.new" && printf ok
+  })" || true
+  docker rm --force "$container" >/dev/null 2>&1 || true
+  [[ "$source" == ok && -s "${binary}.new" ]] || die "restic's binary could not be copied out of its pinned image."
+  chown root:root -- "${binary}.new"
+  chmod 755 -- "${binary}.new"
+  mv -f -- "${binary}.new" "$binary"
+  printf '%s %s\n' "$image" "$(file_digest "$binary")" | write_file "${binary}.source" 600 root:root
+}
+
+inputs_backup_job() {
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    printf 'later'
+  else
+    { object_storage_command; pinned_restic_image; pinned_postgres_image; } | digest_of
+  fi
+}
+
+act_backup_job() {
+  [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
+  ensure_backup_storage_identity
+  ensure_directory 700 root:root "$(backup_directory)/storage"
+  # Object storage's image drops to its own user, uid 1000 (`seaweed`), which must read the file:
+  # SeaweedFS stops at start when it can't. Root's directories above it keep it from anyone else.
+  if ! cmp -s -- "$(backup_identities_file)" <(backup_identities_content) ||
+    [[ "$(stat -c '%u %a' -- "$(backup_identities_file)")" != "1000 600" ]]; then
+    backup_identities_content | write_file "$(backup_identities_file)" 600 1000:1000
+  fi
+  ensure_restic_binary
+  write_if_changed "$(backup_overlay_file)" 600 root:root "$(backup_overlay_content)"
+  add_backup_overlay
+  compose_up backup-job object-storage ||
+    die "object storage did not start again with the backup's storage identity."
+}
+
+verify_backup_job() {
+  local container
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    [[ ! -e "$(backup_overlay_file)" ]]
+    return
+  fi
+  [[ "$(stat -c '%u %a' -- "$(backup_storage_credentials_file)" 2>/dev/null)" == "1000 400" ]] || return 1
+  [[ "$(stat -c '%u %a' -- "$(backup_identities_file)" 2>/dev/null)" == "1000 600" ]] || return 1
+  cmp -s -- "$(backup_identities_file)" <(backup_identities_content) || return 1
+  cmp -s -- "$(backup_overlay_file)" <(backup_overlay_content) || return 1
+  [[ "$(cat -- "$(backup_restic_binary).source" 2>/dev/null)" == "$(pinned_restic_image) $(file_digest "$(backup_restic_binary)")" ]] || return 1
+  container="$(compose ps --quiet object-storage 2>/dev/null)"
+  [[ -n "$container" && "$container" != *$'\n'* ]] || return 1
+  [[ "$(docker inspect --format "{{index .Config.Labels \"${BACKUP_STORAGE_LABEL}\"}}" "$container" 2>/dev/null)" == "$(backup_identities_content | digest_of)" ]]
+}
+
+# --- Step: backup-schedule (ADR 0102 §11; decision B4; slice S6b) --------------------------------
+# The host timer that runs the nightly backup (decision B4: configurable defaults, the installation's
+# local time, daylight saving and missed runs handled, no maintenance overlapping another). systemd
+# skips a calendar time that does not exist (02:30 on the night the clocks go forward), so the timer
+# does not name the backup's time: it ticks every 15 minutes, catching up after the host was off
+# (Persistent=true), and `ekklesia-install maintenance due` decides, in local time, whether the
+# nightly slot has a run yet:
+#   - the slot is the latest BACKUP_TIME at or before now, by the local wall clock: today's once the
+#     clock has passed it, yesterday's before. The night the clocks go forward, 02:30 never shows, and
+#     the first tick after 03:00 finds the slot without a run; the night they go back, 02:30 shows
+#     twice, and the second finds it has one. A host that was off all night runs once when it is back;
+#     one off for days, once, not once a night missed;
+#   - one attempt a slot, recorded before the run: a run that fails waits for the next night, and
+#     Doctor's backup.recent says so once the last success is older than BACKUP_WARN_HOURS;
+#   - under the instance's lock: while an install run, a backup on demand or another task holds it,
+#     the tick does nothing, and the next one tries again.
+# Defaults (decision B4): BACKUP_TIME=02:30, BACKUP_WARN_HOURS=26. Each may be given on a later install
+# run, which changes it; otherwise the recorded value stays.
+
+readonly BACKUP_TIME_DEFAULT="02:30"
+readonly BACKUP_WARN_HOURS_DEFAULT=26
+readonly MAINTENANCE_TICK="*:0/15"
+
+backup_schedule_file() { printf '%s/schedule' "$(backup_directory)"; }
+recorded_schedule() { marker_get "$(backup_schedule_file)" "$1"; }
+maintenance_answers_file() { printf '%s/maintenance.answers' "$(backup_directory)"; }
+maintenance_claim_file() { printf '%s/maintenance-units' "$(backup_directory)"; }
+maintenance_state_file() { printf '%s/maintenance' "$state_directory"; }
+# maintenance_record <key> <value>: one line of the tick's state, the others kept.
+maintenance_record() {
+  local file
+  file="$(maintenance_state_file)"
+  { cat -- "$file" 2>/dev/null || true; } | env_set "$1" "$2" | write_file "$file" 600 root:root
+}
+# Named by the installation as well as the instance: two configuration roots may each have a `main`.
+maintenance_unit_base() { printf 'ekklesia-%s-%s-maintenance' "$instance" "${install_id:0:8}"; }
+
+# The maintenance runner. The timer's service runs the installer as root, unattended, so it never runs
+# the checkout: a checkout may belong to, or be writable by, someone other than root, and is moved and
+# updated at will. Each install run copies the installer's `deploy` directory exactly as the installed
+# revision has it (`git archive` of the commit the run installs) to
+# <ETC_ROOT>/<instance>/backup/maintenance-runner, beside `.tree`, the revision's listing of it (`git
+# ls-tree`), and the service runs that copy. Every file and directory in it belongs to root, and no
+# one else can write to it or to any directory above it, which is named without a link; every file is
+# the revision's, byte for byte, checked by its git object id. A checkout moved or updated changes nothing until the next install
+# run, which copies the revision it installs.
+
+# The owner the runner must have: root. Tests, which run as someone else, give their own.
+runner_owner_uid=0
+
+# root_only_path <path>: <path> is canonical, with no link anywhere in it, and it and every directory
+# above it belongs to root and no one else can write to it. The unit names the path itself on every
+# start, so a link in it would be followed afresh each time: none is allowed, whatever it points to
+# now. A directory anyone may write to counts only with its sticky bit, where no one else can rename
+# or remove what root owns in it (/tmp, /var/tmp).
+root_only_path() {
+  local path="$1" mode owner
+  [[ "$path" == /* && -e "$path" && "$(readlink -f -- "$path")" == "$path" ]] || return 1
+  while :; do
+    [[ ! -L "$path" ]] || return 1
+    read -r owner mode < <(stat -c '%u %a' -- "$path") || return 1
+    [[ "$owner" == 0 || "$owner" == "$runner_owner_uid" ]] || return 1
+    if (((8#$mode & 8#022) != 0)); then
+      [[ "$owner" == 0 && -d "$path" ]] && (((8#$mode & 8#1000) != 0)) || return 1
+    fi
+    [[ "$path" != / ]] || break
+    path="$(dirname -- "$path")"
+  done
+}
+
+maintenance_runner_directory() { printf '%s/maintenance-runner' "$(backup_directory)"; }
+maintenance_runner_installer() { printf '%s/deploy/ekklesia-install' "$(maintenance_runner_directory)"; }
+# maintenance_runner_listing: the installed revision's `deploy`, one `<mode> <type> <id>\t<path>` line
+# for each file.
+maintenance_runner_listing() {
+  git -c safe.directory="$checkout" -C "$checkout" ls-tree -r --full-tree "${source_revision:?}" -- deploy
+}
+# maintenance_runner_revision: the installed revision's `deploy` tree, as the step's input.
+maintenance_runner_revision() {
+  git -c safe.directory="$checkout" -C "$checkout" rev-parse --verify --quiet "${source_revision:?}:deploy"
+}
+
+# maintenance_runner_intact [<directory>]: the runner is the installed revision's `deploy`, every file
+# byte for byte and nothing else, owned by root and writable by root alone, under directories no one
+# else can write to.
+maintenance_runner_intact() {
+  local directory="${1:-$(maintenance_runner_directory)}" listing meta file mode type id
+  root_only_path "$directory" && [[ -d "$directory" && ! -L "$directory" ]] || return 1
+  [[ -f "$directory/.tree" && ! -L "$directory/.tree" ]] || return 1
+  listing="$(maintenance_runner_listing)" || return 1
+  [[ -n "$listing" && "$(cat -- "$directory/.tree")" == "$listing" ]] || return 1
+  [[ -z "$(find "$directory" \( \( ! -uid 0 ! -uid "$runner_owner_uid" \) -o -perm /022 -o \
+    \( ! -type f ! -type d \) \) -print -quit)" ]] || return 1
+  [[ "$(cd -- "$directory" && find . -type f ! -path ./.tree | sed 's|^\./||' | LC_ALL=C sort)" == \
+    "$(cut -f 2- <<<"$listing" | LC_ALL=C sort)" ]] || return 1
+  while IFS=$'\t' read -r meta file; do
+    read -r mode type id <<<"$meta"
+    [[ "$type" == blob && "$(git hash-object --no-filters -- "$directory/$file")" == "$id" ]] || return 1
+    case "$mode" in
+    100755) [[ -x "$directory/$file" ]] || return 1 ;;
+    100644) [[ ! -x "$directory/$file" ]] || return 1 ;;
+    *) return 1 ;;
+    esac
+  done <<<"$listing"
+}
+
+# write_maintenance_runner: the runner, as the installed revision has it, put in place whole.
+write_maintenance_runner() {
+  local directory next previous listing
+  directory="$(maintenance_runner_directory)"
+  root_only_path "$(dirname -- "$directory")" ||
+    die "$(dirname -- "$directory") is reached through a link, or it or a directory above it belongs to someone other than root or can be written by someone else; the nightly maintenance, which runs as root, would run what they could change. Name the configuration root by its own path, give it to root alone, then run the installer again."
+  listing="$(maintenance_runner_listing)" || die "the installed revision's deploy directory could not be listed."
+  [[ -n "$listing" ]] || die "the installed revision's deploy directory could not be listed."
+  ! cut -f 1 <<<"$listing" | grep -qv -e '^100644 blob ' -e '^100755 blob ' ||
+    die "the installed revision's deploy directory holds a link or a submodule; the maintenance runner copies files only."
+  maintenance_runner_intact "$directory" && return 0
+  next="${directory}.next"
+  previous="${directory}.previous"
+  rm -rf -- "$next" "$previous"
+  mkdir -m 700 -- "$next"
+  without_lock git -c safe.directory="$checkout" -c tar.umask=022 -C "$checkout" archive --format=tar \
+    "$source_revision" deploy | tar -x --no-same-owner --same-permissions -C "$next" ||
+    die "the installed revision's deploy directory could not be copied for the nightly maintenance."
+  printf '%s\n' "$listing" | write_file "$next/.tree" 644 root:root
+  chown -R root:root -- "$next"
+  chmod -R go-w -- "$next"
+  chmod 755 -- "$next"
+  maintenance_runner_intact "$next" ||
+    die "the copy of the installed revision's deploy directory for the nightly maintenance is not as the revision has it."
+  [[ ! -e "$directory" ]] || mv -T -- "$directory" "$previous"
+  mv -T -- "$next" "$directory"
+  rm -rf -- "$previous"
+}
+
+# resolve_backup_schedule: the answer when one is given (an install run may change it), else the
+# recorded value, else the default.
+resolve_backup_schedule() {
+  local key setting default
+  for key in BACKUP_TIME BACKUP_WARN_HOURS; do
+    case "$key" in
+    BACKUP_TIME) setting=time default="$BACKUP_TIME_DEFAULT" ;;
+    BACKUP_WARN_HOURS) setting=warn-hours default="$BACKUP_WARN_HOURS_DEFAULT" ;;
+    esac
+    if [[ -n "${answers[$key]+set}" ]]; then
+      answer "$key" ""
+    else
+      answers["$key"]="$(recorded_schedule "$setting")"
+      [[ -n "${answers[$key]}" ]] || answers["$key"]="$default"
+    fi
+  done
+}
+
+# backup_slot <epoch> <HH:MM>: the local date of the latest nightly slot at or before that moment.
+# The day before is taken from noon, a time every day has.
+backup_slot() {
+  local today clock
+  read -r today clock < <(date -d "@$1" '+%F %H%M')
+  if ((10#$clock >= 10#${2/:/})); then
+    printf '%s' "$today"
+  else
+    date -d "${today} 12:00 1 day ago" +%F
+  fi
+}
+
+# backup_slot_due <slot> <recorded slot>: the slot has no attempt yet. ISO dates compare as text.
+backup_slot_due() { [[ -z "$2" || "$2" < "$1" ]]; }
+
+# systemd_path <path>: a path as a unit file can hold it without quoting or specifiers.
+systemd_path() {
+  [[ "$1" =~ ^/[A-Za-z0-9._/@+-]+$ ]] ||
+    die "${1} holds characters a systemd unit cannot name it with; the nightly backup's timer could not be written. Move the configuration root to a plain path."
+  printf '%s' "$1"
+}
+
+maintenance_service_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Scheduled maintenance of Ekklesia instance %s: the nightly backup\n' "$instance"
+  printf 'Wants=network-online.target\nAfter=network-online.target docker.service %s\n\n' "$(recorded_backup unit)"
+  # User=root, said outright, so systemd gives the run root's HOME, as Docker's client expects.
+  printf '[Service]\nType=oneshot\nUser=root\n'
+  printf 'ExecStart=%s maintenance due --answers %s\n' "$(systemd_path "$(maintenance_runner_installer)")" \
+    "$(systemd_path "$(maintenance_answers_file)")"
+  printf 'Nice=10\nIOSchedulingClass=best-effort\nIOSchedulingPriority=7\nTimeoutStartSec=6h\n'
+}
+
+maintenance_timer_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Scheduled maintenance of Ekklesia instance %s, checked every 15 minutes\n\n' "$instance"
+  printf '[Timer]\nOnCalendar=%s\nPersistent=true\nAccuracySec=1min\nUnit=%s.service\n\n' \
+    "$MAINTENANCE_TICK" "$(maintenance_unit_base)"
+  printf '[Install]\nWantedBy=timers.target\n'
+}
+
+maintenance_answers_content() {
+  printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
+  printf 'INSTANCE=%s\nETC_ROOT=%s\nSTATE_ROOT=%s\n' "$instance" "$etc_root" "$state_root"
+}
+
+backup_schedule_content() {
+  printf 'time=%s\nwarn-hours=%s\n' "${answers[BACKUP_TIME]}" "${answers[BACKUP_WARN_HOURS]}"
+}
+
+# maintenance_units_state: whose the two units are. `ours`: the claim names them, and each that exists
+# is a regular file starting with this installation's header, which systemd loads from there alone.
+# `absent`: neither exists, and systemd loads neither from anywhere else. `foreign`: anything else,
+# which this installation never changes, starts, stops or removes.
+maintenance_units_state() {
+  local base suffix unit file first claim state=absent
+  base="$(maintenance_unit_base)"
+  claim="$(cat -- "$(maintenance_claim_file)" 2>/dev/null)" || claim=""
+  for suffix in service timer; do
+    unit="${base}.${suffix}"
+    file="${systemd_directory:?}/${unit}"
+    first=""
+    if [[ -L "$file" ]]; then
+      printf 'foreign'
+      return 0
+    elif [[ -e "$file" ]]; then
+      [[ ! -f "$file" ]] || IFS= read -r first <"$file" || true
+      [[ -f "$file" && "$first" == "$(backup_unit_header)" && "$claim" == "$base" ]] || {
+        printf 'foreign'
+        return 0
+      }
+      state=ours
+    elif [[ -n "$(systemctl show --property=FragmentPath --value -- "$unit" 2>/dev/null)" ||
+      -n "$(systemctl show --property=SourcePath --value -- "$unit" 2>/dev/null)" ]]; then
+      printf 'foreign'
+      return 0
+    fi
+  done
+  printf '%s' "$state"
+}
+
+# maintenance_units_loaded: systemd loads both from this installation's files alone.
+maintenance_units_loaded() {
+  local suffix unit
+  for suffix in service timer; do
+    unit="$(maintenance_unit_base).${suffix}"
+    [[ "$(systemctl show --property=FragmentPath --value -- "$unit" 2>/dev/null)" == "${systemd_directory}/${unit}" &&
+      -z "$(systemctl show --property=DropInPaths --value -- "$unit" 2>/dev/null)" ]] || return 1
+  done
+}
+
+remove_maintenance_units() {
+  local base
+  base="$(maintenance_unit_base)"
+  case "$(maintenance_units_state)" in
+  ours)
+    systemctl disable --now --quiet "${base}.timer" 2>/dev/null || true
+    rm -f -- "${systemd_directory:?}/${base}.timer" "${systemd_directory:?}/${base}.service"
+    systemctl daemon-reload
+    ;;
+  foreign)
+    die "${base}.timer or .service is not a unit this installation wrote; it was left as it is, and nothing more was removed."
+    ;;
+  esac
+  rm -f -- "$(maintenance_claim_file)" "$(maintenance_answers_file)"
+  rm -rf -- "$(maintenance_runner_directory)" "$(maintenance_runner_directory).next" "$(maintenance_runner_directory).previous"
+}
+
+inputs_backup_schedule() {
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    printf 'later'
+  else
+    {
+      maintenance_service_content
+      maintenance_timer_content
+      backup_schedule_content
+      maintenance_runner_revision
+    } | digest_of
+  fi
+}
+
+act_backup_schedule() {
+  local base
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    ! command -v systemctl >/dev/null 2>&1 || remove_maintenance_units
+    return 0
+  fi
+  base="$(maintenance_unit_base)"
+  [[ "$(maintenance_units_state)" != foreign ]] ||
+    die "a unit named ${base}.timer or .service exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
+  # Called plainly, before anything is written: a die inside the units' $(...) would end only that.
+  systemd_path "$(maintenance_runner_installer)" >/dev/null
+  systemd_path "$(maintenance_answers_file)" >/dev/null
+  # A schedule set up, or given another time, starts from now: its first run is the next BACKUP_TIME,
+  # never one in the working day the moment an install run finishes. Recorded before the schedule,
+  # so an interrupted run records it again.
+  if [[ "$(recorded_schedule time)" != "${answers[BACKUP_TIME]}" ]]; then
+    maintenance_record backup-slot "$(backup_slot "$(date +%s)" "${answers[BACKUP_TIME]}")"
+  fi
+  write_if_changed "$(backup_schedule_file)" 600 root:root "$(backup_schedule_content)"
+  write_if_changed "$(maintenance_answers_file)" 600 root:root "$(maintenance_answers_content)"
+  # What the service runs, before the units that name it.
+  write_maintenance_runner
+  # The claim first, so the units are this installation's whenever they exist.
+  write_if_changed "$(maintenance_claim_file)" 600 root:root "$base"
+  write_if_changed "${systemd_directory}/${base}.service" 644 root:root "$(maintenance_service_content)"
+  write_if_changed "${systemd_directory}/${base}.timer" 644 root:root "$(maintenance_timer_content)"
+  systemctl daemon-reload
+  maintenance_units_loaded ||
+    die "systemd loads ${base}.timer or .service from somewhere other than this installation's files, or adds drop-ins to it; nothing was enabled. Remove the other unit or its drop-ins, then run the installer again."
+  systemctl enable --now --quiet "${base}.timer" || die "the nightly backup's timer (${base}.timer) could not be started."
+}
+
+verify_backup_schedule() {
+  local base
+  base="$(maintenance_unit_base)"
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    ! command -v systemctl >/dev/null 2>&1 || [[ "$(maintenance_units_state)" == absent ]] || return 1
+    [[ ! -e "$(maintenance_runner_directory)" ]]
+    return
+  fi
+  [[ "$(maintenance_units_state)" == ours ]] && maintenance_units_loaded || return 1
+  maintenance_runner_intact || return 1
+  cmp -s -- "$(backup_schedule_file)" <(backup_schedule_content) &&
+    cmp -s -- "$(maintenance_answers_file)" <(maintenance_answers_content) &&
+    cmp -s -- "${systemd_directory}/${base}.service" <(maintenance_service_content) &&
+    cmp -s -- "${systemd_directory}/${base}.timer" <(maintenance_timer_content) || return 1
+  [[ "$(systemctl is-enabled -- "${base}.timer" 2>/dev/null)" == enabled &&
+    "$(systemctl is-active -- "${base}.timer" 2>/dev/null)" == active ]]
+}
+
+# --- Command: maintenance due (the timer's tick; slice S6b) ---------------------------------------
+# What the timer runs every 15 minutes: the nightly backup when its slot has no run yet (above), then
+# the certificates' daily task (`maintenance certificates`, ADR 0112 §8) once a slot, after that
+# slot's backup. Each is tried once a slot, recorded before it starts, never again in it, whatever
+# becomes of it. It exits 1 when a backup it started failed or the certificates need the operator, so
+# the unit shows the failure; a busy instance, or one with nothing due, exits 0.
+#
+# A oneshot unit shows a failure only until its next tick succeeds, so each outcome is also kept where
+# `status` reads it: the backup's in its status file, the certificates' as `certificates-result`
+# (`<slot> started`, then `ok` or `needed`; `started` alone is a task that never finished).
+
+command_maintenance() {
+  case "$maintenance_subject" in
+  certificates) command_maintenance_certificates ;;
+  due) maintenance_due ;;
+  *) usage ;;
+  esac
+}
+
+maintenance_due() {
+  local slot recorded time
+  require_root
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  exec {lock_fd}>>"$lock_file"
+  if ! flock -n "$lock_fd"; then
+    say "Instance ${instance} is busy (another run of the installer holds its lock); the next tick tries again."
+    return 0
+  fi
+  backup_configured && [[ -f "$(backup_schedule_file)" ]] || return 0
+  time="$(recorded_schedule time)"
+  [[ "$time" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] ||
+    die "the nightly backup's schedule ($(backup_schedule_file)) is damaged; run the installer again to rewrite it."
+  slot="$(backup_slot "$(date +%s)" "$time")"
+  recorded="$(marker_get "$(maintenance_state_file)" backup-slot)"
+  if backup_slot_due "$slot" "$recorded"; then
+    # Recorded before the run: one attempt a slot, whatever becomes of it.
+    maintenance_record backup-slot "$slot"
+    if [[ ! -f "$(backup_repositories_file)" ]] || ! backup_recovery_enrolled; then
+      say "The nightly backup of ${slot} waits for the installer to finish setting backups up (the recovery keys are enrolled at a terminal); nothing was backed up."
+    else
+      say "The nightly backup of ${slot} (BACKUP_TIME ${time}, local time)."
+      backup_now
+    fi
+  fi
+  # The certificates after the slot's backup, whether it ran, failed or waited. Called plainly, never
+  # in a condition: maintenance_certificates relies on errexit (#135's contract).
+  if backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" certificates-day)"; then
+    maintenance_record certificates-day "$slot"
+    maintenance_record certificates-result "${slot} started"
+    maintenance_certificates
+    if ((certificate_problems)); then
+      maintenance_record certificates-result "${slot} needed"
+    else
+      maintenance_record certificates-result "${slot} ok"
+    fi
+  fi
+  ((backup_failed == 0 && certificate_problems == 0)) || exit 1
+}
+
+# --- Step: backup-recovery (ADR 0102 §12; decision B3; slice S6a) --------------------------------
+# The attended part of the backup credentials, done once, at a terminal:
+#   - the recovery keys R (data) and R′ (anchors), added to their repositories beside U and U′;
+#   - the keys repository, `/<computer>-keys/ekklesia`, with its own REST user and key K, holding the
+#     audit signing key alone, backed up here once. Neither its REST password nor K is ever kept on
+#     the host: only the server's bcrypt entry is.
+# Each is generated in memory and shown, one record at a time, on the terminal itself (never standard
+# output, which may be logged or redirected), as two recovery records the operator writes down twice
+# each and keeps apart, off this host (decision B3): record 1, the share's location and account, the
+# data and anchors repositories, R and R′; record 2, the keys repository, its REST credential and K.
+# No credential is on both. The screen and its scrollback are then cleared and the operator types each
+# value back from each copy: what was written down is checked, not a code seen on the screen. Only
+# then is anything added. Nothing of a record is ever written to a disk, an argument, the environment
+# or standard output; the installation keeps only the identifiers
+# (`<ETC_ROOT>/<instance>/backup/recovery`) and, while an enrollment is unfinished, each value's check
+# code.
+#
+# Without a terminal the step is pending: the installation stays healthy, the run goes on (to publish,
+# too), exits 3, and a run at a terminal finishes it. Interrupted after the records were confirmed, a
+# run at a terminal asks for the values still needed, typed from the records, each checked against
+# its check code, and finds a key an interrupted run already added: nothing confirmed is replaced, and
+# no repository is left without the recovery key its record names.
+
+readonly BACKUP_RECOVERY_KEY_BYTES=25
+backup_recovery_pending=0
+# Where the records are shown: the terminal itself. Tests point it at a file.
+recovery_terminal_path=/dev/tty
+
+backup_recovery_file() { printf '%s/recovery' "$(backup_directory)"; }
+backup_recovery_progress_file() { printf '%s/recovery.pending' "$(backup_directory)"; }
+recorded_recovery() { marker_get "$(backup_recovery_file)" "$1"; }
+recovery_progress() { marker_get "$(backup_recovery_progress_file)" "$1"; }
+keys_repository_directory() { printf '%s/%s-keys/ekklesia' "$(backup_data_directory)" "$(backup_computer)"; }
+signing_key_file() { printf '%s/audit-key/signing-key.pem' "$etc_directory"; }
+
+# new_recovery_value: 40 characters of RFC 4648 base32 (A to Z and 2 to 7: no 0, 1, 8 or 9 to
+# mistake for a letter), 200 bits.
+new_recovery_value() { openssl rand "$BACKUP_RECOVERY_KEY_BYTES" | base32 -w 0; }
+# recovery_check <value>: its check code, six characters from its SHA-256.
+recovery_check() {
+  printf 'ekklesia recovery check %s' "$1" | openssl dgst -sha256 -binary | head -c 5 | base32 -w 0 | cut -c 1-6
+}
+# recovery_grouped <value>: in groups of five, as the record shows it.
+recovery_grouped() { printf '%s' "$1" | sed 's/...../&-/g; s/-$//'; }
+# recovery_typed <typed>: as typed, in capitals, without spaces or hyphens, 0, 1 and 8 read as O, I, B.
+recovery_typed() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]' | tr -d ' \t-' | tr '018' 'OIB'; }
+
+# recovery_attended: an operator at a terminal, which the records can be shown on.
+recovery_attended() { [[ -t "$operator_input" ]] && { : >"$recovery_terminal_path"; } 2>/dev/null; }
+
+# recovery_show <text...>: on the terminal only.
+recovery_show() { printf '%s\n' "$@" >&"$recovery_terminal"; }
+recovery_clear() { printf '\033[H\033[2J\033[3J' >&"$recovery_terminal"; }
+# recovery_ask <prompt>: one line typed at the terminal.
+recovery_ask() {
+  local value=""
+  printf '%s' "$1" >&"$recovery_terminal"
+  IFS= read -r -u "$operator_input" value || true
+  printf '%s' "$value"
+}
+
+# share_account <field>: username, password or domain, from the share's credentials file.
+share_account() { sed -n "s/^${1}=//p" "$(backup_directory)/share.credentials" | head -n 1; }
+
+record_heading() {
+  recovery_show "" "BACKUP RECOVERY RECORD $1 OF 2: $2" \
+    "Installation ${install_id}, instance ${instance}, computer $(backup_computer). Made $3." ""
+}
+
+# show_record_data <made> <R> <R′>: record 1.
+show_record_data() {
+  local domain
+  domain="$(share_account domain)"
+  record_heading 1 "DATA AND ANCHORS" "$1"
+  recovery_show "Backup share:        $(recorded_backup share)   (SMB 3, encryption required)" \
+    "Share account:       ${domain:+${domain}\\}$(share_account username)" \
+    "Share password:      $(share_account password)" "" \
+    "Data repository:     ekklesia-backups$(backup_repository_path data) on the share" \
+    "  Recovery key R:    $(recovery_grouped "$2")     check code $(recovery_check "$2")" \
+    "Anchors repository:  ekklesia-backups$(backup_repository_path anchors) on the share" \
+    "  Recovery key R′:   $(recovery_grouped "$3")     check code $(recovery_check "$3")" "" \
+    "With the share, this record reads every backup and every secret in them. Make two copies," \
+    "keep them apart from each other and from record 2, never on this computer."
+}
+
+# show_record_keys <made> <keys REST password> <K>: record 2.
+show_record_keys() {
+  record_heading 2 "AUDIT SIGNING KEY" "$1"
+  recovery_show "Keys repository:     ekklesia-backups/$(backup_computer)-keys/ekklesia, on the share named in record 1" \
+    "  REST user:         $(backup_computer)-keys" \
+    "  REST password:     $(recovery_grouped "$2")     check code $(recovery_check "$2")" \
+    "  Repository key K:  $(recovery_grouped "$3")     check code $(recovery_check "$3")" "" \
+    "It holds the audit signing key, alone. The share's location and account are in record 1, not" \
+    "here. Make two copies, keep them apart from each other and from record 1, never on this computer."
+}
+
+# confirm_record <show function> <made> <value> <value> <first name> <second name>: the record shown,
+# alone, until both of its values have been typed back from each of its two copies exactly as they are
+# (decision of 2026-12-06: what is checked is what was written down, not a code seen on the screen).
+# A value that doesn't match shows the record again, to correct that copy; one that did is not asked
+# again. Three showings at most. The screen and its scrollback are cleared before anything is typed,
+# and again at the end.
+confirm_record() {
+  local shower="$1" made="$2" attempt copy index typed note="" mismatch
+  local -a values=("$3" "$4") names=("$5" "$6")
+  local -A matched=()
+  for attempt in 1 2 3; do
+    recovery_clear
+    "$shower" "$made" "${values[0]}" "${values[1]}"
+    recovery_show "" "Write this record down twice, on paper: two copies, to keep in different places." ${note:+"" "$note"}
+    recovery_ask "When both copies are written, press Enter. The screen is cleared and you type each value back from each copy. " >/dev/null
+    recovery_clear
+    mismatch=""
+    for copy in 1 2; do
+      for index in 0 1; do
+        [[ -z "${matched[${copy}.${index}]-}" ]] || continue
+        typed="$(recovery_typed "$(recovery_ask "${names[index]}, as written on copy ${copy} (groups of five, hyphens optional): ")")"
+        if [[ "$typed" != "${values[index]}" ]]; then
+          mismatch="${names[index]} on copy ${copy}"
+          break 2
+        fi
+        matched[${copy}.${index}]=1
+      done
+    done
+    if [[ -z "$mismatch" ]]; then
+      recovery_clear
+      return 0
+    fi
+    note="What you typed is not ${mismatch} as shown above (showing ${attempt} of 3). Correct that copy."
+  done
+  recovery_clear
+  die "the values typed did not match the record shown; nothing was added, and its keys were thrown away. Run the installer again at a terminal."
+}
+
+# typed_value <name> <check code>: a value typed from a record the operator holds, accepted only when it
+# matches its check code there. Never shown.
+typed_value() {
+  local attempt value
+  for attempt in 1 2 3; do
+    value="$(recovery_typed "$(recovery_ask "Type ${1} from your record (its groups of five, hyphens optional): ")")"
+    [[ "$(recovery_check "$value")" != "$2" ]] || { printf '%s' "$value"; return 0; }
+    recovery_show "That is not ${1} (its check code differs; attempt ${attempt} of 3)."
+  done
+  die "${1} was not typed as recorded; nothing more was added. Run the installer again at a terminal."
+}
+
+# recovery_key_add <repository> <R>: R in the repository beside its unattended key, once: when R already
+# opens it (an interrupted run added it), its key is the one recorded. Prints the key's identifier.
+recovery_key_add() {
+  local repository="$1" value="$2" listed output
+  if listed="$(printf '%s' "$value" | restic_run --within "$BACKUP_REACH_SECONDS" "$repository" --password-file /dev/stdin key list --json 2>/dev/null)"; then
+    printf '%s' "$listed" | tr '{' '\n' | sed -n 's/^"current":true,"id":"\([0-9a-f]\{64\}\)".*/\1/p'
+    return 0
+  fi
+  output="$(printf '%s' "$value" | restic_run "$repository" key add --new-password-file /dev/stdin \
+    --host "$(backup_computer)" --user recovery 2>/dev/null)" || return 1
+  printf '%s' "$output" | sed -n 's/^saved new key with ID \([0-9a-f]\{64\}\)$/\1/p'
+}
+
+# keys_repository_write <REST password> <K>: the keys repository made (when it is not there yet) and the
+# signing key backed up into it, through the server as its attended REST user. The credentials and the
+# key reach the client on its standard input alone, and live only in its memory-backed /tmp. Prints
+# `repository <id>`, `key <id>` and `snapshot <id>`.
+keys_repository_write() {
+  {
+    printf 'rest:https://%s-keys:%s@backup:8000/%s-keys/ekklesia/\n%s\n' \
+      "$(backup_computer)" "$1" "$(backup_computer)" "$2"
+    cat -- "$(signing_key_file)"
+  } | backup_compose --profile client run --rm --no-deps -T --entrypoint sh restic -euc '
+    umask 077
+    IFS= read -r repository
+    IFS= read -r key
+    printf "%s\n" "$repository" >/tmp/repository
+    printf "%s" "$key" >/tmp/key
+    export RESTIC_REPOSITORY_FILE=/tmp/repository RESTIC_PASSWORD_FILE=/tmp/key
+    status=0
+    timeout "$1" restic --no-cache cat config >/dev/null 2>&1 || status=$?
+    case "$status" in
+    0) ;;
+    10) restic --no-cache init >/dev/null ;;
+    *) echo "refused $status"; exit 1 ;;
+    esac
+    restic --no-cache cat config | sed -n "s/^ *\"id\": \"\([0-9a-f]*\)\".*/repository \1/p"
+    restic --no-cache key list --json | tr "{" "\n" | sed -n "s/^\"current\":true,\"id\":\"\([0-9a-f]*\)\".*/key \1/p"
+    restic --no-cache backup --quiet --json --stdin --stdin-filename signing-key.pem --tag signing-key --host "$2" |
+      sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]*\)\".*/snapshot \1/p"
+  ' keys "$BACKUP_REACH_SECONDS" "$(backup_computer)"
+}
+
+# set_keys_rest_user <password>: the keys repository's REST user's bcrypt entry, replacing any earlier
+# one, and the server started again with it.
+set_keys_rest_user() {
+  local file user image entry others
+  file="$(backup_directory)/service/htpasswd"
+  user="$(backup_computer)-keys"
+  image="$(sed -n 's/^[[:space:]]*image: \(restic\/rest-server:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$(backup_directory)/compose/compose.backup.yaml")"
+  entry="$(printf '%s' "$1" | docker run --rm -i --pull missing --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --label "${INSTANCE_LABEL}=${instance}" --entrypoint htpasswd "$image" \
+    -niBC "$BACKUP_BCRYPT_COST" "$user" 2>/dev/null)" && [[ "$entry" == "${user}:"* ]] ||
+    die "the keys repository's REST user could not be made."
+  others="$(grep -v -- "^${user}:" "$file" || true)"
+  write_if_changed "$file" 600 root:root "${others}${others:+$'\n'}${entry}"
+  write_if_changed "$(backup_directory)/resources.yaml" 644 root:root "$(backup_resources_content)"
+  backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" rest-server ||
+    die "the backup service did not start with the keys repository's REST user."
+}
+
+# recovery_progress_add <field> <value> [<field> <value>...]: the progress file written again whole,
+# with those fields in place of any earlier values, through write_file: an interruption leaves it as
+# it was or with every one of them, never with some.
+recovery_progress_add() {
+  local file content
+  file="$(backup_recovery_progress_file)"
+  content="$(cat -- "$file")"
+  while (($# >= 2)); do
+    content="$(printf '%s\n' "$content" | FIELD="$1" awk -F= '$1 != ENVIRON["FIELD"]')"$'\n'"$1=$2"
+    shift 2
+  done
+  printf '%s\n' "$content" | write_file "$file" 600 root:root
+}
+
+# The recovery record's fields, as the progress file collects them and the record keeps them.
+readonly RECOVERY_RECORD_FIELDS=(made data-key anchors-key keys-repository keys-key snapshot signing-key)
+
+# recovery_field_valid <field> <value>: the date it was made, the signing key's digest, or an
+# identifier of 64 hex digits.
+recovery_field_valid() {
+  case "$1" in
+  made) [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ;;
+  signing-key) [[ "$2" =~ ^sha256:[0-9a-f]{64}$ ]] ;;
+  *) [[ "$2" =~ ^[0-9a-f]{64}$ ]] ;;
+  esac
+}
+
+# keys_repository_written: whether the progress file holds everything of the keys repository's write
+# (its repository, K's key, the signing key's snapshot and the digest of what was backed up). Short of
+# all four, the write is done again.
+keys_repository_written() {
+  local field
+  for field in keys-repository keys-key snapshot signing-key; do
+    recovery_field_valid "$field" "$(recovery_progress "$field")" || return 1
+  done
+}
+
+# recovery_record_whole <file>: every field of the record there, and valid.
+recovery_record_whole() {
+  local field
+  for field in "${RECOVERY_RECORD_FIELDS[@]}"; do
+    recovery_field_valid "$field" "$(marker_get "$1" "$field")" || return 1
+  done
+}
+
+# finish_recovery_record: a run that wrote the record was interrupted before it removed the progress
+# file. The record was written whole (write_file), from that progress file: once each field matches
+# it, the progress file goes, and the record stands.
+finish_recovery_record() {
+  local field
+  recovery_record_whole "$(backup_recovery_file)" ||
+    die "the recovery record ($(backup_recovery_file)) is incomplete; nothing was changed. See deploy/README.md (Recovery keys and records)."
+  for field in "${RECOVERY_RECORD_FIELDS[@]}"; do
+    [[ "$(recorded_recovery "$field")" == "$(recovery_progress "$field")" ]] ||
+      die "the recovery record and an interrupted run's progress ($(backup_recovery_progress_file)) disagree; nothing was changed. See deploy/README.md (Recovery keys and records)."
+  done
+  rm -f -- "$(backup_recovery_progress_file)"
+  write_backup_report
+  say "    An earlier run wrote the recovery record and was interrupted before it finished; it is finished now."
+}
+
+inputs_backup_recovery() {
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    printf 'later'
+  else
+    printf '%s %s %s %s' "$install_id" "$(backup_computer)" "$(backup_repository_path data)" \
+      "$(backup_repository_path anchors)" | digest_of
+  fi
+}
+
+act_backup_recovery() {
+  local made data anchors password key id output digest field keys_repository keys_key snapshot
+  [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
+  if [[ -f "$(backup_recovery_file)" && -f "$(backup_recovery_progress_file)" ]]; then
+    finish_recovery_record
+    return 0
+  fi
+  if [[ -f "$(backup_recovery_file)" ]]; then
+    [[ "$(file_digest "$(signing_key_file)")" == "$(recorded_recovery signing-key)" ]] ||
+      die "the audit signing key is not the one backed up in the keys repository. Its replacement is backed up with the record's keys credentials (key rotation, a later slice); nothing was changed."
+    die "the recovery keys recorded for this installation are not all in their repositories (see status). A key is never replaced here; see deploy/README.md (Recovery keys and records)."
+  fi
+  [[ -f "$(signing_key_file)" ]] || die "the audit signing key is missing, so it cannot be backed up."
+  if ! recovery_attended; then
+    backup_recovery_pending=1
+    say "    The recovery keys and records need an operator at a terminal: this step stays pending, and nothing was made."
+    return 0
+  fi
+  # Shell tracing would write every value to its trace: never with it on.
+  [[ "$-" != *x* ]] ||
+    die "the recovery keys are never made with shell tracing on (it would write them to its trace); run the installer again without it."
+  exec {recovery_terminal}>"$recovery_terminal_path"
+  if [[ ! -f "$(backup_recovery_progress_file)" ]]; then
+    made="$(date -u +%Y-%m-%d)"
+    data="$(new_recovery_value)"
+    anchors="$(new_recovery_value)"
+    password="$(new_recovery_value)"
+    key="$(new_recovery_value)"
+    confirm_record show_record_data "$made" "$data" "$anchors" "R (data)" "R′ (anchors)"
+    confirm_record show_record_keys "$made" "$password" "$key" "the keys REST password" "K"
+    recovery_clear
+    # Only check codes: what lets an interrupted run accept a typed value, never the value.
+    printf 'made=%s\ndata-check=%s\nanchors-check=%s\npassword-check=%s\nkey-check=%s\n' "$made" \
+      "$(recovery_check "$data")" "$(recovery_check "$anchors")" "$(recovery_check "$password")" \
+      "$(recovery_check "$key")" | write_file "$(backup_recovery_progress_file)" 600 root:root
+  else
+    recovery_show "An earlier run was interrupted after you confirmed its records ($(recovery_progress made))." \
+      "What it did not finish needs values from them, typed here; nothing confirmed is replaced."
+    [[ -n "$(recovery_progress data-key)" ]] || data="$(typed_value "R (record 1)" "$(recovery_progress data-check)")"
+    [[ -n "$(recovery_progress anchors-key)" ]] || anchors="$(typed_value "R′ (record 1)" "$(recovery_progress anchors-check)")"
+    if ! keys_repository_written; then
+      password="$(typed_value "the keys REST password (record 2)" "$(recovery_progress password-check)")"
+      key="$(typed_value "K (record 2)" "$(recovery_progress key-check)")"
+    fi
+    recovery_clear
+  fi
+  if [[ -z "$(recovery_progress data-key)" ]]; then
+    id="$(recovery_key_add data "$data")" && [[ "$id" =~ ^[0-9a-f]{64}$ ]] ||
+      die "R could not be added to the data repository; run the installer again at a terminal."
+    recovery_progress_add data-key "$id"
+  fi
+  if [[ -z "$(recovery_progress anchors-key)" ]]; then
+    id="$(recovery_key_add anchors "$anchors")" && [[ "$id" =~ ^[0-9a-f]{64}$ ]] ||
+      die "R′ could not be added to the anchors repository; run the installer again at a terminal."
+    recovery_progress_add anchors-key "$id"
+  fi
+  if ! keys_repository_written; then
+    set_keys_rest_user "$password"
+    # The digest of what is backed up, taken before it is read: kept with the snapshot that holds it.
+    digest="$(file_digest "$(signing_key_file)")"
+    output="$(keys_repository_write "$password" "$key")" ||
+      die "the keys repository could not be written$([[ "$output" == refused* ]] && printf ' (a keys repository is there that K does not open)'); run the installer again at a terminal."
+    [[ "$output" =~ (^|$'\n')repository\ ([0-9a-f]{64}) ]] && keys_repository="${BASH_REMATCH[2]}" &&
+      [[ "$output" =~ (^|$'\n')key\ ([0-9a-f]{64}) ]] && keys_key="${BASH_REMATCH[2]}" &&
+      [[ "$output" =~ (^|$'\n')snapshot\ ([0-9a-f]{64}) ]] && snapshot="${BASH_REMATCH[2]}" &&
+      [[ "$(file_digest "$(signing_key_file)")" == "$digest" ]] ||
+      die "the signing key's backup in the keys repository could not be confirmed; run the installer again at a terminal."
+    # All four at once: a run interrupted before this writes the keys repository again.
+    recovery_progress_add keys-repository "$keys_repository" keys-key "$keys_key" snapshot "$snapshot" \
+      signing-key "$digest"
+  fi
+  unset data anchors password key
+  exec {recovery_terminal}>&-
+  recovery_record_whole "$(backup_recovery_progress_file)" ||
+    die "the recovery keys' progress ($(backup_recovery_progress_file)) is incomplete, so no record was written; run the installer again at a terminal."
+  {
+    for field in "${RECOVERY_RECORD_FIELDS[@]}"; do
+      printf '%s=%s\n' "$field" "$(recovery_progress "$field")"
+    done
+  } | write_file "$(backup_recovery_file)" 600 root:root
+  # An interruption here leaves both files: the next run finishes it (finish_recovery_record).
+  rm -f -- "$(backup_recovery_progress_file)"
+  write_backup_report
+  say "    The recovery keys are in their repositories and the signing key is backed up. Keep the records' copies apart, off this host."
+}
+
+# repository_keys <repository>: its keys' identifiers, one a line, as its unattended key lists them.
+repository_keys() {
+  restic_run --within "$BACKUP_REACH_SECONDS" "$1" key list --json 2>/dev/null |
+    tr '{' '\n' | sed -n 's/.*"id":"\([0-9a-f]\{64\}\)".*/\1/p'
+}
+
+verify_backup_recovery() {
+  local field
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    [[ ! -f "$(backup_recovery_file)" ]]
+    return
+  fi
+  [[ -f "$(backup_recovery_file)" && ! -e "$(backup_recovery_progress_file)" ]] || return 1
+  for field in data-key anchors-key keys-repository keys-key snapshot; do
+    [[ "$(recorded_recovery "$field")" =~ ^[0-9a-f]{64}$ ]] || return 1
+  done
+  [[ "$(file_digest "$(signing_key_file)")" == "$(recorded_recovery signing-key)" ]] || return 1
+  grep -qx -- "$(recorded_recovery data-key)" <<<"$(repository_keys data)" || return 1
+  grep -qx -- "$(recorded_recovery anchors-key)" <<<"$(repository_keys anchors)" || return 1
+  # The keys repository can't be opened unattended; its files on the share show what it holds.
+  [[ -f "$(keys_repository_directory)/keys/$(recorded_recovery keys-key)" &&
+    -f "$(keys_repository_directory)/snapshots/$(recorded_recovery snapshot)" ]]
+}
+
+# backup_recovery_status: the recovery keys and the signing key's backup, as status shows them, and
+# any key in a repository the record doesn't name.
+backup_recovery_status() {
+  local repository id named own
+  local -a ids
+  [[ -f "$(backup_repositories_file)" ]] || return 0
+  if [[ -f "$(backup_recovery_progress_file)" && -f "$(backup_recovery_file)" ]]; then
+    say "  recovery            INTERRUPTED after the record was written; the next install run finishes it"
+  elif [[ -f "$(backup_recovery_progress_file)" ]]; then
+    say "  recovery            INTERRUPTED after the records of $(recovery_progress made) were confirmed; run the installer at a terminal"
+  elif [[ ! -f "$(backup_recovery_file)" ]]; then
+    say "  recovery            PENDING: the recovery keys and records need a run of the installer at a terminal"
+  else
+    say "  recovery            R, R′ and the keys repository made $(recorded_recovery made); the records are kept off this host"
+    if [[ "$(file_digest "$(signing_key_file)")" == "$(recorded_recovery signing-key)" ]]; then
+      say "  signing key         backed up in the keys repository (snapshot $(recorded_recovery snapshot | cut -c 1-8))"
+    else
+      say "  signing key         CHANGED since its backup in the keys repository"
+    fi
+  fi
+  # Listed first, then compared: a client run reads its caller's standard input (Compose attaches it to
+  # the container), so none runs inside a loop reading one, which it would empty after the first key.
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    named=" $(recorded_recovery "${repository}-key") "
+    own="$(repository_unattended_key "$repository")"
+    mapfile -t ids <<<"$(repository_keys "$repository")"
+    for id in "${ids[@]}"; do
+      [[ -n "$id" && "$id" != "$own" && "$named" != *" ${id} "* ]] || continue
+      say "  $(printf '%-19s' "$repository") a key the record does not name: ${id:0:8}. Removing it is attended maintenance."
+    done
+  done
+}
+
+# repository_unattended_key <repository>: the identifier of the key the host holds.
+repository_unattended_key() {
+  restic_run --within "$BACKUP_REACH_SECONDS" "$1" key list --json 2>/dev/null |
+    tr '{' '\n' | sed -n 's/^"current":true,"id":"\([0-9a-f]\{64\}\)".*/\1/p'
+}
+
+# keys_repository_snapshots: `none` when the keys repository holds no snapshot, `some` when it does.
+# Read from the share, one directory at a time down to its snapshots, each listing checked: a part
+# that is missing is established by its parent's listing, and a listing that fails, or a part that
+# is not a plain directory, makes it fail, never read as none.
+keys_repository_snapshots() {
+  local directory part found
+  directory="$(backup_data_directory)"
+  for part in "$(backup_computer)-keys" ekklesia snapshots; do
+    found="$(find "$directory" -mindepth 1 -maxdepth 1 -name "$part" -print 2>/dev/null)" || return 1
+    [[ -n "$found" ]] || { printf 'none'; return 0; }
+    [[ "$found" == "${directory}/${part}" && -d "$found" && ! -L "$found" ]] || return 1
+    directory="$found"
+  done
+  found="$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1
+  if [[ -z "$found" ]]; then printf 'none'; else printf 'some'; fi
+}
+
+# refuse_discard_with_backups: discard refuses once the instance has a backup (ADR 0102 §5): any snapshot
+# in any of its repositories. It refuses, too, when that can't be established.
+refuse_discard_with_backups() {
+  local repository listed transport keys
+  [[ -f "$(backup_repositories_file)" ]] || return 0
+  transport="$(check_backup_transport)"
+  [[ "$transport" == encrypted ]] ||
+    die "the backup share is ${transport}, so whether instance ${instance} has a backup cannot be established; nothing was removed."
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    listed="$(restic_run --within "$BACKUP_REACH_SECONDS" "$repository" snapshots --json --quiet 2>/dev/null)" ||
+      die "whether the ${repository} repository holds a backup cannot be established (is the backup service running?); nothing was removed."
+    [[ "$listed" =~ ^\[[[:space:]]*\][[:space:]]*$ ]] ||
+      die "instance ${instance} has backups in its ${repository} repository. It is never discarded (ADR 0102 §5)."
+  done
+  # The keys repository can't be opened unattended: the record, an interrupted run's progress, and
+  # its files on the share say whether it holds the signing key.
+  [[ ! -f "$(backup_recovery_file)" && -z "$(recovery_progress snapshot)" ]] ||
+    die "instance ${instance}'s audit signing key is backed up in its keys repository. It is never discarded (ADR 0102 §5)."
+  keys="$(keys_repository_snapshots)" ||
+    die "whether the keys repository holds the audit signing key's backup cannot be established (its files on the share could not be read); nothing was removed."
+  [[ "$keys" == none ]] ||
+    die "instance ${instance}'s audit signing key is backed up in its keys repository. It is never discarded (ADR 0102 §5)."
+}
+
+# --- Command: backup (ADR 0102 §11; slice S6b) ---------------------------------------------------
+# One online logical run, closed by a manifest (`ekklesia-install backup`; the nightly timer runs the
+# same). Under the instance's lock, on the encrypted share, through the backup service:
+#   1. the database: pg_dump in custom format, as the backup role over the database network's TLS,
+#      streamed into restic (`--stdin-from-command`, never written to a disk), a snapshot of its own;
+#      then read back from the repository into `pg_restore --list`;
+#   2. the files: every bucket under the installation's prefix, exported through object storage's
+#      read-only backup identity; the configuration, named file by file (BACKUP_CONFIGURATION_*);
+#      and module storage, read-only. One snapshot, its file count checked against what was staged;
+#   3. the manifest, last: a snapshot of its own naming each part's snapshot and checks, the
+#      composition, and when the run completed. A run without one is incomplete, and is never a
+#      restore source.
+# Then `restic check` on the repository's structure. The result goes to the status file, whether the
+# run succeeded or not; a failure never stops Ekklesia. Objects and configuration pass through a
+# staging directory, `<STATE_ROOT>/<instance>/backup-staging/<run>`, root's, mode 700, inside the
+# instance's own data directory: it is removed when the run ends, and one a crashed run left is
+# removed, and reported, by the next.
+#
+# The objects, module storage and configuration are copied after the dump, not at the same instant
+# (ADR 0102 §11, "Consistency"); a quiesced run, which stops every writer first, comes with S6c.
+
+# Named file by file, relative to <ETC_ROOT>/<instance> (ADR 0102 §11): the env files, the proxy and
+# routing files, the TLS material and the installation's other records. Directories are copied whole,
+# but for what BACKUP_NEVER names.
+readonly BACKUP_CONFIGURATION_FILES=(
+  "$MARKER_NAME" compose.env resources.yaml composition network modules first-use
+  storage-encryption.verifications ingress.yaml routing.yaml backup-storage.yaml
+)
+readonly BACKUP_CONFIGURATION_DIRECTORIES=(tls compose routes routing)
+# Never in a backup, whatever the lists above name: the audit signing key's directory (ADR 0080, ADR
+# 0081 §9: it has its own repository), the backup's own credentials, the tunnel's connector token
+# (ADR 0109), and DNS-01 tokens (ADR 0112 D6). Checked again in the staged copy.
+readonly BACKUP_NEVER=(audit-key backup env/tunnel.env routing/dns)
+
+backup_staging_root() { printf '%s/backup-staging' "$state_directory"; }
+backup_status_file() { printf '%s/backup-status' "$state_directory"; }
+backup_recovery_enrolled() {
+  [[ -f "$(backup_recovery_file)" && ! -e "$(backup_recovery_progress_file)" &&
+    "$(recorded_recovery data-key)" =~ ^[0-9a-f]{64}$ ]]
+}
+
+# backup_job <repository> [--volume <bind>]... [--env <name=value>]... <script>: the job's
+# container (the pinned PostgreSQL image, with restic's binary) on the backup network and the
+# installation's database network, given that repository's credentials alone.
+backup_job() {
+  local repository="$1" options=()
+  shift
+  while [[ "$1" == --volume || "$1" == --env ]]; do
+    options+=("$1" "$2")
+    shift 2
+  done
+  backup_compose --profile job run --rm --no-deps -T \
+    --volume "$(backup_credentials "$repository"):/credentials:ro" "${options[@]}" job "$1"
+}
+
+# The database part, in the job's container: the backup role's URL read from its env file into a
+# password file on the container's own tmpfs, never an argument or the environment.
+# shellcheck disable=SC2016
+readonly BACKUP_DATABASE_SCRIPT='set -o pipefail
+url="$(sed -n "s/^EKKLESIA_BACKUP_DATABASE_URL=//p" /run/backup/backup.env | tail -n 1)"
+rest="${url#*://}"
+user="${rest%%:*}"
+rest="${rest#*:}"
+password="${rest%%@*}"
+rest="${rest#*@}"
+host="${rest%%[:/]*}"
+port=5432
+case "$rest" in "$host":*) port="${rest#"$host":}" && port="${port%%/*}" ;; esac
+database="${rest#*/}"
+database="${database%%\?*}"
+for value in "$user" "$password" "$host" "$port" "$database"; do
+  case "$value" in "" | *[!A-Za-z0-9._~-]*)
+    echo "The backup role'"'"'s database URL is not in the form the backup job reads." >&2
+    exit 65 ;;
+  esac
+done
+umask 077
+printf "%s:%s:%s:%s:%s\n" "$host" "$port" "$database" "$user" "$password" >/tmp/pgpass
+unset url rest password
+export PGPASSFILE=/tmp/pgpass
+summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag "ekklesia-run=$EKKLESIA_BACKUP_RUN" \
+  --tag ekklesia-part=database --stdin-filename database.dump --stdin-from-command -- \
+  pg_dump --format=custom --no-password \
+  "host=$host port=$port dbname=$database user=$user sslmode=verify-full sslrootcert=/run/backup/database-ca.crt" |
+  grep "\"message_type\":\"summary\"")"
+snapshot="$(printf "%s" "$summary" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
+[ -n "$snapshot" ]
+entries="$(restic dump --no-cache "$snapshot" /database.dump | pg_restore --list | grep -c "^[0-9]")"
+printf "database %s %s\n" "$snapshot" "$entries"'
+
+# The files part, in the job's container: what was staged, and module storage, all read-only.
+# shellcheck disable=SC2016
+readonly BACKUP_FILES_SCRIPT='set -o pipefail
+staged="$(find /backup -type f | wc -l)"
+summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag "ekklesia-run=$EKKLESIA_BACKUP_RUN" \
+  --tag ekklesia-part=files /backup | grep "\"message_type\":\"summary\"")"
+snapshot="$(printf "%s" "$summary" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
+processed="$(printf "%s" "$summary" | sed -n "s/.*\"total_files_processed\":\([0-9]*\).*/\1/p")"
+[ -n "$snapshot" ] && [ "$processed" = "$staged" ] || {
+  echo "The files snapshot holds ${processed:-no} files of the ${staged} staged." >&2
+  exit 1
+}
+printf "files %s %s\n" "$snapshot" "$processed"'
+
+# shellcheck disable=SC2016
+readonly BACKUP_MANIFEST_SCRIPT='set -o pipefail
+restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag "ekklesia-run=$EKKLESIA_BACKUP_RUN" \
+  --tag ekklesia-part=manifest --stdin --stdin-filename manifest.json |
+  grep "\"message_type\":\"summary\"" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/manifest \1/p"'
+
+# stage_configuration <directory>: the allowlist's files, copied into <directory>/etc, the
+# installation record into <directory>/state, and Dashboard mail's settings (ADR 0107 §6) when they
+# are settled; staged_mail says which.
+staged_mail=""
+stage_configuration() {
+  local to="$1" name mail="$state_directory/mail" digest
+  staged_mail=none
+  ensure_directory 700 root:root "$to/etc/env"
+  ensure_directory 700 root:root "$to/state/mail"
+  for name in "${BACKUP_CONFIGURATION_FILES[@]}"; do
+    [[ -f "$etc_directory/$name" && ! -L "$etc_directory/$name" ]] || continue
+    cp -p -- "$etc_directory/$name" "$to/etc/$name"
+  done
+  for name in "${ENV_FILES[@]}"; do
+    [[ -f "$etc_directory/env/${name}.env" && ! -L "$etc_directory/env/${name}.env" ]] || continue
+    cp -p -- "$etc_directory/env/${name}.env" "$to/etc/env/${name}.env"
+  done
+  for name in "${BACKUP_CONFIGURATION_DIRECTORIES[@]}"; do
+    [[ -d "$etc_directory/$name" && ! -L "$etc_directory/$name" ]] || continue
+    cp -a -- "$etc_directory/$name" "$to/etc/$name"
+  done
+  for name in "${BACKUP_NEVER[@]}"; do
+    rm -rf -- "${to:?}/etc/${name:?}"
+  done
+  cp -p -- "$state_directory/installation.json" "$to/state/installation.json"
+  # Mail's settings only when no transition is under way, before or after the copy (ADR 0107 §6).
+  if [[ -e "$mail/mail.json.pending" ]]; then
+    staged_mail=unsettled
+  elif [[ -f "$mail/mail.json" && ! -L "$mail/mail.json" ]]; then
+    digest="$(file_digest "$mail/mail.json")"
+    cp -p -- "$mail/mail.json" "$to/state/mail/mail.json"
+    if [[ -e "$mail/mail.json.pending" || "$(file_digest "$mail/mail.json")" != "$digest" ||
+      "$(file_digest "$to/state/mail/mail.json")" != "$digest" ]]; then
+      rm -f -- "$to/state/mail/mail.json"
+      staged_mail=unsettled
+    else
+      staged_mail=included
+    fi
+  fi
+  # The allowlist's guard: nothing never backed up is in the staged copy, whatever put it there.
+  for name in "${BACKUP_NEVER[@]}"; do
+    [[ ! -e "$to/etc/$name" ]] || die "${name} would have been backed up; it never is. Nothing was backed up."
+  done
+}
+
+# backup_manifest <run> <started> <database snapshot> <entries> <files snapshot> <files> <mail>
+backup_manifest() {
+  printf '{"format":1,"run":"%s","kind":"online","installation":"%s","instance":"%s",' "$1" "$install_id" "$instance"
+  printf '"composition":{"kind":%s,"version":%s,"revision":%s},' "$(json_text "$(recorded_composition kind)")" \
+    "$(json_text "$(recorded_composition version)")" "$(json_text "$(recorded_composition revision)")"
+  printf '"startedAt":"%s","completedAt":"%s","parts":[' "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{"part":"database","snapshot":"%s","holds":["database.dump"],' "$3"
+  printf '"checks":[{"check":"pg_restore --list","entries":%s}]},' "$4"
+  printf '{"part":"files","snapshot":"%s","holds":["objects","configuration","modules"],' "$5"
+  printf '"checks":[{"check":"files staged and backed up","files":%s}],"mail":"%s"}]}\n' "$6" "$7"
+}
+
+# backup_run <run> <started> <staging> <result file>: the run's parts; dies on the first failure.
+# What it made, `<manifest> <database> <files>`, goes to the result file.
+backup_run() {
+  local run="$1" started="$2" staging="$3" result="$4" line database entries files count manifest
+  local names=(--env "EKKLESIA_BACKUP_RUN=${run}" --env "EKKLESIA_BACKUP_HOST=$(backup_computer)")
+  say "Backup run ${run}: the database."
+  line="$(backup_job data "${names[@]}" "$BACKUP_DATABASE_SCRIPT" | tail -n 1)" ||
+    die "the database could not be backed up and read back (run ${run})."
+  read -r _ database entries <<<"$line"
+  [[ "$database" =~ ^[0-9a-f]{64}$ && "$entries" =~ ^[1-9][0-9]*$ ]] ||
+    die "the database's snapshot could not be read back (run ${run})."
+  say "Backup run ${run}: object storage, configuration and module storage."
+  ensure_directory 700 1000:1000 "$staging/objects"
+  compose --profile backup run --rm --no-deps -T --volume "$staging/objects:/export" "$BACKUP_EXPORT_SERVICE" ||
+    die "object storage could not be exported through the backup's read-only identity (run ${run})."
+  chown -R root:root -- "$staging/objects"
+  stage_configuration "$staging/configuration"
+  line="$(backup_job data "${names[@]}" --volume "$staging/objects:/backup/objects:ro" \
+    --volume "$staging/configuration:/backup/configuration:ro" --volume "$state_directory/modules:/backup/modules:ro" \
+    "$BACKUP_FILES_SCRIPT" | tail -n 1)" || die "the files could not be backed up (run ${run})."
+  read -r _ files count <<<"$line"
+  [[ "$files" =~ ^[0-9a-f]{64}$ && "$count" =~ ^[0-9]+$ ]] || die "the files' snapshot could not be read (run ${run})."
+  # The repository is checked before the manifest is written: the manifest, on the share, is what marks
+  # a run complete for a restore that has nothing of this host, so it is written only for a run whose
+  # parts are in a repository that passed. A run stopped before it has none.
+  say "Backup run ${run}: checking the repository."
+  backup_job data 'restic check --no-cache --no-lock' >/dev/null 2>&1 ||
+    die "restic check found the data repository damaged after run ${run}; no manifest was written, so the run is incomplete."
+  manifest="$(backup_manifest "$run" "$started" "$database" "$entries" "$files" "$count" "$staged_mail" |
+    backup_job data "${names[@]}" "$BACKUP_MANIFEST_SCRIPT" | tail -n 1)" ||
+    die "the run's manifest could not be written (run ${run}); the run is incomplete."
+  [[ "$manifest" =~ ^manifest\ [0-9a-f]{64}$ ]] || die "the run's manifest could not be read (run ${run}); the run is incomplete."
+  printf '%s %s %s\n' "${manifest#manifest }" "$database" "$files" >"$result"
+}
+
+command_backup() {
+  require_root
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  take_lock
+  backup_now
+  ((backup_failed == 0)) || exit 1
+}
+
+# backup_ready: what a run needs before it stages anything: the job set up, the recovery keys
+# enrolled, the share mounted with encryption required, the backup service up, and object storage
+# running with the backup's identity. Inside the run, so a failure here is recorded as the run's.
+backup_ready() {
+  [[ -n "$(step_recorded_inputs backup-job 2>/dev/null || true)" && -f "$(backup_overlay_file)" ]] ||
+    die "the backup job is not set up yet: run the installer first."
+  backup_recovery_enrolled ||
+    die "the recovery keys are not enrolled yet, so a backup could not be read without this host: run the installer at a terminal first."
+  add_ingress_overlay
+  add_backup_overlay
+  [[ "$(check_backup_transport)" == encrypted ]] || {
+    write_backup_report
+    die "the backup share is not mounted with encryption required; nothing was backed up."
+  }
+  require_local_docker "A backup share" - "$(backup_mount_point)"
+  # The backup command runs no install-time checks: the backup project is checked here, before `up`.
+  refuse_foreign_backup_resources
+  backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" rest-server >/dev/null 2>&1 ||
+    die "the backup service did not start; nothing was backed up."
+  verify_backup_job || die "object storage is not running with the backup's storage identity: run the installer first."
+}
+
+# backup_now: one run, the instance's lock already held. Whatever happens after backups are found
+# configured, the run's result goes to the status file, with the last successful run carried forward,
+# and backup_failed says whether it failed. Call it plainly, never in an `if`, `&&` or `||`: there bash
+# ignores errexit for everything it calls, the run's own subshell included.
+backup_failed=0
+backup_now() {
+  local run started status=0 leftover="" directory reason result completed manifest="" database files
+  local last_success staging_root
+  backup_configured && [[ -f "$(backup_repositories_file)" ]] ||
+    die "backups are not configured for instance ${instance} (BACKUP_SHARE=later); an install run with a share configures them."
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  staging_root="$(backup_staging_root)"
+  last_success="$(marker_get "$(backup_status_file)" last-success)"
+  run="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
+  started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # Beside the state directory's other files until staging exists: root's, read by nothing else.
+  reason="${state_directory}/.backup-${run}.reason"
+  result="${state_directory}/.backup-${run}.result"
+  # In a subshell of its own, so whatever stops it, staging is removed and the result recorded. Run
+  # as a plain command with errexit on inside it: in an `||` list bash would ignore errexit for
+  # everything the run calls, and an unchecked failure (a file that could not be staged) would pass.
+  set +e
+  (
+    set -e
+    die() {
+      printf '%s' "$*" >"$reason"
+      printf 'ekklesia-install: %s\n' "$*" >&2
+      exit 1
+    }
+    backup_ready
+    ensure_directory 700 root:root "$staging_root"
+    for directory in "$staging_root"/*; do
+      [[ -e "$directory" ]] || continue
+      leftover+="${leftover:+ }${directory##*/}"
+      rm -rf -- "${directory:?}"
+    done
+    if [[ -n "$leftover" ]]; then
+      note "removed the staging a crashed run left behind: ${leftover}."
+      printf '%s' "$leftover" >"${result}.leftover"
+    fi
+    ensure_directory 700 root:root "${staging_root}/${run}"
+    backup_run "$run" "$started" "${staging_root}/${run}" "$result"
+  )
+  status=$?
+  set -e
+  rm -rf -- "${staging_root:?}/${run:?}"
+  completed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [[ ! -f "$result" ]] || read -r manifest database files <"$result" || true
+  [[ ! -f "${result}.leftover" ]] || leftover="$(cat -- "${result}.leftover")"
+  [[ "$manifest" =~ ^[0-9a-f]{64}$ ]] || ((status != 0)) || status=1
+  ((status != 0)) || last_success="${run} ${completed}"
+  {
+    printf 'run=%s\nkind=online\nstarted=%s\ncompleted=%s\n' "$run" "$started" "$completed"
+    if ((status == 0)); then
+      printf 'result=succeeded\nchecked=yes\nmanifest=%s\ndatabase=%s\nfiles=%s\n' "$manifest" "$database" "$files"
+    else
+      if [[ -s "$reason" ]]; then
+        printf 'result=failed\nreason=%s\n' "$(tr -d '\n' <"$reason")"
+      else
+        printf 'result=failed\nreason=the run stopped before it completed\n'
+      fi
+    fi
+    [[ -z "$leftover" ]] || printf 'staging-left=%s\n' "$leftover"
+    [[ -z "$last_success" ]] || printf 'last-success=%s\n' "$last_success"
+  } | write_file "$(backup_status_file)" 600 root:root
+  rm -f -- "$reason" "$result" "${result}.leftover"
+  write_backup_report
+  backup_failed=0
+  if ((status != 0)); then
+    backup_failed=1
+    return 0
+  fi
+  say "Backed up: run ${run}, complete and checked (manifest ${manifest:0:8})."
+}
+
 # --- Step: doctor --------------------------------------------------------------------------------
 # Always run: Doctor is how every earlier step is verified once more.
 
@@ -9541,6 +10983,7 @@ command_install() {
   resolve_first_use
   resolve_network_answers
   resolve_backup_answers
+  add_backup_overlay
   refuse_used_hostnames
   verify_composition
   refuse_unintended_upgrade
@@ -9592,6 +11035,8 @@ command_install() {
       ;;
     backup-service) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup service: append-only, private repositories, TLS from its own CA")" ;;
     backup-repositories) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the data and anchors repositories, with their unattended keys")" ;;
+    backup-job) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the backup job: object storage's read-only backup identity, and restic for the job")" ;;
+    backup-schedule) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the nightly backup's timer, at ${answers[BACKUP_TIME]} this host's local time")" ;;
     doctor)
       # Not a step: reported, never required, and never recorded as done.
       current_step=""
@@ -9603,6 +11048,7 @@ command_install() {
       run_step "$step" "Doctor"
       ;;
     owner) run_step "$step" "the initial owner (create-initial-owner.js), once Doctor's required checks have passed" ;;
+    backup-recovery) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the recovery keys, the keys repository and the recovery records, at a terminal")" ;;
     tunnel) run_step "$step" "$(tunnel_step_description)" ;;
     publish)
       if ((owner_pending)); then
@@ -9625,6 +11071,15 @@ command_install() {
     say "Instance ${instance} is installed and healthy, but has no initial owner yet: $(composition_description)."
     say "Its owner step is pending. Run the installer again with the owner's password at a terminal, or on"
     say "standard input (deploy/README.md, \"The initial owner\"); a later run resumes from here."
+    ((!backup_recovery_pending)) ||
+      say "Its backup-recovery step is pending too: it needs a run at a terminal (deploy/README.md, \"Recovery keys and records\")."
+    report_readiness
+    exit "$OWNER_PENDING_STATUS"
+  fi
+  if ((backup_recovery_pending)); then
+    say "Instance ${instance} is installed and healthy, with its initial owner, but its backups have no recovery keys yet: $(composition_description)."
+    say "Its backup-recovery step is pending: run the installer again at a terminal to make the recovery"
+    say "records (deploy/README.md, \"Recovery keys and records\"); a later run resumes from here."
     report_readiness
     exit "$OWNER_PENDING_STATUS"
   fi
@@ -9639,6 +11094,7 @@ command_status() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   add_ingress_overlay
+  add_backup_overlay
   for step in "${STEPS[@]}"; do
     if [[ -n "$(step_recorded_inputs "$step" 2>/dev/null || true)" ]]; then
       done_steps+=" $step"
@@ -9783,6 +11239,7 @@ command_discard() {
   take_lock
   set_installation_id "$(installation_id)"
   [[ -z "$install_id" ]] || add_ingress_overlay
+  [[ -z "$install_id" ]] || add_backup_overlay
   if [[ -z "$install_id" ]]; then
     resources="$(list_project_resources)"
     [[ -z "$resources" ]] || die "Docker resources of project ${project} exist that no installation of this installer owns; nothing was removed."
@@ -9811,6 +11268,7 @@ command_discard() {
     read -r -u "$operator_input" -p "This removes instance ${instance}'s containers, volumes, configuration and state. Type its name to confirm: " typed
   fi
   [[ "$typed" == "$instance" ]] || die "the name typed does not match; nothing was removed."
+  refuse_discard_with_backups
 
   # Whether an owner or any Account exists (ADR 0102 §5). The database answers through the account
   # fence, which from then on keeps anything from adding an Account or an owner, or starting a
@@ -9844,7 +11302,7 @@ command_discard() {
   elif database_was_created; then
     die "the database volume ${project}_postgres-data of instance ${instance} is gone, but its database was created: whether it ever had an owner cannot be established. Nothing was removed; see deploy/README.md (Discard)."
   fi
-  # A backup also forbids discarding (ADR 0102 §5); this release makes none.
+  # A backup also forbids discarding (ADR 0102 §5): refused above, before the fence.
 
   say "Discarding instance ${instance} (installation ${install_id})."
   # A listener for proxies on other machines closes first, ending every connection (ADR 0104 §13).
@@ -9871,6 +11329,8 @@ command_discard() {
   # share; the backup service, which stores its repositories there, before it. The repositories stay
   # on the share. A unit this installation did not write is never removed: with a destination
   # recorded, it stopped the discard above; without one, it is left as it is.
+  # The nightly timer before the service it starts: a tick never begins a backup during a discard.
+  ! command -v systemctl >/dev/null 2>&1 || remove_maintenance_units
   remove_backup_service
   [[ -z "$backup_unit" ]] || remove_backup_mount "$backup_unit"
   for directory in "$(routing_endpoint_directory)" "${state_root}/.routing/.${instance}.installing" \
@@ -10087,6 +11547,7 @@ command_configure() {
   [[ -n "$install_id" && -f "$(first_use_file)" ]] ||
     die "instance ${instance} has no installation under ${etc_root} to configure."
   add_ingress_overlay
+  add_backup_overlay
   # The installer's own safeguards, before anything is changed: both directories this installation's,
   # and every Docker resource of its project too.
   refuse_foreign_directories
@@ -10143,10 +11604,6 @@ main() {
   shift
   case "$command" in
   install | status | discard | configure | tunnel-remove | tunnel-provision | verify-release | ca-rotate) ;;
-  maintenance)
-    [[ "${1-}" == certificates ]] || usage
-    shift
-    ;;
   proxy-client)
     proxy_client_action="${1-}"
     case "$proxy_client_action" in
@@ -10159,7 +11616,13 @@ main() {
     subject="$1"
     shift
     ;;
-  upgrade | rollback | backup | restore | fence | rotate | keys)
+  backup) ;;
+  maintenance)
+    [[ "${1-}" == certificates || "${1-}" == due ]] || usage
+    subject="$1"
+    shift
+    ;;
+  upgrade | rollback | restore | fence | rotate | keys)
     printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
     exit 64
     ;;
@@ -10178,12 +11641,11 @@ main() {
   confirm_state=""
   confirm_note=""
   confirm_subject="$subject"
-  maintenance_subject=""
+  maintenance_subject="$subject"
   maintenance_reissue=""
   rotate_confirm=""
   rotate_finish=0
   rotate_ca=installation
-  [[ "$command" != maintenance ]] || maintenance_subject=certificates
   while (($# > 0)); do
     option="$1"
     case "$option" in
@@ -10217,7 +11679,7 @@ main() {
       rotate_finish=1
       ;;
     --reissue)
-      [[ "$command" == maintenance && $# -ge 2 ]] || usage
+      [[ "$command" == maintenance && "$maintenance_subject" == certificates && $# -ge 2 ]] || usage
       maintenance_reissue="$2"
       shift
       ;;
@@ -10297,6 +11759,7 @@ main() {
   discard) command_discard ;;
   configure) command_configure ;;
   confirm) command_confirm ;;
+  backup) command_backup ;;
   maintenance) command_maintenance ;;
   ca-rotate) command_ca_rotate ;;
   tunnel-remove) command_tunnel_remove ;;

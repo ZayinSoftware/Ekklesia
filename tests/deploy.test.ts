@@ -320,14 +320,19 @@ describe("the backup service (ADR 0102 §11, §12)", () => {
   it("runs a pinned, hardened, append-only REST server over TLS 1.3, on an internal network with no port", async () => {
     const backup = await compose("compose.backup.yaml");
     const services = backup.services ?? {};
-    expect(Object.keys(services).sort()).toEqual(["rest-server", "restic"]);
+    expect(Object.keys(services).sort()).toEqual(["job", "rest-server", "restic"]);
     expect(backup.networks?.backup?.internal).toBe(true);
     for (const [name, service] of Object.entries(services)) {
-      expect(service.image, name).toMatch(DIGEST_PINNED);
+      // The job's image is the installation's pinned PostgreSQL image, which the installer names.
+      if (name === "job")
+        expect(service.image).toBe("${EKKLESIA_BACKUP_JOB_IMAGE:?the pinned PostgreSQL image}");
+      else expect(service.image, name).toMatch(DIGEST_PINNED);
       expect(service.ports, name).toBeUndefined();
       expect(service.build, name).toBeUndefined();
       expect(service.read_only, name).toBe(true);
       expect(service.cap_drop, name).toEqual(["ALL"]);
+      // The job alone reads files other users own, as it stages them (below); nothing else is added.
+      expect(service.cap_add, name).toEqual(name === "job" ? ["DAC_READ_SEARCH"] : undefined);
       expect(service.security_opt, name).toContain("no-new-privileges:true");
       expect(service.network_mode, name).toBeUndefined();
     }
@@ -437,6 +442,34 @@ describe("the backup service (ADR 0102 §11, §12)", () => {
     } finally {
       await rm(work, { recursive: true, force: true });
     }
+  });
+
+  it("runs the backup job as a one-shot client on the backup network and the installation's database network", async () => {
+    const backup = await compose("compose.backup.yaml");
+    const job = backup.services?.job;
+    expect(job?.profiles).toEqual(["job"]);
+    expect(job?.entrypoint).toEqual(["/bin/sh", "-euc"]);
+    expect(job?.environment).toEqual({
+      RESTIC_CACERT: "/ca/ca.crt",
+      RESTIC_REPOSITORY_FILE: "/credentials/repository",
+      RESTIC_PASSWORD_FILE: "/credentials/key",
+      TZ: "UTC",
+    });
+    expect(job?.env_file).toBeUndefined();
+    expect(job?.tmpfs).toEqual(["/tmp"]);
+    expect(job?.networks as unknown).toEqual(["backup", "data"]);
+    // It only joins the installation's own database network, made by the installation's project.
+    expect(backup.networks?.data).toEqual({
+      external: true,
+      name: "${EKKLESIA_BACKUP_DATA_NETWORK:?the installation's database network}",
+    });
+    const volumes = (job?.volumes ?? []) as ComposeVolume[];
+    expect(volumes.map((volume) => [volume.target, volume.read_only])).toEqual([
+      ["/ca/ca.crt", true],
+      ["/usr/local/bin/restic", true],
+      ["/run/backup/database-ca.crt", true],
+      ["/run/backup/backup.env", true],
+    ]);
   });
 
   it("gives the restic client its credentials only as files, never as values", async () => {

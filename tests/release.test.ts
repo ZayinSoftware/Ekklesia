@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -66,12 +66,14 @@ import {
   STAGING_EVIDENCE,
   sealRelease,
   sha256,
+  spentProblems,
   subjectChecksums,
   tagsProblem,
   trustedEvidenceSha256,
   UNFINISHED_RELEASES_FILE,
   unavailableProblems,
   unfinishedReleasesFromFile,
+  verifyAuthorizationRulesets,
 } from "../scripts/release.ts";
 import {
   anonymousBytes,
@@ -147,6 +149,9 @@ const env = (overrides: Partial<ReleaseEnvironment> = {}) =>
 /** The release App's view: a writer, so it sees drafts. */
 const appEnv = (overrides: Partial<ReleaseEnvironment> = {}) =>
   env({ token: bench.appToken, ...overrides });
+/** An organization owner's view: the only one shown who may bypass a ruleset. */
+const adminEnv = () => env({ token: bench.admin });
+const VERIFY_RULESETS_HINT = `A repository administrator verifies them with \`node scripts/release.ts rulesets\` and sets the release environment's variable EKKLESIA_RELEASE_AUTHORIZATION_RULESETS to what it prints: see docs/development/releases.md, "Verifying the rulesets".`;
 
 async function refusal(promise: Promise<unknown>): Promise<string> {
   try {
@@ -203,6 +208,39 @@ async function recordOnMain(text: string, files: Record<string, Uint8Array> = {}
   return sha;
 }
 
+/** How main's record can land as something no run can read. */
+type UnreadableRecord = "not UTF-8" | "directory" | "symbolic link";
+
+/**
+ * main's record lands through a reviewed change as something no run can read: bytes that are not
+ * UTF-8, or a directory or a symbolic link where the file belongs. Each names 0.2.11 if read
+ * loosely, so a run that took it for a missing record would let a resolved version through.
+ */
+async function unreadableRecordOnMain(shape: UnreadableRecord): Promise<string> {
+  const file = path.join(repository.checkout, UNFINISHED_RELEASES_FILE);
+  await rm(file, { force: true, recursive: true });
+  if (shape === "not UTF-8") {
+    await writeFile(file, Buffer.from("0.2.11 abandoned 2026-12-05 d\xe9fect\n", "latin1"));
+  } else if (shape === "directory") {
+    await mkdir(file);
+    await writeFile(path.join(file, "0.2.11"), "0.2.11 abandoned 2026-12-05 defect\n");
+  } else {
+    await writeFile(path.join(path.dirname(file), "record"), "0.2.11 abandoned 2026-12-05 x\n");
+    await symlink("record", file);
+  }
+  await runGit(repository.checkout, ["add", "--all", path.dirname(UNFINISHED_RELEASES_FILE)]);
+  await runGit(repository.checkout, ["commit", "--quiet", "-m", `Record as ${shape} (#9)`]);
+  await runGit(repository.checkout, ["push", "--quiet", "origin", "main"]);
+  const sha = await runGit(repository.checkout, ["rev-parse", "HEAD"]);
+  ci(bench, sha);
+  return sha;
+}
+const UNREADABLE: readonly [UnreadableRecord, string][] = [
+  ["not UTF-8", "is not UTF-8 text"],
+  ["directory", "is not a regular file"],
+  ["symbolic link", "is not a regular file"],
+];
+
 /** A release as an administrator makes one by hand on GitHub. */
 async function adminRelease(body: Record<string, unknown>): Promise<ReleaseObject> {
   const response = await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases`, {
@@ -215,6 +253,17 @@ async function adminRelease(body: Record<string, unknown>): Promise<ReleaseObjec
 }
 
 const repositoryState = () => bench.github.repositoryState(REPOSITORY);
+/** The kept copy's two rulesets, as the bench's protect() made them. */
+const rulesetIds = () => {
+  const named = (name: string) =>
+    repositoryState().rulesets.find((ruleset) => ruleset.name === name)?.id as number;
+  return {
+    created: named("release authorizations: created by the release App"),
+    neverMoved: named("release authorizations: never moved"),
+  };
+};
+const rulesetUpdatedAt = (id: number) =>
+  repositoryState().rulesets.find((ruleset) => ruleset.id === id)?.updated_at as string;
 const draftsFor = (tag: string) =>
   repositoryState().releases.filter((release) => release.tagName === tag && release.draft);
 const serverRefs = () =>
@@ -909,15 +958,21 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
     });
     expect(
       unfinishedReleasesFromFile(
-        "v0.2.11 withdrawn 2026-12-05 x\n0.2.11 deleted 2026-12-05 x\n0.2.11 withdrawn yesterday x\n0.2.11 withdrawn 2026-12-05\n0.2.12 abandoned 2026-12-05 a\n0.2.12 abandoned 2026-12-05 b\n",
+        "v0.2.11 withdrawn 2026-12-05 x\n0.2.11 deleted 2026-12-05 x\n0.2.11 withdrawn yesterday x\n0.2.11 withdrawn 2026-12-05\n0.2.11 abandoned 2026-13-40 x\n0.2.11 abandoned 2026-02-29 x\n0.2.12 abandoned 2026-12-05 a\n0.2.12 abandoned 2026-12-05 b\n",
       ).problems,
     ).toEqual([
       expect.stringMatching(/"v0\.2\.11 withdrawn/u),
       expect.stringMatching(/"0\.2\.11 deleted/u),
       expect.stringMatching(/"0\.2\.11 withdrawn yesterday/u),
       expect.stringMatching(/"0\.2\.11 withdrawn 2026-12-05"/u),
+      expect.stringMatching(
+        /"0\.2\.11 abandoned 2026-13-40 x", whose date 2026-13-40 is not a calendar date/u,
+      ),
+      expect.stringMatching(/whose date 2026-02-29 is not a calendar date/u),
       expect.stringMatching(/lists 0\.2\.12 twice/u),
     ]);
+    // A leap day is a calendar date.
+    expect(unfinishedReleasesFromFile("0.2.11 abandoned 2028-02-29 x\n").problems).toEqual([]);
   });
 
   it("reads an unavailable record with the release manifest it names, and refuses one without it", () => {
@@ -950,6 +1005,18 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
       /records 0\.2\.8 as unavailable, but main has no \.github\/release-authorizations\/v0\.2\.8\.sigstore\.json/u;
     expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toMatch(missing);
     expect(await refusal(abandonRelease(appEnv(), "0.2.8", ACTORS))).toMatch(missing);
+  });
+
+  it("refuses to plan or abandon while the record cannot be read: it is never taken for a missing one", async () => {
+    for (const [shape, said] of UNREADABLE) {
+      const main = await unreadableRecordOnMain(shape);
+      expect(await refusal(planRelease(appEnv(), input({ sha: main })))).toContain(
+        `${UNFINISHED_RELEASES_FILE} in the checkout ${said}`,
+      );
+      expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toContain(
+        `${UNFINISHED_RELEASES_FILE} on main at ${main.slice(0, 8)} ${said}`,
+      );
+    }
   });
 
   it("refuses to plan a version while another is unresolved, whatever the credential and the drafts", async () => {
@@ -2105,6 +2172,30 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     }
   });
 
+  it("refuses, as the authorization job does, once main's record of this version cannot be read (ADR 0108 §20)", async () => {
+    const prepared = await ready();
+    const records = await authorizedTrain(prepared);
+    // Recorded and authorized, then main's record gains a line for this version with an impossible
+    // date. Dropped, it would let a version the maintainer meant to resolve be published.
+    await recordOnMain("0.2.11 abandoned 2026-13-40 defect found during approval\n");
+    const cannotTell =
+      ".github/unfinished-releases.txt on main is not a record this run can read, so whether 0.2.11 is spent cannot be told";
+    expect(await refusal(finalize(prepared, records))).toContain(cannotTell);
+    expect(await spentProblems(appEnv(), "0.2.11")).toEqual([
+      expect.stringContaining(cannotTell),
+      expect.stringMatching(/whose date 2026-13-40 is not a calendar date/u),
+    ]);
+    // A record that is not text, or not a file, is never taken for a missing one either.
+    for (const [shape, said] of UNREADABLE) {
+      const main = await unreadableRecordOnMain(shape);
+      const where = `${UNFINISHED_RELEASES_FILE} on main at ${main.slice(0, 8)} ${said}`;
+      expect(await refusal(finalize(prepared, records))).toContain(where);
+      expect(await refusal(spentProblems(appEnv(), "0.2.11"))).toContain(where);
+    }
+    // Nothing was published: the draft is all there is.
+    expect(repositoryState().releases.map((release) => release.draft)).toEqual([true]);
+  });
+
   it("makes a release GitHub's latest, and is safe to run again with the authorized files only", async () => {
     const prepared = await ready({ prerelease: false });
     const records = await authorizedTrain(prepared);
@@ -2777,6 +2868,32 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     ).toMatch(/keeps another authorization, or other files, than this run's. It is never changed/u);
   });
 
+  it("reads nothing as the kept copy but one commit of its own: a commit with history refuses (#179)", async () => {
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    await keepAuthorization(appEnv(), prepared.state, files, bundle, ACTORS);
+    // The same files, in a commit with a parent, where the copy was: only a change on the server
+    // itself can put it there, since nobody may move the ref.
+    const { gitDir } = repositoryState();
+    const tree = await runGit(gitDir, ["rev-parse", `${keptRef}^{tree}`]);
+    const withHistory = await runGit(gitDir, [
+      "commit-tree",
+      tree,
+      "-p",
+      repository.main,
+      "-m",
+      "Not kept by the release tool",
+    ]);
+    await runGit(gitDir, ["update-ref", keptRef, withHistory]);
+    const said = `${keptRef} is a commit with history, so it is not a copy this tool kept.`;
+    expect(await refusal(readKeptCopy(env(), "0.2.11"))).toContain(said);
+    // Neither keeping again nor authorize's search reads it as the copy.
+    expect(
+      await refusal(keepAuthorization(appEnv(), prepared.state, files, bundle, ACTORS)),
+    ).toContain(said);
+  });
+
   it("keeps nothing unless rules stop everyone, the App included, moving or deleting it", async () => {
     const id = repositoryState().rulesets.find(
       (ruleset) => ruleset.name === "release authorizations: never moved",
@@ -2790,9 +2907,16 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
       rules: [{ type: "update" }, { type: "deletion" }],
       target: "branch",
     });
+    // The administrator's record names neither: the one it verified is gone, the new one is not in it.
     expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toEqual([
-      `No rule that the release App cannot bypass stops anyone moving ${keptRef} (ADR 0108 §20).`,
-      `No rule that the release App cannot bypass stops anyone deleting ${keptRef} (ADR 0108 §20).`,
+      `No verified ruleset that nobody, the release App included, may bypass stops anyone moving ${keptRef} (ADR 0108 §20).`,
+      `No verified ruleset that nobody, the release App included, may bypass stops anyone deleting ${keptRef} (ADR 0108 §20).`,
+      VERIFY_RULESETS_HINT,
+    ]);
+    // Nor can an administrator verify them now: the App may bypass the new one.
+    expect((await verifyAuthorizationRulesets(adminEnv(), bench.app.id)).problems).toEqual([
+      "No ruleset that nobody may bypass stops anyone moving refs/heads/release-authorization/v*.",
+      "No ruleset that nobody may bypass stops anyone deleting refs/heads/release-authorization/v*.",
     ]);
     const prepared = await prepare();
     const records = await publishTrain(prepared);
@@ -2800,6 +2924,168 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(
       await refusal(keepAuthorization(appEnv(), prepared.state, files, bundle, ACTORS)),
     ).toMatch(/Nothing was kept or changed/u);
+    expect(await readKeptCopy(env(), "0.2.11")).toBeUndefined();
+  });
+
+  it("verifies who may bypass the kept copy's rulesets only with an administrator's token (#179)", async () => {
+    const ids = rulesetIds();
+    const { problems, record } = await verifyAuthorizationRulesets(adminEnv(), bench.app.id);
+    expect(problems).toEqual([]);
+    expect(record).toEqual([
+      { holds: ["creation"], id: ids.created, updatedAt: rulesetUpdatedAt(ids.created) },
+      {
+        holds: ["update", "deletion"],
+        id: ids.neverMoved,
+        updatedAt: rulesetUpdatedAt(ids.neverMoved),
+      },
+    ]);
+    // What the bench's environments carry is that record.
+    expect(JSON.parse(repository.authorizationRulesets as string)).toEqual(record);
+
+    // The App's token, and a job's, are not shown who may bypass a ruleset: they verify nothing.
+    for (const token of [bench.appToken, bench.readToken]) {
+      const asOther = await verifyAuthorizationRulesets(env({ token }), bench.app.id);
+      expect(asOther.record).toEqual([]);
+      expect(asOther.problems).toContain(
+        `This credential is not shown who may bypass Ruleset ${ids.created} ("release authorizations: created by the release App"): run this with a repository administrator's.`,
+      );
+    }
+    expect((await verifyAuthorizationRulesets(adminEnv(), undefined)).problems).toEqual([
+      "RELEASE_APP_ID must be the release App's numeric ID.",
+    ]);
+    // Another App's ID: the creation rule is not the release App's alone.
+    expect((await verifyAuthorizationRulesets(adminEnv(), bench.app.id + 1)).problems).toEqual([
+      "No ruleset stops anyone but the release App creating refs/heads/release-authorization/v*: one restricting creation, with the release App as its only bypass actor, is needed.",
+    ]);
+    // A ruleset that cannot be read is a refusal, not a pass.
+    bench.github.addFault({
+      fault: { kind: "status", status: 500 },
+      path: `/repos/${REPOSITORY}/rulesets/${ids.neverMoved}`,
+      role: "api",
+      times: 10,
+    });
+    expect((await verifyAuthorizationRulesets(adminEnv(), bench.app.id)).problems).toEqual([
+      `Ruleset ${ids.neverMoved}, which protects refs/heads/release-authorization/v*, could not be read.`,
+      "No ruleset that nobody may bypass stops anyone moving refs/heads/release-authorization/v*.",
+      "No ruleset that nobody may bypass stops anyone deleting refs/heads/release-authorization/v*.",
+    ]);
+  });
+
+  it("keeps nothing once anyone but the App may create the kept copy, until it is verified again (#179)", async () => {
+    const ids = rulesetIds();
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    // As the issue found: someone else may now create it. The App's own token cannot see that.
+    const appOnly = {
+      actor_id: bench.app.id,
+      actor_type: "Integration",
+      bypass_mode: "always",
+    } as const;
+    bench.github.updateRuleset(REPOSITORY, ids.created, {
+      bypassActors: [
+        appOnly,
+        { actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" },
+      ],
+    });
+    const changed = `Ruleset ${ids.created} ("release authorizations: created by the release App") changed after a repository administrator verified it.`;
+    expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toEqual([
+      changed,
+      `No verified ruleset stops anyone but the release App creating ${keptRef} (ADR 0108 §20).`,
+      VERIFY_RULESETS_HINT,
+    ]);
+    expect(
+      await refusal(keepAuthorization(appEnv(), prepared.state, files, bundle, ACTORS)),
+    ).toContain(changed);
+    expect(await readKeptCopy(env(), "0.2.11")).toBeUndefined();
+    // Verified again, it is refused for what it is.
+    expect((await verifyAuthorizationRulesets(adminEnv(), bench.app.id)).problems).toEqual([
+      "No ruleset stops anyone but the release App creating refs/heads/release-authorization/v*: one restricting creation, with the release App as its only bypass actor, is needed.",
+    ]);
+
+    // Put back, it has still changed since the record: an administrator verifies it again first.
+    bench.github.updateRuleset(REPOSITORY, ids.created, { bypassActors: [appOnly] });
+    expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toContain(changed);
+    // The same goes for the rules that stop it moving: a bypass added there is refused too.
+    bench.github.updateRuleset(REPOSITORY, ids.neverMoved, { bypassActors: [appOnly] });
+    expect((await verifyAuthorizationRulesets(adminEnv(), bench.app.id)).problems).toEqual([
+      "No ruleset that nobody may bypass stops anyone moving refs/heads/release-authorization/v*.",
+      "No ruleset that nobody may bypass stops anyone deleting refs/heads/release-authorization/v*.",
+    ]);
+    bench.github.updateRuleset(REPOSITORY, ids.neverMoved, { bypassActors: [] });
+    const again = await verifyAuthorizationRulesets(adminEnv(), bench.app.id);
+    expect(again.problems).toEqual([]);
+    const verified = appEnv({ authorizationRulesets: JSON.stringify(again.record) });
+    expect(await keptCopyRuleProblems(verified, "0.2.11")).toEqual([]);
+    expect(await keepAuthorization(verified, prepared.state, files, bundle, ACTORS)).toBe(
+      "created",
+    );
+  });
+
+  it("keeps nothing without the administrator's record, or with one it cannot read (#179)", async () => {
+    const ids = rulesetIds();
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    const { authorizationRulesets: _verified, ...unset } = appEnv();
+    for (const unverified of [
+      unset,
+      appEnv({ authorizationRulesets: "" }),
+      appEnv({ authorizationRulesets: "  " }),
+    ]) {
+      expect(await keptCopyRuleProblems(unverified, "0.2.11")).toEqual([
+        `No repository administrator has verified the rulesets that protect ${keptRef}. ${VERIFY_RULESETS_HINT}`,
+      ]);
+      expect(
+        await refusal(keepAuthorization(unverified, prepared.state, files, bundle, ACTORS)),
+      ).toMatch(/No repository administrator has verified.*Nothing was kept or changed/su);
+    }
+    const updatedAt = rulesetUpdatedAt(ids.created);
+    for (const unreadable of [
+      "not json",
+      "[]",
+      "{}",
+      JSON.stringify([{ holds: ["push"], id: ids.created, updatedAt }]),
+      JSON.stringify([{ holds: [], id: ids.created, updatedAt }]),
+      JSON.stringify([{ holds: ["creation"], id: String(ids.created), updatedAt }]),
+      JSON.stringify([{ holds: ["creation"], id: ids.created, updatedAt: "" }]),
+      JSON.stringify([
+        { holds: ["creation"], id: ids.created, updatedAt },
+        { holds: ["update"], id: ids.created, updatedAt },
+      ]),
+    ]) {
+      const unread = appEnv({ authorizationRulesets: unreadable });
+      expect(await keptCopyRuleProblems(unread, "0.2.11"), unreadable).toEqual([
+        `The release environment's variable EKKLESIA_RELEASE_AUTHORIZATION_RULESETS is not the record \`release.ts rulesets\` prints. ${VERIFY_RULESETS_HINT}`,
+      ]);
+      expect(
+        await refusal(keepAuthorization(unread, prepared.state, files, bundle, ACTORS)),
+      ).toMatch(/Nothing was kept or changed/u);
+    }
+    // A record says only what an administrator saw: it cannot lend a ruleset a rule it lacks.
+    const claimed = JSON.stringify([
+      {
+        holds: ["creation", "update", "deletion"],
+        id: ids.neverMoved,
+        updatedAt: rulesetUpdatedAt(ids.neverMoved),
+      },
+    ]);
+    expect(
+      await keptCopyRuleProblems(appEnv({ authorizationRulesets: claimed }), "0.2.11"),
+    ).toEqual([
+      `No verified ruleset stops anyone but the release App creating ${keptRef} (ADR 0108 §20).`,
+      VERIFY_RULESETS_HINT,
+    ]);
+    // And the rules themselves must be readable.
+    bench.github.addFault({
+      fault: { kind: "status", status: 500 },
+      path: `/repos/${REPOSITORY}/rules/branches/*`,
+      role: "api",
+      times: 10,
+    });
+    expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toEqual([
+      `The rules that protect ${keptRef} could not be read.`,
+    ]);
     expect(await readKeptCopy(env(), "0.2.11")).toBeUndefined();
   });
 
@@ -2834,6 +3120,64 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
   const abandoned = () => refusal(abandonRelease(appEnv(), "0.2.11", ACTORS));
   const NEVER_ABANDONED =
     /v0\.2\.11 has a release authorization, so it is never abandoned or withdrawn: finish it by re-running/u;
+
+  it("reads the attestation store without a credential where it holds the App's token, and only while the repository is public (#181)", async () => {
+    const { authorized, prepared } = await authorizedDraft();
+    // The draft carries the staging evidence the authorization covers, and the store holds it.
+    await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, []));
+    await storeAttestation(authorized.bundle.bytes);
+    // GitHub refuses the release App's Contents-only token on the store; abandon reads it without
+    // one, and finds the authorization.
+    const store = `${bench.origins.api}/repos/${REPOSITORY}/attestations/sha256:${prepared.state.releaseManifest.sha256}`;
+    const withApp = await fetch(store, { headers: { Authorization: `Bearer ${bench.appToken}` } });
+    expect(withApp.status).toBe(403);
+    expect(await abandoned()).toContain(
+      "GitHub's attestation store holds one for a file on the draft release of v0.2.11.",
+    );
+    // push-evidence reads it the same way: evidence the stored authorization covers stays.
+    const other = evidence(prepared.state, ["@ekklesia/ui"]);
+    expect(await refusal(pushEvidence(appEnv(), prepared.state, other))).toContain(
+      "holds the staging evidence its release authorization covers. It is never replaced.",
+    );
+    // A store that cannot be read without a credential refuses: GitHub's 404 for a repository it
+    // does not show is never read as "none signed".
+    bench.github.setVisibility(REPOSITORY, "private");
+    const notPublic = `${REPOSITORY} is not public, so this step cannot read GitHub's attestation store without a credential`;
+    expect(await abandoned()).toContain(notPublic);
+    expect(await refusal(pushEvidence(appEnv(), prepared.state, other))).toContain(notPublic);
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
+
+  it("never reads an attestation store it could not list as empty, whatever this run knew before (#181)", async () => {
+    const { authorized } = await authorizedDraft();
+    await storeAttestation(authorized.bundle.bytes);
+    // One run's credential: the repository is public when it first asks, and the store holds the
+    // authorization.
+    const app = appEnv();
+    expect(await refusal(abandonRelease(app, "0.2.11", ACTORS))).toMatch(NEVER_ABANDONED);
+    // Made private during the run: every listing is now GitHub's 404, which the same run asks
+    // about again before reading it as none.
+    bench.github.setVisibility(REPOSITORY, "private");
+    expect(await refusal(abandonRelease(app, "0.2.11", ACTORS))).toContain(
+      `${REPOSITORY} is not public, so this step cannot read GitHub's attestation store without a credential`,
+    );
+    bench.github.setVisibility(REPOSITORY, "public");
+    // A success that is not a listing refuses too: only an array of attestations is read.
+    for (const answer of ["{}", '{"attestations":null}', "not json"]) {
+      const odd = appEnv({
+        fetch: (input, init) =>
+          String(input).includes("/attestations/")
+            ? Promise.resolve(
+                new Response(answer, { headers: { "content-type": "application/json" } }),
+              )
+            : fetch(input, init),
+      });
+      expect(await refusal(abandonRelease(odd, "0.2.11", ACTORS)), answer).toContain(
+        "GitHub's attestation store gave an answer this run cannot read",
+      );
+    }
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
 
   it("never abandons or withdraws an authorized version: the store, the draft and the kept copy each refuse", async () => {
     const { authorized, prepared } = await authorizedDraft();
@@ -3462,6 +3806,26 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
     await expect(abandonRelease(appEnv(), "0.2.11", ACTORS)).resolves.toMatchObject({
       deleted: 0,
     });
+  });
+
+  it("never abandons in a dry run: it refuses before it reads or deletes anything (#183)", async () => {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
+    // Even with no credential and no maintainer: a dry run is refused first.
+    for (const [environment, actors] of [
+      [appEnv(), ACTORS],
+      [env({ token: undefined }), { actor: "x", triggeringActor: "x" }],
+    ] as const) {
+      expect(await refusal(abandonRelease(environment, "0.2.11", actors, { dryRun: true }))).toBe(
+        "The release is refused:\n  - Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run.",
+      );
+    }
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+    // Without it, the draft goes.
+    await expect(
+      abandonRelease(appEnv(), "0.2.11", ACTORS, { dryRun: false }),
+    ).resolves.toMatchObject({ deleted: 1 });
   });
 
   it("withdraws a partly public version only once its public packages are deprecated", async () => {

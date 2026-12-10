@@ -227,8 +227,10 @@ no proxy yet, publishing nothing, a reverse proxy you already run, on this host 
 [on another machine](#a-proxy-on-another-machine), or a Cloudflare Tunnel you already made
 ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up the
 destination, an encrypted share ([The backup destination](#the-backup-destination)), and the backup
-service and its repositories there ([The backup service](#the-backup-service)); the rest comes with
-later slices, and its other commands (`upgrade`, `backup`, and so on) say so.
+service and its repositories there ([The backup service](#the-backup-service)), makes a backup
+on demand ([The backup job](#the-backup-job)), and runs one every night
+([The nightly backup](#the-nightly-backup)); the rest comes with later slices, and its other
+commands (`upgrade`, `restore`, and so on) say so.
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
@@ -389,6 +391,8 @@ secret.
 | `BACKUP_SHARE` | `later`, or the SMB 3 share backups go to, such as `//nas.example.org/backups` ([The backup destination](#the-backup-destination)). Recorded once mounted; an install run never changes it | `later` |
 | `BACKUP_SHARE_CREDENTIALS` | With a share: the path of a file holding the share's own account, `username=`, `password=` and optionally `domain=` lines, root's alone (mode 600 or 400). Copied once; never shown | asked with a share |
 | `BACKUP_COMPUTER` | With a share: this computer's name in the backup repositories' paths, such as `church-server`: lowercase letters, digits and single hyphens, at most 40, starting with a letter, not ending in `-anchors` or `-keys` ([The backup service](#the-backup-service)). Recorded with the repositories; an install run never changes it | asked with a share |
+| `BACKUP_TIME` | With a share: when the nightly backup runs, `HH:MM` in 24 hours, in this host's local time ([The nightly backup](#the-nightly-backup)). Recorded; a later install run may change it | `02:30` |
+| `BACKUP_WARN_HOURS` | With a share: how old, in hours, the last successful backup may be before Doctor's `backup.recent` warns, 25 to 168. Recorded; a later install run may change it | `26` |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -415,8 +419,11 @@ secret.
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
+| `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
+| `backup-schedule` | With a share: the nightly backup's systemd timer and service, written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME` and `BACKUP_WARN_HOURS` recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
+| `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
 | `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
 
 **Re-runs and interruptions.** Run it again after any failure or interruption:
@@ -722,7 +729,199 @@ is recorded as soon as it is made, so a run interrupted between them keeps what 
 Every install run verifies the server again, through its CA, with each user. `status` shows whether
 it is running and whether each repository opens. The repositories hold no backup until the backup
 job's slice; the recovery keys, the keys repository for the audit signing key, and the recovery
-records you keep off this host come before it.
+records you keep off this host come before it ([Recovery keys and records](#recovery-keys-and-records)).
+
+#### Recovery keys and records
+
+The keys this host holds open its backups only while this host exists. The `backup-recovery` step,
+the last, makes what opens them without it (ADR 0102 §12), once, with you at a terminal:
+
+- **R and R′,** recovery keys for the data and anchors repositories, added beside the host's own
+  unattended keys;
+- **the keys repository,** `/<computer>-keys/ekklesia` on the share, with a REST user of its own,
+  `<computer>-keys`, and its own key **K.** It holds the audit signing key alone, backed up into it
+  once. The host never keeps its REST password or K: the server keeps only a bcrypt hash of the
+  password, and nothing runs as that user unattended;
+- **two recovery records,** which you write down. **Record 1** has the share, its account and
+  password, the data and anchors repositories, R and R′: with the share, it reads every backup and
+  every secret in them. **Record 2** has the keys repository, its REST password and K, and not the
+  share's account. No credential is on both.
+
+Each value is 40 characters, in groups of five, of the letters A to Z and the digits 2 to 7 (no 0, 1,
+8 or 9 to mistake for a letter), with a six-character check code beside it.
+
+**How it runs.** The installer shows record 1 alone. Write it down twice, on paper, and press Enter.
+The screen and its scrollback are cleared, and you type each value back from the first copy, then
+from the second. What is checked is what you wrote down, not a code read off the screen. A value that
+doesn't match shows the record again, so you can correct that copy, and asks only for what didn't
+match; a value that matched isn't asked again. After three showings it stops: nothing was added, the
+values are thrown away, and the next run makes new ones. Record 2 follows the same way. Typing is
+forgiving: lower case, spaces and hyphens are fine, and 0, 1 and 8 are read as O, I and B. Only then
+are R and R′ added, the keys REST user given to the server, and the keys repository made with the
+signing key in it. The host keeps only their identifiers, in
+`<ETC_ROOT>/<instance>/backup/recovery`, the record and `status`.
+
+Keep each record's two copies in different places, apart from the other record's, and never on this
+computer. Where is your decision. Whoever holds record 1 and reaches the share can read everything
+the installation holds.
+
+**Where the records go, and where they don't.** The records and the prompts are written to the
+terminal itself (`/dev/tty`), never to standard output or standard error, so a run whose output is
+redirected, piped through `tee`, or kept in a log has none of them. Nothing of a record is written to
+a file, an argument, or the environment. The step runs only when its input is a terminal: without one,
+as from a script, it makes nothing and stays **pending**; the run goes on, exits with status 3, and
+`status` says so. Run the installer again at a terminal to finish it. It refuses to run with shell
+tracing on (`bash -x`), which would write every value to its trace.
+
+**What clearing the screen can't do.** It sends the terminal's clear-screen and clear-scrollback
+sequences, which most terminal emulators honour; some keep their scrollback anyway. Clearing never
+reaches anything that recorded the screen while the record was on it:
+- a terminal recorder (`script`, asciinema), or an SSH client's or terminal emulator's own session log;
+- a terminal multiplexer's history: in tmux or screen, clear it afterwards (`tmux clear-history`) or
+  close that window;
+- a shared or recorded screen, or a remote console (a server's KVM or IPMI) that records;
+- a camera.
+
+Run the step where nothing records the screen, and close the terminal when it is done. The values you
+type back appear on the screen as you type them, and are cleared with the rest.
+
+**If it's interrupted.** Until both records are confirmed, nothing was added: a run interrupted then
+makes new values. Once they are confirmed, the host keeps each value's check code, never the value,
+in `<ETC_ROOT>/<instance>/backup/recovery.pending`, and `status` says the step was interrupted. The
+next run at a terminal asks for only the values it still needs, typed from your records, and accepts
+each only when it matches its check code. A key an interrupted run already added is found, and
+recorded, never added again. Nothing confirmed is ever replaced, so no repository is left with a
+recovery key that your records don't hold. If you no longer have the records of an interrupted run,
+don't remove anything: replacing recovery keys is attended maintenance that comes with a later slice.
+The keys repository's identifiers are kept together, with the signing key's digest, or not at all: a
+run interrupted before they were kept writes the keys repository again. A run interrupted after it
+wrote the final record, before it removed `recovery.pending`, is finished by the next install run,
+which needs no value: it checks that the record matches the progress file, then removes it.
+
+**Afterwards.** Every install run verifies that R and R′ are still in their repositories, that the
+keys repository's key and the signing key's backup are on the share, and that the signing key is the
+one backed up. It stops if the signing key changed: backing up a new one needs record 2, with key
+rotation in a later slice. `status` names any key in a repository that the record doesn't, such as
+one an interrupted run added before its records were lost. Removing one is attended maintenance.
+
+**Reading the backups without this host or its server** (ADR 0102 §13). Mount the share read-only
+on any computer with restic, and open a repository directly with its recovery key, which restic asks
+for:
+
+```bash
+sudo mount -t cifs //nas.example.org/backups /mnt/backups -o ro,vers=3.1.1,seal,username=backup
+restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>/ekklesia snapshots           # R
+restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snapshots      # K
+```
+
+#### The backup job
+
+`ekklesia-install backup` makes one **online backup run** into the data repository (ADR 0102 §11),
+under the instance's lock, while the installation keeps serving. It runs only when backups are
+configured, the recovery keys are enrolled (so the backup can be read without this host), and the
+share is mounted with encryption required; it starts the backup service if it isn't running. A run
+has three parts, each a restic snapshot tagged `ekklesia-run=<run>` and `ekklesia-part=<part>`:
+
+1. **The database:** `pg_dump` in custom format, as the backup role, over the database network's TLS
+   (verified against the installation CA), **streamed into restic**: the dump is never written to a
+   disk. The backup role's password is read from its env file into a file in the job container's
+   memory, never an argument or an environment variable. The snapshot is then **read back** from
+   the repository into `pg_restore --list`.
+2. **The files:** every bucket under the installation's prefix, exported through object storage's
+   **read-only backup identity** (it can list and read, and is refused anything that writes); the
+   configuration, named file by file; and module storage, read-only. The snapshot's file count is
+   checked against what was staged. Object storage's listing is read to its end: a page that says
+   the listing continues without saying where stops the run.
+3. **The manifest, last:** a small snapshot naming the run, its kind (`online`), each part's
+   snapshot and checks, the composition, and when it completed. It is written only after
+   `restic check` has checked the repository's structure with both parts in it, so a manifest on the
+   share always marks a checked run, whatever this host still holds. **A run without a manifest is
+   incomplete,** and is never a restore source: a run stopped or failed before it has none.
+
+The result goes to
+`<STATE_ROOT>/<instance>/backup-status`, a failed run's with its reason, including a run that could
+not start (the share not mounted with encryption, the backup service down), and with the last
+successful run carried forward. **A failed run never stops the installation.**
+
+**What the configuration part holds** (`<ETC_ROOT>/<instance>/`): the env files (`ekklesia`,
+`audit`, `backup`, `migrations`, `postgres`, `object-storage`), `compose.env`, `resources.yaml`,
+the Compose files under `compose/`, the TLS material under `tls/` (the installation CA and the
+certificates: trust state is backed up), the proxy's and routing's files (`ingress.yaml`,
+`routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`,
+`storage-encryption.verifications` and the overlay; and from `<STATE_ROOT>/<instance>/`, the
+installation record and Dashboard mail's `mail/mail.json` when no change of it is under way (ADR 0107
+§6). **Never:** the audit signing key's directory (`audit-key/`, which has its own repository), the
+backup's own credentials (`backup/`), the tunnel's connector token (`env/tunnel.env`), and DNS-01
+tokens (`routing/dns/`). The run stops if any of those is in what it staged. So the data repository
+holds every other installation secret, which is why its recovery key R is kept off this host.
+
+**Plaintext on the way.** The objects and configuration pass through
+`<STATE_ROOT>/<instance>/backup-staging/<run>/`, root's, mode 700, in the instance's own data
+directory, so it is on the storage that storage encryption reports. It is removed when the run ends,
+whether it succeeded or not; one a crashed run left is removed by the next run, which says so and
+records it. Staged files keep their owners and modes (the database's TLS key is PostgreSQL's, for
+example), and the snapshot records them, so a restore puts each back as it was; the job's container
+is given one capability, `DAC_READ_SEARCH`, to read them, and sees nothing of the host but its
+read-only mounts.
+
+**Consistency.** The dump is one consistent snapshot of the database; the objects, module storage
+and configuration are copied after it. An object deleted in between can be named by a restored row
+and be missing, and one created in between can be present without its row. A quiesced run, which
+stops every writer first, comes with a later slice.
+
+#### The nightly backup
+
+With a share, the install run's `backup-schedule` step sets up a **nightly backup run**, at
+`BACKUP_TIME` (`02:30` unless you give another), in **this host's local time**, and Doctor's
+`backup.recent` warns once the last successful, checked run is more than `BACKUP_WARN_HOURS` (`26`)
+old. Give either on a later install run to change it.
+
+systemd skips a calendar time that doesn't exist, as 02:30 doesn't on the night the clocks go
+forward, so the timer doesn't name the backup's time. It is
+`ekklesia-<instance>-<installation>-maintenance.timer`, under `/etc/systemd/system/`: it ticks
+**every 15 minutes**, and catches up after the host was off, and each tick runs
+`ekklesia-install maintenance due`, which decides in local time whether a run is due:
+
+- **One run a night.** The night's slot is the latest `BACKUP_TIME` the local clock has passed. It is
+  due until a run has been started for it: the first tick at or after `BACKUP_TIME`, then never again
+  that night. The night the clocks go forward, the run starts at the first tick after the change
+  (03:00 for 02:30); the night they go back, a time that shows twice runs at the first.
+- **Missed nights, once.** A host that was off at `BACKUP_TIME` runs when it is back; one off for
+  several nights runs once, not once for each.
+- **From now.** A schedule set up, or given another time, starts with the next `BACKUP_TIME`: an
+  install run never starts a backup in the working day. Run one now with `ekklesia-install backup`.
+- **One attempt.** The slot is recorded before the run starts. A run that fails waits for the next
+  night, and the service shows the failure; `backup.recent` warns at once, and `ekklesia-install
+  status` says why.
+- **Never two at once.** The tick takes the instance's lock, which every install run and backup on
+  demand holds: while one does, the tick does nothing and the next one tries again. Before the
+  recovery keys are enrolled, a due night is recorded and nothing is backed up.
+- **Then the certificates.** After the night's backup, whether it ran, failed or waited, the same
+  tick runs the certificates' [daily task](#internal-certificates) once for that night, recorded
+  before it starts like the backup. The service shows a failure when the backup failed or the
+  certificates need you, but only until the next tick, 15 minutes later, succeeds: `status` keeps
+  both, the last run's result and what the certificates last found.
+
+`status` shows the schedule, what the certificates last found, and the last run; the installation report gives Doctor the limit, the
+last run's identifier, result and end, the last success, and whether a stopped run had left its
+staging, never a failed run's reason, which may name a path on this host.
+
+The service, which runs as root, never runs this checkout, which may belong to someone else and
+which you may move or update. Each install run copies the `deploy` directory of the commit it
+installs to `<ETC_ROOT>/<instance>/backup/maintenance-runner`, owned by root and writable by no one
+else, and checks every file against the commit; the service runs that copy. Updating or moving the
+checkout changes nothing until the next install run. The step refuses a configuration root that
+someone other than root owns or can write to, at any level, or one reached through a link: give
+`ETC_ROOT` its own path. A unit by those names that this installation did
+not write, or one systemd loads from elsewhere or with drop-ins, stops the step, and nothing is
+enabled; it is left as it is. `discard`, and an install run with `BACKUP_SHARE=later`, remove the
+installation's own.
+
+```sh
+systemctl list-timers 'ekklesia-*-maintenance.timer'      # when the next tick is
+journalctl -u 'ekklesia-main-*-maintenance.service'        # what each tick did
+sudo deploy/ekklesia-install status --instance main        # the schedule and the last run
+```
 
 #### Internal certificates
 
@@ -787,8 +986,9 @@ restore check. It:
 - reports the CA's end, and writes what Doctor reads.
 
 It exits 1 when you are needed: a failed or pending renewal, damaged material, or a CA within 3
-months of its end. Otherwise it exits 0, with any warning printed. Slice 6's schedule will run it daily, after the
-nightly backup. Until then, run it daily from a timer of your own.
+months of its end. Otherwise it exits 0, with any warning printed. With a backup share, the
+[nightly backup's schedule](#the-nightly-backup) runs it once a night, after the backup. Without
+one (`BACKUP_SHARE=later`), run it daily from a timer of your own.
 
 ```sh
 sudo deploy/ekklesia-install maintenance certificates --instance main
@@ -829,6 +1029,10 @@ never makes new trust silently.
 name (`--confirm <name>` in a script). It is how to start again after a failed install.
 - It refuses once the instance has an owner or any Account (ADR 0102 §5). Such an installation is
   the one an upgrade starts from, and is never discarded.
+- It refuses, too, once the instance has a backup (ADR 0102 §5): a snapshot in its data or anchors
+  repository, or its audit signing key backed up in its keys repository. When that can't be
+  established, because the share isn't mounted with encryption, the backup service doesn't answer,
+  or the keys repository's files on the share can't be read, it refuses as well. It decides this first, before anything is held or removed.
 - It also refuses when that can't be established, for example:
   - the database volume exists but PostgreSQL won't start;
   - migrations have run but one of the Account or owner tables is missing;
@@ -853,6 +1057,8 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   `tunnel-remove` does ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)): every
   connection through the tunnel ends. It never touches Cloudflare: your tunnel and its routes remain
   in your account, to delete or rotate there.
+- **The nightly backup's timer is stopped and removed** before the backup service, when it is the
+  installation's own.
 - **The backup service is removed and a backup share unmounted,** and its unit and empty mount point
   removed, before the instance's directories are: nothing on the share is touched, so its
   repositories stay there. It stops if the service can't be removed. It refuses, unmounting nothing,
@@ -1934,9 +2140,9 @@ docker compose run --rm migrations node core/dist/cli/permission-records.js --ac
 
 The installer configures the backup destination, an encrypted SMB 3 share, and records its storage's
 protections ([The backup destination](#the-backup-destination); ADR 0102 §11, ADR 0103), and runs
-the backup service and makes its repositories there ([The backup service](#the-backup-service)).
-The recovery keys, the scheduled backup job and restore come with the rest of ADR 0102's slices S6
-and S8. Until then, take a `pg_dump`, a copy of every bucket, and a
+the backup service and makes its repositories there ([The backup service](#the-backup-service)),
+and, at a terminal, their recovery keys and records ([Recovery keys and records](#recovery-keys-and-records)).
+The scheduled backup job and restore come with the rest of ADR 0102's slices S6 and S8. Until then, take a `pg_dump`, a copy of every bucket, and a
 copy of module storage before each upgrade by hand.
 
 **Restoring with the database roles (ADR 0084 §7).** `pg_dump` carries no roles. Restore in this

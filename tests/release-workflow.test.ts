@@ -130,6 +130,67 @@ describe("who can start a release, and from where", () => {
     expect(jobs.prepare?.if).toBe("${{ !inputs.abandon }}");
   });
 
+  it("never abandons in a dry run: it refuses before anything is checked out or any token minted (#183)", async () => {
+    const abandon = (await workflow()).jobs.abandon as Job;
+    const at = abandon.steps.findIndex((step) => step.name === "Refuse a dry run");
+    // Right after the step that refuses while publishing is not enabled.
+    expect(at).toBe(1);
+    const refuse = abandon.steps[at] as Step;
+    expect(refuse.if).toBe("${{ inputs.dry_run }}");
+    const checkout = abandon.steps.findIndex((step) => step.uses?.startsWith("actions/checkout"));
+    const credential = abandon.steps.findIndex((step) =>
+      /secrets\.|github\.token|steps\.app\./u.test(JSON.stringify(step)),
+    );
+    expect(at).toBeLessThan(checkout);
+    expect(at).toBeLessThan(credential);
+    // Run as a job runs it, the step fails, and says why.
+    const ran = spawnSync(
+      "bash",
+      ["--noprofile", "--norc", "-eo", "pipefail", "-c", refuse.run ?? ""],
+      {
+        encoding: "utf8",
+      },
+    );
+    expect(ran.status).not.toBe(0);
+    expect(ran.stdout).toContain(
+      "::error::Abandon deletes the version's draft release, and a dry run changes nothing",
+    );
+    // The tool is told, and refuses it too, before it reads anything or needs a credential:
+    // anything but a plain "no" is a dry run, since abandoning deletes.
+    const step = abandon.steps.find((entry) => entry.name === "Abandon the version") as Step;
+    expect(step.env?.RELEASE_DRY_RUN).toBe("${{ inputs.dry_run }}");
+    const abandonWith = (dryRun: string) =>
+      spawnSync(process.execPath, [path.join(repositoryRoot, "scripts/release.ts"), "abandon"], {
+        cwd: repositoryRoot,
+        encoding: "utf8",
+        env: {
+          // Nothing is reached: the addresses are unroutable and there is no credential.
+          EKKLESIA_PACKAGES_REGISTRY: "http://127.0.0.1:9/",
+          GITHUB_API_URL: "http://127.0.0.1:9",
+          GITHUB_REPOSITORY: "ZayinSoftware/Ekklesia",
+          GITHUB_SERVER_URL: "http://127.0.0.1:9",
+          PATH: process.env.PATH ?? "",
+          RELEASE_DRY_RUN: dryRun,
+          RELEASE_UPLOADS_URL: "http://127.0.0.1:9",
+          RELEASE_VERSION: "0.2.11",
+        },
+      });
+    for (const value of ["true", "TRUE", " yes ", "1", "on", "maybe"]) {
+      const ran = abandonWith(value);
+      expect(ran.status, value).toBe(1);
+      expect(ran.stderr, value).toContain(
+        "Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run.",
+      );
+    }
+    // Only a plain "no" gets past it, to the next refusal: here, that there is no credential.
+    for (const value of ["", "false", "False", "0", "no"]) {
+      const ran = abandonWith(value);
+      expect(ran.status, value).toBe(1);
+      expect(ran.stderr, value).not.toContain("a dry run changes nothing");
+      expect(ran.stderr, value).toContain("Abandoning a release needs a credential.");
+    }
+  });
+
   it("checks both the actor and the user who triggered the attempt, before any credential is used", async () => {
     const { jobs } = await workflow();
     const plan = jobs.prepare?.steps.find((step) => step.id === "plan") as Step;
@@ -696,10 +757,23 @@ describe("the order that keeps a release consistent", () => {
       (entry) => entry.name === "Publish the release and verify it",
     ) as Step;
     expect(publish.run).toContain("--promotion-record promotion-record.json");
-    expect(
-      finalize.steps.find((entry) => entry.name === "Keep the authorization beyond Write's reach")
-        ?.run,
-    ).toMatch(/^node scripts\/release\.ts authorization keep /u);
+    const keep = finalize.steps.find(
+      (entry) => entry.name === "Keep the authorization beyond Write's reach",
+    ) as Step;
+    expect(keep.run).toMatch(/^node scripts\/release\.ts authorization keep /u);
+    // The rulesets as a repository administrator verified them: the App's token is not shown who
+    // may bypass a ruleset (issue #179). The workflow never verifies them itself.
+    expect(keep.env?.RELEASE_AUTHORIZATION_RULESETS).toBe(
+      "${{ vars.EKKLESIA_RELEASE_AUTHORIZATION_RULESETS }}",
+    );
+    for (const [name, job] of Object.entries((await workflow()).jobs) as [string, Job][]) {
+      for (const step of job.steps) {
+        expect(step.run ?? "", step.name).not.toMatch(/release\.ts rulesets/u);
+        if (name !== "finalize" || step.name !== keep.name) {
+          expect(step.env?.RELEASE_AUTHORIZATION_RULESETS, step.name).toBeUndefined();
+        }
+      }
+    }
   });
 
   it("keeps the staging evidence in the draft whatever staging or waiting did, never after a cancel", async () => {
