@@ -54,6 +54,8 @@ const STUBS = [
   "docker() {",
   '  case "$1 $2" in',
   '  "volume ls") printf "ekklesia-main_postgres-data\\nekklesia-main_object-storage-data\\n" ;;',
+  // The backup project's ownership check before its `up` (refuse_foreign_backup_resources): nothing there.
+  '  "ps --all" | "network ls") return 0 ;;',
   '  "ps --quiet")',
   '    local service="${6#label=com.docker.compose.service=}"',
   '    [[ "$4" == label=com.docker.compose.project=ekklesia-main ]] || return 1',
@@ -141,8 +143,9 @@ describe("a quiesced backup", () => {
       "database ",
       "export",
       "files ",
-      "manifest",
+      // The repository is checked before the manifest is written (review of #137).
       "check",
+      "manifest",
       "start audit",
       "start api",
     ]);
@@ -176,8 +179,8 @@ describe("a quiesced backup", () => {
       "database ",
       "export",
       "files ",
-      "manifest",
       "check",
+      "manifest",
       "start api",
     ]);
     // The audit worker, which was not running, is left as it was.
@@ -298,8 +301,8 @@ describe("a quiesced backup", () => {
       "database audit api",
       "export",
       "files audit api",
-      "manifest",
       "check",
+      "manifest",
     ]);
     expect(await installation.exists("state/quiesced")).toBe(false);
     expect((await status(installation)).kind).toBe("online");
@@ -335,7 +338,7 @@ describe("a quiesced backup", () => {
       const installation = await Installation.create();
       const result = await installation.run(`main ${argv.join(" ")}`);
       expect(result.code, argv.join(" ")).toBe(64);
-      expect(result.output).toContain("Usage: ekklesia-install install");
+      expect(result.output).toContain("Usage: ekklesia-install ");
     }
   });
 });

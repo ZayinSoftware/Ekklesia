@@ -665,8 +665,13 @@ describe("the tick", () => {
     expect(started.output).toContain(
       "the quiesced backup 20261206T023000Z-0badc0de was interrupted",
     );
-    // The audit worker before the API, then the night's run.
-    expect(await installation.lines("runs")).toEqual(["start audit", "start api", "run"]);
+    // The audit worker before the API, then the night's run, then the certificates' daily task.
+    expect(await installation.lines("runs")).toEqual([
+      "start audit",
+      "start api",
+      "run",
+      "certificates",
+    ]);
     expect(await installation.exists("state/quiesced")).toBe(false);
 
     // One that will not start fails the tick, keeps the record for the next, and the night still runs.
@@ -679,7 +684,12 @@ describe("the tick", () => {
     const failed = await installation.run(`START_FAILS=1\n${services}\n${TICK}`);
     expect(failed.code).toBe(1);
     expect(failed.output).toContain("the audit worker did not start again");
-    expect(await installation.lines("runs")).toEqual(["start audit", "start audit", "run"]);
+    expect(await installation.lines("runs")).toEqual([
+      "start audit",
+      "start audit",
+      "run",
+      "certificates",
+    ]);
     expect(await installation.read("state/quiesced")).toBe(interrupted);
   });
 
