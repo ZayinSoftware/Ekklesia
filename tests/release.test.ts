@@ -2453,6 +2453,32 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     ).toMatch(/keeps another authorization, or other files, than this run's. It is never changed/u);
   });
 
+  it("reads nothing as the kept copy but one commit of its own: a commit with history refuses (#179)", async () => {
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    await keepAuthorization(appEnv(), prepared.state, files, bundle, ACTORS);
+    // The same files, in a commit with a parent, where the copy was: only a change on the server
+    // itself can put it there, since nobody may move the ref.
+    const { gitDir } = repositoryState();
+    const tree = await runGit(gitDir, ["rev-parse", `${keptRef}^{tree}`]);
+    const withHistory = await runGit(gitDir, [
+      "commit-tree",
+      tree,
+      "-p",
+      repository.main,
+      "-m",
+      "Not kept by the release tool",
+    ]);
+    await runGit(gitDir, ["update-ref", keptRef, withHistory]);
+    const said = `${keptRef} is a commit with history, so it is not a copy this tool kept.`;
+    expect(await refusal(readKeptCopy(env(), "0.2.11"))).toContain(said);
+    // Neither keeping again nor authorize's search reads it as the copy.
+    expect(
+      await refusal(keepAuthorization(appEnv(), prepared.state, files, bundle, ACTORS)),
+    ).toContain(said);
+  });
+
   it("keeps nothing unless rules stop everyone, the App included, moving or deleting it", async () => {
     const id = repositoryState().rulesets.find(
       (ruleset) => ruleset.name === "release authorizations: never moved",
@@ -2510,6 +2536,64 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
   const abandoned = () => refusal(abandonRelease(appEnv(), "0.2.11", ACTORS));
   const NEVER_ABANDONED =
     /v0\.2\.11 has a release authorization, so it is never abandoned or withdrawn: finish it by re-running/u;
+
+  it("reads the attestation store without a credential where it holds the App's token, and only while the repository is public (#181)", async () => {
+    const { authorized, prepared } = await authorizedDraft();
+    // The draft carries the staging evidence the authorization covers, and the store holds it.
+    await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, []));
+    await storeAttestation(authorized.bundle.bytes);
+    // GitHub refuses the release App's Contents-only token on the store; abandon reads it without
+    // one, and finds the authorization.
+    const store = `${bench.origins.api}/repos/${REPOSITORY}/attestations/sha256:${prepared.state.releaseManifest.sha256}`;
+    const withApp = await fetch(store, { headers: { Authorization: `Bearer ${bench.appToken}` } });
+    expect(withApp.status).toBe(403);
+    expect(await abandoned()).toContain(
+      "GitHub's attestation store holds one for a file on the draft release of v0.2.11.",
+    );
+    // push-evidence reads it the same way: evidence the stored authorization covers stays.
+    const other = evidence(prepared.state, ["@ekklesia/ui"]);
+    expect(await refusal(pushEvidence(appEnv(), prepared.state, other))).toContain(
+      "holds the staging evidence its release authorization covers. It is never replaced.",
+    );
+    // A store that cannot be read without a credential refuses: GitHub's 404 for a repository it
+    // does not show is never read as "none signed".
+    bench.github.setVisibility(REPOSITORY, "private");
+    const notPublic = `${REPOSITORY} is not public, so this step cannot read GitHub's attestation store without a credential`;
+    expect(await abandoned()).toContain(notPublic);
+    expect(await refusal(pushEvidence(appEnv(), prepared.state, other))).toContain(notPublic);
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
+
+  it("never reads an attestation store it could not list as empty, whatever this run knew before (#181)", async () => {
+    const { authorized } = await authorizedDraft();
+    await storeAttestation(authorized.bundle.bytes);
+    // One run's credential: the repository is public when it first asks, and the store holds the
+    // authorization.
+    const app = appEnv();
+    expect(await refusal(abandonRelease(app, "0.2.11", ACTORS))).toMatch(NEVER_ABANDONED);
+    // Made private during the run: every listing is now GitHub's 404, which the same run asks
+    // about again before reading it as none.
+    bench.github.setVisibility(REPOSITORY, "private");
+    expect(await refusal(abandonRelease(app, "0.2.11", ACTORS))).toContain(
+      `${REPOSITORY} is not public, so this step cannot read GitHub's attestation store without a credential`,
+    );
+    bench.github.setVisibility(REPOSITORY, "public");
+    // A success that is not a listing refuses too: only an array of attestations is read.
+    for (const answer of ["{}", '{"attestations":null}', "not json"]) {
+      const odd = appEnv({
+        fetch: (input, init) =>
+          String(input).includes("/attestations/")
+            ? Promise.resolve(
+                new Response(answer, { headers: { "content-type": "application/json" } }),
+              )
+            : fetch(input, init),
+      });
+      expect(await refusal(abandonRelease(odd, "0.2.11", ACTORS)), answer).toContain(
+        "GitHub's attestation store gave an answer this run cannot read",
+      );
+    }
+    expect(draftsFor("v0.2.11")).toHaveLength(1);
+  });
 
   it("never abandons or withdraws an authorized version: the store, the draft and the kept copy each refuse", async () => {
     const { authorized, prepared } = await authorizedDraft();
