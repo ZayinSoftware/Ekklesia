@@ -68,6 +68,7 @@ import {
   UNFINISHED_RELEASES_FILE,
   unavailableProblems,
   unfinishedReleasesFromFile,
+  verifyAuthorizationRulesets,
 } from "../scripts/release.ts";
 import {
   anonymousBytes,
@@ -142,6 +143,9 @@ const env = (overrides: Partial<ReleaseEnvironment> = {}) =>
 /** The release App's view: a writer, so it sees drafts. */
 const appEnv = (overrides: Partial<ReleaseEnvironment> = {}) =>
   env({ token: bench.appToken, ...overrides });
+/** An organization owner's view: the only one shown who may bypass a ruleset. */
+const adminEnv = () => env({ token: bench.admin });
+const VERIFY_RULESETS_HINT = `A repository administrator verifies them with \`node scripts/release.ts rulesets\` and sets the release environment's variable EKKLESIA_RELEASE_AUTHORIZATION_RULESETS to what it prints: see docs/development/releases.md, "Verifying the rulesets".`;
 
 async function refusal(promise: Promise<unknown>): Promise<string> {
   try {
@@ -243,6 +247,17 @@ async function adminRelease(body: Record<string, unknown>): Promise<ReleaseObjec
 }
 
 const repositoryState = () => bench.github.repositoryState(REPOSITORY);
+/** The kept copy's two rulesets, as the bench's protect() made them. */
+const rulesetIds = () => {
+  const named = (name: string) =>
+    repositoryState().rulesets.find((ruleset) => ruleset.name === name)?.id as number;
+  return {
+    created: named("release authorizations: created by the release App"),
+    neverMoved: named("release authorizations: never moved"),
+  };
+};
+const rulesetUpdatedAt = (id: number) =>
+  repositoryState().rulesets.find((ruleset) => ruleset.id === id)?.updated_at as string;
 const draftsFor = (tag: string) =>
   repositoryState().releases.filter((release) => release.tagName === tag && release.draft);
 const serverRefs = () =>
@@ -2492,9 +2507,16 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
       rules: [{ type: "update" }, { type: "deletion" }],
       target: "branch",
     });
+    // The administrator's record names neither: the one it verified is gone, the new one is not in it.
     expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toEqual([
-      `No rule that the release App cannot bypass stops anyone moving ${keptRef} (ADR 0108 §20).`,
-      `No rule that the release App cannot bypass stops anyone deleting ${keptRef} (ADR 0108 §20).`,
+      `No verified ruleset that nobody, the release App included, may bypass stops anyone moving ${keptRef} (ADR 0108 §20).`,
+      `No verified ruleset that nobody, the release App included, may bypass stops anyone deleting ${keptRef} (ADR 0108 §20).`,
+      VERIFY_RULESETS_HINT,
+    ]);
+    // Nor can an administrator verify them now: the App may bypass the new one.
+    expect((await verifyAuthorizationRulesets(adminEnv(), bench.app.id)).problems).toEqual([
+      "No ruleset that nobody may bypass stops anyone moving refs/heads/release-authorization/v*.",
+      "No ruleset that nobody may bypass stops anyone deleting refs/heads/release-authorization/v*.",
     ]);
     const prepared = await prepare();
     const records = await publishTrain(prepared);
@@ -2502,6 +2524,168 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(
       await refusal(keepAuthorization(appEnv(), prepared.state, files, bundle, ACTORS)),
     ).toMatch(/Nothing was kept or changed/u);
+    expect(await readKeptCopy(env(), "0.2.11")).toBeUndefined();
+  });
+
+  it("verifies who may bypass the kept copy's rulesets only with an administrator's token (#179)", async () => {
+    const ids = rulesetIds();
+    const { problems, record } = await verifyAuthorizationRulesets(adminEnv(), bench.app.id);
+    expect(problems).toEqual([]);
+    expect(record).toEqual([
+      { holds: ["creation"], id: ids.created, updatedAt: rulesetUpdatedAt(ids.created) },
+      {
+        holds: ["update", "deletion"],
+        id: ids.neverMoved,
+        updatedAt: rulesetUpdatedAt(ids.neverMoved),
+      },
+    ]);
+    // What the bench's environments carry is that record.
+    expect(JSON.parse(repository.authorizationRulesets as string)).toEqual(record);
+
+    // The App's token, and a job's, are not shown who may bypass a ruleset: they verify nothing.
+    for (const token of [bench.appToken, bench.readToken]) {
+      const asOther = await verifyAuthorizationRulesets(env({ token }), bench.app.id);
+      expect(asOther.record).toEqual([]);
+      expect(asOther.problems).toContain(
+        `This credential is not shown who may bypass Ruleset ${ids.created} ("release authorizations: created by the release App"): run this with a repository administrator's.`,
+      );
+    }
+    expect((await verifyAuthorizationRulesets(adminEnv(), undefined)).problems).toEqual([
+      "RELEASE_APP_ID must be the release App's numeric ID.",
+    ]);
+    // Another App's ID: the creation rule is not the release App's alone.
+    expect((await verifyAuthorizationRulesets(adminEnv(), bench.app.id + 1)).problems).toEqual([
+      "No ruleset stops anyone but the release App creating refs/heads/release-authorization/v*: one restricting creation, with the release App as its only bypass actor, is needed.",
+    ]);
+    // A ruleset that cannot be read is a refusal, not a pass.
+    bench.github.addFault({
+      fault: { kind: "status", status: 500 },
+      path: `/repos/${REPOSITORY}/rulesets/${ids.neverMoved}`,
+      role: "api",
+      times: 10,
+    });
+    expect((await verifyAuthorizationRulesets(adminEnv(), bench.app.id)).problems).toEqual([
+      `Ruleset ${ids.neverMoved}, which protects refs/heads/release-authorization/v*, could not be read.`,
+      "No ruleset that nobody may bypass stops anyone moving refs/heads/release-authorization/v*.",
+      "No ruleset that nobody may bypass stops anyone deleting refs/heads/release-authorization/v*.",
+    ]);
+  });
+
+  it("keeps nothing once anyone but the App may create the kept copy, until it is verified again (#179)", async () => {
+    const ids = rulesetIds();
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    // As the issue found: someone else may now create it. The App's own token cannot see that.
+    const appOnly = {
+      actor_id: bench.app.id,
+      actor_type: "Integration",
+      bypass_mode: "always",
+    } as const;
+    bench.github.updateRuleset(REPOSITORY, ids.created, {
+      bypassActors: [
+        appOnly,
+        { actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" },
+      ],
+    });
+    const changed = `Ruleset ${ids.created} ("release authorizations: created by the release App") changed after a repository administrator verified it.`;
+    expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toEqual([
+      changed,
+      `No verified ruleset stops anyone but the release App creating ${keptRef} (ADR 0108 §20).`,
+      VERIFY_RULESETS_HINT,
+    ]);
+    expect(
+      await refusal(keepAuthorization(appEnv(), prepared.state, files, bundle, ACTORS)),
+    ).toContain(changed);
+    expect(await readKeptCopy(env(), "0.2.11")).toBeUndefined();
+    // Verified again, it is refused for what it is.
+    expect((await verifyAuthorizationRulesets(adminEnv(), bench.app.id)).problems).toEqual([
+      "No ruleset stops anyone but the release App creating refs/heads/release-authorization/v*: one restricting creation, with the release App as its only bypass actor, is needed.",
+    ]);
+
+    // Put back, it has still changed since the record: an administrator verifies it again first.
+    bench.github.updateRuleset(REPOSITORY, ids.created, { bypassActors: [appOnly] });
+    expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toContain(changed);
+    // The same goes for the rules that stop it moving: a bypass added there is refused too.
+    bench.github.updateRuleset(REPOSITORY, ids.neverMoved, { bypassActors: [appOnly] });
+    expect((await verifyAuthorizationRulesets(adminEnv(), bench.app.id)).problems).toEqual([
+      "No ruleset that nobody may bypass stops anyone moving refs/heads/release-authorization/v*.",
+      "No ruleset that nobody may bypass stops anyone deleting refs/heads/release-authorization/v*.",
+    ]);
+    bench.github.updateRuleset(REPOSITORY, ids.neverMoved, { bypassActors: [] });
+    const again = await verifyAuthorizationRulesets(adminEnv(), bench.app.id);
+    expect(again.problems).toEqual([]);
+    const verified = appEnv({ authorizationRulesets: JSON.stringify(again.record) });
+    expect(await keptCopyRuleProblems(verified, "0.2.11")).toEqual([]);
+    expect(await keepAuthorization(verified, prepared.state, files, bundle, ACTORS)).toBe(
+      "created",
+    );
+  });
+
+  it("keeps nothing without the administrator's record, or with one it cannot read (#179)", async () => {
+    const ids = rulesetIds();
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    const { authorizationRulesets: _verified, ...unset } = appEnv();
+    for (const unverified of [
+      unset,
+      appEnv({ authorizationRulesets: "" }),
+      appEnv({ authorizationRulesets: "  " }),
+    ]) {
+      expect(await keptCopyRuleProblems(unverified, "0.2.11")).toEqual([
+        `No repository administrator has verified the rulesets that protect ${keptRef}. ${VERIFY_RULESETS_HINT}`,
+      ]);
+      expect(
+        await refusal(keepAuthorization(unverified, prepared.state, files, bundle, ACTORS)),
+      ).toMatch(/No repository administrator has verified.*Nothing was kept or changed/su);
+    }
+    const updatedAt = rulesetUpdatedAt(ids.created);
+    for (const unreadable of [
+      "not json",
+      "[]",
+      "{}",
+      JSON.stringify([{ holds: ["push"], id: ids.created, updatedAt }]),
+      JSON.stringify([{ holds: [], id: ids.created, updatedAt }]),
+      JSON.stringify([{ holds: ["creation"], id: String(ids.created), updatedAt }]),
+      JSON.stringify([{ holds: ["creation"], id: ids.created, updatedAt: "" }]),
+      JSON.stringify([
+        { holds: ["creation"], id: ids.created, updatedAt },
+        { holds: ["update"], id: ids.created, updatedAt },
+      ]),
+    ]) {
+      const unread = appEnv({ authorizationRulesets: unreadable });
+      expect(await keptCopyRuleProblems(unread, "0.2.11"), unreadable).toEqual([
+        `The release environment's variable EKKLESIA_RELEASE_AUTHORIZATION_RULESETS is not the record \`release.ts rulesets\` prints. ${VERIFY_RULESETS_HINT}`,
+      ]);
+      expect(
+        await refusal(keepAuthorization(unread, prepared.state, files, bundle, ACTORS)),
+      ).toMatch(/Nothing was kept or changed/u);
+    }
+    // A record says only what an administrator saw: it cannot lend a ruleset a rule it lacks.
+    const claimed = JSON.stringify([
+      {
+        holds: ["creation", "update", "deletion"],
+        id: ids.neverMoved,
+        updatedAt: rulesetUpdatedAt(ids.neverMoved),
+      },
+    ]);
+    expect(
+      await keptCopyRuleProblems(appEnv({ authorizationRulesets: claimed }), "0.2.11"),
+    ).toEqual([
+      `No verified ruleset stops anyone but the release App creating ${keptRef} (ADR 0108 §20).`,
+      VERIFY_RULESETS_HINT,
+    ]);
+    // And the rules themselves must be readable.
+    bench.github.addFault({
+      fault: { kind: "status", status: 500 },
+      path: `/repos/${REPOSITORY}/rules/branches/*`,
+      role: "api",
+      times: 10,
+    });
+    expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toEqual([
+      `The rules that protect ${keptRef} could not be read.`,
+    ]);
     expect(await readKeptCopy(env(), "0.2.11")).toBeUndefined();
   });
 
