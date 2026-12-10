@@ -59,7 +59,9 @@ and serves until it is stopped. The same control methods are called with `POST
 - **CI evidence.** Check runs with their app and check suite, workflow runs by check suite, and the
   pull requests associated with a commit.
 - **Attestations.** Bundles stored through the attestations API, found by subject digest. The fake
-  stores them and does not verify signatures: that is the verifier's job.
+  stores them and does not verify signatures: that is the verifier's job. A GitHub App installation
+  token, whose grant names Contents only, is refused on a read, as a token without Attestations: read
+  is; a public repository's store is read without a token.
 - **OIDC.** A job's ID token, requested with its request token and an audience, signed with a key
   made for the process and published at `/.well-known/jwks`. The claims follow GitHub's, and a test
   can override any of them.

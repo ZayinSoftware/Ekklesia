@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   appendFile,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
@@ -45,6 +46,8 @@ import {
   mainProtection,
   type ReleaseAsset,
   type ReleaseObject,
+  repositoryRoute,
+  request,
   rulesetVerdict,
   ServerError,
   uploadAsset,
@@ -382,37 +385,97 @@ export function earlierReleasesFromFile(text: string): { versions: string[]; pro
   return { problems, versions };
 }
 
-async function readListedFile(environment: ReleaseEnvironment, file: string): Promise<string> {
-  return readFile(path.join(environment.workdir, file), "utf8").catch(() => "");
+/**
+ * A record file's text, or a refusal when it is not UTF-8: a byte sequence it cannot decode is
+ * never read as something else (ADR 0108 §20).
+ */
+function recordText(bytes: Uint8Array, where: string): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new ReleaseRefusal([`${where} is not UTF-8 text, so this run cannot read it.`]);
+  }
 }
 
 /**
- * A file as `main` holds it at `commit`, or empty when it has none. A missing record lists nothing,
- * which only leaves more versions unresolved: it can never let a release through.
+ * A file's exact bytes as the checkout holds it, or undefined only when it has none. A file that is
+ * there but cannot be read, or is not a regular file, refuses: it is never taken for a missing one.
  */
-async function mainFile(
+async function workdirFileBytes(
   environment: ReleaseEnvironment,
-  commit: string,
   file: string,
-): Promise<string> {
-  return git(environment, ["show", `${commit}:${file}`]).catch(() => "");
+): Promise<Uint8Array | undefined> {
+  const where = path.join(environment.workdir, file);
+  let regular: boolean;
+  try {
+    regular = (await lstat(where)).isFile();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new ReleaseRefusal([`${file} could not be read from the checkout.`]);
+  }
+  if (!regular) {
+    throw new ReleaseRefusal([`${file} in the checkout is not a regular file.`]);
+  }
+  return readFile(where).catch(() => {
+    throw new ReleaseRefusal([`${file} could not be read from the checkout.`]);
+  });
 }
 
-/** A file's exact bytes as `main` holds it at `commit`, or undefined when it has none. */
+/** A listed file's text as the checkout holds it, or empty only when it has none. */
+async function readListedFile(environment: ReleaseEnvironment, file: string): Promise<string> {
+  const bytes = await workdirFileBytes(environment, file);
+  return bytes === undefined ? "" : recordText(bytes, `${file} in the checkout`);
+}
+
+/**
+ * A file's exact bytes as `main` holds it at `commit`, or undefined only when `main` has nothing at
+ * that path. A file that cannot be read, or that is not a regular file, refuses: the record is
+ * authenticated by `main`'s protection, and evidence that cannot be read never counts as a missing
+ * record, which could leave a version the maintainer resolved looking unrecorded (ADR 0108 §20).
+ */
 async function mainFileBytes(
   environment: ReleaseEnvironment,
   commit: string,
   file: string,
 ): Promise<Uint8Array | undefined> {
-  return execFileAsync("git", ["show", `${commit}:${file}`], {
+  const where = `${file} on main at ${commit.slice(0, 8)}`;
+  const unreadable = () => new ReleaseRefusal([`${where} could not be read.`]);
+  let listed: string;
+  try {
+    listed = await git(environment, ["ls-tree", "-z", commit, "--", file]);
+  } catch {
+    throw unreadable();
+  }
+  const entries = listed.split("\0").filter((entry) => entry !== "");
+  if (entries.length === 0) return undefined;
+  // "<mode> <type> <object>\t<path>": only a regular file's blob, at exactly this path, is read.
+  const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.*)$/su.exec(entries[0] as string);
+  if (entries.length !== 1 || match === null || match[4] !== file) throw unreadable();
+  const [, mode, type, object] = match;
+  if (type !== "blob" || (mode !== "100644" && mode !== "100755")) {
+    throw new ReleaseRefusal([`${where} is not a regular file.`]);
+  }
+  return execFileAsync("git", ["cat-file", "blob", object as string], {
     cwd: environment.workdir,
     encoding: "buffer",
     env: { ...(process.env as Record<string, string>), GIT_TERMINAL_PROMPT: "0" },
     maxBuffer: 16 * 1024 * 1024,
   }).then(
     ({ stdout }) => stdout,
-    () => undefined,
+    () => {
+      throw unreadable();
+    },
   );
+}
+
+/** A file's text as `main` holds it at `commit`, or empty only when it has none (see `mainFileBytes`). */
+async function mainFile(
+  environment: ReleaseEnvironment,
+  commit: string,
+  file: string,
+): Promise<string> {
+  const bytes = await mainFileBytes(environment, commit, file);
+  return bytes === undefined ? "" : recordText(bytes, `${file} on main at ${commit.slice(0, 8)}`);
 }
 
 /**
@@ -461,6 +524,12 @@ export const recordedAuthorizationPath = (version: string) =>
 export const recordedManifestPath = (version: string) =>
   `.github/release-authorizations/v${version}.manifest.json`;
 
+/** `YYYY-MM-DD` naming a day that exists, such as 2026-12-05 and never 2026-13-40. */
+const isCalendarDate = (text: string) => {
+  const day = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === text;
+};
+
 /**
  * The maintainer's record, `<version> abandoned|withdrawn <YYYY-MM-DD> <reason>` or `<version>
  * unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>` per line, or why it is not
@@ -492,12 +561,19 @@ export function unfinishedReleasesFromFile(text: string): {
       continue;
     }
     const version = match[1] as string;
+    const date = match[3] as string;
+    if (!isCalendarDate(date)) {
+      problems.push(
+        `${UNFINISHED_RELEASES_FILE} has "${line}", whose date ${date} is not a calendar date.`,
+      );
+      continue;
+    }
     if (records.some((record) => record.version === version)) {
       problems.push(`${UNFINISHED_RELEASES_FILE} lists ${version} twice.`);
       continue;
     }
     records.push({
-      date: match[3] as string,
+      date,
       ...(unavailable ? { manifestSha256: match[4] as string } : {}),
       reason: (match[5] as string).trim(),
       resolution: match[2] as Resolution,
@@ -720,11 +796,23 @@ export async function unavailableProblems(
  * A version `main`'s record resolves is spent (§20): no run records, authorizes or publishes it,
  * so none makes another composition of it.
  */
-async function spentProblems(environment: ReleaseEnvironment, version: string): Promise<string[]> {
+export async function spentProblems(
+  environment: ReleaseEnvironment,
+  version: string,
+): Promise<string[]> {
   const mainCommit = await fetchMain(environment);
-  const record = unfinishedReleasesFromFile(
+  const unfinished = unfinishedReleasesFromFile(
     await mainFile(environment, mainCommit, UNFINISHED_RELEASES_FILE),
-  ).records.find((entry) => entry.version === version);
+  );
+  // A record this run cannot read could hide this version's line, so it decides nothing: the run
+  // refuses until a reviewed pull request corrects it.
+  if (unfinished.problems.length > 0) {
+    return [
+      `${UNFINISHED_RELEASES_FILE} on main is not a record this run can read, so whether ${version} is spent cannot be told: nothing is authorized or published until a reviewed pull request corrects it (ADR 0108 §20).`,
+      ...unfinished.problems,
+    ];
+  }
+  const record = unfinished.records.find((entry) => entry.version === version);
   return record === undefined
     ? []
     : [
@@ -984,7 +1072,7 @@ export async function planRelease(
   problems.push(...states.problems);
   problems.push(
     ...(await unavailableProblems(environment, unfinished.records, registry, (file) =>
-      readFile(path.join(environment.workdir, file)).catch(() => undefined),
+      workdirFileBytes(environment, file),
     )),
   );
   const blocking = states.unresolved.filter((entry) => entry !== version);
@@ -2090,7 +2178,7 @@ async function draftManifest(
     ]);
   }
   // Signed, but kept nowhere: the files it was signed with are only the signing run's (§20).
-  if (await storeAuthorizes(environment, state.version, earlierSha256)) {
+  if (await storeAuthorizes(environment, state.version, [earlierSha256])) {
     throw new ReleaseRefusal([
       `The draft release of ${state.tag} holds the ${RELEASE_MANIFEST} that ${state.tag}'s release authorization signed, and the files it signed are not kept, so a new run cannot finish ${state.tag}: re-run the failed jobs of the run that authorized it, or record it "unavailable" if it can no longer run (see docs/development/releases.md, "One authorization per version").`,
     ]);
@@ -2382,18 +2470,12 @@ export async function pushEvidence(
     if (sha256(stored) === sha256(data)) return "unchanged";
     const manifests = draft.assets.filter((entry) => entry.name === RELEASE_MANIFEST);
     if (authorized === undefined && manifests.length > 0) {
-      for (const manifest of manifests) {
-        if (
-          await storeAuthorizes(
-            environment,
-            state.version,
-            await assetSha256(environment, manifest),
-          )
-        ) {
-          throw new ReleaseRefusal([
-            `The draft release of ${state.tag} holds the staging evidence its release authorization covers. It is never replaced.`,
-          ]);
-        }
+      const digests: string[] = [];
+      for (const manifest of manifests) digests.push(await assetSha256(environment, manifest));
+      if (await storeAuthorizes(environment, state.version, digests)) {
+        throw new ReleaseRefusal([
+          `The draft release of ${state.tag} holds the staging evidence its release authorization covers. It is never replaced.`,
+        ]);
       }
     }
     const storedProblems = belongsProblems(
@@ -2719,18 +2801,64 @@ export interface EarlierAuthorization extends AuthorizationClaim {
 const STORE_PAGE = 100;
 
 /**
- * The first page of GitHub's attestation store for one subject; none is an empty listing, and an
- * unreadable store refuses. `authorize` reads it with the job's token, which may read attestations;
- * `record` and `abandon` with the App's, which GitHub lets read a public repository's attestations.
+ * Refuses unless the repository is public as anyone reads it, without a credential. GitHub answers
+ * a repository it does not show with 404, which in the attestation store would read as "none
+ * signed": so a 404 read there without a credential counts as none only once this says the
+ * repository is public.
  */
-async function storeListing(environment: ReleaseEnvironment, digest: string): Promise<unknown[]> {
-  const body = await api<{ attestations?: unknown }>(
+async function requirePublic(environment: ReleaseEnvironment): Promise<void> {
+  const repository = await api<{ private?: unknown; visibility?: unknown }>(
     environment,
     "GET",
-    `/attestations/sha256:${digest}?per_page=${STORE_PAGE}`,
-    { accept404: true },
+    "",
+    {
+      accept404: true,
+      anonymous: true,
+    },
   );
-  return Array.isArray(body?.attestations) ? body.attestations : [];
+  if (repository?.private !== false || repository.visibility !== "public") {
+    throw new ReleaseRefusal([
+      `${environment.repository} is not public, so this step cannot read GitHub's attestation store without a credential, and the release App's token may not read it. Nothing was changed.`,
+    ]);
+  }
+}
+
+/**
+ * The first page of GitHub's attestation store for one subject, or undefined for GitHub's 404.
+ * `authorize` reads it with the job's token, which may read attestations; every other step without
+ * a credential (`anonymous`), since the release App's token holds Contents only and GitHub asks for
+ * Attestations: read (#181). Only a listing whose `attestations` is an array, or a 404, is read: any
+ * other answer refuses, so an unreadable store is never an empty one.
+ */
+async function storeListing(
+  environment: ReleaseEnvironment,
+  digest: string,
+  options: { readonly anonymous?: boolean } = {},
+): Promise<unknown[] | undefined> {
+  const unreadable = () =>
+    new ReleaseRefusal([
+      `GitHub's attestation store gave an answer this run cannot read, so whether a release authorization covers one of the version's files cannot be told. Nothing was changed.`,
+    ]);
+  const response = await request(
+    environment,
+    "GET",
+    `${environment.apiUrl}${repositoryRoute(environment.repository, `/attestations/sha256:${digest}?per_page=${STORE_PAGE}`)}`,
+    { accept404: true, anonymous: options.anonymous === true },
+  );
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(await response.text());
+  } catch {
+    throw unreadable();
+  }
+  if (response.status !== 200 || !isRecord(body) || !Array.isArray(body.attestations)) {
+    throw unreadable();
+  }
+  return body.attestations;
 }
 
 /**
@@ -2758,7 +2886,8 @@ export async function earlierAuthorizations(
   const seen = new Set<string>();
   const digests = new Set([state.releaseManifest.sha256, ...state.artifacts.map((a) => a.sha256)]);
   for (const digest of digests) {
-    const listed = await storeListing(environment, digest);
+    // The job's own token sees its repository, so GitHub's 404 here is "none".
+    const listed = (await storeListing(environment, digest)) ?? [];
     if (listed.length >= STORE_PAGE) {
       throw new ReleaseRefusal([
         `GitHub's attestation store holds more attestations of one of ${state.tag}'s files than one page shows.`,
@@ -3069,17 +3198,33 @@ export async function keepAuthorization(
 }
 
 /**
- * Whether GitHub's attestation store holds an authorization of the version with this subject. A full
- * page is more than one page can show: counted as one, never as none. An unreadable store refuses.
+ * Whether GitHub's attestation store holds an authorization of the version for any of these subjects.
+ * `record`, `push-evidence` and `abandon` ask it holding the release App's token, so the store is read
+ * without a credential (#181). A full page is more than one page can show: counted as one, never as
+ * none. GitHub's 404 is its "none", but also its answer for a repository it does not show: so when
+ * any subject read none, the repository is asked again after the last listing, before the answer is
+ * used, and must still be public. Asking once per call rather than once per 404 keeps a step within
+ * the 60 requests an hour GitHub allows without a credential. Anything unreadable refuses.
  */
 async function storeAuthorizes(
   environment: ReleaseEnvironment,
   version: string,
-  digest: string,
+  digests: Iterable<string>,
 ): Promise<boolean> {
-  const listed = await storeListing(environment, digest);
-  if (listed.length >= STORE_PAGE) return true;
-  return listed.some((entry) => isRecord(entry) && claimOf(entry.bundle, version) !== undefined);
+  let none = false;
+  for (const digest of new Set(digests)) {
+    const listed = await storeListing(environment, digest, { anonymous: true });
+    if (listed === undefined) {
+      none = true;
+      continue;
+    }
+    if (listed.length >= STORE_PAGE) return true;
+    if (listed.some((entry) => isRecord(entry) && claimOf(entry.bundle, version) !== undefined)) {
+      return true;
+    }
+  }
+  if (none) await requirePublic(environment);
+  return false;
 }
 
 /**
@@ -3105,11 +3250,8 @@ export async function heldAuthorizations(
     }
   }
   if (bundled) held.push(`The draft release of ${tag} carries ${AUTHORIZATION_BUNDLE}.`);
-  for (const digest of digests) {
-    if (await storeAuthorizes(environment, version, digest)) {
-      held.push(`GitHub's attestation store holds one for a file on the draft release of ${tag}.`);
-      break;
-    }
+  if (await storeAuthorizes(environment, version, digests)) {
+    held.push(`GitHub's attestation store holds one for a file on the draft release of ${tag}.`);
   }
   return held;
 }
@@ -3379,6 +3521,9 @@ export async function finalizeRelease(
 // abandon: removes the draft of a version the maintainer resolved (§20)
 // ---------------------------------------------------------------------------------------------
 
+const ABANDON_DRY_RUN =
+  "Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run.";
+
 export interface AbandonResult {
   readonly version: string;
   readonly resolution: Resolution;
@@ -3392,12 +3537,17 @@ export interface AbandonResult {
  * every record agrees with npm, and the release is not finished. Then it deletes the version's
  * drafts and names the submissions an earlier run staged. The tag, the branch and every package
  * stay: the version is spent. Deleting the draft resolves nothing by itself; the record does.
+ *
+ * A dry run changes nothing, and abandoning deletes, so a dry run is refused before anything is
+ * read (#183).
  */
 export async function abandonRelease(
   environment: ReleaseEnvironment,
   version: string,
   actors: Actors,
+  options: { readonly dryRun?: boolean } = {},
 ): Promise<AbandonResult> {
+  if (options.dryRun === true) throw new ReleaseRefusal([ABANDON_DRY_RUN]);
   if (environment.token === undefined)
     throw new ReleaseRefusal(["Abandoning a release needs a credential."]);
   const problems = await actorProblems(environment, actors);
@@ -3879,10 +4029,16 @@ async function main(argv: readonly string[]): Promise<void> {
       break;
     }
     case "abandon": {
+      // Anything but a plain "no" is a dry run here: abandoning deletes, so a value this cannot
+      // read never lets it through.
+      const dryRun = !["", "false", "0", "no"].includes(
+        (process.env.RELEASE_DRY_RUN ?? "").trim().toLowerCase(),
+      );
       const result = await abandonRelease(
         environment,
         (process.env.RELEASE_VERSION ?? "").trim(),
         actorsFromProcess(),
+        { dryRun },
       );
       process.stdout.write(
         [
