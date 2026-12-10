@@ -307,6 +307,12 @@ describe.sequential("compromise recovery's credential commands (ADR 0102 §15)",
       await seedCredential(audit.runtime, bo, "credential", shared);
       // Another sign-in method holds no password, and is left as it is.
       await seedCredential(audit.runtime, cy, "example-provider", null);
+      // So is a credential row with no password sign-in, null or empty (review of #171): never given
+      // one, never counted.
+      const dee = await seedUser(audit.runtime, "u_dee");
+      const eve = await seedUser(audit.runtime, "u_eve");
+      await seedCredential(audit.runtime, dee, "credential", null);
+      await seedCredential(audit.runtime, eve, "credential", "");
       await seedSession(audit.runtime, ada, "t1");
       await seedSession(audit.runtime, cy, "t2");
       await seedToken(audit.runtime, `reset-password:${randomBytes(8).toString("hex")}`, ada);
@@ -325,9 +331,11 @@ describe.sequential("compromise recovery's credential commands (ADR 0102 §15)",
         expect(await verifyPassword({ hash: hash ?? "", password: known })).toBe(false);
       }
       expect(after.get(`a_example-provider_${cy}`)).toBeNull();
+      expect(after.get(`a_credential_${dee}`)).toBeNull();
+      expect(after.get(`a_credential_${eve}`)).toBe("");
       expect(await count(audit.runtime, "ekklesia_core_session")).toBe(0);
       expect(await count(audit.runtime, "ekklesia_core_verification")).toBe(0);
-      expect(await count(audit.runtime, "ekklesia_core_account")).toBe(3);
+      expect(await count(audit.runtime, "ekklesia_core_account")).toBe(5);
 
       const written = await records(audit.owner, start);
       // The operator's two records, in the transaction, and then each Account's password change, as

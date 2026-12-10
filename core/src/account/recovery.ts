@@ -145,7 +145,10 @@ export async function endEverySession(
 /**
  * Invalidates every password credential: each Account's password hash is replaced by the hash of a
  * random value that is never kept, so no password, old or guessed, signs in. The Account and its
- * sign-in method stay, so the ordinary reset sets a new password under the policy (ADR 0101). Every
+ * sign-in method stay, so the ordinary reset sets a new password under the policy (ADR 0101). Only a
+ * password there is replaced: a credential row whose password is null or empty has no password
+ * sign-in, and is left as it is and not counted, so the command never gives an Account a password
+ * sign-in it did not have (the same test as the owner password reset's, ADR 0117). Every
  * session and token ends with it, as `endEverySession`'s, and both are recorded:
  * `account.password.invalidate-all`, then `account.sessions.end-all`. One transaction: a failure
  * changes nothing.
@@ -165,7 +168,7 @@ export async function invalidateEveryPassword(
     await lockEveryAccount(client);
     const credentials = await client.query<{ id: string; user_id: string }>(
       `SELECT id, user_id FROM ekklesia_core_account
-        WHERE provider_id = 'credential' AND password IS NOT NULL
+        WHERE provider_id = 'credential' AND password IS NOT NULL AND password <> ''
         ORDER BY id FOR UPDATE`,
     );
     for (const credential of credentials.rows) {

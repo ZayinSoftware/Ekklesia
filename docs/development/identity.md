@@ -773,6 +773,8 @@ docker compose run --rm migrations node core/dist/cli/account-recovery.js --inva
   that is never kept, a different one for each Account, so no password, old or guessed, signs in.
   The Account and its sign-in method stay, so each person sets a new password through the ordinary
   reset, under the password policy (ADR 0101). A reset link sent before the command no longer works.
+  Only a password that is there is replaced: a credential row whose password is null or empty has no
+  password sign-in, and is left as it is and not counted, so no Account gains one.
 - **A sign-in in flight** either commits first, and its session is then ended, or waits for the
   command and is a sign-in after it: each takes every Account's user row `FOR UPDATE`, in identifier
   order, as deactivation takes one (ADR 0088 §4).
