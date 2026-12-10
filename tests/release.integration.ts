@@ -166,6 +166,11 @@ async function freshCheckout(prefix: string): Promise<string> {
 
 async function newRun(version: string, inputs: Record<string, string> = {}): Promise<WorkflowRun> {
   runs += 1;
+  // GitHub counts requests without a credential by the address they come from, and each run's jobs
+  // run on their own runners. So each run starts with a fresh budget, as the installer's proof
+  // allows for its many runs (scripts/lib/installer-github.ts), and a run that spends more than
+  // GitHub allows still fails.
+  github.resetRateLimits();
   return {
     inputs,
     outputs: {},
