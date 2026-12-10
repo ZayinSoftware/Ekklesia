@@ -16,7 +16,28 @@ import { Installation, removeScratch, repositoryRoot } from "./backup-test-suppo
 afterAll(removeScratch);
 
 const HEX = (character: string) => character.repeat(64);
-const CHECKPOINTS = '{"format":1,"checkpoints":[{"sequence":7}]}\n';
+const LINK = HEX("7");
+/** A checkpoint file as Core writes it (canonical JSON, checkpoints ascending), newest at link 7. */
+const checkpointFile = (...checkpoints: Array<[number, string]>) =>
+  `${JSON.stringify({
+    checkpoints: checkpoints.map(([seq, linkHash]) => ({
+      at: "2026-12-10T12:00:00.000000Z",
+      keyId: null,
+      linkHash,
+      seq: String(seq),
+      signature: null,
+    })),
+    format: "ekklesia-audit-anchors-v1",
+    installationId: "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+    signingKeys: [],
+  })}\n`;
+const CHECKPOINTS = checkpointFile([5, HEX("5")], [7, LINK]);
+/**
+ * The audit as a quiesced run's database part reads it: `<unsealed>|<head seq>|<head link hash>|
+ * <newest checkpoint's seq>|<its link hash>` (deploy/scripts/audit-state.sh). This one is the state
+ * the worker's orderly shutdown leaves: everything sealed, and checkpointed at the head.
+ */
+const COVERED = `0|7|${LINK}|7|${LINK}`;
 
 /** An installation as the install run leaves it with a share, its API and audit worker running. */
 async function configured(running = ["api", "audit"]): Promise<Installation> {
@@ -38,6 +59,7 @@ async function configured(running = ["api", "audit"]): Promise<Installation> {
     running.map((service) => `${service}\n`).join(""),
   );
   await writeFile(path.join(installation.work, "one-shots"), "");
+  await writeFile(path.join(installation.work, "audit-state"), `${COVERED}\n`);
   return installation;
 }
 
@@ -118,9 +140,23 @@ const STUBS = [
   "  printf '{}\\n' >\"$volume/objects.jsonl\"; printf '[]\\n' >\"$volume/buckets.json\"",
   "}",
   "backup_job() {",
-  "  local script",
+  "  local script kind= part= unsealed",
   "  shift",
-  '  while [[ "$1" == --volume || "$1" == --env ]]; do [[ "$1" != --env ]] || echo "$2" >>"$WORK/environment"; shift 2; done',
+  '  while [[ "$1" == --volume || "$1" == --env ]]; do',
+  '    [[ "$1" != --env ]] || echo "$2" >>"$WORK/environment"',
+  '    [[ "$1" != --volume || "$2" != *audit-state.sh* ]] || echo "${part:-database} $2" >>"$WORK/audit-mounts"',
+  '    [[ "$2" != EKKLESIA_BACKUP_KIND=* ]] || kind="${2#*=}"',
+  '    [[ "$2" != EKKLESIA_BACKUP_PART=* ]] || part="${2#*=}"',
+  "    shift 2",
+  "  done",
+  // The audit alone, while the writers stop: each read takes the next of `unsealed-reads`, then 0.
+  '  if [[ "$part" == audit ]]; then',
+  '    unsealed="$(sed -n 1p "$WORK/unsealed-reads" 2>/dev/null)"',
+  '    [[ ! -s "$WORK/unsealed-reads" ]] || sed -i 1d "$WORK/unsealed-reads"',
+  '    echo "${unsealed:-0}" >>"$WORK/audit-reads"',
+  '    echo "audit ${unsealed:-0}|7|7|7|7"',
+  "    return 0",
+  "  fi",
   '  script="$1"',
   '  case "$script" in',
   '  "$BACKUP_DATABASE_SCRIPT")',
@@ -128,8 +164,13 @@ const STUBS = [
   '    [[ -z "${DURING_COPY-}" ]] || echo "$DURING_COPY" >>"$WORK/events"',
   '    [[ -z "${DURING_COPY_LIVE-}" ]] || echo "$DURING_COPY_LIVE" >>"$WORK/events-live"',
   '    [[ "${FAIL-}" != database ]] || return 1',
+  // A quiesced run's part reads the audit too, in the same snapshot.
+  '    [[ "$kind" != quiesced ]] || echo "audit $(cat "$WORK/audit-state")"',
   '    echo "database $(printf d%.0s {1..64}) 42" ;;',
-  '  "$BACKUP_FILES_SCRIPT") echo "files $(cat "$WORK/running" | xargs)" >>"$WORK/order"; echo "files $(printf f%.0s {1..64}) 9" ;;',
+  '  "$BACKUP_FILES_SCRIPT")',
+  '    echo "files $(cat "$WORK/running" | xargs)" >>"$WORK/order"',
+  '    [[ -z "${DURING_COPY_FILE-}" ]] || printf "%s" "$DURING_COPY_FILE" >"$WORK/state/audit/checkpoints.json"',
+  '    echo "files $(printf f%.0s {1..64}) 9" ;;',
   '  "$BACKUP_MANIFEST_SCRIPT") echo manifest >>"$WORK/order"; cat >"$WORK/manifest.json"; echo "manifest $(printf e%.0s {1..64})" ;;',
   '  *check*) echo check >>"$WORK/order" ;;',
   "  esac",
@@ -232,14 +273,170 @@ describe("a quiesced backup", () => {
     expect(await idle.exists("state/quiesced")).toBe(false);
   });
 
-  it("names no checkpoint when the audit worker has written none", async () => {
+  it("names no checkpoint when the audit has nothing to checkpoint", async () => {
     const installation = await configured();
     await rm(path.join(installation.work, "state", "audit", "checkpoints.json"));
+    await writeFile(path.join(installation.work, "audit-state"), "0||||\n");
     const result = await backup(installation);
     expect(result.code, result.output).toBe(0);
     const manifest = JSON.parse((await installation.read("manifest.json")) ?? "{}");
     expect(manifest.kind).toBe("quiesced");
     expect(manifest.auditCheckpoints).toBeNull();
+  });
+
+  it("waits, before it stops the audit worker, until the worker has sealed what the API wrote last", async () => {
+    const installation = await configured();
+    await writeFile(path.join(installation.work, "unsealed-reads"), "2\n1\n0\n");
+    const result = await backup(installation);
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.lines("audit-reads")).toEqual(["2", "1", "0"]);
+    expect((await order(installation)).slice(0, 2)).toEqual(["stop api", "stop audit"]);
+  });
+
+  it("stops no audit worker that does not seal in time, and backs nothing up", async () => {
+    const installation = await configured();
+    await writeFile(path.join(installation.work, "unsealed-reads"), "4\n".repeat(40));
+    const result = await backup(installation);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the audit worker had not sealed 4 audit record(s) 60 s after the API stopped, so its final checkpoint could not cover them; nothing was backed up",
+    );
+    // Read at once, then every 2 s for 60 s.
+    expect(await installation.lines("audit-reads")).toHaveLength(31);
+    // The audit worker was never stopped; what the record names is brought up (and waited for) all the same.
+    expect(await order(installation)).toEqual(["stop api", "start audit", "start api"]);
+    expect(await installation.lines("running")).toEqual(["audit", "api"]);
+  });
+
+  it("reads the audit through the read-only audit-state script, while the writers stop and with the dump", async () => {
+    const installation = await configured();
+    const result = await backup(installation);
+    expect(result.code, result.output).toBe(0);
+    const mounts = await installation.lines("audit-mounts");
+    expect(mounts).toHaveLength(2);
+    for (const mount of mounts) {
+      expect(mount).toMatch(/\/scripts\/audit-state\.sh:\/run\/backup\/audit-state\.sh:ro$/u);
+    }
+    const script = await readFile(
+      path.join(repositoryRoot, "deploy", "scripts", "audit-state.sh"),
+      "utf8",
+    );
+    expect(script).toContain("BEGIN READ ONLY;");
+    expect(script).not.toMatch(/\b(?:INSERT|UPDATE|DELETE|ALTER|GRANT|REVOKE|DROP|CREATE)\s/u);
+  });
+
+  it("does not wait for a worker that was not running", async () => {
+    const installation = await configured(["api"]);
+    const result = await backup(installation);
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.exists("audit-reads")).toBe(false);
+  });
+
+  // Review of #143: a stop that succeeded is no evidence of the final checkpoint. Compose kills a
+  // worker that outlasts its timeout, and one that was down or in restart backoff made none.
+  for (const [title, audit, file, reason] of [
+    [
+      "the worker exited before its final checkpoint, an older one on disk",
+      `0|9|${HEX("9")}|7|${LINK}`,
+      CHECKPOINTS,
+      "the audit worker's final checkpoint does not cover the audit as copied: its chain ends at link 9, the newest checkpoint in the database is at 7 and in the checkpoint file at 7",
+    ],
+    [
+      "records are unsealed as copied",
+      `3|7|${LINK}|7|${LINK}`,
+      CHECKPOINTS,
+      "3 audit record(s) were not sealed when the audit worker stopped, so no checkpoint covers them",
+    ],
+    [
+      "the database checkpointed the head but the file was not replaced",
+      `0|9|${HEX("9")}|9|${HEX("9")}`,
+      CHECKPOINTS,
+      "its chain ends at link 9, the newest checkpoint in the database is at 9 and in the checkpoint file at 7",
+    ],
+    [
+      "the checkpoint names another link at the head's number",
+      `0|7|${HEX("8")}|7|${HEX("8")}`,
+      CHECKPOINTS,
+      "its chain ends at link 7, the newest checkpoint in the database is at 7 and in the checkpoint file at 7",
+    ],
+    [
+      "the worker never wrote a checkpoint file",
+      COVERED,
+      null,
+      "the newest checkpoint in the database is at 7 and in the checkpoint file at none",
+    ],
+    [
+      "a checkpoint is named with no chain",
+      "0||||",
+      CHECKPOINTS,
+      "the audit's chain holds no link, yet a checkpoint is recorded",
+    ],
+    [
+      "the audit could not be read",
+      "unreadable",
+      CHECKPOINTS,
+      "the audit's state could not be read with the database, so nothing shows that its final checkpoint covers what was copied",
+    ],
+  ] as const) {
+    it(`writes no quiesced manifest when ${title}, and starts the writers again`, async () => {
+      const installation = await configured();
+      await writeFile(path.join(installation.work, "audit-state"), `${audit}\n`);
+      const checkpoints = path.join(installation.work, "state", "audit", "checkpoints.json");
+      if (file === null) {
+        await rm(checkpoints);
+      } else {
+        await writeFile(checkpoints, file);
+      }
+      const result = await backup(installation);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(reason);
+      expect(result.output).toContain("no manifest was written, so the run is incomplete");
+      expect(await order(installation)).toEqual([
+        "stop api",
+        "stop audit",
+        "database ",
+        "start audit",
+        "start api",
+      ]);
+      expect(await installation.exists("manifest.json")).toBe(false);
+      expect((await status(installation)).result).toBe("failed");
+      expect(await installation.lines("running")).toEqual(["audit", "api"]);
+      expect(await installation.exists("state/quiesced")).toBe(false);
+    });
+  }
+
+  it("covers the audit with a worker in restart backoff only when its checkpoint does, and restores it as it was", async () => {
+    const installation = await configured(["api"]);
+    await writeFile(path.join(installation.work, "restarting"), "audit\n");
+    await writeFile(path.join(installation.work, "audit-state"), `2|9|${HEX("9")}|7|${LINK}\n`);
+    const result = await backup(installation);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "2 audit record(s) were not sealed when the audit worker stopped",
+    );
+    expect(await installation.exists("manifest.json")).toBe(false);
+    // As before the run: the API running, the audit worker restarting.
+    expect(await installation.lines("running")).toEqual(["api"]);
+    expect(await installation.lines("restarting")).toEqual(["audit"]);
+  });
+
+  it("writes no manifest when the checkpoint file changes during the copy", async () => {
+    const installation = await configured();
+    const result = await backup(installation, {
+      DURING_COPY_FILE: checkpointFile([5, HEX("5")], [7, LINK], [7, LINK]),
+    });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the audit checkpoint file changed while the quiesced backup copied the installation; no manifest was written",
+    );
+    expect(await installation.exists("manifest.json")).toBe(false);
+  });
+
+  it("reads the audit only for a quiesced run", async () => {
+    const installation = await configured();
+    await writeFile(path.join(installation.work, "audit-state"), "unreadable\n");
+    const result = await backup(installation, {}, "command_backup");
+    expect(result.code, result.output).toBe(0);
   });
 
   it("stops nothing while a one-shot service runs, and records why", async () => {

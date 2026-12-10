@@ -11013,6 +11013,16 @@ umask 077
 printf "%s:%s:%s:%s:%s\n" "$host" "$port" "$database" "$user" "$password" >/tmp/pgpass
 unset url rest password
 export PGPASSFILE=/tmp/pgpass
+# The audit as the database has it, in one snapshot (deploy/scripts/audit-state.sh, mounted).
+audit_state() {
+  sh /run/backup/audit-state.sh \
+    "host=$host port=$port dbname=$database user=$user sslmode=verify-full sslrootcert=/run/backup/database-ca.crt"
+}
+# The audit alone, read while a quiesced run stops the writers.
+if [ "${EKKLESIA_BACKUP_PART:-database}" = audit ]; then
+  printf "audit %s\n" "$(audit_state)"
+  exit 0
+fi
 summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag "ekklesia-run=$EKKLESIA_BACKUP_RUN" \
   --tag "ekklesia-kind=$EKKLESIA_BACKUP_KIND" --tag ekklesia-part=database --stdin-filename database.dump --stdin-from-command -- \
   pg_dump --format=custom --no-password \
@@ -11021,6 +11031,8 @@ summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag 
 snapshot="$(printf "%s" "$summary" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
 [ -n "$snapshot" ]
 entries="$(restic dump --no-cache "$snapshot" /database.dump | pg_restore --list | grep -c "^[0-9]")"
+# A quiesced run: the audit as the dump has it.
+[ "$EKKLESIA_BACKUP_KIND" != quiesced ] || printf "audit %s\n" "$(audit_state)"
 printf "database %s %s\n" "$snapshot" "$entries"'
 
 # The files part, in the job's container: what was staged, and module storage, all read-only.
@@ -11111,15 +11123,17 @@ backup_manifest() {
 # backup_run <run> <started> <staging> <result file>: the run's parts; dies on the first failure.
 # What it made, `<manifest> <database> <files>`, goes to the result file.
 backup_run() {
-  local run="$1" started="$2" staging="$3" result="$4" line database entries files count manifest
+  local run="$1" started="$2" staging="$3" result="$4" line output database entries files count manifest
   local names=(--env "EKKLESIA_BACKUP_RUN=${run}" --env "EKKLESIA_BACKUP_KIND=${backup_kind}"
     --env "EKKLESIA_BACKUP_HOST=$(backup_computer)")
   say "Backup run ${run}: the database."
-  line="$(backup_job data "${names[@]}" "$BACKUP_DATABASE_SCRIPT" | tail -n 1)" ||
+  output="$(backup_job data "${names[@]}" --volume "$(audit_state_script)" "$BACKUP_DATABASE_SCRIPT")" ||
     die "the database could not be backed up and read back (run ${run})."
-  read -r _ database entries <<<"$line"
+  read -r database entries <<<"$(printf '%s\n' "$output" | sed -n 's/^database //p' | tail -n 1)"
   [[ "$database" =~ ^[0-9a-f]{64}$ && "$entries" =~ ^[1-9][0-9]*$ ]] ||
     die "the database's snapshot could not be read back (run ${run})."
+  [[ "$backup_kind" != quiesced ]] ||
+    quiesced_audit_covered "$run" "$(printf '%s\n' "$output" | sed -n 's/^audit //p' | tail -n 1)"
   say "Backup run ${run}: object storage, configuration and module storage."
   ensure_directory 700 1000:1000 "$staging/objects"
   compose --profile backup run --rm --no-deps -T --volume "$staging/objects:/export" "$BACKUP_EXPORT_SERVICE" ||
@@ -11194,8 +11208,10 @@ backup_ready() {
 # all come from one state. Once the run is ready (backup_ready), in §5's order:
 #   - the API, and with it every module: nothing writes the database or object storage through it.
 #     Displays fall back as ADR 0043 provides;
-#   - the audit worker, after its orderly-shutdown checkpoint. The checkpoint file's digest goes into
-#     the run's manifest, so a restore can tell which anchors reach exactly this state. (S7 runs the
+#   - the audit worker, after its orderly-shutdown checkpoint, once its sealer has sealed what the API
+#     wrote last (wait_audit_sealed). The checkpoint file's digest goes into the run's manifest, so a
+#     restore can tell which anchors reach exactly this state; that its newest checkpoint covers the
+#     audit as copied is proved before the manifest is written (quiesced_audit_covered). (S7 runs the
 #     anchors uploader once here, so the off-host anchors reach that checkpoint.);
 #   - the nightly timer: its tick takes the instance's lock without waiting, and this run holds it, so
 #     a tick does nothing until the run ends;
@@ -11317,6 +11333,14 @@ end_quiesce_watch() {
   done <"$quiesce_watch_file"
   [[ -z "$started" ]] ||
     die "a container of the installation (${started}) started while the quiesced backup copied it, so the copy may not be from one state; no manifest was written, so the run is incomplete (run ${run})."
+  # And the checkpoint file the manifest names is still the one the run read.
+  if [[ "$quiesced_checkpoints" == sha256:* ]]; then
+    [[ -f "$state_directory/audit/checkpoints.json" &&
+      "$(file_digest "$state_directory/audit/checkpoints.json")" == "$quiesced_checkpoints" ]] ||
+      die "the audit checkpoint file changed while the quiesced backup copied the installation; no manifest was written, so the run is incomplete (run ${run})."
+  elif [[ -e "$state_directory/audit/checkpoints.json" ]]; then
+    die "an audit checkpoint file appeared while the quiesced backup copied the installation; no manifest was written, so the run is incomplete (run ${run})."
+  fi
 }
 
 # quiesce_writers <run> <staging>: inside the run, after backup_ready. Dies, before or after stopping
@@ -11342,6 +11366,9 @@ quiesce_writers() {
   printf 'run=%s\nstopped=%s\nrestarting=%s\n' "$run" "${stopped[*]}" "${restarting[*]}" |
     write_file "$(quiesced_file)" 600 root:root
   for service in "${stopped[@]}"; do
+    # The audit worker's final checkpoint covers only what its sealer has sealed, and its sealer
+    # finishes the pass it is in, no more: what the API wrote last is sealed first.
+    [[ "$service" != audit ]] || wait_audit_sealed
     say "Quiesced backup ${run}: stopping $(writer_title "$service")."
     compose stop --timeout "$QUIESCE_STOP_SECONDS" "$service" >/dev/null 2>&1 ||
       die "$(writer_title "$service") could not be stopped; nothing was backed up, and what was stopped is started again."
@@ -11358,9 +11385,72 @@ quiesce_writers() {
   running="$(one_shot_running)" || die "Docker could not list the installation's one-shot services; nothing was backed up."
   [[ -z "$running" ]] ||
     die "the one-shot service ${running} started while the writers were stopped; nothing was backed up."
+  # The checkpoint file as the audit worker left it, read once: its digest goes into the manifest,
+  # and its newest checkpoint must cover the audit as the dump has it (quiesced_audit_covered).
   quiesced_checkpoints=none
-  [[ ! -f "$state_directory/audit/checkpoints.json" ]] ||
-    quiesced_checkpoints="$(file_digest "$state_directory/audit/checkpoints.json")"
+  quiesced_checkpoint=""
+  if [[ -f "$state_directory/audit/checkpoints.json" ]]; then
+    cp -- "$state_directory/audit/checkpoints.json" "$2/.checkpoints.json"
+    quiesced_checkpoints="$(file_digest "$2/.checkpoints.json")"
+    quiesced_checkpoint="$(newest_checkpoint "$2/.checkpoints.json")"
+  fi
+}
+
+# audit_state_script: the job's read-only mount of deploy/scripts/audit-state.sh.
+audit_state_script() { printf '%s/audit-state.sh:/run/backup/audit-state.sh:ro' "$scripts_directory"; }
+
+# wait_audit_sealed: before the audit worker is stopped, once the API is, until the database holds no
+# unsealed audit record; the worker's sealer seals every few seconds. Dies when the database cannot
+# say, or the records are still unsealed after QUIESCE_SEAL_SECONDS.
+readonly QUIESCE_SEAL_SECONDS=60
+wait_audit_sealed() {
+  local waited=0 line unsealed
+  while :; do
+    line="$(backup_job data --env EKKLESIA_BACKUP_PART=audit --volume "$(audit_state_script)" \
+      "$BACKUP_DATABASE_SCRIPT" 2>/dev/null |
+      sed -n 's/^audit //p' | tail -n 1)" || line=""
+    unsealed="${line%%|*}"
+    [[ "$unsealed" =~ ^[0-9]+$ ]] ||
+      die "the audit's state could not be read with the database, so nothing shows that the audit worker's final checkpoint will cover it; nothing was backed up, and what was stopped is started again."
+    ((unsealed != 0)) || return 0
+    ((waited < QUIESCE_SEAL_SECONDS)) ||
+      die "the audit worker had not sealed ${unsealed} audit record(s) ${QUIESCE_SEAL_SECONDS} s after the API stopped, so its final checkpoint could not cover them; nothing was backed up, and what was stopped is started again."
+    without_lock sleep 2
+    waited=$((waited + 2))
+  done
+}
+
+# newest_checkpoint <file>: `<seq> <link hash>` of the newest checkpoint in a checkpoint file, as Core
+# writes it (canonical JSON, checkpoints in ascending order), or nothing when it holds none.
+newest_checkpoint() {
+  { grep -o '"linkHash":"[0-9a-f]\{64\}","seq":"[1-9][0-9]*"' -- "$1" || true; } | tail -n 1 |
+    sed 's/^"linkHash":"\([0-9a-f]*\)","seq":"\([0-9]*\)"$/\2 \1/'
+}
+
+# quiesced_audit_covered <run> <audit line>: the audit worker's final checkpoint covers the audit as
+# the run's dump has it, or the run dies with no manifest (review of #143). A stop that succeeded is no
+# evidence: Compose kills a container that outlasts its timeout, and a worker that was down, or in
+# restart backoff, made no final checkpoint at all. So, from the database part's one snapshot: every
+# record is sealed, and the newest checkpoint, in the file the run read and in the database alike, is
+# at the chain's head link. A chain with no link has no checkpoint to cover it, and none may be named.
+quiesced_checkpoint=""
+quiesced_audit_covered() {
+  local run="$1" unsealed head_seq head_hash database_seq database_hash file_seq="" file_hash=""
+  local refused="no manifest was written, so the run is incomplete (run ${1})"
+  IFS='|' read -r unsealed head_seq head_hash database_seq database_hash <<<"$2"
+  [[ "$unsealed" =~ ^[0-9]+$ && "$head_seq$database_seq" =~ ^[0-9]*$ &&
+    "$head_hash$database_hash" =~ ^([0-9a-f]{64})*$ ]] ||
+    die "the audit's state could not be read with the database, so nothing shows that its final checkpoint covers what was copied; ${refused}."
+  ((unsealed == 0)) ||
+    die "${unsealed} audit record(s) were not sealed when the audit worker stopped, so no checkpoint covers them (the worker was not running, or did not finish its orderly shutdown); ${refused}."
+  read -r file_seq file_hash <<<"$quiesced_checkpoint"
+  if [[ -z "$head_seq" ]]; then
+    [[ -z "$file_seq$database_seq" ]] ||
+      die "the audit's chain holds no link, yet a checkpoint is recorded; ${refused}."
+    return 0
+  fi
+  [[ "$file_seq $file_hash" == "$head_seq $head_hash" && "$database_seq $database_hash" == "$head_seq $head_hash" ]] ||
+    die "the audit worker's final checkpoint does not cover the audit as copied: its chain ends at link ${head_seq}, the newest checkpoint in the database is at ${database_seq:-none} and in the checkpoint file at ${file_seq:-none} (the worker did not finish its orderly shutdown, or was not running); ${refused}."
 }
 
 # start_quiesced_writers: what the record names, the audit worker before the API, each waited for

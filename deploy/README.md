@@ -881,9 +881,10 @@ point will be taken this way (a later slice). Once the run is ready (the share m
 encryption, the backup service up), in this order:
 
 1. **The API stops,** and every module with it: nothing writes the database or object storage.
-2. **The audit worker stops,** after its orderly-shutdown checkpoint. The manifest names the
-   checkpoint file's digest (`auditCheckpoints`), so a restore can tell which off-host anchors reach
-   exactly this state.
+2. **The audit worker stops,** after its orderly-shutdown checkpoint. First the run waits, up to 60
+   seconds, until the worker has sealed every audit record the API wrote (its final checkpoint covers
+   only what is sealed). The manifest names the checkpoint file's digest (`auditCheckpoints`), so a
+   restore can tell which off-host anchors reach exactly this state.
 3. **No one-shot service** (`migrate`, `migrations`, `provision`) may be running, `docker compose
    run` ones included. This is checked before anything stops, and again after; if one is, nothing is
    backed up. The nightly timer's tick does nothing while the run holds the instance's lock.
@@ -891,6 +892,14 @@ encryption, the backup service up), in this order:
    `ekklesia-kind` tag and in the status file.
 5. **The audit worker, then the API, start again**, whatever became of the run, and are waited for
    until healthy. Only what was live is stopped, and only that is started.
+
+**The final checkpoint is proved, not assumed.** A stop that succeeded is no evidence of it: Compose
+kills a worker that outlasts its timeout, and a worker that was not running made none. So the
+database part also reads the audit, as the backup role, in one read-only snapshot
+(`scripts/audit-state.sh`): every record must be sealed, and the newest checkpoint, in the checkpoint
+file the run read and in the database alike, must be at the chain's newest link. The checkpoint file
+must also be unchanged when the run ends. Otherwise the run fails, no manifest is written, and the
+writers start again as they were.
 
 A writer is live when its container runs, or when its restart policy is restarting it after a crash
 (restart backoff): either is stopped, and one that was in restart backoff is started again as it
