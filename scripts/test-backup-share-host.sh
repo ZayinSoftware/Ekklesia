@@ -756,6 +756,51 @@ data snapshots --json --tag "ekklesia-run=${quiesced_run}" |
 umount -- "$work/read-only"
 pass "a quiesced backup stops the API and the audit worker, takes the run, names the audit checkpoint it was taken at, and starts the same containers again, healthy"
 
+# The fence (review of #143): a writer that starts while the run copies fails the run, however it
+# started, and no manifest is written. Here the API is started by hand as soon as the run's own export
+# of object storage starts: the writers are stopped by then, and the copy has begun.
+export_started="$work/export-started"
+: >"$export_started"
+docker events --since "$(date +%s)" --until "$(($(date +%s) + 900))" --filter type=container --filter event=start \
+  --filter label=com.docker.compose.project=ekklesia-service --filter label=com.docker.compose.service=backup-export \
+  --format '{{.ID}}' >"$export_started" 2>/dev/null &
+export_watch=$!
+(
+  for _ in $(seq 1 6000); do
+    if [[ -s "$export_started" ]]; then
+      docker start "$api_container" >/dev/null || exit 1
+      exit 0
+    fi
+    sleep 0.1
+  done
+  exit 1
+) &
+api_starter=$!
+! output="$(bash "$installer" backup --quiesced --answers "$work/service.answers" 2>&1)" ||
+  fail "a quiesced backup during whose copy the API was started succeeded: ${output}"
+wait "$api_starter" || fail "the run's export never started, or the API could not be started during the copy."
+kill "$export_watch" 2>/dev/null || true
+wait "$export_watch" 2>/dev/null || true
+fenced_run="$(sed -n 's/^run=//p' "$status_file")"
+[[ "$fenced_run" != "$quiesced_run" ]] && grep -qx 'kind=quiesced' "$status_file" && grep -qx 'result=failed' "$status_file" &&
+  grep -q '^reason=a container of the installation (api) started while the quiesced backup copied it' "$status_file" ||
+  fail "the run during whose copy the API started is not recorded as failed for it: $(cat "$status_file")"
+[[ "$(sed -n 's/^last-success=//p' "$status_file")" == "${quiesced_run} "* ]] ||
+  fail "the failed run changed the last successful one: $(cat "$status_file")"
+installer service //127.0.0.1/backups "restic_run data snapshots --json --quiet --tag ekklesia-run=${fenced_run}" 2>/dev/null |
+  jq -e 'length == 2 and all(.[]; (.tags | index("ekklesia-part=manifest")) == null)' >/dev/null ||
+  fail "the run during whose copy the API started has a manifest, or not its two parts."
+[[ "$(service_container api)" == "$api_container" && "$(service_container audit)" == "$audit_container" ]] ||
+  fail "the API and the audit worker are not the same containers, running, after the fenced run."
+for _ in $(seq 1 24); do
+  [[ "$(docker inspect --format '{{.State.Health.Status}}' "$api_container" "$audit_container")" == $'healthy\nhealthy' ]] && break
+  sleep 5
+done
+[[ "$(docker inspect --format '{{.State.Health.Status}}' "$api_container" "$audit_container")" == $'healthy\nhealthy' ]] ||
+  fail "the API and the audit worker are not healthy after the fenced run."
+[[ ! -e "$work/ekklesia-backup-share/service/quiesced" ]] || fail "the fenced run's record of what was stopped remains."
+pass "a writer started while a quiesced backup copies fails the run, which writes no manifest and starts the writers again"
+
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do
   installer "$instance" //127.0.0.1/backups 'remove_backup_service && remove_backup_mount "$(recorded_backup unit)"' >/dev/null 2>&1 ||

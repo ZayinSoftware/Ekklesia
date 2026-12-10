@@ -890,7 +890,23 @@ encryption, the backup service up), in this order:
 4. **The run**, as any other, with its kind `quiesced` in the manifest, in each snapshot's
    `ekklesia-kind` tag and in the status file.
 5. **The audit worker, then the API, start again**, whatever became of the run, and are waited for
-   until healthy. Only what was running is stopped, and only that is started.
+   until healthy. Only what was live is stopped, and only that is started.
+
+A writer is live when its container runs, or when its restart policy is restarting it after a crash
+(restart backoff): either is stopped, and one that was in restart backoff is started again as it
+was, without waiting for it to become healthy, which it was not before. A paused writer is not
+stopped: the run refuses, before anything stops, until it is unpaused or stopped.
+
+**The fence.** From the moment every writer is stopped until the manifest is written, the run
+follows Docker's events for the installation's containers. If any starts, restarts or is unpaused,
+however briefly (a `docker compose run` or `up`, a `docker start`, a restart policy), the copy may
+not be from one state: the run fails, no manifest is written, so it is incomplete, and the writers
+start again. The run's own export of object storage, which reads through the backup's read-only
+identity, is the one exception. The run fails the same way if Docker's events could not be followed
+for the whole run. Other installer commands wait for the instance's lock. What the installer cannot
+see is the operator's boundary: **during a quiesced backup, run nothing inside the installation's
+running containers** (`docker exec`, `docker compose exec`, for example `psql` in PostgreSQL's), and
+connect nothing to PostgreSQL or object storage with the installation's credentials.
 
 PostgreSQL and object storage stay up throughout. What was stopped is recorded in
 `<STATE_ROOT>/<instance>/quiesced` before anything stops. If the run itself is killed, the next tick
