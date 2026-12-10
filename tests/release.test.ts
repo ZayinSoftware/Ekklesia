@@ -6,7 +6,7 @@ import {
   AUTHORIZATION_PREDICATE_TYPE,
   AuthorizationError,
 } from "../deploy/scripts/release-authorization.mjs";
-import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
+import { PUBLIC_PACKAGES, tarballName } from "../scripts/package-release.ts";
 import {
   type Actors,
   AUTHORIZATION_BUNDLE,
@@ -98,6 +98,7 @@ import {
   repositoryRoot,
   runGit,
   type SeededRepository,
+  StandInRegistry,
   seedRepository,
   standInBundle,
   standInVerifier,
@@ -776,6 +777,7 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
     deprecated: more.deprecated ?? {},
     distTags: more.distTags ?? {},
     integrity: {},
+    tarballs: {},
     versions,
   });
   const finishes: Finishing = { problems: [], undecided: false };
@@ -939,6 +941,93 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
     ).toEqual([expect.stringMatching(/earlier-releases\.txt lists it as released/u)]);
   });
 
+  it("lets an unavailable record stand beside the published release it names, and only that (ADR 0118)", () => {
+    const traced = { branches: ["0.2.11"], tags: ["0.2.10", "0.2.11"] };
+    const unavailable = {
+      date: "2026-12-10",
+      manifestSha256: "a".repeat(64),
+      reason: "published before finalize",
+      resolution: "unavailable" as const,
+      version: "0.2.11",
+    };
+    const early = release("v0.2.11", { id: 4821 });
+    const notFinishing = new Map([["0.2.11", refused("it does not carry one bundle")]]);
+    // Named, and an installer refuses it: the record stands and the version is resolved.
+    expect(
+      releaseStates(
+        facts({
+          ...traced,
+          finishing: notFinishing,
+          records: [{ ...unavailable, releaseId: 4821 }],
+          releases: [early],
+        }),
+      ),
+    ).toMatchObject({ finished: [], problems: [], unresolved: [] });
+    // Not named: looked at first.
+    expect(
+      releaseStates(
+        facts({ ...traced, finishing: notFinishing, records: [unavailable], releases: [early] }),
+      ).problems,
+    ).toEqual([
+      expect.stringMatching(
+        /a published release names v0\.2\.11 \(release 4821\), and the record does not name it/u,
+      ),
+    ]);
+    // A second published release of the tag is another release nobody looked at.
+    expect(
+      releaseStates(
+        facts({
+          ...traced,
+          finishing: notFinishing,
+          records: [{ ...unavailable, releaseId: 4821 }],
+          releases: [early, release("v0.2.11", { id: 4822, immutable: false })],
+        }),
+      ).problems,
+    ).toEqual([expect.stringMatching(/\(release 4822\), and the record does not name it/u)]);
+    // Named, but whether it finishes the version could not be checked: refused until it can be.
+    for (const finishing of [
+      new Map([["0.2.11", unread("its bundle could not be downloaded as anyone downloads it")]]),
+      new Map<string, Finishing>(),
+    ]) {
+      expect(
+        releaseStates(
+          facts({
+            ...traced,
+            finishing,
+            records: [{ ...unavailable, releaseId: 4821 }],
+            releases: [early],
+          }),
+        ).problems,
+      ).toEqual([
+        expect.stringMatching(
+          /records 0\.2\.11 as unavailable, but whether its published release finishes it could not be checked/u,
+        ),
+      ]);
+    }
+    // Named, and it finishes the version: a finished release is never recorded.
+    expect(
+      releaseStates(
+        facts({ ...traced, records: [{ ...unavailable, releaseId: 4821 }], releases: [early] }),
+      ).problems,
+    ).toEqual([expect.stringMatching(/its release is finished: an installer accepts it/u)]);
+    // A release ID no published release of the tag has: a draft, another tag's, or none at all.
+    for (const releases of [
+      [],
+      [release("v0.2.11", { draft: true, id: 4821, immutable: false })],
+      [release("v0.2.12", { id: 4821 })],
+    ]) {
+      expect(
+        releaseStates(
+          facts({ ...traced, records: [{ ...unavailable, releaseId: 4821 }], releases }),
+        ).problems,
+      ).toEqual([
+        expect.stringMatching(
+          /records 0\.2\.11 as unavailable and names release 4821, but no published release of v0\.2\.11 has that ID/u,
+        ),
+      ]);
+    }
+  });
+
   it("reads the maintainer's record, and refuses one it cannot read", () => {
     expect(
       unfinishedReleasesFromFile(
@@ -991,10 +1080,48 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
     ]);
     expect(problems).toEqual([
       expect.stringMatching(
-        /"0\.2\.13 unavailable 2026-12-06 its release was deleted", which is not "<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>"/u,
+        /"0\.2\.13 unavailable 2026-12-06 its release was deleted", which is not "<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> \[release:<id>\] <reason>"/u,
       ),
       expect.stringMatching(/"0\.2\.14 unavailable/u),
     ]);
+  });
+
+  it("reads the published release an unavailable record names, and refuses a mistyped one (ADR 0118)", () => {
+    const digest = "a".repeat(64);
+    const { problems, records } = unfinishedReleasesFromFile(
+      [
+        `0.2.11 unavailable 2026-12-10 sha256:${digest} release:4821 published before finalize`,
+        `0.2.12 unavailable 2026-12-10 sha256:${digest} release:0 published before finalize`,
+        `0.2.13 unavailable 2026-12-10 sha256:${digest} release:12ab published before finalize`,
+        `0.2.14 unavailable 2026-12-10 sha256:${digest} release:${"9".repeat(16)} too long`,
+        `0.2.15 unavailable 2026-12-10 sha256:${digest} release: x`,
+        "0.2.16 abandoned 2026-12-10 release:4821 an abandoned record names none",
+        "",
+      ].join("\n"),
+    );
+    expect(records).toEqual([
+      {
+        date: "2026-12-10",
+        manifestSha256: digest,
+        reason: "published before finalize",
+        releaseId: 4821,
+        resolution: "unavailable",
+        version: "0.2.11",
+      },
+    ]);
+    expect(problems.pop()).toMatch(
+      /"0\.2\.16 abandoned .*", which names a release: only an "unavailable" record names one/u,
+    );
+    expect(problems).toEqual(
+      ["0.2.12", "0.2.13", "0.2.14", "0.2.15"].map((version) =>
+        expect.stringMatching(
+          new RegExp(
+            `"${version.replaceAll(".", "\\.")} .*", whose release:<id> is not a GitHub release ID\\.$`,
+            "u",
+          ),
+        ),
+      ),
+    );
   });
 
   it("refuses every plan while main records a version unavailable without its authorization, so a deleted release never lets one through", async () => {
@@ -1613,15 +1740,26 @@ function evidence(state: ReleaseState, staged: readonly string[]): Buffer {
 
 /** What npm holds once the maintainer approved the train and `promote` ran: by default, a release
  * on `latest`, or a pre-release on `next` with npm's placeholder keeping `latest` (ADR 0108 §7). */
+/**
+ * Publish one of the train's packages to the stand-in npm as npm serves it: the sealed tarball, the
+ * bytes every authorization of the version names, under the integrity the manifest states.
+ */
+async function publishPackage(prepared: Prepared, name: string, tags: Record<string, string>) {
+  const entry = prepared.manifest.packages.find((candidate) => candidate.name === name);
+  if (entry === undefined) throw new Error(`${name} is not in the train`);
+  const bytes = await readFile(
+    path.join(prepared.out, prepared.state.trainDirectory, tarballName(entry.name, entry.version)),
+  );
+  bench.registry.publish(entry.name, entry.version, entry.integrity, tags, bytes);
+}
+
 async function publishTrain(
   prepared: Prepared,
   tags: Record<string, string> = prepared.state.prerelease
     ? { latest: "0.0.0-stage", next: prepared.state.version }
     : { latest: prepared.state.version },
 ) {
-  for (const entry of prepared.manifest.packages) {
-    bench.registry.publish(entry.name, entry.version, entry.integrity, tags);
-  }
+  for (const entry of prepared.manifest.packages) await publishPackage(prepared, entry.name, tags);
   const records = await mkdtemp(path.join(root, "records-"));
   const publication = path.join(records, PUBLICATION_RECORD);
   const promotion = path.join(records, PROMOTION_RECORD);
@@ -3219,6 +3357,170 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(kept).not.toContain("attestation store");
   });
 
+  /** What a writer can do with any draft (ADR 0108 §17): publish it, or delete it. */
+  const writer = async (method: "PATCH" | "DELETE") => {
+    const [draft] = draftsFor("v0.2.11");
+    const response = await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/${draft?.id}`, {
+      ...(method === "PATCH" ? { body: JSON.stringify({ draft: false }) } : {}),
+      headers: { Authorization: `Bearer ${bench.admin}`, "Content-Type": "application/json" },
+      method,
+    });
+    expect(response.status).toBe(method === "PATCH" ? 200 : 204);
+    return draft?.id as number;
+  };
+  /**
+   * 0.2.11 signed by `authorize`, whose run then stopped before `finalize` kept or attached
+   * anything. All nine packages are public, as `authorize` requires, and each is deprecated with
+   * only the staging tag naming it, so a `withdrawn` record of it would otherwise hold. What
+   * `actions/attest` stored is `store`.
+   */
+  async function authorizedOnNpm() {
+    const prepared = await prepare();
+    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, []));
+    const records = await publishTrain(prepared, { "ekklesia-staging": "0.2.11" });
+    const authorized = await authorize(prepared, records);
+    for (const entry of prepared.manifest.packages) {
+      const published = bench.registry.packages.get(entry.name) as {
+        deprecated?: Record<string, string>;
+      };
+      published.deprecated = {
+        "0.2.11": "withdrawn: v0.2.11 was not completed; use a later release",
+      };
+    }
+    return { prepared, store: () => storeAttestation(authorized.bundle.bytes) };
+  }
+  const RECORD_UNAVAILABLE =
+    /records 0\.2\.11 as withdrawn, but v0\.2\.11 has a release authorization, so it is never abandoned or withdrawn\. Record it "unavailable" instead/u;
+  const FIRST = PUBLIC_PACKAGES[0]?.name as string;
+  const FROM_NPM = `GitHub's attestation store holds one for ${FIRST}@0.2.11 as npm serves it.`;
+
+  it("finds the authorization of a version whose draft a writer published early, by its packages on npm (#191)", async () => {
+    const { store } = await authorizedOnNpm();
+    // Published before finalize attached the authorization: the release lists no bundle, and no
+    // draft is left whose files the store could be looked up by.
+    await writer("PATCH");
+    expect(draftsFor("v0.2.11")).toEqual([]);
+    const main = await recordOnMain("0.2.11 withdrawn 2026-12-10 a writer published its draft\n");
+    // Before actions/attest stored anything, nothing holds an authorization, and the record stands.
+    const following = await prepare({ sha: main, version: "0.2.12" });
+    await store();
+    // plan refuses the record, which would otherwise resolve the version and let 0.2.12 start.
+    const planned = await refusal(planRelease(env(), input({ sha: main, version: "0.2.12" })));
+    expect(planned).toMatch(RECORD_UNAVAILABLE);
+    expect(planned).toContain(FROM_NPM);
+    expect(planned).not.toContain("a file on the draft release");
+    // record, for the next version, refuses it the same way.
+    const recorded = await refusal(
+      recordRelease(appEnv(), following.state, following.out, { actors: ACTORS }),
+    );
+    expect(recorded).toMatch(RECORD_UNAVAILABLE);
+    expect(recorded).toContain(FROM_NPM);
+    // So does abandon.
+    const abandoning = await abandoned();
+    expect(abandoning).toMatch(NEVER_ABANDONED);
+    expect(abandoning).toContain(FROM_NPM);
+  });
+
+  it("never takes a release listing that lost the authorized files for proof that nothing was authorized (#191)", async () => {
+    const { store } = await authorizedOnNpm();
+    // A writer deleted the draft: no release of the tag is left, and nothing was kept.
+    await writer("DELETE");
+    expect(repositoryState().releases.filter((entry) => entry.tagName === "v0.2.11")).toEqual([]);
+    const main = await recordOnMain("0.2.11 withdrawn 2026-12-10 its draft was deleted\n");
+    const next = input({ sha: main, version: "0.2.12" });
+    // Where the store holds nothing for the version, the record resolves it.
+    await expect(planRelease(env(), next)).resolves.toMatchObject({ version: "0.2.12" });
+    // Where it holds the authorization, npm's packages find it, though no release lists a file.
+    await store();
+    const planned = await refusal(planRelease(env(), next));
+    expect(planned).toMatch(RECORD_UNAVAILABLE);
+    expect(planned).toContain(FROM_NPM);
+  });
+
+  it("refuses a withdrawn record while the package npm serves cannot be read or is not what npm's integrity names (#191)", async () => {
+    await authorizedOnNpm();
+    await writer("DELETE");
+    const main = await recordOnMain("0.2.11 withdrawn 2026-12-10 its draft was deleted\n");
+    const next = input({ sha: main, version: "0.2.12" });
+    await expect(planRelease(env(), next)).resolves.toMatchObject({ version: "0.2.12" });
+    const unchecked =
+      /records 0\.2\.11 as withdrawn, but whether v0\.2\.11 has a release authorization could not be checked, so the record resolves nothing/u;
+    const because = (why: string) =>
+      `${why}, so whether v0.2.11 has a release authorization cannot be checked.`;
+    // npm cannot serve it.
+    bench.registry.failPaths[StandInRegistry.TARBALLS] = 500;
+    const unreadable = await refusal(planRelease(env(), next));
+    expect(unreadable).toMatch(unchecked);
+    expect(unreadable).toContain(because(`${FIRST}@0.2.11 could not be downloaded from npm`));
+    delete bench.registry.failPaths[StandInRegistry.TARBALLS];
+    // npm serves other bytes than its integrity names.
+    const sealed = bench.registry.tarballs.get(`${FIRST}@0.2.11`) as Uint8Array;
+    bench.registry.tarballs.set(`${FIRST}@0.2.11`, new Uint8Array([1, 2, 3]));
+    const mismatched = await refusal(planRelease(env(), next));
+    expect(mismatched).toMatch(unchecked);
+    expect(mismatched).toContain(
+      because(`${FIRST}@0.2.11 as npm serves it is not the package npm's integrity names`),
+    );
+    // npm names no tarball for it.
+    bench.registry.tarballs.delete(`${FIRST}@0.2.11`);
+    expect(await refusal(planRelease(env(), next))).toContain(
+      because(`npm names no tarball of ${FIRST}@0.2.11 on its registry`),
+    );
+    // Served again as npm sealed it, the record resolves the version.
+    bench.registry.tarballs.set(`${FIRST}@0.2.11`, sealed);
+    await expect(planRelease(env(), next)).resolves.toMatchObject({ version: "0.2.12" });
+  });
+
+  it("lets the next version start once an early-published authorized version is recorded unavailable, naming its release (#191)", async () => {
+    const { bundle, main, prepared, sealed } = await recordedUnavailable(
+      (digest) => `0.2.11 unavailable 2026-12-10 sha256:${digest} a writer published its draft\n`,
+    );
+    const id = await writer("PATCH");
+    const before = repositoryState().releases.find((entry) => entry.tagName === "v0.2.11");
+    expect(before).toMatchObject({ draft: false, immutable: true });
+    // Not named: the maintainer has not said they looked at it.
+    expect(
+      await refusal(planRelease(env(verifying), input({ sha: main, version: "0.2.12" }))),
+    ).toMatch(
+      new RegExp(
+        `a published release names v0\\.2\\.11 \\(release ${id}\\), and the record does not name it\\. No release run made it: look at it before running again`,
+        "u",
+      ),
+    );
+    // Named: the record stands, the next version starts, and nothing touches the early release.
+    const digest = prepared.state.releaseManifest.sha256;
+    const files = {
+      [recordedAuthorizationPath("0.2.11")]: bundle.bytes,
+      [recordedManifestPath("0.2.11")]: sealed,
+    };
+    const named = await recordOnMain(
+      `0.2.11 unavailable 2026-12-10 sha256:${digest} release:${id} a writer published its draft\n`,
+      files,
+    );
+    await expect(
+      planRelease(env(verifying), input({ sha: named, version: "0.2.12" })),
+    ).resolves.toMatchObject({ version: "0.2.12" });
+    expect(repositoryState().releases.find((entry) => entry.tagName === "v0.2.11")).toEqual(before);
+    // An ID that is not the early release's names nothing anyone looked at.
+    const wrong = await recordOnMain(
+      `0.2.11 unavailable 2026-12-10 sha256:${digest} release:${id + 1000} a writer published its draft\n`,
+      files,
+    );
+    const refused = await refusal(
+      planRelease(env(verifying), input({ sha: wrong, version: "0.2.12" })),
+    );
+    expect(refused).toMatch(
+      new RegExp(
+        `names release ${id + 1000}, but no published release of v0\\.2\\.11 has that ID`,
+        "u",
+      ),
+    );
+    expect(refused).toMatch(
+      new RegExp(`\\(release ${id}\\), and the record does not name it`, "u"),
+    );
+  });
+
   it("takes a handed-on authorization only for the release manifest prepare sealed", async () => {
     const prepared = await prepare();
     const records = await publishTrain(prepared);
@@ -3711,7 +4013,7 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
       }).problems,
     ).toEqual([
       expect.stringMatching(
-        /records 0\.2\.11 as unavailable, but a published release names v0\.2\.11\. No release run made it: look at it/u,
+        /records 0\.2\.11 as unavailable, but a published release names v0\.2\.11 \(release 1\), and the record does not name it\. No release run made it: look at it before running again\..* name it in the record as release:1 /u,
       ),
     ]);
   });
@@ -3831,9 +4133,7 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
   it("withdraws a partly public version only once its public packages are deprecated", async () => {
     const prepared = await prepare();
     await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
-    bench.registry.publish("@ekklesia/ui", "0.2.11", "sha512-x", {
-      "ekklesia-staging": "0.2.11",
-    });
+    await publishPackage(prepared, "@ekklesia/ui", { "ekklesia-staging": "0.2.11" });
     await recordOnMain("0.2.11 abandoned 2026-12-05 invalid provenance\n");
     expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
       /as abandoned, but @ekklesia\/ui has it on npm/u,

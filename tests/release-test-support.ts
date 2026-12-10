@@ -129,7 +129,10 @@ export const CI_CHECKS = [
 export const PINNED_IMAGE =
   "postgres:18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
 
-/** npm's public registry, reduced to what the release reads: packuments, anonymously. */
+/**
+ * npm's public registry, reduced to what the release reads: packuments and the tarballs they name,
+ * anonymously.
+ */
 export class StandInRegistry {
   readonly packages = new Map<
     string,
@@ -140,6 +143,8 @@ export class StandInRegistry {
       deprecated?: Record<string, string>;
     }
   >();
+  /** Each published version's tarball, as `<name>@<version>`, for the versions given one. */
+  readonly tarballs = new Map<string, Uint8Array>();
   readonly requests: string[] = [];
   /** Answer requests whose path starts with a key with that status. */
   failPaths: Record<string, number> = {};
@@ -159,7 +164,16 @@ export class StandInRegistry {
       }
       // A credential has no business here: the release reads the public registry anonymously.
       if (request.headers.authorization !== undefined) return send(401, { error: "credential" });
-      const found = this.packages.get(decodeURIComponent(pathname.slice(1)));
+      if (pathname.startsWith(StandInRegistry.TARBALLS)) {
+        const bytes = this.tarballs.get(
+          decodeURIComponent(pathname.slice(StandInRegistry.TARBALLS.length)),
+        );
+        if (bytes === undefined) return send(404, { error: "not found" });
+        response.writeHead(200, { "Content-Type": "application/octet-stream" });
+        return response.end(Buffer.from(bytes));
+      }
+      const name = decodeURIComponent(pathname.slice(1));
+      const found = this.packages.get(name);
       if (found === undefined || Object.keys(found.versions).length === 0) {
         return send(404, { error: "not found" });
       }
@@ -169,7 +183,14 @@ export class StandInRegistry {
           Object.entries(found.versions).map(([version, integrity]) => [
             version,
             {
-              dist: { integrity },
+              dist: {
+                integrity,
+                ...(this.tarballs.has(`${name}@${version}`)
+                  ? {
+                      tarball: `${this.url}${StandInRegistry.TARBALLS.slice(1)}${encodeURIComponent(`${name}@${version}`)}`,
+                    }
+                  : {}),
+              },
               ...(found.deprecated?.[version] === undefined
                 ? {}
                 : { deprecated: found.deprecated[version] }),
@@ -188,21 +209,30 @@ export class StandInRegistry {
     );
   }
 
-  /** Publishes `version` of `name` with `integrity`, setting the dist-tags it is given. */
+  /** Where tarballs are served from: never a package's packument. */
+  static readonly TARBALLS = "/-/tarball/";
+
+  /**
+   * Publishes `version` of `name` with `integrity`, setting the dist-tags it is given, and serves
+   * `tarball` as its bytes when there is one.
+   */
   publish(
     name: string,
     version: string,
     integrity: string,
     tags: Readonly<Record<string, string>> = {},
+    tarball?: Uint8Array,
   ): void {
     const entry = this.packages.get(name) ?? { distTags: {}, versions: {} };
     entry.versions[version] = integrity;
+    if (tarball !== undefined) this.tarballs.set(`${name}@${version}`, tarball);
     Object.assign(entry.distTags, tags);
     this.packages.set(name, entry);
   }
 
   reset(): void {
     this.packages.clear();
+    this.tarballs.clear();
     this.requests.length = 0;
     this.failPaths = {};
   }
