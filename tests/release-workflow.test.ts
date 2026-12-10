@@ -757,10 +757,23 @@ describe("the order that keeps a release consistent", () => {
       (entry) => entry.name === "Publish the release and verify it",
     ) as Step;
     expect(publish.run).toContain("--promotion-record promotion-record.json");
-    expect(
-      finalize.steps.find((entry) => entry.name === "Keep the authorization beyond Write's reach")
-        ?.run,
-    ).toMatch(/^node scripts\/release\.ts authorization keep /u);
+    const keep = finalize.steps.find(
+      (entry) => entry.name === "Keep the authorization beyond Write's reach",
+    ) as Step;
+    expect(keep.run).toMatch(/^node scripts\/release\.ts authorization keep /u);
+    // The rulesets as a repository administrator verified them: the App's token is not shown who
+    // may bypass a ruleset (issue #179). The workflow never verifies them itself.
+    expect(keep.env?.RELEASE_AUTHORIZATION_RULESETS).toBe(
+      "${{ vars.EKKLESIA_RELEASE_AUTHORIZATION_RULESETS }}",
+    );
+    for (const [name, job] of Object.entries((await workflow()).jobs) as [string, Job][]) {
+      for (const step of job.steps) {
+        expect(step.run ?? "", step.name).not.toMatch(/release\.ts rulesets/u);
+        if (name !== "finalize" || step.name !== keep.name) {
+          expect(step.env?.RELEASE_AUTHORIZATION_RULESETS, step.name).toBeUndefined();
+        }
+      }
+    }
   });
 
   it("keeps the staging evidence in the draft whatever staging or waiting did, never after a cancel", async () => {

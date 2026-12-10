@@ -166,6 +166,11 @@ export interface ReleaseEnvironment extends GitHubEnvironment {
    * never sets it: every run verifies with the pinned verifier (ADR 0108 §18, §20).
    */
   readonly authorizationVerifier?: AuthorizationVerifier;
+  /**
+   * The `release` environment's EKKLESIA_RELEASE_AUTHORIZATION_RULESETS: the rulesets that protect
+   * the kept copy, as a repository administrator verified them with `release.ts rulesets` (§20).
+   */
+  readonly authorizationRulesets?: string;
 }
 
 /** What the pinned verifier reports of a release authorization it verified. */
@@ -2949,53 +2954,240 @@ export function authorizationDecision(
   return { from: reuse, kind: "reuse" };
 }
 
+/** The `release` environment's variable that holds the record `release.ts rulesets` prints. */
+export const VERIFIED_RULESETS_SETTING = "EKKLESIA_RELEASE_AUTHORIZATION_RULESETS";
+
+const VERIFY_RULESETS = `A repository administrator verifies them with \`node scripts/release.ts rulesets\` and sets the release environment's variable ${VERIFIED_RULESETS_SETTING} to what it prints: see docs/development/releases.md, "Verifying the rulesets".`;
+
+/** The rules that keep the copy, and what each stops. */
+const KEPT_COPY_RULES = [
+  ["creation", "creating"],
+  ["update", "moving"],
+  ["deletion", "deleting"],
+] as const;
+
+type KeptCopyRule = (typeof KEPT_COPY_RULES)[number][0];
+
+const KEPT_COPY_RULE_TYPES: ReadonlySet<string> = new Set(KEPT_COPY_RULES.map(([type]) => type));
+
+const isKeptCopyRule = (value: unknown): value is KeptCopyRule =>
+  typeof value === "string" && KEPT_COPY_RULE_TYPES.has(value);
+
+/** A ruleset as a repository administrator verified it: the rules it holds, and its last change. */
+export interface VerifiedRuleset {
+  readonly id: number;
+  /** GitHub's `updated_at` when it was verified. Any change to the ruleset moves it on. */
+  readonly updatedAt: string;
+  readonly holds: readonly KeptCopyRule[];
+}
+
+/** A ruleset as GitHub shows it to this credential: `bypass_actors` only to an administrator. */
+interface RulesetView {
+  readonly name?: unknown;
+  readonly bypass_actors?: unknown;
+  readonly current_user_can_bypass?: unknown;
+  readonly updated_at?: unknown;
+}
+
+/** The rules GitHub applies to a branch, each naming its ruleset; undefined when unreadable. */
+async function branchRules(
+  environment: GitHubEnvironment,
+  ref: string,
+): Promise<{ readonly type?: unknown; readonly ruleset_id?: unknown }[] | undefined> {
+  try {
+    const rules = await api<unknown>(
+      environment,
+      "GET",
+      `/rules/branches/${ref.slice("refs/heads/".length)}`,
+    );
+    if (rules === undefined) return [];
+    return Array.isArray(rules) ? rules.filter(isRecord) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function rulesetView(
+  environment: GitHubEnvironment,
+  id: number,
+): Promise<RulesetView | undefined> {
+  const ruleset = await api<unknown>(environment, "GET", `/rulesets/${id}`).catch(() => undefined);
+  return isRecord(ruleset) ? ruleset : undefined;
+}
+
+const rulesetName = (id: number, ruleset: RulesetView) =>
+  typeof ruleset.name === "string" && ruleset.name !== ""
+    ? `Ruleset ${id} ("${ruleset.name}")`
+    : `Ruleset ${id}`;
+
 /**
- * Whether the version's kept copy is protected as §20 requires: a rule stops anyone without bypass
- * creating it, and rules that this credential, the release App's own, cannot bypass stop it being
- * updated or deleted. GitHub answers for the caller whether it can bypass a ruleset; an answer that
- * can't be read is a refusal. That only the App can create it is proved by creating it.
+ * `release.ts rulesets`, run by a repository administrator: only a credential that may edit a
+ * ruleset is shown who may bypass it, and the release App's is not (issue #179). Reads the rulesets
+ * that protect `release-authorization/v*` and returns the record `authorization keep` trusts: each
+ * ruleset whose creation rule only the release App may bypass, or whose update and deletion rules
+ * nobody may bypass, with the time GitHub last changed it. Problems instead when they do not protect
+ * the kept copy as §20 needs.
+ */
+export async function verifyAuthorizationRulesets(
+  environment: GitHubEnvironment,
+  appId: number | undefined,
+): Promise<{ readonly record: VerifiedRuleset[]; readonly problems: string[] }> {
+  if (appId === undefined) {
+    return { problems: ["RELEASE_APP_ID must be the release App's numeric ID."], record: [] };
+  }
+  const pattern = authorizationRef("*");
+  const rules = await branchRules(environment, authorizationRef("0.0.0"));
+  if (rules === undefined) {
+    return { problems: [`The rules that protect ${pattern} could not be read.`], record: [] };
+  }
+  const record: VerifiedRuleset[] = [];
+  const problems: string[] = [];
+  for (const id of new Set(rules.map((rule) => rule.ruleset_id))) {
+    if (typeof id !== "number" || !Number.isSafeInteger(id)) continue;
+    const restricts = KEPT_COPY_RULES.map(([type]) => type).filter((type) =>
+      rules.some((rule) => rule.ruleset_id === id && rule.type === type),
+    );
+    if (restricts.length === 0) continue;
+    const ruleset = await rulesetView(environment, id);
+    if (ruleset === undefined) {
+      problems.push(`Ruleset ${id}, which protects ${pattern}, could not be read.`);
+      continue;
+    }
+    const bypass = ruleset.bypass_actors;
+    if (!Array.isArray(bypass)) {
+      problems.push(
+        `This credential is not shown who may bypass ${rulesetName(id, ruleset)}: run this with a repository administrator's.`,
+      );
+      continue;
+    }
+    if (typeof ruleset.updated_at !== "string" || ruleset.updated_at === "") {
+      problems.push(`GitHub does not say when ${rulesetName(id, ruleset)} last changed.`);
+      continue;
+    }
+    const onlyTheApp =
+      bypass.length === 1 &&
+      isRecord(bypass[0]) &&
+      bypass[0].actor_type === "Integration" &&
+      bypass[0].actor_id === appId;
+    const holds = restricts.filter((type) =>
+      type === "creation" ? onlyTheApp : bypass.length === 0,
+    );
+    if (holds.length > 0) record.push({ holds, id, updatedAt: ruleset.updated_at });
+  }
+  const held = new Set(record.flatMap((entry) => entry.holds));
+  if (!held.has("creation")) {
+    problems.push(
+      `No ruleset stops anyone but the release App creating ${pattern}: one restricting creation, with the release App as its only bypass actor, is needed.`,
+    );
+  }
+  for (const [type, what] of KEPT_COPY_RULES.slice(1)) {
+    if (!held.has(type)) {
+      problems.push(`No ruleset that nobody may bypass stops anyone ${what} ${pattern}.`);
+    }
+  }
+  return { problems, record };
+}
+
+/**
+ * The record `release.ts rulesets` printed, as the release environment holds it: undefined unless
+ * it is exactly that, a list of rulesets each with its ID, its last change and the rules it holds.
+ */
+export function verifiedRulesetsFrom(
+  text: string,
+): ReadonlyMap<number, VerifiedRuleset> | undefined {
+  let listed: unknown;
+  try {
+    listed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(listed) || listed.length === 0) return undefined;
+  const record = new Map<number, VerifiedRuleset>();
+  for (const entry of listed) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.id !== "number" ||
+      !Number.isSafeInteger(entry.id) ||
+      entry.id <= 0 ||
+      record.has(entry.id) ||
+      typeof entry.updatedAt !== "string" ||
+      entry.updatedAt === "" ||
+      !Array.isArray(entry.holds) ||
+      entry.holds.length === 0 ||
+      !entry.holds.every(isKeptCopyRule)
+    ) {
+      return undefined;
+    }
+    record.set(entry.id, { holds: entry.holds, id: entry.id, updatedAt: entry.updatedAt });
+  }
+  return record;
+}
+
+/**
+ * Whether the version's kept copy is protected as §20 requires, before anything is kept: rulesets a
+ * repository administrator verified stop anyone but the release App creating it and stop anyone
+ * moving or deleting it, and none of them has changed since. Only an administrator is shown who may
+ * bypass a ruleset, so this trusts what the administrator verified for as long as GitHub says the
+ * ruleset has not changed; the release App's own credential is also shown that it cannot bypass the
+ * rules that stop the copy moving or being deleted. Whatever cannot be read is a refusal.
  */
 export async function keptCopyRuleProblems(
   environment: ReleaseEnvironment,
   version: string,
 ): Promise<string[]> {
   const ref = authorizationRef(version);
-  let rules: { type?: unknown; ruleset_id?: unknown }[];
-  try {
-    rules =
-      (await api<{ type?: unknown; ruleset_id?: unknown }[]>(
-        environment,
-        "GET",
-        `/rules/branches/${ref.slice("refs/heads/".length)}`,
-      )) ?? [];
-  } catch {
-    return [`The rules that protect ${ref} could not be read.`];
+  const setting = environment.authorizationRulesets?.trim() ?? "";
+  if (setting === "") {
+    return [
+      `No repository administrator has verified the rulesets that protect ${ref}. ${VERIFY_RULESETS}`,
+    ];
   }
-  const problems: string[] = [];
-  if (!rules.some((rule) => rule.type === "creation")) {
-    problems.push(`No rule stops anyone but the release App creating ${ref}.`);
+  const record = verifiedRulesetsFrom(setting);
+  if (record === undefined) {
+    return [
+      `The release environment's variable ${VERIFIED_RULESETS_SETTING} is not the record \`release.ts rulesets\` prints. ${VERIFY_RULESETS}`,
+    ];
   }
-  for (const [type, what] of [
-    ["update", "moving"],
-    ["deletion", "deleting"],
-  ] as const) {
-    let holds = false;
-    for (const rule of rules.filter((entry) => entry.type === type)) {
-      if (typeof rule.ruleset_id !== "number") continue;
-      const ruleset = await api<{ current_user_can_bypass?: unknown }>(
-        environment,
-        "GET",
-        `/rulesets/${rule.ruleset_id}`,
-      ).catch(() => undefined);
-      if (ruleset?.current_user_can_bypass === "never") holds = true;
+  const rules = await branchRules(environment, ref);
+  if (rules === undefined) return [`The rules that protect ${ref} could not be read.`];
+  const views = new Map<number, RulesetView | undefined>();
+  const unreadable = new Set<string>();
+  const changed = new Set<string>();
+  const held = new Set<KeptCopyRule>();
+  for (const rule of rules) {
+    const entry = typeof rule.ruleset_id === "number" ? record.get(rule.ruleset_id) : undefined;
+    if (entry === undefined || !isKeptCopyRule(rule.type) || !entry.holds.includes(rule.type)) {
+      continue;
     }
-    if (!holds) {
+    if (!views.has(entry.id)) views.set(entry.id, await rulesetView(environment, entry.id));
+    const ruleset = views.get(entry.id);
+    if (ruleset === undefined) {
+      unreadable.add(`Ruleset ${entry.id}, which protects ${ref}, could not be read.`);
+      continue;
+    }
+    if (ruleset.updated_at !== entry.updatedAt) {
+      changed.add(
+        `${rulesetName(entry.id, ruleset)} changed after a repository administrator verified it.`,
+      );
+      continue;
+    }
+    if (rule.type !== "creation" && ruleset.current_user_can_bypass !== "never") continue;
+    held.add(rule.type);
+  }
+  const problems = [...unreadable, ...changed];
+  if (!held.has("creation")) {
+    problems.push(
+      `No verified ruleset stops anyone but the release App creating ${ref} (ADR 0108 §20).`,
+    );
+  }
+  for (const [type, what] of KEPT_COPY_RULES.slice(1)) {
+    if (!held.has(type)) {
       problems.push(
-        `No rule that the release App cannot bypass stops anyone ${what} ${ref} (ADR 0108 §20).`,
+        `No verified ruleset that nobody, the release App included, may bypass stops anyone ${what} ${ref} (ADR 0108 §20).`,
       );
     }
   }
-  return problems;
+  return problems.length === 0 ? [] : [...problems, VERIFY_RULESETS];
 }
 
 /** Every file the kept copy holds: the bundle, and each file it authorizes. */
@@ -3644,7 +3836,8 @@ function flagEnabled(value: string | undefined, fallback: boolean): boolean {
 
 const variable = (name: string) => process.env[name]?.trim() || undefined;
 
-export function environmentFromProcess(): ReleaseEnvironment {
+/** GitHub as a step reaches it: the repository, its hosts, and the step's token. */
+function gitHubFromProcess(): GitHubEnvironment | undefined {
   const repository = variable("GITHUB_REPOSITORY");
   const serverUrl = variable("GITHUB_SERVER_URL")?.replace(/\/$/u, "");
   const apiUrl =
@@ -3653,28 +3846,39 @@ export function environmentFromProcess(): ReleaseEnvironment {
   const uploadsUrl =
     variable("RELEASE_UPLOADS_URL")?.replace(/\/$/u, "") ??
     (apiUrl === "https://api.github.com" ? "https://uploads.github.com" : undefined);
-  const registry = variable("EKKLESIA_PACKAGES_REGISTRY");
   if (
     repository === undefined ||
     serverUrl === undefined ||
     apiUrl === undefined ||
-    uploadsUrl === undefined ||
-    registry === undefined
+    uploadsUrl === undefined
   ) {
-    throw new ReleaseRefusal([
-      "GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_API_URL (or github.com), and EKKLESIA_PACKAGES_REGISTRY must be set.",
-    ]);
+    return undefined;
   }
   return {
     apiUrl,
     // Fixed: no variable adds a download origin.
     downloadOrigins: GITHUB_DOWNLOAD_ORIGINS,
     fetch,
-    registry: registry.endsWith("/") ? registry : `${registry}/`,
     repository,
     serverUrl,
     token: variable("RELEASE_TOKEN"),
     uploadsUrl,
+  };
+}
+
+export function environmentFromProcess(): ReleaseEnvironment {
+  const github = gitHubFromProcess();
+  const registry = variable("EKKLESIA_PACKAGES_REGISTRY");
+  if (github === undefined || registry === undefined) {
+    throw new ReleaseRefusal([
+      "GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_API_URL (or github.com), and EKKLESIA_PACKAGES_REGISTRY must be set.",
+    ]);
+  }
+  const authorizationRulesets = variable("RELEASE_AUTHORIZATION_RULESETS");
+  return {
+    ...github,
+    ...(authorizationRulesets === undefined ? {} : { authorizationRulesets }),
+    registry: registry.endsWith("/") ? registry : `${registry}/`,
     workdir: process.cwd(),
   };
 }
@@ -3744,10 +3948,44 @@ async function ignoreOutputDirectory(environment: ReleaseEnvironment): Promise<v
 }
 
 const USAGE =
-  "usage: node scripts/release.ts <actors|plan|commit|module-ranges|seal|record|evidence pull --out <file> (RUN_KEPT_EVIDENCE, EARLIER_EVIDENCE_SHA256)|evidence push --file <file>|artifacts [--staging-evidence <file>] [--publication-record <file>] [--provenance-record <file>] [--authorization <file> (AUTHORIZED_MANIFEST_SHA256)]|authorization find <evidence> --bundle <file> --predicate <file> --subjects <file> --files <dir>|authorization keep <evidence> --authorization <file>|finalize <evidence> --authorization <file> --promotion-record <file>|abandon> where <evidence> is --staging-evidence <file> --publication-record <file> --provenance-record <file> (other inputs come from the environment)";
+  "usage: node scripts/release.ts <actors|plan|commit|module-ranges|seal|record|evidence pull --out <file> (RUN_KEPT_EVIDENCE, EARLIER_EVIDENCE_SHA256)|evidence push --file <file>|artifacts [--staging-evidence <file>] [--publication-record <file>] [--provenance-record <file>] [--authorization <file> (AUTHORIZED_MANIFEST_SHA256)]|authorization find <evidence> --bundle <file> --predicate <file> --subjects <file> --files <dir>|authorization keep <evidence> --authorization <file>|finalize <evidence> --authorization <file> --promotion-record <file>|abandon|rulesets (a repository administrator's token)> where <evidence> is --staging-evidence <file> --publication-record <file> --provenance-record <file> (other inputs come from the environment)";
+
+/**
+ * `release.ts rulesets`: a repository administrator's step, never the workflow's. It needs only
+ * GitHub and the administrator's token, and only the record goes to stdout, to be set as the
+ * `release` environment's variable (§20, issue #179).
+ */
+async function printVerifiedRulesets(): Promise<void> {
+  const github = gitHubFromProcess();
+  if (github === undefined) {
+    throw new ReleaseRefusal([
+      "GITHUB_REPOSITORY and GITHUB_SERVER_URL (with GITHUB_API_URL and RELEASE_UPLOADS_URL, unless it is github.com) must be set.",
+    ]);
+  }
+  if (github.token === undefined) {
+    throw new ReleaseRefusal([
+      "RELEASE_TOKEN must be a repository administrator's token: only that is shown who may bypass a ruleset.",
+    ]);
+  }
+  const { problems, record } = await verifyAuthorizationRulesets(github, appIdFromProcess());
+  if (problems.length > 0) throw new ReleaseRefusal([...problems, "Nothing to set was printed."]);
+  for (const entry of record) {
+    process.stderr.write(
+      `Ruleset ${entry.id} stops ${entry.holds.join(", ")} of ${authorizationRef("*")} as ADR 0108 §20 needs (last changed ${entry.updatedAt}).\n`,
+    );
+  }
+  process.stderr.write(
+    `Set the release environment's variable ${VERIFIED_RULESETS_SETTING} to the line below.\n`,
+  );
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+}
 
 async function main(argv: readonly string[]): Promise<void> {
   const command = argv[0];
+  if (command === "rulesets") {
+    await printVerifiedRulesets();
+    return;
+  }
   const environment = environmentFromProcess();
   const out = path.resolve(environment.workdir, OUTPUT_DIRECTORY);
   const flag = (name: string) => {
