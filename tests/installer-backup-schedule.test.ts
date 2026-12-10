@@ -361,6 +361,7 @@ describe("the timer and its service", () => {
     const root = process.getuid?.() === 0;
     const judged = await installation.run(
       [
+        'runner_owner_uid="$(id -u)"',
         'root_only_path "$WORK/etc" && echo scratch',
         "root_only_path / && echo /",
         'mkdir -m 1777 "$WORK/sticky"',
