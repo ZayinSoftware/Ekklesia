@@ -614,6 +614,40 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       reason: { kind: "enum", values: ["deactivated"] },
     },
   }),
+  // ADR 0102 §15 (S12): compromise recovery's credential commands, run by the host operator. Each
+  // concerns the whole installation, so it names no Account and no target identifier: only how many
+  // sessions, Accounts, tokens, and password credentials it changed. Never a hash, a token, a
+  // session, or the Accounts concerned: the account table's capture still records each changed
+  // password as its own `auth.password.changed`, which only the table writes.
+  "account.sessions.end-all": action({
+    action: "account.sessions.end-all",
+    category: "account",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      sessions: { kind: "count" },
+      accounts: { kind: "count" },
+      verifications: { kind: "count" },
+      reason: { kind: "enum", values: ["recovery"] },
+    },
+  }),
+  "account.password.invalidate-all": action({
+    action: "account.password.invalidate-all",
+    category: "account",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      credentials: { kind: "count" },
+      accounts: { kind: "count" },
+      reason: { kind: "enum", values: ["recovery"] },
+    },
+  }),
   "platform_owner.grant": action({
     action: "platform_owner.grant",
     category: "authorization",

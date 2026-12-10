@@ -140,8 +140,22 @@ import {
   skippedAccountIdentifierChecks,
   unavailableAccountIdentifierChecks,
 } from "./account-identifier-checks.js";
+import {
+  type BackupRecentCheckId,
+  backupRecentCheck,
+  unreadableBackupRecentCheck,
+} from "./backup-recent-check.js";
+import {
+  type BackupStorageCheckId,
+  backupStorageCheck,
+  unreadableBackupStorageCheck,
+} from "./backup-storage-check.js";
 import { type BuildIdentity, describeBuildIdentity } from "./build-identity.js";
-import { dashboardMailStateCheck, mailRefusalWords } from "./mail-checks.js";
+import {
+  type CertificatesCheckId,
+  certificatesCheck,
+  unreadableCertificatesCheck,
+} from "./certificates-check.js";
 import {
   type DatabaseRoleCheckId,
   databaseRoleChecks,
@@ -155,21 +169,18 @@ import {
   unavailableEventLogChecks,
 } from "./event-log-checks.js";
 import {
+  type InstallationReportReading,
+  readInstallationReportFile,
+} from "./installation-report.js";
+import { dashboardMailStateCheck, mailRefusalWords } from "./mail-checks.js";
+import {
   type PermissionReviewCheckId,
   permissionReviewCheck,
   permissionReviewLinkOrigin,
   skippedPermissionReviewCheck,
   unreadablePermissionReviewCheck,
 } from "./permission-review-check.js";
-import {
-  type InstallationReportReading,
-  readInstallationReportFile,
-} from "./installation-report.js";
-import {
-  type StorageEncryptionCheckId,
-  storageEncryptionCheck,
-  unreadableStorageEncryptionCheck,
-} from "./storage-encryption-check.js";
+import { type RemoteProxyCheckId, remoteProxyCheck } from "./remote-proxy-check.js";
 import {
   moduleInventoryCheck,
   type SecurityAuditCheckId,
@@ -177,6 +188,11 @@ import {
   skippedSecurityAuditChecks,
   unavailableSecurityAuditChecks,
 } from "./security-audit-checks.js";
+import {
+  type StorageEncryptionCheckId,
+  storageEncryptionCheck,
+  unreadableStorageEncryptionCheck,
+} from "./storage-encryption-check.js";
 
 export type DoctorCheckId =
   | "database.transport"
@@ -202,6 +218,10 @@ export type DoctorCheckId =
   | "outbound-email.configuration"
   | "security.encryption"
   | StorageEncryptionCheckId
+  | BackupStorageCheckId
+  | BackupRecentCheckId
+  | RemoteProxyCheckId
+  | CertificatesCheckId
   | SecurityAuditCheckId
   | EventLogCheckId
   | AccountIdentifierCheckId
@@ -2283,17 +2303,32 @@ export async function diagnoseEkklesia(
     }
   }
 
-  // The installer's last recorded inspection of the host's storage (ADR 0102 §16): read from its
-  // report, never measured here, since this process can't see the host's block devices.
+  // The installer's last recorded inspection of the host's storage (ADR 0102 §16), of the backup
+  // destination (ADR 0103 §3) and its runs (ADR 0102 §11), and of the installation's own certificates
+  // (ADR 0112 §8): read from its report, never measured here, since this process can't see the host's
+  // block devices, mounts or TLS directory. The listener for proxies on other machines (ADR 0114 §3)
+  // comes from the same report: the installer's last comparison, never made here. The report is read
+  // once, for every check it feeds.
   let storageEncryption: DoctorCheck;
+  let backupStorage: DoctorCheck;
+  let backupRecent: DoctorCheck;
+  let remoteProxy: DoctorCheck;
+  let certificates: DoctorCheck;
   try {
-    storageEncryption = storageEncryptionCheck(
-      await (dependencies.readInstallationReport ?? readInstallationReportFile)(
-        options.installationReportFile,
-      ),
+    const reading = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
+      options.installationReportFile,
     );
+    storageEncryption = storageEncryptionCheck(reading);
+    backupStorage = backupStorageCheck(reading);
+    backupRecent = backupRecentCheck(reading, Date.now());
+    remoteProxy = remoteProxyCheck(reading);
+    certificates = certificatesCheck(reading);
   } catch {
     storageEncryption = unreadableStorageEncryptionCheck();
+    backupStorage = unreadableBackupStorageCheck();
+    backupRecent = unreadableBackupRecentCheck();
+    remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
+    certificates = unreadableCertificatesCheck();
   }
 
   return publishReport([
@@ -2322,6 +2357,10 @@ export async function diagnoseEkklesia(
     mailCheck,
     encryptionActivationCheck(),
     storageEncryption,
+    backupStorage,
+    backupRecent,
+    remoteProxy,
+    certificates,
     ...auditChecks,
     inventoryCheck,
     ...eventChecks,
