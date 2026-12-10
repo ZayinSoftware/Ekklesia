@@ -46,6 +46,8 @@ import {
   mainProtection,
   type ReleaseAsset,
   type ReleaseObject,
+  repositoryRoute,
+  request,
   rulesetVerdict,
   ServerError,
   uploadAsset,
@@ -2176,7 +2178,7 @@ async function draftManifest(
     ]);
   }
   // Signed, but kept nowhere: the files it was signed with are only the signing run's (§20).
-  if (await storeAuthorizes(environment, state.version, earlierSha256)) {
+  if (await storeAuthorizes(environment, state.version, [earlierSha256])) {
     throw new ReleaseRefusal([
       `The draft release of ${state.tag} holds the ${RELEASE_MANIFEST} that ${state.tag}'s release authorization signed, and the files it signed are not kept, so a new run cannot finish ${state.tag}: re-run the failed jobs of the run that authorized it, or record it "unavailable" if it can no longer run (see docs/development/releases.md, "One authorization per version").`,
     ]);
@@ -2468,18 +2470,12 @@ export async function pushEvidence(
     if (sha256(stored) === sha256(data)) return "unchanged";
     const manifests = draft.assets.filter((entry) => entry.name === RELEASE_MANIFEST);
     if (authorized === undefined && manifests.length > 0) {
-      for (const manifest of manifests) {
-        if (
-          await storeAuthorizes(
-            environment,
-            state.version,
-            await assetSha256(environment, manifest),
-          )
-        ) {
-          throw new ReleaseRefusal([
-            `The draft release of ${state.tag} holds the staging evidence its release authorization covers. It is never replaced.`,
-          ]);
-        }
+      const digests: string[] = [];
+      for (const manifest of manifests) digests.push(await assetSha256(environment, manifest));
+      if (await storeAuthorizes(environment, state.version, digests)) {
+        throw new ReleaseRefusal([
+          `The draft release of ${state.tag} holds the staging evidence its release authorization covers. It is never replaced.`,
+        ]);
       }
     }
     const storedProblems = belongsProblems(
@@ -2796,18 +2792,64 @@ export interface EarlierAuthorization extends AuthorizationClaim {
 const STORE_PAGE = 100;
 
 /**
- * The first page of GitHub's attestation store for one subject; none is an empty listing, and an
- * unreadable store refuses. `authorize` reads it with the job's token, which may read attestations;
- * `record` and `abandon` with the App's, which GitHub lets read a public repository's attestations.
+ * Refuses unless the repository is public as anyone reads it, without a credential. GitHub answers
+ * a repository it does not show with 404, which in the attestation store would read as "none
+ * signed": so a 404 read there without a credential counts as none only once this says the
+ * repository is public.
  */
-async function storeListing(environment: ReleaseEnvironment, digest: string): Promise<unknown[]> {
-  const body = await api<{ attestations?: unknown }>(
+async function requirePublic(environment: ReleaseEnvironment): Promise<void> {
+  const repository = await api<{ private?: unknown; visibility?: unknown }>(
     environment,
     "GET",
-    `/attestations/sha256:${digest}?per_page=${STORE_PAGE}`,
-    { accept404: true },
+    "",
+    {
+      accept404: true,
+      anonymous: true,
+    },
   );
-  return Array.isArray(body?.attestations) ? body.attestations : [];
+  if (repository?.private !== false || repository.visibility !== "public") {
+    throw new ReleaseRefusal([
+      `${environment.repository} is not public, so this step cannot read GitHub's attestation store without a credential, and the release App's token may not read it. Nothing was changed.`,
+    ]);
+  }
+}
+
+/**
+ * The first page of GitHub's attestation store for one subject, or undefined for GitHub's 404.
+ * `authorize` reads it with the job's token, which may read attestations; every other step without
+ * a credential (`anonymous`), since the release App's token holds Contents only and GitHub asks for
+ * Attestations: read (#181). Only a listing whose `attestations` is an array, or a 404, is read: any
+ * other answer refuses, so an unreadable store is never an empty one.
+ */
+async function storeListing(
+  environment: ReleaseEnvironment,
+  digest: string,
+  options: { readonly anonymous?: boolean } = {},
+): Promise<unknown[] | undefined> {
+  const unreadable = () =>
+    new ReleaseRefusal([
+      `GitHub's attestation store gave an answer this run cannot read, so whether a release authorization covers one of the version's files cannot be told. Nothing was changed.`,
+    ]);
+  const response = await request(
+    environment,
+    "GET",
+    `${environment.apiUrl}${repositoryRoute(environment.repository, `/attestations/sha256:${digest}?per_page=${STORE_PAGE}`)}`,
+    { accept404: true, anonymous: options.anonymous === true },
+  );
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(await response.text());
+  } catch {
+    throw unreadable();
+  }
+  if (response.status !== 200 || !isRecord(body) || !Array.isArray(body.attestations)) {
+    throw unreadable();
+  }
+  return body.attestations;
 }
 
 /**
@@ -2835,7 +2877,8 @@ export async function earlierAuthorizations(
   const seen = new Set<string>();
   const digests = new Set([state.releaseManifest.sha256, ...state.artifacts.map((a) => a.sha256)]);
   for (const digest of digests) {
-    const listed = await storeListing(environment, digest);
+    // The job's own token sees its repository, so GitHub's 404 here is "none".
+    const listed = (await storeListing(environment, digest)) ?? [];
     if (listed.length >= STORE_PAGE) {
       throw new ReleaseRefusal([
         `GitHub's attestation store holds more attestations of one of ${state.tag}'s files than one page shows.`,
@@ -3146,17 +3189,33 @@ export async function keepAuthorization(
 }
 
 /**
- * Whether GitHub's attestation store holds an authorization of the version with this subject. A full
- * page is more than one page can show: counted as one, never as none. An unreadable store refuses.
+ * Whether GitHub's attestation store holds an authorization of the version for any of these subjects.
+ * `record`, `push-evidence` and `abandon` ask it holding the release App's token, so the store is read
+ * without a credential (#181). A full page is more than one page can show: counted as one, never as
+ * none. GitHub's 404 is its "none", but also its answer for a repository it does not show: so when
+ * any subject read none, the repository is asked again after the last listing, before the answer is
+ * used, and must still be public. Asking once per call rather than once per 404 keeps a step within
+ * the 60 requests an hour GitHub allows without a credential. Anything unreadable refuses.
  */
 async function storeAuthorizes(
   environment: ReleaseEnvironment,
   version: string,
-  digest: string,
+  digests: Iterable<string>,
 ): Promise<boolean> {
-  const listed = await storeListing(environment, digest);
-  if (listed.length >= STORE_PAGE) return true;
-  return listed.some((entry) => isRecord(entry) && claimOf(entry.bundle, version) !== undefined);
+  let none = false;
+  for (const digest of new Set(digests)) {
+    const listed = await storeListing(environment, digest, { anonymous: true });
+    if (listed === undefined) {
+      none = true;
+      continue;
+    }
+    if (listed.length >= STORE_PAGE) return true;
+    if (listed.some((entry) => isRecord(entry) && claimOf(entry.bundle, version) !== undefined)) {
+      return true;
+    }
+  }
+  if (none) await requirePublic(environment);
+  return false;
 }
 
 /**
@@ -3182,11 +3241,8 @@ export async function heldAuthorizations(
     }
   }
   if (bundled) held.push(`The draft release of ${tag} carries ${AUTHORIZATION_BUNDLE}.`);
-  for (const digest of digests) {
-    if (await storeAuthorizes(environment, version, digest)) {
-      held.push(`GitHub's attestation store holds one for a file on the draft release of ${tag}.`);
-      break;
-    }
+  if (await storeAuthorizes(environment, version, digests)) {
+    held.push(`GitHub's attestation store holds one for a file on the draft release of ${tag}.`);
   }
   return held;
 }
