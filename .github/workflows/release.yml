@@ -68,6 +68,7 @@ name: Release Ekklesia
 #                    .github/unfinished-releases.txt records the version as abandoned or withdrawn:
 #                    deletes the draft release, keeps the tag, branch and packages (the version is
 #                    spent), and lists the staged submissions to reject on npm. Nothing else runs.
+#                    Never with Dry run: the run refuses before it checks anything out.
 #   Restage          optional; when running again after you rejected a submission this release
 #                    staged: the rejected packages, comma-separated (such as @ekklesia/ui). Only
 #                    those are staged again, with the sealed bytes; with Staging evidence.
@@ -888,6 +889,14 @@ jobs:
           echo "::error::publishing is not enabled on GitHub yet (see the note at the top of release.yml)"
           exit 1
 
+      # A dry run changes nothing, and abandoning deletes the draft: refused before anything is
+      # checked out or any token minted (#183). The tool refuses it too.
+      - name: Refuse a dry run
+        if: ${{ inputs.dry_run }}
+        run: |
+          echo "::error::Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run."
+          exit 1
+
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -915,6 +924,7 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: node scripts/release.ts abandon

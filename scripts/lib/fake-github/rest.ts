@@ -897,6 +897,9 @@ const routes: readonly Route[] = [
     method: "GET",
     pattern: new RegExp(`^${REPO}/attestations/(sha256:[0-9a-f]{64})$`),
     handler: (state, request, match, repository) => {
+      // GitHub asks a token for Attestations: read here. An App installation token's grant names
+      // Contents only, so it is refused; a public repository's store is read without a token.
+      if (request.actor.kind === "app") throw notAccessibleByIntegration();
       const digest = match[3] as string;
       const found = repository.attestations.filter((attestation) =>
         attestation.subjectDigests.includes(digest),

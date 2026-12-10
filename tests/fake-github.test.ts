@@ -990,6 +990,27 @@ describe("Actions OIDC and attestations", () => {
     ).toBe(201);
     const found = await call("GET", `/repos/${repository.fullName}/attestations/sha256:${digest}`);
     expect(found.json.attestations).toEqual([{ bundle, repository_id: repository.id }]);
+    // A job's token reads it too; an App installation token, whose grant names Contents only, is
+    // refused, as GitHub refuses a token without Attestations: read.
+    expect(
+      (
+        await call("GET", `/repos/${repository.fullName}/attestations/sha256:${digest}`, {
+          token: job.token,
+        })
+      ).status,
+    ).toBe(200);
+    const app = github.issueAppToken(releaseApp.slug, {
+      contents: "write",
+      repositories: [repository.fullName],
+    });
+    const refused = await call(
+      "GET",
+      `/repos/${repository.fullName}/attestations/sha256:${digest}`,
+      {
+        token: app,
+      },
+    );
+    expect(refused.status).toBe(403);
     expect(
       (await call("GET", `/repos/${repository.fullName}/attestations/sha256:${"c".repeat(64)}`))
         .status,
