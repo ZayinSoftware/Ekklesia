@@ -2754,7 +2754,11 @@ async function blobBytes(environment: ReleaseEnvironment, object: string): Promi
   return stdout;
 }
 
-/** The version's kept copy, read from the server, or undefined when none was kept. */
+/**
+ * The version's kept copy, read from the server, or undefined when none was kept. The tool keeps it
+ * as one commit of its own, with no parent and only plain files (§20): anything else at the ref is
+ * not a copy it kept, and refuses.
+ */
 export async function readKeptCopy(
   environment: ReleaseEnvironment,
   version: string,
@@ -2764,6 +2768,11 @@ export async function readKeptCopy(
   const commit = await fetchCommit(environment, remoteUrl(environment), ref, {
     authenticated: true,
   });
+  if ((await git(environment, ["rev-list", "--parents", "-n", "1", commit])) !== commit) {
+    throw new ReleaseRefusal([
+      `${ref} is a commit with history, so it is not a copy this tool kept. It is never changed; see docs/development/releases.md, "One authorization per version".`,
+    ]);
+  }
   const files = new Map<string, Uint8Array>();
   for (const entry of (await git(environment, ["ls-tree", "-z", commit]))
     .split("\0")
