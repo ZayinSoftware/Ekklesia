@@ -164,6 +164,8 @@ export interface BackupTransport {
 
 /** A run's identifier, as the installer makes it: when it started, in UTC, and 8 random hex digits. */
 const BACKUP_RUN_PATTERN = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/u;
+/** BACKUP_CHECK as the installer records it: a day of the week and a 24-hour local time. */
+const BACKUP_CHECK_SCHEDULE_PATTERN = /^(mon|tue|wed|thu|fri|sat|sun) ([01]\d|2[0-3]):[0-5]\d$/u;
 
 /** BACKUP_WARN_HOURS' range (decision B4's default is 26): more than a night, at most a week. */
 export const BACKUP_WARN_HOURS_MIN = 25;
@@ -213,6 +215,13 @@ export interface BackupRuns {
   readonly lastSuccess?: BackupSuccess | undefined;
   /** The last run found an earlier run's staging, left by a run that was stopped, and removed it. */
   readonly stagingLeft: boolean;
+  /**
+   * The weekly restore check's BACKUP_CHECK, `<day> <HH:MM>` in the host's local time; absent when
+   * none is scheduled (a schedule written before the check).
+   */
+  readonly checkSchedule?: string | undefined;
+  /** When the check was scheduled, or given another time; only with {@link checkSchedule}. */
+  readonly checkScheduledAt?: string | undefined;
   /** The last weekly restore check; absent before the first. */
   readonly lastCheck?: BackupCheck | undefined;
   /** The last that passed; carried forward through checks that fail after it. */
@@ -819,7 +828,7 @@ function backupRuns(value: unknown): BackupRuns {
   const entry = exactObject(
     value,
     ["warnAfterHours", "stagingLeft"],
-    ["last", "lastSuccess", "lastCheck", "lastCheckPass"],
+    ["last", "lastSuccess", "checkSchedule", "checkScheduledAt", "lastCheck", "lastCheckPass"],
   );
   const hours = entry.warnAfterHours;
   if (
@@ -855,6 +864,22 @@ function backupRuns(value: unknown): BackupRuns {
     invalid("backups");
   }
   if (entry.stagingLeft && last === undefined) invalid("backups");
+  let checkSchedule: string | undefined;
+  if (entry.checkSchedule !== undefined) {
+    if (
+      typeof entry.checkSchedule !== "string" ||
+      !BACKUP_CHECK_SCHEDULE_PATTERN.test(entry.checkSchedule)
+    ) {
+      invalid("backups");
+    }
+    checkSchedule = entry.checkSchedule;
+  }
+  let checkScheduledAt: string | undefined;
+  if (entry.checkScheduledAt !== undefined) {
+    // A start without a schedule contradicts itself.
+    if (checkSchedule === undefined) invalid("backups");
+    checkScheduledAt = backupTimestamp(entry.checkScheduledAt);
+  }
   let lastCheck: BackupCheck | undefined;
   if (entry.lastCheck !== undefined) {
     const check = exactObject(entry.lastCheck, ["check", "result", "completedAt"], ["run"]);
@@ -889,6 +914,8 @@ function backupRuns(value: unknown): BackupRuns {
     ...(last === undefined ? {} : { last }),
     ...(lastSuccess === undefined ? {} : { lastSuccess }),
     stagingLeft: entry.stagingLeft,
+    ...(checkSchedule === undefined ? {} : { checkSchedule }),
+    ...(checkScheduledAt === undefined ? {} : { checkScheduledAt }),
     ...(lastCheck === undefined ? {} : { lastCheck }),
     ...(lastCheckPass === undefined ? {} : { lastCheckPass }),
   });

@@ -950,16 +950,24 @@ installation runs, not only that its bytes are whole, which `restic check` prove
 4. **The migration plan** against it, made by this installation's image, must show nothing pending
    and nothing needing approval.
 
-The disposable PostgreSQL and its data are removed when the check ends, whatever its result. One that
-a check stopped part-way left is removed by the next check, which says so. A week's check is tried
-once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
+The disposable PostgreSQL and its data are removed when the check ends, whatever its result, and the
+check then makes sure they are gone. A check whose disposable PostgreSQL or data is still there
+afterwards has **not passed**: it records what is left, keeps it, and `status` shows it. One that a
+check stopped part-way left is removed by the next check, which says so. The check removes only what
+this installation made: everything Compose makes for the project carries the installation's id, and
+the project's name alone is not proof. If a container, volume or network of `<project>_check` exists
+that this installation did not make, the check removes nothing of that project, never starts in it,
+and fails until that is removed. A week's check is tried once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
 night's run. Run one now with `ekklesia-install backup --check`; it takes the instance's lock, as a
 backup does.
 
 The result goes to `<STATE_ROOT>/<instance>/backup-check-status`, a failure's with why. `status`
-shows it. The report gives Doctor's `backup.recent` the last check and the last that passed, never a
-failure's reason. `backup.recent` warns when the last check failed, or when none has passed for more
-than eight days. **A failed check never stops the installation.**
+shows it. The report gives Doctor's `backup.recent` the check's schedule and when it was scheduled,
+the last check, and the last that passed, never a failure's reason. Recent nightly backups never stand
+in for a restore check that has not run: `backup.recent` warns when no check is scheduled (a schedule
+set up before the check; the next install run schedules it), when the last check failed, when none
+has passed for more than eight days, and when none has passed within eight days of the check being
+scheduled. Before the first is due, it says by when. **A failed check never stops the installation.**
 
 ```sh
 sudo deploy/ekklesia-install backup --check --instance main     # a restore check now

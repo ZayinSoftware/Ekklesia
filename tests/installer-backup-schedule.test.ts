@@ -178,16 +178,15 @@ describe("the schedule's answers", () => {
       new RegExp(`^backup-slot=${now}\n`, "u"),
     );
     expect(await installation.mode("state/maintenance")).toBe("600");
-    // A later run with the same time, or another limit, leaves what the ticks recorded.
-    await writeFile(
-      path.join(installation.work, "state", "maintenance"),
-      "backup-slot=2027-06-01\n",
-    );
+    // A later run with the same time, or another limit, leaves what the ticks recorded (and the
+    // weekly check's start, installer-backup-check.test.ts).
+    const recorded = "backup-slot=2027-06-01\ncheck-since=2027-05-29T10:00:00Z\n";
+    await writeFile(path.join(installation.work, "state", "maintenance"), recorded);
     const same = await installation.run(STEP, {
       answers: { BACKUP_SHARE: "//nas.example.org/backups", BACKUP_WARN_HOURS: "48" },
     });
     expect(same.code, same.output).toBe(0);
-    expect(await installation.read("state/maintenance")).toBe("backup-slot=2027-06-01\n");
+    expect(await installation.read("state/maintenance")).toBe(recorded);
     // Another time starts again from now.
     const changed = await installation.run(
       `${STEP}\nprintf 'NOW=%s\\n' "$(backup_slot "$(date +%s)" 23:15)"`,
@@ -195,7 +194,9 @@ describe("the schedule's answers", () => {
     );
     expect(changed.code, changed.output).toBe(0);
     const again = /NOW=(\S+)/u.exec(changed.output)?.[1];
-    expect(await installation.read("state/maintenance")).toBe(`backup-slot=${again}\n`);
+    expect(await installation.read("state/maintenance")).toBe(
+      `backup-slot=${again}\ncheck-since=2027-05-29T10:00:00Z\n`,
+    );
   });
 
   it("changes when a later run gives another value", async () => {
@@ -685,6 +686,9 @@ describe("what the report gives Doctor", () => {
         },
         lastSuccess: { run: "20270601T023000Z-00000001", completedAt: "2027-06-01T02:40:00Z" },
         stagingLeft: true,
+        // The weekly check's schedule and start (installer-backup-check.test.ts).
+        checkSchedule: "sun 04:30",
+        checkScheduledAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u),
       },
     });
     expect(result.output).not.toContain("database");

@@ -52,7 +52,8 @@
 #   9. the weekly restore check (slice S6c): `ekklesia-install backup --check` restores the newest
 #      complete run's dump into a disposable PostgreSQL of its own, as the owner role between two
 #      provisionings, finds the migration plan against it empty, records it, and leaves nothing: no
-#      container, volume, network or data, and the installation's own database as it was.
+#      container, volume, network or data, and the installation's own database as it was; and a
+#      project of its name that this installation did not make is refused and left as it was.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -678,6 +679,33 @@ for key in S3_SECRET_KEY EKKLESIA_MIGRATION_DATABASE_URL; do
   [[ -n "$value" && "$output" != *"$value"* ]] || fail "a credential (${key}) reached the check's output."
 done
 pass "the weekly restore check restores the newest complete run into a disposable PostgreSQL, finds its migration plan empty, records it, and leaves nothing behind"
+
+# A project of the check's name that this installation did not make (review of #142): a container,
+# a volume and a network carrying its Compose label and no installation id. The check refuses to start
+# in it, removes none of it, and records the failure; the last pass stays the one above.
+last_pass="$(sed -n 's/^last-pass=//p' "$check_status")"
+postgres_image="$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' "$repository_root/deploy/compose.yaml" | head -n 1)"
+[[ -n "$postgres_image" ]] || fail "the pinned PostgreSQL image is not in deploy/compose.yaml."
+foreign_container="$(docker create --label "com.docker.compose.project=ekklesia-service_check" \
+  --name ekklesia-test-foreign-check "$postgres_image" true)" || fail "the foreign container could not be made."
+foreign_volume="$(docker volume create --label "com.docker.compose.project=ekklesia-service_check" \
+  ekklesia-service_check_postgres-data)" || fail "the foreign volume could not be made."
+foreign_network="$(docker network create --internal --label "com.docker.compose.project=ekklesia-service_check" \
+  ekklesia-service_check_data)" || fail "the foreign network could not be made."
+! output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
+  fail "the restore check ran in a project this installation did not create: ${output}"
+grep -qx 'result=failed' "$check_status" &&
+  grep -q '^reason=a Docker \(container\|volume\|network\) of project ekklesia-service_check exists that this installation did not create' "$check_status" ||
+  fail "the refused check is not recorded as such: $(cat "$check_status")"
+[[ "$(sed -n 's/^last-pass=//p' "$check_status")" == "$last_pass" ]] || fail "the refused check changed the last pass."
+[[ "$(docker ps --all --quiet --no-trunc --filter "$check_label")" == "$foreign_container" &&
+  "$(docker volume ls --quiet --filter "$check_label")" == "$foreign_volume" &&
+  "$(docker network ls --quiet --no-trunc --filter "$check_label")" == "$foreign_network" ]] ||
+  fail "the refused check added to, or removed from, the project it did not create."
+[[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the refused check left data behind."
+docker rm --force "$foreign_container" >/dev/null && docker volume rm "$foreign_volume" >/dev/null &&
+  docker network rm "$foreign_network" >/dev/null || fail "the foreign project could not be removed."
+pass "the weekly restore check never starts in, or removes, a project of its name this installation did not create"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do

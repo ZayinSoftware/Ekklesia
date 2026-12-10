@@ -25,6 +25,9 @@ const NIGHT_DONE = "2027-06-03T02:41:00Z";
 const EARLIER = "20270601T023000Z-00000001";
 const EARLIER_DONE = "2027-06-01T02:40:00Z";
 const HOUR = 60 * 60 * 1000;
+// The weekly check, scheduled the day before the night's run.
+const SCHEDULED = "2027-06-02T12:00:00Z";
+const CHECK_SCHEDULE = { checkSchedule: "sun 04:30", checkScheduledAt: SCHEDULED };
 
 function report(runs: unknown): Entry {
   return {
@@ -45,6 +48,7 @@ function succeeded(extra: Entry = {}): Entry {
     last: { run: NIGHT, result: "succeeded", completedAt: NIGHT_DONE },
     lastSuccess: { run: NIGHT, completedAt: NIGHT_DONE },
     stagingLeft: false,
+    ...CHECK_SCHEDULE,
     ...extra,
   };
 }
@@ -55,6 +59,7 @@ function failed(extra: Entry = {}): Entry {
     last: { run: NIGHT, result: "failed", completedAt: NIGHT_DONE },
     lastSuccess: { run: EARLIER, completedAt: EARLIER_DONE },
     stagingLeft: false,
+    ...CHECK_SCHEDULE,
     ...extra,
   };
 }
@@ -257,10 +262,81 @@ describe("the weekly restore check, in backup.recent", () => {
     );
   });
 
-  it("says when the first check runs, without warning before it", () => {
+  it("says when the first check is due, without warning before it", () => {
     const result = backupRecentCheck(read(succeeded()), at(NIGHT_DONE, 2));
     expect(result.status).toBe("pass");
-    expect(result.details.some((line) => line.startsWith("Restore check: none yet."))).toBe(true);
+    expect(result.details).toContain(
+      "Weekly restore check: sun 04:30, the host's local time (BACKUP_CHECK). The newest complete run's database is restored into a disposable PostgreSQL, and the migration plan against it must be empty.",
+    );
+    expect(result.details).toContain(
+      "Last restore check: none yet. Run one now with `sudo deploy/ekklesia-install backup --check`.",
+    );
+    expect(result.details).toContain(
+      `Last passing restore check: none yet. The first is due by 2027-06-10T12:00:00Z, 192 hours after the check was scheduled (${SCHEDULED}); Doctor warns if none has passed by then.`,
+    );
+  });
+
+  // Review of #142: recent nightly backups never stand in for a restore check that never ran.
+  it("warns when no check is scheduled, even with recent backups and a passing check", () => {
+    for (const runs of [
+      succeeded({ checkSchedule: undefined, checkScheduledAt: undefined }),
+      succeeded({ ...passed, checkSchedule: undefined, checkScheduledAt: undefined }),
+    ]) {
+      const result = backupRecentCheck(read(JSON.parse(JSON.stringify(runs))), at(NIGHT_DONE, 2));
+      expect(result).toMatchObject({
+        status: "warning",
+        summary: "Weekly restore check not scheduled",
+      });
+      expect(
+        result.details.some((line) => line.startsWith("Weekly restore check: NOT SCHEDULED.")),
+      ).toBe(true);
+    }
+  });
+
+  it("warns when none has passed within eight days of the check being scheduled", () => {
+    // Backed up two hours before; no check has ever finished.
+    const nightly = (hoursAfterScheduling: number): Entry => {
+      const completedAt = new Date(at(SCHEDULED, hoursAfterScheduling - 2))
+        .toISOString()
+        .replace(/\.\d{3}Z$/u, "Z");
+      const run = { run: "20270610T023000Z-00000004", completedAt };
+      return succeeded({ last: { ...run, result: "succeeded" }, lastSuccess: run });
+    };
+    expect(backupRecentCheck(read(nightly(192)), at(SCHEDULED, 192)).status).toBe("pass");
+    expect(backupRecentCheck(read(nightly(193)), at(SCHEDULED, 192) + 1)).toMatchObject({
+      status: "warning",
+      summary:
+        "No restore check has passed since it was scheduled, more than 192 hours ago (192 hours)",
+    });
+    // Only failed checks since: the failure is what it says first.
+    const failing = succeeded({
+      lastCheck: { check: "20270606T043000Z-0c0ffee3", result: "failed", completedAt: NIGHT_DONE },
+    });
+    expect(backupRecentCheck(read(failing), at(NIGHT_DONE, 2)).summary).toBe(
+      "Last restore check failed",
+    );
+    // Scheduled, but when is not recorded: never a pass before a check has.
+    const unknown = backupRecentCheck(
+      read(succeeded({ checkScheduledAt: undefined })),
+      at(NIGHT_DONE, 2),
+    );
+    expect(unknown).toMatchObject({
+      status: "warning",
+      summary: "No restore check has passed, and when the first was due is not recorded",
+    });
+  });
+
+  it("refuses a check schedule that is not one, and a start without a schedule", () => {
+    for (const runs of [
+      succeeded({ checkSchedule: "sunday 04:30" }),
+      succeeded({ checkSchedule: "sun 24:00" }),
+      succeeded({ checkSchedule: "sun 4:30" }),
+      succeeded({ checkSchedule: 5 }),
+      succeeded({ checkScheduledAt: "2027-06-02" }),
+      succeeded({ checkSchedule: undefined }),
+    ]) {
+      expect(read(JSON.parse(JSON.stringify(runs))).kind, JSON.stringify(runs)).toBe("unreadable");
+    }
   });
 
   it("warns when the last check failed, or none has passed for more than eight days", () => {
@@ -375,6 +451,37 @@ describe("the installer's own writer", () => {
     expect(backupRecentCheck(reading, at(NIGHT_DONE, 1)).status).toBe("warning");
   });
 
+  it("writes the check's schedule and its start, and none for a schedule from before the check", async () => {
+    const scheduled = await written({
+      "etc/backup/schedule": "time=02:30\nwarn-hours=26\ncheck=wed 23:15\n",
+      "state/maintenance": `check-slot=2027-06-02\ncheck-since=${SCHEDULED}\n`,
+    });
+    expect(scheduled).toMatchObject({
+      kind: "read",
+      report: {
+        backups: { runs: { checkSchedule: "wed 23:15", checkScheduledAt: SCHEDULED } },
+      },
+    });
+    const old = await written({ "etc/backup/schedule": "time=02:30\nwarn-hours=26\n" });
+    expect(old.kind).toBe("read");
+    expect(JSON.stringify(old)).not.toContain("checkSchedule");
+    expect(backupRecentCheck(old, 0).status).toBe("warning");
+    // A damaged schedule names no check; a damaged start names no start.
+    const damaged = await written({
+      "etc/backup/schedule": "time=02:30\nwarn-hours=26\ncheck=sun 4:30\n",
+      "state/maintenance": "check-since=yesterday\n",
+    });
+    expect(JSON.stringify(damaged)).not.toMatch(/checkSchedule|checkScheduledAt/u);
+    const noStart = await written({
+      "etc/backup/schedule": "time=02:30\nwarn-hours=26\ncheck=sun 04:30\n",
+      "state/maintenance": "check-since=yesterday\n",
+    });
+    expect(noStart).toMatchObject({
+      report: { backups: { runs: { checkSchedule: "sun 04:30" } } },
+    });
+    expect(JSON.stringify(noStart)).not.toContain("checkScheduledAt");
+  });
+
   it("writes the last restore check and the last that passed, never a reason", async () => {
     const reading = await written({
       "etc/backup/schedule": "time=02:30\nwarn-hours=26\ncheck=sun 04:30\n",
@@ -415,7 +522,8 @@ describe("the installer's own writer", () => {
 
   it("writes a successful run as its own last success", async () => {
     const reading = await written({
-      "etc/backup/schedule": "time=02:30\nwarn-hours=26\n",
+      "etc/backup/schedule": "time=02:30\nwarn-hours=26\ncheck=sun 04:30\n",
+      "state/maintenance": `check-since=${SCHEDULED}\n`,
       "state/backup-status": [
         `run=${NIGHT}`,
         "kind=online",

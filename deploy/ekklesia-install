@@ -8986,10 +8986,18 @@ backup_runs_json() {
   printf ',"stagingLeft":%s},' "$left"
 }
 
-# backup_check_json: the last weekly restore check and the last that passed, as backup_runs_json
-# gives the runs: identifiers, fixed words and times only.
+# backup_check_json: the weekly restore check's schedule and since when it has been scheduled, the
+# last check and the last that passed, as backup_runs_json gives the runs: identifiers, fixed words
+# and times only. No schedule (one written before the check) says that none is scheduled.
 backup_check_json() {
-  local status check result completed run pass_check pass_at pass_run
+  local status check result completed run pass_check pass_at pass_run schedule since
+  schedule="$(recorded_schedule check)"
+  if [[ "$schedule" =~ ^(mon|tue|wed|thu|fri|sat|sun)\ ([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; then
+    printf ',"checkSchedule":"%s"' "$schedule"
+    since="$(marker_get "$(maintenance_state_file)" check-since)"
+    [[ ! "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+      printf ',"checkScheduledAt":"%s"' "$since"
+  fi
   status="$(backup_check_status_file)"
   check="$(marker_get "$status" check)"
   result="$(marker_get "$status" result)"
@@ -9101,7 +9109,11 @@ backup_check_lines() {
   local status check
   status="$(backup_check_status_file)"
   check="$(recorded_schedule check)"
-  [[ -z "$check" ]] || say "  restore check       weekly, ${check}, this host's local time (run one now: ekklesia-install backup --check)"
+  if [[ -n "$check" ]]; then
+    say "  restore check       weekly, ${check}, this host's local time (run one now: ekklesia-install backup --check)"
+  elif [[ -n "$(recorded_schedule time)" ]]; then
+    say "  restore check       NOT SCHEDULED: the schedule predates it; run the installer again to schedule it"
+  fi
   [[ -n "$(marker_get "$status" check)" ]] || {
     say "  last check          none yet"
     return 0
@@ -9111,6 +9123,8 @@ backup_check_lines() {
   else
     say "  last check          $(marker_get "$status" check), $(marker_get "$status" completed): FAILED: $(marker_get "$status" reason)"
   fi
+  [[ -z "$(marker_get "$status" cleanup)" ]] ||
+    say "  check cleanup       NOT DONE: $(marker_get "$status" cleanup)"
   say "  last passing check  $(marker_get "$status" last-pass | awk '{ print $1 ", completed " $2 ", run " $3 }' | grep . || echo "none yet")"
 }
 
@@ -10021,8 +10035,13 @@ act_backup_schedule() {
   if [[ "$(recorded_schedule time)" != "${answers[BACKUP_TIME]}" ]]; then
     maintenance_record backup-slot "$(backup_slot "$(date +%s)" "${answers[BACKUP_TIME]}")"
   fi
+  # The check's start, too: Doctor expects a first passing check within CHECK_WARN_HOURS of it. A
+  # state recorded before it had one starts now.
   if [[ "$(recorded_schedule check)" != "${answers[BACKUP_CHECK]}" ]]; then
     maintenance_record check-slot "$(backup_check_slot "$(date +%s)" "${answers[BACKUP_CHECK]}")"
+    maintenance_record check-since "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  elif [[ -z "$(marker_get "$(maintenance_state_file)" check-since)" ]]; then
+    maintenance_record check-since "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   fi
   write_if_changed "$(backup_schedule_file)" 600 root:root "$(backup_schedule_content)"
   write_if_changed "$(maintenance_answers_file)" 600 root:root "$(maintenance_answers_content)"
@@ -10168,8 +10187,11 @@ maintenance_check() {
 #     internal networks and its own data, in `<STATE_ROOT>/<instance>/backup-check/<check>/`, root's
 #     and then PostgreSQL's, mode 700, in the instance's data directory as staging is (§11, "Plaintext
 #     on the way"). Its superuser has no password: the installation's pg_hba.conf lets it in only
-#     through its own socket. Removed when the check ends, whatever its result; one a crashed check
-#     left is removed by the next, which says so.
+#     through its own socket. Removed when the check ends, whatever its result, and then seen to be
+#     gone: a check whose PostgreSQL or data stays has not passed, and keeps what stayed. One a
+#     crashed check left is removed by the next, which says so. Only what this installation made is
+#     ever removed or used (remove_check_project): a same-named project's resources are left alone,
+#     and the check fails.
 #   - The dump streams from restic, through this host's pipe, into pg_restore inside that PostgreSQL,
 #     as the owner role (--no-owner --no-privileges), between two provisionings. It never touches a
 #     disk.
@@ -10244,12 +10266,69 @@ owner_role_and_database() {
   printf '%s %s' "$user" "$database"
 }
 
-# remove_check_project: the check's containers, networks and data, whatever state they are in.
+# check_project_resources: `kind id` for every container, volume and network of the check's own
+# Compose project (backup_check_project), and for a volume or network with a name Compose gives one of
+# that project's, whoever created it. From full listings, as backup_project_resources: a listing that
+# fails makes it fail.
+check_project_resources() {
+  local listing name
+  name="$(backup_check_project)"
+  listing="$(docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${name}")" || return 1
+  printf '%s\n' "$listing" | sed '/^$/d; s/^/container /'
+  listing="$(docker volume ls --format "{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
+  printf '%s\n' "$listing" | PROJECT="$name" awk -F'\t' '
+    $2 == ENVIRON["PROJECT"] || $1 == ENVIRON["PROJECT"] "_postgres-data" ||
+      $1 == ENVIRON["PROJECT"] "_object-storage-data" { print "volume " $1 }'
+  listing="$(docker network ls --no-trunc --format "{{.ID}}	{{.Name}}	{{.Label \"${COMPOSE_PROJECT_LABEL}\"}}")" || return 1
+  printf '%s\n' "$listing" | PROJECT="$name" awk -F'\t' '
+    $3 == ENVIRON["PROJECT"] || $2 == ENVIRON["PROJECT"] "_data" || $2 == ENVIRON["PROJECT"] "_storage" ||
+      $2 == ENVIRON["PROJECT"] "_egress" { print "network " $1 }'
+}
+
+# remove_check_project: the check's own project, removed whole, whatever state a check left it in,
+# but only when everything in it is this installation's: resources.yaml labels everything Compose
+# makes for it with the installation's id, as it does the installation's own. A project name is not
+# proof: a container, volume or network of that name that this installation did not create is never
+# touched, and neither is anything beside it. Afterwards the listing must be empty. Returns 1, and
+# prints what stopped it, when Docker could not list the project, when something in it isn't this
+# installation's, or when something is still there after the removal.
 remove_check_project() {
-  [[ -f "$(backup_check_overlay)" ]] && check_compose --profile ops down --volumes --remove-orphans >/dev/null 2>&1 || true
-  docker ps --all --quiet --filter "label=${COMPOSE_PROJECT_LABEL}=$(backup_check_project)" | xargs -r docker rm -f >/dev/null 2>&1 || true
-  docker volume ls --quiet --filter "label=${COMPOSE_PROJECT_LABEL}=$(backup_check_project)" | xargs -r docker volume rm >/dev/null 2>&1 || true
-  docker network ls --quiet --filter "label=${COMPOSE_PROJECT_LABEL}=$(backup_check_project)" | xargs -r docker network rm >/dev/null 2>&1 || true
+  local resources kind id owner left="" name
+  name="$(backup_check_project)"
+  resources="$(check_project_resources)" || {
+    printf "Docker could not list project %s's containers, volumes or networks, so none of them was removed" "$name"
+    return 1
+  }
+  while read -r kind id; do
+    [[ -n "$kind" ]] || continue
+    # An inspection that fails leaves the owner unknown, which is refused like a foreign one.
+    owner="$(resource_install_id "$kind" "$id" 2>/dev/null || true)"
+    if [[ -z "$install_id" || "$owner" != "$install_id" ]]; then
+      printf 'a Docker %s of project %s exists that this installation did not create (or Docker could not say who did); the check removes nothing of that project and never uses it. Remove that %s if nothing needs it, then run the check again' "$kind" "$name" "$kind"
+      return 1
+    fi
+  done <<<"$resources"
+  # The containers first, with their anonymous volumes; then what they used.
+  for kind in container volume network; do
+    while read -r id; do
+      [[ -n "$id" ]] || continue
+      case "$kind" in
+      container) docker rm --force --volumes "$id" </dev/null >/dev/null 2>&1 || true ;;
+      volume) docker volume rm "$id" </dev/null >/dev/null 2>&1 || true ;;
+      network) docker network rm "$id" </dev/null >/dev/null 2>&1 || true ;;
+      esac
+    done < <(printf '%s\n' "$resources" | KIND="$kind" awk '$1 == ENVIRON["KIND"] { print $2 }')
+  done
+  resources="$(check_project_resources)" || {
+    printf "Docker could not list project %s's containers, volumes or networks after removing them, so it is not known that they are gone" "$name"
+    return 1
+  }
+  [[ -n "$resources" ]] || return 0
+  while read -r kind id; do
+    left+="${left:+, }${kind} ${id:0:12}"
+  done <<<"$resources"
+  printf 'project %s still holds %s after its removal; remove them with docker, or let the next check try again' "$name" "$left"
+  return 1
 }
 
 # backup_check_run <check> <data directory> <result file>: dies on the first failure; what it checked,
@@ -10294,7 +10373,7 @@ check_failed=0
 backup_check=0
 backup_check_now() {
   local check started status=0 leftover="" directory reason result completed run="" manifest="" last_pass
-  local root data
+  local root data problem cleanup="" failure=""
   backup_configured && [[ -f "$(backup_repositories_file)" ]] ||
     die "backups are not configured for instance ${instance} (BACKUP_SHARE=later); an install run with a share configures them."
   answers[BACKUP_SHARE]="$(recorded_backup share)"
@@ -10315,13 +10394,15 @@ backup_check_now() {
     }
     backup_ready
     ensure_directory 700 root:root "$root"
-    # A crashed check's project and data, before this one's.
-    remove_check_project
+    # A crashed check's project and data, before this one's. Nothing starts in a project that
+    # isn't wholly this installation's, or that could not be emptied.
+    problem="$(remove_check_project)" || die "${problem}."
     for directory in "$root"/*/; do
       [[ -d "$directory" ]] || continue
       directory="${directory%/}"
       leftover+="${leftover:+ }${directory##*/}"
-      rm -rf -- "${directory:?}"
+      rm -rf -- "${directory:?}" 2>/dev/null || true
+      [[ ! -e "$directory" ]] || die "what an earlier check left in ${directory} could not be removed."
     done
     if [[ -n "$leftover" ]]; then
       note "removed what a crashed restore check left behind: ${leftover}."
@@ -10333,22 +10414,38 @@ backup_check_now() {
   )
   status=$?
   set -e
-  remove_check_project
-  rm -rf -- "${root:?}/${check:?}" "$(backup_check_overlay)"
+  # Removed, and then seen to be gone: the project, the restored data, and the overlay. A check
+  # whose disposable PostgreSQL is still there has not passed. What could not be removed is kept,
+  # data and overlay too, and named in the record, for the next check or the operator to remove.
+  if ! cleanup="$(remove_check_project)"; then
+    [[ ! -e "${root}/${check}" ]] || cleanup+="; the restored data in ${root}/${check} is kept with it"
+  else
+    rm -rf -- "${root:?}/${check:?}" "$(backup_check_overlay)" 2>/dev/null || true
+    if [[ -e "${root}/${check}" || -e "$(backup_check_overlay)" ]]; then
+      cleanup="the restored data in ${root}/${check}, or the overlay $(backup_check_overlay), could not be removed; remove them, or let the next check try again"
+    fi
+  fi
   completed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   [[ ! -f "$result" ]] || read -r run manifest <"$result" || true
   [[ ! -f "${result}.leftover" ]] || leftover="$(cat -- "${result}.leftover")"
+  if ((status != 0)); then
+    failure="the check stopped before it completed"
+    [[ ! -s "$reason" ]] || failure="$(tr -d '\n' <"$reason")"
+  elif [[ -n "$cleanup" ]]; then
+    status=1
+    failure="the dump restored and the plan was empty, but the check's disposable PostgreSQL was not removed whole"
+  fi
+  [[ -z "$cleanup" ]] || note "the restore check's disposable PostgreSQL was not removed whole: ${cleanup}."
   ((status != 0)) || last_pass="${check} ${completed} ${run}"
   {
     printf 'check=%s\nstarted=%s\ncompleted=%s\n' "$check" "$started" "$completed"
     [[ -z "$run" ]] || printf 'run=%s\nmanifest=%s\n' "$run" "$manifest"
     if ((status == 0)); then
       printf 'result=passed\n'
-    elif [[ -s "$reason" ]]; then
-      printf 'result=failed\nreason=%s\n' "$(tr -d '\n' <"$reason")"
     else
-      printf 'result=failed\nreason=the check stopped before it completed\n'
+      printf 'result=failed\nreason=%s\n' "$failure"
     fi
+    [[ -z "$cleanup" ]] || printf 'cleanup=%s\n' "$cleanup"
     [[ -z "$leftover" ]] || printf 'left=%s\n' "$leftover"
     [[ -z "$last_pass" ]] || printf 'last-pass=%s\n' "$last_pass"
   } | write_file "$(backup_check_status_file)" 600 root:root
