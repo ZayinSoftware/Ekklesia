@@ -899,14 +899,19 @@ forward, so the timer doesn't name the backup's time. It is
 - **Then the certificates.** After the night's backup, whether it ran, failed or waited, the same
   tick runs the certificates' [daily task](#internal-certificates) once for that night, recorded
   before it starts like the backup. The service shows a failure when the backup failed or the
-  certificates need you.
+  certificates need you, but only until the next tick, 15 minutes later, succeeds: `status` keeps
+  both, the last run's result and what the certificates last found.
 
-`status` shows the schedule and the last run; the installation report gives Doctor the limit, the
+`status` shows the schedule, what the certificates last found, and the last run; the installation report gives Doctor the limit, the
 last run's identifier, result and end, the last success, and whether a stopped run had left its
 staging, never a failed run's reason, which may name a path on this host.
 
-The service runs the installer from this checkout, so keep the checkout where it is: an install run
-from another one rewrites the units to name it. A unit by those names that this installation did
+The service, which runs as root, never runs this checkout, which may belong to someone else and
+which you may move or update. Each install run copies the `deploy` directory of the commit it
+installs to `<ETC_ROOT>/<instance>/backup/maintenance-runner`, owned by root and writable by no one
+else, and checks every file against the commit; the service runs that copy. Updating or moving the
+checkout changes nothing until the next install run. The step refuses a configuration root that
+someone other than root owns or can write to, at any level. A unit by those names that this installation did
 not write, or one systemd loads from elsewhere or with drop-ins, stops the step, and nothing is
 enabled; it is left as it is. `discard`, and an install run with `BACKUP_SHARE=later`, remove the
 installation's own.

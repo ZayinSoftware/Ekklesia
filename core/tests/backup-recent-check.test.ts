@@ -140,10 +140,23 @@ describe("Doctor's backup.recent", () => {
   it("warns once the last success is older than the limit", () => {
     expect(backupRecentCheck(read(succeeded()), at(NIGHT_DONE, 27))).toMatchObject({
       status: "warning",
-      summary: "Last successful backup is 27 hours old (more than 26 hours)",
+      summary: "Last successful backup is more than 26 hours old (27 hours)",
     });
     const week = succeeded({ warnAfterHours: 168 });
     expect(backupRecentCheck(read(week), at(NIGHT_DONE, 100)).status).toBe("pass");
+  });
+
+  it("compares the elapsed time with the limit, never the whole hours shown", () => {
+    const at26h = at(NIGHT_DONE, 26);
+    // Exactly at the limit: still within it.
+    expect(backupRecentCheck(read(succeeded()), at26h).status).toBe("pass");
+    // A millisecond past it, and 26 h 59 min after, which shows as 26 hours: past it (review of #141).
+    for (const now of [at26h + 1, at26h + 59 * 60 * 1000]) {
+      expect(backupRecentCheck(read(succeeded()), now)).toMatchObject({
+        status: "warning",
+        summary: "Last successful backup is more than 26 hours old (26 hours)",
+      });
+    }
   });
 
   it("warns at once when the last run failed, and says where the reason is, never what it is", () => {
@@ -161,7 +174,7 @@ describe("Doctor's backup.recent", () => {
     );
     // Older than the limit as well: the age is what it says first, and the failed run below it.
     const old = backupRecentCheck(read(failed()), at(NIGHT_DONE, 1));
-    expect(old.summary).toBe("Last successful backup is 49 hours old (more than 26 hours)");
+    expect(old.summary).toBe("Last successful backup is more than 26 hours old (49 hours)");
     expect(old.details.some((line) => line.includes("FAILED"))).toBe(true);
     expect(
       backupRecentCheck(read(failed({ lastSuccess: undefined })), at(NIGHT_DONE)).summary,

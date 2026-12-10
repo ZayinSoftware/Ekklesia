@@ -9042,6 +9042,7 @@ backup_runs_status() {
   status="$(backup_status_file)"
   if [[ -n "$time" ]]; then
     say "  schedule            nightly at ${time}, this host's local time ($(date +%Z)); Doctor warns after ${warn} hours without a successful backup"
+    maintenance_certificates_status
   else
     say "  schedule            not set up yet: the install run's backup-schedule step sets it"
   fi
@@ -9062,6 +9063,19 @@ backup_runs_status() {
   fi
   [[ -z "$left" ]] || say "  staging             a crashed run (${left}) had left its staging; this run removed it"
   say "  last success        ${success:-none yet}"
+}
+
+# maintenance_certificates_status: what the nightly tick's certificate task last found, kept after the
+# unit's next tick clears its failure.
+maintenance_certificates_status() {
+  local slot outcome
+  read -r slot outcome <<<"$(marker_get "$(maintenance_state_file)" certificates-result)" || true
+  case "$outcome" in
+  ok) say "  certificates        checked after the backup of ${slot}: nothing needed the operator" ;;
+  needed) say "  certificates        checked after the backup of ${slot}: NEED THE OPERATOR; run ekklesia-install maintenance certificates to see why" ;;
+  started) say "  certificates        the task after the backup of ${slot} stopped before it finished; run ekklesia-install maintenance certificates" ;;
+  *) say "  certificates        checked nightly, after the backup; not yet" ;;
+  esac
 }
 
 # --- Steps: backup-service, backup-repositories (ADR 0102 §11, §12; slice S6a) ---------------------
@@ -9681,6 +9695,106 @@ maintenance_record() {
 # Named by the installation as well as the instance: two configuration roots may each have a `main`.
 maintenance_unit_base() { printf 'ekklesia-%s-%s-maintenance' "$instance" "${install_id:0:8}"; }
 
+# The maintenance runner. The timer's service runs the installer as root, unattended, so it never runs
+# the checkout: a checkout may belong to, or be writable by, someone other than root, and is moved and
+# updated at will. Each install run copies the installer's `deploy` directory exactly as the installed
+# revision has it (`git archive` of the commit the run installs) to
+# <ETC_ROOT>/<instance>/backup/maintenance-runner, beside `.tree`, the revision's listing of it (`git
+# ls-tree`), and the service runs that copy. Every file and directory in it belongs to root, and no
+# one else can write to it or to any directory above it; every file is the revision's, byte for byte,
+# checked by its git object id. A checkout moved or updated changes nothing until the next install
+# run, which copies the revision it installs.
+
+# The owner the runner must have: root. Tests, which run as someone else, give their own.
+runner_owner_uid=0
+
+# root_only_path <path>: <path> and every directory above it, as named and as resolved, belongs to root
+# and no one else can write to it. A directory anyone may write to counts only with its sticky bit,
+# where no one else can rename or remove what root owns in it (/tmp, /var/tmp). A link is judged by the
+# directory that holds it, and its target by the resolved path.
+root_only_path() {
+  local path mode owner
+  for path in "$1" "$(readlink -f -- "$1")"; do
+    [[ -n "$path" && -e "$path" ]] || return 1
+    while :; do
+      if [[ ! -L "$path" ]]; then
+        read -r owner mode < <(stat -c '%u %a' -- "$path") || return 1
+        [[ "$owner" == 0 || "$owner" == "$runner_owner_uid" ]] || return 1
+        if (((8#$mode & 8#022) != 0)); then
+          [[ "$owner" == 0 && -d "$path" ]] && (((8#$mode & 8#1000) != 0)) || return 1
+        fi
+      fi
+      [[ "$path" != / ]] || break
+      path="$(dirname -- "$path")"
+    done
+  done
+}
+
+maintenance_runner_directory() { printf '%s/maintenance-runner' "$(backup_directory)"; }
+maintenance_runner_installer() { printf '%s/deploy/ekklesia-install' "$(maintenance_runner_directory)"; }
+# maintenance_runner_listing: the installed revision's `deploy`, one `<mode> <type> <id>\t<path>` line
+# for each file.
+maintenance_runner_listing() {
+  git -c safe.directory="$checkout" -C "$checkout" ls-tree -r --full-tree "${source_revision:?}" -- deploy
+}
+# maintenance_runner_revision: the installed revision's `deploy` tree, as the step's input.
+maintenance_runner_revision() {
+  git -c safe.directory="$checkout" -C "$checkout" rev-parse --verify --quiet "${source_revision:?}:deploy"
+}
+
+# maintenance_runner_intact [<directory>]: the runner is the installed revision's `deploy`, every file
+# byte for byte and nothing else, owned by root and writable by root alone, under directories no one
+# else can write to.
+maintenance_runner_intact() {
+  local directory="${1:-$(maintenance_runner_directory)}" listing meta file mode type id
+  root_only_path "$directory" && [[ -d "$directory" && ! -L "$directory" ]] || return 1
+  [[ -f "$directory/.tree" && ! -L "$directory/.tree" ]] || return 1
+  listing="$(maintenance_runner_listing)" || return 1
+  [[ -n "$listing" && "$(cat -- "$directory/.tree")" == "$listing" ]] || return 1
+  [[ -z "$(find "$directory" \( \( ! -uid 0 ! -uid "$runner_owner_uid" \) -o -perm /022 -o \
+    \( ! -type f ! -type d \) \) -print -quit)" ]] || return 1
+  [[ "$(cd -- "$directory" && find . -type f ! -path ./.tree | sed 's|^\./||' | LC_ALL=C sort)" == \
+    "$(cut -f 2- <<<"$listing" | LC_ALL=C sort)" ]] || return 1
+  while IFS=$'\t' read -r meta file; do
+    read -r mode type id <<<"$meta"
+    [[ "$type" == blob && "$(git hash-object --no-filters -- "$directory/$file")" == "$id" ]] || return 1
+    case "$mode" in
+    100755) [[ -x "$directory/$file" ]] || return 1 ;;
+    100644) [[ ! -x "$directory/$file" ]] || return 1 ;;
+    *) return 1 ;;
+    esac
+  done <<<"$listing"
+}
+
+# write_maintenance_runner: the runner, as the installed revision has it, put in place whole.
+write_maintenance_runner() {
+  local directory next previous listing
+  directory="$(maintenance_runner_directory)"
+  root_only_path "$(dirname -- "$directory")" ||
+    die "$(dirname -- "$directory"), or a directory above it, belongs to someone other than root or can be written by someone else; the nightly maintenance, which runs as root, would run what they could change. Give the configuration root to root alone, then run the installer again."
+  listing="$(maintenance_runner_listing)" || die "the installed revision's deploy directory could not be listed."
+  [[ -n "$listing" ]] || die "the installed revision's deploy directory could not be listed."
+  ! cut -f 1 <<<"$listing" | grep -qv -e '^100644 blob ' -e '^100755 blob ' ||
+    die "the installed revision's deploy directory holds a link or a submodule; the maintenance runner copies files only."
+  maintenance_runner_intact "$directory" && return 0
+  next="${directory}.next"
+  previous="${directory}.previous"
+  rm -rf -- "$next" "$previous"
+  mkdir -m 700 -- "$next"
+  without_lock git -c safe.directory="$checkout" -c tar.umask=022 -C "$checkout" archive --format=tar \
+    "$source_revision" deploy | tar -x --no-same-owner --same-permissions -C "$next" ||
+    die "the installed revision's deploy directory could not be copied for the nightly maintenance."
+  printf '%s\n' "$listing" | write_file "$next/.tree" 644 root:root
+  chown -R root:root -- "$next"
+  chmod -R go-w -- "$next"
+  chmod 755 -- "$next"
+  maintenance_runner_intact "$next" ||
+    die "the copy of the installed revision's deploy directory for the nightly maintenance is not as the revision has it."
+  [[ ! -e "$directory" ]] || mv -T -- "$directory" "$previous"
+  mv -T -- "$next" "$directory"
+  rm -rf -- "$previous"
+}
+
 # resolve_backup_schedule: the answer when one is given (an install run may change it), else the
 # recorded value, else the default.
 resolve_backup_schedule() {
@@ -9717,7 +9831,7 @@ backup_slot_due() { [[ -z "$2" || "$2" < "$1" ]]; }
 # systemd_path <path>: a path as a unit file can hold it without quoting or specifiers.
 systemd_path() {
   [[ "$1" =~ ^/[A-Za-z0-9._/@+-]+$ ]] ||
-    die "${1} holds characters a systemd unit cannot name it with; the nightly backup's timer could not be written. Move the checkout or the configuration root to a plain path."
+    die "${1} holds characters a systemd unit cannot name it with; the nightly backup's timer could not be written. Move the configuration root to a plain path."
   printf '%s' "$1"
 }
 
@@ -9727,7 +9841,7 @@ maintenance_service_content() {
   printf 'Wants=network-online.target\nAfter=network-online.target docker.service %s\n\n' "$(recorded_backup unit)"
   # User=root, said outright, so systemd gives the run root's HOME, as Docker's client expects.
   printf '[Service]\nType=oneshot\nUser=root\n'
-  printf 'ExecStart=%s maintenance due --answers %s\n' "$(systemd_path "$checkout/deploy/ekklesia-install")" \
+  printf 'ExecStart=%s maintenance due --answers %s\n' "$(systemd_path "$(maintenance_runner_installer)")" \
     "$(systemd_path "$(maintenance_answers_file)")"
   printf 'Nice=10\nIOSchedulingClass=best-effort\nIOSchedulingPriority=7\nTimeoutStartSec=6h\n'
 }
@@ -9804,13 +9918,19 @@ remove_maintenance_units() {
     ;;
   esac
   rm -f -- "$(maintenance_claim_file)" "$(maintenance_answers_file)"
+  rm -rf -- "$(maintenance_runner_directory)" "$(maintenance_runner_directory).next" "$(maintenance_runner_directory).previous"
 }
 
 inputs_backup_schedule() {
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
     printf 'later'
   else
-    { maintenance_service_content; maintenance_timer_content; backup_schedule_content; } | digest_of
+    {
+      maintenance_service_content
+      maintenance_timer_content
+      backup_schedule_content
+      maintenance_runner_revision
+    } | digest_of
   fi
 }
 
@@ -9824,7 +9944,7 @@ act_backup_schedule() {
   [[ "$(maintenance_units_state)" != foreign ]] ||
     die "a unit named ${base}.timer or .service exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
   # Called plainly, before anything is written: a die inside the units' $(...) would end only that.
-  systemd_path "$checkout/deploy/ekklesia-install" >/dev/null
+  systemd_path "$(maintenance_runner_installer)" >/dev/null
   systemd_path "$(maintenance_answers_file)" >/dev/null
   # A schedule set up, or given another time, starts from now: its first run is the next BACKUP_TIME,
   # never one in the working day the moment an install run finishes. Recorded before the schedule,
@@ -9834,6 +9954,8 @@ act_backup_schedule() {
   fi
   write_if_changed "$(backup_schedule_file)" 600 root:root "$(backup_schedule_content)"
   write_if_changed "$(maintenance_answers_file)" 600 root:root "$(maintenance_answers_content)"
+  # What the service runs, before the units that name it.
+  write_maintenance_runner
   # The claim first, so the units are this installation's whenever they exist.
   write_if_changed "$(maintenance_claim_file)" 600 root:root "$base"
   write_if_changed "${systemd_directory}/${base}.service" 644 root:root "$(maintenance_service_content)"
@@ -9848,10 +9970,12 @@ verify_backup_schedule() {
   local base
   base="$(maintenance_unit_base)"
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
-    ! command -v systemctl >/dev/null 2>&1 || [[ "$(maintenance_units_state)" == absent ]]
+    ! command -v systemctl >/dev/null 2>&1 || [[ "$(maintenance_units_state)" == absent ]] || return 1
+    [[ ! -e "$(maintenance_runner_directory)" ]]
     return
   fi
   [[ "$(maintenance_units_state)" == ours ]] && maintenance_units_loaded || return 1
+  maintenance_runner_intact || return 1
   cmp -s -- "$(backup_schedule_file)" <(backup_schedule_content) &&
     cmp -s -- "$(maintenance_answers_file)" <(maintenance_answers_content) &&
     cmp -s -- "${systemd_directory}/${base}.service" <(maintenance_service_content) &&
@@ -9866,6 +9990,10 @@ verify_backup_schedule() {
 # slot's backup. Each is tried once a slot, recorded before it starts, never again in it, whatever
 # becomes of it. It exits 1 when a backup it started failed or the certificates need the operator, so
 # the unit shows the failure; a busy instance, or one with nothing due, exits 0.
+#
+# A oneshot unit shows a failure only until its next tick succeeds, so each outcome is also kept where
+# `status` reads it: the backup's in its status file, the certificates' as `certificates-result`
+# (`<slot> started`, then `ok` or `needed`; `started` alone is a task that never finished).
 
 command_maintenance() {
   case "$maintenance_subject" in
@@ -9906,7 +10034,13 @@ maintenance_due() {
   # in a condition: maintenance_certificates relies on errexit (#135's contract).
   if backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" certificates-day)"; then
     maintenance_record certificates-day "$slot"
+    maintenance_record certificates-result "${slot} started"
     maintenance_certificates
+    if ((certificate_problems)); then
+      maintenance_record certificates-result "${slot} needed"
+    else
+      maintenance_record certificates-result "${slot} ok"
+    fi
   fi
   ((backup_failed == 0 && certificate_problems == 0)) || exit 1
 }
