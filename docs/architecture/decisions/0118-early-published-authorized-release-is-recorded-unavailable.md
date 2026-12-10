@@ -110,13 +110,31 @@ version, which §20 forbids.
    and `abandon` check every `abandoned` or `withdrawn` record against the same evidence, in one
    implementation. They refuse the record when any of these holds an authorization for its version:
    - the copy kept beyond Write's reach, `release-authorization/v<version>`;
-   - a bundle on any release of the tag, draft **or published**;
-   - GitHub's attestation store, read anonymously by the SHA-256 of each file on any release of the
-     tag, draft or published;
-   - a bundle for the version on `main`, under `.github/release-authorizations/`.
+   - a bundle for the version on `main`, under `.github/release-authorizations/`;
+   - GitHub's attestation store, looked up by subjects that come from npm, never from a release
+     listing (below);
+   - a bundle on any release of the tag, draft **or published**.
 
-   §20 has `abandon` read the draft, the attestation store and the kept copy. This decision adds
-   published releases and `main`, and applies the check in every run. Evidence that cannot be read refuses:
+   **The attestation store's subjects come from npm.** `authorize` signs only after `verify` has
+   found every package of the version public on npm, with the bytes the train sealed (§1).
+   - An authorization names each sealed file by SHA-256 as a subject, the nine package tarballs
+     among them.
+   - npm never changes a package's bytes once it is public, and nothing is unpublished (§5).
+   - So any authorization of the version is found in the store by the SHA-256 of the version's
+     packages as npm serves them.
+
+   The run reads each of the version's packages from npm anonymously and checks its bytes against
+   npm's integrity. It then looks up the store by their SHA-256. Three cases follow:
+   - A version with no package on npm can have no authorization, because `authorize` never ran for
+     it. Every `abandoned` record is such a version, and §20 checks that on every run.
+   - If the version's packages cannot be read from npm, or their bytes do not match npm's
+     integrity, the run refuses.
+   - The files on the tag's releases may be looked up as well. Their absence proves nothing: a
+     writer can delete a draft (§17), so a release listing is never the set of subjects.
+
+   §20 has `abandon` read the draft, the attestation store and the kept copy, and look up the store
+   by the draft's files. This decision takes the store's subjects from npm instead, adds published
+   releases and `main`, and applies the check in every run. Evidence that cannot be read refuses:
    "none" means each place was read and held none, never that a place could not be read.
 
 ## Consequences
@@ -125,9 +143,11 @@ version, which §20 forbids.
   reviewed `unavailable` record, the next version ships, and the early release is never changed.
 - That version can never be installed by an installer, and nobody can reinstall it at that exact
   version. Its packages on npm stay the authorized ones.
-- Every run reads more for each `abandoned` or `withdrawn` record: the version's releases, its kept
-  copy and the attestation store. The store is read without a credential (#181), within GitHub's 60
-  requests an hour, and the reads grow with the number of records.
+- Every run reads more for each `withdrawn` record: the version's packages from npm, its releases,
+  its kept copy and the attestation store. The store is read without a credential (#181), within
+  GitHub's 60 requests an hour. An authorization names every package, so one package's digest finds
+  it, and the implementation can keep to one store lookup for each record. An `abandoned` record
+  needs no store lookup.
 - A bundle or attestation that only claims a version still stops its `abandoned` or `withdrawn`
   record, as it stops `abandon` today. Releases then stay stopped until the maintainer removes it.
   That fails closed.
@@ -142,6 +162,14 @@ tool's tests and its automation against the fake GitHub:
   `withdrawn`, even with every package deprecated.
 - A reviewed `unavailable` record naming that release, with the bundle and manifest on `main`, lets
   the next version be planned, and the early release is left unchanged.
+
+The independent review also asked for proof that an incomplete release inventory never counts as
+proof that no authorization exists. So the tests also show that:
+- With every draft of an authorized version deleted, and no release listing its files, a
+  `withdrawn` record of it is still refused, because the attestation store is found by the packages'
+  bytes on npm.
+- A `withdrawn` record refuses when the version's packages cannot be read from npm, or their bytes
+  do not match npm's integrity.
 
 They also prove that:
 - a record that does not name the published release refuses;
