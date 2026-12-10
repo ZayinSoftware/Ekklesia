@@ -66,10 +66,25 @@ is refused or fails before **Record** leaves nothing behind, so fix the cause an
 the same version.
 
 Releases happen one at a time. A version is **unresolved** from the moment its tag or release branch
-exists, or any of its packages is on npm, until its release is published and immutable or you
-resolve it in `.github/unfinished-releases.txt`. While another version is unresolved, a new one is
-refused. Whether a draft release exists decides nothing
+exists, or any of its packages is on npm, until it is finished or you resolve it in
+`.github/unfinished-releases.txt`. While another version is unresolved, a new one is refused.
+Whether a draft release exists decides nothing
 ([A release that cannot be completed](#a-release-that-cannot-be-completed)).
+
+A version is **finished** when an installer would accept its release, checked as `ekklesia-install`
+checks it
+([ADR 0108 §20](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
+
+- its GitHub release is published and immutable;
+- its release manifest and its authorization, downloaded as anyone downloads them, are the files the
+  release lists, and the authorization verifies over the manifest with the pinned verifier;
+- its tag and `release/v<version>` are both at the release commit the authorization names, whose only
+  parent is the base it names, and that base is in `main`'s history.
+
+Every run that plans or records a version checks every other published release this way. A published
+release that fails any check finishes nothing, and the run says why, for example a draft someone with
+Write published before `finalize` did. A release whose check could not run, for example because a file
+could not be downloaded, finishes nothing either, until a run can check it.
 
 ### What it does
 
@@ -533,6 +548,8 @@ states no SHA-256 for that copy.
 | --- | --- | --- |
 | Refused (the message says why), or any `prepare` step | nothing | Fix the cause and run again. No version is spent |
 | "is still unresolved" | another version's tag, branch or packages | Finish that release by running it again, or resolve it ([below](#a-release-that-cannot-be-completed)), first |
+| "is still unresolved" and "published release does not finish it" | another version's published release, which an installer would refuse | Look at it: the message says which check failed. Resolve the version ([below](#a-release-that-cannot-be-completed)). Never delete the release |
+| "is still unresolved" and "could not be checked" | another version's published release | Run again: a file, the verifier or its history could not be read |
 | **Record**: a ruleset or permission message | nothing new | Correct the credential or the rule ([Credentials](#credentials)), run again |
 | **Record**: "has other bytes than the artifact" | a draft release with a stray file | Delete the named asset from the draft on GitHub, run again |
 | **Record**: "describes another release" | the draft of an earlier run | Run again with that run's inputs (such as **Pre-release**), or resolve the version ([below](#a-release-that-cannot-be-completed)) |
@@ -601,8 +618,13 @@ stay.
 6. **Fix forward.** The fix ships in the next version, which the workflow now allows.
 
 A recorded version is spent: the workflow refuses it, and it no longer stops other versions. A
-version whose release is published is never recorded or withdrawn: a published release that turns out
-wrong is fixed in the next version.
+version whose release is [finished](#releasing-a-version) is never recorded or withdrawn: a finished
+release that turns out wrong is fixed in the next version. A published release that does not finish
+its version is resolved like any other version that cannot be completed. Record it `abandoned` or
+`withdrawn` as npm shows; there is no draft left to remove, so skip step 5. Every run checks that its
+release still does not finish it, and refuses the record while that cannot be checked. If its release
+authorization was signed, it is never withdrawn, and no procedure resolves it yet ([#191](https://github.com/ZayinSoftware/Ekklesia/issues/191)): releases
+stay stopped until one does.
 
 ### An authorized release that is gone
 

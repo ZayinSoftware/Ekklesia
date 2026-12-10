@@ -32,6 +32,7 @@ import {
 } from "./package-release.ts";
 import { DEFAULT_STAGING_TAG, finalTag, tagsSettled } from "./publish-package-train.ts";
 import {
+  anonymousBytes,
   api,
   apiTreeOf,
   assetBytes,
@@ -218,6 +219,15 @@ export const pinnedAuthorizationVerifier: AuthorizationVerifier = async (input) 
 export type { ReleaseObject };
 export { ServerError };
 
+/** A Git command that failed, with Git's exit status when it ran to one. */
+export class GitError extends Error {
+  readonly exitCode: number | undefined;
+  constructor(message: string, exitCode: number | undefined) {
+    super(message);
+    this.exitCode = exitCode;
+  }
+}
+
 /** `git`, with the credential in the environment and never in an argument or a file. */
 export async function git(
   environment: ReleaseEnvironment,
@@ -264,7 +274,11 @@ export async function git(
       .slice(0, 12)
       .join(" | ");
     for (const secret of secrets) if (secret) reason = reason.replaceAll(secret, "***");
-    throw new Error(`git ${args[0]} failed: ${reason.slice(0, 800) || "git failed"}`);
+    const status = (error as { code?: unknown }).code;
+    throw new GitError(
+      `git ${args[0]} failed: ${reason.slice(0, 800) || "git failed"}`,
+      typeof status === "number" ? status : undefined,
+    );
   }
 }
 
@@ -601,19 +615,32 @@ export interface DurableFacts {
   readonly earlier: readonly string[];
   /** `.github/unfinished-releases.txt` on `main`. */
   readonly records: readonly UnfinishedRelease[];
+  /**
+   * Whether each published release that was checked finishes its version (`checkFinished`), by
+   * version. A published release that was not checked finishes nothing.
+   */
+  readonly finishing: ReadonlyMap<string, Finishing>;
+}
+
+/** Whether a published release finishes its version (ADR 0108 §20), as `checkFinished` found. */
+export interface Finishing {
+  /** Why an installer would refuse it: none when it finishes its version. */
+  readonly problems: readonly string[];
+  /** Something could not be read, so whether it finishes its version is not known. */
+  readonly undecided: boolean;
 }
 
 /**
  * Which versions are unresolved, and what is wrong with the maintainer's record (ADR 0108 §20).
  *
  * A version is unresolved from the moment its tag or release branch exists, or any of its packages
- * is on npm, until it is finished (its GitHub release published and immutable) or the maintainer's
- * record lists it. A draft decides nothing: deleting or editing one resolves no version. The record
- * is checked against npm on every run: an `abandoned` version has no public package, a `withdrawn`
- * one has every public package deprecated and no dist-tag but the staging one, and no version is both
- * finished and recorded.
- *
- * The release authorization a finished release carries (§18) is verified from R6, which adds it.
+ * is on npm, until it is finished or the maintainer's record lists it. Finished is what an installer
+ * accepts: the GitHub release is published and immutable, and `checkFinished` found nothing wrong
+ * with it (`facts.finishing`). A draft decides nothing: deleting or editing one resolves no version.
+ * The record is checked against npm on every run: an `abandoned` version has no public package, a
+ * `withdrawn` one has every public package deprecated and no dist-tag but the staging one, and no
+ * version is both finished and recorded. Whether a recorded version's published release finishes it
+ * must be known: a record is not trusted while that could not be checked.
  */
 export function releaseStates(facts: DurableFacts): {
   unresolved: string[];
@@ -625,13 +652,19 @@ export function releaseStates(facts: DurableFacts): {
     PUBLIC_PACKAGES.filter((entry) =>
       (facts.registry.versions[entry.name] ?? []).includes(version),
     ).map((entry) => entry.name);
-  const finished = new Set(
+  const published = new Set(
     facts.releases
       .filter(
         (release) =>
           !release.draft && release.immutable === true && release.tag_name.startsWith("v"),
       )
       .map((release) => release.tag_name.slice(1)),
+  );
+  const finished = new Set(
+    [...published].filter((version) => {
+      const finishing = facts.finishing.get(version);
+      return finishing !== undefined && !finishing.undecided && finishing.problems.length === 0;
+    }),
   );
   const recorded = new Map(facts.records.map((record) => [record.version, record]));
   const traced = new Set(
@@ -653,7 +686,18 @@ export function releaseStates(facts: DurableFacts): {
     const { version, resolution } = record;
     const where = `${UNFINISHED_RELEASES_FILE} records ${version} as ${resolution}`;
     if (finished.has(version)) {
-      problems.push(`${where}, but its release is finished. A finished release is never recorded.`);
+      problems.push(
+        `${where}, but its release is finished: an installer accepts it. A finished release is never recorded.`,
+      );
+    } else if (published.has(version) && resolution !== "unavailable") {
+      // Evidence that cannot be read refuses (§20): the record stands only once it is known that its
+      // published release does not finish it. An unavailable one is refused below whatever it is.
+      const finishing = facts.finishing.get(version);
+      if (finishing === undefined || finishing.undecided) {
+        problems.push(
+          `${where}, but whether its published release finishes it could not be checked${finishing === undefined ? "" : `: ${finishing.problems.join("; ")}`}. Run again once it can be.`,
+        );
+      }
     }
     if (facts.earlier.includes(version)) {
       problems.push(`${where}, but ${EARLIER_RELEASES_FILE} lists it as released.`);
@@ -693,6 +737,208 @@ export function releaseStates(facts: DurableFacts): {
     problems,
     unresolved,
   };
+}
+
+/**
+ * The pinned verifier's refusals that say what the release is. Any other failure says only that the
+ * verifier could not decide, for example that it could not be downloaded or reach Sigstore.
+ */
+const VERDICTS = new Set([
+  "AUTHORIZATION_INCONSISTENT",
+  "AUTHORIZATION_MISMATCH",
+  "AUTHORIZATION_REFUSED",
+  "MANIFEST_MALFORMED",
+  "MANIFEST_MISMATCH",
+  "MANIFEST_UNPROTECTED",
+  "REPOSITORY_NOT_TRUSTED",
+  "TOO_LARGE",
+]);
+
+/**
+ * A release asset as anyone downloads it, only at the SHA-256 GitHub's release lists for it, as an
+ * installer reads it. Otherwise why not, and whether that was because it could not be read.
+ */
+async function downloadedAsListed(
+  environment: ReleaseEnvironment,
+  asset: ReleaseAsset,
+): Promise<Uint8Array | Finishing> {
+  let bytes: Uint8Array;
+  try {
+    bytes = await anonymousBytes(environment, asset.browser_download_url);
+  } catch {
+    return {
+      problems: [`its ${asset.name} could not be downloaded as anyone downloads it`],
+      undecided: true,
+    };
+  }
+  return asset.digest === `sha256:${sha256(bytes)}`
+    ? bytes
+    : { problems: [`its ${asset.name} is not the file GitHub's release lists`], undecided: false };
+}
+
+/**
+ * Whether a published release finishes its version (ADR 0108 §20). Finished is what an installer
+ * accepts, checked as `deploy/ekklesia-install` checks it:
+ *
+ * - the release is published and immutable;
+ * - its release manifest and its authorization bundle, downloaded as anyone downloads them, are the
+ *   files GitHub's release lists;
+ * - the bundle verifies over the manifest with the pinned verifier;
+ * - the tag and the release branch both name the release commit the manifest names (`refs` are the
+ *   server's, as `remoteRefs` reads them);
+ * - that commit's only parent is the manifest's base, and the base is in main's history.
+ *
+ * Anything that cannot be read leaves it undecided, and an undecided release finishes nothing.
+ */
+export async function checkFinished(
+  environment: ReleaseEnvironment,
+  release: ReleaseObject,
+  refs: ReadonlyMap<string, string>,
+  mainCommit: string,
+): Promise<Finishing> {
+  const refused = (problem: string): Finishing => ({ problems: [problem], undecided: false });
+  const unread = (problem: string): Finishing => ({ problems: [problem], undecided: true });
+  const tag = release.tag_name;
+  const version = tag.slice(1);
+  if (release.draft || release.immutable !== true)
+    return refused("it is not published and immutable");
+  const named = (name: string) => release.assets.filter((asset) => asset.name === name);
+  const [manifestAsset, ...moreManifests] = named(RELEASE_MANIFEST);
+  const [bundleAsset, ...moreBundles] = named(AUTHORIZATION_BUNDLE);
+  if (
+    manifestAsset === undefined ||
+    bundleAsset === undefined ||
+    moreManifests.length > 0 ||
+    moreBundles.length > 0
+  ) {
+    return refused(`it does not carry one ${RELEASE_MANIFEST} and one ${AUTHORIZATION_BUNDLE}`);
+  }
+  const manifestBytes = await downloadedAsListed(environment, manifestAsset);
+  if (!(manifestBytes instanceof Uint8Array)) return manifestBytes;
+  const bundleBytes = await downloadedAsListed(environment, bundleAsset);
+  if (!(bundleBytes instanceof Uint8Array)) return bundleBytes;
+  let manifest: ReturnType<typeof parseReleaseManifest>;
+  try {
+    manifest = parseReleaseManifest(manifestBytes);
+  } catch {
+    return refused(`its ${RELEASE_MANIFEST} is not a release manifest the verifier reads`);
+  }
+  const verify = environment.authorizationVerifier ?? pinnedAuthorizationVerifier;
+  try {
+    const verified = await verify({
+      bundle: bundleBytes,
+      manifest: manifestBytes,
+      repository: environment.repository,
+      version,
+    });
+    if (verified.manifestSha256 !== sha256(manifestBytes) || verified.version !== version) {
+      return refused(`its ${AUTHORIZATION_BUNDLE} authorizes another release manifest`);
+    }
+  } catch (error) {
+    const code = error instanceof AuthorizationError ? error.code : "VERIFIER_FAILED";
+    const problem = `its ${AUTHORIZATION_BUNDLE} does not verify over its ${RELEASE_MANIFEST} with the pinned verifier (${code})`;
+    return VERDICTS.has(code) ? refused(problem) : unread(problem);
+  }
+  // What the installer checks of Git, against the commits the verified manifest names.
+  const { base, commit } = manifest;
+  for (const ref of [`refs/tags/${tag}`, `refs/heads/release/${tag}`]) {
+    const at = refs.get(ref);
+    if (at === undefined) {
+      return refused(
+        `${ref} does not exist, and an installer needs it at the release commit ${commit.slice(0, 8)} its authorization names`,
+      );
+    }
+    if (at !== commit) {
+      return refused(
+        `${ref} is at ${at.slice(0, 8)}, not the release commit ${commit.slice(0, 8)} its authorization names`,
+      );
+    }
+  }
+  let parents: string[];
+  try {
+    await fetchCommit(environment, remoteUrl(environment), `refs/heads/release/${tag}`, {
+      authenticated: true,
+    });
+    parents = (await git(environment, ["rev-list", "--parents", "-n", "1", commit])).split(" ");
+  } catch {
+    return unread(`the history of its release commit ${commit.slice(0, 8)} could not be read`);
+  }
+  if (parents.length !== 2 || parents[0] !== commit || parents[1] !== base) {
+    return refused(
+      `its release commit ${commit.slice(0, 8)} does not have the base ${base.slice(0, 8)} its authorization names as its only parent`,
+    );
+  }
+  // Git answers 1 only when the base is not an ancestor; any other failure decides nothing.
+  const inMain = await git(environment, ["merge-base", "--is-ancestor", base, mainCommit]).then(
+    () => true,
+    (error: unknown) => (error instanceof GitError && error.exitCode === 1 ? false : undefined),
+  );
+  if (inMain === undefined) {
+    return unread(`whether its base ${base.slice(0, 8)} is in main's history could not be read`);
+  }
+  if (!inMain) return refused(`its base ${base.slice(0, 8)} is not in main's history`);
+  return { problems: [], undecided: false };
+}
+
+/**
+ * `DurableFacts.finishing`: whether each published, immutable release of a version `check` names
+ * finishes it. Main is fetched only when there is one to check.
+ */
+export async function finishingFacts(
+  environment: ReleaseEnvironment,
+  releases: readonly ReleaseObject[],
+  refs: ReadonlyMap<string, string>,
+  options: { readonly check: (version: string) => boolean; readonly mainCommit?: string },
+): Promise<Map<string, Finishing>> {
+  const checked = releases.filter(
+    (release) =>
+      !release.draft &&
+      release.immutable === true &&
+      release.tag_name.startsWith("v") &&
+      options.check(release.tag_name.slice(1)),
+  );
+  const finishing = new Map<string, Finishing>();
+  if (checked.length === 0) return finishing;
+  const mainCommit = options.mainCommit ?? (await fetchMain(environment));
+  for (const release of checked) {
+    finishing.set(
+      release.tag_name.slice(1),
+      await checkFinished(environment, release, refs, mainCommit),
+    );
+  }
+  return finishing;
+}
+
+/**
+ * The versions whose published release must be checked when `version` is planned or recorded: every
+ * one that only finishing can resolve, and every recorded one, since no version is both finished and
+ * recorded. Never one released before the move to GitHub, and `version` itself only when recorded.
+ */
+function finishingToCheck(
+  version: string,
+  earlier: readonly string[],
+  records: readonly UnfinishedRelease[],
+): (candidate: string) => boolean {
+  const recorded = new Set(records.map((record) => record.version));
+  return (candidate) =>
+    !earlier.includes(candidate) && (candidate !== version || recorded.has(candidate));
+}
+
+/** Why each of `versions` that has a published release is not finished by it. */
+function notFinishedProblems(
+  versions: readonly string[],
+  finishing: ReadonlyMap<string, Finishing>,
+): string[] {
+  return versions.flatMap((version) => {
+    const checked = finishing.get(version);
+    if (checked === undefined || checked.problems.length === 0) return [];
+    const why = checked.problems.join("; ");
+    return checked.undecided
+      ? [`Whether v${version}'s published release finishes it could not be checked: ${why}.`]
+      : [
+          `v${version}'s published release does not finish it, as an installer would refuse it: ${why}.`,
+        ];
+  });
 }
 
 /**
@@ -1066,9 +1312,14 @@ export async function planRelease(
     await readListedFile(environment, UNFINISHED_RELEASES_FILE),
   );
   problems.push(...unfinished.problems);
+  // Another version's published release finishes it only as an installer would accept it.
+  const finishing = await finishingFacts(environment, releases, refs, {
+    check: finishingToCheck(version, earlier.versions, unfinished.records),
+  });
   const states = releaseStates({
     branches: [...branches].map((ref) => ref.slice("refs/heads/release/v".length)),
     earlier: earlier.versions,
+    finishing,
     records: unfinished.records,
     registry,
     releases,
@@ -1081,7 +1332,9 @@ export async function planRelease(
     )),
   );
   const blocking = states.unresolved.filter((entry) => entry !== version);
-  if (blocking.length > 0) problems.push(unresolvedProblem(blocking));
+  if (blocking.length > 0) {
+    problems.push(unresolvedProblem(blocking), ...notFinishedProblems(blocking, finishing));
+  }
 
   // 4. What state this version is in.
   const state = classifyRelease({
@@ -2034,12 +2287,19 @@ export async function recordRelease(
   );
   problems.push(...unfinished.problems);
   const registry = await readRegistry(environment);
+  const earlier = earlierReleasesFromFile(
+    await mainFile(environment, mainCommit, EARLIER_RELEASES_FILE),
+  ).versions;
+  const finishing = await finishingFacts(environment, releases, refs, {
+    check: finishingToCheck(state.version, earlier, unfinished.records),
+    mainCommit,
+  });
   const states = releaseStates({
     branches: [...refs.keys()]
       .filter((ref) => ref.startsWith("refs/heads/release/v"))
       .map((ref) => ref.slice("refs/heads/release/v".length)),
-    earlier: earlierReleasesFromFile(await mainFile(environment, mainCommit, EARLIER_RELEASES_FILE))
-      .versions,
+    earlier,
+    finishing,
     records: unfinished.records,
     registry,
     releases,
@@ -2054,7 +2314,9 @@ export async function recordRelease(
     )),
   );
   const blocking = states.unresolved.filter((entry) => entry !== state.version);
-  if (blocking.length > 0) problems.push(unresolvedProblem(blocking));
+  if (blocking.length > 0) {
+    problems.push(unresolvedProblem(blocking), ...notFinishedProblems(blocking, finishing));
+  }
   const forTag = releasesForTag(releases, state.tag);
   const classified = classifyRelease({
     branchCommit: refs.get(branchRef),
@@ -3760,12 +4022,22 @@ export async function abandonRelease(
   const releases = await listReleases(environment);
   const refs = await remoteRefs(environment, ["refs/tags/v*", "refs/heads/release/v*"]);
   const registry = await readRegistry(environment);
+  const earlier = earlierReleasesFromFile(
+    await mainFile(environment, mainCommit, EARLIER_RELEASES_FILE),
+  ).versions;
+  const recorded = new Set(unfinished.records.map((entry) => entry.version));
   const states = releaseStates({
     branches: [...refs.keys()]
       .filter((ref) => ref.startsWith("refs/heads/release/v"))
       .map((ref) => ref.slice("refs/heads/release/v".length)),
-    earlier: earlierReleasesFromFile(await mainFile(environment, mainCommit, EARLIER_RELEASES_FILE))
-      .versions,
+    earlier,
+    // Only the record's problems are read here, never which versions are unresolved: abandoning one
+    // version does not wait for any other. A recorded version's published release is checked, since
+    // no version is both finished and recorded.
+    finishing: await finishingFacts(environment, releases, refs, {
+      check: (version) => recorded.has(version) && !earlier.includes(version),
+      mainCommit,
+    }),
     records: unfinished.records,
     registry,
     releases,

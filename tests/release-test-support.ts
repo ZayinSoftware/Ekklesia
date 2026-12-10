@@ -5,9 +5,16 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { AuthorizationError } from "../deploy/scripts/release-authorization.mjs";
 import { GITHUB_ACTIONS_APP } from "../scripts/lib/fake-github/model.ts";
 import { FakeGitHub, type Origins } from "../scripts/lib/fake-github/server.ts";
-import { type ReleaseEnvironment, verifyAuthorizationRulesets } from "../scripts/release.ts";
+import {
+  type AuthorizationVerifier,
+  claimOf,
+  type ReleaseEnvironment,
+  sha256,
+  verifyAuthorizationRulesets,
+} from "../scripts/release.ts";
 
 const execFileAsync = promisify(execFile);
 export const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -452,6 +459,18 @@ export async function verifiedRulesets(
   return JSON.stringify(record);
 }
 
+/**
+ * The pinned verifier, as far as these tests stand in for it: the bundle must be an authorization
+ * of the version naming the manifest given. Its signature is proved against signed bundles by
+ * `pnpm test:release-authorization`.
+ */
+export const standInVerifier: AuthorizationVerifier = async ({ bundle, manifest, version }) => {
+  if (claimOf(bundle, version)?.manifestSha256 !== sha256(manifest)) {
+    throw new AuthorizationError("AUTHORIZATION_MISMATCH");
+  }
+  return { manifestSha256: sha256(manifest), version };
+};
+
 export function environmentFor(
   bench: Bench,
   repository: Pick<SeededRepository, "checkout" | "authorizationRulesets">,
@@ -459,6 +478,8 @@ export function environmentFor(
 ): ReleaseEnvironment {
   return {
     apiUrl: bench.origins.api,
+    // The tests have no Sigstore: what the pinned verifier does is proved on its own (above).
+    authorizationVerifier: standInVerifier,
     downloadOrigins: [bench.origins.objects],
     fetch,
     registry: bench.registry.url,

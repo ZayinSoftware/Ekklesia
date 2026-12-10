@@ -2,7 +2,10 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { AuthorizationError } from "../deploy/scripts/release-authorization.mjs";
+import {
+  AUTHORIZATION_PREDICATE_TYPE,
+  AuthorizationError,
+} from "../deploy/scripts/release-authorization.mjs";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
 import {
   type Actors,
@@ -16,12 +19,14 @@ import {
   authorizedFiles,
   belongsProblems,
   bundleRef,
+  checkFinished,
   claimOf,
   classifyRelease,
   createReleaseBundle,
   EARLIER_RELEASES_FILE,
   earlierAuthorizations,
   earlierReleasesFromFile,
+  type Finishing,
   fetchMain,
   finalizeRelease,
   git,
@@ -95,6 +100,7 @@ import {
   type SeededRepository,
   seedRepository,
   standInBundle,
+  standInVerifier,
   startBench,
 } from "./release-test-support.ts";
 
@@ -772,6 +778,9 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
     integrity: {},
     versions,
   });
+  const finishes: Finishing = { problems: [], undecided: false };
+  const refused = (problem: string): Finishing => ({ problems: [problem], undecided: false });
+  const unread = (problem: string): Finishing => ({ problems: [problem], undecided: true });
   const facts = (overrides: Partial<Parameters<typeof releaseStates>[0]> = {}) => ({
     branches: [],
     earlier: ["0.2.9", "0.2.10"],
@@ -780,6 +789,10 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
     releases: [],
     tags: [],
     ...overrides,
+    // Each release given is one an installer accepts, unless a test says otherwise.
+    finishing:
+      overrides.finishing ??
+      new Map((overrides.releases ?? []).map((entry) => [entry.tag_name.slice(1), finishes])),
   });
   const withdrawn = {
     date: "2026-12-05",
@@ -828,6 +841,44 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
     ).toMatchObject({ problems: [], unresolved: [] });
   });
 
+  it("counts a published release as finished only when an installer would accept it (#182)", () => {
+    const traced = { branches: ["0.2.11"], tags: ["0.2.10", "0.2.11"] };
+    // Its authorization does not verify, or its refs or history do not hold: not finished.
+    expect(
+      releaseStates(
+        facts({
+          ...traced,
+          finishing: new Map([["0.2.11", refused("refs/heads/release/v0.2.11 does not exist")]]),
+          releases: [release("v0.2.11")],
+        }),
+      ),
+    ).toMatchObject({ finished: [], problems: [], unresolved: ["0.2.11"] });
+    // Nor when that could not be checked.
+    expect(
+      releaseStates(
+        facts({
+          ...traced,
+          finishing: new Map([["0.2.11", unread("its bundle could not be downloaded")]]),
+          releases: [release("v0.2.11")],
+        }),
+      ),
+    ).toMatchObject({ finished: [], problems: [], unresolved: ["0.2.11"] });
+    // One that was never checked finishes nothing either.
+    expect(
+      releaseStates(facts({ ...traced, finishing: new Map(), releases: [release("v0.2.11")] })),
+    ).toMatchObject({ finished: [], unresolved: ["0.2.11"] });
+    // A check of another version's release finishes nothing for this one.
+    expect(
+      releaseStates(
+        facts({
+          ...traced,
+          finishing: new Map([["0.2.12", finishes]]),
+          releases: [release("v0.2.11")],
+        }),
+      ).unresolved,
+    ).toEqual(["0.2.11"]);
+  });
+
   it("checks every record against npm on every run", () => {
     const onNpm = registry(
       { [NAMES[0] as string]: ["0.2.11"], [NAMES[1] as string]: ["0.2.11"] },
@@ -850,9 +901,39 @@ describe("one release at a time, decided by durable state (ADR 0108 §19, §20)"
       expect.stringMatching(/@ekklesia\/ui@0\.2\.11 is not deprecated/u),
       expect.stringMatching(/@ekklesia\/ui's next tag names it/u),
     ]);
+    // No version is both finished and recorded (ADR 0108 §20).
     expect(
       releaseStates(facts({ records: [withdrawn], releases: [release("v0.2.11")] })).problems,
-    ).toEqual([expect.stringMatching(/its release is finished/u)]);
+    ).toEqual([
+      expect.stringMatching(
+        /its release is finished: an installer accepts it\. A finished release is never recorded/u,
+      ),
+    ]);
+    // A published release an installer refuses does not finish its version, which the maintainer
+    // may then record (#182).
+    expect(
+      releaseStates(
+        facts({
+          finishing: new Map([["0.2.11", refused("it does not carry one bundle")]]),
+          records: [withdrawn],
+          releases: [release("v0.2.11")],
+        }),
+      ).problems,
+    ).toEqual([]);
+    // Not while that could not be checked, or was not: evidence that cannot be read refuses.
+    for (const finishing of [
+      new Map([["0.2.11", unread("its bundle could not be downloaded as anyone downloads it")]]),
+      new Map<string, Finishing>(),
+    ]) {
+      expect(
+        releaseStates(facts({ finishing, records: [withdrawn], releases: [release("v0.2.11")] }))
+          .problems,
+      ).toEqual([
+        expect.stringMatching(
+          /records 0\.2\.11 as withdrawn, but whether its published release finishes it could not be checked.*Run again once it can be\./u,
+        ),
+      ]);
+    }
     expect(
       releaseStates(facts({ records: [{ ...withdrawn, version: "0.2.10" }] })).problems,
     ).toEqual([expect.stringMatching(/earlier-releases\.txt lists it as released/u)]);
@@ -1276,11 +1357,33 @@ describe("a new minor line: a reviewed change moves main's development line, the
 
 describe("notes after a release whose commit is not in main's history", () => {
   it("lists only what merged after the last published release, fetching its objects when the checkout lacks them", async () => {
-    const plan = await planRelease(env(), input());
-    const made = await makeReleaseCommit(env(), plan, await mkdtemp(path.join(root, "out-")));
+    // A finished release (ADR 0108 §20): published, with the authorization of its sealed manifest.
+    const prepared = await prepare();
+    const made = { commit: prepared.state.commit };
     await appPush(made.commit, "refs/heads/release/v0.2.11");
     await appPush(made.commit, "refs/tags/v0.2.11");
-    await adminRelease({ draft: false, tag_name: "v0.2.11" });
+    const draft = await adminRelease({ draft: true, tag_name: "v0.2.11" });
+    const manifest = await readFile(path.join(prepared.out, RELEASE_MANIFEST));
+    const bundle = standInBundle({
+      predicate: { manifest: { sha256: sha256(manifest) }, version: "0.2.11" },
+      predicateType: AUTHORIZATION_PREDICATE_TYPE,
+    });
+    for (const [name, bytes] of [
+      [RELEASE_MANIFEST, manifest],
+      [AUTHORIZATION_BUNDLE, bundle],
+    ] as const) {
+      const uploaded = await fetch(
+        `${bench.origins.uploads}/repos/${REPOSITORY}/releases/${draft.id}/assets?name=${encodeURIComponent(name)}`,
+        { body: bytes, headers: { Authorization: `Bearer ${bench.admin}` }, method: "POST" },
+      );
+      expect(uploaded.status).toBe(201);
+    }
+    const published = await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/${draft.id}`, {
+      body: JSON.stringify({ draft: false }),
+      headers: { Authorization: `Bearer ${bench.admin}`, "Content-Type": "application/json" },
+      method: "PATCH",
+    });
+    expect(published.status).toBe(200);
     const tip = await advanceMain("later.txt", "Later work");
     // A fresh checkout, as a workflow run has: it has never seen the release commit.
     const fresh = path.join(root, `fresh-${Date.now()}`);
@@ -2239,6 +2342,303 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     expect(await refusal(finalize(prepared, records))).toMatch(/is not immutable/u);
   });
 
+  it("lets the next version start only once this one's release is what an installer accepts (#182)", async () => {
+    const prepared = await ready();
+    const records = await authorizedTrain(prepared);
+    await finalize(prepared, records);
+    const next = input({ version: "0.2.12" });
+    await expect(planRelease(env(), next)).resolves.toMatchObject({ version: "0.2.12" });
+    const following = await prepare({ version: "0.2.12" });
+
+    // Published and immutable, but its authorization does not verify with the pinned verifier.
+    const refusing: AuthorizationVerifier = async () => {
+      throw new AuthorizationError("AUTHORIZATION_MISMATCH");
+    };
+    const unverified = await refusal(planRelease(env({ authorizationVerifier: refusing }), next));
+    expect(unverified).toMatch(/v0\.2\.11 is still unresolved/u);
+    expect(unverified).toMatch(
+      /v0\.2\.11's published release does not finish it, as an installer would refuse it: its ekklesia-release-authorization\.sigstore\.json does not verify over its ekklesia-release-manifest\.json with the pinned verifier \(AUTHORIZATION_MISMATCH\)\./u,
+    );
+
+    // Its release branch moved off the release commit the authorization names.
+    const gitDir = repositoryState().gitDir;
+    const commit = prepared.state.commit;
+    await runGit(gitDir, ["update-ref", "refs/heads/release/v0.2.11", repository.main]);
+    const moved = new RegExp(
+      `refs/heads/release/v0\\.2\\.11 is at ${repository.main.slice(0, 8)}, not the release commit ${commit.slice(0, 8)} its authorization names`,
+      "u",
+    );
+    expect(await refusal(planRelease(env(), next))).toMatch(moved);
+    // record checks the same, on main as it is when the next version is recorded.
+    expect(
+      await refusal(recordRelease(appEnv(), following.state, following.out, { actors: ACTORS })),
+    ).toMatch(moved);
+    await runGit(gitDir, ["update-ref", "refs/heads/release/v0.2.11", commit]);
+
+    // Its tag is gone.
+    const tagObject = await runGit(gitDir, ["rev-parse", "refs/tags/v0.2.11"]);
+    await runGit(gitDir, ["update-ref", "-d", "refs/tags/v0.2.11"]);
+    expect(await refusal(planRelease(env(), next))).toMatch(
+      /refs\/tags\/v0\.2\.11 does not exist, and an installer needs it at the release commit/u,
+    );
+    await runGit(gitDir, ["update-ref", "refs/tags/v0.2.11", tagObject]);
+
+    // Back as the installer accepts it, the next version starts and records.
+    await expect(planRelease(env(), next)).resolves.toMatchObject({ version: "0.2.12" });
+    await expect(
+      recordRelease(appEnv(), following.state, following.out, { actors: ACTORS }),
+    ).resolves.toBeDefined();
+  });
+
+  it("leaves a draft a writer published early unfinished, until the maintainer records it (#182)", async () => {
+    const prepared = await ready();
+    // Anyone with Write can publish a draft (ADR 0108 §17): immutable, but with no authorization.
+    const [draft] = draftsFor("v0.2.11");
+    const published = await fetch(
+      `${bench.origins.api}/repos/${REPOSITORY}/releases/${draft?.id}`,
+      {
+        body: JSON.stringify({ draft: false }),
+        headers: { Authorization: `Bearer ${bench.admin}`, "Content-Type": "application/json" },
+        method: "PATCH",
+      },
+    );
+    expect(published.status).toBe(200);
+    expect(repositoryState().releases.find((entry) => entry.tagName === "v0.2.11")).toMatchObject({
+      draft: false,
+      immutable: true,
+    });
+    const refused = await refusal(planRelease(env(), input({ version: "0.2.12" })));
+    expect(refused).toMatch(/v0\.2\.11 is still unresolved/u);
+    expect(refused).toMatch(
+      new RegExp(
+        `v0\\.2\\.11's published release does not finish it, as an installer would refuse it: it does not carry one ${RELEASE_MANIFEST.replace(/\./gu, "\\.")} and one ${AUTHORIZATION_BUNDLE.replace(/\./gu, "\\.")}`,
+        "u",
+      ),
+    );
+    // Nothing of it is on npm, so the maintainer records it abandoned, and the next version starts.
+    expect(prepared.state.version).toBe("0.2.11");
+    const main = await recordOnMain("0.2.11 abandoned 2026-12-09 a writer published its draft\n");
+    await expect(
+      planRelease(env(), input({ sha: main, version: "0.2.12" })),
+    ).resolves.toMatchObject({ version: "0.2.12" });
+  });
+
+  it("finishes a version with a published release only as the installer checks it (#182)", async () => {
+    const prepared = await ready();
+    const records = await authorizedTrain(prepared);
+    await finalize(prepared, records);
+    const [release] = await pages<ReleaseObject>(env({ token: undefined }), "/releases", {
+      anonymous: true,
+    });
+    if (release === undefined) throw new Error("expected the published release");
+    const refs = new Map([
+      ["refs/tags/v0.2.11", prepared.state.commit],
+      ["refs/heads/release/v0.2.11", prepared.state.commit],
+    ]);
+    const main = await fetchMain(env());
+    expect(await checkFinished(env(), release, refs, main)).toEqual({
+      problems: [],
+      undecided: false,
+    });
+
+    // Files served in place of the release's own, each at the digest GitHub lists for it.
+    const crafted = new Map<string, Uint8Array>();
+    const serving = env({
+      fetch: async (url, init) => {
+        const bytes = crafted.get(String(url));
+        return bytes === undefined ? fetch(url, init) : new Response(bytes, { status: 200 });
+      },
+    });
+    const withFiles = (files: Record<string, Uint8Array>): ReleaseObject => ({
+      ...release,
+      assets: release.assets.map((asset) => {
+        const bytes = files[asset.name];
+        if (bytes === undefined) return asset;
+        const url = `${bench.origins.web}/crafted/${asset.name}/${sha256(bytes)}`;
+        crafted.set(url, bytes);
+        return { ...asset, browser_download_url: url, digest: `sha256:${sha256(bytes)}` };
+      }),
+    });
+    /** The release's manifest with other commits, and an authorization over it. */
+    const authorizedAs = (changes: Partial<ReleaseManifest>) => {
+      const manifest = Buffer.from(JSON.stringify({ ...prepared.manifest, ...changes }));
+      return withFiles({
+        [AUTHORIZATION_BUNDLE]: standInBundle({
+          predicate: { manifest: { sha256: sha256(manifest) }, version: "0.2.11" },
+          predicateType: AUTHORIZATION_PREDICATE_TYPE,
+        }),
+        [RELEASE_MANIFEST]: manifest,
+      });
+    };
+    const refusedAs = (problem: string) => ({ problems: [problem], undecided: false });
+    const unreadAs = (problem: string) => ({ problems: [problem], undecided: true });
+    const problems = (
+      candidate: ReleaseObject,
+      overrides: Partial<ReleaseEnvironment> = {},
+      at: ReadonlyMap<string, string> = refs,
+    ) => checkFinished({ ...serving, ...overrides }, candidate, at, main);
+
+    // Not published and immutable, or without exactly one manifest and one authorization.
+    expect(await problems({ ...release, immutable: false })).toEqual(
+      refusedAs("it is not published and immutable"),
+    );
+    expect(await problems({ ...release, draft: true })).toEqual(
+      refusedAs("it is not published and immutable"),
+    );
+    const bundleAsset = release.assets.find((asset) => asset.name === AUTHORIZATION_BUNDLE);
+    if (bundleAsset === undefined) throw new Error("expected the authorization");
+    const oneOf =
+      /it does not carry one ekklesia-release-manifest\.json and one ekklesia-release-authorization/u;
+    expect(
+      (await problems({ ...release, assets: release.assets.filter((a) => a !== bundleAsset) }))
+        .problems[0],
+    ).toMatch(oneOf);
+    expect(
+      (await problems({ ...release, assets: [...release.assets, { ...bundleAsset, id: 9999 }] }))
+        .problems[0],
+    ).toMatch(oneOf);
+
+    // A file anyone downloads that is not the one GitHub lists, or that cannot be downloaded.
+    expect(
+      await problems({
+        ...release,
+        assets: release.assets.map((asset) =>
+          asset === bundleAsset ? { ...asset, digest: `sha256:${"0".repeat(64)}` } : asset,
+        ),
+      }),
+    ).toEqual(refusedAs(`its ${AUTHORIZATION_BUNDLE} is not the file GitHub's release lists`));
+    expect(
+      await problems({
+        ...release,
+        assets: release.assets.map((asset) =>
+          asset === bundleAsset
+            ? { ...asset, browser_download_url: `${bench.origins.web}/missing/${asset.name}` }
+            : asset,
+        ),
+      }),
+    ).toEqual(
+      unreadAs(`its ${AUTHORIZATION_BUNDLE} could not be downloaded as anyone downloads it`),
+    );
+
+    // A manifest the verifier does not read; an authorization that does not verify, or of another.
+    const notManifest = Buffer.from("{}");
+    expect(
+      await problems(
+        withFiles({
+          [AUTHORIZATION_BUNDLE]: standInBundle({
+            predicate: { manifest: { sha256: sha256(notManifest) }, version: "0.2.11" },
+            predicateType: AUTHORIZATION_PREDICATE_TYPE,
+          }),
+          [RELEASE_MANIFEST]: notManifest,
+        }),
+      ),
+    ).toEqual(refusedAs(`its ${RELEASE_MANIFEST} is not a release manifest the verifier reads`));
+    expect(
+      await problems(release, {
+        authorizationVerifier: async () => {
+          throw new AuthorizationError("AUTHORIZATION_MISMATCH");
+        },
+      }),
+    ).toEqual(
+      refusedAs(
+        `its ${AUTHORIZATION_BUNDLE} does not verify over its ${RELEASE_MANIFEST} with the pinned verifier (AUTHORIZATION_MISMATCH)`,
+      ),
+    );
+    // A verifier that could not run decides nothing: the release finishes nothing until it can.
+    for (const failure of [new AuthorizationError("VERIFIER_UNAVAILABLE"), new Error("crashed")]) {
+      expect(
+        await problems(release, {
+          authorizationVerifier: async () => {
+            throw failure;
+          },
+        }),
+      ).toEqual(
+        unreadAs(
+          `its ${AUTHORIZATION_BUNDLE} does not verify over its ${RELEASE_MANIFEST} with the pinned verifier (${failure instanceof AuthorizationError ? failure.code : "VERIFIER_FAILED"})`,
+        ),
+      );
+    }
+    expect(
+      await problems(release, {
+        authorizationVerifier: async ({ version }) => ({ manifestSha256: "a".repeat(64), version }),
+      }),
+    ).toEqual(refusedAs(`its ${AUTHORIZATION_BUNDLE} authorizes another release manifest`));
+
+    // The Git the installer checks: the tag and the branch at the release commit, whose only parent
+    // is the base, which is in main's history.
+    const tree = await runGit(repository.checkout, [
+      "rev-parse",
+      `${prepared.state.commit}^{tree}`,
+    ]);
+    const make = (...parents: string[]) =>
+      runGit(repository.checkout, [
+        "commit-tree",
+        tree,
+        ...parents.flatMap((parent) => ["-p", parent]),
+        "-m",
+        "Release",
+      ]);
+    const base = prepared.manifest.base;
+    const twoParents = await make(base, prepared.state.commit);
+    const atTwoParents = new Map([
+      ["refs/tags/v0.2.11", twoParents],
+      ["refs/heads/release/v0.2.11", twoParents],
+    ]);
+    expect(await problems(authorizedAs({ commit: twoParents }), {}, atTwoParents)).toEqual(
+      refusedAs(
+        `its release commit ${twoParents.slice(0, 8)} does not have the base ${base.slice(0, 8)} its authorization names as its only parent`,
+      ),
+    );
+    const offMain = await make(main);
+    const onOffMain = await make(offMain);
+    const atOnOffMain = new Map([
+      ["refs/tags/v0.2.11", onOffMain],
+      ["refs/heads/release/v0.2.11", onOffMain],
+    ]);
+    expect(
+      await problems(authorizedAs({ base: offMain, commit: onOffMain }), {}, atOnOffMain),
+    ).toEqual(refusedAs(`its base ${offMain.slice(0, 8)} is not in main's history`));
+    // Git answers 1 only for a base that is not in main's history. When it cannot answer, here
+    // because it does not have the main commit named, nothing is decided.
+    const absentMain = "e".repeat(40);
+    expect(await checkFinished(serving, release, refs, absentMain)).toEqual(
+      unreadAs(
+        `whether its base ${prepared.manifest.base.slice(0, 8)} is in main's history could not be read`,
+      ),
+    );
+    // The tag and the branch, each missing or elsewhere.
+    expect(
+      await problems(release, {}, new Map([["refs/heads/release/v0.2.11", prepared.state.commit]])),
+    ).toEqual(
+      refusedAs(
+        `refs/tags/v0.2.11 does not exist, and an installer needs it at the release commit ${prepared.state.commit.slice(0, 8)} its authorization names`,
+      ),
+    );
+    expect(
+      await problems(
+        release,
+        {},
+        new Map([
+          ["refs/tags/v0.2.11", prepared.state.commit],
+          ["refs/heads/release/v0.2.11", main],
+        ]),
+      ),
+    ).toEqual(
+      refusedAs(
+        `refs/heads/release/v0.2.11 is at ${main.slice(0, 8)}, not the release commit ${prepared.state.commit.slice(0, 8)} its authorization names`,
+      ),
+    );
+    // A commit nobody can read is not a release commit an installer accepts.
+    const unknown = "f".repeat(40);
+    const atUnknown = new Map([
+      ["refs/tags/v0.2.11", unknown],
+      ["refs/heads/release/v0.2.11", unknown],
+    ]);
+    expect(await problems(authorizedAs({ commit: unknown }), {}, atUnknown)).toEqual(
+      unreadAs(`the history of its release commit ${unknown.slice(0, 8)} could not be read`),
+    );
+  });
+
   it("moves GitHub's latest release forward only, never to a pre-release", () => {
     expect(makeLatest("0.2.11", true, undefined)).toBe("false");
     expect(makeLatest("0.2.11", false, undefined)).toBe("true");
@@ -3011,17 +3411,6 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     ).toMatch(/The kept provenance-record\.json does not verify the provenance of 0\.2\.11/u);
   });
 
-  /**
-   * The pinned verifier, as far as these tests stand in for it: the bundle must be an authorization
-   * of the version naming the manifest given. Its signature is proved against signed bundles by
-   * `pnpm test:release-authorization`.
-   */
-  const standInVerifier: AuthorizationVerifier = async ({ bundle, manifest, version }) => {
-    if (claimOf(bundle, version)?.manifestSha256 !== sha256(manifest)) {
-      throw new AuthorizationError("AUTHORIZATION_MISMATCH");
-    }
-    return { manifestSha256: sha256(manifest), version };
-  };
   const verifying = { authorizationVerifier: standInVerifier };
 
   /**
@@ -3314,6 +3703,7 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
       releaseStates({
         branches: [],
         earlier: [],
+        finishing: new Map(),
         records: record,
         registry,
         releases: [published],
