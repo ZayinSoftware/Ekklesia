@@ -80,8 +80,9 @@ class Installation {
         '  case "$2" in',
         '  --property=FragmentPath) if [[ -e "$WORK/fake/fragment" ]]; then cat "$WORK/fake/fragment"; elif [[ -f "$WORK/systemd/$unit" ]]; then printf "%s\\n" "$WORK/systemd/$unit"; else echo; fi ;;',
         '  --property=DropInPaths) cat "$WORK/fake/dropins" 2>/dev/null || echo ;;',
-        // A file system mounted with no unit of its own gets a name from the kernel's mount table.
-        '  --property=SourcePath) if [[ -e "$WORK/fake/source" ]]; then cat "$WORK/fake/source"; elif [[ ! -e "$WORK/systemd/$unit" && -s "$WORK/mountinfo" ]]; then echo /proc/self/mountinfo; else echo; fi ;;',
+        // A file system mounted with no unit of its own gets a name from the kernel's mount table:
+        // a mount unit only, never the maintenance timer or its service.
+        '  --property=SourcePath) if [[ -e "$WORK/fake/source" ]]; then cat "$WORK/fake/source"; elif [[ "$unit" == *.mount && ! -e "$WORK/systemd/$unit" && -s "$WORK/mountinfo" ]]; then echo /proc/self/mountinfo; else echo; fi ;;',
         "  *) echo ;;",
         "  esac",
         "  ;;",

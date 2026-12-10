@@ -227,8 +227,9 @@ no proxy yet, publishing nothing, a reverse proxy you already run, on this host 
 [on another machine](#a-proxy-on-another-machine), or a Cloudflare Tunnel you already made
 ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). Of backups, it sets up the
 destination, an encrypted share ([The backup destination](#the-backup-destination)), and the backup
-service and its repositories there ([The backup service](#the-backup-service)), and makes a backup
-on demand ([The backup job](#the-backup-job)); the rest comes with later slices, and its other
+service and its repositories there ([The backup service](#the-backup-service)), makes a backup
+on demand ([The backup job](#the-backup-job)), and runs one every night
+([The nightly backup](#the-nightly-backup)); the rest comes with later slices, and its other
 commands (`upgrade`, `restore`, and so on) say so.
 
 ```sh
@@ -390,6 +391,8 @@ secret.
 | `BACKUP_SHARE` | `later`, or the SMB 3 share backups go to, such as `//nas.example.org/backups` ([The backup destination](#the-backup-destination)). Recorded once mounted; an install run never changes it | `later` |
 | `BACKUP_SHARE_CREDENTIALS` | With a share: the path of a file holding the share's own account, `username=`, `password=` and optionally `domain=` lines, root's alone (mode 600 or 400). Copied once; never shown | asked with a share |
 | `BACKUP_COMPUTER` | With a share: this computer's name in the backup repositories' paths, such as `church-server`: lowercase letters, digits and single hyphens, at most 40, starting with a letter, not ending in `-anchors` or `-keys` ([The backup service](#the-backup-service)). Recorded with the repositories; an install run never changes it | asked with a share |
+| `BACKUP_TIME` | With a share: when the nightly backup runs, `HH:MM` in 24 hours, in this host's local time ([The nightly backup](#the-nightly-backup)). Recorded; a later install run may change it | `02:30` |
+| `BACKUP_WARN_HOURS` | With a share: how old, in hours, the last successful backup may be before Doctor's `backup.recent` warns, 25 to 168. Recorded; a later install run may change it | `26` |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -417,6 +420,7 @@ secret.
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
+| `backup-schedule` | With a share: the nightly backup's systemd timer and service, written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME` and `BACKUP_WARN_HOURS` recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
@@ -863,8 +867,61 @@ read-only mounts.
 **Consistency.** The dump is one consistent snapshot of the database; the objects, module storage
 and configuration are copied after it. An object deleted in between can be named by a restored row
 and be missing, and one created in between can be present without its row. A quiesced run, which
-stops every writer first, comes with a later slice, as do the nightly timer and Doctor's
-`backup.recent`.
+stops every writer first, comes with a later slice.
+
+#### The nightly backup
+
+With a share, the install run's `backup-schedule` step sets up a **nightly backup run**, at
+`BACKUP_TIME` (`02:30` unless you give another), in **this host's local time**, and Doctor's
+`backup.recent` warns once the last successful, checked run is more than `BACKUP_WARN_HOURS` (`26`)
+old. Give either on a later install run to change it.
+
+systemd skips a calendar time that doesn't exist, as 02:30 doesn't on the night the clocks go
+forward, so the timer doesn't name the backup's time. It is
+`ekklesia-<instance>-<installation>-maintenance.timer`, under `/etc/systemd/system/`: it ticks
+**every 15 minutes**, and catches up after the host was off, and each tick runs
+`ekklesia-install maintenance due`, which decides in local time whether a run is due:
+
+- **One run a night.** The night's slot is the latest `BACKUP_TIME` the local clock has passed. It is
+  due until a run has been started for it: the first tick at or after `BACKUP_TIME`, then never again
+  that night. The night the clocks go forward, the run starts at the first tick after the change
+  (03:00 for 02:30); the night they go back, a time that shows twice runs at the first.
+- **Missed nights, once.** A host that was off at `BACKUP_TIME` runs when it is back; one off for
+  several nights runs once, not once for each.
+- **From now.** A schedule set up, or given another time, starts with the next `BACKUP_TIME`: an
+  install run never starts a backup in the working day. Run one now with `ekklesia-install backup`.
+- **One attempt.** The slot is recorded before the run starts. A run that fails waits for the next
+  night, and the service shows the failure; `backup.recent` warns at once, and `ekklesia-install
+  status` says why.
+- **Never two at once.** The tick takes the instance's lock, which every install run and backup on
+  demand holds: while one does, the tick does nothing and the next one tries again. Before the
+  recovery keys are enrolled, a due night is recorded and nothing is backed up.
+- **Then the certificates.** After the night's backup, whether it ran, failed or waited, the same
+  tick runs the certificates' [daily task](#internal-certificates) once for that night, recorded
+  before it starts like the backup. The service shows a failure when the backup failed or the
+  certificates need you, but only until the next tick, 15 minutes later, succeeds: `status` keeps
+  both, the last run's result and what the certificates last found.
+
+`status` shows the schedule, what the certificates last found, and the last run; the installation report gives Doctor the limit, the
+last run's identifier, result and end, the last success, and whether a stopped run had left its
+staging, never a failed run's reason, which may name a path on this host.
+
+The service, which runs as root, never runs this checkout, which may belong to someone else and
+which you may move or update. Each install run copies the `deploy` directory of the commit it
+installs to `<ETC_ROOT>/<instance>/backup/maintenance-runner`, owned by root and writable by no one
+else, and checks every file against the commit; the service runs that copy. Updating or moving the
+checkout changes nothing until the next install run. The step refuses a configuration root that
+someone other than root owns or can write to, at any level, or one reached through a link: give
+`ETC_ROOT` its own path. A unit by those names that this installation did
+not write, or one systemd loads from elsewhere or with drop-ins, stops the step, and nothing is
+enabled; it is left as it is. `discard`, and an install run with `BACKUP_SHARE=later`, remove the
+installation's own.
+
+```sh
+systemctl list-timers 'ekklesia-*-maintenance.timer'      # when the next tick is
+journalctl -u 'ekklesia-main-*-maintenance.service'        # what each tick did
+sudo deploy/ekklesia-install status --instance main        # the schedule and the last run
+```
 
 #### Internal certificates
 
@@ -929,8 +986,9 @@ restore check. It:
 - reports the CA's end, and writes what Doctor reads.
 
 It exits 1 when you are needed: a failed or pending renewal, damaged material, or a CA within 3
-months of its end. Otherwise it exits 0, with any warning printed. Slice 6's schedule will run it daily, after the
-nightly backup. Until then, run it daily from a timer of your own.
+months of its end. Otherwise it exits 0, with any warning printed. With a backup share, the
+[nightly backup's schedule](#the-nightly-backup) runs it once a night, after the backup. Without
+one (`BACKUP_SHARE=later`), run it daily from a timer of your own.
 
 ```sh
 sudo deploy/ekklesia-install maintenance certificates --instance main
@@ -999,6 +1057,8 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   `tunnel-remove` does ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)): every
   connection through the tunnel ends. It never touches Cloudflare: your tunnel and its routes remain
   in your account, to delete or rotate there.
+- **The nightly backup's timer is stopped and removed** before the backup service, when it is the
+  installation's own.
 - **The backup service is removed and a backup share unmounted,** and its unit and empty mount point
   removed, before the instance's directories are: nothing on the share is touched, so its
   repositories stay there. It stops if the service can't be removed. It refuses, unmounting nothing,
