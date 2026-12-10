@@ -597,10 +597,12 @@ flock "$work/etc/.service.lock" systemctl start "${maintenance}.service" || fail
 [[ "$(sed -n 's/^run=//p' "$status_file")" == "$ticked" && "$(cat "$slot_file")" == "backup-slot=2000-01-01" ]] ||
   fail "a tick ran, or recorded the night, while the instance's lock was held."
 journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "is busy" || fail "the busy tick did not say so."
-# A night whose backup fails, and whose certificates need the operator (the CA's key is away), leaves
-# the service failed, so systemd shows it.
+# A night whose backup fails, and whose certificates need the operator, leaves the service failed, so
+# systemd shows it. The CA's key is made unreadable: a key that is only absent is an offline CA, which
+# needs no one until something is due.
 installer service //127.0.0.1/backups "${installation}; compose stop postgres" >/dev/null 2>&1 || fail "PostgreSQL could not be stopped."
-mv "$work/etc/service/tls/ca.key" "$work/ca.key.away"
+cp -p "$work/etc/service/tls/ca.key" "$work/ca.key.kept"
+printf 'not a key\n' >"$work/etc/service/tls/ca.key"
 systemctl start "${maintenance}.service" && fail "a tick whose run failed succeeded."
 systemctl is-failed --quiet "${maintenance}.service" || fail "the failed run did not leave the service failed."
 grep -qx 'result=failed' "$status_file" && [[ "$(sed -n 's/^last-success=//p' "$status_file")" == "${ticked} "* ]] ||
@@ -621,7 +623,7 @@ output="$(installer service //127.0.0.1/backups "backup_runs_status" 2>&1)" || f
 [[ "$output" == *"last run            ${failed_night}, "*": FAILED: "* &&
   "$output" == *"certificates        checked after the backup of ${now_slot}: NEED THE OPERATOR"* ]] ||
   fail "status does not keep the failed night: ${output}"
-mv "$work/ca.key.away" "$work/etc/service/tls/ca.key"
+mv "$work/ca.key.kept" "$work/etc/service/tls/ca.key"
 pass "the next tick reruns nothing and clears the unit's failure, and status still shows the failed night"
 
 # Removing them stops the timer and removes both units and the claim.
