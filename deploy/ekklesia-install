@@ -11385,15 +11385,30 @@ quiesce_writers() {
   running="$(one_shot_running)" || die "Docker could not list the installation's one-shot services; nothing was backed up."
   [[ -z "$running" ]] ||
     die "the one-shot service ${running} started while the writers were stopped; nothing was backed up."
-  # The checkpoint file as the audit worker left it, read once: its digest goes into the manifest,
-  # and its newest checkpoint must cover the audit as the dump has it (quiesced_audit_covered).
+  # The checkpoint file as the audit worker left it, copied once: its digest goes into the manifest,
+  # and the copy, read as a restore reads it, must cover the audit as the dump has it
+  # (quiesced_audit_covered). The worker writes it world-readable, and so is the copy, in staging
+  # that only root can enter, so the check's unprivileged user can read it.
   quiesced_checkpoints=none
   quiesced_checkpoint=""
   if [[ -f "$state_directory/audit/checkpoints.json" ]]; then
     cp -- "$state_directory/audit/checkpoints.json" "$2/.checkpoints.json"
+    chmod 644 -- "$2/.checkpoints.json"
     quiesced_checkpoints="$(file_digest "$2/.checkpoints.json")"
-    quiesced_checkpoint="$(newest_checkpoint "$2/.checkpoints.json")"
+    quiesced_checkpoint="$(checkpoint_file_check "$2/.checkpoints.json")" || true
   fi
+}
+
+# checkpoint_file_check <file>: a copy of the checkpoint file, read with Core's own reader
+# (core/src/cli/audit-checkpoint-file.ts) in a throwaway container from the installation's own image:
+# no network, a read-only root, and nothing mounted but the copy, read-only. It belongs to no Compose
+# project, so the fence's watch does not count it. Prints Core's one line: `ok <installation id> <seq>
+# <link hash>`, `empty <installation id>` or `refused <code>`, or nothing when the check could not run.
+checkpoint_file_check() {
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$1:/check/checkpoints.json:ro" \
+    --entrypoint node "$image_tag" core/dist/cli/audit-checkpoint-file.js /check/checkpoints.json 2>/dev/null
 }
 
 # audit_state_script: the job's read-only mount of deploy/scripts/audit-state.sh.
@@ -11420,30 +11435,40 @@ wait_audit_sealed() {
   done
 }
 
-# newest_checkpoint <file>: `<seq> <link hash>` of the newest checkpoint in a checkpoint file, as Core
-# writes it (canonical JSON, checkpoints in ascending order), or nothing when it holds none.
-newest_checkpoint() {
-  { grep -o '"linkHash":"[0-9a-f]\{64\}","seq":"[1-9][0-9]*"' -- "$1" || true; } | tail -n 1 |
-    sed 's/^"linkHash":"\([0-9a-f]*\)","seq":"\([0-9]*\)"$/\2 \1/'
-}
-
 # quiesced_audit_covered <run> <audit line>: the audit worker's final checkpoint covers the audit as
 # the run's dump has it, or the run dies with no manifest (review of #143). A stop that succeeded is no
 # evidence: Compose kills a container that outlasts its timeout, and a worker that was down, or in
 # restart backoff, made no final checkpoint at all. So, from the database part's one snapshot: every
 # record is sealed, and the newest checkpoint, in the file the run read and in the database alike, is
-# at the chain's head link. A chain with no link has no checkpoint to cover it, and none may be named.
+# at the chain's head link. The file counts only as a restore will read it: Core's own reader takes
+# it whole (checkpoint_file_check), it names the database's installation, and its newest checkpoint's
+# signature holds; a damaged file whose newest fields still read is no evidence. A chain with no link
+# has no checkpoint to cover it, and none may be named.
 quiesced_checkpoint=""
 quiesced_audit_covered() {
-  local run="$1" unsealed head_seq head_hash database_seq database_hash file_seq="" file_hash=""
+  local run="$1" unsealed head_seq head_hash database_seq database_hash installation
+  local verdict="" file_installation="" file_seq="" file_hash=""
   local refused="no manifest was written, so the run is incomplete (run ${1})"
-  IFS='|' read -r unsealed head_seq head_hash database_seq database_hash <<<"$2"
+  IFS='|' read -r unsealed head_seq head_hash database_seq database_hash installation <<<"$2"
   [[ "$unsealed" =~ ^[0-9]+$ && "$head_seq$database_seq" =~ ^[0-9]*$ &&
-    "$head_hash$database_hash" =~ ^([0-9a-f]{64})*$ ]] ||
+    "$head_hash$database_hash" =~ ^([0-9a-f]{64})*$ &&
+    "$installation" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
     die "the audit's state could not be read with the database, so nothing shows that its final checkpoint covers what was copied; ${refused}."
   ((unsealed == 0)) ||
     die "${unsealed} audit record(s) were not sealed when the audit worker stopped, so no checkpoint covers them (the worker was not running, or did not finish its orderly shutdown); ${refused}."
-  read -r file_seq file_hash <<<"$quiesced_checkpoint"
+  if [[ "$quiesced_checkpoints" == sha256:* ]]; then
+    read -r verdict file_installation file_seq file_hash <<<"$quiesced_checkpoint"
+    case "$verdict" in
+      ok | empty) ;;
+      refused)
+        # The reader's own code, a fixed word; anything else is not printed.
+        [[ "$file_installation" =~ ^[a-z][a-z-]{0,39}$ ]] || file_installation=unreadable
+        die "the checkpoint file the audit worker left could not be read as a restore reads it (${file_installation}), so it is no evidence of the final checkpoint; ${refused}." ;;
+      *) die "the checkpoint file the audit worker left could not be checked with the installation's image; ${refused}." ;;
+    esac
+    [[ "$file_installation" == "$installation" ]] ||
+      die "the checkpoint file the audit worker left names another installation than the database, so it is no evidence of the final checkpoint; ${refused}."
+  fi
   if [[ -z "$head_seq" ]]; then
     [[ -z "$file_seq$database_seq" ]] ||
       die "the audit's chain holds no link, yet a checkpoint is recorded; ${refused}."

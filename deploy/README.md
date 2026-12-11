@@ -897,9 +897,13 @@ encryption, the backup service up), in this order:
 kills a worker that outlasts its timeout, and a worker that was not running made none. So the
 database part also reads the audit, as the backup role, in one read-only snapshot
 (`scripts/audit-state.sh`): every record must be sealed, and the newest checkpoint, in the checkpoint
-file the run read and in the database alike, must be at the chain's newest link. The checkpoint file
-must also be unchanged when the run ends. Otherwise the run fails, no manifest is written, and the
-writers start again as they were.
+file the run read and in the database alike, must be at the chain's newest link. The run's copy of
+the checkpoint file counts only as a restore will read it: Core's own reader
+(`core/dist/cli/audit-checkpoint-file.js`, run in a throwaway container from the installation's image
+with no network) must take the whole file, which must name the database's installation, and the
+newest checkpoint's signature must hold. A damaged file whose newest checkpoint still reads is no
+evidence. The checkpoint file must also be unchanged when the run ends. Otherwise the run fails, no
+manifest is written, and the writers start again as they were.
 
 A writer is live when its container runs, or when its restart policy is restarting it after a crash
 (restart backoff): either is stopped, and one that was in restart backoff is started again as it

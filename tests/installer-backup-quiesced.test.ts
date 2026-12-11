@@ -17,6 +17,7 @@ afterAll(removeScratch);
 
 const HEX = (character: string) => character.repeat(64);
 const LINK = HEX("7");
+const INSTALLATION_ID = "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
 /** A checkpoint file as Core writes it (canonical JSON, checkpoints ascending), newest at link 7. */
 const checkpointFile = (...checkpoints: Array<[number, string]>) =>
   `${JSON.stringify({
@@ -27,17 +28,44 @@ const checkpointFile = (...checkpoints: Array<[number, string]>) =>
       seq: String(seq),
       signature: null,
     })),
-    format: "ekklesia-audit-anchors-v1",
-    installationId: "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+    format: "ekklesia.security-audit.anchors.v1",
+    installationId: INSTALLATION_ID,
     signingKeys: [],
   })}\n`;
 const CHECKPOINTS = checkpointFile([5, HEX("5")], [7, LINK]);
 /**
- * The audit as a quiesced run's database part reads it: `<unsealed>|<head seq>|<head link hash>|
- * <newest checkpoint's seq>|<its link hash>` (deploy/scripts/audit-state.sh). This one is the state
- * the worker's orderly shutdown leaves: everything sealed, and checkpointed at the head.
+ * Damaged, the way a torn or truncated write leaves a file: the newest checkpoint's fields all still
+ * read, and match the database, but the file ends early. Core's reader refuses it, and a restore
+ * with it (review of #143; core/tests/audit-checkpoint-file-cli.test.ts holds Core to that).
  */
-const COVERED = `0|7|${LINK}|7|${LINK}`;
+const TRUNCATED = CHECKPOINTS.slice(0, CHECKPOINTS.indexOf(',"format"'));
+const OTHER_INSTALLATION = CHECKPOINTS.replace(
+  INSTALLATION_ID,
+  "1f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+);
+/**
+ * What Core's check in the image (core/dist/cli/audit-checkpoint-file.js) prints for each file the
+ * tests copy, by the file's SHA-256: the stub answers for the mounted copy from this list.
+ */
+const CHECKPOINT_LINES = [
+  [CHECKPOINTS, `ok ${INSTALLATION_ID} 7 ${LINK}`],
+  [TRUNCATED, "refused anchor-file-invalid"],
+  [OTHER_INSTALLATION, `ok 1f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b 7 ${LINK}`],
+]
+  .map(
+    ([content, line]) =>
+      `${createHash("sha256")
+        .update(content ?? "")
+        .digest("hex")} ${line}\n`,
+  )
+  .join("");
+/**
+ * The audit as a quiesced run's database part reads it: `<unsealed>|<head seq>|<head link hash>|
+ * <newest checkpoint's seq>|<its link hash>|<installation id>` (deploy/scripts/audit-state.sh). This
+ * one is the state the worker's orderly shutdown leaves: everything sealed, and checkpointed at the
+ * head.
+ */
+const COVERED = `0|7|${LINK}|7|${LINK}|${INSTALLATION_ID}`;
 
 /** An installation as the install run leaves it with a share, its API and audit worker running. */
 async function configured(running = ["api", "audit"]): Promise<Installation> {
@@ -60,6 +88,7 @@ async function configured(running = ["api", "audit"]): Promise<Installation> {
   );
   await writeFile(path.join(installation.work, "one-shots"), "");
   await writeFile(path.join(installation.work, "audit-state"), `${COVERED}\n`);
+  await writeFile(path.join(installation.work, "checkpoint-lines"), CHECKPOINT_LINES);
   return installation;
 }
 
@@ -102,6 +131,16 @@ const STUBS = [
   '    for file in running restarting paused; do ! grep -qx -- "$writer" "$WORK/$file" 2>/dev/null || echo "$file"; done',
   "    echo exited ;;",
   '  "network ls") return 0 ;;',
+  // The checkpoint file's check (checkpoint_file_check): Core's line for the mounted copy, from
+  // `checkpoint-lines`; a copy not listed there makes Docker fail.
+  '  "run --rm")',
+  '    local source="" digest line',
+  '    for line in "$@"; do [[ "$line" != *:/check/checkpoints.json:ro ]] || source="${line%%:*}"; done',
+  '    digest="$(sha256sum "$source" | cut -d" " -f1)"',
+  '    echo "$digest $source $*" >>"$WORK/checkpoint-checks"',
+  '    line="$(sed -n "s/^${digest} //p" "$WORK/checkpoint-lines" 2>/dev/null | head -n 1)"',
+  '    [[ -n "$line" ]] || return 125',
+  '    echo "$line"; [[ "$line" != refused* ]] ;;',
   '  "ps --quiet")',
   '    local service="${6#label=com.docker.compose.service=}"',
   '    [[ "$4" == label=com.docker.compose.project=ekklesia-main ]] || return 1',
@@ -276,7 +315,7 @@ describe("a quiesced backup", () => {
   it("names no checkpoint when the audit has nothing to checkpoint", async () => {
     const installation = await configured();
     await rm(path.join(installation.work, "state", "audit", "checkpoints.json"));
-    await writeFile(path.join(installation.work, "audit-state"), "0||||\n");
+    await writeFile(path.join(installation.work, "audit-state"), `0|||||${INSTALLATION_ID}\n`);
     const result = await backup(installation);
     expect(result.code, result.output).toBe(0);
     const manifest = JSON.parse((await installation.read("manifest.json")) ?? "{}");
@@ -337,25 +376,25 @@ describe("a quiesced backup", () => {
   for (const [title, audit, file, reason] of [
     [
       "the worker exited before its final checkpoint, an older one on disk",
-      `0|9|${HEX("9")}|7|${LINK}`,
+      `0|9|${HEX("9")}|7|${LINK}|${INSTALLATION_ID}`,
       CHECKPOINTS,
       "the audit worker's final checkpoint does not cover the audit as copied: its chain ends at link 9, the newest checkpoint in the database is at 7 and in the checkpoint file at 7",
     ],
     [
       "records are unsealed as copied",
-      `3|7|${LINK}|7|${LINK}`,
+      `3|7|${LINK}|7|${LINK}|${INSTALLATION_ID}`,
       CHECKPOINTS,
       "3 audit record(s) were not sealed when the audit worker stopped, so no checkpoint covers them",
     ],
     [
       "the database checkpointed the head but the file was not replaced",
-      `0|9|${HEX("9")}|9|${HEX("9")}`,
+      `0|9|${HEX("9")}|9|${HEX("9")}|${INSTALLATION_ID}`,
       CHECKPOINTS,
       "its chain ends at link 9, the newest checkpoint in the database is at 9 and in the checkpoint file at 7",
     ],
     [
       "the checkpoint names another link at the head's number",
-      `0|7|${HEX("8")}|7|${HEX("8")}`,
+      `0|7|${HEX("8")}|7|${HEX("8")}|${INSTALLATION_ID}`,
       CHECKPOINTS,
       "its chain ends at link 7, the newest checkpoint in the database is at 7 and in the checkpoint file at 7",
     ],
@@ -367,7 +406,7 @@ describe("a quiesced backup", () => {
     ],
     [
       "a checkpoint is named with no chain",
-      "0||||",
+      `0|||||${INSTALLATION_ID}`,
       CHECKPOINTS,
       "the audit's chain holds no link, yet a checkpoint is recorded",
     ],
@@ -376,6 +415,19 @@ describe("a quiesced backup", () => {
       "unreadable",
       CHECKPOINTS,
       "the audit's state could not be read with the database, so nothing shows that its final checkpoint covers what was copied",
+    ],
+    // Review of #143: the file counts only as a restore reads it, not by the newest fields alone.
+    [
+      "the checkpoint file is damaged though its newest checkpoint still reads and matches",
+      COVERED,
+      TRUNCATED,
+      "the checkpoint file the audit worker left could not be read as a restore reads it (anchor-file-invalid), so it is no evidence of the final checkpoint",
+    ],
+    [
+      "the checkpoint file names another installation",
+      COVERED,
+      OTHER_INSTALLATION,
+      "the checkpoint file the audit worker left names another installation than the database, so it is no evidence of the final checkpoint",
     ],
   ] as const) {
     it(`writes no quiesced manifest when ${title}, and starts the writers again`, async () => {
@@ -405,10 +457,50 @@ describe("a quiesced backup", () => {
     });
   }
 
+  it("reads the copy it staged, with Core's reader in the installation's image, isolated", async () => {
+    const installation = await configured();
+    const result = await backup(installation);
+    expect(result.code, result.output).toBe(0);
+    const checks = await installation.lines("checkpoint-checks");
+    expect(checks).toHaveLength(1);
+    const [digest, source, ...docker] = (checks[0] ?? "").split(" ");
+    expect(digest).toBe(createHash("sha256").update(CHECKPOINTS).digest("hex"));
+    expect(source).toMatch(
+      /\/state\/backup-staging\/\d{8}T\d{6}Z-[0-9a-f]{8}\/\.checkpoints\.json$/u,
+    );
+    const command = docker.join(" ");
+    expect(command).toMatch(
+      /^run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true /u,
+    );
+    // Nothing mounted but the copy, read-only.
+    expect(command.match(/ -v /gu)).toHaveLength(1);
+    expect(command).toContain(` -v ${source}:/check/checkpoints.json:ro `);
+    expect(command).toMatch(
+      / --entrypoint node ekklesia-main:development-[0-9a-f]{8} core\/dist\/cli\/audit-checkpoint-file\.js \/check\/checkpoints\.json$/u,
+    );
+    // It belongs to no Compose project, so the fence's watch never counts it.
+    expect(command).not.toContain("com.docker.compose");
+  });
+
+  it("writes no quiesced manifest when the checkpoint file could not be checked", async () => {
+    const installation = await configured();
+    await writeFile(path.join(installation.work, "checkpoint-lines"), `${HEX("0")} ok\n`);
+    const result = await backup(installation);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the checkpoint file the audit worker left could not be checked with the installation's image; no manifest was written, so the run is incomplete",
+    );
+    expect(await installation.exists("manifest.json")).toBe(false);
+    expect(await installation.lines("running")).toEqual(["audit", "api"]);
+  });
+
   it("covers the audit with a worker in restart backoff only when its checkpoint does, and restores it as it was", async () => {
     const installation = await configured(["api"]);
     await writeFile(path.join(installation.work, "restarting"), "audit\n");
-    await writeFile(path.join(installation.work, "audit-state"), `2|9|${HEX("9")}|7|${LINK}\n`);
+    await writeFile(
+      path.join(installation.work, "audit-state"),
+      `2|9|${HEX("9")}|7|${LINK}|${INSTALLATION_ID}\n`,
+    );
     const result = await backup(installation);
     expect(result.code).toBe(1);
     expect(result.output).toContain(
