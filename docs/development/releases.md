@@ -616,7 +616,9 @@ stay.
    packages as npm serves them, since `authorize` signs only once all nine are public with the
    sealed bytes, and its signature names each of them. A release listing that no longer shows the
    authorized files proves nothing. When npm cannot serve a package of the version, or serves other
-   bytes than its integrity names, the line resolves nothing until it can be checked.
+   bytes than its integrity names, the line resolves nothing until it can be checked. Only npm's
+   404 says a package is absent: an answer that does not list a package's versions and dist-tags
+   stops the run.
 5. **Remove the draft.** Run **Release Ekklesia** with the version and **Abandon** ticked. It refuses
    unless `main` records the version and every record agrees with npm. It also refuses a version whose
    release authorization was signed, wherever one is held (step 4), and reads GitHub's attestation

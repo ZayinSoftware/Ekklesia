@@ -3472,6 +3472,39 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     await expect(planRelease(env(), next)).resolves.toMatchObject({ version: "0.2.12" });
   });
 
+  it("never reads a registry answer that does not list a package's versions as the package being absent (#191)", async () => {
+    const { store } = await authorizedOnNpm();
+    await store();
+    // Nothing but the store holds the authorization, and only a package npm serves finds it there.
+    await writer("DELETE");
+    const main = await recordOnMain("0.2.11 withdrawn 2026-12-10 its draft was deleted\n");
+    const next = input({ sha: main, version: "0.2.12" });
+    expect(await refusal(planRelease(env(), next))).toMatch(RECORD_UNAVAILABLE);
+    // Read as "not on npm", any of these answers would let the record stand: no package to look the
+    // store up by, and nothing public to withdraw. Each one refuses instead.
+    const unreadable =
+      /The registry's answer for @ekklesia\/[a-z-]+ does not list its versions and dist-tags, so what is on npm cannot be known/u;
+    for (const answer of [
+      "not json",
+      "null",
+      "{}",
+      '{"versions":null,"dist-tags":{}}',
+      '{"versions":[],"dist-tags":{}}',
+      '{"versions":{"0.2.11":null},"dist-tags":{}}',
+      '{"versions":{"0.2.11":{"dist":"x"}},"dist-tags":{}}',
+      '{"versions":{}}',
+      '{"versions":{},"dist-tags":[]}',
+      '{"versions":{},"dist-tags":{"latest":1}}',
+    ]) {
+      for (const entry of PUBLIC_PACKAGES) bench.registry.answers.set(entry.name, answer);
+      await expect(planRelease(env(), next), answer).rejects.toThrow(unreadable);
+      await expect(abandonRelease(appEnv(), "0.2.11", ACTORS), answer).rejects.toThrow(unreadable);
+    }
+    // Read as npm serves it again, the store's authorization refuses the record.
+    bench.registry.answers.clear();
+    expect(await refusal(planRelease(env(), next))).toContain(FROM_NPM);
+  });
+
   it("lets the next version start once an early-published authorized version is recorded unavailable, naming its release (#191)", async () => {
     const { bundle, main, prepared, sealed } = await recordedUnavailable(
       (digest) => `0.2.11 unavailable 2026-12-10 sha256:${digest} a writer published its draft\n`,

@@ -349,30 +349,51 @@ export async function readRegistry(environment: ReleaseEnvironment): Promise<Reg
         response.status,
       );
     }
-    const metadata = (await response.json()) as {
-      versions?: Record<
-        string,
-        { dist?: { integrity?: string; tarball?: unknown }; deprecated?: unknown }
-      >;
-      "dist-tags"?: Record<string, string>;
-    };
-    versions[entry.name] = Object.keys(metadata.versions ?? {});
-    distTags[entry.name] = metadata["dist-tags"] ?? {};
+    // Only a 404 says a package is absent. An answer that does not list the package's versions and
+    // dist-tags says nothing about what is on npm, so it is never read as an empty list (ADR 0118):
+    // a version that seems absent clears an `abandoned` record and finds no authorization by npm.
+    let metadata: unknown;
+    try {
+      metadata = await response.json();
+    } catch {
+      metadata = undefined;
+    }
+    const listed = isRecord(metadata) ? metadata.versions : undefined;
+    const tags = isRecord(metadata) ? metadata["dist-tags"] : undefined;
+    if (
+      !isRecord(listed) ||
+      !Object.values(listed).every(
+        (value) => isRecord(value) && (value.dist === undefined || isRecord(value.dist)),
+      ) ||
+      !isRecord(tags) ||
+      !Object.values(tags).every((tagged) => typeof tagged === "string")
+    ) {
+      throw new ServerError(
+        `The registry's answer for ${entry.name} does not list its versions and dist-tags, so what is on npm cannot be known.`,
+        0,
+      );
+    }
+    const metadataVersions = listed as Record<
+      string,
+      { dist?: { integrity?: unknown; tarball?: unknown }; deprecated?: unknown }
+    >;
+    versions[entry.name] = Object.keys(metadataVersions);
+    distTags[entry.name] = tags as Record<string, string>;
     integrity[entry.name] = Object.fromEntries(
-      Object.entries(metadata.versions ?? {}).map(([version, value]) => [
+      Object.entries(metadataVersions).map(([version, value]) => [
         version,
-        value.dist?.integrity ?? "",
+        typeof value.dist?.integrity === "string" ? value.dist.integrity : "",
       ]),
     );
     deprecated[entry.name] = Object.fromEntries(
-      Object.entries(metadata.versions ?? {}).flatMap(([version, value]) =>
+      Object.entries(metadataVersions).flatMap(([version, value]) =>
         typeof value.deprecated === "string" && value.deprecated !== ""
           ? [[version, value.deprecated]]
           : [],
       ),
     );
     tarballs[entry.name] = Object.fromEntries(
-      Object.entries(metadata.versions ?? {}).flatMap(([version, value]) =>
+      Object.entries(metadataVersions).flatMap(([version, value]) =>
         typeof value.dist?.tarball === "string" ? [[version, value.dist.tarball]] : [],
       ),
     );

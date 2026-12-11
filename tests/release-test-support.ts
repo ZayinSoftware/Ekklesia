@@ -148,6 +148,8 @@ export class StandInRegistry {
   readonly requests: string[] = [];
   /** Answer requests whose path starts with a key with that status. */
   failPaths: Record<string, number> = {};
+  /** A package's packument answered as these bytes with 200, in place of what it holds. */
+  readonly answers = new Map<string, string>();
   #server: Server | undefined;
   url = "";
 
@@ -173,6 +175,11 @@ export class StandInRegistry {
         return response.end(Buffer.from(bytes));
       }
       const name = decodeURIComponent(pathname.slice(1));
+      const answer = this.answers.get(name);
+      if (answer !== undefined) {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        return response.end(answer);
+      }
       const found = this.packages.get(name);
       if (found === undefined || Object.keys(found.versions).length === 0) {
         return send(404, { error: "not found" });
@@ -233,6 +240,7 @@ export class StandInRegistry {
   reset(): void {
     this.packages.clear();
     this.tarballs.clear();
+    this.answers.clear();
     this.requests.length = 0;
     this.failPaths = {};
   }
