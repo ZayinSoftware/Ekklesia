@@ -327,11 +327,16 @@ describe("maintenance anchors", () => {
 });
 
 describe("the anchors in a quiesced backup (ADR 0102 §5 step 4)", () => {
-  /** quiesce_writers alone, its Docker calls stubbed: both writers run, and stop when asked. */
+  /**
+   * quiesce_writers alone, its Docker calls stubbed: both writers run, and stop when asked; the
+   * audit is sealed, the fence's watch and Core's checkpoint-file check are installer-backup-quiesced's.
+   */
   const QUIESCE = [
-    'one_shot_running() { :; }; service_running() { [[ ! -e "$WORK/stopped-$1" ]]; }',
+    'one_shot_running() { :; }; writer_state() { [[ -e "$WORK/stopped-$1" ]] && printf stopped || printf running; }',
     'compose() { [[ "$1" != stop ]] || touch "$WORK/stopped-${*: -1}"; }',
-    'quiesce_writers 20270603T023000Z-0123abcd && echo "ANCHORS [$quiesced_anchors]"',
+    "wait_audit_sealed() { :; }; start_quiesce_watch() { :; }; checkpoint_file_check() { :; }",
+    'mkdir -p -- "$WORK/staging"',
+    'quiesce_writers 20270603T023000Z-0123abcd "$WORK/staging" && echo "ANCHORS [$quiesced_anchors]"',
   ].join("\n");
 
   it("copies the checkpoint the run is taken at, after the audit worker stopped, and names it for the manifest", async () => {

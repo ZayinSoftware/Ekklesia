@@ -52,18 +52,19 @@
 #   9. the weekly restore check (slice S6c): `ekklesia-install backup --check` restores the newest
 #      complete run's dump into a disposable PostgreSQL of its own, as the owner role between two
 #      provisionings, finds the migration plan against it empty, records it, and leaves nothing: no
-#      container, volume, network or data, and the installation's own database as it was.
+#      container, volume, network or data, and the installation's own database as it was; and a
+#      project of its name that this installation did not make is refused and left as it was;
 #  10. a quiesced backup (slice S6c): the installation's real API and audit worker are stopped for the
 #      run, which names the audit checkpoint it was taken at, and the same containers start again,
-#      healthy;
-#  12. off-host anchors (slice S7): the installer's timer pair, every 5 minutes, on real systemd; a
-#      quiesced run copies the checkpoint file it is taken at and names the copy; a tick copies the
-#      file as it is, with its public key, read back with R′, and nothing when it is unchanged;
+#      healthy; a writer started during the copy fails the run, which writes no manifest;
 #  11. attended pruning (decision B4, slice S6c): with R typed and the instance's name confirmed,
 #      restic on the data repository directly on the share removes every run but the newest complete
 #      one, whole, and the incomplete ones, prunes and checks; a snapshot that belongs to no run is
 #      left, the anchors and keys repositories are untouched, an unconfirmed prune or R′ in place of R
-#      removes nothing, and R reaches neither the output nor the server's log.
+#      removes nothing, and R reaches neither the output nor the server's log;
+#  12. off-host anchors (slice S7): the installer's timer pair, every 5 minutes, on real systemd; a
+#      quiesced run copies the checkpoint file it is taken at and names the copy; a tick copies the
+#      file as it is, with its public key, read back with R′, and nothing when it is unchanged.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -574,18 +575,35 @@ for unit in "${maintenance}.timer" "${maintenance}.service"; do
   [[ "$(systemctl show -p FragmentPath --value "$unit")" == "/etc/systemd/system/${unit}" &&
     -z "$(systemctl show -p DropInPaths --value "$unit")" ]] || fail "${unit} is not loaded from the installation's file alone."
 done
+# The service runs the installation's own copy of the installed revision's deploy directory, never the
+# checkout, which belongs to the CI user here.
+runner="$work/etc/service/backup/maintenance-runner"
+[[ "$(systemctl show -p ExecStart --value "${maintenance}.service")" == *"path=${runner}/deploy/ekklesia-install ;"* ]] ||
+  fail "the service does not run the installation's runner: $(systemctl show -p ExecStart --value "${maintenance}.service")"
+[[ -z "$(find "$runner" \( ! -uid 0 -o -perm /022 \) -print -quit)" ]] || fail "the runner is not root's alone."
+[[ "$(cat "$runner/.tree")" == "$(git -c safe.directory="$repository_root" -C "$repository_root" ls-tree -r --full-tree HEAD -- deploy)" ]] ||
+  fail "the runner is not the installed revision's deploy directory."
 [[ "$(systemctl show -p TimersCalendar --value "${maintenance}.timer")" == *"OnCalendar=*-*-* *:00/15:00"* ]] ||
   fail "the timer does not tick every 15 minutes: $(systemctl show -p TimersCalendar --value "${maintenance}.timer")"
 [[ -n "$(systemctl show -p NextElapseUSecRealtime --value "${maintenance}.timer")" ]] || fail "the timer has no next tick."
 # The slots each part last ran for (the weekly check's, slice S6c, beside the night's).
 slot() { sed -n "s/^${1}-slot=//p" "$slot_file"; }
+field() { sed -n "s/^${1}=//p" "$slot_file"; }
 night_missed() { sed -i 's/^backup-slot=.*/backup-slot=2000-01-01/' "$slot_file"; }
 [[ "$(slot backup)" == "$now_slot" && -n "$(slot check)" ]] ||
   fail "the schedule did not start from now: $(cat "$slot_file")"
 before="$(sed -n 's/^run=//p' "$status_file")"
-systemctl start "${maintenance}.service" || fail "a tick with nothing due failed."
+# The first tick has no backup due, but the night's certificates task (#135's daily task), which no
+# tick has run yet: it runs it, for real, and records the night.
+systemctl start "${maintenance}.service" ||
+  fail "a tick with no backup due failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
 [[ "$(sed -n 's/^run=//p' "$status_file")" == "$before" ]] || fail "a schedule set up now started a run at once."
-pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, and start from now"
+[[ "$(slot backup)" == "$now_slot" && "$(field certificates-day)" == "$now_slot" &&
+  "$(field certificates-result)" == "${now_slot} ok" ]] ||
+  fail "the tick did not record the night's certificates: $(cat "$slot_file")"
+journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Certificates: nothing needs the operator." ||
+  fail "the tick's journal does not show the certificates' daily task."
+pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, start from now, and run the certificates' daily task"
 
 # The off-host anchors' own pair (slice S7), every 5 minutes. No checkpoint file yet: a tick copies
 # nothing, and succeeds.
@@ -596,11 +614,14 @@ for unit in "${anchors_unit}.timer" "${anchors_unit}.service"; do
   [[ "$(systemctl show -p FragmentPath --value "$unit")" == "/etc/systemd/system/${unit}" &&
     -z "$(systemctl show -p DropInPaths --value "$unit")" ]] || fail "${unit} is not loaded from the installation's file alone."
 done
+# It runs the same root-only runner as the nightly service, never the checkout.
+[[ "$(systemctl show -p ExecStart --value "${anchors_unit}.service")" == *"path=${runner}/deploy/ekklesia-install ;"* ]] ||
+  fail "the anchors' service does not run the installation's runner: $(systemctl show -p ExecStart --value "${anchors_unit}.service")"
 [[ "$(systemctl show -p TimersCalendar --value "${anchors_unit}.timer")" == *"OnCalendar=*-*-* *:00/5:00"* ]] ||
   fail "the anchors' timer does not tick every 5 minutes: $(systemctl show -p TimersCalendar --value "${anchors_unit}.timer")"
 systemctl start "${anchors_unit}.service" ||
   fail "an anchors tick with no checkpoint file failed: $(journalctl -u "${anchors_unit}.service" --no-pager -o cat | tail -n 20)"
-pass "the anchors' timer and service are enabled and loaded from the installation's files alone, and tick every 5 minutes"
+pass "the anchors' timer and service are enabled and loaded from the installation's files alone, run the runner, and tick every 5 minutes"
 
 # A night since: the tick runs it, under systemd, and records it; the next tick finds nothing due.
 night_missed
@@ -609,7 +630,8 @@ systemctl start "${maintenance}.service" ||
 ticked="$(sed -n 's/^run=//p' "$status_file")"
 [[ "$ticked" != "$before" ]] && grep -qx 'result=succeeded' "$status_file" ||
   fail "the tick did not run the night's backup: $(cat "$status_file")"
-[[ "$(slot backup)" == "$now_slot" ]] || fail "the tick did not record the night it ran."
+[[ "$(slot backup)" == "$now_slot" && "$(field certificates-day)" == "$now_slot" ]] ||
+  fail "the tick did not record the night it ran: $(cat "$slot_file")"
 journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Backed up: run ${ticked}, complete and checked" ||
   fail "the tick's journal does not say what it backed up."
 systemctl start "${maintenance}.service" || fail "a second tick failed."
@@ -622,19 +644,40 @@ flock "$work/etc/.service.lock" systemctl start "${maintenance}.service" || fail
 [[ "$(sed -n 's/^run=//p' "$status_file")" == "$ticked" && "$(slot backup)" == "2000-01-01" ]] ||
   fail "a tick ran, or recorded the night, while the instance's lock was held."
 journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "is busy" || fail "the busy tick did not say so."
-# A run that fails leaves the service failed, so systemd shows it; the night is not tried again.
+# A night whose backup fails, and whose certificates need the operator, leaves the service failed, so
+# systemd shows it. The CA's key is made unreadable: a key that is only absent is an offline CA, which
+# needs no one until something is due.
 installer service //127.0.0.1/backups "${installation}; compose stop postgres" >/dev/null 2>&1 || fail "PostgreSQL could not be stopped."
+cp -p "$work/etc/service/tls/ca.key" "$work/ca.key.kept"
+printf 'not a key\n' >"$work/etc/service/tls/ca.key"
+sed -i 's/^certificates-day=.*/certificates-day=2000-01-01/' "$slot_file"
 systemctl start "${maintenance}.service" && fail "a tick whose run failed succeeded."
 systemctl is-failed --quiet "${maintenance}.service" || fail "the failed run did not leave the service failed."
 grep -qx 'result=failed' "$status_file" && [[ "$(sed -n 's/^last-success=//p' "$status_file")" == "${ticked} "* ]] ||
   fail "the tick's failed run is not recorded, or lost the last success: $(cat "$status_file")"
-systemctl reset-failed "${maintenance}.service"
-pass "a tick does nothing while the instance's lock is held, and a failed run leaves the service failed"
+failed_night="$(sed -n 's/^run=//p' "$status_file")"
+[[ "$(field certificates-result)" == "${now_slot} needed" ]] ||
+  fail "the tick did not record that the certificates need the operator: $(cat "$slot_file")"
+pass "a tick does nothing while the instance's lock is held, and a failed night leaves the service failed"
+
+# The next tick reruns neither, and succeeds, which clears the unit's failure: status still shows both.
+systemctl start "${maintenance}.service" ||
+  fail "the tick after a failed night failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
+! systemctl is-failed --quiet "${maintenance}.service" || fail "the tick after a failed night left the service failed."
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$failed_night" ]] || fail "the next tick ran the night's backup again."
+[[ "$(field certificates-result)" == "${now_slot} needed" ]] ||
+  fail "the next tick ran the certificates again, or lost what they found: $(cat "$slot_file")"
+output="$(installer service //127.0.0.1/backups "backup_runs_status" 2>&1)" || fail "status could not be read: ${output}"
+[[ "$output" == *"last run            ${failed_night}, "*": FAILED: "* &&
+  "$output" == *"certificates        checked after the backup of ${now_slot}: NEED THE OPERATOR"* ]] ||
+  fail "status does not keep the failed night: ${output}"
+mv "$work/ca.key.kept" "$work/etc/service/tls/ca.key"
+pass "the next tick reruns nothing and clears the unit's failure, and status still shows the failed night"
 
 # Removing them stops the timer and removes both units and the claim.
 installer service //127.0.0.1/backups 'remove_maintenance_units' >/dev/null 2>&1 || fail "the timer could not be removed."
 [[ ! -e "/etc/systemd/system/${maintenance}.timer" && ! -e "/etc/systemd/system/${maintenance}.service" &&
-  ! -e "$work/etc/service/backup/maintenance-units" ]] || fail "the timer's units or claim remain."
+  ! -e "$work/etc/service/backup/maintenance-units" && ! -e "$runner" ]] || fail "the timer's units, claim or runner remain."
 [[ ! -e "/etc/systemd/system/${anchors_unit}.timer" && ! -e "/etc/systemd/system/${anchors_unit}.service" &&
   ! -e "$work/etc/service/backup/anchors-units" ]] || fail "the anchors' units or claim remain."
 ! systemctl is-active --quiet "${maintenance}.timer" || fail "the removed timer is still active."
@@ -671,6 +714,33 @@ for key in S3_SECRET_KEY EKKLESIA_MIGRATION_DATABASE_URL; do
   [[ -n "$value" && "$output" != *"$value"* ]] || fail "a credential (${key}) reached the check's output."
 done
 pass "the weekly restore check restores the newest complete run into a disposable PostgreSQL, finds its migration plan empty, records it, and leaves nothing behind"
+
+# A project of the check's name that this installation did not make (review of #142): a container,
+# a volume and a network carrying its Compose label and no installation id. The check refuses to start
+# in it, removes none of it, and records the failure; the last pass stays the one above.
+last_pass="$(sed -n 's/^last-pass=//p' "$check_status")"
+postgres_image="$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' "$repository_root/deploy/compose.yaml" | head -n 1)"
+[[ -n "$postgres_image" ]] || fail "the pinned PostgreSQL image is not in deploy/compose.yaml."
+foreign_container="$(docker create --label "com.docker.compose.project=ekklesia-service_check" \
+  --name ekklesia-test-foreign-check "$postgres_image" true)" || fail "the foreign container could not be made."
+foreign_volume="$(docker volume create --label "com.docker.compose.project=ekklesia-service_check" \
+  ekklesia-service_check_postgres-data)" || fail "the foreign volume could not be made."
+foreign_network="$(docker network create --internal --label "com.docker.compose.project=ekklesia-service_check" \
+  ekklesia-service_check_data)" || fail "the foreign network could not be made."
+! output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
+  fail "the restore check ran in a project this installation did not create: ${output}"
+grep -qx 'result=failed' "$check_status" &&
+  grep -q '^reason=a Docker \(container\|volume\|network\) of project ekklesia-service_check exists that this installation did not create' "$check_status" ||
+  fail "the refused check is not recorded as such: $(cat "$check_status")"
+[[ "$(sed -n 's/^last-pass=//p' "$check_status")" == "$last_pass" ]] || fail "the refused check changed the last pass."
+[[ "$(docker ps --all --quiet --no-trunc --filter "$check_label")" == "$foreign_container" &&
+  "$(docker volume ls --quiet --filter "$check_label")" == "$foreign_volume" &&
+  "$(docker network ls --quiet --no-trunc --filter "$check_label")" == "$foreign_network" ]] ||
+  fail "the refused check added to, or removed from, the project it did not create."
+[[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the refused check left data behind."
+docker rm --force "$foreign_container" >/dev/null && docker volume rm "$foreign_volume" >/dev/null &&
+  docker network rm "$foreign_network" >/dev/null || fail "the foreign project could not be removed."
+pass "the weekly restore check never starts in, or removes, a project of its name this installation did not create"
 
 # 10. A quiesced backup (ADR 0102 §5 step 4, §11; slice S6c). The installation's API and audit worker
 # run, as the install run's steps start them; the run stops both, and starts the same containers again.
@@ -722,10 +792,55 @@ data snapshots --json --tag "ekklesia-run=${quiesced_run}" |
 umount -- "$work/read-only"
 pass "a quiesced backup stops the API and the audit worker, takes the run, names the audit checkpoint it was taken at, and starts the same containers again, healthy"
 
+# The fence (review of #143): a writer that starts while the run copies fails the run, however it
+# started, and no manifest is written. Here the API is started by hand as soon as the run's own export
+# of object storage starts: the writers are stopped by then, and the copy has begun.
+export_started="$work/export-started"
+: >"$export_started"
+docker events --since "$(date +%s)" --until "$(($(date +%s) + 900))" --filter type=container --filter event=start \
+  --filter label=com.docker.compose.project=ekklesia-service --filter label=com.docker.compose.service=backup-export \
+  --format '{{.ID}}' >"$export_started" 2>/dev/null &
+export_watch=$!
+(
+  for _ in $(seq 1 6000); do
+    if [[ -s "$export_started" ]]; then
+      docker start "$api_container" >/dev/null || exit 1
+      exit 0
+    fi
+    sleep 0.1
+  done
+  exit 1
+) &
+api_starter=$!
+! output="$(bash "$installer" backup --quiesced --answers "$work/service.answers" 2>&1)" ||
+  fail "a quiesced backup during whose copy the API was started succeeded: ${output}"
+wait "$api_starter" || fail "the run's export never started, or the API could not be started during the copy."
+kill "$export_watch" 2>/dev/null || true
+wait "$export_watch" 2>/dev/null || true
+fenced_run="$(sed -n 's/^run=//p' "$status_file")"
+[[ "$fenced_run" != "$quiesced_run" ]] && grep -qx 'kind=quiesced' "$status_file" && grep -qx 'result=failed' "$status_file" &&
+  grep -q '^reason=a container of the installation (api) started while the quiesced backup copied it' "$status_file" ||
+  fail "the run during whose copy the API started is not recorded as failed for it: $(cat "$status_file")"
+[[ "$(sed -n 's/^last-success=//p' "$status_file")" == "${quiesced_run} "* ]] ||
+  fail "the failed run changed the last successful one: $(cat "$status_file")"
+installer service //127.0.0.1/backups "restic_run data snapshots --json --quiet --tag ekklesia-run=${fenced_run}" 2>/dev/null |
+  jq -e 'length == 2 and all(.[]; (.tags | index("ekklesia-part=manifest")) == null)' >/dev/null ||
+  fail "the run during whose copy the API started has a manifest, or not its two parts."
+[[ "$(service_container api)" == "$api_container" && "$(service_container audit)" == "$audit_container" ]] ||
+  fail "the API and the audit worker are not the same containers, running, after the fenced run."
+for _ in $(seq 1 24); do
+  [[ "$(docker inspect --format '{{.State.Health.Status}}' "$api_container" "$audit_container")" == $'healthy\nhealthy' ]] && break
+  sleep 5
+done
+[[ "$(docker inspect --format '{{.State.Health.Status}}' "$api_container" "$audit_container")" == $'healthy\nhealthy' ]] ||
+  fail "the API and the audit worker are not healthy after the fenced run."
+[[ ! -e "$work/ekklesia-backup-share/service/quiesced" ]] || fail "the fenced run's record of what was stopped remains."
+pass "a writer started while a quiesced backup copies fails the run, which writes no manifest and starts the writers again"
+
 # 11. Attended pruning (ADR 0102 §11, decision B4; slice S6c). The data repository holds this
-# computer's complete runs of sections 7, 8 and 10, any parts section 8's failed run left, and section
-# 5's snapshot, which belongs to no run. Retention is set to one day, no weeks or months, so the plan
-# keeps section 10's quiesced run alone, whatever the clock says.
+# computer's complete runs of sections 7, 8 and 10, any parts section 8's failed run and section 10's
+# fenced run left, and section 5's snapshot, which belongs to no run. Retention is set to one day, no
+# weeks or months, so the plan keeps section 10's quiesced run alone, whatever the clock says.
 prune_status="$work/ekklesia-backup-share/service/backup-prune-status"
 sed -i 's/^keep-daily=.*/keep-daily=1/; s/^keep-weekly=.*/keep-weekly=0/; s/^keep-monthly=.*/keep-monthly=0/' \
   "$work/etc/service/backup/schedule"

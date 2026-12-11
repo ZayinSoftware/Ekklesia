@@ -1,7 +1,12 @@
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { Installation, removeScratch } from "./backup-test-support.js";
+import {
+  INSTALLATION,
+  Installation,
+  removeScratch,
+  repositoryRoot,
+} from "./backup-test-support.js";
 
 /**
  * The weekly restore check (ADR 0102 §11, "each week, the newest dump is restored into a disposable
@@ -13,6 +18,8 @@ import { Installation, removeScratch } from "./backup-test-support.js";
  * - the tick: the backup first, then the check, one attempt a week, a failed check's exit status;
  * - the check's own record: passed, failed with why, a crashed check's leftovers, the last pass
  *   carried forward, and nothing left behind;
+ * - the check's own Compose project: removed only when everything in it is this installation's, and
+ *   seen to be gone; a check whose disposable PostgreSQL stays is not a pass (review of #142);
  * - the disposable PostgreSQL's Compose overlay, and the owner role read without its password.
  *
  * The check itself, against a real repository and PostgreSQL, runs in scripts/test-backup-share-host.sh.
@@ -20,7 +27,13 @@ import { Installation, removeScratch } from "./backup-test-support.js";
 
 afterAll(removeScratch);
 
-const SYSTEMD = 'systemd_directory="$WORK/systemd"';
+// As in installer-backup-schedule.test.ts: the revision an install run gives the step, and the tests'
+// own user standing for root as the maintenance runner's owner.
+const SYSTEMD = [
+  'systemd_directory="$WORK/systemd"',
+  'runner_owner_uid="$(id -u)"',
+  'source_revision="$(git -c safe.directory="$checkout" -C "$checkout" rev-parse HEAD)"',
+].join("; ");
 const STEP = `${SYSTEMD}\nresolve_backup_schedule\nact_backup_schedule && verify_backup_schedule && echo SCHEDULE-VERIFIED`;
 const SYSTEMCTL = [
   "#!/usr/bin/env bash",
@@ -108,9 +121,15 @@ describe("BACKUP_CHECK", () => {
     );
     const now = /NOW=(\S+)/u.exec(first.output)?.[1];
     expect(await installation.read("state/maintenance")).toContain(`check-slot=${now}\n`);
+    // And since when, for Doctor's deadline for the first passing check.
+    const since = /check-since=(\S+)/u.exec(
+      (await installation.read("state/maintenance")) ?? "",
+    )?.[1];
+    expect(since).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u);
+    expect(Math.abs(Date.parse(since ?? "") - Date.now())).toBeLessThan(60_000);
     await writeFile(
       path.join(installation.work, "state", "maintenance"),
-      "backup-slot=2027-06-01\ncheck-slot=2027-05-30\n",
+      "backup-slot=2027-06-01\ncheck-slot=2027-05-30\ncheck-since=2027-05-29T10:00:00Z\n",
     );
     const changed = await installation.run(
       `${STEP}\nprintf 'NOW=%s\\n' "$(backup_check_slot "$(date +%s)" "wed 23:45")"`,
@@ -118,9 +137,45 @@ describe("BACKUP_CHECK", () => {
     );
     expect(changed.code, changed.output).toBe(0);
     const again = /NOW=(\S+)/u.exec(changed.output)?.[1];
-    // The nightly slot is left as the ticks recorded it.
-    expect(await installation.read("state/maintenance")).toBe(
-      `backup-slot=2027-06-01\ncheck-slot=${again}\n`,
+    // The nightly slot is left as the ticks recorded it; the check starts again from now.
+    const state = (await installation.read("state/maintenance")) ?? "";
+    expect(state).toMatch(
+      new RegExp(
+        `^backup-slot=2027-06-01\ncheck-slot=${again}\ncheck-since=\\d{4}-[^\n]+Z\n$`,
+        "u",
+      ),
+    );
+    expect(state).not.toContain("2027-05-29T10:00:00Z");
+  });
+
+  it("records the check's start for a state from before it had one, and keeps one it has", async () => {
+    const installation = await scheduled();
+    expect((await installation.run(STEP)).code).toBe(0);
+    await writeFile(
+      path.join(installation.work, "state", "maintenance"),
+      "backup-slot=2027-06-01\ncheck-slot=2027-05-30\n",
+    );
+    // Another nightly time makes the step act; the check's own time is the same.
+    const answers = {
+      BACKUP_SHARE: "//nas.example.org/backups",
+      BACKUP_TIME: "03:15",
+      BACKUP_CHECK: "sun 04:30",
+    };
+    expect((await installation.run(STEP, { answers })).code).toBe(0);
+    const state = (await installation.read("state/maintenance")) ?? "";
+    // Its slot as the ticks left it: no week is skipped.
+    expect(state).toContain("check-slot=2027-05-30\n");
+    const since = /check-since=(\S+)/u.exec(state)?.[1];
+    expect(since).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u);
+    await writeFile(
+      path.join(installation.work, "state", "maintenance"),
+      "backup-slot=2027-06-01\ncheck-slot=2027-05-30\ncheck-since=2027-05-29T10:00:00Z\n",
+    );
+    expect(
+      (await installation.run(STEP, { answers: { ...answers, BACKUP_TIME: "03:45" } })).code,
+    ).toBe(0);
+    expect(await installation.read("state/maintenance")).toContain(
+      "check-since=2027-05-29T10:00:00Z\n",
     );
   });
 
@@ -154,9 +209,13 @@ describe("the tick, with the weekly check", () => {
     'lock_file="$WORK/.main.lock"',
     'backup_now() { printf "backup\\n" >>"$WORK/order"; backup_failed="${FAILS:-0}"; }',
     'backup_check_now() { printf "check\\n" >>"$WORK/order"; check_failed="${CHECK_FAILS:-0}"; }',
+    'maintenance_certificates() { printf "certificates\\n" >>"$WORK/order"; certificate_problems=0; }',
     "backup_recovery_enrolled() { :; }",
     "maintenance_due",
   ].join("\n");
+
+  /** The certificates' daily task not due, where a test is about the backup and the check alone. */
+  const NO_CERTIFICATES = "certificates-day=9999-12-31\n";
 
   async function ready(slots: string): Promise<Installation> {
     const installation = await scheduled();
@@ -166,27 +225,29 @@ describe("the tick, with the weekly check", () => {
     return installation;
   }
 
-  it("backs up first, then checks, when both are due, recording each, and neither again", async () => {
-    const installation = await ready("backup-slot=2000-01-01\ncheck-slot=2000-01-02\n");
+  it("backs up first, then the certificates' daily task, then checks, when all are due, recording each, and none again", async () => {
+    const installation = await ready(
+      "backup-slot=2000-01-01\ncheck-slot=2000-01-02\ncertificates-day=2000-01-01\n",
+    );
     const first = await installation.run(TICK);
     expect(first.code, first.output).toBe(0);
-    expect(await installation.lines("order")).toEqual(["backup", "check"]);
+    expect(await installation.lines("order")).toEqual(["backup", "certificates", "check"]);
     expect(await installation.read("state/maintenance")).not.toContain("2000-01-0");
     expect((await installation.run(TICK)).code).toBe(0);
-    expect(await installation.lines("order")).toEqual(["backup", "check"]);
+    expect(await installation.lines("order")).toEqual(["backup", "certificates", "check"]);
   });
 
   it("checks after a failed backup, and exits 1 when either failed", async () => {
-    const both = await ready("backup-slot=2000-01-01\ncheck-slot=2000-01-02\n");
+    const both = await ready(`backup-slot=2000-01-01\ncheck-slot=2000-01-02\n${NO_CERTIFICATES}`);
     expect((await both.run(`FAILS=1\n${TICK}`)).code).toBe(1);
     expect(await both.lines("order")).toEqual(["backup", "check"]);
-    const check = await ready("backup-slot=9999-12-31\ncheck-slot=2000-01-02\n");
+    const check = await ready(`backup-slot=9999-12-31\ncheck-slot=2000-01-02\n${NO_CERTIFICATES}`);
     expect((await check.run(`CHECK_FAILS=1\n${TICK}`)).code).toBe(1);
     expect(await check.lines("order")).toEqual(["check"]);
   });
 
   it("does nothing for the week on a schedule written before the check, until a run records one", async () => {
-    const installation = await ready("backup-slot=9999-12-31\n");
+    const installation = await ready(`backup-slot=9999-12-31\n${NO_CERTIFICATES}`);
     await writeFile(
       path.join(installation.work, "etc", "backup", "schedule"),
       "time=02:30\nwarn-hours=26\n",
@@ -197,7 +258,9 @@ describe("the tick, with the weekly check", () => {
   });
 
   it("refuses a damaged check schedule, after the night's backup", async () => {
-    const installation = await ready("backup-slot=2000-01-01\ncheck-slot=2000-01-02\n");
+    const installation = await ready(
+      `backup-slot=2000-01-01\ncheck-slot=2000-01-02\n${NO_CERTIFICATES}`,
+    );
     await writeFile(
       path.join(installation.work, "etc", "backup", "schedule"),
       "time=02:30\nwarn-hours=26\ncheck=someday\n",
@@ -317,6 +380,175 @@ describe("a check's own record", () => {
     expect(result.code).not.toBe(0);
     expect(result.output).toContain("backups are not configured");
     expect(await installation.exists("state/backup-check-status")).toBe(false);
+  });
+});
+
+// Review of #142: a project name is not proof that this installation made what carries it.
+describe("the check's own project", () => {
+  const RUN = "20270606T023000Z-0123abcd";
+  const PROJECT = "ekklesia-main_check";
+  const CONTAINERS = `docker-ps-label=com.docker.compose.project=${PROJECT}`;
+  const listings = path.join(
+    repositoryRoot,
+    "tests",
+    "fixtures",
+    "backup-service",
+    "docker-listings.sh",
+  );
+  // The real remove_check_project over the stubbed Docker; a run that starts the project's
+  // PostgreSQL as a container of it, and passes.
+  const CHECK = [
+    `source ${JSON.stringify(listings)}`,
+    'backup_ready() { printf "ready\\n" >>"$WORK/calls"; }',
+    'write_backup_report() { printf "report\\n" >>"$WORK/calls"; }',
+    `backup_check_run() { printf '%s %s\\n' ${RUN} ${"a".repeat(64)} >"$3"; printf "run\\n" >>"$WORK/calls"; printf "started\\n" >>"$WORK/fake/${CONTAINERS}"; printf "%s" "$INSTALL" >"$WORK/fake/docker-owner-started"; }`,
+    `INSTALL=${INSTALLATION}`,
+    "backup_check_now",
+    'printf "FAILED=%s\\n" "$check_failed"',
+  ].join("\n");
+
+  async function configured(resources: Record<string, string> = {}): Promise<Installation> {
+    const installation = await Installation.create();
+    await installation.recordDestination();
+    await writeFile(path.join(installation.work, "etc", "backup", "repositories"), "data=x\n");
+    await mkdir(path.join(installation.work, "fake"), { recursive: true });
+    for (const [name, content] of Object.entries(resources)) {
+      await writeFile(path.join(installation.work, "fake", name), content);
+    }
+    return installation;
+  }
+
+  /** A crashed check's project: a container, its data volume and a network, owned as given. */
+  function project(owner: (id: string) => string): Record<string, string> {
+    return {
+      [CONTAINERS]: "c0ffee01\n",
+      "docker-volumes": `${PROJECT}_postgres-data\t${PROJECT}\nunrelated-volume\t\n`,
+      "docker-networks": `n0000001\t${PROJECT}_data\t${PROJECT}\nn0000002\tbridge\t\n`,
+      "docker-owner-c0ffee01": owner("c0ffee01"),
+      [`docker-owner-${PROJECT}_postgres-data`]: owner(`${PROJECT}_postgres-data`),
+      "docker-owner-n0000001": owner("n0000001"),
+    };
+  }
+
+  async function status(installation: Installation): Promise<Record<string, string>> {
+    return Object.fromEntries(
+      (await installation.lines("state/backup-check-status")).map((line) => {
+        const at = line.indexOf("=");
+        return [line.slice(0, at), line.slice(at + 1)];
+      }),
+    );
+  }
+
+  it("removes a crashed check's project, all of it this installation's, then its own, and sees both gone", async () => {
+    const installation = await configured(project(() => INSTALLATION));
+    const result = await installation.run(CHECK);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("FAILED=0");
+    expect(await status(installation)).toMatchObject({ result: "passed", run: RUN });
+    expect(await installation.lines("fake/docker-calls")).toEqual([
+      "rm c0ffee01",
+      `volume rm ${PROJECT}_postgres-data`,
+      "network rm n0000001",
+      "rm started",
+    ]);
+    // Only the project's: what is beside it stays.
+    expect(await installation.read(`fake/${CONTAINERS}`)).toBe("");
+    expect(await installation.read("fake/docker-volumes")).toBe("unrelated-volume\t\n");
+    expect(await installation.read("fake/docker-networks")).toBe("n0000002\tbridge\t\n");
+  });
+
+  it("leaves a project it did not create alone, never starts in it, and fails the check", async () => {
+    // One network of the project is another's; one volume's owner Docker can't say.
+    for (const owner of [
+      (id: string) => (id === "n0000001" ? "someone-else" : INSTALLATION),
+      (id: string) => (id === `${PROJECT}_postgres-data` ? "" : INSTALLATION),
+    ]) {
+      const installation = await configured(project(owner));
+      const before = await Promise.all(
+        [CONTAINERS, "docker-volumes", "docker-networks"].map((file) =>
+          installation.read(`fake/${file}`),
+        ),
+      );
+      const result = await installation.run(CHECK);
+      expect(result.output).toContain("FAILED=1");
+      expect(await installation.exists("fake/docker-calls")).toBe(false);
+      expect(
+        await Promise.all(
+          [CONTAINERS, "docker-volumes", "docker-networks"].map((file) =>
+            installation.read(`fake/${file}`),
+          ),
+        ),
+      ).toEqual(before);
+      expect(await installation.lines("calls")).not.toContain("run");
+      const recorded = await status(installation);
+      expect(recorded.result).toBe("failed");
+      expect(recorded.reason).toMatch(
+        new RegExp(
+          `^a Docker (network|volume) of project ${PROJECT} exists that this installation did not create`,
+          "u",
+        ),
+      );
+      expect(recorded["last-pass"]).toBeUndefined();
+    }
+  });
+
+  it("fails a check whose disposable PostgreSQL is still there afterwards, and keeps what it restored", async () => {
+    const installation = await configured({ "docker-stuck-started": "" });
+    const result = await installation.run(`${CHECK}\nbackup_check_lines`);
+    expect(result.output).toContain("FAILED=1");
+    expect(result.output).not.toContain("Restore check passed");
+    const recorded = await status(installation);
+    expect(recorded).toMatchObject({
+      result: "failed",
+      reason:
+        "the dump restored and the plan was empty, but the check's disposable PostgreSQL was not removed whole",
+      run: RUN,
+    });
+    expect(recorded.cleanup).toMatch(
+      new RegExp(
+        `^project ${PROJECT} still holds container started after its removal; .*; the restored data in .*/state/backup-check/${recorded.check} is kept with it$`,
+        "u",
+      ),
+    );
+    expect(recorded["last-pass"]).toBeUndefined();
+    expect(await installation.exists(`state/backup-check/${recorded.check}`)).toBe(true);
+    expect(result.output).toContain(
+      "check cleanup       NOT DONE: project ekklesia-main_check still holds container started",
+    );
+    // The next check removes it, once it can, and says what it found.
+    await rm(path.join(installation.work, "fake", "docker-stuck-started"));
+    const next = await installation.run(CHECK);
+    expect(next.output).toContain("FAILED=0");
+    expect(next.output).toContain(
+      `removed what a crashed restore check left behind: ${recorded.check}.`,
+    );
+    expect((await installation.run('ls -A "$WORK/state/backup-check"')).output).toBe("");
+  });
+
+  it("fails a check whose restored data could not be removed", async () => {
+    const installation = await configured();
+    // rm as the installer calls it on the check's data, failing; any other as it is.
+    const failing = 'rm() { [[ "$*" == *"/backup-check/"* ]] && return 1; command rm "$@"; }';
+    const result = await installation.run(`${failing}\n${CHECK}`);
+    expect(result.output).toContain("FAILED=1");
+    const recorded = await status(installation);
+    expect(recorded.result).toBe("failed");
+    expect(recorded.cleanup).toContain(
+      "could not be removed; remove them, or let the next check try again",
+    );
+    expect(recorded["last-pass"]).toBeUndefined();
+  });
+
+  it("fails, removing nothing, when Docker can't list the project", async () => {
+    const installation = await configured({
+      [`docker-fail-label=com.docker.compose.project=${PROJECT}`]: "",
+    });
+    const result = await installation.run(CHECK);
+    expect(result.output).toContain("FAILED=1");
+    expect(await installation.lines("calls")).not.toContain("run");
+    expect((await status(installation)).reason).toBe(
+      `Docker could not list project ${PROJECT}'s containers, volumes or networks, so none of them was removed.`,
+    );
   });
 });
 
