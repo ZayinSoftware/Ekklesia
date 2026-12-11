@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { Installation, removeScratch } from "./backup-test-support.js";
@@ -7,10 +7,12 @@ import { Installation, removeScratch } from "./backup-test-support.js";
  * Attended pruning, `maintenance prune` (ADR 0102 §11 "Retention and pruning"; decision B4; slice
  * S6c), with restic stubbed: the operator types R, which must open the data repository and be the key
  * this installation recorded as R; retention is by whole runs, in this host's local calendar, with
- * upgrade restore points kept for their own time; incomplete runs are removed and snapshots that
- * belong to no run are left; nothing is removed until the operator types the instance's name; and R
- * reaches restic's standard input alone, never an argument or the output. Only the data repository is
- * ever given to restic. The real restic prunes a real repository in scripts/test-backup-share-host.sh.
+ * upgrade restore points kept for their own time; a run is complete only when its manifest names its
+ * own snapshots; incomplete runs are removed and snapshots that belong to no run are left; a live lock,
+ * an unreadable manifest or listing removes nothing; nothing is removed until the operator types the
+ * instance's name; and R reaches restic's standard input alone, never an argument or the output. Only
+ * the data repository is ever given to restic. The real restic prunes a real repository, and a live
+ * lock stops it, in scripts/test-backup-share-host.sh.
  */
 
 afterAll(removeScratch);
@@ -52,10 +54,54 @@ function snapshotsJson(snapshots: Snapshot[]): string {
 
 /** A run's three parts, each its own snapshot. */
 function run(id: string, kind: string, parts = ["database", "files", "manifest"]): Snapshot[] {
-  return parts.map((part, index) => ({
-    id: `${id.slice(-8)}${String(index).repeat(56)}`,
-    tags: [`ekklesia-run=${id}`, `ekklesia-part=${part}`, `ekklesia-kind=${kind}`],
-  }));
+  return parts.map((part) => ({ id: partId(id, part), tags: runTags(id, part, kind) }));
+}
+
+/** The snapshot identifier of a run's part, as `run` makes it. */
+function partId(id: string, part: string): string {
+  return `${id.slice(-8)}${String(["database", "files", "manifest"].indexOf(part)).repeat(56)}`;
+}
+
+function runTags(id: string, part: string, kind: string): string[] {
+  return [`ekklesia-run=${id}`, `ekklesia-part=${part}`, `ekklesia-kind=${kind}`];
+}
+
+/** A run's manifest, as backup_manifest writes it, naming the given database and files snapshots. */
+function manifestJson(
+  id: string,
+  kind: string,
+  database = partId(id, "database"),
+  files = partId(id, "files"),
+): string {
+  return `${JSON.stringify({
+    format: 1,
+    run: id,
+    kind,
+    installation: "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+    instance: "main",
+    composition: {
+      kind: "development",
+      version: "0.2.0-development",
+      revision: HEX("1").slice(0, 40),
+    },
+    startedAt: "2026-12-07T08:30:00Z",
+    completedAt: "2026-12-07T08:31:00Z",
+    parts: [
+      {
+        part: "database",
+        snapshot: database,
+        holds: ["database.dump"],
+        checks: [{ check: "pg_restore --list", entries: 12 }],
+      },
+      {
+        part: "files",
+        snapshot: files,
+        holds: ["objects", "configuration", "modules"],
+        checks: [{ check: "files staged and backed up", files: 3 }],
+        mail: "none",
+      },
+    ],
+  })}\n`;
 }
 
 /**
@@ -65,7 +111,7 @@ function run(id: string, kind: string, parts = ["database", "files", "manifest"]
 const STUBS = [
   "backups_set_up() { :; }; check_backup_transport() { printf encrypted; }",
   "backup_compose() {",
-  "  local password args command",
+  "  local password args command id",
   '  password="$(cat)"',
   '  args="$*"',
   '  command="${args#*--password-file /dev/stdin }"',
@@ -79,6 +125,8 @@ const STUBS = [
   '  case "$command" in',
   `  "key list --json") printf '[{"current":false,"id":"%s","userName":"root"},{"current":true,"id":"%s","userName":"root"}]' ${HEX("c")} "$key" ;;`,
   '  "snapshots --json --host church-server") cat "$WORK/snapshots.json" ;;',
+  '  "list locks") cat "$WORK/locks" 2>/dev/null || true ;;',
+  '  "dump "*" /manifest.json") id="${command#dump }"; cat "$WORK/manifests/${id%% *}" 2>/dev/null || return 1 ;;',
   "  prune) echo 'this is restic prune, saying many things' ;;",
   "  esac",
   "}",
@@ -107,7 +155,21 @@ async function configured(
   await mkdir(repository, { recursive: true });
   await writeFile(path.join(repository, "config"), "encrypted\n");
   await writeFile(path.join(installation.work, "snapshots.json"), snapshotsJson(snapshots));
+  // Each manifest snapshot's manifest, naming its run's own parts.
+  await mkdir(path.join(installation.work, "manifests"));
+  for (const snapshot of snapshots) {
+    const tag = (name: string) =>
+      snapshot.tags?.find((entry) => entry.startsWith(`ekklesia-${name}=`))?.split("=")[1];
+    const id = tag("run");
+    if (id !== undefined && tag("part") === "manifest") {
+      await writeManifest(installation, snapshot.id, manifestJson(id, tag("kind") ?? "online"));
+    }
+  }
   return installation;
+}
+
+async function writeManifest(installation: Installation, id: string, json: string): Promise<void> {
+  await writeFile(path.join(installation.work, "manifests", id), json);
 }
 
 async function prune(
@@ -230,6 +292,15 @@ describe("maintenance prune", () => {
   ];
   // Two days, no weeks or months: the oldest complete run goes.
   const twoDays = "keep-daily=2\nkeep-weekly=0\nkeep-monthly=0\nkeep-upgrade-days=365\n";
+  /** Reading each run's manifest, newest first. */
+  const dumps = (...ids: string[]) =>
+    ids.map((id) => `dump ${partId(id, "manifest")} /manifest.json`);
+  const listed = [
+    "key list --json",
+    "unlock",
+    "list locks",
+    "snapshots --json --host church-server",
+  ];
 
   it("with R and the instance's name, removes the older and the incomplete runs whole, prunes and checks, and leaves what belongs to no run", async () => {
     const installation = await configured(snapshots, twoDays);
@@ -237,9 +308,8 @@ describe("maintenance prune", () => {
     expect(result.code, result.output).toBe(0);
     const ids = (id: string) => run(id, "online").map((snapshot) => snapshot.id);
     expect(await calls(installation)).toEqual([
-      "key list --json",
-      "unlock --remove-all",
-      "snapshots --json --host church-server",
+      ...listed,
+      ...dumps(newest, middle, oldest),
       `forget ${[...ids(oldest), ids(broken)[0]].join(" ")}`,
       "prune",
       "check",
@@ -248,7 +318,7 @@ describe("maintenance prune", () => {
     expect(result.output).toContain(`            ${newest}  daily`);
     expect(result.output).toContain(`removes   1 older complete run(s)\n            ${oldest}`);
     expect(result.output).toContain(
-      `removes   1 incomplete run(s), which are never a restore source\n            ${broken}`,
+      `removes   1 incomplete run(s), which are never a restore source\n            ${broken}  (a part is missing)`,
     );
     expect(result.output).toContain(
       "leaves    2 snapshot(s) of this computer that belong to no run",
@@ -279,13 +349,7 @@ describe("maintenance prune", () => {
     const installation = await configured(run(newest, "online"));
     const result = await prune(installation, [R, "main"]);
     expect(result.code, result.output).toBe(0);
-    expect(await calls(installation)).toEqual([
-      "key list --json",
-      "unlock --remove-all",
-      "snapshots --json --host church-server",
-      "prune",
-      "check",
-    ]);
+    expect(await calls(installation)).toEqual([...listed, ...dumps(newest), "prune", "check"]);
     expect(await installation.lines("state/backup-prune-status")).toContain("removed=0");
   });
 
@@ -294,13 +358,127 @@ describe("maintenance prune", () => {
     const result = await prune(installation, [R, "yes"]);
     expect(result.code).toBe(1);
     expect(result.output).toContain("not confirmed; nothing was removed.");
-    expect(await calls(installation)).toEqual([
-      "key list --json",
-      "unlock --remove-all",
-      "snapshots --json --host church-server",
-    ]);
+    expect(await calls(installation)).toEqual([...listed, ...dumps(newest, middle, oldest)]);
     expect(await installation.exists("state/backup-prune-status")).toBe(false);
     expect(await installation.exists("state/backup-prune/work")).toBe(false);
+  });
+
+  it("counts a run complete only when its manifest names its own snapshots: a newer broken run never takes the last good run's place", async () => {
+    // One day kept: an older run whose manifest holds, and a newer one, fully tagged, whose manifest
+    // names a snapshot that is missing, another part's, another run's, or does not read as one.
+    const oneDay = "keep-daily=1\nkeep-weekly=0\nkeep-monthly=0\nkeep-upgrade-days=365\n";
+    const cases: [string, string][] = [
+      ["a missing database snapshot", manifestJson(newest, "online", HEX("e"))],
+      [
+        "its own files snapshot as the database",
+        manifestJson(newest, "online", partId(newest, "files")),
+      ],
+      [
+        "another run's database snapshot",
+        manifestJson(newest, "online", partId(middle, "database")),
+      ],
+      ["another run's identifier", manifestJson(middle, "online")],
+      ["a cut-off manifest", manifestJson(newest, "online").slice(0, 200)],
+      ["not a manifest", "{}\n"],
+    ];
+    for (const [label, json] of cases) {
+      const installation = await configured(
+        [...run(newest, "online"), ...run(middle, "online")],
+        oneDay,
+      );
+      await writeManifest(installation, partId(newest, "manifest"), json);
+      const result = await prune(installation, [R, "main"]);
+      expect(result.code, `${label}: ${result.output}`).toBe(0);
+      expect(result.output, label).toContain(
+        `keeps     1 complete run(s)\n            ${middle}  daily`,
+      );
+      expect(result.output, label).toContain(
+        `removes   1 incomplete run(s), which are never a restore source\n            ${newest}  (its manifest does not name this run's own snapshots)`,
+      );
+      expect(
+        (await calls(installation)).filter((call) => call.startsWith("forget")),
+        label,
+      ).toEqual([
+        `forget ${run(newest, "online")
+          .map((snapshot) => snapshot.id)
+          .join(" ")}`,
+      ]);
+    }
+  });
+
+  it("takes a run's kind from its manifest, and counts a run with two manifests incomplete", async () => {
+    const oneDay = "keep-daily=1\nkeep-weekly=0\nkeep-monthly=0\nkeep-upgrade-days=365\n";
+    // Tagged online, but its manifest says it is an upgrade's restore point: kept as one.
+    let installation = await configured(
+      [...run(newest, "online"), ...run(middle, "online")],
+      oneDay,
+    );
+    await writeManifest(installation, partId(middle, "manifest"), manifestJson(middle, "upgrade"));
+    let result = await prune(installation, [R, "main"]);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(`            ${middle}  upgrade`);
+    // A second manifest snapshot for the newer run.
+    const second = { id: HEX("6"), tags: runTags(newest, "manifest", "online") };
+    installation = await configured(
+      [...run(newest, "online"), second, ...run(middle, "online")],
+      oneDay,
+    );
+    result = await prune(installation, [R, "main"]);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(`            ${newest}  (it has more than one manifest)`);
+    expect(result.output).toContain(`keeps     1 complete run(s)\n            ${middle}  daily`);
+  });
+
+  it("removes nothing when a manifest or the listing cannot be read", async () => {
+    let installation = await configured(snapshots, twoDays);
+    await rm(path.join(installation.work, "manifests", partId(middle, "manifest")));
+    let result = await prune(installation, [R, "main"]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `the manifest of run ${middle} could not be read; nothing was pruned.`,
+    );
+    expect(await calls(installation)).toEqual([...listed, ...dumps(newest, middle)]);
+    expect(await installation.exists("terminal")).toBe(true);
+    expect((await installation.read("terminal")) ?? "").not.toContain("type the instance's name");
+
+    for (const listing of [
+      snapshotsJson(snapshots).slice(0, -1),
+      snapshotsJson(snapshots).replace(/"id":"[0-9a-f]+",/u, ""),
+    ]) {
+      installation = await configured(snapshots, twoDays);
+      await writeFile(path.join(installation.work, "snapshots.json"), listing);
+      result = await prune(installation, [R, "main"]);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(
+        "the data repository's snapshots could not be read whole; nothing was pruned.",
+      );
+      expect(await calls(installation)).toEqual(listed);
+    }
+  });
+
+  it("removes only stale locks, and a live one removes nothing (another computer may be restoring from it)", async () => {
+    const installation = await configured(snapshots, twoDays);
+    await writeFile(path.join(installation.work, "locks"), `${HEX("4")}\n`);
+    const result = await prune(installation, [R, "main"]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the data repository is locked by another restic (a restore or a check, perhaps from another computer), or by one stopped less than 30 minutes ago; nothing was pruned.",
+    );
+    // `unlock` without --remove-all, which would take a live lock too.
+    expect(await calls(installation)).toEqual(["key list --json", "unlock", "list locks"]);
+    expect(await installation.exists("state/backup-prune-status")).toBe(false);
+    expect(await installation.exists("state/backup-prune/work")).toBe(false);
+  });
+
+  it("removes nothing when restic refuses to forget, as it does for a lock taken after the plan", async () => {
+    const installation = await configured(snapshots, twoDays);
+    const result = await prune(installation, [R, "main"], "FAIL=forget");
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "restic could not remove the runs' snapshots; run the prune again.",
+    );
+    expect((await calls(installation)).at(-1)).toMatch(/^forget /u);
+    expect(await installation.exists("state/backup-prune-status")).toBe(false);
   });
 
   it("refuses a key that does not open the repository, and one that opens it but is not the recorded R", async () => {
