@@ -873,7 +873,11 @@ after="$(data snapshots --json)"
   "$(runs_of <<<"$after" | jq '.[0].parts')" == 3 ]] || fail "the prune did not leave the newest complete run alone, whole: ${after}"
 [[ "$(jq '[.[] | select((.tags // []) | any(startswith("ekklesia-run=")) | not)] | length' <<<"$after")" == "$unowned" ]] ||
   fail "the prune removed a snapshot that belongs to no run."
-data dump "$(sed -n 's/^manifest=//p' "$status_file")" /manifest.json >/dev/null || fail "the kept run's manifest cannot be read."
+# The status names the last run, section 10's fenced one, which wrote no manifest: the kept run's is
+# found by its tags.
+kept_manifest="$(jq -r --arg run "ekklesia-run=${quiesced_run}" \
+  '[.[] | select((.tags // []) as $t | ($t | index($run)) and ($t | index("ekklesia-part=manifest"))) | .id] | first // empty' <<<"$after")"
+[[ -n "$kept_manifest" ]] && data dump "$kept_manifest" /manifest.json >/dev/null || fail "the kept run's manifest cannot be read."
 umount -- "$work/read-only"
 [[ "$(protected)" == "$protected_before" ]] || fail "the prune changed the anchors or keys repository."
 server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
