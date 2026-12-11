@@ -545,6 +545,49 @@ function checkpointsCheck(diagnosis: SecurityAuditDiagnosis): SecurityAuditCheck
       );
     }
   }
+  // The suspect-key marker (ADR 0080 A8's necessary part; slice S12-2). A recorded suspect key whose
+  // evidence was applied is a note on a pass: the recovery it belongs to is complete. A marker that
+  // cannot be read, or a signing key in use that is recorded as suspect, fails.
+  const notes: string[] = [];
+  const marker = host?.suspectKeys;
+  if (marker?.status === "unreadable") {
+    failures.push(
+      `This server's suspect-key marker cannot be read (${marker.code}), so a signing key recorded as suspect would be relied on. Restore it from the audit directory's backup, or make it again in the audit service (pnpm audit:suspect-key).`,
+    );
+  }
+  if (marker?.status === "ok") {
+    const suspect = new Set(marker.file.keys.map((key) => key.keyId));
+    if (host?.publicKey.status === "ok" && suspect.has(host.publicKey.keyId)) {
+      failures.push(
+        `This server's signing key ${short(host.publicKey.keyId)} is recorded as suspect: every checkpoint it signs from now on proves nothing. Replace the signing key.`,
+      );
+    }
+    if (verification?.suspectKeys.marker === "other-installation") {
+      warnings.push(
+        "This server's suspect-key marker belongs to another installation, so it was not applied.",
+      );
+    }
+    for (const key of marker.file.keys) {
+      const applied = verification?.suspectKeys.keys.find((entry) => entry.keyId === key.keyId);
+      notes.push(
+        applied === undefined
+          ? `Signing key ${short(key.keyId)} is recorded as suspect from ${key.from} (audit.signing-key.suspect ${key.recordId}); ${plural(key.held.length, "checkpoint")} of it, held by evidence from before then, may be relied on. The chain was not verified here.`
+          : `Signing key ${short(key.keyId)} is recorded as suspect from ${key.from} (audit.signing-key.suspect ${key.recordId}): ${plural(applied.relied, "checkpoint")} of it relied on, each held by evidence from before then; ${applied.notRelied === 1 ? "1 other it signed proves" : `${applied.notRelied} others it signed prove`} nothing.`,
+      );
+    }
+  }
+  if (verification !== null && marker !== undefined && marker.status !== "unreadable") {
+    const named = new Set(
+      marker.status === "ok" ? marker.file.keys.map((key) => key.recordId) : [],
+    );
+    for (const record of verification.suspectRecords) {
+      if (!named.has(record.recordId)) {
+        warnings.push(
+          `audit.signing-key.suspect ${record.recordId} is in the database, but this server's suspect-key marker does not name it. A record in the database alone counts for nothing, so key ${record.keyId === null ? "?" : short(record.keyId)} is relied on as any trusted key. Make the marker in the audit service (pnpm audit:suspect-key) if the key is suspect.`,
+        );
+      }
+    }
+  }
   switch (diagnosis.fileComparison) {
     case "not-configured":
       warnings.push(
@@ -575,20 +618,20 @@ function checkpointsCheck(diagnosis: SecurityAuditDiagnosis): SecurityAuditCheck
     return check("audit.checkpoints", "failure", "Audit evidence contradicts the database", [
       ...failures,
       ...warnings,
+      ...notes,
       "Preserve the database and the audit directory as they are. Run pnpm audit:verify with every anchor you hold.",
     ]);
   }
   if (warnings.length > 0) {
-    return check(
-      "audit.checkpoints",
-      "warning",
-      "Audit checkpoints give reduced assurance",
-      warnings,
-    );
+    return check("audit.checkpoints", "warning", "Audit checkpoints give reduced assurance", [
+      ...warnings,
+      ...notes,
+    ]);
   }
   return check("audit.checkpoints", "pass", "Audit checkpoints signed and current", [
     `Newest at sequence ${newest?.seq ?? "?"}, ${Math.floor((diagnosis.checkpoints.newestAgeSeconds ?? 0) / 60)} min ago, signed by this server's key ${short(newest?.keyId ?? "")}.`,
     "The checkpoint file agrees with the database.",
+    ...notes,
   ]);
 }
 

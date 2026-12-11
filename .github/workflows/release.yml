@@ -2,9 +2,9 @@ name: Release Ekklesia
 
 # PUBLISHING IS NOT ENABLED ON GITHUB YET. The release tooling speaks GitHub's release API and npm's
 # staged publishing (ADR 0108), with the release App's token, the `release` environment, the pinned
-# npm and the read-only verify job (§1, §2, §4, §6, §8). The release authorization (§19) lands in a
-# later change, and the maintainer enables publishing only after that. Until then the first step of
-# every job that starts a run refuses it, dry runs included.
+# npm, the read-only verify job and the signed release authorization (§1, §2, §4, §6, §8, §19, §20).
+# The maintainer enables publishing only once the security infrastructure is complete. Until then
+# the first step of every job that starts a run refuses it, dry runs included.
 
 # One manually started workflow makes a whole release (ADR 0070, ADR 0082, ADR 0108,
 # docs/development/releases.md): it checks the version against the release tags, the releases made
@@ -36,13 +36,22 @@ name: Release Ekklesia
 #     version is public from that moment, so nine packages are never published atomically.
 #   * `verify` has no secret and no ID token. It reads every package anonymously, checks its bytes
 #     against the seal and verifies its npm provenance (§6).
-#   * `finalize` moves the release's dist-tag forward only once `verify` passed, and publishes the
-#     immutable release only once every package and asset verifies. A failed run is finished by
-#     running it again with the same version. One that cannot be finished is resolved by the
-#     maintainer's attended recovery (ADR 0108 §20), which ends with the abandon input (below).
-#   * No job can write to the repository with its own token (`contents: read` everywhere). The only
-#     write credential is the release App's one-hour token, minted in `publish`, `finalize` and
-#     `abandon` from a secret of the `release` environment, which admits only main (§2, §4).
+#   * `authorize` signs the release authorization (§19) over the sealed manifest, every asset and the
+#     verification, with the job's own identity, and verifies it as an installer does. It is the only
+#     job with `attestations: write`, and holds no App token and no npm credential. A version is
+#     authorized once: an earlier authorization of exactly this release is handed on, any other
+#     refuses (§20).
+#   * `finalize` first keeps the authorization and every file it covers on
+#     release-authorization/v<version>, which only the App creates and nobody updates or deletes
+#     (§20). It then moves the release's dist-tag forward, and publishes the immutable release with
+#     exactly the authorized files and the bundle, only once every package and asset verifies. A
+#     failed run is finished by running it again with the same version, or, once it is authorized, by
+#     re-running its failed jobs. One that cannot be finished is resolved by the maintainer's attended
+#     recovery (ADR 0108 §20), which ends with the abandon input (below).
+#   * No job can write the repository's contents with its own token (`contents: read` everywhere);
+#     `authorize`'s may only write attestations. The only write credential for contents is the
+#     release App's one-hour token, minted in `publish`, `finalize` and `abandon` from a secret of
+#     the `release` environment, which admits only main (§2, §4).
 #   * The jobs with credentials install nothing and restore no cache. They run main's reviewed
 #     scripts, actions pinned by commit, and only the npm checked against its published sha512 (§8).
 #   * Runs never overlap, and a started release is never cancelled part way.
@@ -59,6 +68,10 @@ name: Release Ekklesia
 #                    .github/unfinished-releases.txt records the version as abandoned or withdrawn:
 #                    deletes the draft release, keeps the tag, branch and packages (the version is
 #                    spent), and lists the staged submissions to reject on npm. Nothing else runs.
+#                    Never with Dry run: the run refuses before it checks anything out.
+#   Restage          optional; when running again after you rejected a submission this release
+#                    staged: the rejected packages, comma-separated (such as @ekklesia/ui). Only
+#                    those are staged again, with the sealed bytes; with Staging evidence.
 #
 # Credentials and settings (docs/development/releases.md, "Settings the release needs"):
 #   vars.EKKLESIA_RELEASE_APP_ID     the release App's numeric ID, by which `plan` and `record` find
@@ -69,6 +82,12 @@ name: Release Ekklesia
 #                                    Its token may write this repository's contents and nothing else,
 #                                    and is never given push access to main: the workflow never writes
 #                                    to main.
+#   EKKLESIA_RELEASE_AUTHORIZATION_RULESETS
+#                                    a variable of the `release` environment: the rulesets that protect
+#                                    release-authorization/v*, as a repository administrator verified
+#                                    them with `release.ts rulesets` (it reads who may bypass them,
+#                                    which the App's token is not shown). `finalize` keeps nothing
+#                                    unless each is unchanged since.
 #   NPM_STAGE_TOKEN                  a secret of the `release` environment, for the first publication
 #                                    only (ADR 0108 §5): the one-day, stage-only npm token. Only the
 #                                    staging and promoting steps receive it. Every later release uses
@@ -106,6 +125,11 @@ on:
         type: boolean
       evidence_sha256:
         description: Staging evidence, when running again after packages were staged (the last SHA-256 the earlier run's summary states for it)
+        required: false
+        default: ""
+        type: string
+      restage:
+        description: Restage (optional; only packages this release staged whose submission you rejected on npm, comma-separated, such as @ekklesia/ui)
         required: false
         default: ""
         type: string
@@ -347,11 +371,16 @@ jobs:
       # release commit, before it sends anything. It stages only what is neither published nor
       # already staged, never replaces a package, and stages nothing from a run whose commit is not
       # the release's base. Nothing is public after this step.
+      # A package the earlier evidence records as staged is staged again only when the maintainer
+      # rejected its submission on npm and names it in the restage input (§9). The tool refuses a
+      # name that is not a package of the train or that the evidence does not record as staged, and
+      # npm refuses while it still holds the submission.
       - name: Stage the packages
         env:
           NPM_STAGE_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
           NPM_CLI: ${{ steps.npm.outputs.npm_cli }}
           RESTORED_EVIDENCE_SHA256: ${{ steps.restore.outputs.sha256 }}
+          RESTAGE: ${{ inputs.restage }}
         run: |
           train=(
             --release "$(find release-prepared/package-train -mindepth 1 -maxdepth 1 -type d)"
@@ -366,8 +395,10 @@ jobs:
           if [ -f staging-evidence.json ]; then
             earlier=(--evidence staging-evidence.json --evidence-sha256 "$RESTORED_EVIDENCE_SHA256")
           fi
+          again=()
+          if [ -n "$RESTAGE" ]; then again=(--restage "$RESTAGE"); fi
           node scripts/publish-package-train.ts stage "${train[@]}" "${auth[@]}" "${earlier[@]}" \
-            --base "$RELEASE_BASE" --npm-cli "$NPM_CLI" --out staging-evidence.json
+            "${again[@]}" --base "$RELEASE_BASE" --npm-cli "$NPM_CLI" --out staging-evidence.json
 
       # Whatever staging did, what it staged is kept before anything else can fail.
       - name: Keep the staging evidence
@@ -533,8 +564,153 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  finalize:
+  # Signs the release authorization (ADR 0108 §19, requirement 4) once verify passed: the only job
+  # that may write attestations, and it holds no App token and no npm credential. One authorization
+  # per version (§20): an earlier one for exactly this release is handed on, any other refuses.
+  authorize:
     needs: [prepare, publish, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      # Sigstore signs with the job's own ID token, and actions/attest stores the bundle on GitHub.
+      id-token: write
+      attestations: write
+    outputs:
+      authorization_sha256: ${{ steps.authorized.outputs.authorization_sha256 }}
+      # The release manifest the authorization signed: this run's own, or the kept one of an earlier
+      # run of the version, which finalize publishes instead (ADR 0108 §20).
+      authorized_manifest_sha256: ${{ steps.earlier.outputs.manifest_sha256 }}
+    env:
+      TRAIN_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Check who started this attempt
+        env:
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: node scripts/release.ts actors
+
+      - name: Receive the release the gate proved
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepared
+          path: release-prepared/
+
+      - name: Receive the staging evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-staged
+          path: release-staged/
+
+      - name: Receive the verification
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-verified
+          path: release-verified/
+
+      - name: Check what the earlier jobs handed on
+        env:
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          STAGING_EVIDENCE_SHA256: ${{ needs.publish.outputs.evidence_sha256 }}
+          PUBLICATION_RECORD_SHA256: ${{ needs.verify.outputs.publication_record_sha256 }}
+          PROVENANCE_RECORD_SHA256: ${{ needs.verify.outputs.provenance_record_sha256 }}
+        run: >-
+          node scripts/release.ts artifacts
+          --staging-evidence release-staged/staging-evidence.json
+          --publication-record release-verified/publication-record.json
+          --provenance-record release-verified/provenance-record.json
+
+      # The copy beyond Write's reach first, then GitHub's attestation store (§20). With the job's own
+      # read token: it signs nothing and writes nothing. It writes every file the release will carry
+      # to one directory: this run's own, or, once an earlier run of the version was authorized and
+      # kept, the kept copy's.
+      - name: Look for an earlier authorization of this version
+        id: earlier
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/release.ts authorization find
+          --staging-evidence release-staged/staging-evidence.json
+          --publication-record release-verified/publication-record.json
+          --provenance-record release-verified/provenance-record.json
+          --bundle release-authorized/ekklesia-release-authorization.sigstore.json
+          --predicate "$RUNNER_TEMP/authorization-predicate.json"
+          --subjects "$RUNNER_TEMP/authorization-subjects.txt"
+          --files "$RUNNER_TEMP/release-files"
+
+      - name: Sign the release authorization
+        id: attest
+        if: steps.earlier.outputs.found == 'false'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/authorization-subjects.txt
+          predicate-type: https://github.com/ZayinSoftware/Ekklesia/release-authorization/v1
+          predicate-path: ${{ runner.temp }}/authorization-predicate.json
+
+      - name: Take the signed bundle
+        if: steps.earlier.outputs.found == 'false'
+        env:
+          SIGNED_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          mkdir -p release-authorized
+          cp "$SIGNED_BUNDLE" release-authorized/ekklesia-release-authorization.sigstore.json
+
+      - name: Fetch the pinned verifier
+        run: node deploy/scripts/release-authorization.mjs acquire "$RUNNER_TEMP/verifier.tar.gz"
+
+      # As an installer verifies it (§18), with every file the release will carry as an asset. Nothing
+      # is handed on unless it verifies.
+      - name: Verify the authorization as an installer does
+        run: |
+          assets=()
+          while IFS= read -r -d '' file; do
+            assets+=(--asset "$file")
+          done < <(find "$RUNNER_TEMP/release-files" -mindepth 1 -maxdepth 1 -type f \
+            ! -name ekklesia-release-manifest.json -print0 | sort -z)
+          node deploy/scripts/release-authorization.mjs verify \
+            --verifier "$RUNNER_TEMP/verifier.tar.gz" --trust-state "$RUNNER_TEMP/sigstore-trust" \
+            --repository "$GITHUB_REPOSITORY" --version "$TRAIN_VERSION" \
+            --manifest "$RUNNER_TEMP/release-files/ekklesia-release-manifest.json" \
+            --bundle release-authorized/ekklesia-release-authorization.sigstore.json \
+            "${assets[@]}"
+
+      - name: Hand the authorization on
+        id: authorized
+        run: |
+          digest="$(sha256sum release-authorized/ekklesia-release-authorization.sigstore.json | cut -d ' ' -f 1)"
+          echo "authorization_sha256=$digest" >>"$GITHUB_OUTPUT"
+          echo "Release authorization of v$TRAIN_VERSION verified: SHA-256 \`$digest\`" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the authorization for finalize
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-authorized
+          path: release-authorized/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Say how to finish a failed release
+        if: failure()
+        run: |
+          echo "The release was not authorized by this attempt. Nothing was overwritten or deleted."
+          echo "Re-run this run's failed jobs: it hands on any authorization this run already signed."
+          echo "Once one is signed, it is the version's only one: a new run publishes it only once finalize kept it."
+          echo "See docs/development/releases.md, 'When a release fails' and 'One authorization per version'."
+
+  finalize:
+    needs: [prepare, publish, verify, authorize]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
@@ -584,17 +760,26 @@ jobs:
           name: release-verified
           path: release-verified/
 
+      - name: Receive the authorization
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-authorized
+          path: release-authorized/
+
       - name: Check what the earlier jobs handed on
         env:
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
           STAGING_EVIDENCE_SHA256: ${{ needs.publish.outputs.evidence_sha256 }}
           PUBLICATION_RECORD_SHA256: ${{ needs.verify.outputs.publication_record_sha256 }}
           PROVENANCE_RECORD_SHA256: ${{ needs.verify.outputs.provenance_record_sha256 }}
+          AUTHORIZATION_SHA256: ${{ needs.authorize.outputs.authorization_sha256 }}
+          AUTHORIZED_MANIFEST_SHA256: ${{ needs.authorize.outputs.authorized_manifest_sha256 }}
         run: >-
           node scripts/release.ts artifacts
           --staging-evidence release-staged/staging-evidence.json
           --publication-record release-verified/publication-record.json
           --provenance-record release-verified/provenance-record.json
+          --authorization release-authorized/ekklesia-release-authorization.sigstore.json
 
       - name: Fetch the pinned npm
         id: npm
@@ -607,6 +792,23 @@ jobs:
           client-id: ${{ vars.EKKLESIA_RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.EKKLESIA_RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
+
+      # Before anything moves, the authorization and every file it covers go where Write cannot
+      # delete them: release-authorization/v<version>, which only the App creates and nobody updates
+      # or deletes (ADR 0108 §20). Refused unless the rulesets an administrator verified protect it,
+      # unchanged since.
+      - name: Keep the authorization beyond Write's reach
+        env:
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_AUTHORIZATION_RULESETS: ${{ vars.EKKLESIA_RELEASE_AUTHORIZATION_RULESETS }}
+        run: >-
+          node scripts/release.ts authorization keep
+          --staging-evidence release-staged/staging-evidence.json
+          --publication-record release-verified/publication-record.json
+          --provenance-record release-verified/provenance-record.json
+          --authorization release-authorized/ekklesia-release-authorization.sigstore.json
 
       # One tag moves forward only: `latest` for a release, `next` for a pre-release, which never
       # holds `latest` (ADR 0108 §7, option A). Nothing moves unless every package is still published
@@ -634,9 +836,10 @@ jobs:
             --classification "$CLASSIFICATION" "${placeholders[@]}" --npm-cli "$NPM_CLI" \
             --out promotion-record.json
 
-      # Checks every package and asset again, attaches the verification records, publishes the
-      # release as the manifest classified it, and succeeds only once anyone can read it, immutable
-      # and complete. The promotion record stays in the run's report.
+      # Reads the kept copy, checks every package and asset again, attaches exactly the files the
+      # authorization covers and its bundle, publishes the release as the manifest classified it, and
+      # succeeds only once anyone can read it, immutable and complete. The promotion record stays in
+      # the run's report.
       - name: Publish the release and verify it
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
@@ -645,8 +848,10 @@ jobs:
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
         run: >-
           node scripts/release.ts finalize
+          --staging-evidence release-staged/staging-evidence.json
           --publication-record release-verified/publication-record.json
           --provenance-record release-verified/provenance-record.json
+          --authorization release-authorized/ekklesia-release-authorization.sigstore.json
           --promotion-record promotion-record.json
 
       - name: Keep the release report
@@ -658,6 +863,7 @@ jobs:
             release-staged/staging-evidence.json
             release-verified/publication-record.json
             release-verified/provenance-record.json
+            release-authorized/ekklesia-release-authorization.sigstore.json
             promotion-record.json
           if-no-files-found: error
           retention-days: 90
@@ -666,9 +872,8 @@ jobs:
         if: failure()
         run: |
           echo "The release did not finish. Nothing was overwritten or deleted."
-          echo "Run Release Ekklesia again with the same version: it verifies what exists and resumes."
-          echo "A new run after packages were staged needs Staging evidence: the last SHA-256 this run's summary states for it."
-          echo "See docs/development/releases.md, 'When a release fails'."
+          echo "This run's release is authorized: re-run its failed jobs. Once kept, a new run publishes the kept release."
+          echo "See docs/development/releases.md, 'When a release fails' and 'One authorization per version'."
 
   abandon:
     if: ${{ inputs.abandon && github.ref == 'refs/heads/main' }}
@@ -682,6 +887,14 @@ jobs:
       - name: Publishing is not enabled on GitHub yet
         run: |
           echo "::error::publishing is not enabled on GitHub yet (see the note at the top of release.yml)"
+          exit 1
+
+      # A dry run changes nothing, and abandoning deletes the draft: refused before anything is
+      # checked out or any token minted (#183). The tool refuses it too.
+      - name: Refuse a dry run
+        if: ${{ inputs.dry_run }}
+        run: |
+          echo "::error::Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run."
           exit 1
 
       - name: Check out repository
@@ -711,6 +924,7 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: node scripts/release.ts abandon

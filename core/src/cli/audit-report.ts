@@ -9,6 +9,7 @@ import {
   type SecurityAuditIntegrityProblem,
   type SecurityAuditVerification,
 } from "../audit/index.js";
+import type { SecurityAuditSuspectKeysRead } from "../audit/suspect-keys.js";
 
 /**
  * `pnpm audit:verify`'s report: sequence numbers, counts, fingerprints, anchor names, and trigger and
@@ -87,5 +88,35 @@ export function formatSecurityAuditVerification(result: SecurityAuditVerificatio
     );
   }
   lines.push(...formatSecurityAuditAssurance(result));
+  return lines;
+}
+
+/**
+ * Each `audit.signing-key.suspect` record this server's marker does not name (slice S12-2). Such a
+ * record counts for nothing, since anyone holding the database role could write one; the key's
+ * checkpoints are relied on as any trusted key's until the marker is made in the audit service.
+ */
+export function formatSecurityAuditSuspectRecords(
+  result: SecurityAuditVerification,
+  marker: SecurityAuditSuspectKeysRead,
+): string[] {
+  const named = new Set(
+    marker.status === "ok" && marker.file.installationId === result.installationId
+      ? marker.file.keys.map((key) => key.recordId)
+      : [],
+  );
+  const lines: string[] = [];
+  for (const record of result.suspectRecords) {
+    if (named.has(record.recordId)) {
+      continue;
+    }
+    const where =
+      marker.status === "not-configured"
+        ? "no audit directory is readable here (EKKLESIA_AUDIT_DIR), so no marker was read"
+        : "this server's suspect-key marker does not name it";
+    lines.push(
+      `  Suspect keys: audit.signing-key.suspect ${record.recordId} (key ${record.keyId ?? "?"}) is in the database, but ${where}. A record in the database alone counts for nothing: that key's checkpoints were relied on as any trusted key's. Make the marker in the audit service (pnpm audit:suspect-key) if the key is suspect.`,
+    );
+  }
   return lines;
 }
