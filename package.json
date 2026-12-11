@@ -12,6 +12,7 @@
   "packageManager": "pnpm@11.12.0",
   "scripts": {
     "audit:acknowledge-gap": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.audit core/dist/cli/audit-acknowledge-gap.js",
+    "audit:suspect-key": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.audit core/dist/cli/audit-suspect-key.js",
     "audit:checkpoint": "turbo run build && node --env-file-if-exists=.env core/dist/cli/audit-checkpoint.js",
     "audit:export": "turbo run build && node --env-file-if-exists=.env core/dist/cli/audit-export.js",
     "audit:signing-key": "turbo run build && node --env-file-if-exists=.env core/dist/cli/audit-signing-key.js",

@@ -47,6 +47,7 @@ export default defineConfig({
       "core/tests/security-audit-privileges.integration.ts",
       "core/tests/security-audit-worker.integration.ts",
       "core/tests/security-audit-restore.integration.ts",
+      "core/tests/security-audit-suspect-key.integration.ts",
       "core/tests/dashboard-store.integration.ts",
       "core/tests/account-store.integration.ts",
       "core/tests/installation-store.integration.ts",

@@ -110,6 +110,25 @@ with no logo and the name in the sidebar. Nothing existing changes, and nothing 
   `database.owner-rights`, naming the two tables it doesn't know, and its `migrations:apply` refuses.
   Roll forward to clear both: nothing is applied again.
 
+## A replaced signing key can be marked suspect (ADR 0080 A8, ADR 0102 §15, slice S12-2)
+
+**For operators:** nothing to do on upgrade. After a compromise recovery has replaced the audit
+signing key, `audit-suspect-key`, run in the `audit` service, records that the old key is suspected
+exposed from a time you give, with the copies of the checkpoint file you kept off the server from
+before then:
+`docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-suspect-key.js --key <fingerprint> --from <time> --evidence /kept/… --operator "<name>"`.
+It writes `suspect-keys.json` in the audit directory and one `audit.signing-key.suspect` record.
+From then on `audit-verify` and Doctor rely only on the old key's checkpoints those copies held; any
+other checkpoint it signed proves nothing, whatever time it carries.
+- Doctor's `audit.checkpoints` passes with a note naming the key. It **warns** about an
+  `audit.signing-key.suspect` record the audit directory's marker does not name (a record in the
+  database alone counts for nothing), and **fails** if the marker cannot be read or names the key the
+  server signs with.
+- The command refuses the key the server signs with: replace the key first.
+- `audit-verify-export` reads no marker: give it only the keys you trust.
+
+No migration, and no permission or module contract changes.
+
 ## Restore gaps: an acknowledgement covers only an expected truncation (ADR 0102 §15, slice S8a)
 
 **For operators:** after a restore, `pnpm doctor`'s `audit.checkpoints` narrows what an acknowledged

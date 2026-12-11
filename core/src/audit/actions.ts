@@ -852,6 +852,25 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     // The public key, in hex, lets a verifier match it against a fingerprint kept elsewhere.
     metadata: { keyId: { kind: "identifier" }, publicKey: { kind: "identifier" } },
   }),
+  "audit.signing-key.suspect": action({
+    action: "audit.signing-key.suspect",
+    category: "audit",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "audit",
+    subjectAccount: "none",
+    permission: "none",
+    // ADR 0080 A8's necessary part (ADR 0102 §15, decision C2; slice S12-2): the key suspected
+    // exposed, from when (`from`, as a checkpoint's time is written), and how many evidence files were
+    // given and how many of the key's checkpoints they held. Informational: only the marker on the
+    // audit worker's host is applied, since anyone holding the database role could write this.
+    metadata: {
+      keyId: { kind: "identifier" },
+      from: { kind: "identifier" },
+      evidence: { kind: "count" },
+      held: { kind: "count" },
+    },
+  }),
   "audit.export": action({
     action: "audit.export",
     category: "audit",

@@ -337,8 +337,9 @@ describe("every other identifier field keeps the shared rule, byte for byte (ADR
     // since ADR 0102 §9 added `settings.identity.update`; 71 since ADR 0107 added
     // `settings.mail.update` and `settings.mail.update.result`; 73 since its test message added
     // `settings.mail.test` and `settings.mail.test.result`; 75 since ADR 0102 §15's recovery added
-    // `account.sessions.end-all` and `account.password.invalidate-all`.
-    expect(DEFINITIONS.length).toBe(75);
+    // `account.sessions.end-all` and `account.password.invalidate-all`; 76 since its suspect-key
+    // marker (slice S12-2) added `audit.signing-key.suspect`.
+    expect(DEFINITIONS.length).toBe(76);
     for (const definition of DEFINITIONS) {
       expect(attempt(minimal(definition)), definition.action).not.toBe("refused");
     }

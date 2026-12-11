@@ -295,6 +295,12 @@ describe("Core's action schemas", () => {
         "missingAtLeast:count",
       ],
       "audit.signing-key.register": ["keyId:identifier", "publicKey:identifier"],
+      "audit.signing-key.suspect": [
+        "keyId:identifier",
+        "from:identifier",
+        "evidence:count",
+        "held:count",
+      ],
       "auth.email.verified": [],
       "auth.password.changed": [],
       "auth.password.check.degraded": ["cause:enum"],

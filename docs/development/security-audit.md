@@ -39,6 +39,7 @@ says what exists today, how to use it, and what it does **not** yet do.
 | The export, and the standalone verifier | `core/src/audit/export.ts`, `export-format.ts`, `export-verify.ts`; `pnpm audit:export`, `core/dist/cli/audit-verify-export.js` |
 | Re-baselining the sealer after a restore onto another cluster | `core/src/audit/sealer.ts`, `ekklesia_core_security_audit_rebaseline` |
 | Gap acknowledgement and key registration | `core/src/audit/operations.ts`, `pnpm audit:acknowledge-gap`, `pnpm audit:signing-key -- register` |
+| A replaced signing key recorded as suspect, and the host's marker | `core/src/audit/suspect-keys.ts`, `pnpm audit:suspect-key`, `suspect-keys.json` in `EKKLESIA_AUDIT_DIR` |
 | Doctor's checks | `audit.store`, `audit.capture`, `audit.sealing`, `audit.integrity`, `audit.checkpoints`, `audit.anchors`, `audit.privileges`, `audit.worker`, `audit.inventory` |
 
 All of it arrives with migration `core:0011_security_audit`, which an operator applies like any other
@@ -100,7 +101,7 @@ Today services record `grant.relationship.create` and `grant.relationship.revoke
 new bounds, `fromExpiresAt` and `toExpiresAt`, each present when there is one), `platform_owner.grant` (including the
 initial-owner bootstrap, as an `operator` actor), `platform_owner.revoke`, `audit.verify.failed`, and
 task 12's `audit.restore.detected`, `audit.gap.acknowledge`, `audit.signing-key.register`, and
-`audit.export`. Task 13 adds the device, module, and migration records:
+`audit.export`, and slice S12-2's `audit.signing-key.suspect` ([below](#a-signing-key-suspected-exposed)). Task 13 adds the device, module, and migration records:
 
 | Action | Written by | Actor | Notes |
 | --- | --- | --- | --- |
@@ -387,8 +388,8 @@ Every request gets a fresh id at the transport boundary (`wrapFetchWithClientAdd
 overwrites any `X-Request-Id` a client sent. It is returned as `X-Request-Id` on every response,
 including a 404, a preflight, a redirect, and the transport's own 503, written on that 503's log line,
 and carried as the `correlationId` of every boundary and service record the request writes. CLI runs
-(`bootstrap-platform-owner`, `audit-verify`, `audit-export`, `audit-acknowledge-gap`, `audit-signing-key`)
-use one id per run. Table records carry the session row
+(`bootstrap-platform-owner`, `audit-verify`, `audit-export`, `audit-acknowledge-gap`, `audit-signing-key`,
+`audit-suspect-key`) use one id per run. Table records carry the session row
 id instead, because Better Auth's statements carry no request.
 
 ## Append-only, and what that means here
@@ -832,11 +833,56 @@ anchors must be kept apart from database backups.
 **Backups** contain the audit like any other table. The key's directory and the audit directory must
 **not** be in the database backup: back the key up as its own item, and keep anchors apart from both.
 
+## A signing key suspected exposed
+
+After a compromise recovery (ADR 0102 §15) the old host's signing key is replaced, but whoever took it
+can still sign checkpoints, with any time they choose. `pnpm audit:suspect-key` records that the key
+is suspected exposed from a time *T* (ADR 0080 A8's necessary part, slice S12-2):
+
+```bash
+pnpm audit:suspect-key -- --key <fingerprint> --from <time> --operator <label> [--evidence <file>…] [--public-key <file>…]
+```
+
+- `--key` is the replaced key's fingerprint, and `--from` is *T*: the earliest time its exposure is
+  suspected, in ISO 8601 with its zone (`2026-12-01T09:30Z`).
+- `--evidence` gives copies of the checkpoint file kept off the host from before *T*: the anchors
+  copies in a backup share snapshot taken before *T*, the offsite copy's version from before *T*, or a
+  file a reviewer kept. Each is read once, through one descriptor: the SHA-256 recorded is of the very
+  bytes that were parsed and checked, and the path is never opened again. Every checkpoint of the key
+  in it is checked against the key's public half (from the file's own keys, this server's checkpoint files, or
+  `--public-key`). A failing signature, or a checkpoint of the key made at or after *T*, refuses the
+  command and records nothing: the file is not from before *T*, or *T* is wrong. *T* is used for that
+  check alone. With no evidence, none of the key's checkpoints is relied on.
+- It runs in the `audit` service, which alone writes the audit directory. It appends
+  `audit.signing-key.suspect` (the operator, the key, *T*, and how many evidence files and held
+  checkpoints) and, before that commits, writes the marker, `suspect-keys.json`, beside the checkpoint
+  file. If the marker cannot be written, nothing is recorded.
+- **One marker update at a time.** The transaction takes a lock first and holds it until it commits:
+  under it, the marker is read again as it is then, this key's entry merged in, and the file
+  replaced. Two overlapping runs therefore update it one after the other, and neither entry is lost.
+- It refuses the key this server signs with (replace the key first, so that the audit worker signs
+  with the new one), a marker it cannot read (restore it from the audit directory's backup first), and
+  a marker of another installation. Marking the same key again replaces its entry, evidence and all.
+
+**What the marker changes.** `pnpm audit:verify` and Doctor apply this server's marker, never the
+database: a checkpoint signed by a suspect key, in the database or in an anchor, is relied on only
+where the marker holds that exact checkpoint, every field equal. Any other is *signed by a suspect
+key* and proves nothing, as an untrusted key's does, whatever time it carries; an anchor that holds
+only such checkpoints is not relied on. A checkpoint's own time never decides.
+
+- **A record in the database alone counts for nothing.** Anyone holding a database role can append an
+  `audit.signing-key.suspect` record; one the marker does not name changes nothing, and `audit:verify`
+  and Doctor name it as a warning.
+- **A marker that cannot be read** fails `audit:verify` and Doctor: the key would otherwise be relied
+  on again.
+- **The standalone export verifier reads no marker.** To verify an export of such an installation
+  elsewhere, give it only the keys you trust (`--public-key`).
+
 ## Doctor
 
 | Check | Pass | Warning | Failure |
 | --- | --- | --- | --- |
-| `audit.checkpoints` | The newest checkpoint is signed by this server's key, recent, and the file agrees with the database | Unsigned, no public key to check against, signed by another key, no checkpoint or a stale worker, no file, a file behind the database, or an acknowledged gap's expected truncation (findings after the head the restore left, or a checked classification where Doctor cannot classify it) | An anchor ahead of or disagreeing with the database not yet acknowledged, an acknowledged gap's anchor disagreeing at or before that head, a recorded *disagrees*, or an acknowledgement Doctor cannot classify that was never checked (each acknowledged but unresolved), or a signature failing against a trusted key |
+| `audit.checkpoints` | The newest checkpoint is signed by this server's key, recent, and the file agrees with the database; a note names each key the marker records as suspect, with how many of its checkpoints were relied on | Unsigned, no public key to check against, signed by another key, no checkpoint or a stale worker, no file, a file behind the database, an acknowledged gap's expected truncation (findings after the head the restore left, or a checked classification where Doctor cannot classify it), an `audit.signing-key.suspect` record this server's marker does not name, or a marker of another installation | An anchor ahead of or disagreeing with the database not yet acknowledged, an acknowledged gap's anchor disagreeing at or before that head, a recorded *disagrees*, or an acknowledgement Doctor cannot classify that was never checked (each acknowledged but unresolved), a signature failing against a trusted key, a suspect-key marker that cannot be read, or this server's own key recorded as suspect |
 | `audit.anchors` | Never, in this release: Doctor sees only this server's evidence, and off-host anchors are Stage 2.5's | Always, saying what is verified and against what, or that nothing is | — (reduced assurance never stops the platform) |
 | `audit.privileges` | The API's role can modify no audit table, and can call none of the sealer's functions (ADR 0084 P4) | The role owns the audit: single-role mode (D6) | The role can write any audit table or call the re-baseline, claim, or checkpoint function (`database.privileges` names each grant); or it owns a converted installation's audit (the owner role, or a superuser in recovery mode) |
 | `audit.worker` | The sealer's and the audit worker's claims are both held by the sealer role (in single-role mode, the one role) | A claim nobody holds: the worker is stopped or cannot connect; records wait | A claim held by another role: an earlier release's API, or a session holding the lock to stall sealing |
@@ -1180,9 +1226,9 @@ Stated plainly, as ADR 0080 §6 and §11 and ADR 0084 require:
   code.
 - **The host.** Whoever controls the host controls the key, the checkpoint file, and the database.
   Only anchors kept off the host, made before a rewrite, can expose one.
-- **The key's lifecycle** (ADR 0081 §9, A8): rotation signed by the outgoing key, escrow in the
-  recovery kit, and marking a suspected compromise so later checkpoints are distrusted are **not
-  implemented**. A lost key means new checkpoints are signed by a new key that verifiers must be told
+- **The key's lifecycle** (ADR 0081 §9, A8): marking a replaced key suspect so that its later
+  checkpoints are distrusted is implemented ([above](#a-signing-key-suspected-exposed)); rotation
+  signed by the outgoing key and escrow in the recovery kit are **not implemented**. A lost key means new checkpoints are signed by a new key that verifiers must be told
   to trust; nothing records that hand-over yet.
 - **Off-host anchors and the restore procedure** are Stage 2.5's. Until then, the anchors that count
   against a compromised host are only the ones operators keep themselves.
@@ -1193,6 +1239,6 @@ Stated plainly, as ADR 0080 §6 and §11 and ADR 0084 require:
 | --- | --- |
 | 11 | ADR 0075's operator commands writing audit records |
 | 50 and Stage 2.5 | Encryption activation; after it, a failed sign-in for an unknown address is recorded as the address's keyed hash (ADR 0080 §4–§5). Stage 2.5 also generates the signing key at installation, records its fingerprint in the recovery kit, and configures off-host anchors |
-| A8 (ADR 0081 §9) | The signing key's rotation, escrow, and compromise response |
+| A8 (ADR 0081 §9) | The signing key's rotation and escrow (the suspect-key marker is S12-2's) |
 | 43–46 (M7) | Retention and pruning (43), reading with redaction (44), alerts and the Security activity view (45), and the module audit API (46) |
 | 52 | Sealed justifications |
