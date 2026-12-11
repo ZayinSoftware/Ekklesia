@@ -248,6 +248,8 @@ describe("Core's action schemas", () => {
         "reason:enum",
       ],
       "account.password.invalidate-all": ["credentials:count", "accounts:count", "reason:enum"],
+      // ADR 0117 §7: the operator's terminal reset of an owner's password, counts and a reason only.
+      "account.password.operator-reset": ["sessions:count", "resetTokens:count", "reason:enum"],
       "account.deleted": [],
       // ADR 0097 §2: never a search text, an email, a name, or the Accounts a list returned.
       "account.directory.read": [

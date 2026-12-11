@@ -1254,6 +1254,17 @@ and `apps/api/tests/auth-audit.test.ts` (request ids and which exchanges are rec
   - a compromised piped password refused, with nothing changed;
   - the owner created while the service is down, promptly;
   - a malformed setting stopping it before any password is read.
+- **The owner's terminal reset** (ADR 0117): `core/tests/owner-password-reset.integration.ts`
+  proves, on a pool of one connection so nothing can escape the transaction, Better Auth's own reset
+  through the seam; the owner's sessions and outstanding reset tokens ended and nobody else's; exactly
+  the operator's three records, with the audit verifying; nothing else changed; every non-owner
+  refused before and inside the transaction; a predictable or short password refused by the seam with
+  everything rolled back; a breach check that can't be reached degrading to the local rules; and a
+  deactivation already holding the owner's row seen once it commits.
+  `apps/api/tests/owner-password-reset.integration.ts` runs the compiled command on a pseudo-terminal
+  (util-linux `script`) against an API with no mail configured: the password never echoed, the
+  owner's cookies refused afterwards, the old password refused and the new one signing in, and a pipe,
+  `--password`, and a non-owner refused with nothing asked for or changed.
 - **The 8-character Account of the 0.2.8 upgrade fixture** still signs in after the upgrade
   (`apps/api/tests/upgrade-0.2.8.integration.ts`, `apps/api/tests/identity-upgrade-compatibility.integration.ts`).
 

@@ -41,6 +41,7 @@
     "accounts:reactivate": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/account-status.js --reactivate",
     "accounts:end-every-session": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/account-recovery.js --end-every-session",
     "accounts:invalidate-passwords": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/account-recovery.js --invalidate-passwords",
+    "accounts:reset-owner-password": "turbo run build && node --env-file-if-exists=.env core/dist/cli/reset-owner-password.js",
     "permissions:records": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/permission-records.js --list",
     "permissions:reactivate": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/permission-records.js --reactivate",
     "permissions:start-fresh": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/permission-records.js --start-fresh",

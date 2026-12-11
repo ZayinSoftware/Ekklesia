@@ -280,6 +280,23 @@ address, a sender, the password, or anything else from the settings, and none na
 | `settings.mail.test` | each test message, committed durably before the relay is reached (refused when PostgreSQL runs with `fsync` off) | `attemptId`, `source` (`host` or `dashboard`), and the Dashboard settings' `revision` (`none` for host mail): the one revision the message may be sent with. A test whose attempt can't be recorded is not sent. |
 | `settings.mail.test.result` | each test message's outcome | `attemptId`, `result` (`accepted` by the relay, which is not delivery to an inbox; `rejected`; `not-sent`; or `unknown`), and a fixed mail error `code` (`none` when accepted; `MAIL_SETTINGS_CHANGED` when the settings changed after the attempt was recorded). `failed`, with the result as its reason code, unless accepted. Durable like the attempt, but best effort: the message may already have gone. |
 
+### The operator's terminal reset of an owner's password (ADR 0117)
+
+`pnpm accounts:reset-owner-password` writes three records in its own transaction, each as the
+`operator` with authority `operator`, the `--operator` label, the operating-system user, and one
+correlation id. Each targets the owner's Account and names it as the subject:
+
+| Action | What it describes |
+| --- | --- |
+| `auth.password.reset.request` | Better Auth's reset row for the owner. The token stays in the command's process. |
+| `auth.password.changed` | Better Auth's password update for the owner |
+| `account.password.operator-reset` | The reset: `sessions` (the owner's sessions ended), `resetTokens` (the owner's outstanding reset tokens deleted), and `reason` (`lost-access` or `compromise`) |
+
+The first two are the capture triggers' own actions. Core's writer also accepts them for this
+command alone. They describe exactly Better Auth's two writes, so no trigger record names the owner,
+an anonymous requester, or the database as the actor. A refused reset changes nothing and records
+nothing.
+
 ## Table records: the capture triggers
 
 Better Auth writes its own tables, and its statements carry no context, so what it changes is
@@ -290,11 +307,11 @@ tables.
 | --- | --- | --- |
 | `ekklesia_core_session` | `INSERT` | `auth.signin`: the Account, the session **row id**, and the client network and kind from the row. A trigger cannot tell a Better Auth sign-in from a row inserted by SQL. Updates and deletes record nothing. |
 | `ekklesia_core_account` | `INSERT`, `DELETE` | `account.signin-method.add` / `.remove`, with the provider id only |
-| | `UPDATE` of `password` | `auth.password.changed`. The hash is never copied. Any other update: nothing. |
+| | `UPDATE` of `password` | `auth.password.changed`. The hash is never copied. Any other update: nothing. The operator's terminal reset (ADR 0117) writes its own `auth.password.changed` as the `operator`, which describes the change, so this trigger stays silent for it. |
 | `ekklesia_core_user` | `INSERT` | `account.created`, how `database` |
 | | `UPDATE` of `email` / `email_verified` | `account.email.changed`; `auth.email.verified` or `account.email.unverified`. Neither address is copied. Name, image, `updated_at`: nothing. |
 | | `DELETE` | `account.deleted`, actor `database` |
-| `ekklesia_core_verification` | `INSERT` of a `reset-password:` row | `auth.password.reset.request`, with the Account from the row's value. **The identifier holds the token and is never copied.** Anything else: nothing. |
+| `ekklesia_core_verification` | `INSERT` of a `reset-password:` row | `auth.password.reset.request`, with the Account from the row's value. **The identifier holds the token and is never copied.** Anything else: nothing. The operator's terminal reset (ADR 0117) writes its own `auth.password.reset.request` as the `operator`, so this trigger stays silent for its row. |
 | `ekklesia_core_grant`, `_platform_owner`, `_platform_owner_bootstrap` | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`: the table, the operation, and the primary key (none for `TRUNCATE`). Never a column value. **A relationship grant's row** (migration `core:0023_relationship_grants`, ADR 0096 §6) is described only by its owning module's own records: its insert by `grant.relationship.create` naming it, from the module whose namespace its `source_ref` carries, as its creating actor; its revocation, changing nothing else, by that module's `grant.relationship.revoke`, or by an operator's or Core's `grant.revoke` (the start-fresh purge, also for an earlier release's row with no reference); its deletion by `grant.revoke`. No relationship record describes an explicit grant, and an explicit grant keeps migration 0021's rules. |
 | `ekklesia_core_device`, `_device_permission`, `_device_pairing_request`, `ekklesia_core_module_state`, `_module_configuration`, `_module_inventory` (migration `core:0017_device_module_audit`, ADR 0086 §4) | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`, the same way, from a capture function of their own. An update that changes only `last_seen_at` or `updated_at` records nothing. A service record describes its rows by the device, the pairing request, or the module it targets; the purge describes pairing-request deletions in its own transaction. A configuration row's key is `<module>:<key>`, the key's name and never its value. |
 | `ekklesia_core_role`, `_role_permission`, `_role_assignment`, `_permission_record` (migration `core:0018_roles_permission_records`, ADR 0087 §4) | `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` | `database.change.unattributed`, the same way, from a capture function of their own. **A service record covers only the exact change it names**: its action, the row's owner, and, where it names them, the permission and the kind of change, so adding one permission to a role never covers another permission or a rename beside it. Every column group an `UPDATE` changes must be named (ADR 0087 §4's table). An update that changes only `updated_at` (or `state_changed_at`) records nothing. **A permission record's return to `active`** (from `dormant` or `pending_review`) is described only by `permission.reactivate` for it, in a session whose `session_user` owns the table, and only if the approved declaration does not widen (migration `core:0020_permission_reactivation`, ADR 0089 §4). The runtime role, a session that `SET ROLE` to the owner, and an owner-owned definer function all leave it unattributed. A role permission's key is `<role id>:<permission id>`. An Account's deletion takes its assignments with it unrecorded by any service, so each is recorded here, as its grants are. |
