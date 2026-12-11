@@ -649,6 +649,50 @@ describe("the tick", () => {
     expect(await installation.read("state/maintenance")).not.toContain("backup-slot=2000-01-01");
   });
 
+  it("starts again what an interrupted quiesced backup stopped, before the night's backup, and fails when it cannot", async () => {
+    const installation = await ready();
+    const interrupted = "run=20261206T023000Z-0badc0de\nstopped=api audit\n";
+    const quiesced = path.join(installation.work, "state", "quiesced");
+    // As the directories step leaves it.
+    await mkdir(path.join(installation.work, "state", "logs"), { recursive: true });
+    const services = [
+      "add_ingress_overlay() { :; }; add_backup_overlay() { :; }; require_data_volumes() { :; }; sleep() { :; }",
+      'compose() { printf "start %s\\n" "${*: -1}" >>"$WORK/runs"; [[ -z "${START_FAILS-}" ]]; }',
+    ].join("\n");
+    await writeFile(quiesced, interrupted);
+    const started = await installation.run(`${services}\n${TICK}`);
+    expect(started.code, started.output).toBe(0);
+    expect(started.output).toContain(
+      "the quiesced backup 20261206T023000Z-0badc0de was interrupted",
+    );
+    // The audit worker before the API, then the night's run, then the certificates' daily task.
+    expect(await installation.lines("runs")).toEqual([
+      "start audit",
+      "start api",
+      "run",
+      "certificates",
+    ]);
+    expect(await installation.exists("state/quiesced")).toBe(false);
+
+    // One that will not start fails the tick, keeps the record for the next, and the night still runs.
+    await writeFile(quiesced, interrupted);
+    await writeFile(
+      path.join(installation.work, "state", "maintenance"),
+      "backup-slot=2000-01-01\ncheck-slot=9999-12-31\n",
+    );
+    await writeFile(path.join(installation.work, "runs"), "");
+    const failed = await installation.run(`START_FAILS=1\n${services}\n${TICK}`);
+    expect(failed.code).toBe(1);
+    expect(failed.output).toContain("the audit worker did not start again");
+    expect(await installation.lines("runs")).toEqual([
+      "start audit",
+      "start audit",
+      "run",
+      "certificates",
+    ]);
+    expect(await installation.read("state/quiesced")).toBe(interrupted);
+  });
+
   it("does nothing without a share or before the schedule is set up", async () => {
     const installation = await Installation.create();
     const result = await installation.run(TICK);

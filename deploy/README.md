@@ -869,7 +869,66 @@ read-only mounts.
 **Consistency.** The dump is one consistent snapshot of the database; the objects, module storage
 and configuration are copied after it. An object deleted in between can be named by a restored row
 and be missing, and one created in between can be present without its row. A quiesced run, which
-stops every writer first, comes with a later slice.
+stops every writer first, has every part from one state
+([A quiesced backup](#a-quiesced-backup)).
+
+#### A quiesced backup
+
+`ekklesia-install backup --quiesced` stops everything that writes to the installation, takes the
+run, and starts them again (ADR 0102 §5 step 4, §11). Every part comes from one state, at the cost of
+a short outage, during which displays show their offline state (ADR 0043). Each upgrade's restore
+point will be taken this way (a later slice). Once the run is ready (the share mounted with
+encryption, the backup service up), in this order:
+
+1. **The API stops,** and every module with it: nothing writes the database or object storage.
+2. **The audit worker stops,** after its orderly-shutdown checkpoint. First the run waits, up to 60
+   seconds, until the worker has sealed every audit record the API wrote (its final checkpoint covers
+   only what is sealed). The manifest names the checkpoint file's digest (`auditCheckpoints`), so a
+   restore can tell which off-host anchors reach exactly this state.
+3. **No one-shot service** (`migrate`, `migrations`, `provision`) may be running, `docker compose
+   run` ones included. This is checked before anything stops, and again after; if one is, nothing is
+   backed up. The nightly timer's tick does nothing while the run holds the instance's lock.
+4. **The run**, as any other, with its kind `quiesced` in the manifest, in each snapshot's
+   `ekklesia-kind` tag and in the status file.
+5. **The audit worker, then the API, start again**, whatever became of the run, and are waited for
+   until healthy. Only what was live is stopped, and only that is started.
+
+**The final checkpoint is proved, not assumed.** A stop that succeeded is no evidence of it: Compose
+kills a worker that outlasts its timeout, and a worker that was not running made none. So the
+database part also reads the audit, as the backup role, in one read-only snapshot
+(`scripts/audit-state.sh`): every record must be sealed, and the newest checkpoint, in the checkpoint
+file the run read and in the database alike, must be at the chain's newest link. The run's copy of
+the checkpoint file counts only as a restore will read it: Core's own reader
+(`core/dist/cli/audit-checkpoint-file.js`, run in a throwaway container from the installation's image
+with no network) must take the whole file, which must name the database's installation, and the
+newest checkpoint's signature must hold. A damaged file whose newest checkpoint still reads is no
+evidence. The checkpoint file must also be unchanged when the run ends. Otherwise the run fails, no
+manifest is written, and the writers start again as they were.
+
+A writer is live when its container runs, or when its restart policy is restarting it after a crash
+(restart backoff): either is stopped, and one that was in restart backoff is started again as it
+was, without waiting for it to become healthy, which it was not before. A paused writer is not
+stopped: the run refuses, before anything stops, until it is unpaused or stopped.
+
+**The fence.** From the moment every writer is stopped until the manifest is written, the run
+follows Docker's events for the installation's containers. If any starts, restarts or is unpaused,
+however briefly (a `docker compose run` or `up`, a `docker start`, a restart policy), the copy may
+not be from one state: the run fails, no manifest is written, so it is incomplete, and the writers
+start again. The run's own export of object storage, which reads through the backup's read-only
+identity, is the one exception. The run fails the same way if Docker's events could not be followed
+for the whole run. Other installer commands wait for the instance's lock. What the installer cannot
+see is the operator's boundary: **during a quiesced backup, run nothing inside the installation's
+running containers** (`docker exec`, `docker compose exec`, for example `psql` in PostgreSQL's), and
+connect nothing to PostgreSQL or object storage with the installation's credentials.
+
+PostgreSQL and object storage stay up throughout. What was stopped is recorded in
+`<STATE_ROOT>/<instance>/quiesced` before anything stops. If the run itself is killed, the next tick
+of the timer, or the next backup, starts them again first, and `status` shows them as stopped until
+then. A service that does not start again fails the command, and the record stays for the next tick.
+
+```sh
+sudo deploy/ekklesia-install backup --quiesced --instance main   # a quiesced backup now
+```
 
 #### The nightly backup
 
@@ -2213,8 +2272,11 @@ The installer configures the backup destination, an encrypted SMB 3 share, and r
 protections ([The backup destination](#the-backup-destination); ADR 0102 §11, ADR 0103), and runs
 the backup service and makes its repositories there ([The backup service](#the-backup-service)),
 and, at a terminal, their recovery keys and records ([Recovery keys and records](#recovery-keys-and-records)).
-The scheduled backup job and restore come with the rest of ADR 0102's slices S6 and S8. Until then, take a `pg_dump`, a copy of every bucket, and a
-copy of module storage before each upgrade by hand.
+Backups then run nightly ([The nightly backup](#the-nightly-backup)), and each week the newest is
+restored into a disposable PostgreSQL ([The weekly restore check](#the-weekly-restore-check)).
+Restoring an installation comes with ADR 0102's slice S8. Until then, take a quiesced backup before
+each upgrade ([A quiesced backup](#a-quiesced-backup)); restoring its database by hand follows the
+order below.
 
 **Restoring with the database roles (ADR 0084 §7).** `pg_dump` carries no roles. Restore in this
 order:
