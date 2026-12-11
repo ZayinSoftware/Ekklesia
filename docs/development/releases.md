@@ -548,7 +548,7 @@ states no SHA-256 for that copy.
 | --- | --- | --- |
 | Refused (the message says why), or any `prepare` step | nothing | Fix the cause and run again. No version is spent |
 | "is still unresolved" | another version's tag, branch or packages | Finish that release by running it again, or resolve it ([below](#a-release-that-cannot-be-completed)), first |
-| "is still unresolved" and "published release does not finish it" | another version's published release, which an installer would refuse | Look at it: the message says which check failed. Resolve the version ([below](#a-release-that-cannot-be-completed)). Never delete the release |
+| "is still unresolved" and "published release does not finish it" | another version's published release, which an installer would refuse | Look at it: the message says which check failed. Resolve the version ([below](#a-release-that-cannot-be-completed)); if it was authorized, record it `unavailable`, naming the release ([below](#an-authorized-release-that-is-gone)). Never delete the release |
 | "is still unresolved" and "could not be checked" | another version's published release | Run again: a file, the verifier or its history could not be read |
 | **Record**: a ruleset or permission message | nothing new | Correct the credential or the rule ([Credentials](#credentials)), run again |
 | **Record**: "has other bytes than the artifact" | a draft release with a stray file | Delete the named asset from the draft on GitHub, run again |
@@ -606,12 +606,24 @@ stay.
    including the authorization and publication of a version already recorded, until a reviewed pull
    request corrects it: a line in neither form, a date that is not a calendar date, bytes that are
    not UTF-8 text, or anything but a regular file at that path. A record that cannot be read is
-   never taken for a missing one.
+   never taken for a missing one. Every run (`plan`, `record` and `abandon`) also refuses an
+   `abandoned` or `withdrawn` line for a version whose release authorization was signed
+   ([ADR 0118](../architecture/decisions/0118-early-published-authorized-release-is-recorded-unavailable.md)):
+   such a version is recorded `unavailable` instead
+   ([below](#an-authorized-release-that-is-gone)). An authorization counts wherever it is held: the
+   kept copy on `release-authorization/v<version>`, a bundle on `main`, a bundle on any release of the
+   tag, draft or published, or GitHub's attestation store. The store is looked up by the version's
+   packages as npm serves them, since `authorize` signs only once all nine are public with the
+   sealed bytes, and its signature names each of them. A release listing that no longer shows the
+   authorized files proves nothing. When npm cannot serve a package of the version, or serves other
+   bytes than its integrity names, the line resolves nothing until it can be checked. Only npm's
+   404 says a package is absent: an answer that does not list a package's versions and dist-tags
+   stops the run.
 5. **Remove the draft.** Run **Release Ekklesia** with the version and **Abandon** ticked. It refuses
    unless `main` records the version and every record agrees with npm. It also refuses a version whose
-   release authorization was signed: when the kept copy, a draft's bundle, or GitHub's attestation
-   store (read by every file on the draft) holds one, the version is finished by re-running its run,
-   or is [an authorized release that is gone](#an-authorized-release-that-is-gone). It deletes the
+   release authorization was signed, wherever one is held (step 4), and reads GitHub's attestation
+   store by every file on the draft as well: the version is finished by re-running its run, or is
+   [an authorized release that is gone](#an-authorized-release-that-is-gone). It deletes the
    draft and lists the staged submissions the run's evidence names: check that you rejected each one
    in step 2. Leave **Dry run** unticked: abandoning deletes, and a dry run changes nothing, so the run
    refuses the two together before it checks anything out.
@@ -623,8 +635,9 @@ release that turns out wrong is fixed in the next version. A published release t
 its version is resolved like any other version that cannot be completed. Record it `abandoned` or
 `withdrawn` as npm shows; there is no draft left to remove, so skip step 5. Every run checks that its
 release still does not finish it, and refuses the record while that cannot be checked. If its release
-authorization was signed, it is never withdrawn, and no procedure resolves it yet ([#191](https://github.com/ZayinSoftware/Ekklesia/issues/191)): releases
-stay stopped until one does.
+authorization was signed, as when someone published its draft before `finalize` attached the
+authorization, it is never abandoned or withdrawn: record it `unavailable`, naming its published
+release ([below](#an-authorized-release-that-is-gone)).
 
 ### An authorized release that is gone
 
@@ -635,13 +648,20 @@ impossible to publish
 - someone deleted its published release. GitHub never lets the tag name of a deleted immutable
   release be used again, so nothing can publish it again;
 - it was authorized but never published, and its authorized files are lost and cannot be rebuilt
-  byte for byte.
+  byte for byte;
+- someone with Write published its draft before `finalize` attached the authorization
+  ([ADR 0118](../architecture/decisions/0118-early-published-authorized-release-is-recorded-unavailable.md)).
+  The published release is immutable, so the authorization can never be attached, and no installer
+  accepts it.
 
 The version is then recorded `unavailable`, in one reviewed pull request that adds three files
 ([ADR 0116](../architecture/decisions/0116-unavailable-record-keeps-the-authorized-manifest.md)):
 
-- one line, `<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>`, in
-  `.github/unfinished-releases.txt`;
+- one line, `<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> [release:<id>]
+  <reason>`, in `.github/unfinished-releases.txt`. `release:<id>` names the version's published
+  release, by the ID GitHub gives it (`gh api repos/ZayinSoftware/Ekklesia/releases/tags/v<version>
+  --jq .id`), and says you looked at it. Give it exactly when a published release names the tag,
+  and leave it out otherwise;
 - a copy of its authorization bundle, as `.github/release-authorizations/v<version>.sigstore.json`;
 - a copy of the release manifest it authorized, byte for byte, as
   `.github/release-authorizations/v<version>.manifest.json`.
@@ -652,6 +672,10 @@ it (kept for 90 days), or a copy anyone kept. Any copy of the manifest whose SHA
 authorization's is the authorized one. Nothing is deprecated, unpublished, signed again or tagged
 again, and the next version ships as usual. Its authorization stays as it was, and no installer can
 install the version.
+
+Before you name a published release, look at it: who published it, when, and what it carries. If
+it carries exactly the authorized files and the authorization, it finishes the version, and no
+record is made. The runs say so when they check it.
 
 If no copy of the manifest survives, the version cannot be recorded, because its record cannot be
 checked. It stays unresolved and stops every release, and no run withdraws, abandons or signs it
@@ -671,8 +695,13 @@ against the evidence, and the record resolves nothing until every check passes:
 - The manifest's packages are the recorded version, and each one is on npm with the sha512 it
   names. A package that npm no longer lists, or lists with no sha512, is no evidence: the record
   resolves nothing.
-- No published release names the tag. If one appears, every run stops until the maintainer has
-  looked at it.
+- Every published release of the tag is the one the line names as `release:<id>`, and a line
+  names one only when it exists
+  ([ADR 0118](../architecture/decisions/0118-early-published-authorized-release-is-recorded-unavailable.md)).
+  A published release the line does not name stops every run until you have looked at it and named
+  it. The named release is checked as an installer checks it: if it finishes the version, the record
+  is refused and must be removed, and if the check cannot be completed, the record resolves nothing
+  until it can be.
 
 Once it verifies, the version no longer stops other versions, and it is spent: `plan`, `record`,
 `authorize` and `finalize` refuse it. `abandon` checks the record the same way, then deletes a
