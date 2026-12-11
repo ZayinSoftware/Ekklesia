@@ -146,6 +146,7 @@ Church-level configuration may include:
 - Notification behavior.
 - Module auto-update preferences.
 - Website structure and content.
+- Safeguarding rules, where lowering a protection takes two people (§20A.1).
 
 Do not assume all churches organize ministries, staff, rooms, or workflows the same way.
 
@@ -773,6 +774,7 @@ As additional platform administration lands, Settings may add first-class destin
 - Notifications.
 - Storage.
 - Security.
+- Safeguarding (§20A.1).
 
 Module configuration appears as first-class entries in a separate Modules group within Settings rather than being nested under Discover.
 
@@ -1113,6 +1115,10 @@ Examples:
 - Twilio.
 - Other vendor APIs.
 
+### Personal information
+
+How the module uses personal information, from its data declaration (§20A.10): what it holds, why, how long it is kept, and who else receives it. A module that stores children's information shows that prominently.
+
 Technical details such as commit, manifest version, checksums, and migration files should be available under **Advanced**.
 
 ## 12.5 Updates
@@ -1207,6 +1213,8 @@ Support relational linking such as:
 - Other relevant relationship types.
 
 The model should not infer authority/guardianship merely because people share an address.
+
+Guardianship is recorded explicitly, and only by office staff (§20A.3).
 
 ## 13.4 Person profile
 
@@ -1501,7 +1509,7 @@ Examples:
 - If a minor reaches out for help involving a parent/guardian, the parent does not automatically have to be included.
 - Sensitive support conversations should include at least two appropriate adults.
 
-The exact policy engine requires dedicated safety/privacy design, but the product must enforce safeguards structurally rather than relying only on warning text.
+§20A.5 gives the detailed rules. The product enforces them structurally rather than relying only on warning text.
 
 ## 18.5 Notification inbox
 
@@ -1599,6 +1607,8 @@ Teachers/staff can see on their phones who is checked in/out for their room/grou
 
 Parents may check children in from their own phone while still triggering label printing through the check-in station/system.
 
+Guardianship, pickup restrictions, custody questions, and check-out follow §20A.3 and §20A.8.
+
 ## 20.5 Parent Call escalation
 
 Parent Call should escalate through progressively broader channels rather than immediately taking over a large display.
@@ -1616,6 +1626,172 @@ Example display message:
 Do not show Parent Call messages on livestream outputs.
 
 Automatic disappearance/acknowledgment behavior requires dedicated workflow design later.
+
+---
+
+# 20A. Safeguarding, children, and privacy
+
+*Added 2026-12-11 from the maintainer's safeguarding and privacy planning. This is the dedicated safety and privacy design that §18.4 and PRINCIPLES §17 called for. Nothing in it is implemented, and it schedules nothing: §20A.11 says where each part belongs.*
+
+Safeguarding in Ekklesia is safety by design. The product makes unsafe interactions structurally difficult or impossible through its own workflows, rather than relying on policy documents, warning messages, or trust that every administrator and volunteer behaves well. It does this without taking away a child's ability to ask for help, or their legitimate privacy.
+
+The church decides how its safeguarding works. Ekklesia ships safe defaults, and a church that wants something different can have it, through a change that is deliberate, shared, and on the record.
+
+## 20A.1 Safe by default, configurable by the church, never silently
+
+Every safeguarding rule in this section is a setting that starts at its protective value. A church may change any of them, apart from the two things below that are not settings at all.
+
+A change is judged by its direction:
+
+- **Raising a protection** takes one person with authority over the church's safeguarding settings (§20A.9). It takes effect at once and is recorded.
+- **Lowering a protection** takes two people, through the two-person authorization of Governance & Recovery (ROADMAP §6). One person requests the change and a second, different person approves it before it takes effect. The approver is never the requester's spouse or a member of the requester's household. The approval is bound to that exact change and follows governance's rules for fresh, time-limited approvals.
+- **Every lowering is announced** when it is requested and again when it takes effect, to everyone on the safeguarding team and to the church's governance keyholders.
+- **Settings → Safeguarding keeps a visible timeline** of every change: what changed, who requested it, who approved it, and when it took effect. Turning a protection back on does not remove the record that it was off. A lowering may be given an end date, after which the protection returns by itself. Restoring it sooner is a raise, and takes one person.
+
+This exists for the case nobody wants to imagine: a trusted person, even the lead of the safeguarding team, who quietly turns a rule off to be alone with a child and turns it back on afterwards. With two people and a visible timeline, that cannot happen quietly.
+
+Whatever a church chooses, the product enforces it. A setting changes what is enforced; it never turns enforcement into a warning someone can click past. Modules still enforce these rules themselves, as ADR 0078 §6 requires; the church's settings decide what the rules are. The church's privacy policy describes its actual settings (§20A.10).
+
+**Not settings.** Two things are architecture rather than policy, and nobody can change them:
+
+1. **Chat is end-to-end encrypted, with no hidden readers.** No administrator, safeguarding lead, emergency procedure, or setting can read a conversation they are not visibly part of. Everyone in a conversation can see who else is in it. Reporting is done by a participant, from their own device (§20A.5).
+2. **Safeguarding records are always encrypted.** ADR 0081 allows no exception for safeguarding information, for a module or for Core.
+
+The church's settings also do not reach decisions made elsewhere: ADR 0078's rules for reaching safeguarding information (no emergency access, a recorded purpose, and requested access lasting 24 hours by default and seven days at most), the security audit (ADR 0080), and Parent Call never appearing on a livestream output (§20.5). Changing any of those needs its own explicit decision.
+
+Ekklesia makes no legal determinations. The church is responsible for the law where it is, including any duty to report abuse. The product shows the church's own procedures at the moments they matter.
+
+## 20A.2 Children and minor accounts
+
+A Person without an Account remains normal for children (ROADMAP Stage 4). Most children never need to sign in.
+
+Some minors do: teenagers in youth ministry, and young people who serve, such as a preteen on the tech booth team, who need their schedule and their team's conversations. Ekklesia supports accounts for them, with these defaults:
+
+| Band | Age | Account |
+| --- | --- | --- |
+| Child | Under 13 | Created or approved by a guardian. |
+| Teen | 13 to 17 | The teen may ask for one; a guardian approves it. |
+| Adult | 18 and over | An ordinary Account. |
+
+- **Age comes from the date of birth** on the Person record. A minor's account without a date of birth is treated as a child's.
+- **Every minor account needs recorded guardian consent**: which guardian consented, when, and to what. A guardian may withdraw consent, which ends the account's sign-in. Withdrawing consent never reveals the minor's conversations to anyone.
+- **A minor's account is limited to what they take part in**: their own schedule, the rosters and conversations of the teams they serve on, and the groups they belong to. Minors cannot browse or search the church's directory.
+- **At 18 the account becomes an adult's automatically**, and the person is told. Guardian links stay as relationships but stop carrying authority: a parent can no longer see or manage the account, and consent is no longer needed. The adult messaging rules apply from then on.
+- **The age thresholds are settings**, because the age at which a young person may agree to an online service differs between countries. Lowering a threshold lowers a protection (§20A.1).
+
+## 20A.3 Guardianship and custody
+
+Household membership never implies guardianship (§13.2, §13.3). A grandparent, an older sibling, or another adult in the same home has no authority over a child unless the church records it.
+
+- **Guardianship is recorded explicitly, and only by office staff** who hold People's guardianship permission. Guardianship is what lets someone consent to a child's account, check the child out, and receive Parent Call.
+- **A guardian can never change another guardian's authority, or extend their own.** A guardian may ask for a change; staff check it under the church's own process and make it. A parent who has lost custody therefore cannot tell the system they have full custody and then collect the child.
+- **Staff record pickup restrictions**, such as a person who may not collect a child.
+- **A custody question stops self-service check-out.** When anyone raises a custody question about a child, whether a guardian, a teacher, or staff, checking that child out needs a staff member in person until staff resolve it. Kiosk and phone check-out are unavailable for that child until then. Check-in staff see that staff check-out is required, not why.
+- **Every change is on the child's record**: guardianship, restrictions, and custody questions, with who made each change and when, visible to the staff who manage them.
+
+## 20A.4 Children's information
+
+Children's information is held in tiers, which map to ADR 0078's protection levels and are encrypted under ADR 0081:
+
+| Tier | Examples | Who sees it |
+| --- | --- | --- |
+| Basic | Name, age or grade, household, guardians, classroom | The staff and volunteers who work with that child's group |
+| Sensitive | Medical notes, allergies, additional needs, custody details | People given access for a purpose; every view is recorded |
+| Photos | A photo of the child | Kept only if a guardian opts in for that child; then seen as Basic |
+
+- **Safety information is never hidden from the people caring for the child.** Allergies, medical alerts, pickup restrictions, and "staff check-out required" are shown to the check-in staff for the child's room while the child is checked in, even though the full record stays restricted. They see what keeps the child safe, not the whole file.
+- **Guardians can see, correct, and ask to delete** their child's information. Deletion follows ADR 0081, so a record the church must keep, such as an incident, is kept under its own retention.
+- **Children's information expires.** The church sets how long it is kept after a child stops attending. After that it is deleted, unless something requires it to be kept (ADR 0081's retention and legal hold).
+- **A module that stores children's information says so** in its data declaration (§20A.10), and the installer shows that prominently when an administrator approves the module (§12.4).
+
+## 20A.5 Messaging with minors
+
+This extends §18.4. *Adult* and *minor* follow §20A.2.
+
+| Conversation | Default rule |
+| --- | --- |
+| Adults only | An ordinary conversation. |
+| Minors only | The church decides. Off unless the church turns it on, which lowers a protection (§20A.1). When it is on, no adult is added, and any participant can report the conversation. |
+| A minor and an adult, for everyday ministry | Always at least two adults. A minor adds one or both guardians with one tap. An adult starting the conversation includes a guardian or another authorized ministry adult. |
+| A minor asking for help | Always at least two adults, chosen with the minor, and never necessarily a guardian. |
+
+The rule underneath: **a conversation that includes a minor and an adult always includes at least two adults.** It holds for group and team conversations as well as direct ones.
+
+**Everyday ministry.** A teen who serves needs to tell their team leader they can't make Sunday. Starting that conversation offers their guardians as the second adult; one tap adds one or both, and the message goes. Nothing more is asked of anyone.
+
+**Asking for help.** A minor who needs help may need it because of a guardian. The flow:
+
+1. **The minor chooses who to talk to.** Ekklesia offers trusted adults based on where the minor serves and attends, such as their youth leader. The minor may also choose another adult they know through their teams and groups.
+2. **Before the first message is sent, the minor chooses a second adult.** Ekklesia suggests some. The minor may pick one, choose someone else, or tap **Choose for me, not my parents**, which adds a member of the church's safeguarding team in one tap.
+3. **The second adult is never the first adult's spouse, or anyone in the first adult's household.** **Choose for me, not my parents** never picks the minor's guardians or anyone in the minor's household.
+4. **Nothing a guardian sees reveals the conversation**: no notification, unread count, activity, or listing.
+5. **The adults see the church's own reporting steps**, and either of them can open an incident from the conversation (§20A.7).
+
+**The rule holds after a conversation starts.** If an adult leaves, so that only one adult remains with a minor, the conversation pauses until another adult joins. Adding or removing someone is always a change every participant sees, as Chat's encryption requires.
+
+**Reporting.** Any participant can report a conversation. The report sends the most recent messages, up to a number the church sets, from the reporter's own device to a reporting team the church chooses (§20A.9). End-to-end encryption holds, because only someone who could already read the messages sends them. The person reported is not told who reported them.
+
+## 20A.6 Background checks
+
+Background checks are done by a provider the church chooses, and most churches already have one. Ekklesia does not run them.
+
+- **Ekklesia records only the outcome**: clear, pending, or not clear, the expiry date, and the provider's name, as sensitive information. It never stores the report.
+- **A role can require a current clearance.** A person without one cannot be given that role. When a clearance expires, the role's work with minors pauses until it is renewed: the person is not offered as a trusted adult and cannot be scheduled into children's ministry. Reminders go out before it expires.
+- **Connections to particular providers** may come later as modules.
+
+## 20A.7 Incidents
+
+Safeguarding incidents are part of the People module.
+
+- **An incident is safeguarding information** (ADR 0078): only the church's safeguarding team can see it, and every view is recorded.
+- **Anyone the church allows can file one.** Filing an incident does not let someone read other incidents.
+- **An incident links to the people involved** and may hold notes, documents, and photos under the same protection. It is kept under ADR 0081's safeguarding retention: until a reviewed decision to dispose of it, never automatically.
+- **An adult in a conversation can open an incident from it.** What goes into the incident is what that adult chooses to include from their own device. The conversation is never copied in automatically.
+- **Camera footage (optional).** An integration module for the church's video security system, such as UniFi Protect, could attach footage from an incident's time and place to the incident. Footage receives the incident's protection and retention. Whether a particular system's interface allows this is checked when the module is designed.
+
+## 20A.8 Check-In and check-out
+
+This adds to §20.
+
+- **A child is checked out only to a guardian or an authorized pickup person** (§20A.3), matched with the security identifier issued at check-in.
+- **Pickup restrictions and custody questions are enforced everywhere a child can be checked out**: kiosk, phone, and staff.
+- **Losing the internet never weakens these rules.** Check-In keeps on site what it needs to enforce them. When it cannot be sure, it requires a staff member.
+- **Every check-in and check-out is recorded.**
+
+## 20A.9 The safeguarding team
+
+The church decides who is on its safeguarding team, by giving people its safeguarding role. Under ADR 0078 they hold the safeguarding permissions with a recorded purpose. The team receives safeguarding announcements (§20A.1), sees incidents (§20A.7), and is who **Choose for me, not my parents** picks from (§20A.5). The reporting team for conversations may be the same people or others the church chooses.
+
+Being an administrator does not put someone on either team.
+
+## 20A.10 Privacy policy and terms of service
+
+Ekklesia gives each church plain-language templates for a privacy policy and terms of service. They belong to the church, and the church is responsible for them. They are a starting point, not legal advice, and a church may want its own adviser to review them.
+
+**The privacy policy is assembled from what is actually installed.**
+
+- **Core and every module declare their use of personal information** in their manifests: what they hold, why, how long it is kept, which third parties receive it (their **Direct external connections**, §12.4), and whether it includes children's information. The declarations build on ADR 0081's data classes. Their exact contract needs its own ADR.
+- **The policy combines those declarations** with the church's details (its name and contact information, from Settings) and its actual safeguarding settings, such as whether minors may message each other.
+- **The same declarations appear on the installer's approval screen**, so an administrator sees how a module will use personal information before approving it (§12.4).
+- **A change prepares a draft, never a publication.** When installing, updating, or removing a module, or changing a setting, alters how personal information is used, Ekklesia prepares a draft of the updated policy for an administrator to review and publish. It is never published automatically (§2.8). The published policy shows when it was last updated, and earlier versions are kept.
+- **Members can read the published policy** on the church's website and in the app.
+
+**The terms of service are a template** the church edits and publishes like other content. Modules do not change them.
+
+## 20A.11 Where each part belongs
+
+This section schedules nothing. No part of it starts before Stage 2.5a is complete and released. Each part belongs with the work that owns it:
+
+| Part | Belongs with |
+| --- | --- |
+| Data declarations, the approval screen, and the privacy policy draft | The Dashboard module installer (ROADMAP §5, the Stage 1 completion milestone). Adding them to that milestone is a roadmap decision. |
+| Two-person lowering of a protection | Governance & Recovery (ROADMAP §6; its design is task 21a's ADR) |
+| Minor accounts, guardianship, children's information, background-check status, and incidents | People (Stage 4) |
+| Messaging rules and reporting | Chat and Groups (Stage 8) |
+| Check-out rules | Check-In and Parent Call (Stage 10A) |
+| Camera footage | An optional integration module, once incidents exist |
+
+A part that needs a platform contract, such as the manifest's data declarations, or how Core and modules learn that an Account belongs to a minor, gets its ADR before it is implemented.
 
 ---
 
@@ -1910,6 +2086,11 @@ The following are considered locked unless intentionally revisited:
 99. `Settings → Discover → Updates` is the central software-update experience for module and platform updates.
 100. Work saves as people make it; leaving a task never discards work or asks about unsaved changes.
 101. Nothing is published automatically except a publication a person deliberately scheduled; edits to published content stay a draft until it is published again.
+102. Safeguarding rules are safe defaults the church may change; lowering a protection takes two people and stays on a visible record.
+103. Chat's end-to-end encryption without hidden readers, and the encryption of safeguarding records, are not settings.
+104. A conversation that includes a minor and an adult includes at least two adults by default; a minor asking for help never has to include a guardian.
+105. Guardianship and custody are recorded only by office staff; a guardian cannot change another guardian's authority.
+106. The privacy policy is assembled from declared use of personal information, and changes to it are drafts a person publishes.
 
 ---
 
@@ -1931,7 +2112,11 @@ These items remain intentionally unresolved and should be settled through protot
 - Exact “Find display” mechanism.
 - Exact wayfinding design.
 - Exact chat/group behavior for rare non-chat group use cases.
-- Detailed minor-messaging policy rules and audit requirements.
+- Who may be the second person who approves lowering a safeguarding protection: another member of the safeguarding team, a governance keyholder, or either (§20A.1; task 21a's ADR).
+- How a guardian's withdrawn consent is handled while the minor is in a conversation asking for help, so that it cannot be used to cut the minor off (§20A.2).
+- Whether a conversation between a minor and only their own guardians needs another adult (§20A.5).
+- The default number of messages a report sends, and how the reporting team receives them under end-to-end encryption (§20A.5).
+- Which fields fall into the basic and sensitive tiers of children's information, and how long it is kept by default (§20A.4).
 - Exact app home canvas/builder model.
 - Parent Call acknowledgment/timeout behavior.
 - Exact approval workflow for website publishing.
@@ -1977,6 +2162,8 @@ Before a first-party module/surface is considered UI-complete:
 - [ ] Technical detail is progressively disclosed.
 - [ ] Cross-module interaction uses supported contracts.
 - [ ] Module install/update access declarations are accurate.
+- [ ] Personal-information declarations are accurate, including children's information (§20A.10).
+- [ ] Safeguarding rules are enforced rather than warned about, and lowering one takes two people (§20A.1).
 - [ ] Visual/browser regression coverage exists for important workflows.
 
 ---
