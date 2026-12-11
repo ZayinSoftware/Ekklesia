@@ -1,9 +1,9 @@
 # 0117: The host operator resets a platform owner's password at the server's terminal, through Better Auth's own reset
 
-- Status: **Proposed** (2026-12-08). On 2026-12-08 the maintainer chose this option, a terminal reset
+- Status: **Accepted** (2026-12-11). On 2026-12-08 the maintainer chose this option, a terminal reset
   through the reset path, over an emailed reset alone and over writing a hash directly. He set the
-  safeguards in §2 to §10 as this ADR's requirements. They are not accepted until he approves this
-  text.
+  safeguards in §2 to §10 as this ADR's requirements. He approved this text with its implementation
+  (pull request #177, merged 2026-12-11), and accepted it by approving its status change.
 - Date: 2026-12-08
 - Slice: [0102](0102-stage-2-5a-installation-and-operational-setup.md)'s S12, recovery procedures:
   part S12-1b.
