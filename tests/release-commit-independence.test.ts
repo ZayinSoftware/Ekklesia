@@ -81,6 +81,10 @@ async function releaseShapedCopy(): Promise<{ directory: string; from: string; t
   return { directory, from, to };
 }
 
+// The nested run repeats three whole suites while the rest of the root run shares the runner: it takes
+// 150 to 200 s on a typical GitHub runner and about half as long again on a slow one, where a 240 s limit
+// failed correct merge-queue runs (issue #200). 420 s stays inside the `verify` job's own 15 minutes, so
+// a hang still fails the run.
 describe("the release suites on a release commit", () => {
   it("pass in a tree whose files already say the next version, exactly as they do on main", async () => {
     const { directory, from, to } = await releaseShapedCopy();
@@ -110,5 +114,5 @@ describe("the release suites on a release commit", () => {
     }
     expect(output).toMatch(/Test Files\s+3 passed \(3\)/u);
     expect(output).not.toMatch(/failed/u);
-  }, 240_000);
+  }, 420_000);
 });
