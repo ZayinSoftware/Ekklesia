@@ -1729,7 +1729,7 @@ The default rule underneath: **a conversation that includes a minor and an adult
 2. **Before the first message is sent, the minor chooses a second adult.** Ekklesia suggests some. The minor may pick one, choose someone else, or tap **Choose for me, not my parents**, which adds a member of the church's safeguarding team in one tap.
 3. **The second adult is never the first adult's spouse, or anyone in the first adult's household.** **Choose for me, not my parents** never picks the minor's guardians or anyone in the minor's household.
 4. **Nothing a guardian sees reveals the conversation**: no notification, unread count, activity, or listing.
-5. **The adults see the church's own reporting steps**, and either of them can open an incident from the conversation (§20A.7).
+5. **The adults see the church's own reporting steps and contacts**, and either of them can open an incident from the conversation (§20A.7).
 
 **The rule holds after a conversation starts.** If an adult leaves, so that only one adult remains with a minor, the conversation pauses until another adult joins. Adding or removing someone is always a change every participant sees, as Chat's encryption requires.
 
@@ -1752,6 +1752,14 @@ Safeguarding incidents are part of the People module.
 - **An incident links to the people involved** and may hold notes, documents, and photos under the same protection. It is kept under ADR 0081's safeguarding retention: until a reviewed decision to dispose of it, never automatically.
 - **An adult in a conversation can open an incident from it.** What goes into the incident is what that adult chooses to include from their own device. The conversation is never copied in automatically.
 - **Camera footage (optional).** An integration module for the church's video security system, such as UniFi Protect, could attach footage from an incident's time and place to the incident. Footage receives the incident's protection and retention. Whether a particular system's interface allows this is checked when the module is designed.
+
+**Reporting to the authorities.** Ekklesia never sends a report to the police or a child protection agency itself. There is no common electronic channel to them, a report sent automatically cannot be taken back, and in many places the duty to report belongs to the person who learned of the abuse, not to the church. Ekklesia helps that person report quickly, and keeps a careful record:
+
+- **The right contacts at the right moment.** The church enters its reporting contacts once, such as the emergency number for immediate danger, its child abuse hotline, and local police. They appear in a conversation asking for help (§20A.5), when someone files an incident, and on the incident itself. For immediate danger, calling the emergency number comes first.
+- **The report is recorded on the incident**: who reported, to which agency, when, how, and any case number the agency gave. If an incident has no report recorded within a time the church sets, the safeguarding team is reminded. The reminder never decides whether a report is required.
+- **Nothing is deleted while the matter is open.** Recording a report places the incident, and the records linked to it, under a legal hold (ADR 0081 §8). Releasing the hold needs ADR 0081's documented basis, such as the agency's confirmation that its case is closed.
+- **Investigators get what they need, deliberately.** A member of the safeguarding team can export an incident as a document: its notes, timeline, the people involved, linked check-in records, and attachments such as footage. Every export is recorded and announced to the safeguarding team. A church can require a second team member to approve each export.
+- **Chat stays end-to-end encrypted.** The church cannot hand over messages it cannot read. A participant can share messages from their own device, as reporting does (§20A.5).
 
 ## 20A.8 Check-In and check-out
 
@@ -2096,6 +2104,7 @@ The following are considered locked unless intentionally revisited:
 104. A conversation that includes a minor and an adult includes at least two adults by default; a minor asking for help never has to include a guardian.
 105. Guardianship and custody are recorded only by office staff; a guardian cannot change another guardian's authority.
 106. The privacy policy is assembled from declared use of personal information, and changes to it are drafts a person publishes.
+107. Ekklesia never sends a report to the authorities itself; it shows the church's reporting contacts, records the report, holds the records, and exports an incident only deliberately and on the record.
 
 ---
 
