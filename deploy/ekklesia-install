@@ -11780,8 +11780,10 @@ backup_now() {
 # `prune`), with R on its standard input alone. Only the data repository is ever given to it: the
 # anchors and keys repositories are never pruned.
 #   - R is checked first: it must open the repository and be the key this installation recorded as R.
-#   - Retention is by whole runs, never single snapshots. A run is complete when its database, files
-#     and manifest snapshots are all there. Kept: the newest complete run of each of the latest
+#   - Retention is by whole runs, never single snapshots. A run is complete when its one manifest
+#     reads, names the run, and names a database and a files snapshot that are the run's own snapshots
+#     of those parts (ADR 0102 §11): a newer run that is not never takes a run's place. A manifest that
+#     cannot be read, or a listing that is not whole, stops the prune before anything is removed. Kept: the newest complete run of each of the latest
 #     BACKUP_KEEP_DAILY days, BACKUP_KEEP_WEEKLY ISO weeks and BACKUP_KEEP_MONTHLY months that have
 #     one, by this host's local calendar (as restic's own --keep-daily and the rest choose, applied to
 #     runs), and every upgrade's restore point younger than BACKUP_KEEP_UPGRADE_DAYS. The newest
@@ -11791,7 +11793,11 @@ backup_now() {
 #   - The plan is shown, and nothing is removed until the operator types the instance's name. Then
 #     `forget` the removed runs' snapshots, `prune` what no snapshot uses any more (a failed run's
 #     uploads too), and `restic check`.
-#   - It takes the instance's lock, so no backup, check or tick runs meanwhile. restic's own work
+#   - It takes the instance's lock, so no backup, check or tick runs meanwhile. Locks restic finds stale
+#     in the repository (one a stopped run left, 30 minutes after its last refresh) are removed first;
+#     a live one never is, since a restore may be reading the repository from another computer: while
+#     one remains, nothing is removed, and restic's own exclusive lock refuses any that comes later.
+#     restic's own work
 #     (its cache and temporary packs, encrypted) is in `<STATE_ROOT>/<instance>/backup-prune/`, root's,
 #     mode 700, removed when it ends, whatever its result.
 #   - The result goes to `<STATE_ROOT>/<instance>/backup-prune-status`, and status shows it.
@@ -11869,6 +11875,28 @@ retention_plan() {
   done
 }
 
+# manifest_part <manifest> <part>: the one snapshot the manifest names for the part; fails unless it
+# names exactly one.
+manifest_part() {
+  local found
+  found="$(printf '%s' "$1" | grep -o "{\"part\":\"${2}\",\"snapshot\":\"[0-9a-f]\{64\}\"")" || return 1
+  [[ "$found" != *$'\n'* ]] || return 1
+  printf '%s' "${found: -65:64}"
+}
+
+# manifest_run_kind <manifest> <run> <the run's database snapshots> <its files snapshots>: the run's
+# kind, when its manifest is whole and is this run's: format 1, this run, a kind, and one database and
+# one files snapshot, each one of the run's own snapshots of that part (ADR 0102 §11). Fails otherwise.
+manifest_run_kind() {
+  local database files
+  [[ "$1" =~ ^\{\"format\":1,\"run\":\"([0-9]{8}T[0-9]{6}Z-[0-9a-f]{8})\",\"kind\":\"(online|quiesced|upgrade)\", &&
+    "$1" == *"}]}" && "${BASH_REMATCH[1]}" == "$2" ]] || return 1
+  local kind="${BASH_REMATCH[2]}"
+  database="$(manifest_part "$1" database)" && files="$(manifest_part "$1" files)" || return 1
+  [[ " ${3} " == *" ${database} "* && " ${4} " == *" ${files} "* ]] || return 1
+  printf '%s' "$kind"
+}
+
 # recorded_retention <answer>: the schedule's value, or its default for a schedule written before it.
 recorded_retention() {
   local value
@@ -11930,9 +11958,9 @@ command_maintenance_prune() {
 
 # prune_now: inside command_maintenance_prune's subshell, errexit on.
 prune_now() {
-  local value listed current snapshots id run kind part plan reason answer
-  local -A parts=() kinds=() ids=()
-  local -a foreign=() complete=() incomplete=() kept=() remove=() forget=()
+  local value listed current locks snapshots trimmed id run kind part plan reason answer manifest
+  local -A parts=() ids=() part_ids=() incomplete_why=()
+  local -a foreign=() complete=() incomplete=() kept=() remove=() forget=() manifests=()
   value="$(recovery_typed "$(recovery_ask "Type R, the data repository's recovery key, from record 1 (its groups of five, hyphens optional): ")")"
   recovery_clear
   listed="$(prune_restic "$value" key list --json 2>/dev/null)" ||
@@ -11940,30 +11968,55 @@ prune_now() {
   current="$(printf '%s' "$listed" | tr '{' '\n' | sed -n 's/^"current":true,"id":"\([0-9a-f]\{64\}\)".*/\1/p')"
   [[ -n "$current" && "$current" == "$(recorded_recovery data-key)" ]] ||
     die "the key typed opens the data repository, but it is not R as this installation recorded it; nothing was pruned."
-  # Every lock left in the repository is stale: the instance's lock is held, and nothing else writes
-  # this computer's data repository. One a killed prune or backup left would stop this one for half an
-  # hour otherwise.
-  prune_restic "$value" unlock --remove-all >/dev/null 2>&1 || true
+  # Stale locks only, never a live one (review of #146): the instance's lock covers this host alone,
+  # and a restore may be reading the repository from another computer. While a lock remains, nothing
+  # is removed; one taken after this, restic's own exclusive lock refuses at `forget`.
+  prune_restic "$value" unlock >/dev/null 2>&1 ||
+    die "restic could not clear the data repository's stale locks; nothing was pruned."
+  locks="$(prune_restic "$value" list locks 2>/dev/null)" ||
+    die "the data repository's locks could not be listed; nothing was pruned."
+  [[ -z "$locks" ]] ||
+    die "the data repository is locked by another restic (a restore or a check, perhaps from another computer), or by one stopped less than 30 minutes ago; nothing was pruned. Run the prune again once it has finished."
   snapshots="$(prune_restic "$value" snapshots --json --host "$(backup_computer)" 2>/dev/null)" ||
     die "the data repository's snapshots could not be listed; nothing was pruned."
+  # The listing, whole: one JSON array, every snapshot in it read.
+  trimmed="${snapshots#"${snapshots%%[![:space:]]*}"}"
+  trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+  [[ "$trimmed" == \[*\] &&
+    "$(printf '%s' "$snapshots" | grep -o '{"time":' | wc -l)" == "$(printf '%s' "$snapshots" | backup_snapshot_lines | wc -l)" ]] ||
+    die "the data repository's snapshots could not be read whole; nothing was pruned."
   while read -r id run kind part; do
     [[ -n "$id" ]] || continue
     if [[ "$run" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ && "$part" =~ ^(database|files|manifest)$ &&
       "$kind" =~ ^(-|online|quiesced|upgrade)$ ]]; then
       parts[$run]+=" ${part}"
       ids[$run]+=" ${id}"
-      if [[ "$kind" != - && "${kinds[$run]-}" != upgrade ]]; then kinds[$run]="$kind"; fi
+      part_ids["${run} ${part}"]+=" ${id}"
     else
       foreign+=("$id")
     fi
   done < <(printf '%s' "$snapshots" | backup_snapshot_lines)
-  for run in "${!parts[@]}"; do
-    if [[ "${parts[$run]}" == *" database"* && "${parts[$run]}" == *" files"* && "${parts[$run]}" == *" manifest"* ]]; then
-      complete+=("${run} ${kinds[$run]:-online}")
+  # A run counts as complete only by its manifest (ADR 0102 §11), read for every run that has one,
+  # newest first. One that cannot be read stops the prune: what it would say is not known.
+  while read -r run; do
+    [[ -n "$run" ]] || continue
+    # shellcheck disable=SC2206
+    manifests=(${part_ids["${run} manifest"]-})
+    if [[ "${parts[$run]}" != *" database"* || "${parts[$run]}" != *" files"* || "${parts[$run]}" != *" manifest"* ]]; then
+      incomplete_why[$run]="a part is missing"
+    elif ((${#manifests[@]} != 1)); then
+      incomplete_why[$run]="it has more than one manifest"
     else
-      incomplete+=("$run")
+      manifest="$(prune_restic "$value" dump "${manifests[0]}" /manifest.json 2>/dev/null)" ||
+        die "the manifest of run ${run} could not be read; nothing was pruned."
+      if kind="$(manifest_run_kind "$manifest" "$run" "${part_ids["${run} database"]}" "${part_ids["${run} files"]}")"; then
+        complete+=("${run} ${kind}")
+        continue
+      fi
+      incomplete_why[$run]="its manifest does not name this run's own snapshots"
     fi
-  done
+    incomplete+=("$run")
+  done < <(printf '%s\n' "${!parts[@]}" | sort -r)
   plan=""
   if ((${#complete[@]} > 0)); then
     plan="$(printf '%s\n' "${complete[@]}" | retention_plan "${answers[BACKUP_KEEP_DAILY]}" "${answers[BACKUP_KEEP_WEEKLY]}" \
@@ -11985,7 +12038,7 @@ prune_now() {
   say "  removes   ${#remove[@]} older complete run(s)"
   for run in "${remove[@]}"; do say "            ${run}"; done
   say "  removes   ${#incomplete[@]} incomplete run(s), which are never a restore source"
-  for run in "${incomplete[@]}"; do say "            ${run}"; done
+  for run in "${incomplete[@]}"; do say "            ${run}  (${incomplete_why[$run]})"; done
   if ((${#foreign[@]} > 0)); then
     say "  leaves    ${#foreign[@]} snapshot(s) of this computer that belong to no run, as they are"
   fi

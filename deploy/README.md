@@ -1060,13 +1060,17 @@ sudo deploy/ekklesia-install maintenance prune --instance main
    ever given to it: the anchors and keys repositories are **never pruned**. Its cache and temporary
    files (encrypted) are in `<STATE_ROOT>/<instance>/backup-prune/`, removed when it ends, whatever
    its result.
-3. **The plan, by whole runs,** never single snapshots. A run is complete when its database, files
-   and manifest snapshots are all there. It keeps the newest complete run of each of the latest
+3. **The plan, by whole runs,** never single snapshots. A run is complete only when its manifest
+   reads, names the run, and names a database and a files snapshot that are the run's own snapshots
+   of those parts (ADR 0102 §11), so a newer run that is not complete never takes a run's place. A
+   manifest that cannot be read, or a list of snapshots that is not whole, stops the prune before
+   anything is removed. It keeps the newest complete run of each of the latest
    `BACKUP_KEEP_DAILY` days (`14`), `BACKUP_KEEP_WEEKLY` weeks (`8`) and `BACKUP_KEEP_MONTHLY` months
    (`12`) that have one, by this host's local calendar, as restic's own `--keep-daily` and the rest
    choose; and every upgrade's restore point younger than `BACKUP_KEEP_UPGRADE_DAYS` (`365`). The
    newest complete run is always kept. Every other complete run is removed, and so is every
-   incomplete run (one that failed part-way), which is never a restore source. A snapshot of this
+   incomplete run (one that failed part-way, or whose manifest does not match it), which is never a
+   restore source; the plan says why each is incomplete. A snapshot of this
    computer that belongs to no run is left as it is; another computer's are never listed.
 4. **Nothing is removed until you type the instance's name.** The plan is shown first: what is kept
    and why, and what is removed.
@@ -1075,8 +1079,11 @@ sudo deploy/ekklesia-install maintenance prune --instance main
 
 It takes the instance's lock, so no backup, restore check or tick runs meanwhile. The result goes to
 `<STATE_ROOT>/<instance>/backup-prune-status`, and `status` shows the retention and the last prune.
-A prune interrupted part-way leaves the repository whole: run it again. As it holds the lock, it
-removes any lock an interrupted run left in the repository first.
+A prune interrupted part-way leaves the repository whole: run it again. It first removes the locks
+restic finds stale in the repository: one an interrupted run left becomes stale 30 minutes after it
+was last refreshed. A live lock is never removed, since another computer may be restoring from the
+repository: while one remains, the prune stops and removes nothing. Run it again once that work has
+finished.
 
 #### Off-host anchors
 

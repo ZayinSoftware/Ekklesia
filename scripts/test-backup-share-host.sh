@@ -60,8 +60,9 @@
 #  11. attended pruning (decision B4, slice S6c): with R typed and the instance's name confirmed,
 #      restic on the data repository directly on the share removes every run but the newest complete
 #      one, whole, and the incomplete ones, prunes and checks; a snapshot that belongs to no run is
-#      left, the anchors and keys repositories are untouched, an unconfirmed prune or R′ in place of R
-#      removes nothing, and R reaches neither the output nor the server's log;
+#      left, the anchors and keys repositories are untouched, an unconfirmed prune, R′ in place of R,
+#      or a live lock another restic holds (which is kept) removes nothing, and R reaches neither the
+#      output nor the server's log;
 #  12. off-host anchors (slice S7): the installer's timer pair, every 5 minutes, on real systemd; a
 #      quiesced run copies the checkpoint file it is taken at and names the copy; a tick copies the
 #      file as it is, with its public key, read back with R′, and nothing when it is unchanged.
@@ -882,6 +883,35 @@ output="$(prune)" && fail "a prune that was not confirmed succeeded."
   fail "an unconfirmed prune did not show its plan and stop: ${output}"
 [[ "$(count_now)" == "$(jq length <<<"$before")" && ! -e "$prune_status" ]] || fail "a prune that was not confirmed removed something."
 pass "a prune with R′ in place of R, or not confirmed, removes nothing"
+
+# A live lock, as a restore reading the repository from another computer holds one: a restic of its
+# own, in a container of its own, holds it on the share while its backup waits. `unlock` keeps it, and
+# the prune removes nothing (review of #146).
+data_repository="$service_point/ekklesia-backups/church-server/ekklesia"
+lock_files() { find "$data_repository/locks" -type f -printf '%f\n' | sort; }
+locks_before="$(lock_files)"
+(printf '%s' "${values[0]}" | docker run --rm -i --name ekklesia-test-lock-holder --network none \
+  --volume "$data_repository:/repository" "$restic_image" --no-cache --password-file /dev/stdin -r /repository \
+  backup --host lock-holder --stdin-from-command --stdin-filename held -- sleep 600 >/dev/null 2>&1) &
+holder=$!
+held=""
+for _ in $(seq 60); do
+  held="$(comm -13 <(printf '%s\n' "$locks_before") <(lock_files) | sed '/^$/d')"
+  [[ -z "$held" ]] || break
+  sleep 1
+done
+[[ -n "$held" ]] || fail "the test's restic took no lock on the data repository."
+printf '%s\n' "${values[0]}" service >"$work/prune-typed"
+output="$(prune)" && fail "a prune succeeded while another restic held a lock on the repository."
+[[ "$output" == *"the data repository is locked by another restic"*"nothing was pruned."* ]] ||
+  fail "a prune beside a live lock was refused for another reason: ${output}"
+[[ "$(count_now)" == "$(jq length <<<"$before")" && ! -e "$prune_status" ]] || fail "a prune beside a live lock removed something."
+[[ -z "$(comm -23 <(printf '%s\n' "$held") <(lock_files))" ]] || fail "the prune removed a live lock."
+docker rm --force ekklesia-test-lock-holder >/dev/null 2>&1 || true
+wait "$holder" || true
+# Its lock outlives it for 30 minutes, as a stopped restic's does; the test removes it by hand.
+while read -r lock; do rm -f -- "$data_repository/locks/$lock"; done <<<"$held"
+pass "a lock another restic holds is kept, and the prune removes nothing beside it"
 
 # R, typed as a record shows it (groups of five, here in lowercase), and the instance's name.
 printf '%s\n' "$(printf '%s' "${values[0]}" | tr '[:upper:]' '[:lower:]' | sed 's/...../&-/g; s/-$//')" service >"$work/prune-typed"
