@@ -5,6 +5,18 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Ending every session and invalidating every password for compromise recovery (ADR 0102 §15, slice S12)
+
+**For operators:** nothing to do. Two host commands are new, for recovery from a compromise only:
+`accounts:end-every-session` ends every session and every outstanding sign-in or reset link, and
+`accounts:invalidate-passwords` also replaces every password with one nobody knows, so each person
+sets a new one through password reset. Both require `--reason recovery`, run as the owner role in
+the `migrations` service, and are meant for an API that is stopped or isolated
+(`docker compose run --rm migrations node core/dist/cli/account-recovery.js --end-every-session --reason recovery`).
+Each run writes new audit records: `account.sessions.end-all` and `account.password.invalidate-all`.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Resetting a platform owner's password at the server's terminal (ADR 0117, slice S12-1b)
 
 **For operators:** nothing to do. A new host command resets a platform owner's password when mail
@@ -114,6 +126,25 @@ with no logo and the name in the sidebar. Nothing existing changes, and nothing 
   verifies as before, and ignores the new tables. Its Doctor fails `database.privileges` and
   `database.owner-rights`, naming the two tables it doesn't know, and its `migrations:apply` refuses.
   Roll forward to clear both: nothing is applied again.
+
+## A replaced signing key can be marked suspect (ADR 0080 A8, ADR 0102 §15, slice S12-2)
+
+**For operators:** nothing to do on upgrade. After a compromise recovery has replaced the audit
+signing key, `audit-suspect-key`, run in the `audit` service, records that the old key is suspected
+exposed from a time you give, with the copies of the checkpoint file you kept off the server from
+before then:
+`docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-suspect-key.js --key <fingerprint> --from <time> --evidence /kept/… --operator "<name>"`.
+It writes `suspect-keys.json` in the audit directory and one `audit.signing-key.suspect` record.
+From then on `audit-verify` and Doctor rely only on the old key's checkpoints those copies held; any
+other checkpoint it signed proves nothing, whatever time it carries.
+- Doctor's `audit.checkpoints` passes with a note naming the key. It **warns** about an
+  `audit.signing-key.suspect` record the audit directory's marker does not name (a record in the
+  database alone counts for nothing), and **fails** if the marker cannot be read or names the key the
+  server signs with.
+- The command refuses the key the server signs with: replace the key first.
+- `audit-verify-export` reads no marker: give it only the keys you trust.
+
+No migration, and no permission or module contract changes.
 
 ## Restore gaps: an acknowledgement covers only an expected truncation (ADR 0102 §15, slice S8a)
 

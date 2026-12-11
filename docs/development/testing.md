@@ -1231,6 +1231,16 @@ and `apps/api/tests/auth-audit.test.ts` (request ids and which exchanges are rec
     - an API started with a damaged list: one fixed `[PASSWORD_LIST_UNAVAILABLE]` line and no path,
       every reset a `503 PASSWORD_CHECK_FAILED` with the token unspent and nothing recorded, and
       sign-in still working.
+- **Compromise recovery's credential commands (ADR 0102 §15):**
+  `core/tests/account-recovery.integration.ts` (live PostgreSQL, the owner role) proves that
+  `accounts:end-every-session` ends every session and outstanding token with one record per run,
+  that `accounts:invalidate-passwords` gives each Account a different hash nobody knows and keeps
+  other sign-in methods, that a failure part way changes and records nothing, that a sign-in in
+  flight commits and is then ended, and that the built command refuses the runtime role and any
+  reason but `recovery` and prints no secret. `apps/api/tests/recovery-credentials.integration.ts`
+  (the real API) proves an ended session refused on its next request, a cookie signed under a
+  replaced identity secret refused (and accepted again under the old one, as the control), the old
+  password and an earlier reset link refused after invalidation, and the ordinary reset working.
 - **In the image:** `scripts/check-image.sh` loads the list inside the built image, as its runtime
   user, with no network, and requires the pinned list.
 - **The ADR 0079 instance:** `core/tests/identity-transaction-adapter.integration.ts` proves the seam
@@ -1720,7 +1730,9 @@ against a real provenance bundle npm made (`tests/fixtures/provenance/`), offlin
 that npm embeds (`tests/package-publication.integration.ts`). The tool's own rules are unit-tested
 with a stand-in npm and registry in `tests/package-publication.test.ts`, and the verifier's and the
 inspection's in `tests/verify-provenance.test.ts` and `tests/inspect-staged.test.ts`, all part of
-`pnpm verify`. Both scripts share `scripts/lib/npm-staging/registry.sh`, which fetches the pinned npm
+`pnpm verify`. The verifier's signer identity (the repository's numeric IDs, workflow, ref, trigger
+and runner) is built from the one definition the release authorization pins
+(`deploy/scripts/release-authorization.mjs`), and a test proves the two agree. Both scripts share `scripts/lib/npm-staging/registry.sh`, which fetches the pinned npm
 and starts Verdaccio.
 
 `pnpm test:npm-staging` (a step of the same CI job) proves the npm registry the GitHub-native release
@@ -1762,13 +1774,21 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   GitHub's attestation store handed on only when it covers exactly this release and refused
   otherwise, a draft manifest that was authorized never replaced, the copy kept on
   `release-authorization/v<version>` only under rules the release App itself cannot bypass, and
-  never moved or deleted by the App or an owner), finalizing to an immutable release that carries
-  exactly the authorized files and the bundle, the
+  never moved or deleted by the App or an owner, a new run of a kept version finishing it with the
+  kept manifest, evidence and records instead of its own, and a kept copy of another release, with
+  another sealed file or with files missing or added publishing nothing), finalizing to an
+  immutable release that carries exactly the authorized files and the bundle, the
   module-ranges gate's verified releases and reviewed records with no way to override a refusal (the
   command the workflow runs, whatever its variables, with the pinned verifier), what the gate's
   verifier requires of a module release before it reads the range from the package's own manifest
-  (`tests/release-module-verifier.test.ts`), an `unavailable` record refused until the
-  tooling can verify authorizations, no credential sent off GitHub's API hosts, and the workflow's
+  (`tests/release-module-verifier.test.ts`), an `unavailable` record resolving its version
+  only once main's bundle verifies over the release manifest main keeps beside it at the digest the
+  line names (never read from the kept copy or a draft, and refused when missing or altered), its
+  packages on npm are the authorized ones and no release was published for it, and then refused by
+  `plan` and `finalize` and abandoned by deleting the draft alone, a version signed but never kept
+  still resolved once that draft, its only other copy, is deleted (ADR 0116) (the pinned verifier is
+  stood in for here, and proved by `pnpm test:release-authorization`), no credential sent off
+  GitHub's API hosts, and the workflow's
   own guarantees (manual start only, read-only `prepare` and `verify`, no job with write access to
   contents of its own, `attestations: write` and the pinned `actions/attest` only in `authorize`,
   which signs only when no authorization exists and verifies what it hands on with the pinned
@@ -1792,7 +1812,9 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   authorization in GitHub's attestation store, then in the copy `finalize` keeps on
   `release-authorization/v<version>` before promoting) and published immutable, with the bundle,
   only after the maintainer's approval, a lost run is finished by a new one from the
-  recorded commit with trusted publishing and the notes a maintainer wrote, an unresolved version
+  recorded commit with trusted publishing and the notes a maintainer wrote, and a run lost once its
+  authorization was kept is finished by a third, which publishes the kept release manifest and
+  records rather than its own, an unresolved version
   stops every other one (a deleted draft changes nothing) until the maintainer's record on `main`
   resolves it, an abandoned version is spent, a version someone published by hand is never
   overwritten and is withdrawn only once deprecated, a later job refuses files that are not the ones
@@ -1871,7 +1893,7 @@ These need Docker and build images locally; nothing is pushed or published.
   daemon's paths, so it works the same on a workstation and in a CI job container. It proves:
   - refusals before anything is made: unknown and malformed answers, Compose older than 2.24 (a stub
     CLI reports each version), too little free space in Docker's own storage, a dirty checkout, and a
-    directory or volume the installer didn't create;
+    directory, volume or backup service network the installer didn't create;
   - one instance killed at every step: before a step acts, in the middle of writing a file, after it
     acted, and once by its own process id while Compose starts the services. It is re-run each time,
     and converges on Doctor passing the five checks ADR 0102 §6 requires. The lock is free straight

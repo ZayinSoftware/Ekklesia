@@ -614,6 +614,40 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       reason: { kind: "enum", values: ["deactivated"] },
     },
   }),
+  // ADR 0102 §15 (S12): compromise recovery's credential commands, run by the host operator. Each
+  // concerns the whole installation, so it names no Account and no target identifier: only how many
+  // sessions, Accounts, tokens, and password credentials it changed. Never a hash, a token, a
+  // session, or the Accounts concerned: the account table's capture still records each changed
+  // password as its own `auth.password.changed`, which only the table writes.
+  "account.sessions.end-all": action({
+    action: "account.sessions.end-all",
+    category: "account",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      sessions: { kind: "count" },
+      accounts: { kind: "count" },
+      verifications: { kind: "count" },
+      reason: { kind: "enum", values: ["recovery"] },
+    },
+  }),
+  "account.password.invalidate-all": action({
+    action: "account.password.invalidate-all",
+    category: "account",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      credentials: { kind: "count" },
+      accounts: { kind: "count" },
+      reason: { kind: "enum", values: ["recovery"] },
+    },
+  }),
   // The host operator's reset of a platform owner's password at the server's terminal (ADR 0117 §7),
   // through Better Auth's own reset: how many of the owner's sessions and outstanding reset tokens it
   // ended, and why the operator ran it. Never the password, a hash, or a token.
@@ -857,6 +891,25 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     // Informational only (ADR 0080 §6): a key named here is never trusted because it is named here.
     // The public key, in hex, lets a verifier match it against a fingerprint kept elsewhere.
     metadata: { keyId: { kind: "identifier" }, publicKey: { kind: "identifier" } },
+  }),
+  "audit.signing-key.suspect": action({
+    action: "audit.signing-key.suspect",
+    category: "audit",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "audit",
+    subjectAccount: "none",
+    permission: "none",
+    // ADR 0080 A8's necessary part (ADR 0102 §15, decision C2; slice S12-2): the key suspected
+    // exposed, from when (`from`, as a checkpoint's time is written), and how many evidence files were
+    // given and how many of the key's checkpoints they held. Informational: only the marker on the
+    // audit worker's host is applied, since anyone holding the database role could write this.
+    metadata: {
+      keyId: { kind: "identifier" },
+      from: { kind: "identifier" },
+      evidence: { kind: "count" },
+      held: { kind: "count" },
+    },
   }),
   "audit.export": action({
     action: "audit.export",

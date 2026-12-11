@@ -1,0 +1,719 @@
+#!/usr/bin/env bash
+# Proves the installer's backup destination (ADR 0102 §11, ADR 0103 §1 and §4; slice S6a) on a real
+# kernel, with real systemd and mount.cifs, against two disposable SMB 3 servers in containers: one
+# that requires encryption, and one that offers none. CI runs it as root on a disposable runner
+# (`storage-encryption`): it writes systemd units and mounts shares while it runs, so never run it on
+# a host anyone uses.
+#
+#   sudo bash scripts/test-backup-share-host.sh
+#
+# The installer's own functions are run, not a copy of them (tests/installer-backup-destination.test.ts
+# runs the same functions with systemd stubbed, for every rule):
+#   1. a share whose server encrypts is mounted by the installer's unit, over SMB 3 with `seal` as
+#      the kernel reports it, enabled for boot after the network; what is written there reaches the
+#      server; a re-run verifies it again without remounting; and removing it unmounts the share,
+#      removes the unit and leaves the server's files as they were;
+#   2. a share whose server offers no encryption is refused: the mount fails, nothing is recorded,
+#      and BACKUP_SHARE=later then leaves no unit behind;
+#   3. the transport is read from the live mount: the same server mounted by hand without `seal` is
+#      judged not encrypted, and with `seal`, encrypted;
+#   4. nothing the installation did not make is taken over: a share mounted by hand where the
+#      instance's share belongs is refused and left mounted, and a unit by the instance's unit name
+#      that the installation did not write is refused, and left as it is by BACKUP_SHARE=later and
+#      by a discard's removal;
+#   5. the backup service runs on that share, from the pinned images: TLS from its own CA (a client
+#      given another CA is refused), append-only (a snapshot cannot be forgotten), each REST user
+#      confined to its own repository, on an internal network with no published port; the data and
+#      anchors repositories are made there and recorded once; a re-run verifies them again without
+#      restarting the server; every start of the server, as Docker's restart policy or a reboot makes
+#      it, goes through its gate, which refuses the host's own disk where the share belongs and a
+#      share mounted without `seal`; another installation that names the same computer is refused
+#      and leaves them untouched; and removing the service and the mount leaves the repositories on
+#      the share;
+#   6. the recovery keys and records (an operator's typing and terminal stood in for by files): R and
+#      R′ are added to the real repositories and K's keys repository is made through the real server,
+#      with the audit signing key in it; no value reaches the output, a file, or the server's log; and
+#      with the share mounted read-only by hand and no server or network at all, R, R′ and K each open
+#      their repository directly, K restoring the signing key; a re-run verifies it all again; and
+#      discard refuses an instance with a backup;
+#   7. a whole backup run (slice S6b): the installation's PostgreSQL and object storage, made by the
+#      installer's own steps (migrations applied as an install run applies them, to this disposable
+#      database) from an image built from this commit; through the backup's storage identity every
+#      write is refused and changes nothing, while listing and reading are allowed; then
+#      `ekklesia-install backup` itself, whose run is read back with R alone from the share mounted
+#      read-only: its three snapshots, the manifest naming them, a dump pg_restore lists, every object
+#      under the prefix with its metadata and none outside it, the configuration and module storage,
+#      never the signing key or the backup's credentials, and no credential in its output or the
+#      server's log; a run whose database is down fails, says why, and leaves no snapshot;
+#   8. the nightly backup's timer (decision B4, slice S6b): the installer's own units, enabled and
+#      loaded from its files alone on real systemd; a tick starts the night's run when one is due and
+#      records it, the next finds nothing due, a tick while the instance's lock is held does nothing,
+#      a failed run leaves the service failed, and removing the units stops and removes the timer;
+#   9. the weekly restore check (slice S6c): `ekklesia-install backup --check` restores the newest
+#      complete run's dump into a disposable PostgreSQL of its own, as the owner role between two
+#      provisionings, finds the migration plan against it empty, records it, and leaves nothing: no
+#      container, volume, network or data, and the installation's own database as it was; and a
+#      project of its name that this installation did not make is refused and left as it was.
+#
+# Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
+# the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
+# mount.cifs (cifs-utils), jq, and a kernel with the cifs file system.
+
+set -Eeuo pipefail
+export LC_ALL=C
+
+repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+installer="$repository_root/deploy/ekklesia-install"
+image="ekklesia-test-backup-share:local"
+password="$(openssl rand -hex 24)"
+
+fail() {
+  echo "test-backup-share-host: FAIL: $*" >&2
+  exit 1
+}
+pass() { echo "ok - $*"; }
+
+[[ "$(id -u)" == 0 ]] || {
+  echo "test-backup-share-host: run as root, on a disposable machine." >&2
+  exit 1
+}
+for command in docker systemctl systemd-escape mount.cifs findmnt openssl jq; do
+  command -v "$command" >/dev/null 2>&1 || fail "${command} is required."
+done
+modprobe cifs 2>/dev/null || true
+grep -qw cifs /proc/filesystems || fail "this kernel has no cifs file system."
+
+work="$(mktemp -d /var/tmp/ekklesia-backup-share.XXXXXX)"
+servers=(ekklesia-test-share-sealed ekklesia-test-share-plain)
+cleanup() {
+  local unit project
+  # The backup service's containers hold the share's mounts: they go first.
+  for project in ekklesia-service_backup ekklesia-other_backup; do
+    docker ps --all --quiet --filter "label=com.docker.compose.project=${project}" | xargs -r docker rm -f >/dev/null 2>&1 || true
+    docker network rm "${project}_backup" >/dev/null 2>&1 || true
+  done
+  # The installation section 7 makes: its containers, volumes, networks and image.
+  docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-service | xargs -r docker rm -f >/dev/null 2>&1 || true
+  docker volume rm ekklesia-service_postgres-data ekklesia-service_object-storage-data >/dev/null 2>&1 || true
+  docker network rm ekklesia-service_data ekklesia-service_storage ekklesia-service_egress >/dev/null 2>&1 || true
+  docker image rm ekklesia-service:development-0f3c2a1b >/dev/null 2>&1 || true
+  # Section 9's disposable PostgreSQL.
+  docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker rm -f >/dev/null 2>&1 || true
+  docker volume ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker volume rm >/dev/null 2>&1 || true
+  docker network ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker network rm >/dev/null 2>&1 || true
+  # Section 8's timer, before anything it could start.
+  for unit in /etc/systemd/system/ekklesia-*-0f3c2a1b-maintenance.timer /etc/systemd/system/ekklesia-*-0f3c2a1b-maintenance.service; do
+    [[ -f "$unit" ]] || continue
+    systemctl disable --now --quiet "$(basename -- "$unit")" 2>/dev/null || true
+    rm -f -- "$unit"
+  done
+  for unit in /etc/systemd/system/*ekklesia\\x2dbackup\\x2dshare*.mount; do
+    [[ -f "$unit" ]] || continue
+    systemctl disable --now --quiet "$(basename -- "$unit")" 2>/dev/null || true
+    rm -f -- "$unit"
+  done
+  systemctl daemon-reload || true
+  while read -r point; do umount -- "$point" 2>/dev/null || true; done < <(findmnt -rn -o TARGET | grep -F -- "$work" || true)
+  docker rm -f "${servers[@]}" >/dev/null 2>&1 || true
+  docker image rm "$image" >/dev/null 2>&1 || true
+  rm -rf -- "${work:?}"
+}
+trap cleanup EXIT
+
+docker build -q -t "$image" -f "$repository_root/scripts/backup-share-server.Dockerfile" "$repository_root/scripts" >/dev/null
+
+# start_server <name> <address> <server smb encrypt>: one share, `backups`, writable by one account.
+start_server() {
+  docker run -d --name "$1" -p "$2:445:445" -e "SHARE_PASSWORD=${password}" -e "ENCRYPT=$3" "$image" sh -ec '
+    adduser -D -H -u 1500 backup
+    printf "%s\n%s\n" "$SHARE_PASSWORD" "$SHARE_PASSWORD" | smbpasswd -a -s backup >/dev/null
+    mkdir -p /srv/backups && chown backup /srv/backups
+    printf "%s\n" "[global]" "server role = standalone server" "server min protocol = SMB3" \
+      "server smb encrypt = $ENCRYPT" "map to guest = never" "disable netbios = yes" "smb ports = 445" \
+      "load printers = no" "printing = bsd" "printcap name = /dev/null" "disable spoolss = yes" \
+      "[backups]" "path = /srv/backups" "read only = no" "valid users = backup" >/etc/samba/smb.conf
+    exec smbd --foreground --no-process-group --debug-stdout' >/dev/null
+  local waited=0
+  until bash -c "</dev/tcp/$2/445" 2>/dev/null; do
+    ((waited++ < 60)) || {
+      docker logs "$1" >&2 || true
+      fail "the SMB server $1 did not start."
+    }
+    sleep 0.5
+  done
+}
+start_server "${servers[0]}" 127.0.0.1 required
+start_server "${servers[1]}" 127.0.0.2 off
+
+# The share account's credentials file, as an operator writes it: root's alone.
+printf 'username=backup\npassword=%s\n' "$password" >"$work/share.credentials"
+chmod 600 "$work/share.credentials"
+lines=()
+while IFS= read -r line; do lines+=("$line"); done <"$installer"
+[[ "${lines[-1]}" == 'main "$@"' ]] || fail "the installer no longer ends with main."
+printf '%s\n' "${lines[@]:0:${#lines[@]}-1}" >"$work/installer.sh"
+
+# installer <instance> <share> <script>: the installer's functions, for one instance under $work.
+installer() {
+  bash -c '
+    source "$1"
+    work="$2"; instance="$3"; project="ekklesia-$3"
+    install_id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b
+    etc_root="$work/etc"; state_root="$work/ekklesia-backup-share"
+    etc_directory="$etc_root/$instance"; state_directory="$state_root/$instance"
+    scripts_directory="$(dirname -- "$5")/scripts"
+    checkout="$(cd -- "$(dirname -- "$5")/.." && pwd)"
+    mkdir -p "$etc_directory" "$state_directory"
+    # A descriptor of its own, as the installer has: its docker wrapper closes it.
+    exec {operator_input}</dev/null
+    answers[BACKUP_SHARE]="$4"
+    answers[BACKUP_SHARE_CREDENTIALS]="$work/share.credentials"
+    [[ "$4" == later ]] || answers[BACKUP_COMPUTER]="${computer:-church-server}"
+    eval "$6"' bash "$work/installer.sh" "$work" "$1" "$2" "$installer" "$3"
+}
+
+step="act_backup_destination && verify_backup_destination"
+
+# 1. A server that encrypts: mounted, sealed, enabled for boot after the network, and removed whole.
+output="$(installer sealed //127.0.0.1/backups "$step && backup_mount_unit && backup_mount_point" 2>&1)" ||
+  fail "the installer could not mount a share whose server encrypts: ${output}"
+unit="$(sed -n 1p <<<"$(tail -n 2 <<<"$output")")"
+point="$(tail -n 1 <<<"$output")"
+options="$(findmnt -rn -o FSTYPE,OPTIONS --mountpoint "$point")" || fail "nothing is mounted at the share's mount point."
+[[ "$options" == cifs\ * && ",${options#cifs }," == *,seal,* && ",${options#cifs }," =~ ,vers=3\.[0-9.]+, ]] ||
+  fail "the share is not mounted over SMB 3 with seal: ${options}"
+systemctl is-enabled --quiet "$unit" || fail "the share's unit is not enabled."
+[[ "$(systemctl show -p After --value "$unit")" == *network-online.target* ]] || fail "the share's mount does not wait for the network."
+[[ "$(systemctl show -p WantedBy --value "$unit")" == *remote-fs.target* ]] || fail "the share is not mounted at boot with the remote file systems."
+printf 'written through the mount\n' >"$point/proof"
+[[ "$(docker exec "${servers[0]}" cat /srv/backups/proof)" == "written through the mount" ]] ||
+  fail "what was written at the mount point did not reach the server."
+[[ "$(installer sealed //127.0.0.1/backups 'backup_transport')" == encrypted ]] ||
+  fail "the installer does not read the live mount as encrypted."
+mount_id() { awk -v point="$1" '$5 == point { id = $1 } END { print id }' /proc/self/mountinfo; }
+before="$(mount_id "$point")"
+installer sealed //127.0.0.1/backups "$step" >/dev/null 2>&1 || fail "a re-run did not verify the mounted share again."
+[[ -n "$before" && "$(mount_id "$point")" == "$before" ]] || fail "a re-run remounted a share that was mounted and verified."
+pass "a share whose server encrypts is mounted by the installer's unit over SMB 3 with seal, enabled for boot after the network, written through, and verified again without remounting"
+installer sealed //127.0.0.1/backups 'remove_backup_mount "$(recorded_backup unit)"' >/dev/null ||
+  fail "the share's mount could not be removed."
+! findmnt -rn --mountpoint "$point" >/dev/null || fail "the share is still mounted after its removal."
+[[ ! -e "/etc/systemd/system/$unit" && ! -e "$point" ]] || fail "the share's unit or mount point is left behind."
+[[ "$(docker exec "${servers[0]}" cat /srv/backups/proof)" == "written through the mount" ]] ||
+  fail "removing the mount changed the share's files."
+pass "removing it unmounts the share, removes its unit and mount point, and leaves the share's files as they were"
+
+# 2. A server that offers no encryption: refused, nothing recorded, and nothing left by later.
+if output="$(installer refused //127.0.0.2/backups "$step" 2>&1)"; then
+  fail "a share whose server offers no encryption was mounted."
+fi
+[[ "$output" == *"the backup share could not be mounted"* ]] || fail "the refusal does not say why: ${output}"
+[[ ! -e "$work/etc/refused/backup/destination" ]] || fail "a refused share was recorded."
+! findmnt -rn --mountpoint "$work/ekklesia-backup-share/.backup/refused" >/dev/null || fail "a refused share is mounted."
+installer refused later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later did not clean up the refused share."
+[[ -z "$(ls /etc/systemd/system | grep -F 'refused' || true)" ]] || fail "the refused share's unit is left behind."
+pass "a share whose server offers no encryption is refused, recorded nowhere, and BACKUP_SHARE=later leaves no unit behind"
+
+# 3. The transport, read from the live mount: without seal, not encrypted; with it, encrypted.
+manual="$work/ekklesia-backup-share/.backup/manual"
+mkdir -p "$manual"
+mount -t cifs //127.0.0.2/backups "$manual" -o "credentials=$work/share.credentials,vers=3.1.1"
+[[ "$(installer manual //127.0.0.2/backups 'backup_transport')" == not-encrypted ]] ||
+  fail "a share mounted without seal was not judged not encrypted."
+umount "$manual"
+mount -t cifs //127.0.0.1/backups "$manual" -o "credentials=$work/share.credentials,vers=3.1.1,seal"
+[[ "$(installer manual //127.0.0.1/backups 'backup_transport')" == encrypted ]] ||
+  fail "a share mounted with seal was not judged encrypted."
+[[ "$(installer manual //127.0.0.2/backups 'backup_transport')" == not-encrypted ]] ||
+  fail "another share mounted where this one belongs was not refused."
+umount "$manual"
+[[ "$(installer manual //127.0.0.1/backups 'backup_transport')" == not-mounted ]] ||
+  fail "an empty mount point was not judged not mounted."
+pass "the transport is read from the live mount: without seal not encrypted, with seal encrypted, another share refused, nothing mounted reported as such"
+
+# 4. What the installation did not make: never taken over, stopped or removed.
+foreign="$work/ekklesia-backup-share/.backup/foreign"
+mkdir -p "$foreign"
+mount -t cifs //127.0.0.1/backups "$foreign" -o "credentials=$work/share.credentials,vers=3.1.1,seal"
+if output="$(installer foreign //127.0.0.1/backups "$step" 2>&1)"; then
+  fail "a share mounted by hand where the instance's share belongs was taken over."
+fi
+[[ "$output" == *"something this installation did not mount is mounted at"* ]] || fail "the refusal does not say why: ${output}"
+findmnt -rn --mountpoint "$foreign" >/dev/null || fail "the share mounted by hand was unmounted."
+[[ ! -e "$work/etc/foreign/backup/destination" ]] || fail "a share mounted by hand was recorded."
+umount "$foreign"
+stranger_unit="$(installer stranger later 'backup_mount_unit')"
+printf '[Unit]\nDescription=Not the installation'"'"'s\n' >"/etc/systemd/system/$stranger_unit"
+before="$(cat "/etc/systemd/system/$stranger_unit")"
+if output="$(installer stranger //127.0.0.1/backups "$step" 2>&1)"; then
+  fail "a unit the installation did not write was taken over."
+fi
+[[ "$output" == *"exists that this installation did not write"* ]] || fail "the refusal does not say why: ${output}"
+installer stranger later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later failed beside another unit."
+! installer stranger later 'remove_backup_mount "$(backup_mount_unit)"' >/dev/null 2>&1 ||
+  fail "a discard's removal removed a unit the installation did not write."
+[[ "$(cat "/etc/systemd/system/$stranger_unit" 2>/dev/null)" == "$before" ]] || fail "a unit the installation did not write was changed."
+! findmnt -rn --mountpoint "$work/ekklesia-backup-share/.backup/stranger" >/dev/null || fail "something was mounted through another unit."
+rm -f -- "/etc/systemd/system/$stranger_unit"
+systemctl daemon-reload
+pass "a share mounted by hand where the instance's belongs is refused and left mounted, and a unit the installation did not write is refused, kept by later and by a discard's removal"
+
+# 5. The backup service on the encrypted share, from the pinned images.
+steps="act_backup_destination && verify_backup_destination && act_backup_service && verify_backup_service && act_backup_repositories && verify_backup_repositories"
+output="$(installer service //127.0.0.1/backups "$steps" 2>&1)" || fail "the backup service and its repositories were not made: ${output}"
+server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
+[[ -n "$server" && "$server" != *$'\n'* ]] || fail "the backup service is not running."
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}} {{json .NetworkSettings.Ports}}' "$server")" =~ ^(\{\}|null)\ (\{\}|null|\{\"8000/tcp\":null\})$ ]] ||
+  fail "the backup service publishes a port."
+[[ "$(docker network inspect --format '{{.Internal}}' ekklesia-service_backup_backup)" == true ]] ||
+  fail "the backup service's network is not internal."
+for repository in church-server/ekklesia church-server-anchors/ekklesia; do
+  docker exec "${servers[0]}" test -f "/srv/backups/ekklesia-backups/${repository}/config" ||
+    fail "the ${repository} repository is not on the share's server."
+done
+recorded="$(cat "$work/etc/service/backup/repositories")"
+[[ "$recorded" =~ ^computer=church-server$'\n'data=[0-9a-f]{64}$'\n'anchors=[0-9a-f]{64}$ ]] ||
+  fail "the repositories were not recorded: ${recorded}"
+pass "the backup service runs on the encrypted share with no published port, on an internal network, and the data and anchors repositories are made there and recorded"
+
+# What the unattended credentials may do: back up, and read, never forget.
+printf 'a backup through the service\n' |
+  installer service //127.0.0.1/backups 'restic_run data backup --quiet --stdin --stdin-filename proof' >/dev/null 2>&1 ||
+  fail "a backup could not be made with the unattended credentials."
+snapshots() { installer service //127.0.0.1/backups 'restic_run data snapshots --json --quiet' 2>/dev/null | jq length; }
+[[ "$(snapshots)" == 1 ]] || fail "the backup is not in the repository."
+snapshot="$(installer service //127.0.0.1/backups 'restic_run data snapshots --json --quiet' 2>/dev/null | jq -r '.[0].id')"
+output="$(installer service //127.0.0.1/backups "restic_run data forget ${snapshot}" 2>&1)" || true
+[[ "$(snapshots)" == 1 ]] || fail "forgetting a snapshot through the append-only service removed it."
+[[ "$output" == *403* || "$output" == *Forbidden* ]] || fail "the refusal is not the service's: ${output}"
+pass "the unattended credentials back up and read, and forgetting a snapshot is refused by the append-only service"
+
+# Each REST user reaches its own repository alone, and only a client trusting the service's CA connects.
+# restic retries a refused connection for minutes: the time limit inside its container ends it.
+client() {
+  installer service //127.0.0.1/backups "backup_compose --profile client run --rm --no-deps -T $1 --volume \"$2:/credentials:ro\" --entrypoint timeout restic 30 restic --no-cache cat config" 2>&1
+}
+probe="$work/probe-credentials"
+mkdir -m 700 "$probe"
+data_credentials="$work/etc/service/backup/credentials/data"
+sed 's#/church-server/ekklesia/$#/church-server-anchors/ekklesia/#' "$data_credentials/repository" >"$probe/repository"
+cp "$data_credentials/key" "$probe/key"
+output="$(client "" "$probe")" && fail "the data repository's REST user reached the anchors repository."
+[[ "$output" == *401* ]] || fail "the anchors repository was refused for another reason: ${output}"
+cp "$data_credentials/repository" "$probe/repository"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$probe/other.key" -out "$probe/other.crt" \
+  -days 1 -subj "/CN=Another CA" 2>/dev/null
+output="$(client "-e RESTIC_CACERT=/credentials/other.crt" "$probe")" && fail "a client that trusts another CA connected."
+[[ "$output" == *certificate* || "$output" == *x509* ]] || fail "the other CA's client was refused for another reason: ${output}"
+output="$(client "" "$probe")" || fail "the data repository's own credentials were refused: ${output}"
+pass "each REST user reaches only its own repository, and a client trusting another CA is refused"
+
+# A re-run verifies everything again without restarting the server or making anything new.
+installer service //127.0.0.1/backups "$steps" >/dev/null 2>&1 || fail "a re-run did not verify the service and repositories again."
+[[ "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)" == "$server" ]] ||
+  fail "a re-run restarted the backup service."
+[[ "$(cat "$work/etc/service/backup/repositories")" == "$recorded" ]] || fail "a re-run changed the recorded repositories."
+pass "a re-run verifies the service and the repositories again without restarting the server"
+
+# The server's gate, on every start however it is started: with the share gone and the host's own
+# disk in its place, or a share mounted without seal, the server exits and writes nothing there.
+service_point="$work/ekklesia-backup-share/.backup/service"
+service_unit="$(installer service //127.0.0.1/backups 'recorded_backup unit')"
+gate_refuses() {
+  local waited=0
+  docker start "$server" >/dev/null 2>&1 || true
+  until [[ "$(docker inspect --format '{{.State.ExitCode}}' "$server")" == 78 ]]; do
+    ((waited++ < 60)) || fail "$1"
+    sleep 0.5
+  done
+  docker stop "$server" >/dev/null
+  [[ "$(docker logs "$server" 2>&1)" == *"/data is not the backup share mounted over SMB 3 with encryption required by the client"* ]] ||
+    fail "the server stopped for another reason than its gate."
+}
+docker stop "$server" >/dev/null
+systemctl stop "$service_unit"
+! findmnt -rn --mountpoint "$service_point" >/dev/null || fail "the share is still mounted."
+mkdir "$service_point/ekklesia-backups"
+gate_refuses "the server started on the host's own disk where the share belongs."
+[[ -z "$(ls -A "$service_point/ekklesia-backups")" ]] || fail "the server wrote to the host's own disk."
+rmdir "$service_point/ekklesia-backups"
+mount -t cifs //127.0.0.2/backups "$service_point" -o "credentials=$work/share.credentials,vers=3.1.1"
+mkdir -p "$service_point/ekklesia-backups"
+gate_refuses "the server started on a share mounted without seal."
+umount "$service_point"
+systemctl start "$service_unit"
+docker start "$server" >/dev/null
+waited=0
+until installer service //127.0.0.1/backups 'restic_reaches data' >/dev/null 2>&1; do
+  ((waited++ < 30)) || fail "the server did not start again on the encrypted share."
+  sleep 1
+done
+[[ "$(snapshots)" == 1 ]] || fail "the repository changed while the server was refused."
+pass "every start of the server goes through its gate: the host's own disk and a share mounted without seal are refused, and it starts again on the encrypted share"
+
+# Another installation naming the same computer: refused, and the repositories are as they were.
+config="$(docker exec "${servers[0]}" sha256sum /srv/backups/ekklesia-backups/church-server/ekklesia/config)"
+if output="$(computer=church-server installer other //127.0.0.1/backups "$steps" 2>&1)"; then
+  fail "another installation took over this one's repositories."
+fi
+[[ "$output" == *"already holds a repository at /church-server/ekklesia that this installation's key doesn't open"* ]] ||
+  fail "the other installation was refused for another reason: ${output}"
+[[ ! -e "$work/etc/other/backup/repositories" ]] || fail "the other installation recorded repositories it cannot open."
+[[ "$(docker exec "${servers[0]}" sha256sum /srv/backups/ekklesia-backups/church-server/ekklesia/config)" == "$config" &&
+  "$(snapshots)" == 1 ]] || fail "the other installation changed this one's repository."
+pass "another installation that names the same computer is refused, records nothing and leaves the repositories untouched"
+
+# 6. The recovery keys and records, through the real server, and read without it (ADR 0102 §12, §13).
+# An operator stands in: what they type is a file, and so is the terminal the records are shown on.
+mkdir -p "$work/etc/service/audit-key"
+openssl genpkey -algorithm ed25519 -out "$work/etc/service/audit-key/signing-key.pem" 2>/dev/null
+values=()
+for _ in 1 2 3 4; do values+=("$(openssl rand 25 | base32 -w 0)"); done
+printf '%s\n' "${values[@]}" >"$work/values"
+printf '%s\n' "" "${values[0]}" "${values[1]}" "${values[0]}" "${values[1]}" \
+  "" "${values[2]}" "${values[3]}" "${values[2]}" "${values[3]}" >"$work/typed"
+attended='exec {operator_input}<"$work/typed"; recovery_attended() { :; }; recovery_terminal_path="$work/terminal"
+  new_recovery_value() { local n; n=$(($(cat "$work/values-used" 2>/dev/null || echo 0) + 1)); echo "$n" >"$work/values-used"; sed -n "${n}p" "$work/values" | tr -d "\n"; }'
+output="$(installer service //127.0.0.1/backups "${attended}; act_backup_recovery && verify_backup_recovery && backup_recovery_status" 2>&1)" ||
+  fail "the recovery keys and records were not made: ${output}"
+[[ "$output" == *"R, R′ and the keys repository made"* && "$output" == *"signing key         backed up in the keys repository"* &&
+  "$output" != *"does not name"* ]] || fail "status does not say the recovery keys were made: ${output}"
+[[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/terminal")" == 2 ]] || fail "the two records were not shown on the terminal."
+server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
+logs="$(docker logs "$server" 2>&1)"
+for value in "${values[@]}" "$password"; do
+  [[ "$output" != *"$value"* && "$logs" != *"$value"* ]] || fail "a recovery value reached the output or the server's log."
+  ! grep -rqF --exclude=typed --exclude=values --exclude=terminal --exclude=share.credentials -- "$value" "$work/etc" "$work/values-used" ||
+    fail "a recovery value was written to a file."
+done
+[[ "$(cut -d: -f1 "$work/etc/service/backup/service/htpasswd")" == $'church-server\nchurch-server-anchors\nchurch-server-keys' ]] ||
+  fail "the keys repository's REST user was not given to the server."
+docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server-keys/ekklesia/config ||
+  fail "the keys repository is not on the share's server."
+pass "the recovery keys are added through the real server and the signing key backed up in its own repository, with no value in the output, a file, or the server's log"
+
+# Read with the records alone: the share mounted read-only by hand, restic with no network.
+mkdir -p "$work/read-only"
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+restic_image="$(sed -n 's/^[[:space:]]*image: \(restic\/restic:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$repository_root/deploy/compose.backup.yaml")"
+read_directly() {
+  printf '%s' "$1" | docker run --rm -i --pull missing --network none --read-only --volume "$work/read-only:/share:ro" \
+    "$restic_image" --no-lock --no-cache --password-file /dev/stdin -r "/share/ekklesia-backups/$2" "${@:3}"
+}
+[[ "$(read_directly "${values[0]}" church-server/ekklesia snapshots --json | jq length)" == 1 ]] ||
+  fail "R does not open the data repository read directly from the share."
+read_directly "${values[1]}" church-server-anchors/ekklesia cat config >/dev/null ||
+  fail "R′ does not open the anchors repository read directly from the share."
+cmp -s <(read_directly "${values[3]}" church-server-keys/ekklesia dump latest signing-key.pem) "$work/etc/service/audit-key/signing-key.pem" ||
+  fail "K does not restore the signing key from the keys repository read directly from the share."
+umount -- "$work/read-only"
+pass "with the share mounted read-only and no server or network, R, R′ and K open their repositories, and K restores the signing key"
+
+# A re-run verifies everything again; discard refuses, the data repository having a backup.
+installer service //127.0.0.1/backups "$steps && verify_backup_recovery" >/dev/null 2>&1 ||
+  fail "a re-run did not verify the recovery keys again."
+output="$(installer service //127.0.0.1/backups refuse_discard_with_backups 2>&1)" && fail "discard did not refuse an instance with a backup."
+[[ "$output" == *"has backups in its data repository. It is never discarded"* ]] || fail "discard refused for another reason: ${output}"
+pass "a re-run verifies the recovery keys again, and discard refuses an instance with a backup"
+
+# 7. A whole run (ADR 0102 §11, slice S6b). The installation's own PostgreSQL and object storage, made
+# by the installer's own steps with an image built from this commit, then `ekklesia-install backup`
+# itself, through the backup service on the encrypted share; and what it wrote, read back with R alone.
+ekklesia_image="ekklesia-service:development-0f3c2a1b"
+DOCKER_BUILDKIT=1 docker build --quiet --file "$repository_root/deploy/Dockerfile" --label org.ekklesia.test=backup-share \
+  --tag "$ekklesia_image" "$repository_root" >/dev/null || fail "the image could not be built from this commit."
+# What the directories step writes on a new instance; the sections above made these directories bare.
+chmod 700 "$work/etc/service"
+installation='step_number=0; answers[HOSTNAME]=ekklesia.example.org; answers[STORAGE_HOSTNAME]=storage.ekklesia.example.org
+  answers[PROXY]=none; answers[ORIGINS]=same; answers[PASSWORD_BREACH_CHECK]=off; answers[CONFIRM_MIGRATIONS]=yes
+  resolve_install_answers
+  composition_kind=development; source_revision="$(git -c safe.directory="$checkout" -C "$checkout" rev-parse HEAD)"
+  set_image_tag
+  compose_args=(--project-name "$project" --project-directory "$etc_directory/compose" --env-file "$etc_directory/compose.env"
+    --file "$etc_directory/compose/compose.yaml" --file "$etc_directory/resources.yaml")'
+output="$(installer service //127.0.0.1/backups "${installation}
+  for directory in \"\$etc_directory\" \"\$state_directory\"; do
+    [[ -f \"\$directory/\$MARKER_NAME\" ]] ||
+      printf 'instance=%s\nid=%s\n' \"\$instance\" \"\$install_id\" | write_file \"\$directory/\$MARKER_NAME\" 600 root:root
+  done
+  write_composition
+  for step in directories tls secrets compose data-services cluster-isolation provision migrations backup-job; do
+    run_step \"\$step\" \"as an install run makes it\"
+  done" 2>&1)" || fail "the installation's database and object storage were not made: ${output}"
+[[ "$output" == *"backup-job: as an install run makes it"* ]] || fail "the backup job step did not run: ${output}"
+storage_container="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service --filter label=com.docker.compose.service=object-storage)"
+[[ "$(docker inspect --format '{{json .Args}}' "$storage_container")" == *'"-s3.config=/run/ekklesia/backup/identities.json"'* ]] ||
+  fail "object storage was not started with the backup's identities file."
+pass "the installer's own steps make the installation's database and object storage from this commit's image, and object storage reads the backup's identity"
+
+# Object storage, as the API writes it; then, as the backup identity, every write is refused and changes
+# nothing, and every read the export makes is allowed.
+storage_proof() {
+  docker run --rm --network ekklesia-service_storage --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --env-file "$work/etc/service/env/ekklesia.env" --env NODE_EXTRA_CA_CERTS=/run/ekklesia/tls/ca.crt \
+    --env EKKLESIA_BACKUP_STORAGE_CREDENTIALS_FILE=/run/ekklesia/backup/credentials \
+    --volume "$work/etc/service/tls/ca.crt:/run/ekklesia/tls/ca.crt:ro" \
+    --volume "$work/etc/service/backup/credentials/storage/credentials:/run/ekklesia/backup/credentials:ro" \
+    --volume "$repository_root/scripts/lib/backup-storage-proof.mjs:/opt/ekklesia/core/backup-storage-proof.mjs:ro" \
+    --workdir /opt/ekklesia/core "$ekklesia_image" node backup-storage-proof.mjs "$1"
+}
+storage_proof seed >"$work/seeded.jsonl" 2>"$work/seed.log" || fail "object storage could not be filled: $(cat "$work/seed.log")"
+[[ "$(wc -l <"$work/seeded.jsonl")" == 1004 ]] || fail "object storage was not filled as the proof needs."
+output="$(storage_proof refuse 2>&1)" || fail "the backup's storage identity is not read-only: ${output}"
+for call in PutObject "PutObject over an existing object" CopyObject DeleteObject DeleteObjects CreateBucket DeleteBucket PutBucketPolicy; do
+  [[ "$output" == *"refused: ${call}"$'\n'* ]] || fail "${call} was not refused for the backup identity: ${output}"
+done
+pass "through the backup's storage identity, every write (put, copy, delete, bucket creation and removal, policy) is refused and changes nothing; listing and reading are allowed"
+
+# The run itself, as the operator starts it.
+mkdir -p "$work/ekklesia-backup-share/service/modules/example/1.0.0"
+printf '{"id":"example"}\n' >"$work/ekklesia-backup-share/service/modules/example/1.0.0/ekklesia.module.json"
+printf 'INSTANCE=service\nETC_ROOT=%s\nSTATE_ROOT=%s\n' "$work/etc" "$work/ekklesia-backup-share" >"$work/service.answers"
+output="$(bash "$installer" backup --answers "$work/service.answers" 2>&1)" || fail "the backup did not succeed: ${output}"
+status_file="$work/ekklesia-backup-share/service/backup-status"
+run="$(sed -n 's/^run=//p' "$status_file")"
+manifest="$(sed -n 's/^manifest=//p' "$status_file")"
+database="$(sed -n 's/^database=//p' "$status_file")"
+files="$(sed -n 's/^files=//p' "$status_file")"
+grep -qx 'result=succeeded' "$status_file" && grep -qx 'checked=yes' "$status_file" && [[ "$output" == *"Backed up: run ${run}, complete and checked"* ]] ||
+  fail "the status does not say the run succeeded: $(cat "$status_file")"
+[[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-staging")" ]] || fail "the run left its staging behind."
+server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
+logs="$(docker logs "$server" 2>&1)"
+for key in S3_SECRET_KEY EKKLESIA_BACKUP_DATABASE_URL DATABASE_URL; do
+  value="$(cat "$work/etc/service/env/ekklesia.env" "$work/etc/service/env/backup.env" | sed -n "s/^${key}=//p" | tail -n 1)"
+  # A URL's password, or the value itself.
+  value="${value#*://}" value="${value#*:}" value="${value%%@*}"
+  [[ -n "$value" && "$output" != *"$value"* && "$logs" != *"$value"* ]] || fail "a credential (${key}) reached the output or the server's log."
+done
+storage_secret="$(sed -n 2p "$work/etc/service/backup/credentials/storage/credentials")"
+[[ "$output" != *"$storage_secret"* && "$logs" != *"$storage_secret"* ]] || fail "the backup's storage secret reached the output or the server's log."
+pass "ekklesia-install backup completes a run, checks the repository, records it, and leaves no staging and no credential in its output or the server's log"
+
+# Read back with R alone, from the share mounted read-only.
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+data() { read_directly "${values[0]}" church-server/ekklesia "$@"; }
+parts="$(data snapshots --json --tag "ekklesia-run=${run}" | jq -r 'sort_by(.time)[] | "\(.id) \(.hostname) \(.tags | map(select(startswith("ekklesia-part="))) | .[0])"')"
+[[ "$parts" == "${database} church-server ekklesia-part=database"$'\n'"${files} church-server ekklesia-part=files"$'\n'"${manifest} church-server ekklesia-part=manifest" ]] ||
+  fail "the run's snapshots are not its three parts, in order: ${parts}"
+data dump "$manifest" /manifest.json >"$work/manifest.json"
+jq -e --arg run "$run" --arg database "$database" --arg files "$files" '
+  .format == 1 and .run == $run and .kind == "online" and .installation == "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b" and
+  .instance == "service" and .composition.kind == "development" and (.composition.revision | length == 40) and
+  .parts[0].part == "database" and .parts[0].snapshot == $database and .parts[0].checks[0].entries > 0 and
+  .parts[1].part == "files" and .parts[1].snapshot == $files and .parts[1].mail == "none"' "$work/manifest.json" >/dev/null ||
+  fail "the manifest does not name the run's parts: $(cat "$work/manifest.json")"
+postgres_image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$repository_root/deploy/compose.yaml")"
+data dump "$database" /database.dump | docker run --rm -i --network none "$postgres_image" pg_restore --list >"$work/database.list" ||
+  fail "the database dump read back from the share is not one pg_restore reads."
+[[ "$(grep -c '^[0-9]' "$work/database.list")" == "$(jq '.parts[0].checks[0].entries' "$work/manifest.json")" ]] &&
+  grep -q ' TABLE DATA ' "$work/database.list" || fail "the database dump read back from the share is not the one the manifest names."
+data ls --json "$files" | jq -r 'select(.type == "file") | .path' | sort >"$work/files"
+for path in /backup/objects/objects.jsonl /backup/objects/buckets.json /backup/configuration/etc/compose.env \
+  /backup/configuration/etc/env/backup.env /backup/configuration/etc/tls/ca.crt /backup/configuration/state/installation.json \
+  /backup/modules/example/1.0.0/ekklesia.module.json; do
+  grep -qxF -- "$path" "$work/files" || fail "${path} is not in the files snapshot."
+done
+[[ "$(grep -c '^/backup/objects/objects/' "$work/files")" == 1003 ]] || fail "the files snapshot does not hold every object under the prefix, and only those."
+! grep -E '^/backup/configuration/etc/(audit-key|backup)(/|$)' "$work/files" || fail "the audit signing key or the backup's own credentials were backed up."
+diff <(jq -c '[.bucket, .key, .size, .sha256]' "$work/seeded.jsonl" | grep -v '"elsewhere-proof"' | sort) \
+  <(data dump "$files" /backup/objects/objects.jsonl | jq -c '[.bucket, .key, .size, .sha256]' | sort) >/dev/null ||
+  fail "the objects in the backup are not the ones object storage holds."
+line="$(data dump "$files" /backup/objects/objects.jsonl | jq -c 'select(.key == "minutes/2026/annual-meeting.txt")')"
+[[ "$(data dump "$files" "/backup/objects/$(jq -r .file <<<"$line")")" == "Minutes of the meeting." &&
+  "$(jq -r '.contentType + " " + .metadata["uploaded-by"]' <<<"$line")" == "text/plain; charset=utf-8 proof" ]] ||
+  fail "an object, its content type or its metadata did not come back from the share."
+umount -- "$work/read-only"
+pass "read with R alone: the run's database, files and manifest snapshots, the dump pg_restore lists, every object with its metadata, the configuration and module storage, and never the signing key or the backup's credentials"
+
+# A run that fails is recorded as failed, says why, removes its staging, and leaves no snapshot.
+installer service //127.0.0.1/backups "${installation}; compose stop postgres" >/dev/null 2>&1 || fail "PostgreSQL could not be stopped."
+output="$(bash "$installer" backup --answers "$work/service.answers" 2>&1)" && fail "a run without its database succeeded."
+failed_run="$(sed -n 's/^run=//p' "$status_file")"
+grep -qx 'result=failed' "$status_file" && grep -q '^reason=the database could not be backed up and read back' "$status_file" ||
+  fail "the failed run is not recorded as failed, with why: $(cat "$status_file")"
+[[ "$failed_run" != "$run" && -z "$(ls -A "$work/ekklesia-backup-share/service/backup-staging")" ]] ||
+  fail "the failed run was not recorded as its own, or left its staging."
+[[ "$(sed -n 's/^last-success=//p' "$status_file")" == "${run} "* ]] || fail "the last successful run was not carried forward."
+[[ "$(installer service //127.0.0.1/backups "restic_run data snapshots --json --quiet --tag ekklesia-run=${failed_run}" 2>/dev/null | jq length)" == 0 ]] ||
+  fail "a failed run left a snapshot."
+pass "a run whose database cannot be read fails, is recorded as failed with why, removes its staging, and leaves no snapshot"
+
+# 8. The nightly backup's timer (decision B4, slice S6b), on real systemd. The timer ticks every 15
+# minutes; the tests start its service, as a tick does, rather than wait for one.
+maintenance="ekklesia-service-0f3c2a1b-maintenance"
+slot_file="$work/ekklesia-backup-share/service/maintenance"
+installer service //127.0.0.1/backups "${installation}; compose_up postgres-again postgres" >/dev/null 2>&1 ||
+  fail "PostgreSQL could not be started again."
+output="$(installer service //127.0.0.1/backups "${installation}
+  resolve_backup_schedule
+  run_step backup-schedule \"as an install run makes it\"
+  verify_backup_schedule && echo SCHEDULE-VERIFIED
+  printf 'NOW=%s\n' \"\$(backup_slot \"\$(date +%s)\" 02:30)\"" 2>&1)" ||
+  fail "the nightly backup's timer was not set up: ${output}"
+[[ "$output" == *SCHEDULE-VERIFIED* ]] || fail "the nightly backup's timer was not verified: ${output}"
+now_slot="$(sed -n 's/^NOW=//p' <<<"$output")"
+systemctl is-enabled --quiet "${maintenance}.timer" && systemctl is-active --quiet "${maintenance}.timer" ||
+  fail "the nightly backup's timer is not enabled and active."
+for unit in "${maintenance}.timer" "${maintenance}.service"; do
+  [[ "$(systemctl show -p FragmentPath --value "$unit")" == "/etc/systemd/system/${unit}" &&
+    -z "$(systemctl show -p DropInPaths --value "$unit")" ]] || fail "${unit} is not loaded from the installation's file alone."
+done
+# The service runs the installation's own copy of the installed revision's deploy directory, never the
+# checkout, which belongs to the CI user here.
+runner="$work/etc/service/backup/maintenance-runner"
+[[ "$(systemctl show -p ExecStart --value "${maintenance}.service")" == *"path=${runner}/deploy/ekklesia-install ;"* ]] ||
+  fail "the service does not run the installation's runner: $(systemctl show -p ExecStart --value "${maintenance}.service")"
+[[ -z "$(find "$runner" \( ! -uid 0 -o -perm /022 \) -print -quit)" ]] || fail "the runner is not root's alone."
+[[ "$(cat "$runner/.tree")" == "$(git -c safe.directory="$repository_root" -C "$repository_root" ls-tree -r --full-tree HEAD -- deploy)" ]] ||
+  fail "the runner is not the installed revision's deploy directory."
+[[ "$(systemctl show -p TimersCalendar --value "${maintenance}.timer")" == *"OnCalendar=*-*-* *:00/15:00"* ]] ||
+  fail "the timer does not tick every 15 minutes: $(systemctl show -p TimersCalendar --value "${maintenance}.timer")"
+[[ -n "$(systemctl show -p NextElapseUSecRealtime --value "${maintenance}.timer")" ]] || fail "the timer has no next tick."
+# The slots each part last ran for (the weekly check's, slice S6c, beside the night's).
+slot() { sed -n "s/^${1}-slot=//p" "$slot_file"; }
+field() { sed -n "s/^${1}=//p" "$slot_file"; }
+night_missed() { sed -i 's/^backup-slot=.*/backup-slot=2000-01-01/' "$slot_file"; }
+[[ "$(slot backup)" == "$now_slot" && -n "$(slot check)" ]] ||
+  fail "the schedule did not start from now: $(cat "$slot_file")"
+before="$(sed -n 's/^run=//p' "$status_file")"
+# The first tick has no backup due, but the night's certificates task (#135's daily task), which no
+# tick has run yet: it runs it, for real, and records the night.
+systemctl start "${maintenance}.service" ||
+  fail "a tick with no backup due failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$before" ]] || fail "a schedule set up now started a run at once."
+[[ "$(slot backup)" == "$now_slot" && "$(field certificates-day)" == "$now_slot" &&
+  "$(field certificates-result)" == "${now_slot} ok" ]] ||
+  fail "the tick did not record the night's certificates: $(cat "$slot_file")"
+journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Certificates: nothing needs the operator." ||
+  fail "the tick's journal does not show the certificates' daily task."
+pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, start from now, and run the certificates' daily task"
+
+# A night since: the tick runs it, under systemd, and records it; the next tick finds nothing due.
+night_missed
+systemctl start "${maintenance}.service" ||
+  fail "the tick's run failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
+ticked="$(sed -n 's/^run=//p' "$status_file")"
+[[ "$ticked" != "$before" ]] && grep -qx 'result=succeeded' "$status_file" ||
+  fail "the tick did not run the night's backup: $(cat "$status_file")"
+[[ "$(slot backup)" == "$now_slot" && "$(field certificates-day)" == "$now_slot" ]] ||
+  fail "the tick did not record the night it ran: $(cat "$slot_file")"
+journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Backed up: run ${ticked}, complete and checked" ||
+  fail "the tick's journal does not say what it backed up."
+systemctl start "${maintenance}.service" || fail "a second tick failed."
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$ticked" ]] || fail "a second tick ran the night again."
+pass "a tick runs the night's backup under systemd and records the night; the next tick finds nothing due"
+
+# While the instance's lock is held, a due tick does nothing, and leaves the night for the next tick.
+night_missed
+flock "$work/etc/.service.lock" systemctl start "${maintenance}.service" || fail "a tick while the lock was held failed."
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$ticked" && "$(slot backup)" == "2000-01-01" ]] ||
+  fail "a tick ran, or recorded the night, while the instance's lock was held."
+journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "is busy" || fail "the busy tick did not say so."
+# A night whose backup fails, and whose certificates need the operator, leaves the service failed, so
+# systemd shows it. The CA's key is made unreadable: a key that is only absent is an offline CA, which
+# needs no one until something is due.
+installer service //127.0.0.1/backups "${installation}; compose stop postgres" >/dev/null 2>&1 || fail "PostgreSQL could not be stopped."
+cp -p "$work/etc/service/tls/ca.key" "$work/ca.key.kept"
+printf 'not a key\n' >"$work/etc/service/tls/ca.key"
+sed -i 's/^certificates-day=.*/certificates-day=2000-01-01/' "$slot_file"
+systemctl start "${maintenance}.service" && fail "a tick whose run failed succeeded."
+systemctl is-failed --quiet "${maintenance}.service" || fail "the failed run did not leave the service failed."
+grep -qx 'result=failed' "$status_file" && [[ "$(sed -n 's/^last-success=//p' "$status_file")" == "${ticked} "* ]] ||
+  fail "the tick's failed run is not recorded, or lost the last success: $(cat "$status_file")"
+failed_night="$(sed -n 's/^run=//p' "$status_file")"
+[[ "$(field certificates-result)" == "${now_slot} needed" ]] ||
+  fail "the tick did not record that the certificates need the operator: $(cat "$slot_file")"
+pass "a tick does nothing while the instance's lock is held, and a failed night leaves the service failed"
+
+# The next tick reruns neither, and succeeds, which clears the unit's failure: status still shows both.
+systemctl start "${maintenance}.service" ||
+  fail "the tick after a failed night failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
+! systemctl is-failed --quiet "${maintenance}.service" || fail "the tick after a failed night left the service failed."
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$failed_night" ]] || fail "the next tick ran the night's backup again."
+[[ "$(field certificates-result)" == "${now_slot} needed" ]] ||
+  fail "the next tick ran the certificates again, or lost what they found: $(cat "$slot_file")"
+output="$(installer service //127.0.0.1/backups "backup_runs_status" 2>&1)" || fail "status could not be read: ${output}"
+[[ "$output" == *"last run            ${failed_night}, "*": FAILED: "* &&
+  "$output" == *"certificates        checked after the backup of ${now_slot}: NEED THE OPERATOR"* ]] ||
+  fail "status does not keep the failed night: ${output}"
+mv "$work/ca.key.kept" "$work/etc/service/tls/ca.key"
+pass "the next tick reruns nothing and clears the unit's failure, and status still shows the failed night"
+
+# Removing them stops the timer and removes both units and the claim.
+installer service //127.0.0.1/backups 'remove_maintenance_units' >/dev/null 2>&1 || fail "the timer could not be removed."
+[[ ! -e "/etc/systemd/system/${maintenance}.timer" && ! -e "/etc/systemd/system/${maintenance}.service" &&
+  ! -e "$work/etc/service/backup/maintenance-units" && ! -e "$runner" ]] || fail "the timer's units, claim or runner remain."
+! systemctl is-active --quiet "${maintenance}.timer" || fail "the removed timer is still active."
+pass "removing the timer stops it and removes its units and claim"
+
+# 9. The weekly restore check (ADR 0102 §11, slice S6c), on demand. The newest complete run is the
+# tick's, section 8's: its failed run after it made no manifest. The installation's own PostgreSQL
+# is stopped (section 8), and stays so: the check never touches it.
+check_status="$work/ekklesia-backup-share/service/backup-check-status"
+# Section 7's module directory is only files to back up, not a module: provision, in the check as in
+# the installation, discovers the installed modules and refuses it. From here on, none is installed.
+rm -rf -- "$work/ekklesia-backup-share/service/modules/example"
+installation_volume="$(docker volume inspect --format '{{.CreatedAt}}' ekklesia-service_postgres-data)"
+output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
+  fail "the restore check failed: ${output}"
+grep -qx 'result=passed' "$check_status" && grep -qx "run=${ticked}" "$check_status" ||
+  fail "the restore check is not recorded as passed for the newest complete run: $(cat "$check_status")"
+[[ "$output" == *"Restore check passed: run ${ticked}'s dump restores as the owner role, and the migration plan against it is empty."* ]] ||
+  fail "the restore check did not say what it proved: ${output}"
+[[ "$(sed -n 's/^last-pass=//p' "$check_status")" == "$(sed -n 's/^check=//p' "$check_status") "*" ${ticked}" ]] ||
+  fail "the passing check is not the last pass."
+check_label=label=com.docker.compose.project=ekklesia-service_check
+[[ -z "$(docker ps --all --quiet --filter "$check_label")" && -z "$(docker volume ls --quiet --filter "$check_label")" &&
+  -z "$(docker network ls --quiet --filter "$check_label")" ]] ||
+  fail "the check's disposable PostgreSQL left a container, volume or network behind."
+[[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the check left its data behind."
+[[ "$(docker volume inspect --format '{{.CreatedAt}}' ekklesia-service_postgres-data)" == "$installation_volume" &&
+  -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service --filter label=com.docker.compose.service=postgres)" ]] ||
+  fail "the check touched the installation's own PostgreSQL."
+for key in S3_SECRET_KEY EKKLESIA_MIGRATION_DATABASE_URL; do
+  value="$(cat "$work/etc/service/env/ekklesia.env" "$work/etc/service/env/migrations.env" | sed -n "s/^${key}=//p" | tail -n 1)"
+  value="${value#*://}" value="${value#*:}" value="${value%%@*}"
+  [[ -n "$value" && "$output" != *"$value"* ]] || fail "a credential (${key}) reached the check's output."
+done
+pass "the weekly restore check restores the newest complete run into a disposable PostgreSQL, finds its migration plan empty, records it, and leaves nothing behind"
+
+# A project of the check's name that this installation did not make (review of #142): a container,
+# a volume and a network carrying its Compose label and no installation id. The check refuses to start
+# in it, removes none of it, and records the failure; the last pass stays the one above.
+last_pass="$(sed -n 's/^last-pass=//p' "$check_status")"
+postgres_image="$(sed -n 's/^    image: \(postgres:.*\)$/\1/p' "$repository_root/deploy/compose.yaml" | head -n 1)"
+[[ -n "$postgres_image" ]] || fail "the pinned PostgreSQL image is not in deploy/compose.yaml."
+foreign_container="$(docker create --label "com.docker.compose.project=ekklesia-service_check" \
+  --name ekklesia-test-foreign-check "$postgres_image" true)" || fail "the foreign container could not be made."
+foreign_volume="$(docker volume create --label "com.docker.compose.project=ekklesia-service_check" \
+  ekklesia-service_check_postgres-data)" || fail "the foreign volume could not be made."
+foreign_network="$(docker network create --internal --label "com.docker.compose.project=ekklesia-service_check" \
+  ekklesia-service_check_data)" || fail "the foreign network could not be made."
+! output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
+  fail "the restore check ran in a project this installation did not create: ${output}"
+grep -qx 'result=failed' "$check_status" &&
+  grep -q '^reason=a Docker \(container\|volume\|network\) of project ekklesia-service_check exists that this installation did not create' "$check_status" ||
+  fail "the refused check is not recorded as such: $(cat "$check_status")"
+[[ "$(sed -n 's/^last-pass=//p' "$check_status")" == "$last_pass" ]] || fail "the refused check changed the last pass."
+[[ "$(docker ps --all --quiet --no-trunc --filter "$check_label")" == "$foreign_container" &&
+  "$(docker volume ls --quiet --filter "$check_label")" == "$foreign_volume" &&
+  "$(docker network ls --quiet --no-trunc --filter "$check_label")" == "$foreign_network" ]] ||
+  fail "the refused check added to, or removed from, the project it did not create."
+[[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the refused check left data behind."
+docker rm --force "$foreign_container" >/dev/null && docker volume rm "$foreign_volume" >/dev/null &&
+  docker network rm "$foreign_network" >/dev/null || fail "the foreign project could not be removed."
+pass "the weekly restore check never starts in, or removes, a project of its name this installation did not create"
+
+# Removing the service and the mount leaves the repositories on the share.
+for instance in other service; do
+  installer "$instance" //127.0.0.1/backups 'remove_backup_service && remove_backup_mount "$(recorded_backup unit)"' >/dev/null 2>&1 ||
+    fail "instance ${instance}'s backup service or mount could not be removed."
+done
+[[ -z "$(docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-service_backup)" ]] ||
+  fail "the backup service's containers remain."
+docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server/ekklesia/config ||
+  fail "removing the service changed the share's repositories."
+pass "removing the backup service and the mount leaves the repositories on the share"

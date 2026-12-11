@@ -240,6 +240,14 @@ describe("Core's action schemas", () => {
       "account.deactivated": [],
       "account.reactivated": [],
       "account.sessions.end": ["sessions:count", "reason:enum"],
+      // ADR 0102 §15: counts only, never a hash, a token, or the Accounts concerned.
+      "account.sessions.end-all": [
+        "sessions:count",
+        "accounts:count",
+        "verifications:count",
+        "reason:enum",
+      ],
+      "account.password.invalidate-all": ["credentials:count", "accounts:count", "reason:enum"],
       // ADR 0117 §7: the operator's terminal reset of an owner's password, counts and a reason only.
       "account.password.operator-reset": ["sessions:count", "resetTokens:count", "reason:enum"],
       "account.deleted": [],
@@ -289,6 +297,12 @@ describe("Core's action schemas", () => {
         "missingAtLeast:count",
       ],
       "audit.signing-key.register": ["keyId:identifier", "publicKey:identifier"],
+      "audit.signing-key.suspect": [
+        "keyId:identifier",
+        "from:identifier",
+        "evidence:count",
+        "held:count",
+      ],
       "auth.email.verified": [],
       "auth.password.changed": [],
       "auth.password.check.degraded": ["cause:enum"],

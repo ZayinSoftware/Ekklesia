@@ -90,7 +90,7 @@ describe("who can start a release, and from where", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
   });
 
-  it("takes the version (required) and optional title, notes, pre-release, dry-run, abandon and staging evidence inputs", async () => {
+  it("takes the version (required) and optional title, notes, pre-release, dry-run, abandon, staging evidence and restage inputs", async () => {
     const inputs = (await workflow()).on.workflow_dispatch?.inputs ?? {};
     expect(Object.keys(inputs)).toEqual([
       "version",
@@ -100,9 +100,13 @@ describe("who can start a release, and from where", () => {
       "dry_run",
       "abandon",
       "evidence_sha256",
+      "restage",
     ]);
     // A first run gives none: the draft's evidence is used only at a SHA-256 the maintainer gives.
     expect(inputs.evidence_sha256?.default).toBe("");
+    // Nothing is staged again unless the maintainer names it (#139).
+    expect(inputs.restage?.default).toBe("");
+    expect(inputs.restage?.type).toBe("string");
     // Abandoning is never the default: a version is given up only when someone ticks it.
     expect(inputs.abandon?.default).toBe(false);
     expect(inputs.version?.required).toBe(true);
@@ -124,6 +128,67 @@ describe("who can start a release, and from where", () => {
     expect(jobs.abandon?.if).toContain("github.ref == 'refs/heads/main'");
     expect(jobs.abandon?.needs).toBeUndefined();
     expect(jobs.prepare?.if).toBe("${{ !inputs.abandon }}");
+  });
+
+  it("never abandons in a dry run: it refuses before anything is checked out or any token minted (#183)", async () => {
+    const abandon = (await workflow()).jobs.abandon as Job;
+    const at = abandon.steps.findIndex((step) => step.name === "Refuse a dry run");
+    // Right after the step that refuses while publishing is not enabled.
+    expect(at).toBe(1);
+    const refuse = abandon.steps[at] as Step;
+    expect(refuse.if).toBe("${{ inputs.dry_run }}");
+    const checkout = abandon.steps.findIndex((step) => step.uses?.startsWith("actions/checkout"));
+    const credential = abandon.steps.findIndex((step) =>
+      /secrets\.|github\.token|steps\.app\./u.test(JSON.stringify(step)),
+    );
+    expect(at).toBeLessThan(checkout);
+    expect(at).toBeLessThan(credential);
+    // Run as a job runs it, the step fails, and says why.
+    const ran = spawnSync(
+      "bash",
+      ["--noprofile", "--norc", "-eo", "pipefail", "-c", refuse.run ?? ""],
+      {
+        encoding: "utf8",
+      },
+    );
+    expect(ran.status).not.toBe(0);
+    expect(ran.stdout).toContain(
+      "::error::Abandon deletes the version's draft release, and a dry run changes nothing",
+    );
+    // The tool is told, and refuses it too, before it reads anything or needs a credential:
+    // anything but a plain "no" is a dry run, since abandoning deletes.
+    const step = abandon.steps.find((entry) => entry.name === "Abandon the version") as Step;
+    expect(step.env?.RELEASE_DRY_RUN).toBe("${{ inputs.dry_run }}");
+    const abandonWith = (dryRun: string) =>
+      spawnSync(process.execPath, [path.join(repositoryRoot, "scripts/release.ts"), "abandon"], {
+        cwd: repositoryRoot,
+        encoding: "utf8",
+        env: {
+          // Nothing is reached: the addresses are unroutable and there is no credential.
+          EKKLESIA_PACKAGES_REGISTRY: "http://127.0.0.1:9/",
+          GITHUB_API_URL: "http://127.0.0.1:9",
+          GITHUB_REPOSITORY: "ZayinSoftware/Ekklesia",
+          GITHUB_SERVER_URL: "http://127.0.0.1:9",
+          PATH: process.env.PATH ?? "",
+          RELEASE_DRY_RUN: dryRun,
+          RELEASE_UPLOADS_URL: "http://127.0.0.1:9",
+          RELEASE_VERSION: "0.2.11",
+        },
+      });
+    for (const value of ["true", "TRUE", " yes ", "1", "on", "maybe"]) {
+      const ran = abandonWith(value);
+      expect(ran.status, value).toBe(1);
+      expect(ran.stderr, value).toContain(
+        "Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run.",
+      );
+    }
+    // Only a plain "no" gets past it, to the next refusal: here, that there is no credential.
+    for (const value of ["", "false", "False", "0", "no"]) {
+      const ran = abandonWith(value);
+      expect(ran.status, value).toBe(1);
+      expect(ran.stderr, value).not.toContain("a dry run changes nothing");
+      expect(ran.stderr, value).toContain("Abandoning a release needs a credential.");
+    }
   });
 
   it("checks both the actor and the user who triggered the attempt, before any credential is used", async () => {
@@ -366,7 +431,15 @@ describe("inputs are data, never shell text", () => {
       }
     }
     const text = await workflowText();
-    for (const input of ["version", "title", "notes", "prerelease", "dry_run", "evidence_sha256"]) {
+    for (const input of [
+      "version",
+      "title",
+      "notes",
+      "prerelease",
+      "dry_run",
+      "evidence_sha256",
+      "restage",
+    ]) {
       expect(text).toContain(`\${{ inputs.${input} }}`);
     }
   });
@@ -533,7 +606,12 @@ describe("the order that keeps a release consistent", () => {
     ];
     const find = step("Look for an earlier authorization of this version");
     expect(find.id).toBe("earlier");
-    for (const option of [...evidence, `--bundle ${BUNDLE}`]) expect(find.run).toContain(option);
+    for (const option of [
+      ...evidence,
+      `--bundle ${BUNDLE}`,
+      '--files "$RUNNER_TEMP/release-files"',
+    ])
+      expect(find.run).toContain(option);
     // Signed only when no authorization of the version exists, by the pinned action, as the
     // release authorization's own predicate type, over the subjects the release tool wrote.
     const sign = step("Sign the release authorization");
@@ -557,20 +635,23 @@ describe("the order that keeps a release consistent", () => {
     );
     const verify = step("Verify the authorization as an installer does");
     expect(verify.if).toBeUndefined();
+    // Every file the release will carry, from the one directory `find` wrote: this run's own, or
+    // the kept copy's once an earlier run of the version was authorized (R6c).
     for (const option of [
       "node deploy/scripts/release-authorization.mjs verify",
       '--repository "$GITHUB_REPOSITORY" --version "$TRAIN_VERSION"',
-      "--manifest release-prepared/ekklesia-release-manifest.json",
+      '--manifest "$RUNNER_TEMP/release-files/ekklesia-release-manifest.json"',
       `--bundle ${BUNDLE}`,
-      "find release-prepared/package-train -mindepth 2 -maxdepth 2 -type f",
-      "--asset release-staged/staging-evidence.json",
-      "--asset release-verified/publication-record.json",
-      "--asset release-verified/provenance-record.json",
+      'find "$RUNNER_TEMP/release-files" -mindepth 1 -maxdepth 1 -type f',
+      "! -name ekklesia-release-manifest.json",
     ]) {
       expect(verify.run).toContain(option);
     }
+    expect(verify.run).not.toContain("release-prepared");
+    expect(verify.run).not.toContain("release-verified");
     expect(authorize.outputs).toEqual({
       authorization_sha256: "${{ steps.authorized.outputs.authorization_sha256 }}",
+      authorized_manifest_sha256: "${{ steps.earlier.outputs.manifest_sha256 }}",
     });
   });
 
@@ -676,10 +757,23 @@ describe("the order that keeps a release consistent", () => {
       (entry) => entry.name === "Publish the release and verify it",
     ) as Step;
     expect(publish.run).toContain("--promotion-record promotion-record.json");
-    expect(
-      finalize.steps.find((entry) => entry.name === "Keep the authorization beyond Write's reach")
-        ?.run,
-    ).toMatch(/^node scripts\/release\.ts authorization keep /u);
+    const keep = finalize.steps.find(
+      (entry) => entry.name === "Keep the authorization beyond Write's reach",
+    ) as Step;
+    expect(keep.run).toMatch(/^node scripts\/release\.ts authorization keep /u);
+    // The rulesets as a repository administrator verified them: the App's token is not shown who
+    // may bypass a ruleset (issue #179). The workflow never verifies them itself.
+    expect(keep.env?.RELEASE_AUTHORIZATION_RULESETS).toBe(
+      "${{ vars.EKKLESIA_RELEASE_AUTHORIZATION_RULESETS }}",
+    );
+    for (const [name, job] of Object.entries((await workflow()).jobs) as [string, Job][]) {
+      for (const step of job.steps) {
+        expect(step.run ?? "", step.name).not.toMatch(/release\.ts rulesets/u);
+        if (name !== "finalize" || step.name !== keep.name) {
+          expect(step.env?.RELEASE_AUTHORIZATION_RULESETS, step.name).toBeUndefined();
+        }
+      }
+    }
   });
 
   it("keeps the staging evidence in the draft whatever staging or waiting did, never after a cancel", async () => {
@@ -706,11 +800,36 @@ describe("the order that keeps a release consistent", () => {
     // Staging takes the earlier evidence only at the SHA-256 the restore checked.
     const stage = publish.steps.find((entry) => entry.name === "Stage the packages") as Step;
     expect(stage.env?.RESTORED_EVIDENCE_SHA256).toBe("${{ steps.restore.outputs.sha256 }}");
-    expect(JSON.stringify(stage)).not.toContain("inputs.");
+    // The only input staging reads is restage, below: never the evidence or its SHA-256.
+    expect(JSON.stringify(stage).match(/inputs\.[a-z_]+/gu)).toEqual(["inputs.restage"]);
     const evidence = (stage.run ?? "").match(/--evidence [^\n)]*/gu) ?? [];
     expect(evidence).toEqual([
       '--evidence staging-evidence.json --evidence-sha256 "$RESTORED_EVIDENCE_SHA256"',
     ]);
+  });
+
+  it("stages again only the packages the maintainer names in restage, through the tool's checks (#139)", async () => {
+    // A rejected submission would otherwise spend the version: the evidence says staged, npm no
+    // longer holds it, and the tool stages it again only when the run names it. The names reach the
+    // tool through an environment variable, and only when given; the tool refuses any that is not a
+    // package of the train or that the evidence does not record as staged, and npm refuses while
+    // it still holds the submission.
+    const publish = (await workflow()).jobs.publish as Job;
+    const stage = publish.steps.find((entry) => entry.name === "Stage the packages") as Step;
+    expect(stage.env?.RESTAGE).toBe("${{ inputs.restage }}");
+    const run = stage.run ?? "";
+    expect(run).toContain('if [ -n "$RESTAGE" ]; then again=(--restage "$RESTAGE"); fi');
+    expect(run.match(/--restage[^\n]*/gu)).toEqual(['--restage "$RESTAGE"); fi']);
+    expect(run).toMatch(
+      /publish-package-train\.ts stage [^\n]*"\$\{earlier\[@\]\}" \\\n\s+"\$\{again\[@\]\}" /u,
+    );
+    // No other job reads it: verifying, authorizing and finalizing work from what was staged.
+    for (const [name, job] of Object.entries((await workflow()).jobs)) {
+      for (const step of job.steps) {
+        if (name === "publish" && step.name === "Stage the packages") continue;
+        expect(JSON.stringify(step), `${name}: ${step.name}`).not.toContain("inputs.restage");
+      }
+    }
   });
 
   it("keeps each attempt's staging evidence as the run's own artifact, which a rerun reads (§9)", async () => {
@@ -813,6 +932,7 @@ describe("the order that keeps a release consistent", () => {
       finalize: {
         ...digests,
         AUTHORIZATION_SHA256: "${{ needs.authorize.outputs.authorization_sha256 }}",
+        AUTHORIZED_MANIFEST_SHA256: "${{ needs.authorize.outputs.authorized_manifest_sha256 }}",
       },
       publish: { RELEASE_MANIFEST_SHA256: digests.RELEASE_MANIFEST_SHA256 },
       verify: {

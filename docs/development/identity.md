@@ -751,6 +751,38 @@ docker compose run --rm migrations node core/dist/cli/account-status.js --deacti
   revocation: it was authorized when it connected and may stay open up to five minutes from then.
   Traffic does not extend that, and its reconnect is refused (ADR 0088 §4).
 
+## Compromise recovery: every session and every password (ADR 0102 §15)
+
+```sh
+pnpm accounts:end-every-session -- --reason recovery
+pnpm accounts:invalidate-passwords -- --reason recovery
+# reference deployment:
+docker compose run --rm migrations node core/dist/cli/account-recovery.js --end-every-session --reason recovery
+docker compose run --rm migrations node core/dist/cli/account-recovery.js --invalidate-passwords --reason recovery
+```
+
+- **For recovery from a compromise only,** run by the host operator with the API stopped or isolated,
+  as the recovery procedure does. `--reason recovery` is required, once: nothing runs either command
+  by default. Like `accounts:deactivate`, each runs as the database's **owner** role and refuses the
+  runtime role.
+- **`accounts:end-every-session`** deletes every session and every outstanding verification and
+  password-reset token, in one transaction. Better Auth keeps sessions in the database and caches
+  none in its cookie, so a running API refuses each ended session on its next request. Every Account,
+  sign-in method, and password stays; everyone signs in again.
+- **`accounts:invalidate-passwords`** also replaces each password with the hash of a random value
+  that is never kept, a different one for each Account, so no password, old or guessed, signs in.
+  The Account and its sign-in method stay, so each person sets a new password through the ordinary
+  reset, under the password policy (ADR 0101). A reset link sent before the command no longer works.
+  Only a password that is there is replaced: a credential row whose password is null or empty has no
+  password sign-in, and is left as it is and not counted, so no Account gains one.
+- **A sign-in in flight** either commits first, and its session is then ended, or waits for the
+  command and is a sign-in after it: each takes every Account's user row `FOR UPDATE`, in identifier
+  order, as deactivation takes one (ADR 0088 §4).
+- **Replacing the identity secret** (`EKKLESIA_IDENTITY_SECRET`) is the installer's step, not these
+  commands'. A cookie signed under the old secret is refused once the API starts with the new one,
+  even while its session row still exists (`apps/api/tests/recovery-credentials.integration.ts`).
+- **Each run is recorded** (see [the security audit](security-audit.md)). A failure changes nothing.
+
 ## Resetting a platform owner's password at the terminal (ADR 0117)
 
 ```sh

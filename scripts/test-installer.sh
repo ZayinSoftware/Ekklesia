@@ -17,7 +17,8 @@
 # What it proves (ADR 0102 S1's acceptance, and the owner's S1b list):
 #   - refusals before anything is made: unknown or malformed answers, a command not in this release,
 #     Compose older than 2.24 (with a stub CLI reporting each version), a checkout with uncommitted
-#     changes, and a directory or volume the installer did not create (it never adopts one);
+#     changes, and a directory, volume or backup service network the installer did not create (it
+#     never adopts one);
 #   - one instance killed at every step, at the points a step can be interrupted (before it acts, in
 #     the middle of writing a file, after it acted but before it was recorded), and once by its own
 #     process id while Compose starts the services, re-run each time until it reaches Doctor with
@@ -52,7 +53,8 @@
 #     says, an unlisted stand-in is refused at the handshake with a valid certificate), failing and
 #     interrupted; this host refused at the handshake through the published port; held connections
 #     ended within 3 s of closed, a hung guard and a killed enforcer (measured and printed); a re-run
-#     changing nothing; restarts; revocation; and V1's Docker version and networking changes.
+#     changing nothing; restarts; revocation; V1's Docker version and networking changes; and a renewal
+#     of the routing service's certificate served by the listener too before it counts as done.
 
 set -Eeuo pipefail
 
@@ -258,6 +260,36 @@ expect_output() { # expect_output <description> <fixed text>
   }
 }
 
+# expect_verified_again <description> <steps>: the run in $output took every step, and every step but
+# <steps> (in their order) said "done, and verified again". Counted from the run, so a step added later
+# needs no change here.
+expect_verified_again() {
+  local headers total others
+  headers="$(grep -E '^==> \[[0-9]+/[0-9]+\] [a-z-]+: ' <<<"$output" || true)"
+  total="$(sed -n -E '1s/^==> \[[0-9]+\/([0-9]+)\].*/\1/p' <<<"$headers")"
+  [[ -n "$total" && "$(wc -l <<<"$headers")" == "$total" ]] || {
+    printf '%s\n' "$output" | tail -n 20 >&2
+    fail "$1: the run did not take every step."
+  }
+  others="$(grep -v ': done, and verified again$' <<<"$headers" |
+    sed -E 's/^==> \[[0-9]+\/[0-9]+\] ([a-z-]+): .*/\1/' | paste -sd ' ' -)"
+  [[ "$others" == "$2" ]] || {
+    printf '%s\n' "$headers" >&2
+    fail "$1: every step but ${2} should have been verified again; these were not: ${others:-none}."
+  }
+}
+
+# steps_acted: the steps the last installer run acted in, in order, instead of verifying them again.
+steps_acted() {
+  { grep '^==> \[' <<<"$output" | grep -v ': done, and verified again$' |
+    sed 's/^==> \[[^]]*\] \([a-z-]*\):.*$/\1/' | paste -sd ' ' -; } || true
+}
+# fail_acted <message>: fails, naming the steps the last run acted in, after what it noted.
+fail_acted() {
+  grep '^ekklesia-install: ' <<<"$output" >&2 || true
+  fail "$1: the run acted in $(steps_acted)."
+}
+
 put() { # put <path in stage> : stdin, mode 600, root-owned
   hrun sh -c 'umask 077; cat >"$1"' put "$1"
 }
@@ -434,12 +466,18 @@ docker volume create "${label[@]}" "ekklesia-${d}_postgres-data" >/dev/null
 installer foreign-volume 1 install --answers "${stage}/answers/d.env"
 expect_output "a foreign volume" "that this installation did not create (or Docker could not say who did); the installer never adopts one"
 docker volume rm "ekklesia-${d}_postgres-data" >/dev/null
+# The backup service's own project too: a network another installation left, as Compose names it.
+docker network create "${label[@]}" --label "com.docker.compose.project=ekklesia-${d}_backup" \
+  "ekklesia-${d}_backup_backup" >/dev/null
+installer foreign-backup-network 1 install --answers "${stage}/answers/d.env"
+expect_output "a foreign backup network" "a Docker network of project ekklesia-${d}_backup exists that this installation did not create"
+docker network rm "ekklesia-${d}_backup_backup" >/dev/null
 hrun mkdir -p "${etc_root}/${d}"
 installer foreign-directory 1 install --answers "${stage}/answers/d.env"
 expect_output "a foreign directory" "was not created by this installation; the installer never adopts a directory"
 nothing_made="$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${d}")"
 [[ -z "$nothing_made" ]] || fail "a refused install started containers."
-pass "a volume and a directory the installer did not create are refused, and nothing is started"
+pass "a volume, a backup service network and a directory the installer did not create are refused, and nothing is started"
 
 # --- Instance A: killed at every step ------------------------------------------------------------
 
@@ -494,7 +532,7 @@ hrun rm "${state_root}/${a}/steps/tunnel"
 installer a-before-the-tunnel 3 install --answers "${stage}/answers/a.env"
 expect_output "A, before part 2b" "tunnel: no tunnel (PROXY=none): nothing to do"
 expect_output "A, before part 2b" "publish: not yet: nothing is published before the initial owner exists"
-[[ "$(grep -c 'done, and verified again' <<<"$output")" == 14 ]] || fail "A's other steps were not verified again."
+expect_verified_again "A, before part 2b" "tunnel doctor owner publish"
 [[ "$(instance_state "$a" | grep '^/')" == "$a_containers_before_tunnel" ]] ||
   fail "the steps tunnel and publish recreated or restarted a container of A."
 pass "the next run takes the step tunnel as a no-op, verifies every other step again, and recreates no container"
@@ -506,9 +544,9 @@ installer a-rerun 3 install --answers "${stage}/answers/a.env"
 a_rerun_output="$output"
 after="$(instance_state "$a")"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || fail "the re-run changed something."
-[[ "$(grep -c 'done, and verified again' <<<"$output")" == 15 ]] || fail "the re-run did not verify every step again."
+expect_verified_again "the re-run" "doctor owner publish"
 expect_output "instance A" "is installed and healthy, but has no initial owner yet"
-pass "every file, mode, owner, digest, container and volume is as it was; all 15 recorded steps verified again, the owner still pending"
+pass "every file, mode, owner, digest, container and volume is as it was; every recorded step verified again, the owner still pending"
 [[ "$(hrun cat "${etc_root}/${a}/modules")" == selection=0 ]] || fail "A's empty module selection was not recorded explicitly."
 hrun mkdir "${state_root}/${a}/modules/stray"
 installer a-stray-module 1 install --answers "${stage}/answers/a.env"
@@ -598,11 +636,12 @@ installer a-status-recorded 0 status --answers "${stage}/answers/a.env"
 expect_output "status" "Verification of data by A. Operator, recorded 2026-01-01T00:00:00Z: void: it was recorded for another installation"
 expect_output "status" "A void verification never applies again; only a new one replaces it (confirm storage-encryption --replace)."
 # Killed during a transition, it leaves a report that says nothing of storage encryption, which
-# status and the record say too, until a transition completes.
+# status and the record say too, until a transition completes. The certificates section is not part
+# of a transition: it stays.
 fault=storage-encryption:verified
 installer a-confirm-interrupted 137 "${confirm[@]}" --location data --by "B. Operator" --how "Checked again" --replace
 fault=""
-[[ "$(hrun cat "${state_root}/${a}/report/installation-report.json")" == '{"format":"ekklesia-installation-report","version":1}' ]] ||
+[[ "$(hrun jq -c 'del(.certificates)' "${state_root}/${a}/report/installation-report.json")" == '{"format":"ekklesia-installation-report","version":1,"backups":{"destination":"not-configured"}}' ]] ||
   fail "an interrupted transition left a storage-encryption result in the report."
 hrun test -e "${state_root}/${a}/storage-encryption.pending" || fail "an interrupted transition left no mark."
 hrun jq -e '.storageEncryption == null' "${state_root}/${a}/installation.json" >/dev/null ||
@@ -620,13 +659,39 @@ installer a-revoke-again 1 "${confirm[@]}" --location data --revoke
 expect_output "revoking again" "no independent verification of data is recorded; nothing was changed."
 pass "a verification needs the command, a location inspected here, and words within their limits; one is never replaced unasked, never applied over a failed inspection or for another installation, kept void, and revoked only by the command; an interrupted transition leaves the report saying nothing of storage encryption"
 
+step "Backup storage on instance A: no destination yet, so Doctor warns and nothing can be recorded"
+# The mount itself needs systemd and a kernel's SMB client, which this container has not: it is
+# proved on a real kernel by CI `storage-encryption` (scripts/test-backup-share-host.sh), and every
+# rule with systemd stubbed by tests/installer-backup-destination.test.ts.
+output="$a_rerun_output"
+expect_output "the re-run" "==> [16/24] backup-destination: done, and verified again"
+expect_output "the re-run" "==> [17/24] backup-service: done, and verified again"
+expect_output "the re-run" "==> [18/24] backup-repositories: done, and verified again"
+expect_output "the re-run" "==> [19/24] backup-job: done, and verified again"
+expect_output "the re-run" "==> [20/24] backup-schedule: done, and verified again"
+expect_output "the re-run" "==> [23/24] backup-recovery: done, and verified again"
+expect_output "the re-run" "Backups not configured"
+hrun jq -e '.backups == {destination: "not-configured"}
+  and ([.steps[] | select(.name | startswith("backup-")) | .inputs] == ["later", "later", "later", "later", "later", "later"])' \
+  "${state_root}/${a}/installation.json" >/dev/null || fail "the record does not say A has no backup destination."
+installer a-status-backups 0 status --answers "${stage}/answers/a.env"
+expect_output "status" "Backups:       not configured (BACKUP_SHARE=later); Doctor's backup.storage warns until they are."
+backup_confirm=(confirm backup-storage --answers "${stage}/answers/a.env")
+installer a-backup-confirm-none 1 "${backup_confirm[@]}" --protection redundancy --state confirmed --by "A. Operator" --note "Mirrored"
+expect_output "a record without a destination" "has no backup destination yet (BACKUP_SHARE), and a record names only the storage behind it; nothing was recorded."
+installer a-backup-confirm-no-note 64 "${backup_confirm[@]}" --protection redundancy --state confirmed --by "A. Operator"
+installer a-backup-confirm-location 64 "${backup_confirm[@]}" --protection redundancy --location data --state confirmed --by "A. Operator" --note "Mirrored"
+installer a-backup-confirm-revoke-words 64 "${backup_confirm[@]}" --protection redundancy --revoke --note "Mirrored"
+hrun test ! -e "${etc_root}/${a}/backup/protections" || fail "a refused record was kept."
+pass "without a destination the record, status and Doctor say so, and confirm backup-storage records nothing"
+
 step "An installation from before the report: the next run adds it, and recreates no container"
 # What an installation made before S10c holds: resources.yaml without the report's mount, the steps
 # whose inputs include that file recorded with its old inputs, and no inspection or report.
 a_containers="$(instance_state "$a" | grep '^/')"
 host before-the-report "${etc_root}/${a}" "${state_root}/${a}"
 installer a-before-the-report 3 install --answers "${stage}/answers/a.env"
-expect_output "an installation from before the report" "==> [7/18] compose: Compose files"
+expect_output "an installation from before the report" "==> [7/24] compose: Compose files"
 expect_output "an installation from before the report" "Storage encryption: 5 of 5 local locations not confirmed (last recorded inspection)"
 [[ "$(instance_state "$a" | grep '^/')" == "$a_containers" ]] || fail "adding the report recreated or restarted a container."
 host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
@@ -890,7 +955,7 @@ docker restart "ekklesia-${h}-routing-1" >/dev/null
 [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer after its routing service restarted."
 h_before="$(instance_state "$h" "$short_state_root")"
 installer h-again 0 install --answers "${stage}/answers/h.env"
-for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel owner publish; do
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel backup-destination backup-service backup-repositories backup-job backup-schedule owner backup-recovery publish; do
   expect_output "H, again" "${step}: done, and verified again"
 done
 expect_output "H, again" "Local readiness: verified through the routing endpoint."
@@ -955,6 +1020,172 @@ answers_for "$h" | sed "s#^STATE_ROOT=.*#STATE_ROOT=${short_state_root}#" | put 
 installer h-omitted 0 install --answers "${stage}/answers/h-omitted.env"
 expect_output "omitted networking" "Local readiness: verified through the routing endpoint."
 pass "an install run never changes an installation's routing group; omitted, its recorded one is used"
+
+# --- Internal certificates (ADR 0112 §8) ---------------------------------------------------------
+# On H, whose routing service has a certificate of its own beside the database's and object storage's,
+# and whose operator's proxy (the stand-in Caddy) verifies it: an external verifier for rotation. Every
+# expired or nearly expired certificate here is TEST-ONLY, planted from H's own CA (plant-leaf).
+
+step "Internal certificates on H: renewed when due, interruptions finished, failures reported, the CA rotated with overlapping trust"
+h_tls="${etc_root}/${h}/tls"
+h_routing_tls="${etc_root}/${h}/routing"
+leaf_state() { # leaf_state <name>: `<state> <reason> <matched|mixed>`
+  case "$1" in
+  routing) host leaf-state "$h_tls" "$h_routing_tls" routing "${h}.installer.test" "storage.${h}.installer.test" ;;
+  *) host leaf-state "$h_tls" "$h_tls" "$1" "$1" ;;
+  esac
+}
+# h_ready: H answers ready, with its database, through its routing service, verified by the CA its
+# endpoint holds. A restarted database is reconnected to on the API's next query, so a few tries.
+h_ready() {
+  local attempt
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" != 200 ]] || return 0
+    ((attempt == 10)) || sleep 3
+  done
+  return 1
+}
+h_maintenance() { installer "$1" "$2" maintenance certificates --answers "${stage}/answers/h.env"; }
+
+# The transition from an installation the previous installer made: its tls step recorded with other
+# inputs, its certificates valid. The step acts once, renews nothing, and restarts nothing.
+h_containers="$(instance_state "$h" "$short_state_root" | grep '^/')"
+h_fingerprints="$(hrun sh -c 'for f in "$@"; do openssl x509 -noout -fingerprint -sha256 -in "$f"; done' fp \
+  "${h_tls}/postgres.crt" "${h_tls}/object-storage.crt" "${h_routing_tls}/routing.crt")"
+hrun sh -c 'printf "inputs=sha256:%s\n" "$(printf "before S3b-1" | sha256sum | cut -d " " -f 1)" >"$1"' put \
+  "${short_state_root}/${h}/steps/tls"
+installer h-certificates-transition 0 install --answers "${stage}/answers/h.env"
+expect_output "the transition" "The installation CA ends on"
+grep -qF "tls: done, and verified again" <<<"$output" && fail "the transition did not act in H's tls step."
+grep -qF "renewing it" <<<"$output" && fail "the transition renewed a certificate that was not due."
+[[ "$(hrun sh -c 'for f in "$@"; do openssl x509 -noout -fingerprint -sha256 -in "$f"; done' fp \
+  "${h_tls}/postgres.crt" "${h_tls}/object-storage.crt" "${h_routing_tls}/routing.crt")" == "$h_fingerprints" ]] ||
+  fail "the transition replaced a certificate."
+[[ "$(instance_state "$h" "$short_state_root" | grep '^/')" == "$h_containers" ]] || fail "the transition restarted a container."
+pass "from the previous installer's installation, the tls step acts once, renews nothing that is not due, and restarts nothing"
+
+# An expired certificate (#126): the install run's tls step renews it, and says nothing of a discard.
+host plant-leaf "$h_tls" "$h_tls" object-storage 1000 -400 -1 object-storage
+[[ "$(leaf_state object-storage)" == "due expired matched" ]] || fail "the planted certificate is not read as expired."
+installer h-certificates-expired 0 install --answers "${stage}/answers/h.env"
+expect_output "an expired certificate" "object-storage: expired; renewing it from the installation CA."
+expect_output "an expired certificate" "object-storage: renewed; object-storage restarted and serves it, verified by name and chain."
+grep -qiF "discard" <<<"$output" && fail "a run with an expired certificate spoke of a discard."
+[[ "$(leaf_state object-storage)" == "valid ok matched" ]] || fail "the expired certificate was not renewed."
+h_ready || fail "H was not ready after its object storage's certificate was renewed."
+pass "an expired server certificate is renewed by the install run's tls step, verified by name and chain, and no discard is advised"
+
+# In its last third, by the daily task: the database's, and the routing service's.
+host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+host plant-leaf "$h_tls" "$h_routing_tls" routing 0 -600 200 "${h}.installer.test" "storage.${h}.installer.test"
+h_maintenance h-certificates-due 0
+expect_output "certificates due" "postgres: less than a third of its lifetime is left; renewing it from the installation CA."
+expect_output "certificates due" "postgres: renewed; postgres restarted and serves it, verified by name and chain."
+expect_output "certificates due" "routing: renewed; routing restarted and serves it, verified by name and chain."
+expect_output "certificates due" "Certificates: nothing needs the operator."
+for name in postgres routing; do
+  [[ "$(leaf_state "$name")" == "valid ok matched" ]] || fail "${name}'s certificate was not renewed."
+done
+h_ready || fail "H was not ready through its routing service, with its database, after the renewals."
+pass "in their last third, the database's and the routing service's certificates are renewed by the daily task, restarted and verified"
+
+# Interrupted at each move of a replacement: the next run finds the old pair or the new, and finishes.
+for point in certificates:stage certificates:commit certificates:between certificates:restart; do
+  host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+  fault="$point"
+  h_maintenance "h-certificates-${point#certificates:}" 137
+  fault=""
+  h_maintenance "h-certificates-after-${point#certificates:}" 0
+  [[ "$point" == certificates:stage ]] || expect_output "after ${point}" "postgres: finishing a renewal an earlier run began."
+  [[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "after an interruption at ${point}, postgres is not renewed and whole."
+  hrun sh -c 'ls "$1" | grep -e "\.next$" -e "\.previous$" -e "\.renewal$"' list "$h_tls" &&
+    fail "after an interruption at ${point}, a staged, previous or journal file was left behind."
+  h_ready || fail "H was not ready after a renewal interrupted at ${point} was finished."
+done
+pass "a renewal interrupted while staging, after its journal, between its two renames, or before its restart is finished by the next run, never leaving a mix"
+
+# Refused: the service cannot use the renewed pair. The previous one is put back and served, and the
+# failure is reported at once, in status and Doctor's report, until a renewal succeeds.
+host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+fault=certificates:refuse
+h_maintenance h-certificates-refused 1
+fault=""
+expect_output "a refused renewal" "postgres: postgres did not serve the renewed certificate, verified by name and chain. The previous certificate is put back."
+[[ "$(leaf_state postgres)" == "due last-third matched" ]] || fail "the previous pair was not put back whole."
+h_ready || fail "H was not ready with its database's previous certificate."
+installer h-certificates-status 0 status --answers "${stage}/answers/h.env"
+expect_output "status after a refused renewal" "WARNING: the last renewal of postgres's certificate failed"
+hrun jq -e '.certificates.renewalFailure == {"id": "postgres", "reason": "refused", "at": .certificates.renewalFailure.at}' \
+  "${short_state_root}/${h}/report/installation-report.json" >/dev/null || fail "the report does not carry the failed renewal."
+h_maintenance h-certificates-after-refusal 0
+[[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "postgres was not renewed once its service could use the pair."
+hrun jq -e '.certificates | has("renewalFailure") | not' "${short_state_root}/${h}/report/installation-report.json" >/dev/null ||
+  fail "a renewal that succeeded left the failure reported."
+pass "a renewal the service refuses is rolled back, served as before, and reported at once until a renewal succeeds"
+
+# Failed: the CA's key is not on the server. The pair in use stays, and the failure is reported; an
+# install run goes on, with the warning.
+host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+hrun mv "${h_tls}/ca.key" "${stage}/h-ca.key"
+h_maintenance h-certificates-keyless 1
+expect_output "no CA key" "postgres's certificate could not be renewed:"
+expect_output "no CA key" "The certificate in use is unchanged."
+[[ "$(leaf_state postgres)" == "due last-third matched" ]] || fail "a failed renewal changed the pair in use."
+installer h-certificates-keyless-install 0 install --answers "${stage}/answers/h.env"
+expect_output "an install run without the CA key" "WARNING: The installation CA's key (ca.key) is not in"
+h_ready || fail "H was not ready while its CA's key was away."
+hrun mv "${stage}/h-ca.key" "${h_tls}/ca.key"
+h_maintenance h-certificates-key-back 0
+[[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "postgres was not renewed once the CA's key was back."
+pass "without the CA's key, the pair in use is kept and the failure reported; an install run still completes; with the key back, it is renewed"
+
+# Damaged: a server key gone. The install run stops and says how to restore or reissue it, never to
+# discard; the operator's --reissue issues a new pair.
+hrun mv "${h_tls}/postgres.key" "${stage}/h-postgres.key"
+installer h-certificates-damaged 1 install --answers "${stage}/answers/h.env"
+expect_output "a missing key" "ekklesia-install maintenance certificates --instance ${h} --reissue postgres"
+grep -qiF "discard" <<<"$output" && fail "a run with a missing key spoke of a discard."
+installer h-certificates-reissue 0 maintenance certificates --answers "${stage}/answers/h.env" --reissue postgres
+[[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "--reissue did not issue a new pair for postgres."
+hrun rm "${stage}/h-postgres.key"
+h_ready || fail "H was not ready after its database's pair was reissued."
+pass "a missing server key stops the run with how to restore or reissue it, never a discard; --reissue issues a new pair from the CA"
+
+# CA rotation, attended, with overlapping trust. The stand-in Caddy is the operator's proxy: it reads the
+# endpoint's ca.crt when it starts, so taking the bundle is restarting it.
+installer h-rotate-begin 0 ca-rotate --answers "${stage}/answers/h.env"
+expect_output "rotation begun" "your proxy on this host, which verifies the routing endpoint against $(endpoint_of "$h")/ca.crt"
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${h_tls}/ca.crt")" == 2 ]] || fail "the trust bundle is not the old CA and the new."
+hrun cmp -s "${h_tls}/ca.crt" "$(endpoint_of "$h")/ca.crt" || fail "the routing endpoint does not hold the trust bundle."
+h_ready || fail "H was not ready with the trust bundle."
+installer h-rotate-early 1 ca-rotate --answers "${stage}/answers/h.env" --finish --confirm "$h"
+expect_output "finished early" "the rotation is not confirmed and reissued yet"
+docker restart "${project}-caddy-h" >/dev/null
+fault=ca-rotate:signer
+installer h-rotate-signer 137 ca-rotate --answers "${stage}/answers/h.env" --confirm "$h"
+fault=""
+h_ready || fail "H was not ready after a rotation was interrupted as the new CA began to sign."
+installer h-rotate-confirm 0 ca-rotate --answers "${stage}/answers/h.env" --confirm "$h"
+expect_output "rotation confirmed" "Every server certificate is issued by the new CA, and verified by name and chain."
+for name in postgres object-storage routing; do
+  [[ "$(leaf_state "$name")" == "valid ok matched" ]] || fail "${name} was not reissued from the new CA."
+done
+h_ready || fail "H was not ready with its certificates reissued from the new CA."
+installer h-rotate-soon 1 ca-rotate --answers "${stage}/answers/h.env" --finish --confirm "$h"
+expect_output "finished within the overlap" "the old CA stays trusted for 24 hours after the reissue"
+hrun sed -i 's/^reissued=.*/reissued=2000-01-01T00:00:00Z/' "${h_tls}/rotation/state"
+installer h-rotate-finish 0 ca-rotate --answers "${stage}/answers/h.env" --finish --confirm "$h"
+expect_output "rotation finished" "The rotation is finished."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${h_tls}/ca.crt")" == 1 ]] || fail "the old CA is still trusted after the rotation finished."
+hrun cmp -s "${h_tls}/ca.crt" "$(endpoint_of "$h")/ca.crt" || fail "the routing endpoint does not hold the new CA alone."
+hrun sh -c 'ls "$1"/archive/*/previous.crt >/dev/null && ! ls "$1"/archive/*/ca.key 2>/dev/null' archive "$h_tls" ||
+  fail "the old CA was not archived, or the new CA's key was archived with it."
+docker restart "${project}-caddy-h" >/dev/null
+h_ready || fail "H was not ready with the new CA alone."
+# The rotation leaves nothing for an install run to do: every step but Doctor is verified again.
+installer h-after-rotation 0 install --answers "${stage}/answers/h.env"
+[[ "$(steps_acted)" == doctor ]] || fail_acted "after the rotation, an install run did more than Doctor's checks"
+pass "ca-rotate: the bundle everywhere first, reissue only once confirmed, interrupted and resumed, the finish refused early and within the overlap, then the new CA alone, which an install run verifies again"
 
 # Discard (K: its owner is pending): its routing service, ingress network and endpoint go with it.
 installer k-discard 0 discard --answers "${stage}/answers/k.env" --confirm "$k"
@@ -1545,7 +1776,7 @@ hrun rm -f "${short_state_root}/${h}/steps/tunnel" "${short_state_root}/${h}/ste
 installer h-before-the-tunnel 0 install --answers "${stage}/answers/h.env"
 expect_output "H, before part 2b" "tunnel: no tunnel (PROXY=other): nothing to do"
 expect_output "H, before part 2b" "publish: nothing to publish (PROXY=other)"
-[[ "$(grep -c 'done, and verified again' <<<"$output")" == 15 ]] || fail "H's other steps were not verified again."
+expect_verified_again "H, before part 2b" "tunnel doctor publish"
 [[ "$(instance_state "$h" "$short_state_root" | grep '^/')" == "$h_containers" ]] || fail "the tunnel and publish steps recreated or restarted a container of H."
 pass "an installation from before part 2b takes the steps tunnel and publish as no-ops, recreating no container"
 
@@ -1962,8 +2193,44 @@ verify_finished
 installer h-install-verified 0 install --answers "${stage}/answers/h-remote.env"
 remote_listening || fail "the install run after a passing verification did not open the listener."
 host_refused || fail "this host was not refused at the handshake after the listener reopened."
-docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
 pass "verify-source passing again clears the hold, and the next install run opens the listener"
+
+# A renewal of the routing service's certificate is done only once the listener serves it too (ADR 0112
+# §8): routing-remote, which binds the same file, is restarted onto it, and the listed stand-in is served
+# the renewed certificate, verified by name and chain against the installation's trust.
+remote_served() { # the SHA-256 fingerprint of what the listener serves the listed stand-in, verified
+  docker run --rm --network "container:${project}-source-listed" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+    -v "${h_ca}:/check/ca.crt:ro" -v "${h_routing}/clients/edge2/${edge2_serial}.crt:/check/client.crt:ro" \
+    -v "${stage}/edge2.key:/check/client.key:ro" --entrypoint node "$(image_of "$h")" -e '
+      const tls = require("node:tls");
+      const { readFileSync } = require("node:fs");
+      const [host, port, servername] = process.argv.slice(1);
+      const socket = tls.connect({ host, port: Number(port), servername, ca: readFileSync("/check/ca.crt"),
+        cert: readFileSync("/check/client.crt"), key: readFileSync("/check/client.key"), timeout: 10000 }, () => {
+        process.stdout.write(`${socket.getPeerCertificate().fingerprint256}\n`);
+        socket.end();
+      });
+      socket.on("timeout", () => socket.destroy(new Error("timeout")));
+      socket.on("error", (error) => { process.stdout.write(`failed: ${error.code ?? error.message}\n`); process.exitCode = 1; });' \
+    "$rr_ip" "$remote_port" "${h}.installer.test"
+}
+routing_fingerprint() { hrun openssl x509 -noout -fingerprint -sha256 -in "${h_routing}/routing.crt" | sed 's/^[^=]*=//'; }
+before_renewal="$(remote_served)" || fail "the listed stand-in was not served a certificate that verifies: ${before_renewal}"
+[[ "$before_renewal" == "$(routing_fingerprint)" ]] || fail "before the renewal, the listener serves another certificate than the routing service's."
+installer h-remote-renewal 0 maintenance certificates --answers "${stage}/answers/h-remote.env" --reissue routing
+expect_output "a renewal with the listener open" "routing: renewed; routing restarted and serves it, verified by name and chain."
+expect_output "a renewal with the listener open" "Certificates: nothing needs the operator."
+[[ "$(routing_fingerprint)" != "$before_renewal" ]] || fail "--reissue routing did not issue a new certificate."
+remote_routes || fail "the route back to the stand-ins could not be added again after routing-remote restarted."
+for _ in $(seq 1 20); do remote_listening && break; sleep 0.5; done
+remote_listening || fail "the listener did not open again after routing-remote restarted onto the renewed certificate."
+served="$(remote_served)" || fail "after the renewal, the listed stand-in was not served a certificate that verifies: ${served}"
+[[ "$served" == "$(routing_fingerprint)" ]] || fail "after the renewal, the listener serves ${served}, not the renewed certificate."
+hrun sh -c 'ls "$1" | grep -e "\.previous$" -e "\.renewal$" -e "\.unverified$"' list "$h_routing" &&
+  fail "the renewal left its journal, previous pair or pending mark behind."
+host_refused || fail "this host was not refused at the handshake after the renewal."
+docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
+pass "a renewal of the routing service's certificate restarts routing-remote onto it, and a proxy on another machine is served it, verified by name and chain, before it counts as done"
 
 fi # remote
 if runs_part lifecycle; then
@@ -2002,7 +2269,7 @@ output="$(host stub-docker "record-environment=${stage}/docker-environment-b" --
   fail "B's run with A's settings in its environment failed."
 }
 caller_environment=()
-expect_output "a changed limit" "==> [7/18] compose: Compose files"
+expect_output "a changed limit" "==> [7/24] compose: Compose files"
 seen="$(hrun cat "${stage}/docker-environment-b")"
 calls="$(grep -c '^---$' <<<"$seen")"
 ((calls > 10)) || fail "the recording stub saw only ${calls} docker commands."
@@ -2077,7 +2344,10 @@ pass "with its image gone, an installation is rebuilt only from its recorded com
 
 # --- Discard -------------------------------------------------------------------------------------
 
-step "Committed material is never made again; discard"
+# ADR 0112 §8 amends what this step once said of all committed material: credentials and the audit
+# key are never made again, the CA is never replaced except by rotation, and a server certificate is
+# reissued only by renewal, from the CA in use (proved on H, above).
+step "Committed credentials and keys are never made again (the CA only by rotation, a server certificate only by renewal); discard"
 hrun mv "${etc_root}/${b}/env/backup.env" "${stage}/backup-b.env"
 installer b-no-backup-credential 1 install --answers "${stage}/answers/b-1g.env"
 expect_output "a missing backup credential" "backup.env is missing or not root-only"
@@ -2828,7 +3098,7 @@ pass "through the operator's proxy at its address, over verified HTTPS: the Dash
 
 x_before="$(instance_state "$x")"
 installer x-again 0 install --answers "${stage}/answers/x-ca.env"
-for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel owner publish; do
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel backup-destination backup-service backup-repositories backup-job backup-schedule owner backup-recovery publish; do
   expect_output "X, again" "${step}: done, and verified again"
 done
 [[ "$(instance_state "$x")" == "$x_before" ]] || fail "a re-run of X changed its files or containers."

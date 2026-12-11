@@ -12,6 +12,7 @@
   "packageManager": "pnpm@11.12.0",
   "scripts": {
     "audit:acknowledge-gap": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.audit core/dist/cli/audit-acknowledge-gap.js",
+    "audit:suspect-key": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.audit core/dist/cli/audit-suspect-key.js",
     "audit:checkpoint": "turbo run build && node --env-file-if-exists=.env core/dist/cli/audit-checkpoint.js",
     "audit:export": "turbo run build && node --env-file-if-exists=.env core/dist/cli/audit-export.js",
     "audit:signing-key": "turbo run build && node --env-file-if-exists=.env core/dist/cli/audit-signing-key.js",
@@ -38,6 +39,8 @@
     "format:check": "biome format .",
     "accounts:deactivate": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/account-status.js --deactivate",
     "accounts:reactivate": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/account-status.js --reactivate",
+    "accounts:end-every-session": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/account-recovery.js --end-every-session",
+    "accounts:invalidate-passwords": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/account-recovery.js --invalidate-passwords",
     "accounts:reset-owner-password": "turbo run build && node --env-file-if-exists=.env core/dist/cli/reset-owner-password.js",
     "permissions:records": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/permission-records.js --list",
     "permissions:reactivate": "turbo run build && node --env-file-if-exists=.env --env-file-if-exists=.env.migrations core/dist/cli/permission-records.js --reactivate",
