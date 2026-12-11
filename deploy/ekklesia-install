@@ -11703,9 +11703,12 @@ backup_now() {
 # anchors and keys repositories are never pruned.
 #   - R is checked first: it must open the repository and be the key this installation recorded as R.
 #   - Retention is by whole runs, never single snapshots. A run is complete when its one manifest
-#     reads, names the run, and names a database and a files snapshot that are the run's own snapshots
-#     of those parts (ADR 0102 §11): a newer run that is not never takes a run's place. A manifest that
-#     cannot be read, or a listing that is not whole, stops the prune before anything is removed. Kept: the newest complete run of each of the latest
+#     reads back exactly as the backup writes one, every field checked, names the run, and names a
+#     database and a files snapshot that are the run's own snapshots of those parts (ADR 0102 §11): a
+#     newer run that is not never takes a run's place. The listing and the manifests are decoded and
+#     checked whole in the installation's own image (backup-runs.mjs), never matched as text. A
+#     manifest that cannot be read, a listing that is not whole, or a repository with no complete run
+#     stops the prune before anything is removed. Kept: the newest complete run of each of the latest
 #     BACKUP_KEEP_DAILY days, BACKUP_KEEP_WEEKLY ISO weeks and BACKUP_KEEP_MONTHLY months that have
 #     one, by this host's local calendar (as restic's own --keep-daily and the rest choose, applied to
 #     runs), and every upgrade's restore point younger than BACKUP_KEEP_UPGRADE_DAYS. The newest
@@ -11738,22 +11741,15 @@ prune_restic() {
     prune --password-file /dev/stdin "$@"
 }
 
-# backup_snapshot_lines: restic's `snapshots --json`, on standard input, as `<id> <run> <kind> <part>`
-# lines, `-` for a tag a snapshot does not carry. Each snapshot is an object that starts with its
-# time; only its identifier and its tags are read, in whatever order restic writes them.
-backup_snapshot_lines() {
-  sed 's/{"time":/\n{"time":/g' | awk '
-    match($0, /"id":"[0-9a-f]+"/) {
-      id = substr($0, RSTART + 6, RLENGTH - 7); run = "-"; kind = "-"; part = "-"; tags = ""
-      if (match($0, /"tags":\[[^]]*\]/)) tags = substr($0, RSTART, RLENGTH)
-      n = split(tags, field, "\"")
-      for (i = 1; i <= n; i++) {
-        if (field[i] ~ /^ekklesia-run=/) run = substr(field[i], 14)
-        else if (field[i] ~ /^ekklesia-kind=/) kind = substr(field[i], 15)
-        else if (field[i] ~ /^ekklesia-part=/) part = substr(field[i], 15)
-      }
-      print id, run, kind, part
-    }'
+# backup_runs <snapshots|judge> <computer>: deploy/scripts/backup-runs.mjs in the installation's own image,
+# with no network, standard input passed: restic's listing and the manifests read, each decoded and
+# checked whole there, never matched as text here. It fails, with nothing on its output, on anything
+# not as a backup writes it.
+backup_runs() {
+  docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/backup-runs.mjs:/check/backup-runs.mjs:ro" \
+    --entrypoint node "$image_tag" /check/backup-runs.mjs "$@" 2>/dev/null
 }
 
 # retention_plan <daily> <weekly> <monthly> <upgrade days> <now>: the complete runs on standard input,
@@ -11795,28 +11791,6 @@ retention_plan() {
       printf 'remove %s\n' "${runs[index]}"
     fi
   done
-}
-
-# manifest_part <manifest> <part>: the one snapshot the manifest names for the part; fails unless it
-# names exactly one.
-manifest_part() {
-  local found
-  found="$(printf '%s' "$1" | grep -o "{\"part\":\"${2}\",\"snapshot\":\"[0-9a-f]\{64\}\"")" || return 1
-  [[ "$found" != *$'\n'* ]] || return 1
-  printf '%s' "${found: -65:64}"
-}
-
-# manifest_run_kind <manifest> <run> <the run's database snapshots> <its files snapshots>: the run's
-# kind, when its manifest is whole and is this run's: format 1, this run, a kind, and one database and
-# one files snapshot, each one of the run's own snapshots of that part (ADR 0102 §11). Fails otherwise.
-manifest_run_kind() {
-  local database files
-  [[ "$1" =~ ^\{\"format\":1,\"run\":\"([0-9]{8}T[0-9]{6}Z-[0-9a-f]{8})\",\"kind\":\"(online|quiesced|upgrade)\", &&
-    "$1" == *"}]}" && "${BASH_REMATCH[1]}" == "$2" ]] || return 1
-  local kind="${BASH_REMATCH[2]}"
-  database="$(manifest_part "$1" database)" && files="$(manifest_part "$1" files)" || return 1
-  [[ " ${3} " == *" ${database} "* && " ${4} " == *" ${files} "* ]] || return 1
-  printf '%s' "$kind"
 }
 
 # recorded_retention <answer>: the schedule's value, or its default for a schedule written before it.
@@ -11880,9 +11854,9 @@ command_maintenance_prune() {
 
 # prune_now: inside command_maintenance_prune's subshell, errexit on.
 prune_now() {
-  local value listed current locks snapshots trimmed id run kind part plan reason answer manifest
-  local -A parts=() ids=() part_ids=() incomplete_why=()
-  local -a foreign=() complete=() incomplete=() kept=() remove=() forget=() manifests=()
+  local value listed current locks snapshots listing lines judged id run kind part plan reason answer encoded
+  local -A ids=() incomplete_why=()
+  local -a foreign=() complete=() incomplete=() kept=() remove=() forget=()
   value="$(recovery_typed "$(recovery_ask "Type R, the data repository's recovery key, from record 1 (its groups of five, hyphens optional): ")")"
   recovery_clear
   listed="$(prune_restic "$value" key list --json 2>/dev/null)" ||
@@ -11899,46 +11873,48 @@ prune_now() {
     die "the data repository's locks could not be listed; nothing was pruned."
   [[ -z "$locks" ]] ||
     die "the data repository is locked by another restic (a restore or a check, perhaps from another computer), or by one stopped less than 30 minutes ago; nothing was pruned. Run the prune again once it has finished."
-  snapshots="$(prune_restic "$value" snapshots --json --host "$(backup_computer)" 2>/dev/null)" ||
+  # The listing and each manifest go to backup_runs as restic wrote them, byte for byte (base64), and
+  # are decoded and checked whole there (review of #146): one JSON array of this computer's whole
+  # snapshots, each run's tags as a backup writes them.
+  listing="listing $(prune_restic "$value" snapshots --json --host "$(backup_computer)" 2>/dev/null | base64 -w 0)" ||
     die "the data repository's snapshots could not be listed; nothing was pruned."
-  # The listing, whole: one JSON array, every snapshot in it read.
-  trimmed="${snapshots#"${snapshots%%[![:space:]]*}"}"
-  trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-  [[ "$trimmed" == \[*\] &&
-    "$(printf '%s' "$snapshots" | grep -o '{"time":' | wc -l)" == "$(printf '%s' "$snapshots" | backup_snapshot_lines | wc -l)" ]] ||
+  lines="$(printf '%s\n' "$listing" | backup_runs snapshots "$(backup_computer)")" ||
     die "the data repository's snapshots could not be read whole; nothing was pruned."
-  while read -r id run kind part; do
-    [[ -n "$id" ]] || continue
-    if [[ "$run" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ && "$part" =~ ^(database|files|manifest)$ &&
-      "$kind" =~ ^(-|online|quiesced|upgrade)$ ]]; then
-      parts[$run]+=" ${part}"
-      ids[$run]+=" ${id}"
-      part_ids["${run} ${part}"]+=" ${id}"
-    else
-      foreign+=("$id")
-    fi
-  done < <(printf '%s' "$snapshots" | backup_snapshot_lines)
+  snapshots="$listing"
   # A run counts as complete only by its manifest (ADR 0102 §11), read for every run that has one,
   # newest first. One that cannot be read stops the prune: what it would say is not known.
-  while read -r run; do
-    [[ -n "$run" ]] || continue
-    # shellcheck disable=SC2206
-    manifests=(${part_ids["${run} manifest"]-})
-    if [[ "${parts[$run]}" != *" database"* || "${parts[$run]}" != *" files"* || "${parts[$run]}" != *" manifest"* ]]; then
-      incomplete_why[$run]="a part is missing"
-    elif ((${#manifests[@]} != 1)); then
-      incomplete_why[$run]="it has more than one manifest"
-    else
-      manifest="$(prune_restic "$value" dump "${manifests[0]}" /manifest.json 2>/dev/null)" ||
+  while read -r id run kind part; do
+    [[ -n "$id" ]] || continue
+    if [[ "$id" == read ]]; then
+      # `read <run> <its manifest snapshot>`
+      encoded="$(prune_restic "$value" dump "$kind" /manifest.json 2>/dev/null | base64 -w 0)" ||
         die "the manifest of run ${run} could not be read; nothing was pruned."
-      if kind="$(manifest_run_kind "$manifest" "$run" "${part_ids["${run} database"]}" "${part_ids["${run} files"]}")"; then
-        complete+=("${run} ${kind}")
-        continue
-      fi
-      incomplete_why[$run]="its manifest does not name this run's own snapshots"
+      snapshots+=$'\n'"manifest ${run} ${encoded}"
+    elif [[ "$run" == - ]]; then
+      foreign+=("$id")
+    else
+      ids[$run]+=" ${id}"
     fi
-    incomplete+=("$run")
-  done < <(printf '%s\n' "${!parts[@]}" | sort -r)
+  done <<<"$lines"
+  judged="$(printf '%s\n' "$snapshots" | backup_runs judge "$(backup_computer)")" ||
+    die "the data repository's runs could not be judged whole; nothing was pruned."
+  while read -r answer run reason; do
+    [[ -n "$answer" ]] || continue
+    [[ -n "${ids[$run]+set}" ]] || die "the data repository's runs could not be judged whole; nothing was pruned."
+    case "$answer" in
+    complete) complete+=("${run} ${reason}") ;;
+    incomplete)
+      incomplete+=("$run")
+      incomplete_why[$run]="$reason"
+      ;;
+    *) die "the data repository's runs could not be judged whole; nothing was pruned." ;;
+    esac
+  done <<<"$judged"
+  ((${#complete[@]} + ${#incomplete[@]} == ${#ids[@]})) ||
+    die "the data repository's runs could not be judged whole; nothing was pruned."
+  # A prune never leaves the repository with nothing to restore from.
+  ((${#complete[@]} > 0 || ${#incomplete[@]} == 0)) ||
+    die "no run in the data repository is complete, so it holds nothing to restore from; nothing was pruned. Run a backup first."
   plan=""
   if ((${#complete[@]} > 0)); then
     plan="$(printf '%s\n' "${complete[@]}" | retention_plan "${answers[BACKUP_KEEP_DAILY]}" "${answers[BACKUP_KEEP_WEEKLY]}" \

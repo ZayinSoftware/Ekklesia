@@ -8,8 +8,10 @@ import { Installation, removeScratch } from "./backup-test-support.js";
  * S6c), with restic stubbed: the operator types R, which must open the data repository and be the key
  * this installation recorded as R; retention is by whole runs, in this host's local calendar, with
  * upgrade restore points kept for their own time; a run is complete only when its manifest names its
- * own snapshots; incomplete runs are removed and snapshots that belong to no run are left; a live lock,
- * an unreadable manifest or listing removes nothing; nothing is removed until the operator types the
+ * own snapshots, the listing and the manifests decoded and checked whole by backup-runs.mjs (run here
+ * with this host's node in place of the installation's image); incomplete runs are removed and
+ * snapshots that belong to no run are left; a live lock, an unreadable or malformed manifest or
+ * listing, or a repository with no complete run removes nothing; nothing is removed until the operator types the
  * instance's name; and R reaches restic's standard input alone, never an argument or the output. Only
  * the data repository is ever given to restic. The real restic prunes a real repository, and a live
  * lock stops it, in scripts/test-backup-share-host.sh.
@@ -79,6 +81,7 @@ function manifestJson(
     kind,
     installation: "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
     instance: "main",
+    ...(kind === "online" ? {} : { auditCheckpoints: `sha256:${HEX("5")}` }),
     composition: {
       kind: "development",
       version: "0.2.0-development",
@@ -102,6 +105,13 @@ function manifestJson(
       },
     ],
   })}\n`;
+}
+
+/** The manifest with its database and files parts the other way round. */
+function reorderedParts(json: string): string {
+  const manifest = JSON.parse(json) as { parts: unknown[] };
+  manifest.parts.reverse();
+  return `${JSON.stringify(manifest)}\n`;
 }
 
 /**
@@ -129,6 +139,14 @@ const STUBS = [
   '  "dump "*" /manifest.json") id="${command#dump }"; cat "$WORK/manifests/${id%% *}" 2>/dev/null || return 1 ;;',
   "  prune) echo 'this is restic prune, saying many things' ;;",
   "  esac",
+  "}",
+  // backup_runs' container: no network, read-only, nothing but the script mounted, the installation's
+  // own image; the script itself runs here.
+  "docker() {",
+  '  echo "$*" >>"$WORK/docker"',
+  '  local expected="run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --label ${ID_LABEL}=${install_id} --label ${INSTANCE_LABEL}=main -v ${scripts_directory}/backup-runs.mjs:/check/backup-runs.mjs:ro --entrypoint node ekklesia-main:development-0f3c2a1b /check/backup-runs.mjs "',
+  '  [[ "$*" == "$expected"* ]] || return 9',
+  '  node "$checkout/deploy/scripts/backup-runs.mjs" "${@: -2}"',
   "}",
 ].join("\n");
 
@@ -326,6 +344,10 @@ describe("maintenance prune", () => {
     expect(result.output).toContain(
       "Pruned: 2 complete run(s) kept, 1 older and 1 incomplete removed, and the data repository checked.",
     );
+    // The listing, then the runs, each checked whole in the installation's own image.
+    expect(
+      (await installation.lines("docker")).map((line) => line.split(" ").slice(-2).join(" ")),
+    ).toEqual(["snapshots church-server", "judge church-server"]);
     // R, as typed, reached restic's standard input every time, and nothing else.
     expect(new Set(await installation.lines("passwords"))).toEqual(new Set([R]));
     expect(result.output).not.toContain(R);
@@ -363,25 +385,58 @@ describe("maintenance prune", () => {
     expect(await installation.exists("state/backup-prune/work")).toBe(false);
   });
 
-  it("counts a run complete only when its manifest names its own snapshots: a newer broken run never takes the last good run's place", async () => {
+  it("counts a run complete only when its manifest is whole and names its own snapshots: a newer broken run never takes the last good run's place", async () => {
     // One day kept: an older run whose manifest holds, and a newer one, fully tagged, whose manifest
-    // names a snapshot that is missing, another part's, another run's, or does not read as one.
+    // names a snapshot that is missing, another part's, another run's, or is not whole.
     const oneDay = "keep-daily=1\nkeep-weekly=0\nkeep-monthly=0\nkeep-upgrade-days=365\n";
-    const cases: [string, string][] = [
-      ["a missing database snapshot", manifestJson(newest, "online", HEX("e"))],
+    const good = manifestJson(newest, "online");
+    const own = "its manifest does not name this run's own snapshots";
+    const damaged = "its manifest is damaged";
+    const cases: [string, string, string][] = [
+      ["a missing database snapshot", manifestJson(newest, "online", HEX("e")), own],
       [
         "its own files snapshot as the database",
         manifestJson(newest, "online", partId(newest, "files")),
+        own,
       ],
       [
         "another run's database snapshot",
         manifestJson(newest, "online", partId(middle, "database")),
+        own,
       ],
-      ["another run's identifier", manifestJson(middle, "online")],
-      ["a cut-off manifest", manifestJson(newest, "online").slice(0, 200)],
-      ["not a manifest", "{}\n"],
+      [
+        "another run's identifier",
+        manifestJson(middle, "online"),
+        "its manifest names another run",
+      ],
+      ["a cut-off manifest", good.slice(0, 200), damaged],
+      ["not a manifest", "{}\n", damaged],
+      // Its beginning, its end, and its run and snapshot identifiers as they should be; its middle not.
+      ["a byte in the middle damaged", good.replace('"startedAt"', '"start\u0000dAt"'), damaged],
+      ["a field of the wrong type", good.replace('"entries":12', '"entries":"12"'), damaged],
+      ["a field missing", good.replace('"holds":["database.dump"],', ""), damaged],
+      [
+        "a field no backup writes",
+        good.replace('"instance":"main",', '"instance":"main","x":1,'),
+        damaged,
+      ],
+      [
+        "a key given twice",
+        good.replace('"kind":"online",', '"kind":"online","kind":"upgrade",'),
+        damaged,
+      ],
+      ["another check", good.replace('"pg_restore --list"', '"pg_dump"'), damaged],
+      ["no entries", good.replace('"entries":12', '"entries":0'), damaged],
+      ["its parts in another order", reorderedParts(good), damaged],
+      ["written otherwise", `${JSON.stringify(JSON.parse(good), null, 2)}\n`, damaged],
+      ["two documents", `${good}${good}`, damaged],
+      [
+        "a quiesced run with no audit checkpoint field",
+        good.replace('"kind":"online"', '"kind":"quiesced"'),
+        damaged,
+      ],
     ];
-    for (const [label, json] of cases) {
+    for (const [label, json, why] of cases) {
       const installation = await configured(
         [...run(newest, "online"), ...run(middle, "online")],
         oneDay,
@@ -393,7 +448,7 @@ describe("maintenance prune", () => {
         `keeps     1 complete run(s)\n            ${middle}  daily`,
       );
       expect(result.output, label).toContain(
-        `removes   1 incomplete run(s), which are never a restore source\n            ${newest}  (its manifest does not name this run's own snapshots)`,
+        `removes   1 incomplete run(s), which are never a restore source\n            ${newest}  (${why})`,
       );
       expect(
         (await calls(installation)).filter((call) => call.startsWith("forget")),
@@ -404,6 +459,21 @@ describe("maintenance prune", () => {
           .join(" ")}`,
       ]);
     }
+  });
+
+  it("never prunes a repository with no complete run, which would leave nothing to restore from", async () => {
+    const installation = await configured([
+      ...run(newest, "online"),
+      ...run(middle, "online", ["database"]),
+    ]);
+    await writeManifest(installation, partId(newest, "manifest"), "{}\n");
+    const result = await prune(installation, [R, "main"]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "no run in the data repository is complete, so it holds nothing to restore from; nothing was pruned. Run a backup first.",
+    );
+    expect(await calls(installation)).toEqual([...listed, ...dumps(newest)]);
+    expect((await installation.read("terminal")) ?? "").not.toContain("type the instance's name");
   });
 
   it("takes a run's kind from its manifest, and counts a run with two manifests incomplete", async () => {
@@ -441,18 +511,65 @@ describe("maintenance prune", () => {
     expect(await installation.exists("terminal")).toBe(true);
     expect((await installation.read("terminal")) ?? "").not.toContain("type the instance's name");
 
-    for (const listing of [
-      snapshotsJson(snapshots).slice(0, -1),
-      snapshotsJson(snapshots).replace(/"id":"[0-9a-f]+",/u, ""),
-    ]) {
+    // Not one JSON array of this computer's whole snapshots, each with its run tags as a backup writes
+    // them: some with the brackets and the count of identifiers a text match would look for intact.
+    const whole = snapshotsJson(snapshots);
+    const first = JSON.parse(whole) as Record<string, unknown>[];
+    const changed = (change: (entry: Record<string, unknown>) => void) =>
+      JSON.stringify(
+        first.map((entry, index) => {
+          const copy = { ...entry };
+          if (index === 0) change(copy);
+          return copy;
+        }),
+      );
+    const listings: [string, string][] = [
+      ["cut off", whole.slice(0, -1)],
+      ["an identifier missing", whole.replace(/"id":"[0-9a-f]+",/u, "")],
+      ["a stray comma in the middle", whole.replace('","paths":', '",,"paths":')],
+      ["an identifier cut short", changed((entry) => (entry.id = String(entry.id).slice(1)))],
+      [
+        "an identifier not hexadecimal",
+        changed((entry) => (entry.id = `X${String(entry.id).slice(1)}`)),
+      ],
+      ["a snapshot listed twice", JSON.stringify([...first, first[0]])],
+      ["another computer's snapshot", changed((entry) => (entry.hostname = "office"))],
+      [
+        "tags that are not a list",
+        changed((entry) => (entry.tags = (entry.tags as string[]).join(","))),
+      ],
+      [
+        "a run tag given twice",
+        changed((entry) => (entry.tags = [...(entry.tags as string[]), `ekklesia-run=${middle}`])),
+      ],
+      [
+        "a run tag missing its part",
+        changed((entry) => (entry.tags = (entry.tags as string[]).slice(0, 1))),
+      ],
+      [
+        "a run tag not as a backup writes it",
+        changed(
+          (entry) =>
+            (entry.tags = [
+              "ekklesia-run=yesterday",
+              "ekklesia-part=database",
+              "ekklesia-kind=online",
+            ]),
+        ),
+      ],
+      ["an object, not an array", `{"snapshots":${whole}}`],
+      ["a snapshot that is not an object", JSON.stringify([...first, '{"time":1}'])],
+      ["nothing at all", ""],
+    ];
+    for (const [label, listing] of listings) {
       installation = await configured(snapshots, twoDays);
       await writeFile(path.join(installation.work, "snapshots.json"), listing);
       result = await prune(installation, [R, "main"]);
-      expect(result.code).toBe(1);
-      expect(result.output).toContain(
+      expect(result.code, label).toBe(1);
+      expect(result.output, label).toContain(
         "the data repository's snapshots could not be read whole; nothing was pruned.",
       );
-      expect(await calls(installation)).toEqual(listed);
+      expect(await calls(installation), label).toEqual(listed);
     }
   });
 
