@@ -169,8 +169,16 @@ describe("backup-runs.mjs", () => {
     const cases: [string, string, string][] = [
       [development, "backup_kind=online", "online"],
       [release, "backup_kind=online", "online"],
-      [development, `backup_kind=quiesced; quiesced_checkpoints=sha256:${HEX("d")}`, "quiesced"],
-      [development, "backup_kind=quiesced; quiesced_checkpoints=none", "quiesced"],
+      [
+        development,
+        `backup_kind=quiesced; quiesced_checkpoints=sha256:${HEX("d")}; quiesced_anchors="42 ${HEX("e")}"`,
+        "quiesced",
+      ],
+      [
+        development,
+        "backup_kind=quiesced; quiesced_checkpoints=none; quiesced_anchors=",
+        "quiesced",
+      ],
     ];
     for (const [composition, settings, kind] of cases) {
       const bytes = await written(composition, settings);

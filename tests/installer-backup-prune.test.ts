@@ -81,7 +81,9 @@ function manifestJson(
     kind,
     installation: "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
     instance: "main",
-    ...(kind === "online" ? {} : { auditCheckpoints: `sha256:${HEX("5")}` }),
+    ...(kind === "online"
+      ? {}
+      : { auditCheckpoints: `sha256:${HEX("5")}`, anchors: { through: "42", snapshot: HEX("a") } }),
     composition: {
       kind: "development",
       version: "0.2.0-development",
@@ -433,6 +435,11 @@ describe("maintenance prune", () => {
       [
         "a quiesced run with no audit checkpoint field",
         good.replace('"kind":"online"', '"kind":"quiesced"'),
+        damaged,
+      ],
+      [
+        "a quiesced run's anchors not as the backup writes them",
+        manifestJson(newest, "quiesced").replace('"through":"42"', '"through":42'),
         damaged,
       ],
     ];
