@@ -3,10 +3,13 @@
 # "abandoned" only when no package of the version is public; "withdrawn" once each public package
 # is deprecated and no dist-tag but ekklesia-staging names it. A version listed here is spent, and
 # no longer stops other releases. The release workflow checks every line against npm on every run.
-# An authorized version whose release is gone is recorded instead as
-#   <version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> <reason>
+# An authorized version is never abandoned or withdrawn (ADR 0118). One whose release is gone, or
+# whose draft was published before finalize, is recorded instead as
+#   <version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> [release:<id>] <reason>
 # with its authorization bundle as .github/release-authorizations/v<version>.sigstore.json and the
 # release manifest it authorized, byte for byte, as .github/release-authorizations/v<version>.manifest.json
 # (ADR 0116). Every run verifies that bundle over that manifest with the pinned verifier.
+# release:<id> names the published release of the tag, which the maintainer looked at, exactly
+# when one exists (ADR 0118).
 # Changed only in a reviewed pull request, by the attended recovery in docs/development/releases.md.
 # Never a finished release. A reason cannot contain "#".

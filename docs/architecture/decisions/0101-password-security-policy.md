@@ -69,6 +69,10 @@
       not started, must ask the operator whether to turn on the optional breach check, off unless the
       operator chooses it (§6, decision D). Pull request 3 provides the setting it will set (decided
       on review of #316).
+  - **Amended by [0117](0117-owner-password-reset-at-the-terminal.md) (2026-12-11):** §2, §8 and §12
+    gain one more caller of the `/reset-password` path, in process: the host operator's terminal reset
+    of a platform owner's password, which reads the new password only at a terminal, never from a
+    pipe.
 - Date: 2026-11-30
 - Implements: the Stage 2 plan's
   [D8](../../development/stage-2-implementation-plan.md#d8-password-security-policy) and task 24a

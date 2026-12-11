@@ -1,9 +1,10 @@
 # 0118: An authorized release published before `finalize` is recorded `unavailable`, and no run accepts withdrawing an authorized version
 
-- Status: Proposed (2026-12-10). It answers issue #191. The independent review recommended doing
-  both of the issue's options before publishing is enabled, and the maintainer chose both on
-  2026-12-10. This text is for his review. Publishing stays disabled, and nothing here authorizes a
-  publication, a release, a tag, a settings change or a deployment.
+- Status: **Accepted** (2026-12-10). It answers issue #191. The independent review recommended
+  doing both of the issue's options before publishing is enabled, and the maintainer chose both on
+  2026-12-10, approved this text (pull request #195), and accepted it by approving its status
+  change. Publishing stays disabled, and nothing here authorizes a publication, a release, a tag, a
+  settings change or a deployment.
 - Date: 2026-12-10
 - Amends [0108](0108-github-native-releases-and-npm-staged-publishing.md) §20 in two places:
   - "An authorized version that can no longer be published is recorded `unavailable`": a third

@@ -337,8 +337,11 @@ describe("every other identifier field keeps the shared rule, byte for byte (ADR
     // since ADR 0102 §9 added `settings.identity.update`; 71 since ADR 0107 added
     // `settings.mail.update` and `settings.mail.update.result`; 73 since its test message added
     // `settings.mail.test` and `settings.mail.test.result`; 75 since ADR 0102 §15's recovery added
-    // `account.sessions.end-all` and `account.password.invalidate-all`.
-    expect(DEFINITIONS.length).toBe(75);
+    // `account.sessions.end-all` and `account.password.invalidate-all`; 76 since its suspect-key
+    // marker (slice S12-2) added `audit.signing-key.suspect`; 79 since ADR 0117
+    // added `account.password.operator-reset` and moved `auth.password.changed` and
+    // `auth.password.reset.request` to the writer's list.
+    expect(DEFINITIONS.length).toBe(79);
     for (const definition of DEFINITIONS) {
       expect(attempt(minimal(definition)), definition.action).not.toBe("refused");
     }
@@ -370,10 +373,11 @@ describe("every other identifier field keeps the shared rule, byte for byte (ADR
         }
       }
     }
-    // Twelve actions target an Account (ADR 0101 §7's `auth.password.refused` and
-    // `auth.password.check.degraded` are the eleventh and twelfth); every other kind keeps the shared
-    // rule.
-    expect(kinds.get("account")).toBe(12);
+    // Fifteen actions target an Account (ADR 0101 §7's `auth.password.refused` and
+    // `auth.password.check.degraded` are the eleventh and twelfth; ADR 0117's
+    // `account.password.operator-reset`, `auth.password.changed` and `auth.password.reset.request`
+    // the thirteenth to fifteenth); every other kind keeps the shared rule.
+    expect(kinds.get("account")).toBe(15);
     expect([...kinds.keys()].sort()).toEqual(
       [
         "account",
