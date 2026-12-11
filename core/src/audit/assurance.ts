@@ -7,6 +7,10 @@ import {
   securityAuditSigningKeyId,
   verifySecurityAuditCheckpointSignature,
 } from "./checkpoint-format.js";
+import {
+  type SecurityAuditSuspectKeysFile,
+  securityAuditCheckpointIdentity,
+} from "./suspect-keys.js";
 
 /**
  * ADR 0080 §6's verification, as one pure engine (Stage 2 implementation plan, task 12): the chain,
@@ -31,6 +35,10 @@ import {
  * - **An anchor ahead of the head** is *truncated*: links up to at least that sequence number existed
  *   and are not here. That is a lower bound, never an inventory. An anchor that disagrees with a
  *   link it covers is *rewritten*.
+ * - **A key recorded as suspect** (the host's suspect-key marker, ADR 0080 A8's necessary part,
+ *   slice S12-2): a valid signature by it is relied on only where the marker holds that exact
+ *   checkpoint, which evidence from before the suspected exposure held. Any other is *signed by a
+ *   suspect key* and proves nothing, as an untrusted key's does; its timestamp never decides.
  */
 
 export type SecurityAuditAnchorKind =
@@ -112,7 +120,12 @@ export type SecurityAuditAssuranceState =
   | "problem-found"
   | "completeness-cannot-be-established";
 
-export type SecurityAuditSignatureStatus = "unsigned" | "untrusted-key" | "valid" | "invalid";
+export type SecurityAuditSignatureStatus =
+  | "unsigned"
+  | "untrusted-key"
+  | "suspect-key"
+  | "valid"
+  | "invalid";
 
 export interface SecurityAuditAnchorReport {
   readonly label: string;
@@ -125,6 +138,7 @@ export interface SecurityAuditAnchorReport {
     | "other-installation"
     | "unsigned"
     | "untrusted-key"
+    | "suspect-key"
     | "invalid-signature"
     | "empty";
   readonly checkpoints: number;
@@ -163,6 +177,8 @@ export interface SecurityAuditCheckpointSummary {
   readonly valid: number;
   readonly invalid: number;
   readonly untrustedKey: number;
+  /** Valid signatures by a key recorded as suspect that its marker does not hold: not relied on. */
+  readonly suspectKey: number;
   readonly unsigned: number;
   readonly newest: SecurityAuditCheckpoint | null;
   /** The newest store checkpoint with a valid signature by a trusted key: *signed through*, which
@@ -201,7 +217,22 @@ export interface SecurityAuditChainReport {
     readonly keyId: string;
     readonly sources: readonly string[];
   }[];
+  /** The suspect-key marker as applied: each key it names, and how many distinct checkpoints of that
+   * key this verification relied on (the marker held them) and did not. */
+  readonly suspectKeys: {
+    readonly marker: "none" | "applied" | "other-installation";
+    readonly keys: readonly SecurityAuditSuspectKeyReport[];
+  };
   readonly assurance: SecurityAuditAssurance;
+}
+
+export interface SecurityAuditSuspectKeyReport {
+  readonly keyId: string;
+  readonly from: string;
+  readonly recordId: string;
+  readonly held: number;
+  readonly relied: number;
+  readonly notRelied: number;
 }
 
 export const SECURITY_AUDIT_FINDINGS_LISTED = 100;
@@ -225,6 +256,8 @@ export interface SecurityAuditVerifierOptions {
   readonly trustedFingerprints?: readonly { readonly keyId: string; readonly label: string }[];
   /** Keys the store names, trusted only if a trusted fingerprint matches. */
   readonly candidateKeys?: readonly SecurityAuditSigningKeyPublic[];
+  /** The host's suspect-key marker, never the database's: applied only for this installation. */
+  readonly suspectKeys?: SecurityAuditSuspectKeysFile;
 }
 
 const hex = (buffer: Buffer) => buffer.toString("hex");
@@ -244,6 +277,16 @@ export class SecurityAuditChainVerifier {
   readonly #options: SecurityAuditVerifierOptions;
   readonly #trusted = new Map<string, { publicKey: Buffer; sources: string[] }>();
   readonly #referenced = new Set<string>();
+  readonly #suspect = new Map<
+    string,
+    {
+      readonly from: string;
+      readonly recordId: string;
+      readonly held: ReadonlySet<string>;
+      readonly relied: Set<string>;
+      readonly notRelied: Set<string>;
+    }
+  >();
   readonly #linkHashAt = new Map<string, string>();
   readonly #counts: Record<SecurityAuditFindingKind, number> = {
     altered: 0,
@@ -296,6 +339,17 @@ export class SecurityAuditChainVerifier {
       const label = fingerprints.get(candidate.keyId);
       if (label !== undefined) {
         trust(candidate.keyId, Buffer.from(candidate.publicKey, "base64"), `fingerprint:${label}`);
+      }
+    }
+    if (options.suspectKeys?.installationId === options.installationId) {
+      for (const key of options.suspectKeys.keys) {
+        this.#suspect.set(key.keyId, {
+          from: key.from,
+          recordId: key.recordId,
+          held: new Set(key.held.map(securityAuditCheckpointIdentity)),
+          relied: new Set(),
+          notRelied: new Set(),
+        });
       }
     }
     for (const checkpoint of options.checkpoints) {
@@ -381,13 +435,27 @@ export class SecurityAuditChainVerifier {
     if (key === undefined) {
       return "untrusted-key";
     }
-    return verifySecurityAuditCheckpointSignature(
-      this.#options.installationId,
-      checkpoint,
-      key.publicKey,
-    )
-      ? "valid"
-      : "invalid";
+    if (
+      !verifySecurityAuditCheckpointSignature(
+        this.#options.installationId,
+        checkpoint,
+        key.publicKey,
+      )
+    ) {
+      return "invalid";
+    }
+    // A suspect key's signature counts only where the marker holds the checkpoint, every field equal.
+    const suspect = this.#suspect.get(checkpoint.keyId);
+    if (suspect === undefined) {
+      return "valid";
+    }
+    const identity = securityAuditCheckpointIdentity(checkpoint);
+    if (suspect.held.has(identity)) {
+      suspect.relied.add(identity);
+      return "valid";
+    }
+    suspect.notRelied.add(identity);
+    return "suspect-key";
   }
 
   /** Compares one checkpoint with the chain; returns whether it matches a link it covers. */
@@ -435,7 +503,14 @@ export class SecurityAuditChainVerifier {
     const installationId = this.#options.installationId;
 
     // The store's own checkpoints: integrity at most, never completeness.
-    const summary = { total: 0, valid: 0, invalid: 0, untrustedKey: 0, unsigned: 0 };
+    const summary = {
+      total: 0,
+      valid: 0,
+      invalid: 0,
+      untrustedKey: 0,
+      suspectKey: 0,
+      unsigned: 0,
+    };
     let newest: SecurityAuditCheckpoint | null = null;
     let signedThrough: bigint | null = null;
     for (const checkpoint of [...this.#options.checkpoints].sort(compareSecurityAuditCheckpoints)) {
@@ -454,6 +529,8 @@ export class SecurityAuditChainVerifier {
         });
       } else if (status === "untrusted-key") {
         summary.untrustedKey += 1;
+      } else if (status === "suspect-key") {
+        summary.suspectKey += 1;
       } else {
         summary.unsigned += 1;
       }
@@ -512,11 +589,13 @@ export class SecurityAuditChainVerifier {
       let invalid = false;
       let anySigned = false;
       let anyTrusted = false;
+      let anyValid = false;
       let through: bigint | null = null;
       for (const checkpoint of checkpoints) {
         const status = this.#signature(checkpoint);
         anySigned ||= status !== "unsigned";
-        anyTrusted ||= status === "valid" || status === "invalid";
+        anyTrusted ||= status === "valid" || status === "invalid" || status === "suspect-key";
+        anyValid ||= status === "valid";
         if (status === "invalid") {
           invalid = true;
           this.#find(
@@ -551,7 +630,9 @@ export class SecurityAuditChainVerifier {
               ? "unsigned"
               : !anyTrusted
                 ? "untrusted-key"
-                : "matches";
+                : !anyValid
+                  ? "suspect-key"
+                  : "matches";
       anchorReports.push(
         Object.freeze({
           ...base,
@@ -650,6 +731,26 @@ export class SecurityAuditChainVerifier {
           Object.freeze({ keyId, sources: Object.freeze([...entry.sources]) }),
         ),
       ),
+      suspectKeys: Object.freeze({
+        marker:
+          this.#options.suspectKeys === undefined
+            ? "none"
+            : this.#options.suspectKeys.installationId === installationId
+              ? "applied"
+              : "other-installation",
+        keys: Object.freeze(
+          [...this.#suspect].map(([keyId, entry]) =>
+            Object.freeze({
+              keyId,
+              from: entry.from,
+              recordId: entry.recordId,
+              held: entry.held.size,
+              relied: entry.relied.size,
+              notRelied: entry.notRelied.size,
+            }),
+          ),
+        ),
+      }),
       assurance: Object.freeze({
         state,
         verifiedThrough:

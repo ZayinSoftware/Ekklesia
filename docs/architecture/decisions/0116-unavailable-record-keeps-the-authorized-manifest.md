@@ -4,6 +4,9 @@
   It answers a defect the independent review found in the first implementation of the `unavailable`
   record (R7b, pull request #150). Publishing stays disabled, and nothing here authorizes a
   publication, a release, a tag, a settings change or a deployment.
+  - **Decision 1 amended by
+    [0118](0118-early-published-authorized-release-is-recorded-unavailable.md) (2026-12-10):** the
+    record's line can name the version's published release, as `release:<id>`.
 - Date: 2026-12-07
 - Amends [0108](0108-github-native-releases-and-npm-staged-publishing.md) §20, "An authorized
   version that can no longer be published is recorded `unavailable`": what the record's pull request

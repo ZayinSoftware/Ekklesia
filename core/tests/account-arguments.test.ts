@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACCOUNT_RECOVERY_USAGE,
   ACCOUNT_STATUS_USAGE,
   BOOTSTRAP_USAGE,
+  parseAccountRecoveryArguments,
   parseAccountStatusArguments,
   parseBootstrapArguments,
 } from "../src/cli/account-arguments.js";
@@ -140,6 +142,41 @@ describe("authorization:bootstrap-owner", () => {
         message: expect.stringMatching(
           /--user-id-encoded isn't an Account identifier's encoded form/u,
         ),
+        ok: false,
+      });
+    }
+  });
+});
+
+describe("accounts:end-every-session and accounts:invalidate-passwords (ADR 0102 §15)", () => {
+  it("takes one mode and --reason recovery, each once", () => {
+    expect(parseAccountRecoveryArguments(["--end-every-session", "--reason", "recovery"])).toEqual({
+      ok: true,
+      value: { mode: "end-every-session", reason: "recovery" },
+    });
+    expect(
+      parseAccountRecoveryArguments(["--", "--reason", "recovery", "--invalidate-passwords"]),
+    ).toEqual({ ok: true, value: { mode: "invalidate-passwords", reason: "recovery" } });
+  });
+
+  it("refuses a missing, other, or repeated reason, two modes, none, or anything else", () => {
+    for (const argv of [
+      [],
+      ["--end-every-session"],
+      ["--end-every-session", "--reason"],
+      ["--end-every-session", "--reason", ""],
+      ["--end-every-session", "--reason", "Recovery"],
+      ["--end-every-session", "--reason", "recovery "],
+      ["--end-every-session", "--reason", "cleanup"],
+      ["--end-every-session", "--reason", "recovery", "--reason", "recovery"],
+      ["--end-every-session", "--invalidate-passwords", "--reason", "recovery"],
+      ["--end-every-session", "--end-every-session", "--reason", "recovery"],
+      ["--reason", "recovery"],
+      ["--end-every-session", "--reason=recovery"],
+      ["--end-every-session", "--reason", "recovery", "--account", "u_ann"],
+    ]) {
+      expect(parseAccountRecoveryArguments(argv), argv.join(" ")).toEqual({
+        message: ACCOUNT_RECOVERY_USAGE,
         ok: false,
       });
     }
