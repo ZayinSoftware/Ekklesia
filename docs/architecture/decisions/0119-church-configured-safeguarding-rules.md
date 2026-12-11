@@ -1,8 +1,10 @@
 # 0119: Church-configured safeguarding rules, lowered only by two people
 
-- Status: Proposed. The maintainer chose this direction on 2026-12-11: safeguarding rules are safe
-  defaults that a church may change, and lowering one takes two people. On review of DESIGN §20A
-  (pull request #202) he chose to let a church lower the two-adult rule too, through this ADR.
+- Status: **Accepted** (2026-12-11). The maintainer chose this direction on 2026-12-11: safeguarding
+  rules are safe defaults that a church may change, and lowering one takes two people. On review of
+  DESIGN §20A (pull request #202) he chose to let a church lower the two-adult rule too, through this
+  ADR, and confirmed the details §20A had proposed, including the approver exclusion in §2. It takes
+  effect with his approval of that pull request, which carries it.
 - Date: 2026-12-11
 - Amends:
   - [0078](0078-protected-content-and-emergency-access.md) §6: the rules a module must enforce for
@@ -42,8 +44,13 @@ record that here, rather than leave the product design and the ADR in conflict.
 ### 1. Safeguarding rules are church settings with protective defaults
 
 The safeguarding rules DESIGN §20A describes are settings. Examples are the two-adult rule for
-conversations with minors, whether minors may message each other, the age thresholds, guardian
-consent for minor accounts, and who may check a child out. Each starts at its protective value.
+conversations with minors, the age thresholds, guardian consent for minor accounts, and who may check
+a child out. Each starts at its protective value.
+
+One setting is the church's ordinary choice rather than a protection: whether minors may message each
+other, with no adult in the conversation (DESIGN §20A.5). It starts on, and one person with the
+authority to manage safeguarding settings changes it either way. It is still audited and on the
+timeline (§3).
 
 Modules still enforce them structurally, on the server, at the operation that would break them. A
 setting changes **which** rule is enforced. It never turns enforcement into a warning someone can
@@ -62,9 +69,10 @@ it. The contract for that declaration is left to the implementation, through Cor
 - **Lowering a protection** takes the two-person authorization of Governance & Recovery. One person,
   who holds the authority to manage safeguarding settings, requests the exact change. A second,
   different person approves it before it takes effect. The approval is bound to that change, fresh,
-  time-limited, and verified again when the change is applied. Who may approve is for task 21a's ADR
-  to decide. DESIGN §20A proposes that the approver is never the requester's spouse or a member of
-  the requester's household.
+  time-limited, and verified again when the change is applied. The approver is never the
+  requester's spouse or a member of the requester's household, so that one household, or one person
+  holding a family member's phone, cannot act as both people. Who else may approve is for task 21a's
+  ADR to decide.
 - **Until that two-person authorization exists, nothing can be lowered.** Every setting stays at its
   default. Nothing in this ADR allows one person to lower a protection in the meantime.
 - **Raising a protection** takes one person with that authority, and takes effect at once.

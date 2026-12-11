@@ -1641,10 +1641,12 @@ The church decides how its safeguarding works. Ekklesia ships safe defaults, and
 
 Every safeguarding rule in this section is a setting that starts at its protective value. A church may change any of them, apart from the two things below that are not settings at all.
 
+One setting is the church's ordinary choice rather than a protection: whether minors may message each other (§20A.5). It starts on, and one person with authority over safeguarding settings can change it either way.
+
 A change is judged by its direction:
 
 - **Raising a protection** takes one person with authority over the church's safeguarding settings (§20A.9). It takes effect at once and is recorded.
-- **Lowering a protection** takes two people, through the two-person authorization of Governance & Recovery (ROADMAP §6). Until that authorization exists, no protection can be lowered. One person requests the change and a second, different person approves it before it takes effect. The approver is never the requester's spouse or a member of the requester's household. *Proposed (§20A.12).* The approval is bound to that exact change and follows governance's rules for fresh, time-limited approvals.
+- **Lowering a protection** takes two people, through the two-person authorization of Governance & Recovery (ROADMAP §6). Until that authorization exists, no protection can be lowered. One person requests the change and a second, different person approves it before it takes effect. The approver is never the requester's spouse or a member of the requester's household, so that one household cannot act as both people. The approval is bound to that exact change and follows governance's rules for fresh, time-limited approvals.
 - **Every lowering is announced** when it is requested and again when it takes effect, to everyone on the safeguarding team and to the church's governance keyholders.
 - **Settings → Safeguarding keeps a visible timeline** of every change: what changed, who requested it, who approved it, and when it took effect. Turning a protection back on does not remove the record that it was off. A lowering may be given an end date, after which the protection returns by itself. Restoring it sooner is a raise, and takes one person.
 
@@ -1665,7 +1667,7 @@ Ekklesia makes no legal determinations. The church is responsible for the law wh
 
 A Person without an Account remains normal for children (ROADMAP Stage 4). Most children never need to sign in.
 
-Some minors do: teenagers in youth ministry, and young people who serve, such as a preteen on the tech booth team, who need their schedule and their team's conversations. Ekklesia supports accounts for them, with these defaults. *Proposed (§20A.12).*
+Some minors do: teenagers in youth ministry, and young people who serve, such as a preteen on the tech booth team, who need their schedule and their team's conversations. Ekklesia supports accounts for them, with these defaults:
 
 | Band | Age | Account |
 | --- | --- | --- |
@@ -1675,7 +1677,7 @@ Some minors do: teenagers in youth ministry, and young people who serve, such as
 
 - **Age comes from the date of birth** on the Person record. A minor's account without a date of birth is treated as a child's.
 - **Every minor account needs recorded guardian consent**: which guardian consented, when, and to what.
-- **A guardian can end the account's ordinary use, never its way to ask for help.** Withdrawing consent ends the schedule, teams, groups, and everyday conversations. The minor can still sign in to continue a conversation asking for help (§20A.5), or to start one with the safeguarding team, and nothing reveals those conversations to anyone outside them. The consent screen tells the guardian this before they consent, so nothing is hidden from them. If consent is withdrawn while such a conversation is open, the adults in it are told, so they can follow the church's procedures. *Proposed (§20A.12).*
+- **A guardian can end the account's ordinary use, never its way to ask for help.** Withdrawing consent ends the schedule, teams, groups, and everyday conversations. The minor can still sign in to continue a conversation asking for help (§20A.5), or to start one with the safeguarding team, and nothing reveals those conversations to anyone outside them. The consent screen tells the guardian this before they consent, so nothing is hidden from them. If consent is withdrawn while such a conversation is open, the adults in it are told, so they can follow the church's procedures.
 - **Minor accounts are not released until that way to ask for help is in place.**
 - **A minor's account is limited to what they take part in**: their own schedule, the rosters and conversations of the teams they serve on, and the groups they belong to. Minors cannot browse or search the church's directory.
 - **At 18 the account becomes an adult's automatically**, and the person is told. Guardian links stay as relationships but stop carrying authority: a parent can no longer see or manage the account, and consent is no longer needed. The adult messaging rules apply from then on.
@@ -1713,7 +1715,7 @@ This extends §18.4. *Adult* and *minor* follow §20A.2.
 | Conversation | Default rule |
 | --- | --- |
 | Adults only | An ordinary conversation. |
-| Minors only | The church decides. Off unless the church turns it on, which lowers a protection (§20A.1). *Proposed (§20A.12).* When it is on, no adult is added, and any participant can report the conversation. |
+| Minors only | The church decides. On unless the church turns it off, and one person can change it either way (§20A.1). When it is on, no adult is added, and any participant can report the conversation. |
 | A minor and an adult, for everyday ministry | Always at least two adults. A minor adds one or both guardians with one tap. An adult starting the conversation includes a guardian or another authorized ministry adult. |
 | A minor asking for help | Always at least two adults, chosen with the minor, and never necessarily a guardian. |
 
@@ -1724,14 +1726,14 @@ The default rule underneath: **a conversation that includes a minor and an adult
 **Asking for help.** A minor who needs help may need it because of a guardian. The flow:
 
 1. **The minor chooses who to talk to.** Ekklesia offers trusted adults based on where the minor serves and attends, such as their youth leader. The minor may also choose another adult they know through their teams and groups.
-2. **Before the first message is sent, the minor chooses a second adult.** Ekklesia suggests some. The minor may pick one, choose someone else, or tap **Choose for me, not my parents**, which adds a member of the church's safeguarding team in one tap. *Proposed (§20A.12).*
-3. **The second adult is never the first adult's spouse.** Nor is it anyone in the first adult's household. *Proposed (§20A.12).* **Choose for me, not my parents** never picks the minor's guardians or anyone in the minor's household.
+2. **Before the first message is sent, the minor chooses a second adult.** Ekklesia suggests some. The minor may pick one, choose someone else, or tap **Choose for me, not my parents**, which adds a member of the church's safeguarding team in one tap.
+3. **The second adult is never the first adult's spouse, or anyone in the first adult's household.** **Choose for me, not my parents** never picks the minor's guardians or anyone in the minor's household.
 4. **Nothing a guardian sees reveals the conversation**: no notification, unread count, activity, or listing.
 5. **The adults see the church's own reporting steps**, and either of them can open an incident from the conversation (§20A.7).
 
-**The rule holds after a conversation starts.** If an adult leaves, so that only one adult remains with a minor, the conversation pauses until another adult joins. *Proposed (§20A.12).* Adding or removing someone is always a change every participant sees, as Chat's encryption requires.
+**The rule holds after a conversation starts.** If an adult leaves, so that only one adult remains with a minor, the conversation pauses until another adult joins. Adding or removing someone is always a change every participant sees, as Chat's encryption requires.
 
-**Reporting.** Any participant can report a conversation. The report sends the most recent messages, up to a number the church sets, from the reporter's own device to a reporting team the church chooses (§20A.9). End-to-end encryption holds, because only someone who could already read the messages sends them. The person reported is not told who reported them. *Proposed (§20A.12).*
+**Reporting.** Any participant can report a conversation. The report sends the most recent messages, up to a number the church sets, from the reporter's own device to a reporting team the church chooses (§20A.9). End-to-end encryption holds, because only someone who could already read the messages sends them. The person reported is not told who reported them.
 
 ## 20A.6 Background checks
 
@@ -1795,19 +1797,6 @@ This section schedules nothing. No part of it starts before Stage 2.5a is comple
 | Camera footage | An optional integration module, once incidents exist |
 
 A part that needs a platform contract, such as the manifest's data declarations, or how Core and modules learn that an Account belongs to a minor, gets its ADR before it is implemented.
-
-## 20A.12 Proposals awaiting confirmation
-
-These parts of §20A were proposed during planning or review and have not yet been confirmed by the maintainer. Each is marked where it appears. When one is confirmed or changed, it is updated in place and removed from this list.
-
-1. The approver of a lowered protection is never the requester's spouse or household member (§20A.1).
-2. The age bands and the minor-account outline (§20A.2).
-3. Withdrawing consent ends ordinary use but keeps the minor's way to ask for help (§20A.2).
-4. Minor-to-minor conversations start off (§20A.5).
-5. **Choose for me, not my parents** picks from the safeguarding team (§20A.5).
-6. The second adult also excludes the first adult's household, not only their spouse (§20A.5).
-7. A conversation pauses when only one adult remains with a minor (§20A.5).
-8. The person reported is not told who reported them (§20A.5).
 
 ---
 
