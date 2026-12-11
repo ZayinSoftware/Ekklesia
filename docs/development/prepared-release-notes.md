@@ -5,6 +5,22 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Doctor says when a database is behind this release (#285, GitHub #44; ADR 0102 §5, slice S9-0)
+
+**For operators:** nothing to do. Doctor compares the database's audit and event log protections with
+the release it belongs to, never with the database. Run before that release's migrations are applied,
+it used to report a function a migration replaces, or a trigger one adds, with wording meant for
+tampering. Now, when its own migration section finds Core migrations not yet applied, `audit.capture`
+and `events.log` say "protections differ from this release: migrations pending" and that this
+database is behind this release. Both checks still fail, and still name every object. Apply the
+migrations first only where every object listed is one they replace or add, in a database the
+earlier release's Doctor found in place just before the upgrade. Otherwise, or if you can't tell,
+preserve the database as it is before applying anything, since the migrations replace the objects and
+the evidence of what they were, then follow the same remediation as before. Doctor passing after the
+migrations shows only that the protections match this release, not that nothing went uncaptured
+before. A pending module migration does not count, and a database with no pending Core migration gets
+the earlier wording unchanged.
+
 ## Ending every session and invalidating every password for compromise recovery (ADR 0102 §15, slice S12)
 
 **For operators:** nothing to do. Two host commands are new, for recovery from a compromise only:
@@ -303,9 +319,11 @@ migrations:apply`** (the reference deployment's `migrations` service), as every 
   The database refuses any other new one, for every role and every import, direct SQL included.
   Better Auth's generated identifiers already meet it. **No existing identifier is checked, changed,
   or migrated.**
-- **Until it is applied,** this release's Doctor fails `events.log` and the audit's integrity check:
-  it sees the two capture functions as changed and the creation rule as missing, and its wording is
-  meant for tampering. Doctor's migration section shows 0024 pending; applying it clears both (#285).
+- **Until it is applied,** this release's Doctor fails `events.log` and `audit.capture`: it sees the
+  two capture functions as changed and the creation rule as missing, shows 0024 pending, and says
+  the database is behind this release (#285, GitHub #44). If those are all it lists and the earlier
+  release's Doctor passed both checks just before the upgrade, applying it clears both; otherwise
+  preserve the database first.
 - **Accounts whose identifier this database's locale counted as whitespace at an end** can again
   have their name and email changed, be deleted, and be deactivated and reactivated. Doctor's
   capture warning retires once the migration is applied.
