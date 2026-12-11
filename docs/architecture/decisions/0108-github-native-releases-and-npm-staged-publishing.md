@@ -31,6 +31,10 @@
     an `unavailable` record's pull request also adds the authorized release manifest beside its
     bundle, every run checks the record against `main` alone, and a version whose manifest survives
     nowhere stops releases until a new ADR decides it (§20).
+  - **Amended by [0118](0118-early-published-authorized-release-is-recorded-unavailable.md)
+    (2026-12-10):** an authorized version whose draft was published before `finalize` is recorded
+    `unavailable`, its line naming that release, and `plan`, `record` and `abandon` each refuse an
+    `abandoned` or `withdrawn` record of an authorized version (§20).
 
   Publishing stays disabled (ADR 0105 §3) until the maintainer authorizes enabling it and approves
   the first release. Nothing here authorizes a publication, a release, a tag, a settings change or a
