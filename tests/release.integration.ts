@@ -166,6 +166,11 @@ async function freshCheckout(prefix: string): Promise<string> {
 
 async function newRun(version: string, inputs: Record<string, string> = {}): Promise<WorkflowRun> {
   runs += 1;
+  // GitHub counts requests without a credential by the address they come from, and each run's jobs
+  // run on their own runners. So each run starts with a fresh budget, as the installer's proof
+  // allows for its many runs (scripts/lib/installer-github.ts), and a run that spends more than
+  // GitHub allows still fails.
+  github.resetRateLimits();
   return {
     inputs,
     outputs: {},
@@ -177,6 +182,13 @@ async function newRun(version: string, inputs: Record<string, string> = {}): Pro
 
 /** The run's summary, which only the run writes and the maintainer reads. */
 const summaryOf = (workflow: WorkflowRun) => path.join(work, `summary-${workflow.runId}.md`);
+
+/**
+ * The pinned verifier's stand-in, loaded into every release tool process: the disposable GitHub has
+ * no Sigstore, so it checks everything of an authorization but the signature, which
+ * `pnpm test:release-authorization` proves (release-automation-verifier.ts).
+ */
+const VERIFIER_STAND_IN = new URL("./release-automation-verifier.ts", import.meta.url).href;
 
 function releaseEnvironment(
   workflow: WorkflowRun,
@@ -193,6 +205,7 @@ function releaseEnvironment(
     GITHUB_RUN_ID: workflow.runId,
     GITHUB_SERVER_URL: origins.web,
     GITHUB_SHA: currentMain,
+    NODE_OPTIONS: `--import=${VERIFIER_STAND_IN}`,
     RELEASE_ACTOR: MAINTAINER,
     RELEASE_APP_ID: String(app.id),
     RELEASE_SETTLE_ATTEMPTS: "3",
@@ -1563,6 +1576,100 @@ describe("a version someone published outside this workflow", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// 0.2.15: authorized, then published by a writer before finalize (ADR 0118)
+// ---------------------------------------------------------------------------------------------
+
+describe("release 0.2.15: authorized, then a writer publishes its draft before finalize (ADR 0118)", () => {
+  let workflow: WorkflowRun;
+  let early: ReleaseObject;
+  const FIRST = NAMES[0] as string;
+  /** main's record with 0.2.15's line, and any files, in place of whatever it said of 0.2.15. */
+  const record0215 = (line: string, files: Record<string, Uint8Array> = {}) =>
+    landOnMain("Record 0.2.15 (#9)", async (directory) => {
+      const file = path.join(directory, ".github/unfinished-releases.txt");
+      const kept = (await readFile(file, "utf8"))
+        .split("\n")
+        .filter((entry) => entry !== "" && !entry.startsWith("0.2.15 "));
+      await writeFile(file, `${[...kept, line].join("\n")}\n`);
+      for (const [name, bytes] of Object.entries(files)) {
+        await mkdir(path.dirname(path.join(directory, name)), { recursive: true });
+        await writeFile(path.join(directory, name), bytes);
+      }
+    });
+  const planNext = async () =>
+    release(await newRun("0.2.16", { RELEASE_DRY_RUN: "true" }), "plan", { token: jobToken() });
+
+  it("is authorized, and a writer publishes its draft before finalize attaches the authorization", async () => {
+    workflow = await newRun("0.2.15");
+    expect((await prepareJob(workflow)).code).toBe(0);
+    expect((await release(workflow, "record", { token: appToken() })).code).toBe(0);
+    expect((await stageAndWait(workflow, "oidc", appToken())).wait?.code).toBe(EXIT_WAITING);
+    await approvePending("0.2.15");
+    expect((await stageAndWait(workflow, "oidc", appToken())).wait?.code).toBe(0);
+    await verifyAndPromote(workflow, "oidc");
+    const draft = (await adminApi<ReleaseObject[]>("GET", "/releases")).find(
+      (entry) => entry.tag_name === "v0.2.15",
+    ) as ReleaseObject;
+    early = await adminApi<ReleaseObject>("PATCH", `/releases/${draft.id}`, { draft: false });
+    expect(early).toMatchObject({ draft: false, immutable: true });
+    expect(early.assets.map((asset) => asset.name)).not.toContain(
+      "ekklesia-release-authorization.sigstore.json",
+    );
+    // finalize can no longer attach the authorization, and no installer accepts the release.
+    const finalized = await finalize(workflow);
+    expect(finalized.code).toBe(1);
+    expect(finalized.stderr).toContain(
+      "is missing from the published release, which can no longer change.",
+    );
+    const plan = await planNext();
+    expect(plan.code).toBe(1);
+    expect(plan.stderr).toMatch(/v0\.2\.15's published release does not finish it/u);
+  });
+
+  it("is never recorded as withdrawn: every run finds its authorization, by its packages on npm too", async () => {
+    await record0215("0.2.15 withdrawn 2026-12-10 a writer published its draft");
+    const plan = await planNext();
+    expect(plan.code).toBe(1);
+    expect(plan.stderr).toMatch(
+      /records 0\.2\.15 as withdrawn, but v0\.2\.15 has a release authorization, so it is never abandoned or withdrawn\. Record it "unavailable" instead/u,
+    );
+    expect(plan.stderr).toContain("refs/heads/release-authorization/v0.2.15 keeps one.");
+    expect(plan.stderr).toContain(
+      `GitHub's attestation store holds one for ${FIRST}@0.2.15 as npm serves it.`,
+    );
+  });
+
+  it("is recorded unavailable, naming the release the maintainer looked at, and the next version starts", async () => {
+    const dir = workflow.publish as string;
+    const digest = workflow.outputs.release_manifest_sha256 as string;
+    const files = {
+      ".github/release-authorizations/v0.2.15.manifest.json": await readFile(
+        path.join(dir, OUTPUT, "ekklesia-release-manifest.json"),
+      ),
+      ".github/release-authorizations/v0.2.15.sigstore.json": await readFile(
+        path.join(dir, BUNDLE),
+      ),
+    };
+    const line = `0.2.15 unavailable 2026-12-10 sha256:${digest}`;
+    // Without the release's ID, the record says nobody looked at it.
+    await record0215(`${line} a writer published its draft`, files);
+    const unnamed = await planNext();
+    expect(unnamed.code).toBe(1);
+    expect(unnamed.stderr).toContain(
+      `a published release names v0.2.15 (release ${early.id}), and the record does not name it.`,
+    );
+    await record0215(`${line} release:${early.id} a writer published its draft`);
+    const plan = await planNext();
+    expect(plan.code, plan.stderr).toBe(0);
+    // The early release is as the writer left it.
+    const after = (await anonymousReleases()).find((entry) => entry.tag_name === "v0.2.15");
+    expect(after?.assets.map((asset) => asset.digest).sort()).toEqual(
+      early.assets.map((asset) => asset.digest).sort(),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 // 0.3.0: a new minor line
 // ---------------------------------------------------------------------------------------------
 
@@ -1624,10 +1731,14 @@ describe("after every release above", () => {
     expect(releases.map((entry) => entry.tag_name).sort()).toEqual([
       "v0.2.11",
       "v0.2.12",
+      "v0.2.15",
       "v0.3.0",
     ]);
     for (const entry of releases) {
       expect(entry.immutable).toBe(true);
+      // A writer published v0.2.15 before finalize: it carries no authorization, and main records
+      // the version unavailable (ADR 0118).
+      if (entry.tag_name === "v0.2.15") continue;
       const asset = entry.assets.find(
         (candidate) => candidate.name === "ekklesia-release-manifest.json",
       );

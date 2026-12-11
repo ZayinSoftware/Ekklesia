@@ -2091,6 +2091,15 @@ encoded form, never typed literally: `--account-encoded <encoded>` in place of `
 command takes `--user-id-encoded` and `--confirm-user-id-encoded` likewise, and `events:retry` and
 `events:skip` take `--stream-account-encoded`, which `events:list -- --streams` shows.
 
+**Resetting a platform owner's password** (ADR 0117): `docker compose run --rm -it migrate node
+core/dist/cli/reset-owner-password.js --email owner@example.org --reason lost-access --operator
+"<name>"`. It is for an owner who can't sign in when mail can't deliver a reset link, and for
+compromise recovery (`--reason compromise`). It resets only a platform owner's password, asks for the
+new one at the terminal without echo (never from an argument, a variable or a pipe), ends every session
+and reset link the owner had, and signs nobody in. It is recorded as the operator's, and needs only the
+database: no mail and no running API. In a compromise, run it with the API stopped or before the
+installation is published.
+
 **Rolling back past roles and permission records (`core:0018_roles_permission_records`,
 ADR 0087 §9).** The previous image runs against the migrated database and is ready. It writes none of
 the new tables, and its own grant changes are recorded as before. Its Doctor fails
@@ -3183,6 +3192,7 @@ reports direct mode for an API that trusts its proxy. The running API's own valu
 | Provision or repair the database roles | `bash scripts/provision-database.sh` |
 | Doctor (read-only report) | `docker compose run --rm migrate node core/dist/cli/doctor.js` |
 | Create the initial owner (interactive) | `docker compose run --rm -it migrate node core/dist/cli/create-initial-owner.js --email owner@example.org` |
+| Reset a platform owner's password at the terminal, with no mail needed (interactive only; records `account.password.operator-reset`) | `docker compose run --rm -it migrate node core/dist/cli/reset-owner-password.js --email owner@example.org --reason lost-access --operator "<name>"` (`--reason compromise` in compromise recovery) |
 | Validate the installed modules (read-only) | `docker compose run --rm migrate node core/dist/cli/validate-modules.js` |
 | Verify a module package (read-only unless extracting) | `node core/dist/cli/verify-module-package.js <archive> --sha256-file <archive>.sha256 [--extract-to <new directory>]`, in a `docker run` of the image ([Installed modules](#installed-modules)) |
 | Enable or disable a module | `docker compose run --rm migrate node core/dist/cli/set-module-enabled.js --enable --module <id>` (or `--disable`) |
@@ -3196,6 +3206,7 @@ reports direct mode for an API that trusts its proxy. The running API's own valu
 | Export the audit (records `audit.export`) | `docker compose run --rm -T migrate node core/dist/cli/audit-export.js --out - --operator "<name>" > audit.jsonl` |
 | Verify an export anywhere, with no database | `node core/dist/cli/audit-verify-export.js audit.jsonl --public-key signing-key.pub --anchors <kept files>` |
 | Acknowledge a restore gap (records `audit.gap.acknowledge` and marks it in the audit directory; erases nothing; `restored-from-backup` only for an expected truncation) | `docker compose run --rm --no-deps audit node core/dist/cli/audit-acknowledge-gap.js --record <id> --reason restored-from-backup --operator "<name>"` |
+| Mark a replaced signing key suspect after a compromise (records `audit.signing-key.suspect` and writes the marker in the audit directory; [what it changes](../docs/development/security-audit.md#a-signing-key-suspected-exposed)) | `docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-suspect-key.js --key <fingerprint> --from <time> --evidence /kept/… --operator "<name>"` |
 
 Every command reads installed modules from the same `EKKLESIA_MODULES_DIR` the API does. The plan,
 apply, Doctor, and initial-owner commands are exercised by the smoke test, and so are installing,

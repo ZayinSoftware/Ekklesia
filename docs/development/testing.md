@@ -1231,6 +1231,16 @@ and `apps/api/tests/auth-audit.test.ts` (request ids and which exchanges are rec
     - an API started with a damaged list: one fixed `[PASSWORD_LIST_UNAVAILABLE]` line and no path,
       every reset a `503 PASSWORD_CHECK_FAILED` with the token unspent and nothing recorded, and
       sign-in still working.
+- **Compromise recovery's credential commands (ADR 0102 §15):**
+  `core/tests/account-recovery.integration.ts` (live PostgreSQL, the owner role) proves that
+  `accounts:end-every-session` ends every session and outstanding token with one record per run,
+  that `accounts:invalidate-passwords` gives each Account a different hash nobody knows and keeps
+  other sign-in methods, that a failure part way changes and records nothing, that a sign-in in
+  flight commits and is then ended, and that the built command refuses the runtime role and any
+  reason but `recovery` and prints no secret. `apps/api/tests/recovery-credentials.integration.ts`
+  (the real API) proves an ended session refused on its next request, a cookie signed under a
+  replaced identity secret refused (and accepted again under the old one, as the control), the old
+  password and an earlier reset link refused after invalidation, and the ordinary reset working.
 - **In the image:** `scripts/check-image.sh` loads the list inside the built image, as its runtime
   user, with no network, and requires the pinned list.
 - **The ADR 0079 instance:** `core/tests/identity-transaction-adapter.integration.ts` proves the seam
@@ -1244,6 +1254,17 @@ and `apps/api/tests/auth-audit.test.ts` (request ids and which exchanges are rec
   - a compromised piped password refused, with nothing changed;
   - the owner created while the service is down, promptly;
   - a malformed setting stopping it before any password is read.
+- **The owner's terminal reset** (ADR 0117): `core/tests/owner-password-reset.integration.ts`
+  proves, on a pool of one connection so nothing can escape the transaction, Better Auth's own reset
+  through the seam; the owner's sessions and outstanding reset tokens ended and nobody else's; exactly
+  the operator's three records, with the audit verifying; nothing else changed; every non-owner
+  refused before and inside the transaction; a predictable or short password refused by the seam with
+  everything rolled back; a breach check that can't be reached degrading to the local rules; and a
+  deactivation already holding the owner's row seen once it commits.
+  `apps/api/tests/owner-password-reset.integration.ts` runs the compiled command on a pseudo-terminal
+  (util-linux `script`) against an API with no mail configured: the password never echoed, the
+  owner's cookies refused afterwards, the old password refused and the new one signing in, and a pipe,
+  `--password`, and a non-owner refused with nothing asked for or changed.
 - **The 8-character Account of the 0.2.8 upgrade fixture** still signs in after the upgrade
   (`apps/api/tests/upgrade-0.2.8.integration.ts`, `apps/api/tests/identity-upgrade-compatibility.integration.ts`).
 
