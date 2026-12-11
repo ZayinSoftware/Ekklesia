@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { ACCOUNT_EVENT_TYPES, ACCOUNT_IDENTITY_CHANGES } from "@ekklesia/contracts";
 import { describe, expect, it } from "vitest";
 import {
+  describeSecurityAuditIntegrityProblem,
   EVENT_LOG_FUNCTIONS,
   EVENT_LOG_TABLES,
   EXPECTED_EVENT_LOG_FUNCTIONS,
@@ -294,6 +295,55 @@ describe("Doctor's events.log", () => {
     expect(changed?.status).toBe("failure");
     expect(changed?.details[0]).toContain("ekklesia_core_user_event_capture");
     expect(eventLogChecks({ ...healthy, restoreDetected: true })[0]?.status).toBe("failure");
+  });
+
+  it("says a database behind this release may explain a difference, keeping the failure and every name (#44)", () => {
+    const problems = [
+      { kind: "function-changed", function: "ekklesia_core_user_event_capture()" },
+      { kind: "trigger-missing", trigger: "ekklesia_core_user_identifier_creation_rule" },
+    ] as const;
+    const behind = eventLogChecks(
+      { ...healthy, protectionProblems: problems },
+      { pendingCoreMigrations: 1 },
+    )[0];
+    expect(behind?.status).toBe("failure");
+    expect(behind?.summary).toBe(
+      "Event log protections differ from this release: migrations pending",
+    );
+    expect(behind?.details.slice(0, 2)).toEqual(
+      problems.map(describeSecurityAuditIntegrityProblem),
+    );
+    expect(behind?.details[2]).toBe(
+      "This database is behind this release: 1 Core migration is not applied yet (postgresql.plan). A release's migrations replace and add protections like these, so until they are applied this release cannot tell an upgrade from a change.",
+    );
+    // Applying the migrations first is only for a difference known to be the upgrade's.
+    expect(behind?.details[3]).toBe(
+      "If every difference above is one the pending migrations make (this database is being upgraded, the earlier release's Doctor found its protections in place just before, and this release's notes name these objects), apply them, then run Doctor again.",
+    );
+    // Anything else keeps the full guidance, preserving first, before anything is applied; and a
+    // clean recheck never stands in for reconciling (review of #160).
+    expect(behind?.details[4]).toBe(
+      "Otherwise, or if you can't tell: Account changes made while capture was changed produced no events, and nothing can tell which. Preserve the database as it is first, before applying anything: the migrations replace these objects, and with them the evidence of what they were. Then restore the objects from the release's migrations, not from this database, and have every consumer reconcile (ADR 0085 §2.6). Doctor passing after the migrations shows only that the protections now match this release, not that nothing went uncaptured while they differed.",
+    );
+    expect(behind?.details).toHaveLength(5);
+    expect(
+      eventLogChecks({ ...healthy, protectionProblems: problems }, { pendingCoreMigrations: 3 })[0]
+        ?.details[2],
+    ).toMatch(/^This database is behind this release: 3 Core migrations are not applied yet/u);
+
+    // A current database, or one Doctor could not plan, keeps the tampering wording unchanged.
+    for (const release of [undefined, { pendingCoreMigrations: 0 }]) {
+      const changed = eventLogChecks({ ...healthy, protectionProblems: problems }, release)[0];
+      expect(changed?.summary).toBe("Event log protections changed");
+      expect(changed?.details.join(" ")).not.toContain("behind this release");
+    }
+    // Pending migrations never touch a log whose protections match.
+    expect(eventLogChecks(healthy, { pendingCoreMigrations: 2 })[0]?.status).toBe("pass");
+    // Nor do they hide a missing delivery row behind them.
+    expect(
+      eventLogChecks({ ...healthy, deliveryStatePresent: false }, { pendingCoreMigrations: 2 })[0]
+        ?.summary,
+    ).toBe("Event log delivery state missing");
   });
 
   it("fails when the delivery row is missing, and never suggests recreating it blindly", () => {
