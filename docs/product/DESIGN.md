@@ -1644,13 +1644,13 @@ Every safeguarding rule in this section is a setting that starts at its protecti
 A change is judged by its direction:
 
 - **Raising a protection** takes one person with authority over the church's safeguarding settings (§20A.9). It takes effect at once and is recorded.
-- **Lowering a protection** takes two people, through the two-person authorization of Governance & Recovery (ROADMAP §6). One person requests the change and a second, different person approves it before it takes effect. The approver is never the requester's spouse or a member of the requester's household. The approval is bound to that exact change and follows governance's rules for fresh, time-limited approvals.
+- **Lowering a protection** takes two people, through the two-person authorization of Governance & Recovery (ROADMAP §6). Until that authorization exists, no protection can be lowered. One person requests the change and a second, different person approves it before it takes effect. The approver is never the requester's spouse or a member of the requester's household. *Proposed (§20A.12).* The approval is bound to that exact change and follows governance's rules for fresh, time-limited approvals.
 - **Every lowering is announced** when it is requested and again when it takes effect, to everyone on the safeguarding team and to the church's governance keyholders.
 - **Settings → Safeguarding keeps a visible timeline** of every change: what changed, who requested it, who approved it, and when it took effect. Turning a protection back on does not remove the record that it was off. A lowering may be given an end date, after which the protection returns by itself. Restoring it sooner is a raise, and takes one person.
 
 This exists for the case nobody wants to imagine: a trusted person, even the lead of the safeguarding team, who quietly turns a rule off to be alone with a child and turns it back on afterwards. With two people and a visible timeline, that cannot happen quietly.
 
-Whatever a church chooses, the product enforces it. A setting changes what is enforced; it never turns enforcement into a warning someone can click past. Modules still enforce these rules themselves, as ADR 0078 §6 requires; the church's settings decide what the rules are. The church's privacy policy describes its actual settings (§20A.10).
+Whatever a church chooses, the product enforces it. A setting changes what is enforced; it never turns enforcement into a warning someone can click past. Modules still enforce these rules themselves, as ADR 0078 §6 requires; ADR 0119 amends §6 so that the rules they enforce are the church's settings, starting at these defaults. The church's privacy policy describes its actual settings (§20A.10).
 
 **Not settings.** Two things are architecture rather than policy, and nobody can change them:
 
@@ -1665,7 +1665,7 @@ Ekklesia makes no legal determinations. The church is responsible for the law wh
 
 A Person without an Account remains normal for children (ROADMAP Stage 4). Most children never need to sign in.
 
-Some minors do: teenagers in youth ministry, and young people who serve, such as a preteen on the tech booth team, who need their schedule and their team's conversations. Ekklesia supports accounts for them, with these defaults:
+Some minors do: teenagers in youth ministry, and young people who serve, such as a preteen on the tech booth team, who need their schedule and their team's conversations. Ekklesia supports accounts for them, with these defaults. *Proposed (§20A.12).*
 
 | Band | Age | Account |
 | --- | --- | --- |
@@ -1674,7 +1674,9 @@ Some minors do: teenagers in youth ministry, and young people who serve, such as
 | Adult | 18 and over | An ordinary Account. |
 
 - **Age comes from the date of birth** on the Person record. A minor's account without a date of birth is treated as a child's.
-- **Every minor account needs recorded guardian consent**: which guardian consented, when, and to what. A guardian may withdraw consent, which ends the account's sign-in. Withdrawing consent never reveals the minor's conversations to anyone.
+- **Every minor account needs recorded guardian consent**: which guardian consented, when, and to what.
+- **A guardian can end the account's ordinary use, never its way to ask for help.** Withdrawing consent ends the schedule, teams, groups, and everyday conversations. The minor can still sign in to continue a conversation asking for help (§20A.5), or to start one with the safeguarding team, and nothing reveals those conversations to anyone outside them. The consent screen tells the guardian this before they consent, so nothing is hidden from them. If consent is withdrawn while such a conversation is open, the adults in it are told, so they can follow the church's procedures. *Proposed (§20A.12).*
+- **Minor accounts are not released until that way to ask for help is in place.**
 - **A minor's account is limited to what they take part in**: their own schedule, the rosters and conversations of the teams they serve on, and the groups they belong to. Minors cannot browse or search the church's directory.
 - **At 18 the account becomes an adult's automatically**, and the person is told. Guardian links stay as relationships but stop carrying authority: a parent can no longer see or manage the account, and consent is no longer needed. The adult messaging rules apply from then on.
 - **The age thresholds are settings**, because the age at which a young person may agree to an online service differs between countries. Lowering a threshold lowers a protection (§20A.1).
@@ -1686,7 +1688,7 @@ Household membership never implies guardianship (§13.2, §13.3). A grandparent,
 - **Guardianship is recorded explicitly, and only by office staff** who hold People's guardianship permission. Guardianship is what lets someone consent to a child's account, check the child out, and receive Parent Call.
 - **A guardian can never change another guardian's authority, or extend their own.** A guardian may ask for a change; staff check it under the church's own process and make it. A parent who has lost custody therefore cannot tell the system they have full custody and then collect the child.
 - **Staff record pickup restrictions**, such as a person who may not collect a child.
-- **A custody question stops self-service check-out.** When anyone raises a custody question about a child, whether a guardian, a teacher, or staff, checking that child out needs a staff member in person until staff resolve it. Kiosk and phone check-out are unavailable for that child until then. Check-in staff see that staff check-out is required, not why.
+- **A custody question stops self-service check-out.** When anyone raises a custody question about a child, whether a guardian, a teacher, or staff, checking that child out needs a staff member in person, who verifies it as §20A.8 describes, until staff resolve the question. Kiosk and phone check-out are unavailable for that child until then. Check-in staff see that staff check-out is required, not why.
 - **Every change is on the child's record**: guardianship, restrictions, and custody questions, with who made each change and when, visible to the staff who manage them.
 
 ## 20A.4 Children's information
@@ -1711,25 +1713,25 @@ This extends §18.4. *Adult* and *minor* follow §20A.2.
 | Conversation | Default rule |
 | --- | --- |
 | Adults only | An ordinary conversation. |
-| Minors only | The church decides. Off unless the church turns it on, which lowers a protection (§20A.1). When it is on, no adult is added, and any participant can report the conversation. |
+| Minors only | The church decides. Off unless the church turns it on, which lowers a protection (§20A.1). *Proposed (§20A.12).* When it is on, no adult is added, and any participant can report the conversation. |
 | A minor and an adult, for everyday ministry | Always at least two adults. A minor adds one or both guardians with one tap. An adult starting the conversation includes a guardian or another authorized ministry adult. |
 | A minor asking for help | Always at least two adults, chosen with the minor, and never necessarily a guardian. |
 
-The rule underneath: **a conversation that includes a minor and an adult always includes at least two adults.** It holds for group and team conversations as well as direct ones.
+The default rule underneath: **a conversation that includes a minor and an adult always includes at least two adults.** It holds for group and team conversations as well as direct ones. Lowering it is a two-person change (§20A.1, ADR 0119).
 
 **Everyday ministry.** A teen who serves needs to tell their team leader they can't make Sunday. Starting that conversation offers their guardians as the second adult; one tap adds one or both, and the message goes. Nothing more is asked of anyone.
 
 **Asking for help.** A minor who needs help may need it because of a guardian. The flow:
 
 1. **The minor chooses who to talk to.** Ekklesia offers trusted adults based on where the minor serves and attends, such as their youth leader. The minor may also choose another adult they know through their teams and groups.
-2. **Before the first message is sent, the minor chooses a second adult.** Ekklesia suggests some. The minor may pick one, choose someone else, or tap **Choose for me, not my parents**, which adds a member of the church's safeguarding team in one tap.
-3. **The second adult is never the first adult's spouse, or anyone in the first adult's household.** **Choose for me, not my parents** never picks the minor's guardians or anyone in the minor's household.
+2. **Before the first message is sent, the minor chooses a second adult.** Ekklesia suggests some. The minor may pick one, choose someone else, or tap **Choose for me, not my parents**, which adds a member of the church's safeguarding team in one tap. *Proposed (§20A.12).*
+3. **The second adult is never the first adult's spouse.** Nor is it anyone in the first adult's household. *Proposed (§20A.12).* **Choose for me, not my parents** never picks the minor's guardians or anyone in the minor's household.
 4. **Nothing a guardian sees reveals the conversation**: no notification, unread count, activity, or listing.
 5. **The adults see the church's own reporting steps**, and either of them can open an incident from the conversation (§20A.7).
 
-**The rule holds after a conversation starts.** If an adult leaves, so that only one adult remains with a minor, the conversation pauses until another adult joins. Adding or removing someone is always a change every participant sees, as Chat's encryption requires.
+**The rule holds after a conversation starts.** If an adult leaves, so that only one adult remains with a minor, the conversation pauses until another adult joins. *Proposed (§20A.12).* Adding or removing someone is always a change every participant sees, as Chat's encryption requires.
 
-**Reporting.** Any participant can report a conversation. The report sends the most recent messages, up to a number the church sets, from the reporter's own device to a reporting team the church chooses (§20A.9). End-to-end encryption holds, because only someone who could already read the messages sends them. The person reported is not told who reported them.
+**Reporting.** Any participant can report a conversation. The report sends the most recent messages, up to a number the church sets, from the reporter's own device to a reporting team the church chooses (§20A.9). End-to-end encryption holds, because only someone who could already read the messages sends them. The person reported is not told who reported them. *Proposed (§20A.12).*
 
 ## 20A.6 Background checks
 
@@ -1755,8 +1757,9 @@ This adds to §20.
 
 - **A child is checked out only to a guardian or an authorized pickup person** (§20A.3), matched with the security identifier issued at check-in.
 - **Pickup restrictions and custody questions are enforced everywhere a child can be checked out**: kiosk, phone, and staff.
-- **Losing the internet never weakens these rules.** Check-In keeps on site what it needs to enforce them. When it cannot be sure, it requires a staff member.
-- **Every check-in and check-out is recorded.**
+- **Losing the internet never weakens these rules.** Check-In keeps on site what it needs to enforce them.
+- **Staff verify; they never override.** When Check-In cannot confirm a check-out itself, because it is offline, a custody question is open, or its on-site copy is missing or out of date, a staff member confirms both that the person collecting the child is authorized and what the child's current restrictions are. They use Check-In's on-site copy or the church's own authorized fallback. If either is still uncertain, the child is not checked out: they stay in the church's care while staff follow the church's procedure, such as reaching a guardian on record. No one can release a child past a restriction.
+- **Every check-in and check-out is recorded**, including who verified it and how.
 
 ## 20A.9 The safeguarding team
 
@@ -1785,13 +1788,26 @@ This section schedules nothing. No part of it starts before Stage 2.5a is comple
 | Part | Belongs with |
 | --- | --- |
 | Data declarations, the approval screen, and the privacy policy draft | The Dashboard module installer (ROADMAP §5, the Stage 1 completion milestone). Adding them to that milestone is a roadmap decision. |
-| Two-person lowering of a protection | Governance & Recovery (ROADMAP §6; its design is task 21a's ADR) |
+| Two-person lowering of a protection | Governance & Recovery (ROADMAP §6; its design is task 21a's ADR), under ADR 0119 |
 | Minor accounts, guardianship, children's information, background-check status, and incidents | People (Stage 4) |
 | Messaging rules and reporting | Chat and Groups (Stage 8) |
 | Check-out rules | Check-In and Parent Call (Stage 10A) |
 | Camera footage | An optional integration module, once incidents exist |
 
 A part that needs a platform contract, such as the manifest's data declarations, or how Core and modules learn that an Account belongs to a minor, gets its ADR before it is implemented.
+
+## 20A.12 Proposals awaiting confirmation
+
+These parts of §20A were proposed during planning or review and have not yet been confirmed by the maintainer. Each is marked where it appears. When one is confirmed or changed, it is updated in place and removed from this list.
+
+1. The approver of a lowered protection is never the requester's spouse or household member (§20A.1).
+2. The age bands and the minor-account outline (§20A.2).
+3. Withdrawing consent ends ordinary use but keeps the minor's way to ask for help (§20A.2).
+4. Minor-to-minor conversations start off (§20A.5).
+5. **Choose for me, not my parents** picks from the safeguarding team (§20A.5).
+6. The second adult also excludes the first adult's household, not only their spouse (§20A.5).
+7. A conversation pauses when only one adult remains with a minor (§20A.5).
+8. The person reported is not told who reported them (§20A.5).
 
 ---
 
@@ -2113,7 +2129,6 @@ These items remain intentionally unresolved and should be settled through protot
 - Exact wayfinding design.
 - Exact chat/group behavior for rare non-chat group use cases.
 - Who may be the second person who approves lowering a safeguarding protection: another member of the safeguarding team, a governance keyholder, or either (§20A.1; task 21a's ADR).
-- How a guardian's withdrawn consent is handled while the minor is in a conversation asking for help, so that it cannot be used to cut the minor off (§20A.2).
 - Whether a conversation between a minor and only their own guardians needs another adult (§20A.5).
 - The default number of messages a report sends, and how the reporting team receives them under end-to-end encryption (§20A.5).
 - Which fields fall into the basic and sensitive tiers of children's information, and how long it is kept by default (§20A.4).

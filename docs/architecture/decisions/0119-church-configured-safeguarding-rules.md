@@ -1,0 +1,108 @@
+# 0119: Church-configured safeguarding rules, lowered only by two people
+
+- Status: Proposed. The maintainer chose this direction on 2026-12-11: safeguarding rules are safe
+  defaults that a church may change, and lowering one takes two people. On review of DESIGN §20A
+  (pull request #202) he chose to let a church lower the two-adult rule too, through this ADR.
+- Date: 2026-12-11
+- Amends:
+  - [0078](0078-protected-content-and-emergency-access.md) §6: the rules a module must enforce for
+    safeguarding are the church's settings, starting at protective defaults. The text of 0078 is
+    unchanged.
+- Builds on:
+  - [0078](0078-protected-content-and-emergency-access.md): protection levels, custodians, and the
+    safeguarding access rules, all unchanged;
+  - [0080](0080-security-audit.md): the security audit;
+  - [0081](0081-encryption-keys-deletion-and-retention.md): safeguarding information is always
+    encrypted;
+  - ROADMAP §6, Governance & Recovery: two-person authorization, designed by the Stage 2
+    implementation plan's task 21a and its ADR, not yet written.
+- Product design: DESIGN §20A and PRINCIPLES §17.
+- Implementation: **not started.** Nothing here is scheduled.
+
+## Context
+
+0078 §6 says that safeguarding never relies on a platform permission alone. Modules that hold
+safeguarding content must enforce "their structural rules: two adults, guardians, and
+membership-based access (DESIGN.md §18.4)". As written, those rules are fixed: no church can change
+them.
+
+On 2026-12-11 the maintainer set a different direction for safeguarding policy. He wants churches to
+decide for themselves, not be told that something cannot be done because Ekklesia chose otherwise.
+To guard against a trusted person turning a rule off for a while, to be alone with a child, and
+turning it back on, he wants lowering a protection to take two people. Only two things are not
+settings: Chat's end-to-end encryption with no hidden readers, and the encryption of safeguarding
+records.
+
+The independent review of pull request #202 pointed out that DESIGN §20A made the two-adult rule a
+church setting while 0078 §6 still required it. The maintainer chose to keep it configurable and to
+record that here, rather than leave the product design and the ADR in conflict.
+
+## Decision
+
+### 1. Safeguarding rules are church settings with protective defaults
+
+The safeguarding rules DESIGN §20A describes are settings. Examples are the two-adult rule for
+conversations with minors, whether minors may message each other, the age thresholds, guardian
+consent for minor accounts, and who may check a child out. Each starts at its protective value.
+
+Modules still enforce them structurally, on the server, at the operation that would break them. A
+setting changes **which** rule is enforced. It never turns enforcement into a warning someone can
+dismiss, and never moves enforcement into the interface alone.
+
+0078 §6 is read with this decision: "two adults, guardians, and membership-based access" are the
+defaults a module enforces, and the church's settings decide the rule in force. What does not change
+is that the module enforces it, that access to a conversation comes only from visible membership,
+and that Core's protection levels decide who may see records.
+
+### 2. Lowering takes two people; raising takes one
+
+Every safeguarding setting is declared with its protective default and with which direction lowers
+it. The contract for that declaration is left to the implementation, through Core's module contracts.
+
+- **Lowering a protection** takes the two-person authorization of Governance & Recovery. One person,
+  who holds the authority to manage safeguarding settings, requests the exact change. A second,
+  different person approves it before it takes effect. The approval is bound to that change, fresh,
+  time-limited, and verified again when the change is applied. Who may approve is for task 21a's ADR
+  to decide. DESIGN §20A proposes that the approver is never the requester's spouse or a member of
+  the requester's household.
+- **Until that two-person authorization exists, nothing can be lowered.** Every setting stays at its
+  default. Nothing in this ADR allows one person to lower a protection in the meantime.
+- **Raising a protection** takes one person with that authority, and takes effect at once.
+- **A lowering may end by itself** at a time set when it is requested. The protection then returns
+  with no one needing to act. Restoring it sooner is a raise.
+
+### 3. No change is silent
+
+- Every request, approval, refusal, change, expiry, and restoration is a security audit record under
+  0080. If the record cannot be written, the change is refused.
+- A lowering is announced when it is requested and again when it takes effect, to the church's
+  safeguarding team and its governance keyholders.
+- Settings → Safeguarding shows every change on a timeline: what changed, who requested it, who
+  approved it, and when. Restoring a protection never removes the record that it was lowered.
+- The church's privacy policy describes its settings as they currently are (DESIGN §20A.10).
+
+### 4. What is not a setting
+
+No church setting reaches:
+
+- **Chat's end-to-end encryption**, with no hidden readers, administrative recovery, or emergency
+  reading (0081 §11);
+- **the encryption of safeguarding information** (0081 §5: no exception exists);
+- **0078's access rules for safeguarding content**, including no emergency access, the recorded
+  purpose, and the bounds on requested access;
+- **the security audit** (0080);
+- **Parent Call never appearing on an output that feeds the livestream** (DESIGN locked decision 83).
+
+Changing any of these needs its own decision.
+
+## Consequences
+
+- A church can run its safeguarding its own way, and the people it trusts with safeguarding can see
+  every change and who made it.
+- One person cannot lower a protection alone, even the lead of the safeguarding team or an
+  administrator. Two people acting together can, visibly and on the record, as 0078 §5a accepts for
+  its own two-person routes. One person holding two Accounts defeats any count of people; that is an
+  identity problem, and the announcements and timeline exist to make it visible.
+- A church that lowers a rule is responsible for that choice. Ekklesia makes no legal determination.
+- Implementation depends on Governance & Recovery's two-person authorization. Until then the
+  defaults are fixed in practice, which is the safe state.
