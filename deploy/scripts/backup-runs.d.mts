@@ -30,9 +30,12 @@ export declare function judgeManifest(
 ): { kind: string; why?: undefined } | { kind?: undefined; why: string };
 export declare function readInput(text: string): {
   listing: string;
-  manifests: Map<string, string>;
+  /** Each run's manifest; null for one given as `unreadable`. */
+  manifests: Map<string, string | null>;
 };
 export declare function snapshotLines(input: string, computer: string): string[];
 export declare function judgeLines(input: string, computer: string): string[];
 export declare function newestLines(input: string, computer: string): string[];
+export declare function describeLines(input: string, computer: string): string[];
 export declare function anchorsLines(input: string, computer: string): string[];
+export declare function filesLines(input: string, snapshot: string): string[];

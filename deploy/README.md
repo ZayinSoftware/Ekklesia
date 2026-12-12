@@ -230,8 +230,9 @@ destination, an encrypted share ([The backup destination](#the-backup-destinatio
 service and its repositories there ([The backup service](#the-backup-service)), makes a backup
 on demand ([The backup job](#the-backup-job)), runs one every night
 ([The nightly backup](#the-nightly-backup)), and checks each week that the newest restores
-([The weekly restore check](#the-weekly-restore-check)); the rest comes with later slices, and its other
-commands (`upgrade`, `restore`, and so on) say so.
+([The weekly restore check](#the-weekly-restore-check)). A restore so far shows its plan alone,
+reading the share without the backup service ([Planning a restore](#planning-a-restore)); the rest
+comes with later slices, and its other commands (`upgrade`, `rollback`, and so on) say so.
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
@@ -399,6 +400,9 @@ secret.
 | `BACKUP_KEEP_WEEKLY` | With a share: the same for the latest weeks (ISO weeks, Monday to Sunday), 0 to 520 | `8` |
 | `BACKUP_KEEP_MONTHLY` | With a share: the same for the latest months, 0 to 240 | `12` |
 | `BACKUP_KEEP_UPGRADE_DAYS` | With a share: for how many days an attended prune keeps every upgrade's restore point, whatever else it removes, 0 to 3650 | `365` |
+| `RESTORE_SHARE` | A restore only: the SMB 3 share the backups are on ([Planning a restore](#planning-a-restore)). In place, the instance's own, which it may repeat but never change | asked; in place, the recorded one |
+| `RESTORE_SHARE_CREDENTIALS` | A restore only: the path of a file holding an account on that share, in `BACKUP_SHARE_CREDENTIALS`'s form, root's alone: the storage's read-only account where it has one | asked; in place, the instance's own copy |
+| `RESTORE_COMPUTER` | A restore only: the name the backups were made under (the backed-up installation's `BACKUP_COMPUTER`). In place, the instance's own | asked; in place, the recorded one |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -1149,6 +1153,44 @@ are verified at a restore and in drills.
 ```sh
 systemctl list-timers 'ekklesia-*-anchors.timer'          # when the next copy is tried
 sudo deploy/ekklesia-install maintenance anchors --instance main   # copy now, if the file changed
+```
+
+#### Planning a restore
+
+A restore rebuilds an installation from a complete backup run, isolated, and lets it out of isolation
+only once its audit history agrees with the off-host anchors (ADR 0102 §15). Its first part is its
+plan: `restore --plan` reads the backup share **without the backup service or the host that made the
+backups**, chooses the run, and says what a restore would take. It changes nothing on the share or in
+any installation; a restore itself comes with later slices, and without `--plan` the command says so.
+
+- **Three modes.** `proof` (another machine, the original still live) and `takeover` (another
+  machine, once the old host is fenced) restore onto a host where the instance does not exist: no
+  directory and no Docker container, volume or network of it. `in-place` (an upgrade's rollback)
+  restores the instance onto itself, from its own share, a run of its own installation.
+- **Attended.** At a terminal, under the instance's lock, it asks for R and R′, typed from recovery
+  record 1 ([Recovery keys and records](#recovery-keys-and-records)). Each reaches restic's standard
+  input alone, never an argument, the environment, a file or the output.
+- **The share, read-only.** The restore mounts `RESTORE_SHARE` itself, read-only, over SMB 3 with
+  encryption required (`seal`), at `<STATE_ROOT>/.restore/<instance>`, and unmounts it when it ends,
+  whatever its result; a mount an interrupted restore left is unmounted first. Nothing is mounted over
+  files or another mount. restic, from the pinned image, reads each repository's directory there,
+  read-only, with no network, lock or cache.
+- **The run.** The newest complete run of `RESTORE_COMPUTER`, or the one `--run` names. Complete, as
+  the prune judges it ([Pruning](#pruning)): its manifest, exactly as a
+  backup writes one, naming the run's own database and files snapshots; then the files snapshot
+  holding as many files as the manifest counted, and the dump read to its end, with as many entries in
+  `pg_restore --list` as the manifest counted. A newer run that is not complete is passed over, and
+  the plan says why; a run `--run` names that is not complete is refused. restic's listings and each
+  manifest are decoded and checked whole by `deploy/scripts/backup-runs.mjs`, in the Node image
+  `deploy/Dockerfile` pins, with no network: a listing that is not whole stops the plan.
+- **The anchors.** With R′: how many copies the anchors repository holds, when the newest was made,
+  and whether a quiesced run's own copy is among them. With none, a restore would stop at its anchors
+  step. What the copies' checkpoints say is read later, by the platform's own reader, when a restore
+  checks the audit history against them.
+
+```sh
+sudo deploy/ekklesia-install restore --mode proof --answers restore.env --plan
+sudo deploy/ekklesia-install restore --mode in-place --answers answers.env --plan --run 20261207T023005Z-1a2b3c4d
 ```
 
 #### Internal certificates
