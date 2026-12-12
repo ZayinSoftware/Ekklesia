@@ -1,0 +1,363 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { exportStorage, type StorageReader } from "../src/backup/storage-export.js";
+import {
+  importStorage,
+  StorageImportError,
+  type StorageWriter,
+} from "../src/backup/storage-import.js";
+import { CREDENTIALS_FILE_VARIABLE, main } from "../src/cli/storage-import.js";
+
+/**
+ * A restore's import of object storage (ADR 0102 §15, step 5): what the backup's export wrote, put
+ * back whole or not at all, never over anything, and read back exactly. That it works against the
+ * pinned object storage image, through the export's real reader and the import's real writer, is
+ * `backup-storage-roundtrip.integration.ts`.
+ */
+
+const scratch: string[] = [];
+afterAll(async () => {
+  await Promise.all(scratch.map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+async function emptyDirectory(): Promise<string> {
+  const directory = await mkdtemp(path.join(tmpdir(), "ekklesia-storage-import-"));
+  scratch.push(directory);
+  return directory;
+}
+
+interface FakeObject {
+  readonly body: string;
+  readonly contentType?: string;
+  readonly metadata?: Record<string, string>;
+}
+
+const PREFIX = "ekklesia";
+const ASSETS = "ekklesia-announcements--assets-3f0c1d9a6b21";
+const EMPTY = "ekklesia-empty--bucket-000000000000";
+
+const SOURCE: Record<string, Record<string, FakeObject>> = {
+  [ASSETS]: {
+    "a/one.png": { body: "first image", contentType: "image/png" },
+    "c/a key, not a path": { body: "a key that is not a path" },
+    "b/two": { body: "", metadata: { note: "kept" } },
+  },
+  [EMPTY]: {},
+};
+
+function reader(buckets: Record<string, Record<string, FakeObject>>): StorageReader {
+  return {
+    async listBuckets() {
+      return Object.keys(buckets);
+    },
+    async listObjects(bucket) {
+      return { objects: Object.keys(buckets[bucket] ?? {}).map((key) => ({ key })) };
+    },
+    async getObject(bucket, key) {
+      const object = buckets[bucket]?.[key] as FakeObject;
+      const bytes = new TextEncoder().encode(object.body);
+      return {
+        body: (async function* () {
+          yield bytes;
+        })(),
+        contentType: object.contentType,
+        metadata: object.metadata,
+      };
+    },
+  };
+}
+
+/** What the source's export wrote, as a restore finds it. */
+async function exported(
+  buckets: Record<string, Record<string, FakeObject>> = SOURCE,
+): Promise<string> {
+  const directory = await emptyDirectory();
+  await exportStorage(reader(buckets), PREFIX, directory);
+  return directory;
+}
+
+interface Stored {
+  body: string;
+  etag: string;
+  contentType?: string | undefined;
+  metadata?: Record<string, string> | undefined;
+}
+
+const md5Hex = (value: string | Buffer) => createHash("md5").update(value).digest("hex");
+
+/**
+ * Object storage in memory, two objects a page. Like the real server, it refuses a body whose MD5 is
+ * not the Content-MD5 sent with it, and reports a single put's ETag as its MD5, quoted.
+ */
+function fakeStorage(initial: Record<string, Record<string, string>> = {}) {
+  const buckets = new Map<string, Map<string, Stored>>();
+  for (const [bucket, objects] of Object.entries(initial)) {
+    buckets.set(
+      bucket,
+      new Map(
+        Object.entries(objects).map(([key, body]) => [key, { body, etag: `"${md5Hex(body)}"` }]),
+      ),
+    );
+  }
+  const calls: string[] = [];
+  const writer: StorageWriter & { failPutAfter?: number | undefined; dropPuts?: boolean } = {
+    async listBuckets() {
+      calls.push("listBuckets");
+      return [...buckets.keys()];
+    },
+    async listObjects(bucket, continuation) {
+      calls.push(`listObjects ${bucket}`);
+      const keys = [...(buckets.get(bucket)?.keys() ?? [])].sort();
+      const start = continuation === undefined ? 0 : Number(continuation);
+      const objects = keys.slice(start, start + 2).map((key) => {
+        const stored = buckets.get(bucket)?.get(key) as Stored;
+        return { key, size: Buffer.byteLength(stored.body), etag: stored.etag };
+      });
+      return start + 2 < keys.length ? { objects, next: String(start + 2) } : { objects };
+    },
+    async ensureBucket(bucket) {
+      calls.push(`ensureBucket ${bucket}`);
+      if (!buckets.has(bucket)) {
+        buckets.set(bucket, new Map());
+      }
+    },
+    async putObject(bucket, key, object) {
+      calls.push(`putObject ${bucket} ${key}`);
+      if (writer.failPutAfter !== undefined && writer.failPutAfter-- <= 0) {
+        throw new Error("connection reset by arn:secret-detail");
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of object.body) {
+        chunks.push(chunk as Buffer);
+      }
+      const body = Buffer.concat(chunks);
+      if (Buffer.from(object.md5, "base64").toString("hex") !== md5Hex(body)) {
+        throw new Error("BadDigest");
+      }
+      expect(body.byteLength).toBe(object.size);
+      if (writer.dropPuts) {
+        return;
+      }
+      buckets.get(bucket)?.set(key, {
+        body: body.toString(),
+        etag: `"${md5Hex(body)}"`,
+        contentType: object.contentType,
+        metadata: object.metadata === undefined ? undefined : { ...object.metadata },
+      });
+    },
+  };
+  return { buckets, calls, writer };
+}
+
+const writes = (calls: readonly string[]) =>
+  calls.filter((call) => call.startsWith("putObject") || call.startsWith("ensureBucket"));
+
+describe("importStorage", () => {
+  it("puts back every bucket and object the export holds, with its type and metadata, and reads them back", async () => {
+    const directory = await exported();
+    const storage = fakeStorage({ "another-app-bucket": { secret: "never touched" } });
+    const summary = await importStorage(storage.writer, PREFIX, directory);
+    expect(summary).toEqual({ buckets: 2, objects: 3, bytes: 35, alreadyPresent: 0 });
+    expect(storage.buckets.get(EMPTY)?.size).toBe(0);
+    const assets = storage.buckets.get(ASSETS);
+    expect(assets?.get("a/one.png")).toMatchObject({
+      body: "first image",
+      contentType: "image/png",
+    });
+    // A key is a key: it never became a path, on the way out or back.
+    expect(assets?.get("c/a key, not a path")?.body).toBe("a key that is not a path");
+    expect(assets?.get("b/two")).toMatchObject({ body: "", metadata: { note: "kept" } });
+    // Nothing outside the prefix is listed or written.
+    expect(storage.calls.filter((call) => call.includes("another-app"))).toEqual([]);
+    expect(storage.buckets.get("another-app-bucket")?.get("secret")?.body).toBe("never touched");
+  });
+
+  it("writes nothing unless every object is the one the backup recorded", async () => {
+    const changes: readonly [string, (directory: string) => Promise<void>][] = [
+      ["changed bytes", (d) => writeFile(path.join(d, "objects", "00000002"), "FIRST IMAGE")],
+      ["a missing file", (d) => unlink(path.join(d, "objects", "00000003"))],
+      [
+        "a link in place of a file",
+        async (d) => {
+          await unlink(path.join(d, "objects", "00000001"));
+          await symlink("/etc/hostname", path.join(d, "objects", "00000001"));
+        },
+      ],
+    ];
+    for (const [label, change] of changes) {
+      const directory = await exported();
+      await change(directory);
+      const storage = fakeStorage();
+      await expect(importStorage(storage.writer, PREFIX, directory), label).rejects.toThrow(
+        /nothing was imported/u,
+      );
+      expect(writes(storage.calls), label).toEqual([]);
+    }
+  });
+
+  it("refuses an index it cannot trust, before reading anything from object storage", async () => {
+    const cases: readonly [string, string, string, RegExp][] = [
+      ["buckets.json", '["other-app-bucket"]\n', "", /outside this installation's bucket prefix/u],
+      ["buckets.json", `["${ASSETS}","${ASSETS}"]\n`, "", /names a bucket twice/u],
+      ["buckets.json", "{}\n", "", /bucket list could not be read/u],
+      [
+        "objects.jsonl",
+        "",
+        `{"bucket":"${EMPTY}-x","key":"k","file":"objects/00000001","size":0,"sha256":"${"0".repeat(64)}"}\n`,
+        /object list could not be read/u,
+      ],
+      [
+        "objects.jsonl",
+        "",
+        `{"bucket":"${ASSETS}","key":"k","file":"../../etc/hostname","size":0,"sha256":"${"0".repeat(64)}"}\n`,
+        /object list could not be read/u,
+      ],
+      [
+        "objects.jsonl",
+        "",
+        `{"bucket":"${ASSETS}","key":"../${EMPTY}/k","file":"objects/00000001","size":0,"sha256":"${"0".repeat(64)}"}\n`,
+        /could resolve outside its bucket; nothing was imported/u,
+      ],
+    ];
+    for (const [file, buckets, objects, expected] of cases) {
+      const directory = await exported();
+      await writeFile(path.join(directory, file), file === "buckets.json" ? buckets : objects);
+      const storage = fakeStorage();
+      await expect(importStorage(storage.writer, PREFIX, directory), file).rejects.toThrow(
+        expected,
+      );
+      expect(storage.calls, file).toEqual([]);
+    }
+    const twice = await exported();
+    const line = `{"bucket":"${ASSETS}","key":"k","file":"objects/00000001","size":24,"sha256":"${createHash("sha256").update("a key that is not a path").digest("hex")}"}\n`;
+    await writeFile(path.join(twice, "objects.jsonl"), line + line);
+    await expect(importStorage(fakeStorage().writer, PREFIX, twice)).rejects.toThrow(
+      /names an object or a file twice/u,
+    );
+    await expect(importStorage(fakeStorage().writer, "Not Valid", twice)).rejects.toThrow(
+      StorageImportError,
+    );
+  });
+
+  it("never writes over anything already under the prefix that the backup does not hold exactly", async () => {
+    const cases: readonly [string, Record<string, Record<string, string>>][] = [
+      ["another bucket", { "ekklesia-other--bucket-111111111111": {} }],
+      ["another object", { [ASSETS]: { "c/three": "not in the backup" } }],
+      ["the same key with other bytes", { [ASSETS]: { "a/one.png": "a newer image" } }],
+    ];
+    for (const [label, initial] of cases) {
+      const directory = await exported();
+      const storage = fakeStorage(initial);
+      await expect(importStorage(storage.writer, PREFIX, directory), label).rejects.toThrow(
+        /already holds .* the backup does not; nothing was imported/u,
+      );
+      expect(writes(storage.calls), label).toEqual([]);
+    }
+  });
+
+  it("finishes an import that was interrupted, leaving what it already put", async () => {
+    const directory = await exported();
+    const storage = fakeStorage();
+    storage.writer.failPutAfter = 1;
+    await expect(importStorage(storage.writer, PREFIX, directory)).rejects.toThrow(
+      "connection reset",
+    );
+    expect(storage.buckets.get(ASSETS)?.size).toBe(1);
+    storage.writer.failPutAfter = undefined;
+    storage.calls.length = 0;
+    expect(await importStorage(storage.writer, PREFIX, directory)).toEqual({
+      buckets: 2,
+      objects: 3,
+      bytes: 35,
+      alreadyPresent: 1,
+    });
+    expect(storage.calls.filter((call) => call.startsWith("putObject"))).toHaveLength(2);
+    expect(storage.buckets.get(ASSETS)?.size).toBe(3);
+  });
+
+  it("fails when object storage does not hold exactly the backup's objects afterwards", async () => {
+    const directory = await exported();
+    const storage = fakeStorage();
+    storage.writer.dropPuts = true;
+    await expect(importStorage(storage.writer, PREFIX, directory)).rejects.toThrow(
+      "Object storage does not hold exactly the backup's objects after the import.",
+    );
+  });
+
+  it("imports an export with no object at all", async () => {
+    const directory = await exported({ [EMPTY]: {} });
+    const storage = fakeStorage();
+    expect(await importStorage(storage.writer, PREFIX, directory)).toEqual({
+      buckets: 1,
+      objects: 0,
+      bytes: 0,
+      alreadyPresent: 0,
+    });
+    expect([...storage.buckets.keys()]).toEqual([EMPTY]);
+  });
+});
+
+describe("the storage-import command", () => {
+  it("takes --from once and nothing else", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      for (const argv of [[], ["--from"], ["--from", "a", "--from", "b"], ["--to", "a"]]) {
+        expect(await main(argv, {})).toBe(64);
+      }
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("reads the installation's credentials from their file alone, and names no secret, endpoint or path when it fails", {
+    timeout: 30_000,
+  }, async () => {
+    const directory = await exported();
+    const before = (await readdir(directory)).sort();
+    const messages: string[] = [];
+    const error = vi
+      .spyOn(console, "error")
+      .mockImplementation((message: unknown) => messages.push(String(message)));
+    try {
+      expect(await main(["--from", directory], {})).toBe(1);
+      expect(messages.at(-1)).toBe(`${CREDENTIALS_FILE_VARIABLE} is not set.`);
+
+      const credentials = path.join(directory, "..", `${path.basename(directory)}.credentials`);
+      scratch.push(credentials);
+      await writeFile(credentials, "only-one-line\n", { mode: 0o600 });
+      expect(await main(["--from", directory], { [CREDENTIALS_FILE_VARIABLE]: credentials })).toBe(
+        1,
+      );
+      expect(messages.at(-1)).toContain("must hold its access key and secret key, one a line");
+
+      await writeFile(credentials, "apiaccesskey\napi-secret-value\n", { mode: 0o600 });
+      expect(
+        await main(["--from", directory], {
+          [CREDENTIALS_FILE_VARIABLE]: credentials,
+          S3_ENDPOINT: "http://object-storage:8333",
+        }),
+      ).toBe(1);
+      expect(
+        await main(["--from", directory], {
+          [CREDENTIALS_FILE_VARIABLE]: credentials,
+          S3_ENDPOINT: "https://127.0.0.1:9",
+          S3_BUCKET_PREFIX: PREFIX,
+        }),
+      ).toBe(1);
+      expect(messages.at(-1)).toBe(
+        "Object storage could not be written for the restore; nothing in it was overwritten or removed.",
+      );
+      for (const message of messages) {
+        expect(message).not.toMatch(/api-secret-value|apiaccesskey|127\.0\.0\.1|object-storage:/u);
+        expect(message).not.toContain(directory);
+      }
+      // The export is only read.
+      expect((await readdir(directory)).sort()).toEqual(before);
+    } finally {
+      error.mockRestore();
+    }
+  });
+});

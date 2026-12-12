@@ -57,6 +57,7 @@ export default defineConfig({
       "core/tests/mail-transitions.integration.ts",
       "core/tests/module-storage.integration.ts",
       "core/tests/module-storage-traversal.integration.ts",
+      "core/tests/backup-storage-roundtrip.integration.ts",
       "core/tests/module-delivery.integration.ts",
       "core/tests/module-database-abi.integration.ts",
       "core/tests/identity-transaction-adapter.integration.ts",
