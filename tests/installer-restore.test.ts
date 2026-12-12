@@ -875,6 +875,33 @@ describe("restore --plan: the mount", () => {
     await unmounted(host.installation);
   });
 
+  it("never takes a mount table it cannot read for nothing mounted", async () => {
+    // Before it mounts: what is at the mount point is not known, so nothing is mounted.
+    let host = await prepared([{ run: OLDER }]);
+    let result = await restore(host, { settings: 'mountinfo_file="$WORK/no-mountinfo"' });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `the kernel's mount table could not be read, so what is mounted at ${host.installation.work}/state-root/.restore/restored is not known; nothing was mounted, and nothing was read.`,
+    );
+    expect(await host.installation.read("mount-calls")).toBeUndefined();
+    expect((await host.installation.read("terminal")) ?? "").toBe("");
+
+    // At the end, once it has mounted: its own mount is still unmounted, but with the table unread
+    // that is not confirmed, so the restore fails and says what to check.
+    host = await prepared([{ run: OLDER }]);
+    result = await restore(host, {
+      settings:
+        'eval "mounting_$(declare -f restore_mount)"; restore_mount() { mounting_restore_mount; mountinfo_file="$WORK/no-mountinfo"; }',
+    });
+    const point = `${host.installation.work}/state-root/.restore/restored`;
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`Restore plan: run ${OLDER}`);
+    expect(result.output).toContain(
+      `the kernel's mount table could not be read, so whether the backup share is still mounted at ${point} is not known: check it (findmnt ${point}), and unmount it if it is (umount ${point}).`,
+    );
+    expect(await host.installation.lines("umount-calls")).toEqual([`-- ${point}`]);
+  });
+
   it("says so when the share cannot be unmounted at the end", async () => {
     const host = await prepared([{ run: OLDER }]);
     const result = await restore(host, { settings: "export UMOUNT_FAIL=1" });

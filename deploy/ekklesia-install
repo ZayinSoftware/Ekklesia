@@ -12548,21 +12548,36 @@ restore_target_check() {
 }
 
 # restore_mount_line: what is mounted at the restore's mount point now (the last mount there), as the
-# kernel reports it: `<mount options> <fstype> <source> <super options>`, or nothing.
+# kernel reports it: `<mount options> <fstype> <source> <super options>`, or nothing when nothing is.
+# Fails when the kernel's mount table cannot be read: that is never taken for nothing mounted.
 restore_mount_line() {
   POINT="$(restore_mount_point)" awk '
     $5 == ENVIRON["POINT"] {
       for (i = 7; i <= NF; i++) if ($i == "-") break
       line = $6 " " $(i + 1) " " $(i + 2) " " $(i + 3)
     }
-    END { print line }' "$mountinfo_file" 2>/dev/null || true
+    END { print line }' "$mountinfo_file" 2>/dev/null
+}
+
+# restore_confirm_unmounted <point>: whether the mount table, read, shows nothing mounted at the
+# point; otherwise it says what is not known or not done, and returns 1.
+restore_confirm_unmounted() {
+  local line
+  line="$(restore_mount_line)" || {
+    note "the kernel's mount table could not be read, so whether the backup share is still mounted at $1 is not known: check it (findmnt $1), and unmount it if it is (umount $1)."
+    return 1
+  }
+  [[ -z "$line" ]] || {
+    note "the backup share could not be unmounted from $1: unmount it (umount $1)."
+    return 1
+  }
 }
 
 # restore_mount_state: `none`; `ours`, the share read-only over SMB 3 with `seal`, as the restore
-# mounts it; or `other`, anything else.
+# mounts it; or `other`, anything else. Fails, printing nothing, when the mount table cannot be read.
 restore_mount_state() {
   local found mount_options fstype source options
-  found="$(restore_mount_line)"
+  found="$(restore_mount_line)" || return 1
   if [[ -z "$found" ]]; then
     printf 'none'
     return 0
@@ -12580,14 +12595,16 @@ restore_mount_state() {
 # it, and nothing else), unmounted from the restore's mount point, and the empty mount point removed.
 # Returns 1, saying so, when it could not be. A restore's own mount is restore_release's.
 restore_unmount() {
-  local point
+  local point state
   point="$(restore_mount_point)"
-  case "$(restore_mount_state)" in
+  state="$(restore_mount_state)" || {
+    note "the kernel's mount table could not be read, so what is mounted at ${point} is not known; nothing was unmounted."
+    return 1
+  }
+  case "$state" in
   ours)
-    timeout "$BACKUP_MOUNT_SECONDS" umount -- "$point" >/dev/null 2>&1 && [[ -z "$(restore_mount_line)" ]] || {
-      note "the backup share could not be unmounted from ${point}: unmount it (umount ${point})."
-      return 1
-    }
+    timeout "$BACKUP_MOUNT_SECONDS" umount -- "$point" >/dev/null 2>&1 || true
+    restore_confirm_unmounted "$point" || return 1
     ;;
   other)
     note "something the restore did not mount is mounted at ${point}; it was left as it is."
@@ -12601,18 +12618,17 @@ restore_unmount() {
 # restore_release: the mount this run made (restore_mount_owned), unmounted, and the empty mount point
 # removed; nothing when this run mounted nothing. Nothing was mounted at the point when it mounted the
 # share, and it holds the instance's lock, so what is mounted there is its own, refused or not; a mount
-# that was there before it never is. Returns 1, saying so, when its mount could not be unmounted. Run
-# at the end of a restore, and at its exit, whatever stops it.
+# that was there before it never is. It is unmounted unless the mount table shows nothing there, and
+# released only once the table, read again, shows nothing; otherwise it says so and returns 1. Run at
+# the end of a restore, and at its exit, whatever stops it.
 restore_release() {
-  local point
+  local point line
   ((restore_mount_owned)) || return 0
   point="$(restore_mount_point)"
-  if [[ -n "$(restore_mount_line)" ]]; then
-    timeout "$BACKUP_MOUNT_SECONDS" umount -- "$point" >/dev/null 2>&1 && [[ -z "$(restore_mount_line)" ]] || {
-      note "the backup share could not be unmounted from ${point}: unmount it (umount ${point})."
-      return 1
-    }
+  if ! line="$(restore_mount_line)" || [[ -n "$line" ]]; then
+    timeout "$BACKUP_MOUNT_SECONDS" umount -- "$point" >/dev/null 2>&1 || true
   fi
+  restore_confirm_unmounted "$point" || return 1
   restore_mount_owned=0
   [[ ! -d "$point" || -L "$point" ]] || rmdir -- "$point" 2>/dev/null || true
   rmdir -- "${state_root}/.restore" 2>/dev/null || true
@@ -12623,7 +12639,7 @@ restore_release() {
 # files, or over another mount; a read-only mount of the share an interrupted restore left is
 # unmounted first.
 restore_mount() {
-  local point path
+  local point path state
   point="$(restore_mount_point)"
   [[ "$(realpath -m -- "$point")" == "$point" ]] ||
     die "${point}: its path goes through a symbolic link or is not normalized; the backup share is mounted only where the installer names it directly. Nothing was read."
@@ -12631,7 +12647,9 @@ restore_mount() {
     [[ ! -L "$path" && (! -e "$path" || -d "$path") ]] ||
       die "${path} is not a directory; the backup share is never mounted there. Nothing was read."
   done
-  case "$(restore_mount_state)" in
+  state="$(restore_mount_state)" ||
+    die "the kernel's mount table could not be read, so what is mounted at ${point} is not known; nothing was mounted, and nothing was read."
+  case "$state" in
   ours)
     say "The share is still mounted, read-only, at ${point} by a restore that was interrupted; it is unmounted first."
     restore_unmount || exit 1
@@ -12650,7 +12668,9 @@ restore_mount() {
     -- "${answers[RESTORE_SHARE]}" "$point" >/dev/null 2>&1; then
     die "the backup share could not be mounted read-only. Check RESTORE_SHARE, the account in RESTORE_SHARE_CREDENTIALS, and that the server offers SMB 3 with encryption. Nothing was read."
   fi
-  [[ "$(restore_mount_state)" == ours ]] ||
+  state="$(restore_mount_state)" ||
+    die "the kernel's mount table could not be read once the share was mounted, so the mount could not be checked, and it was refused. Nothing was read."
+  [[ "$state" == ours ]] ||
     die "the backup share was not mounted read-only with SMB 3 encryption required by the client, so it was refused. Nothing was read."
 }
 
