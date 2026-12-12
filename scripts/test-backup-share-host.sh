@@ -1139,7 +1139,7 @@ grep -q "Type R′, the anchors repository's recovery key, from recovery record 
 pass "with the backup service stopped, a restore's plan reads the share directly, takes the newest complete run, says why the newer ones are not, and unmounts the share"
 
 output="$(plan --run "$broken")" && fail "a plan of an incomplete run succeeded."
-[[ "$output" == *"run ${broken} is not a restore source: the files snapshot its manifest names (00000000) is missing."* ]] ||
+[[ "$output" == *"run ${broken} is not a restore source: its manifest does not name this run's own snapshots. Nothing was changed."* ]] ||
   fail "a plan of an incomplete run was refused for another reason: ${output}"
 printf '%s\n' "${values[1]}" "${values[1]}" >"$work/restore-typed"
 output="$(plan)" && fail "a plan with R′ in place of R succeeded."
