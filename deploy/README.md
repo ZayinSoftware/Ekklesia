@@ -1005,10 +1005,11 @@ Each week, at `BACKUP_CHECK` (`sun 04:30` unless you give another), the timer's 
 **restore check** (ADR 0102 §11). It proves that the newest backup restores into the schema this
 installation runs, not only that its bytes are whole, which `restic check` proves after every run:
 
-1. **The newest complete run:** the newest manifest this computer wrote, and the database and files
-   snapshots it names, which must all be in the data repository. If any is missing the check fails;
-   an older run is never checked in its place. It is read with the unattended key, never the recovery
-   key.
+1. **The newest complete run:** the newest run this computer wrote a manifest for, judged as the
+   prune judges runs ([Pruning](#pruning)): restic's listing and that manifest, each decoded and
+   checked whole, the manifest exactly as a backup writes one and naming the run's own database and
+   files snapshots. If the run is not complete the check fails; an older run is never checked in its
+   place. It is read with the unattended key, never the recovery key.
 2. **A disposable PostgreSQL** of its own: a Compose project, `<project>_check`, made from the
    installation's own Compose file, with its own internal network and its own data in
    `<STATE_ROOT>/<instance>/backup-check/<check>/`, in the instance's data directory, as backup
@@ -1030,9 +1031,11 @@ installation runs, not only that its bytes are whole, which `restic check` prove
    tail* (links after the newest copy): each passes. Anything else is a **stop**, and the check fails
    with the comparison's reasons: an anchor that disagrees at or before the run's head, a signature
    that fails, an anchor of another installation or signed by no trusted key, or a chain that does not
-   recompute. Before the anchors repository holds a copy there is nothing to compare (Doctor's
-   `audit.anchors` says so), and the check says that. Each copy is a restic process of its own, so the
-   weekly check reads these two; a restore reads every one.
+   recompute. The anchors repository's listing is decoded and checked whole: one that is not fails
+   the check. Only when it holds no copy yet, and the run took none with it, is there nothing to
+   compare (Doctor's `audit.anchors` says so), and the check says that; a copy the run names must be
+   there and be read, or the check fails. Each copy is a restic process of its own, so the weekly
+   check reads these two; a restore reads every one.
 
 The disposable PostgreSQL and its data are removed when the check ends, whatever its result, and the
 check then makes sure they are gone. A check whose disposable PostgreSQL or data is still there
