@@ -5,12 +5,14 @@ import { parse } from "yaml";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
- * CI runs `verify` first, alone in its workflow, and every other job after it (issue #180): while
- * `verify`'s unit suites ran beside the image builds and browser smokes, the runner's CPUs saturated
- * and correct tests timed out. Behind `verify` the jobs are independent of each other, so this holds
- * every other dependency to the genuine ones (a job that consumes another's artifact, and the
+ * CI starts every job at once, `verify` among them. `verify` used to run first and alone (issue #180
+ * of the previous tracker): every job then shared one self-hosted machine, and while `verify`'s unit
+ * suites ran beside the image builds and browser smokes its CPUs saturated and correct tests timed
+ * out. Each job now has a GitHub-hosted runner of its own, a fresh virtual machine, and waiting for
+ * `verify` only added its 7 to 12 minutes to every run. The jobs are independent of each other, so
+ * this holds every dependency to the genuine ones (a job that consumes another's artifact, and the
  * required check that judges the installer suite's parts), every job that consumes something to the
- * job that produces it, and the whole graph free of cycles.
+ * job that produces it, every job to a hosted runner, and the whole graph free of cycles.
  */
 
 interface Step {
@@ -20,6 +22,7 @@ interface Step {
   env?: Record<string, string>;
 }
 interface Job {
+  "runs-on"?: string;
   needs?: string | string[];
   outputs?: Record<string, string>;
   steps: Step[];
@@ -47,17 +50,23 @@ function ancestorsOf(
   return found;
 }
 
-describe("CI runs verify first, then the rest in parallel", () => {
-  it("starts verify on its own: it waits for nothing", async () => {
+describe("CI starts every job at once", () => {
+  it("starts verify at once: it waits for nothing", async () => {
     expect(needsOf((await jobs()).verify as Job)).toEqual([]);
   });
 
-  it("makes every other job wait for verify, directly or through the job it consumes", async () => {
+  it("makes no job wait for verify, directly or through another job", async () => {
     const all = await jobs();
     for (const id of Object.keys(all)) {
-      if (id !== "verify") {
-        expect([...ancestorsOf(all, id)], id).toContain("verify");
-      }
+      expect([...ancestorsOf(all, id)], id).not.toContain("verify");
+    }
+  });
+
+  it("runs every job on a GitHub-hosted runner of its own, which no other job shares", async () => {
+    // What lets `verify` run beside the Docker-heavy jobs: a self-hosted runner shared by several
+    // jobs is what saturated its CPUs.
+    for (const [id, job] of Object.entries(await jobs())) {
+      expect(job["runs-on"], id).toBe("ubuntu-24.04");
     }
   });
 
@@ -71,10 +80,10 @@ describe("CI runs verify first, then the rest in parallel", () => {
     }
   });
 
-  it("keeps every other dependency genuine: an artifact consumer, and the installer's judge", async () => {
+  it("keeps every dependency genuine: an artifact consumer, and the installer's judge", async () => {
     const dependencies = Object.fromEntries(
       Object.entries(await jobs())
-        .map(([id, job]) => [id, needsOf(job).filter((parent) => parent !== "verify")] as const)
+        .map(([id, job]) => [id, needsOf(job)] as const)
         .filter(([, parents]) => parents.length > 0),
     );
     expect(dependencies).toEqual({
