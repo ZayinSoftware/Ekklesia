@@ -76,13 +76,21 @@ it. The contract for that declaration is left to the implementation, through Cor
 - **Until that two-person authorization exists, nothing can be lowered.** Every setting stays at its
   default. Nothing in this ADR allows one person to lower a protection in the meantime.
 - **Raising a protection** takes one person with that authority, and takes effect at once.
-- **A lowering may end by itself** at a time set when it is requested. The protection then returns
-  with no one needing to act. Restoring it sooner is a raise.
+- **A lowering may have an end time**, set when it is requested and approved. At that time the
+  authorization stops counting, whatever else is happening: enforcement returns to the protective
+  rule, or, where a module cannot apply that rule, the operation the lowering allowed is refused.
+  Nothing extends a lowering past its approved end, an audit outage included. Restoring it sooner is
+  a raise.
 
 ### 3. No change is silent
 
 - Every request, approval, refusal, change, expiry, and restoration is a security audit record under
-  0080. If the record cannot be written, the change is refused.
+  0080.
+- **A lowering never happens unrecorded.** If the record of a request, an approval, or a lowering
+  taking effect cannot be written, that step is refused.
+- **A return to protection never waits for the record.** A raise, and the end of a lowering at its
+  approved time, take effect even when the audit cannot be written. Their records are written as soon
+  as they can be, dated when the change happened, as 0078 §5a dates an expiry it notices later.
 - A lowering is announced when it is requested and again when it takes effect, to the church's
   safeguarding team and its governance keyholders.
 - Settings → Safeguarding shows every change on a timeline: what changed, who requested it, who
