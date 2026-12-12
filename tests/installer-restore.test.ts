@@ -39,6 +39,15 @@ interface RunFixture {
   brokenDump?: boolean;
   /** A quiesced run's anchors copy. */
   anchors?: { through: string; snapshot: string };
+  /** A quiesced run's manifest as #143 wrote one, before S7: no anchors field. */
+  beforeAnchors?: boolean;
+  /** The manifest's bytes, in place of the run's own; or none restic can read. */
+  manifestBytes?: string;
+  unreadableManifest?: boolean;
+  /** Tagged as a backup before #143 tagged its parts: run and part alone, no kind. */
+  untagged?: boolean;
+  /** The files snapshot's listing is another snapshot's. */
+  foreignListing?: boolean;
 }
 
 function runId(at: string, suffix: string): string {
@@ -56,9 +65,11 @@ function manifest(fixture: RunFixture): string {
   const anchors =
     kind === "quiesced"
       ? `"auditCheckpoints":"sha256:${"c".repeat(64)}",${
-          fixture.anchors === undefined
-            ? '"anchors":null,'
-            : `"anchors":{"through":"${fixture.anchors.through}","snapshot":"${fixture.anchors.snapshot}"},`
+          fixture.beforeAnchors === true
+            ? ""
+            : fixture.anchors === undefined
+              ? '"anchors":null,'
+              : `"anchors":{"through":"${fixture.anchors.through}","snapshot":"${fixture.anchors.snapshot}"},`
         }`
       : "";
   return (
@@ -113,6 +124,14 @@ const STUBS = [
   '    "dump "*) set -- $command; cat "$WORK/fixture/$2$3" ;;',
   '    *) unexpected "$command"; return 9 ;;',
   "    esac",
+  // backup-runs.mjs, in the Node image deploy/Dockerfile pins: no network, read-only, unprivileged,
+  // the script alone mounted; the script itself runs here.
+  '  elif [[ "$args" == *" --entrypoint node node:"* ]]; then',
+  '    local pattern="^run --rm -i --pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges --init --user 65534:65534 --memory 512m --label [^ ]+=[a-z]+ --volume ([^ ]+)/backup-runs[.]mjs:/check/backup-runs[.]mjs:ro --entrypoint node (node:[^ ]+@sha256:[0-9a-f]{64}) /check/backup-runs[.]mjs (snapshots|describe|anchors|files) [^ ]+$"',
+  '    [[ "$args" =~ $pattern && "${BASH_REMATCH[1]}" == "$scripts_directory" && "${BASH_REMATCH[2]}" == "$(pinned_node_image)" ]] ||',
+  '      { unexpected "$args"; return 9; }',
+  '    [[ "${BACKUP_RUNS_DOWN-}" != "${BASH_REMATCH[3]}" ]] || return 125',
+  '    node "$checkout/deploy/scripts/backup-runs.mjs" "${@: -2}"',
   '  elif [[ "$args" == *" postgres:"* ]]; then',
   '    [[ "$args" == "run --rm -i --pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges --init "*" --entrypoint sh postgres:"*" -c pg_restore --list && cat >/dev/null" ]] ||',
   '      { unexpected "$args"; return 9; }',
@@ -170,15 +189,23 @@ async function prepared(
       const id = snapshotId(run.run, part);
       snapshots.push({
         id,
-        tags: [
-          `ekklesia-run=${run.run}`,
-          `ekklesia-kind=${run.kind ?? "online"}`,
-          `ekklesia-part=${part}`,
-        ],
+        tags:
+          run.untagged === true
+            ? [`ekklesia-run=${run.run}`, `ekklesia-part=${part}`]
+            : [
+                `ekklesia-run=${run.run}`,
+                `ekklesia-kind=${run.kind ?? "online"}`,
+                `ekklesia-part=${part}`,
+              ],
       });
       await mkdir(path.join(fixture, id), { recursive: true });
       if (part === "manifest") {
-        await writeFile(path.join(fixture, id, "manifest.json"), manifest(run));
+        if (run.unreadableManifest !== true) {
+          await writeFile(
+            path.join(fixture, id, "manifest.json"),
+            run.manifestBytes ?? manifest(run),
+          );
+        }
       } else if (part === "database") {
         const entries = run.holdsEntries ?? run.entries ?? 12;
         const lines = [";", "; Archive created at 2026-12-07 02:30:06 UTC", ";"];
@@ -192,7 +219,7 @@ async function prepared(
         const lines = [
           JSON.stringify({
             time: "2026-12-07T02:30:30Z",
-            id,
+            id: run.foreignListing === true ? "9".repeat(64) : id,
             struct_type: "snapshot",
             message_type: "snapshot",
           }),
@@ -323,7 +350,7 @@ describe("restore --plan: the share, read-only, without the backup service", () 
       "  Files        snapshot 4d4d4d4d: 7 files (objects, configuration and module storage), as its manifest counted; Dashboard mail's settings included",
     );
     expect(result.output).toContain(
-      "  Anchors      2 copies, the newest made 2026-12-08T02:35:00Z, through link 57",
+      "  Anchors      2 copies, the newest made 2026-12-08T02:35:00Z\n",
     );
     expect(result.output).toContain(
       "A proof restore would rebuild it here as instance restored, isolated",
@@ -351,6 +378,17 @@ describe("restore --plan: the share, read-only, without the backup service", () 
       expect(result.output).not.toContain(value);
     }
     expect(await host.installation.read("unexpected")).toBeUndefined();
+    // The listings and manifests judged by backup-runs.mjs, in the pinned Node image, never as text.
+    const judged = calls
+      .split("\n")
+      .filter((call) => call.includes(" --entrypoint node node:"))
+      .map((call) => call.split(" /check/backup-runs.mjs ")[1]);
+    expect(judged).toEqual([
+      `snapshots ${COMPUTER}`,
+      `describe ${COMPUTER}`,
+      `files ${snapshotId(NEWEST, "files")}`,
+      `anchors ${COMPUTER}`,
+    ]);
     // Asked at the terminal, from record 1; nothing of the new instance was made.
     const terminal = (await host.installation.read("terminal")) ?? "";
     expect(terminal).toContain(
@@ -399,15 +437,114 @@ describe("restore --plan: the share, read-only, without the backup service", () 
       `  Passed over  ${runId("2026-12-08T06:30:05", "92929292")}: its database dump could not be read whole`,
       `  Passed over  ${runId("2026-12-08T05:30:05", "81818181")}: its database dump lists 11 entries, not the 12 its manifest counted`,
       `  Passed over  ${runId("2026-12-08T04:30:05", "70707070")}: its files snapshot holds 2 files, not the 3 its manifest counted`,
-      `  Passed over  ${runId("2026-12-08T03:30:05", "6f6f6f6f")}: the files snapshot its manifest names (6f6f6f6f) is missing`,
-      `  Passed over  ${runId("2026-12-08T02:30:05", "5e5e5e5e")}: it has no manifest, so it is incomplete`,
+      `  Passed over  ${runId("2026-12-08T03:30:05", "6f6f6f6f")}: a part is missing`,
+      `  Passed over  ${runId("2026-12-08T02:30:05", "5e5e5e5e")}: a part is missing`,
     ]);
     expect(result.output).toContain(`  Run          ${OLDER}, quiesced:`);
     expect(result.output).toContain(
-      "  Anchors      1 copies, the newest made 2026-12-07T02:31:00Z, through link 41; the run's own copy (aaaaaaaa, through link 41) is there",
+      "  Anchors      1 copies, the newest made 2026-12-07T02:31:00Z; the run's own copy (aaaaaaaa, through link 41) is there",
     );
     expect(result.output).toContain(`Restore plan: run ${OLDER}`);
     await unmounted(host.installation);
+  });
+
+  it("judges each run as the prune does: a manifest not as a backup writes it is never a restore source", async () => {
+    const at = (hour: string, suffix: string) => runId(`2026-12-08T${hour}:30:05`, suffix);
+    const naming = at("03", "6f6f6f6f");
+    const runs: RunFixture[] = [
+      { run: OLDER },
+      // One space more than a backup writes.
+      {
+        run: at("02", "5e5e5e5e"),
+        manifestBytes: manifest({ run: at("02", "5e5e5e5e") }).replace(",", ", "),
+      },
+      {
+        run: naming,
+        manifestBytes: manifest({ run: naming }).replace(
+          snapshotId(naming, "database"),
+          snapshotId(OLDER, "database"),
+        ),
+      },
+      { run: at("04", "70707070"), unreadableManifest: true },
+      { run: at("05", "81818181"), foreignListing: true },
+      { run: at("06", "92929292"), manifestBytes: manifest({ run: OLDER }) },
+      // Tagged as a backup before #143, and its manifest a quiesced run's.
+      { run: at("07", "a3a3a3a3"), untagged: true, kind: "quiesced" },
+    ];
+    const host = await prepared(runs);
+    const result = await restore(host);
+    expect(result.code, result.output).toBe(0);
+    const passed = result.output.split("\n").filter((line) => line.startsWith("  Passed over  "));
+    expect(passed).toEqual([
+      `  Passed over  ${at("07", "a3a3a3a3")}: its tags are an online backup's, and its manifest is not`,
+      `  Passed over  ${at("06", "92929292")}: its manifest names another run`,
+      `  Passed over  ${at("05", "81818181")}: its files snapshot could not be listed`,
+      `  Passed over  ${at("04", "70707070")}: its manifest could not be read`,
+      `  Passed over  ${naming}: its manifest does not name this run's own snapshots`,
+      `  Passed over  ${at("02", "5e5e5e5e")}: its manifest is damaged`,
+    ]);
+    expect(result.output).toContain(`Restore plan: run ${OLDER}`);
+    expect(await host.installation.read("unexpected")).toBeUndefined();
+    await unmounted(host.installation);
+  });
+
+  it("reads every run as earlier backups wrote them: tagged before #143, and quiesced before S7", async () => {
+    const host = await prepared(
+      [
+        { run: OLDEST, untagged: true },
+        { run: OLDER, kind: "quiesced", beforeAnchors: true },
+      ],
+      { anchors: [{ id: "a".repeat(64), time: "2026-12-07T02:31:00Z", through: "41" }] },
+    );
+    let result = await restore(host);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(`  Run          ${OLDER}, quiesced: `);
+    expect(result.output).toContain(
+      "  Anchors      1 copies, the newest made 2026-12-07T02:31:00Z\n",
+    );
+    expect(result.output).not.toContain("Passed over");
+    result = await restore(host, { run: OLDEST });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(`  Run          ${OLDEST}, online: `);
+    expect(result.output).toContain(`Restore plan: run ${OLDEST}`);
+  });
+
+  it("stops, and unmounts, when a listing is not whole or cannot be judged", async () => {
+    const host = await prepared([{ run: OLDER }], {
+      anchors: [{ id: "a".repeat(64), time: "2026-12-07T02:31:00Z", through: "41" }],
+    });
+    const fixture = path.join(host.installation.work, "fixture");
+    let result = await restore(host, { settings: "BACKUP_RUNS_DOWN=describe" });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the data repository's runs could not be judged whole; nothing was changed.",
+    );
+    await unmounted(host.installation);
+    await writeFile(
+      path.join(fixture, "anchors-snapshots.json"),
+      snapshotsJson([{ id: "a".repeat(64), tags: ["holiday-photos"] }]),
+    );
+    result = await restore(host);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the anchors repository's copies could not be read whole; nothing was changed.",
+    );
+    await unmounted(host.installation);
+    // A snapshot whose run tags are not as a backup writes them.
+    await writeFile(
+      path.join(fixture, "data-snapshots.json"),
+      snapshotsJson([
+        { id: "b".repeat(64), tags: [`ekklesia-run=${OLDER}`, "ekklesia-part=dump"] },
+      ]),
+    );
+    result = await restore(host);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the data repository's snapshots could not be read whole; nothing was changed.",
+    );
+    expect(result.output).not.toContain("Restore plan:");
+    await unmounted(host.installation);
+    expect(await host.installation.read("unexpected")).toBeUndefined();
   });
 
   it("takes the run --run names, and refuses one that is incomplete or not there", async () => {
@@ -423,7 +560,7 @@ describe("restore --plan: the share, read-only, without the backup service", () 
     result = await restore(host, { run: incomplete });
     expect(result.code).toBe(1);
     expect(result.output).toContain(
-      `run ${incomplete} is not a restore source: the files snapshot its manifest names (6f6f6f6f) is missing. Nothing was changed.`,
+      `run ${incomplete} is not a restore source: a part is missing. Nothing was changed.`,
     );
     await unmounted(host.installation);
     const absent = runId("2026-12-01T02:30:05", "01010101");

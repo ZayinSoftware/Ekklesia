@@ -93,9 +93,21 @@ export function s3StorageReader(client: S3Client): StorageReader {
       const objects = (response.Contents ?? []).flatMap((entry) =>
         entry.Key === undefined ? [] : [{ key: entry.Key }],
       );
-      return response.IsTruncated === true && response.NextContinuationToken !== undefined
-        ? { objects, next: response.NextContinuationToken }
-        : { objects };
+      if (response.IsTruncated !== true) {
+        return { objects };
+      }
+      // A truncated page continues only through its token (ListObjectsV2): one without a usable
+      // token is never read as the bucket's last page.
+      if (
+        response.NextContinuationToken === undefined ||
+        response.NextContinuationToken === "" ||
+        response.NextContinuationToken === continuation
+      ) {
+        throw new StorageExportError(
+          "Object storage said a bucket's listing continues, without saying where; the export is incomplete.",
+        );
+      }
+      return { objects, next: response.NextContinuationToken };
     },
     async getObject(bucket, key) {
       const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
@@ -195,6 +207,12 @@ export async function exportStorage(
             : { metadata: read.metadata }),
         };
         lines.push(JSON.stringify(line));
+      }
+      // A page that names the token it was asked with would list it again, for ever.
+      if (page.next !== undefined && (page.next === "" || page.next === continuation)) {
+        throw new StorageExportError(
+          "Object storage said a bucket's listing continues, without saying where; the export is incomplete.",
+        );
       }
       continuation = page.next;
     } while (continuation !== undefined);

@@ -40,6 +40,8 @@ describe("every Better Auth instance takes the password policy's options", () =>
     }
     expect(constructing.sort()).toEqual([
       "core/src/identity/bootstrap-identity.ts",
+      // The operator's terminal reset of an owner's password (ADR 0117 §4).
+      "core/src/identity/owner-password-reset.ts",
       "core/src/identity/runtime.ts",
     ]);
   });

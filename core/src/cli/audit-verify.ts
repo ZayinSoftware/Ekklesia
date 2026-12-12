@@ -19,6 +19,7 @@ import {
   parseAuditArguments,
 } from "./audit-arguments.js";
 import {
+  formatSecurityAuditSuspectRecords,
   formatSecurityAuditVerification,
   securityAuditVerificationFailed,
 } from "./audit-report.js";
@@ -137,6 +138,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       anchors: restoreCheck ? supplied.anchors : [...host.anchors, ...supplied.anchors],
       trustedKeys: [...host.trustedKeys, ...supplied.trustedKeys],
       trustedFingerprints: supplied.trustedFingerprints,
+      ...(host.suspectKeys.status === "ok" ? { suspectKeyMarker: host.suspectKeys.file } : {}),
     });
     for (const line of formatSecurityAuditVerification(result)) {
       console.log(line);
@@ -149,6 +151,17 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     }
     if (host.publicKey.status === "invalid") {
       console.log(`  Not used: this server's public key file (${host.publicKey.code}).`);
+    }
+    // A marker that cannot be read would leave a suspect key's every checkpoint relied on: that is a
+    // failure, never a quiet return to trusting it.
+    const markerUnreadable = host.suspectKeys.status === "unreadable";
+    if (host.suspectKeys.status === "unreadable") {
+      console.log(
+        `  Suspect keys: PROBLEM. This server's suspect-key marker cannot be read (${host.suspectKeys.code}), so a key recorded as suspect would be relied on. Nothing was verified against it; restore the file from the audit directory's backup or make the marker again (pnpm audit:suspect-key).`,
+      );
+    }
+    for (const line of formatSecurityAuditSuspectRecords(result, host.suspectKeys)) {
+      console.log(line);
     }
     await recordGaps(pool, result);
     if (securityAuditVerificationFailed(result)) {
@@ -163,8 +176,13 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
       for (const line of formatSecurityAuditRestoreCheck(check)) {
         console.log(line);
       }
-      process.exitCode = check.result === "stop" ? 1 : 0;
-    } else if (securityAuditVerificationFailed(result) || supplied.problems.length > 0) {
+      // An unreadable suspect-key marker fails a restore check as it fails any verification.
+      process.exitCode = check.result === "stop" || markerUnreadable ? 1 : 0;
+    } else if (
+      securityAuditVerificationFailed(result) ||
+      supplied.problems.length > 0 ||
+      markerUnreadable
+    ) {
       process.exitCode = 1;
     }
   } finally {

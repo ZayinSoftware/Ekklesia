@@ -93,6 +93,9 @@ export interface Ruleset {
   };
   readonly rules: readonly RulesetRule[];
   readonly bypass_actors: readonly BypassActor[];
+  /** When it was made, and when it last changed, its bypass list included, as GitHub reports them. */
+  readonly created_at: string;
+  readonly updated_at: string;
 }
 
 export interface CheckRun {

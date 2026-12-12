@@ -1069,6 +1069,8 @@ describe("where the key and the verifier can and cannot reach (#197)", () => {
       "audit/host-evidence.ts",
       "audit/signing-key.ts",
       "audit/supplied-evidence.ts",
+      // The suspect-key marker's rule and file (slice S12-2): Node's own modules alone.
+      "audit/suspect-keys.ts",
       "cli/audit-arguments.ts",
       "cli/audit-verify-export.ts",
     ]);

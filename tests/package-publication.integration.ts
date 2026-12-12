@@ -470,7 +470,17 @@ describe("later releases, with trusted publishing", () => {
     // The evidence is lost: npm refuses the pending version, and the tool says what to do.
     const conflict = await stage(directory, version, oidc()).catch((caught: unknown) => caught);
     expect(conflict).toMatchObject({ code: "STAGE_CONFLICT" });
-    expect((conflict as Error).message).toContain("restage");
+    expect((conflict as Error).message).toContain("reject it, and run again");
+
+    // Named in restage while npm still holds this release's own submission: npm refuses a second
+    // one, and the tool says to reject it first (#139).
+    const pending = await stage(directory, version, {
+      ...oidc(),
+      evidence: first,
+      restage: ["@ekklesia/ui"],
+    }).catch((caught: unknown) => caught);
+    expect(pending).toMatchObject({ code: "STAGE_CONFLICT" });
+    expect((pending as Error).message).toContain("still holds this release's submission");
 
     const ui = first.packages.find((entry) => entry.name === "@ekklesia/ui");
     expect(await decide(ui?.stageId as string, "reject")).toBe(200);

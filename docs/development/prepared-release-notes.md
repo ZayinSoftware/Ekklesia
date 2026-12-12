@@ -5,6 +5,51 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Doctor says when a database is behind this release (#285, GitHub #44; ADR 0102 §5, slice S9-0)
+
+**For operators:** nothing to do. Doctor compares the database's audit and event log protections with
+the release it belongs to, never with the database. Run before that release's migrations are applied,
+it used to report a function a migration replaces, or a trigger one adds, with wording meant for
+tampering. Now, when its own migration section finds Core migrations not yet applied, `audit.capture`
+and `events.log` say "protections differ from this release: migrations pending" and that this
+database is behind this release. Both checks still fail, and still name every object. Apply the
+migrations first only where every object listed is one they replace or add, in a database the
+earlier release's Doctor found in place just before the upgrade. Otherwise, or if you can't tell,
+preserve the database as it is before applying anything, since the migrations replace the objects and
+the evidence of what they were, then follow the same remediation as before. Doctor passing after the
+migrations shows only that the protections match this release, not that nothing went uncaptured
+before. A pending module migration does not count, and a database with no pending Core migration gets
+the earlier wording unchanged.
+
+## Ending every session and invalidating every password for compromise recovery (ADR 0102 §15, slice S12)
+
+**For operators:** nothing to do. Two host commands are new, for recovery from a compromise only:
+`accounts:end-every-session` ends every session and every outstanding sign-in or reset link, and
+`accounts:invalidate-passwords` also replaces every password with one nobody knows, so each person
+sets a new one through password reset. Both require `--reason recovery`, run as the owner role in
+the `migrations` service, and are meant for an API that is stopped or isolated
+(`docker compose run --rm migrations node core/dist/cli/account-recovery.js --end-every-session --reason recovery`).
+Each run writes new audit records: `account.sessions.end-all` and `account.password.invalidate-all`.
+
+No migration, and no API, permission, or module contract changes.
+
+## Resetting a platform owner's password at the server's terminal (ADR 0117, slice S12-1b)
+
+**For operators:** nothing to do. A new host command resets a platform owner's password when mail
+can't deliver a reset link, and in compromise recovery:
+`docker compose run --rm -it migrate node core/dist/cli/reset-owner-password.js --email <owner's address> --reason lost-access --operator "<name>"`
+(`pnpm accounts:reset-owner-password` in development).
+- It resets only a platform owner's password. Every other Account still resets through the emailed
+  link.
+- The new password is typed at the terminal without echo, never given as an argument, a variable or a
+  pipe, and checked by the same password policy as any reset.
+- It ends every session and reset link the owner had, signs nobody in, and needs only the database:
+  no mail and no running API.
+- It writes `auth.password.reset.request`, `auth.password.changed` and
+  `account.password.operator-reset`, all as the operator, so an audit review shows who reset it.
+
+No migration, no new route, and no module contract changes.
+
 ## Settings → General and Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c)
 
 **For operators:** nothing to do beyond applying S4a's migration `0025` (below). The platform owner
@@ -97,6 +142,25 @@ with no logo and the name in the sidebar. Nothing existing changes, and nothing 
   verifies as before, and ignores the new tables. Its Doctor fails `database.privileges` and
   `database.owner-rights`, naming the two tables it doesn't know, and its `migrations:apply` refuses.
   Roll forward to clear both: nothing is applied again.
+
+## A replaced signing key can be marked suspect (ADR 0080 A8, ADR 0102 §15, slice S12-2)
+
+**For operators:** nothing to do on upgrade. After a compromise recovery has replaced the audit
+signing key, `audit-suspect-key`, run in the `audit` service, records that the old key is suspected
+exposed from a time you give, with the copies of the checkpoint file you kept off the server from
+before then:
+`docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-suspect-key.js --key <fingerprint> --from <time> --evidence /kept/… --operator "<name>"`.
+It writes `suspect-keys.json` in the audit directory and one `audit.signing-key.suspect` record.
+From then on `audit-verify` and Doctor rely only on the old key's checkpoints those copies held; any
+other checkpoint it signed proves nothing, whatever time it carries.
+- Doctor's `audit.checkpoints` passes with a note naming the key. It **warns** about an
+  `audit.signing-key.suspect` record the audit directory's marker does not name (a record in the
+  database alone counts for nothing), and **fails** if the marker cannot be read or names the key the
+  server signs with.
+- The command refuses the key the server signs with: replace the key first.
+- `audit-verify-export` reads no marker: give it only the keys you trust.
+
+No migration, and no permission or module contract changes.
 
 ## Restore gaps: an acknowledgement covers only an expected truncation (ADR 0102 §15, slice S8a)
 
@@ -280,9 +344,11 @@ migrations:apply`** (the reference deployment's `migrations` service), as every 
   The database refuses any other new one, for every role and every import, direct SQL included.
   Better Auth's generated identifiers already meet it. **No existing identifier is checked, changed,
   or migrated.**
-- **Until it is applied,** this release's Doctor fails `events.log` and the audit's integrity check:
-  it sees the two capture functions as changed and the creation rule as missing, and its wording is
-  meant for tampering. Doctor's migration section shows 0024 pending; applying it clears both (#285).
+- **Until it is applied,** this release's Doctor fails `events.log` and `audit.capture`: it sees the
+  two capture functions as changed and the creation rule as missing, shows 0024 pending, and says
+  the database is behind this release (#285, GitHub #44). If those are all it lists and the earlier
+  release's Doctor passed both checks just before the upgrade, applying it clears both; otherwise
+  preserve the database first.
 - **Accounts whose identifier this database's locale counted as whitespace at an end** can again
   have their name and email changed, be deleted, and be deactivated and reactivated. Doctor's
   capture warning retires once the migration is applied.
