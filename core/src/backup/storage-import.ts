@@ -270,16 +270,16 @@ const sameMetadata = (
   );
 };
 
-/**
- * Imports the export in `directory` into the buckets under `prefix`. Refuses, writing nothing, when
- * any object in it is not whole, or when object storage already holds anything under the prefix that
- * the export does not hold exactly.
- */
-export async function importStorage(
-  writer: StorageWriter,
-  prefix: string,
-  directory: string,
-): Promise<StorageImportSummary> {
+interface ReadExport {
+  readonly buckets: readonly string[];
+  readonly objects: readonly ExportedObject[];
+  /** Each object's MD5 (base64), by its file. */
+  readonly md5s: ReadonlyMap<string, string>;
+  readonly bytes: number;
+}
+
+/** The export in `directory`, under `prefix`, with every object in it whole; otherwise a refusal. */
+async function readExport(prefix: string, directory: string): Promise<ReadExport> {
   if (!isValidStorageBucketPrefix(prefix)) {
     throw new StorageImportError("The storage bucket prefix is not valid.");
   }
@@ -303,7 +303,6 @@ export async function importStorage(
     files.add(object.file);
   }
 
-  // Every object whole before anything is written.
   const md5s = new Map<string, string>();
   let bytes = 0;
   for (const object of objects) {
@@ -323,18 +322,86 @@ export async function importStorage(
     md5s.set(object.file, measured.md5);
     bytes += measured.size;
   }
+  return { buckets, objects, md5s, bytes };
+}
 
-  // Exactly the export's object: its size and MD5, and, read from the object itself, its type (where
-  // the export recorded one) and metadata.
-  const exact = async (object: ExportedObject): Promise<boolean> => {
+/**
+ * Whether the stored object is exactly the export's: its size and MD5, and, read from the object
+ * itself, its type (where the export recorded one) and metadata.
+ */
+function exactly(
+  writer: StorageWriter,
+  exported: ReadExport,
+): (object: ExportedObject) => Promise<boolean> {
+  return async (object) => {
     const head = await writer.headObject(object.bucket, object.key);
     return (
       head.size === object.size &&
-      head.etag === etagOf(md5s.get(object.file) as string) &&
+      head.etag === etagOf(exported.md5s.get(object.file) as string) &&
       (object.contentType === undefined || head.contentType === object.contentType) &&
       sameMetadata(head.metadata, object.metadata ?? {})
     );
   };
+}
+
+/**
+ * Whether object storage holds exactly the export under `prefix`: every bucket of it and no other, each
+ * listed whole and holding exactly its objects, each one exactly the export's.
+ */
+async function holdsExactly(
+  writer: StorageWriter,
+  prefix: string,
+  exported: ReadExport,
+): Promise<boolean> {
+  const wantedBuckets = new Set(exported.buckets);
+  const existing = (await writer.listBuckets()).filter((bucket) => bucket.startsWith(`${prefix}-`));
+  if (
+    new Set(existing).size !== wantedBuckets.size ||
+    existing.some((bucket) => !wantedBuckets.has(bucket))
+  ) {
+    return false;
+  }
+  const exact = exactly(writer, exported);
+  for (const bucket of exported.buckets) {
+    const stored = await listAll(writer, bucket);
+    const wanted = exported.objects.filter((object) => object.bucket === bucket);
+    const listed =
+      stored.size === wanted.length &&
+      wanted.every((object) => {
+        const found = stored.get(object.key);
+        return (
+          found !== undefined &&
+          found.size === object.size &&
+          found.etag === etagOf(exported.md5s.get(object.file) as string)
+        );
+      });
+    if (!listed) {
+      return false;
+    }
+    for (const object of wanted) {
+      if (!(await exact(object))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Imports the export in `directory` into the buckets under `prefix`. Refuses, writing nothing, when
+ * any object in it is not whole, or when object storage already holds anything under the prefix that
+ * the export does not hold exactly.
+ */
+export async function importStorage(
+  writer: StorageWriter,
+  prefix: string,
+  directory: string,
+): Promise<StorageImportSummary> {
+  // Every object whole before anything is written.
+  const exported = await readExport(prefix, directory);
+  const { buckets, objects, md5s } = exported;
+  const bucketSet = new Set(buckets);
+  const exact = exactly(writer, exported);
 
   // What is already there: only what an earlier run of this import put, exactly.
   const present = new Set<string>();
@@ -394,32 +461,43 @@ export async function importStorage(
   }
 
   // Exactly the export, read back from object storage.
-  for (const bucket of buckets) {
-    const stored = await listAll(writer, bucket);
-    const wanted = objects.filter((object) => object.bucket === bucket);
-    let whole =
-      stored.size === wanted.length &&
-      wanted.every((object) => {
-        const found = stored.get(object.key);
-        return (
-          found !== undefined &&
-          found.size === object.size &&
-          found.etag === etagOf(md5s.get(object.file) as string)
-        );
-      });
-    for (const object of wanted) {
-      if (!whole) {
-        break;
-      }
-      whole = await exact(object);
-    }
-    if (!whole) {
-      throw new StorageImportError(
-        "Object storage does not hold exactly the backup's objects after the import.",
-      );
-    }
+  if (!(await holdsExactly(writer, prefix, exported))) {
+    throw new StorageImportError(
+      "Object storage does not hold exactly the backup's objects after the import.",
+    );
   }
-  return { buckets: buckets.length, objects: objects.length, bytes, alreadyPresent: present.size };
+  return {
+    buckets: buckets.length,
+    objects: objects.length,
+    bytes: exported.bytes,
+    alreadyPresent: present.size,
+  };
+}
+
+/**
+ * Checks, writing nothing, that object storage holds exactly the export in `directory` under `prefix`:
+ * how a restore's object step is verified again when the restore is continued. Refuses when any object
+ * of the export is not whole, or when object storage lacks a bucket or an object of it, holds one that
+ * is not exactly the export's (its size, MD5, type where recorded, and metadata), or holds anything
+ * else under the prefix.
+ */
+export async function checkStorage(
+  writer: StorageWriter,
+  prefix: string,
+  directory: string,
+): Promise<StorageImportSummary> {
+  const exported = await readExport(prefix, directory);
+  if (!(await holdsExactly(writer, prefix, exported))) {
+    throw new StorageImportError(
+      "Object storage does not hold exactly the backup's objects: one is missing or is not the backup's, or something else is there.",
+    );
+  }
+  return {
+    buckets: exported.buckets.length,
+    objects: exported.objects.length,
+    bytes: exported.bytes,
+    alreadyPresent: exported.objects.length,
+  };
 }
 
 /** The writer over an S3 client: list, make a bucket, put an object. */

@@ -19,8 +19,11 @@ storage start. Starting it isolated and checking its audit history against the a
 next slice, and until then `install` and `configure` refuse the instance. An interrupted restore is
 continued by running it again. `in-place` still says it is not in this release.
 
-`deploy/scripts/database-state.sh` reports a fifth fact, `tables=<n>`. No migration, permission, or
-contract changes.
+New `deploy/scripts/restore-database.sh` restores the dump in one transaction that also records the
+run and its dump's snapshot as the comment on schema public. `deploy/scripts/database-state.sh`
+reports two more facts, `tables=<n>` and `restore-mark`. `storage-import.js` gains `--check`, which
+reads object storage back without writing, and a continued restore uses it. No migration,
+permission, or contract changes.
 
 ## Doctor says when a database is behind this release (#285, GitHub #44; ADR 0102 §5, slice S9-0)
 

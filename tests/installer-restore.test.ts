@@ -942,6 +942,30 @@ describe("restore --plan: the mount", () => {
     }
   });
 
+  it("tries every removal, names what it could not remove, still unmounts, and fails", async () => {
+    // The run's files cannot be removed; the log and the identity's file after them still are.
+    const settings = [
+      "restore_plan=0; restore_host_answers() { :; }",
+      'restore_now() { mkdir -p "$(restore_files_directory)/backup/configuration"; printf \'x\\n\' >"$(restore_files_directory).log";',
+      '  printf \'key\\n\' >"$(restore_credentials_file)"; echo "Restored: run done"; }',
+      'rm() { [[ "${*: -1}" == */restored.files ]] && return 1; command rm "$@"; }',
+    ].join("\n");
+    const host = await prepared([{ run: OLDER }]);
+    const result = await restore(host, { settings });
+    expect(result.code).toBe(1);
+    const files = `${host.installation.work}/state-root/.restore/restored.files`;
+    expect(result.output).toContain(
+      `${files}, which the restore staged, could not be removed. It holds the run's backup data or the storage identity's keys: remove it (rm -rf ${files}).`,
+    );
+    expect(await host.installation.exists("state-root/.restore/restored.files")).toBe(true);
+    expect(await host.installation.exists("state-root/.restore/restored.files.log")).toBe(false);
+    expect(await host.installation.exists("state-root/.restore/restored.storage-credentials")).toBe(
+      false,
+    );
+    expect(await host.installation.lines("umount-calls")).toHaveLength(1);
+    expect(await host.installation.read("mountinfo")).not.toContain("/.restore/restored ");
+  });
+
   it("says so when the share cannot be unmounted at the end", async () => {
     const host = await prepared([{ run: OLDER }]);
     const result = await restore(host, { settings: "export UMOUNT_FAIL=1" });

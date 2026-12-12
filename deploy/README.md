@@ -23,6 +23,7 @@ specific to one organization.
 | [`scripts/isolate-cluster.sh`](scripts/isolate-cluster.sh) | On a dedicated cluster only: lets the installation's roles connect to its own database and no other. The installer runs it on the clusters it creates. |
 | [`scripts/remove-superuser-password.sh`](scripts/remove-superuser-password.sh) | Removes the bootstrap superuser's network password; the socket still reaches it. |
 | [`scripts/database-state.sh`](scripts/database-state.sh) | Read-only: the facts about the database that the installer checks. |
+| [`scripts/restore-database.sh`](scripts/restore-database.sh) | A restore's: a backup run's dump into the empty database as the owner role, in one transaction that records which dump it was ([Restoring](#restoring)). |
 | [`scripts/account-fence.sh`](scripts/account-fence.sh) | Read-only: says whether any Account or owner exists, and holds them still (no Account, owner, or migration can be added) until it is released. `discard` decides with it. |
 | [`Dockerfile`](Dockerfile) | The one production image, for the API and every operator command ([The production image](#the-production-image)). |
 | [`display-kiosk.md`](display-kiosk.md) | Setting up an unattended display screen: launch, pairing, and recovery. |
@@ -1223,18 +1224,27 @@ isolation. The answers file adds this host's own names to the share's: `HOSTNAME
   nothing of this one's. Dashboard mail's settings, the audit signing key and the backup's credentials
   are not restored.
 - **The database.** The roles provisioned; the run's dump streamed from the share into the empty
-  database as the owner role, in one transaction (`pg_restore --no-owner --no-privileges
-  --exit-on-error --single-transaction`), never written to a disk; the roles provisioned again. A
-  database that already holds tables is refused.
+  database as the owner role (`scripts/restore-database.sh`: `pg_restore --no-owner --no-privileges`
+  into psql), never written to a disk; the roles provisioned again. It is one transaction, which
+  also records the run and its dump's snapshot as the comment on schema public, so the database
+  itself says whether the dump committed: a restore interrupted just after it never restores it
+  twice, and never refuses its own tables. A database that holds tables the restore did not commit
+  is refused.
 - **The objects.** Imported into the new object storage as the installation's own storage identity
   (`storage-import.js`), from a file only the image's user reads, removed when the import ends. A
   bucket's listing is read whole or not at all. An object already there with the backup's size,
   checksum and metadata (and content type, where the backup recorded one) is kept; any other is
   refused, and nothing is overwritten or removed: each object is written only where none has its key.
+  Whenever the step is verified again, object storage itself is read back (`storage-import.js
+  --check`, which writes nothing): an object missing since is imported again, and one that is no
+  longer the backup's stops the restore.
 - **The migration plan** against the restored database must be empty: nothing is migrated.
 - **Interrupted?** Run the same command again: it continues from the same run, in the same mode,
   verifying again every step it had finished. Its record is `<STATE_ROOT>/<instance>/restore`. An
   instance that was restored is never restored again; discard it first.
+- **What it staged** (the run's files, and the storage identity's file) is removed however the
+  restore ends; any that could not be removed is named, with the command that removes it, and the
+  restore fails.
 
 ```sh
 sudo deploy/ekklesia-install restore --mode proof --answers restore.env

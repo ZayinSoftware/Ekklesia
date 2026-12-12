@@ -453,79 +453,127 @@ describe("restore: the run's files (step 1)", () => {
 });
 
 describe("restore: the database and the objects (§15 steps 1 to 4)", () => {
+  // restore-database.sh, stubbed: what it is given, and the mark its transaction records (its own
+  // behaviour against the pinned PostgreSQL is the host test's); database-state.sh's facts from that.
   const COMPOSE = [
-    'compose() { printf "%s\\n" "$*" >>"$WORK/compose-calls"',
-    '  case "$*" in',
-    '  "exec -T postgres pg_restore "*) cat >"$WORK/restored-dump"; [[ -z "${PG_RESTORE_FAILS-}" ]] ;;',
-    "  *) return 9 ;;",
-    "  esac",
+    "restore_database_script() {",
+    '  cat >"$WORK/restored-dump"; printf "%s\\n" "$*" >>"$WORK/restore-calls"',
+    '  [[ -z "${PG_RESTORE_FAILS-}" ]] || return 1',
+    '  [[ -n "${NO_MARK-}" ]] || printf "%s\\n" "$3" >"$WORK/mark"',
     "}",
     'restore_restic() { printf "%s\\n" "$*" >"$WORK/restic-call"; printf "the dump\\n"; }',
     'act_provision() { echo PROVISIONED >>"$WORK/provisioned"; }',
-    'database_state() { [[ "$1" == tables ]] && echo "${TABLES:-0}"; }',
+    "verify_provision() { :; }",
+    'database_state() { case "$1" in tables) echo "${TABLES:-0}" ;; restore-mark) cat "$WORK/mark" 2>/dev/null || echo "${MARK:-none}" ;; *) return 1 ;; esac; }',
   ].join("\n");
+  const MARK = `ekklesia-restore:${RUN}:${DATABASE}`;
 
-  it("streams the run's dump into the empty database as the owner role, between two provisionings", async () => {
-    const installation = await Installation.create();
-    await staged(installation);
+  async function withOwner(installation: Installation): Promise<void> {
     const env = path.join(installation.work, "new/etc/restored/env");
     await mkdir(env, { recursive: true });
     await writeFile(
       path.join(env, "migrations.env"),
       "EKKLESIA_MIGRATION_DATABASE_URL=postgres://ekklesia_owner:Owner-1@postgres:5432/ekklesia?sslmode=verify-full\n",
     );
+  }
+
+  it("streams the run's dump into the empty database as the owner role, in one transaction that records it, between two provisionings", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    await withOwner(installation);
     let result = await installation.run(
-      [TARGET, COMPOSE, "act_restore_database && echo RESTORED"].join("\n"),
+      [
+        TARGET,
+        COMPOSE,
+        "verify_restore_database || echo UNVERIFIED",
+        "act_restore_database && verify_restore_database && echo VERIFIED",
+      ].join("\n"),
     );
     expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("UNVERIFIED");
+    expect(result.output).toContain("VERIFIED");
     expect(await installation.read("restic-call")).toBe(
       `${R} church-server dump ${DATABASE} /database.dump\n`,
     );
-    expect(await installation.lines("compose-calls")).toEqual([
-      "exec -T postgres pg_restore --no-owner --no-privileges --exit-on-error --single-transaction --username ekklesia_owner --dbname ekklesia",
-    ]);
+    expect(await installation.lines("restore-calls")).toEqual([`ekklesia_owner ekklesia ${MARK}`]);
     expect(await installation.read("restored-dump")).toBe("the dump\n");
     expect(await installation.lines("provisioned")).toEqual(["PROVISIONED"]);
-    expect(await installation.read("new/state/restored/steps/restore-database.restored")).toBe(
-      `${DATABASE}\n`,
-    );
 
-    // Continued: the dump is in, so only the roles are provisioned again.
+    // Continued: the database itself says the dump is in, so only the roles are provisioned again.
     result = await installation.run(
       [TARGET, COMPOSE, "act_restore_database && echo RESTORED"].join("\n"),
     );
     expect(result.code, result.output).toBe(0);
-    expect(await installation.lines("compose-calls")).toHaveLength(1);
+    expect(result.output).toContain(
+      `Run ${RUN}'s dump is in the database already: its transaction committed before the restore was interrupted, so it is not restored again.`,
+    );
+    expect(await installation.lines("restore-calls")).toHaveLength(1);
     expect(await installation.lines("provisioned")).toEqual(["PROVISIONED", "PROVISIONED"]);
   });
 
-  it("never restores into a database that holds tables, or records a dump that failed", async () => {
+  it("continues a restore interrupted just after the dump's transaction committed, without restoring it again", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    await withOwner(installation);
+    let result = await installation.run(
+      [
+        TARGET,
+        COMPOSE,
+        "export EKKLESIA_INSTALL_FAULT=restore-database:committed",
+        "act_restore_database",
+      ].join("\n"),
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("fault injected at restore-database:committed");
+    expect(await installation.read("mark")).toBe(`${MARK}\n`);
+    expect(await installation.read("provisioned")).toBeUndefined();
+    result = await installation.run(
+      [TARGET, COMPOSE, "act_restore_database && verify_restore_database && echo VERIFIED"].join(
+        "\n",
+      ),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("is in the database already");
+    expect(result.output).toContain("VERIFIED");
+    expect(await installation.lines("restore-calls")).toHaveLength(1);
+    expect(await installation.lines("provisioned")).toEqual(["PROVISIONED"]);
+  });
+
+  it("never restores into a database that holds tables it did not commit, or takes a dump it cannot see committed", async () => {
     for (const [settings, expected] of [
       [
         "TABLES=5",
         "the new installation's database already holds 5 tables, which the restore did not put there",
       ],
       [
+        "TABLES=5 MARK=other",
+        "the new installation's database already holds 5 tables, which the restore did not put there",
+      ],
+      [
+        `TABLES=5 MARK=ekklesia-restore:${RUN}:${FILES}`,
+        "the new installation's database already holds 5 tables, which the restore did not put there",
+      ],
+      [
         "PG_RESTORE_FAILS=1",
         "could not be restored as the owner role; its one transaction left the database empty",
       ],
+      [
+        "NO_MARK=1",
+        `run ${RUN}'s dump was restored, but the database does not record its transaction as committed`,
+      ],
     ] as const) {
       const installation = await Installation.create();
-      const env = path.join(installation.work, "new/etc/restored/env");
-      await mkdir(env, { recursive: true });
-      await writeFile(
-        path.join(env, "migrations.env"),
-        "EKKLESIA_MIGRATION_DATABASE_URL=postgres://ekklesia_owner:Owner-1@postgres:5432/ekklesia?sslmode=verify-full\n",
-      );
+      await withOwner(installation);
       const result = await installation.run(
         [TARGET, COMPOSE, `export ${settings}`, "act_restore_database"].join("\n"),
       );
       expect(result.code, settings).toBe(1);
-      expect(result.output).toContain(expected);
-      expect(await installation.exists("new/state/restored/steps/restore-database.restored")).toBe(
-        false,
+      expect(result.output, settings).toContain(expected);
+      expect(await installation.read("provisioned"), settings).toBeUndefined();
+      const verified = await installation.run(
+        [TARGET, COMPOSE, `export ${settings}`, "verify_restore_database"].join("\n"),
       );
-      expect(await installation.read("provisioned")).toBeUndefined();
+      expect(verified.code, settings).toBe(1);
     }
   });
 
@@ -534,6 +582,11 @@ describe("restore: the database and the objects (§15 steps 1 to 4)", () => {
     '  printf "%s\\n" "$*" >>"$WORK/docker-calls"',
     '  local file; file="$(printf "%s\\n" "$*" | sed -n "s/.*--volume \\([^ ]*\\):\\/run\\/ekklesia\\/restore\\/credentials:ro .*/\\1/p")"',
     '  cp "$file" "$WORK/credentials-seen"; stat -c "%a" "$file" >"$WORK/credentials-mode"',
+    '  if [[ "$*" == *" --from /import --check" ]]; then',
+    '    echo "Object storage holds exactly the backup\'s 3 objects (35 bytes) in 1 buckets."',
+    '    if [[ -n "${CHECK_FAILS_ONCE-}" && ! -e "$WORK/check-failed" ]]; then : >"$WORK/check-failed"; return 1; fi',
+    '    [[ -z "${CHECK_FAILS-}" ]]; return',
+    "  fi",
     '  echo "Imported 3 objects in 1 bucket."; [[ -z "${IMPORT_FAILS-}" ]]',
     "}",
     'chown() { printf "%s\\n" "$*" >>"$WORK/chowned"; }',
@@ -596,6 +649,75 @@ describe("restore: the database and the objects (§15 steps 1 to 4)", () => {
     expect(await installation.read("new/state/restored/steps/restore-objects.imported")).toBe(
       `${FILES}\n`,
     );
+  });
+
+  it("reads object storage itself again whenever the step is verified, as the installation's own identity", async () => {
+    const installation = await Installation.create();
+    await withEnvironment(installation);
+    const marker = path.join(
+      installation.work,
+      "new/state/restored/steps/restore-objects.imported",
+    );
+    // No record of the step: nothing is read.
+    let result = await installation.run(
+      [TARGET, IMPORT, "verify_restore_objects || echo UNVERIFIED"].join("\n"),
+    );
+    expect(result.output).toContain("UNVERIFIED");
+    expect(await installation.read("docker-calls")).toBeUndefined();
+    await mkdir(path.dirname(marker), { recursive: true });
+    await writeFile(marker, `${FILES}\n`);
+    for (const [settings, expected] of [
+      ["", "VERIFIED"],
+      ["export CHECK_FAILS=1", "UNVERIFIED"],
+    ] as const) {
+      result = await installation.run(
+        [
+          TARGET,
+          IMPORT,
+          settings,
+          "if verify_restore_objects; then echo VERIFIED; else echo UNVERIFIED; fi",
+        ].join("\n"),
+      );
+      expect(result.output.trim().split("\n").at(-1), settings).toBe(expected);
+      const call = (await installation.lines("docker-calls")).at(-1) as string;
+      expect(call).toContain(
+        "--entrypoint node ekklesia-restored:development-0f3c2a1b core/dist/cli/storage-import.js --from /import --check",
+      );
+      expect(call).toContain("/state-root/.restore/restored.files/backup/objects:/import:ro");
+      expect(call).not.toContain(STORAGE_SECRET);
+      expect(await installation.read("credentials-mode")).toBe("400\n");
+      expect(await installation.exists("state-root/.restore/restored.storage-credentials")).toBe(
+        false,
+      );
+    }
+  });
+
+  it("imports again, when a continued restore finds an object missing, before it counts the step done", async () => {
+    const installation = await Installation.create();
+    await withEnvironment(installation);
+    const result = await installation.run(
+      [
+        TARGET,
+        IMPORT,
+        "write_record() { :; }",
+        "export CHECK_FAILS_ONCE=1",
+        'mkdir -p "$state_directory/steps"',
+        'mark_step restore-objects "$(inputs_restore_objects)"',
+        'printf "%s\\n" "${restore_chosen[files]}" >"$(restore_objects_marker)"',
+        'step_number=0; step_total=14; run_step restore-objects "the run\'s objects" && echo DONE',
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("==> [1/14] restore-objects: the run's objects");
+    expect(result.output).not.toContain("done, and verified again");
+    expect(result.output).toContain("    Imported 3 objects in 1 bucket.");
+    expect(result.output).toContain("DONE");
+    const calls = await installation.lines("docker-calls");
+    expect(calls.map((call) => (call.endsWith(" --check") ? "check" : "import"))).toEqual([
+      "check",
+      "import",
+      "check",
+    ]);
   });
 
   it("removes the identity's file and records nothing when the import fails", async () => {

@@ -12961,10 +12961,13 @@ restore_show_plan() {
 #   - The storage-encryption verifications come back and are voided at once (#101): what was attested
 #     of the old host's storage says nothing of this host's.
 #   - The database (§15 steps 1 to 3): the roles provisioned; the run's dump streamed from the share into
-#     the empty database as the owner role (`--no-owner --no-privileges`, one transaction), never
-#     written to a disk; the roles provisioned again. Then the objects (step 4), imported into the new
-#     object storage as the installation's own storage identity (storage-import.js, slice S8-2a). Then
-#     the migration plan, which must be empty: nothing is migrated.
+#     the empty database as the owner role (restore-database.sh: `--no-owner --no-privileges`, one
+#     transaction, which also records the run and its dump's snapshot as the comment on schema public),
+#     never written to a disk; the roles provisioned again. Whether that transaction committed is read
+#     from the database itself, so an interruption just after it never leaves the restore stranded.
+#     Then the objects (step 4), imported into the new object storage as the installation's own storage
+#     identity (storage-import.js, slice S8-2a), and read back whole whenever the step is verified
+#     again. Then the migration plan, which must be empty: nothing is migrated.
 #   - Nothing else is made or started: no API, audit worker, audit signing key, ingress, tunnel, mail or
 #     backups. A restore takes PROXY=none and BACKUP_SHARE=later. Starting the instance isolated,
 #     checking its audit history against every anchor, and classifying it (§15 steps 7 to 9) are
@@ -13270,43 +13273,55 @@ act_restore_modules() {
 # --- Step: restore-database (§15 steps 1 to 3; the provision step before it is step 1) ---
 
 inputs_restore_database() { printf '%s %s' "${restore_chosen[run]}" "${restore_chosen[database]}" | digest_of; }
-restore_database_marker() { printf '%s.restored' "$(step_marker restore-database)"; }
+# restore_database_mark: what restore-database.sh records beside the run's dump, in the transaction that
+# restores it, so that the database itself says whether that transaction committed: an interruption
+# between its COMMIT and anything the installer writes afterwards leaves no doubt.
+restore_database_mark() { printf 'ekklesia-restore:%s:%s' "${restore_chosen[run]}" "${restore_chosen[database]}"; }
+
+# restore_database_script <owner role> <database> <mark>: restore-database.sh, the dump on standard input.
+restore_database_script() { without_lock bash "$scripts_directory/restore-database.sh" "$@" "${compose_args[@]}"; }
 
 act_restore_database() {
-  local owner name tables log="$state_directory/logs/restore-database.log"
+  local owner name tables mark log="$state_directory/logs/restore-database.log"
   read -r owner name <<<"$(owner_role_and_database)"
-  if [[ "$(cat -- "$(restore_database_marker)" 2>/dev/null)" != "${restore_chosen[database]}" ]]; then
+  mark="$(restore_database_mark)"
+  if [[ "$(database_state restore-mark)" == "$mark" ]]; then
+    say "    Run ${restore_chosen[run]}'s dump is in the database already: its transaction committed before the restore was interrupted, so it is not restored again."
+  else
     tables="$(database_state tables)" && [[ "$tables" =~ ^[0-9]+$ ]] ||
       die "the new installation's database could not be read before the restore."
     [[ "$tables" == 0 ]] ||
       die "the new installation's database already holds ${tables} tables, which the restore did not put there; nothing was restored into it."
-    say "    Run ${restore_chosen[run]}'s dump, streamed from the share into the database as the owner role, in one transaction."
+    say "    Run ${restore_chosen[run]}'s dump, streamed from the share into the database as the owner role, in one transaction that records it."
     restore_restic "$restore_r" "$(restore_computer)" dump "${restore_chosen[database]}" /database.dump |
-      compose exec -T postgres pg_restore --no-owner --no-privileges --exit-on-error --single-transaction \
-        --username "$owner" --dbname "$name" >"$log" 2>&1 || {
+      restore_database_script "$owner" "$name" "$mark" >"$log" 2>&1 || {
       tail -n 5 -- "$log" | sed 's/^/    /' >&2
       die "run ${restore_chosen[run]}'s dump could not be restored as the owner role; its one transaction left the database empty."
     }
-    printf '%s\n' "${restore_chosen[database]}" | write_file "$(restore_database_marker)" 600 root:root
+    [[ "$(database_state restore-mark)" == "$mark" ]] ||
+      die "run ${restore_chosen[run]}'s dump was restored, but the database does not record its transaction as committed; nothing more was restored."
   fi
+  fault_point restore-database committed
   act_provision
 }
 
-verify_restore_database() {
-  [[ "$(cat -- "$(restore_database_marker)" 2>/dev/null)" == "${restore_chosen[database]}" ]] && verify_provision
-}
+verify_restore_database() { [[ "$(database_state restore-mark)" == "$(restore_database_mark)" ]] && verify_provision; }
 
 # --- Step: restore-objects (§15 step 4) ---
 
 inputs_restore_objects() { printf '%s %s' "${restore_chosen[run]}" "${restore_chosen[files]}" | digest_of; }
 restore_objects_marker() { printf '%s.imported' "$(step_marker restore-objects)"; }
 
-act_restore_objects() {
-  local credentials objects setting value settings=() status=0 log="$state_directory/logs/restore-objects.log"
+# restore_storage_import <log> [--check]: storage-import.js (slice S8-2a) as the installation's own storage
+# identity, which writes, over the run's staged objects mounted read-only; its output in <log>. The
+# identity is in a file only the image's user reads, never an argument or the environment, and removed
+# when it ends. With --check, it writes nothing, and succeeds only if object storage holds exactly the
+# run's objects (each one's size, MD5, type and metadata, and nothing else under the prefix).
+restore_storage_import() {
+  local log="$1" credentials objects setting value settings=() status=0
+  shift
   credentials="$(restore_credentials_file)"
   objects="$(restore_staged objects)"
-  # The installation's own storage identity, which writes: in a file only the image's user reads, never
-  # an argument or the environment, and removed when the import ends.
   rm -f -- "$credentials"
   {
     env_get "$etc_directory/env/ekklesia.env" S3_ACCESS_KEY
@@ -13318,21 +13333,33 @@ act_restore_objects() {
     value="$(ekklesia_setting "$setting")"
     [[ -z "$value" ]] || settings+=(--env "${setting}=${value}")
   done
-  say "    Run ${restore_chosen[run]}'s objects, into the new object storage as the installation's own identity."
   docker run --rm --network "${project}_storage" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --init --cpus 1 --memory 1g --label "${INSTANCE_LABEL}=${instance}" \
     --env NODE_EXTRA_CA_CERTS=/run/ekklesia/tls/ca.crt \
     --env EKKLESIA_STORAGE_IMPORT_CREDENTIALS_FILE=/run/ekklesia/restore/credentials "${settings[@]}" \
     --volume "$etc_directory/tls/ca.crt:/run/ekklesia/tls/ca.crt:ro" \
     --volume "${credentials}:/run/ekklesia/restore/credentials:ro" --volume "${objects}:/import:ro" \
-    --entrypoint node "$image_tag" core/dist/cli/storage-import.js --from /import >"$log" 2>&1 || status=$?
+    --entrypoint node "$image_tag" core/dist/cli/storage-import.js --from /import "$@" >"$log" 2>&1 || status=$?
   rm -f -- "$credentials"
+  return "$status"
+}
+
+act_restore_objects() {
+  local status=0 log="$state_directory/logs/restore-objects.log"
+  say "    Run ${restore_chosen[run]}'s objects, into the new object storage as the installation's own identity."
+  restore_storage_import "$log" || status=$?
   sed 's/^/    /' -- "$log"
   ((status == 0)) || die "run ${restore_chosen[run]}'s objects could not be imported into the new object storage (above)."
   printf '%s\n' "${restore_chosen[files]}" | write_file "$(restore_objects_marker)" 600 root:root
 }
 
-verify_restore_objects() { [[ "$(cat -- "$(restore_objects_marker)" 2>/dev/null)" == "${restore_chosen[files]}" ]]; }
+# verify_restore_objects: the step's record, and object storage itself read again: an object missing, or
+# no longer the run's, since the import fails it, so a continued restore imports again (which creates
+# only what is missing, and stops at an object that is not the run's).
+verify_restore_objects() {
+  [[ "$(cat -- "$(restore_objects_marker)" 2>/dev/null)" == "${restore_chosen[files]}" ]] &&
+    restore_storage_import "$state_directory/logs/restore-objects-check.log" --check
+}
 
 # --- The migrations step, a restore's: the plan must be empty, and nothing is applied (§15 step 6) ---
 
@@ -13400,12 +13427,19 @@ restore_now() {
 }
 
 # restore_cleanup: what the restore staged, removed whatever ended it: the run's files, and the storage
-# identity's file the import read.
+# identity's file the import read. Returns 1, naming each, when any could not be removed.
 restore_cleanup() {
-  local path
+  local path status=0
+  # Each one tried, whatever became of the others; any left is named, and the restore fails.
   for path in "$(restore_files_directory)" "$(restore_files_directory).log" "$(restore_credentials_file)"; do
-    if [[ -e "$path" || -L "$path" ]]; then rm -rf -- "$path"; fi
+    [[ -e "$path" || -L "$path" ]] || continue
+    rm -rf -- "$path" 2>/dev/null || true
+    if [[ -e "$path" || -L "$path" ]]; then
+      note "${path}, which the restore staged, could not be removed. It holds the run's backup data or the storage identity's keys: remove it (rm -rf ${path})."
+      status=1
+    fi
   done
+  return "$status"
 }
 
 # restore_end: at the end of a restore, and at its exit whatever stops it: what it staged removed

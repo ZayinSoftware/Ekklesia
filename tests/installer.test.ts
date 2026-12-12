@@ -87,6 +87,7 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
         "isolate-cluster.sh",
         "provision-database.sh",
         "remove-superuser-password.sh",
+        "restore-database.sh",
         "server-certificate.sh",
         "storage-encryption-report.sh",
         "storage-encryption.sh",

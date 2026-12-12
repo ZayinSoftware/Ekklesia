@@ -1191,25 +1191,41 @@ a_postgres="$(service_container postgres)"
 printf '%s\n' "${values[0]}" "${values[1]}" >"$work/restore-typed"
 restore_started="$(date +%s)"
 
-# Interrupted before its objects: recorded as in progress, and refused by install.
-output="$(EKKLESIA_INSTALL_FAULT=restore-objects:before restore)" && fail "the interrupted restore did not stop: ${output}"
+# Interrupted just after the dump's transaction committed, before anything the installer writes after
+# it: recorded as in progress, the database itself recording the dump, and refused by install.
+output="$(EKKLESIA_INSTALL_FAULT=restore-database:committed restore)" && fail "the interrupted restore did not stop: ${output}"
 grep -qx 'result=in-progress' "$restored_record" && grep -qx "run=${quiesced_run}" "$restored_record" &&
   grep -qx 'mode=proof' "$restored_record" || fail "the interrupted restore is not recorded as in progress: $(cat "$restored_record" 2>&1)"
 [[ "$output" == *"==> [11/14] restore-database: run ${quiesced_run}'s database, as the owner role; then the roles again"* ]] ||
   fail "the interrupted restore did not restore the database first: ${output}"
+b_postgres="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-restored --filter label=com.docker.compose.service=postgres)"
+restore_mark="$(docker exec "$b_postgres" sh -c 'psql --no-psqlrc -Atq --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+  --command "SELECT obj_description(to_regnamespace('"'"'public'"'"'), '"'"'pg_namespace'"'"')"' 2>&1)"
+[[ "$restore_mark" == "ekklesia-restore:${quiesced_run}:$(jq -r '.parts[0].snapshot' "$work/quiesced.json")" ]] ||
+  fail "B's database does not record the committed dump: ${restore_mark}"
 output="$(bash "$installer" install --answers "$work/restore.answers" 2>&1)" && fail "install took an instance being restored."
 [[ "$output" == *"instance restored is being restored from run ${quiesced_run}, and that restore was interrupted"* ]] ||
   fail "install refused the instance being restored for another reason: ${output}"
 
-# Continued: from the same run, every finished step verified again.
-output="$(restore)" || fail "the interrupted restore could not be continued: ${output}"
+# Continued, and interrupted again once its objects are in: the dump is not restored a second time.
+output="$(EKKLESIA_INSTALL_FAULT=migrations:before restore)" && fail "the continued restore did not stop: ${output}"
 for expected in "The share is still mounted, read-only, at ${restore_point} by a restore that was interrupted; it is unmounted first." \
   "an interrupted restore left ${work}/ekklesia-backup-share/.restore/restored.files" \
-  "continuing its proof restore from run ${quiesced_run}" "restore-database: done, and verified again" \
-  "==> [12/14] restore-objects: run ${quiesced_run}'s objects, into the new object storage" \
+  "continuing its proof restore from run ${quiesced_run}" \
+  "Run ${quiesced_run}'s dump is in the database already: its transaction committed before the restore was interrupted, so it is not restored again." \
+  "==> [12/14] restore-objects: run ${quiesced_run}'s objects, into the new object storage"; do
+  [[ "$output" == *"$expected"* ]] || fail "the restore continued after the dump committed did not say: ${expected}: ${output}"
+done
+
+# Continued to the end: from the same run, every finished step verified again, the objects read back
+# from object storage itself.
+output="$(restore)" || fail "the interrupted restore could not be continued: ${output}"
+for expected in "restore-database: done, and verified again" "restore-objects: done, and verified again" \
   "The migration plan against the restored database is empty: nothing to migrate." "Restored: run ${quiesced_run}"; do
   [[ "$output" == *"$expected"* ]] || fail "the continued restore did not say: ${expected}: ${output}"
 done
+grep -q "^Object storage holds exactly the backup's " "$work/ekklesia-backup-share/restored/logs/restore-objects-check.log" ||
+  fail "the continued restore did not read the objects back: $(cat "$work/ekklesia-backup-share/restored/logs/restore-objects-check.log" 2>&1)"
 say_time=$(($(date +%s) - restore_started))
 grep -qx 'result=restored' "$restored_record" || fail "the restore is not recorded as done: $(cat "$restored_record")"
 [[ -z "$(restore_mounted)" && ! -e "$work/ekklesia-backup-share/.restore" ]] ||
@@ -1217,7 +1233,7 @@ grep -qx 'result=restored' "$restored_record" || fail "the restore is not record
 for value in "${values[0]}" "${values[1]}"; do
   [[ "$output" != *"$value"* ]] || fail "R or R′ reached the restore's output."
 done
-pass "a proof restore interrupted before its objects is recorded as in progress and refused by install; run again, it continues from the same run, verifies what it had done, finishes, and leaves no mount or staged file (${say_time} s)"
+pass "a proof restore interrupted just after its dump committed is recorded as in progress, its database recording the dump, and refused by install; run again, it does not restore the dump twice, and, interrupted once more and continued, verifies what it had done, the objects read back from object storage, finishes, and leaves no mount or staged file (${say_time} s)"
 
 # B is the run's: its credentials and trust, its own host names, its records, its module storage.
 restored_etc="$work/etc/restored"
