@@ -66,21 +66,22 @@ source "$repository_root/scripts/lib/ci-project.sh"
 # shellcheck source=scripts/lib/listing.sh
 source "$repository_root/scripts/lib/listing.sh"
 
-# The suite has four parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
+# The suite has five parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
 # and its own Docker daemon. Each part makes every instance it uses itself:
 #   lifecycle  the refusals; instance A killed at every step and re-run; B beside A; credentials and
 #              limits; discard (B and C); and the damaged installation E, with A's owner last;
-#   builder    the image builder (F and G), a proxy on this host (H and K), and an existing Cloudflare
-#              Tunnel (T and U);
+#   builder    the image builder (F and G), and a proxy on this host (H and K), with H's certificates;
+#   tunnel     an existing Cloudflare Tunnel (T and U, and H, made again here when the builder part
+#              does not run);
 #   remote     a proxy on another machine (H, made again here when the builder part does not run);
 #   releases   a disposable GitHub, release composition (R), first modules and first use (M), and
 #              networking (X, Y and M through their proxies).
 # EKKLESIA_INSTALLER_PART names one; unset, or `all`, runs every part in one run, in the order below.
 part="${EKKLESIA_INSTALLER_PART:-all}"
 case "$part" in
-all | lifecycle | builder | remote | releases) ;;
+all | lifecycle | builder | tunnel | remote | releases) ;;
 *)
-  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder, remote or releases." >&2
+  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder, tunnel, remote or releases." >&2
   exit 2
   ;;
 esac
@@ -769,20 +770,11 @@ installer f-discard 0 discard --answers "${stage}/answers/f.env" --confirm "$f"
 installer g-discard 0 discard --answers "${stage}/answers/g-interrupt.env" --confirm "$g"
 
 fi # builder
-if runs_part builder; then
 
-# --- Networking: a proxy on this host (PROXY=other) ----------------------------------------------
+# --- Shared by the parts that use H, a PROXY=other installation: builder, tunnel and remote -------
 
-step "A proxy on this host (PROXY=other): the installation's own routing service, on a group-only socket"
-caddy_image="$(sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]]*\)$/\1/p' deploy/compose.proxy.yaml)"
-[[ "$caddy_image" == caddy:*@sha256:* ]] || fail "compose.proxy.yaml's pinned Caddy image was not found."
 # TEST-ONLY: a second kind of operator proxy, pinned here alone. The README's nginx example is this one.
 nginx_image="nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236"
-host_proxies="${project}-host-proxies"
-# Two networks for the stand-ins: the deploy smoke's sign-in check needs a client address of its own,
-# because its edge checks exhaust the sign-in limiter for theirs on purpose.
-docker network create "${label[@]}" "$host_proxies" >/dev/null || fail "the stand-ins' network could not be made."
-docker network create "${label[@]}" "${host_proxies}-s" >/dev/null || fail "the stand-ins' second network could not be made."
 
 # socket_get <instance> <user:group> <path>: one HTTPS request through instance's routing socket,
 # from a container running as that user and group, the installation CA trusted: the HTTP status,
@@ -801,6 +793,27 @@ socket_get() {
       request.on("error", (error) => console.log(error.code ?? "error"));
       request.end();' "$1.installer.test" "$3"
 }
+
+# make_h_alone: H as the builder part makes it, with its initial owner, for a part that needs H and
+# nothing else of the builder part, when that part has not run first.
+make_h_alone() {
+  other_answers "$h" "$h_group" | put "${stage}/answers/h.env"
+  installer_with_password h-install 0 "$(openssl rand -hex 24)" install --answers "${stage}/answers/h.env"
+  expect_output "H" "Local readiness: verified through the routing endpoint."
+}
+
+if runs_part builder; then
+
+# --- Networking: a proxy on this host (PROXY=other) ----------------------------------------------
+
+step "A proxy on this host (PROXY=other): the installation's own routing service, on a group-only socket"
+caddy_image="$(sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]]*\)$/\1/p' deploy/compose.proxy.yaml)"
+[[ "$caddy_image" == caddy:*@sha256:* ]] || fail "compose.proxy.yaml's pinned Caddy image was not found."
+host_proxies="${project}-host-proxies"
+# Two networks for the stand-ins: the deploy smoke's sign-in check needs a client address of its own,
+# because its edge checks exhaust the sign-in limiter for theirs on purpose.
+docker network create "${label[@]}" "$host_proxies" >/dev/null || fail "the stand-ins' network could not be made."
+docker network create "${label[@]}" "${host_proxies}-s" >/dev/null || fail "the stand-ins' second network could not be made."
 
 # H: with its initial owner, on group 4242. K: owner pending, on group 4343. Both on this host.
 h_password="$(openssl rand -hex 24)"
@@ -1199,11 +1212,18 @@ docker rm --force "${project}-caddy-h" >/dev/null
 pass "discarding an installation behind a proxy on this host removes its routing service, ingress network and endpoint, and leaves the other installation as it was"
 
 fi # builder
-if runs_part builder; then
+if runs_part tunnel; then
 
 # --- Networking: an existing Cloudflare Tunnel (PROXY=tunnel, TUNNEL=existing) ---------------------
 
 step "An existing Cloudflare Tunnel (ADR 0113): closed until publish, and then only through the exposure gate"
+# Its own part: after the builder part's sections it alone set how long CI took. It needs H, the
+# PROXY=other installation from before part 2b that it upgrades and that a discard beside it must
+# leave alone. When the builder part has not run first, H is made here, before anything of this
+# section, as that part makes it, and nothing else of that part is needed.
+if ! runs_part builder; then
+  make_h_alone
+fi
 # Nothing real: no Cloudflare account, tunnel, token or DNS. The installer's own connector, the pinned
 # cloudflared, is given TEST-ONLY tokens that are one line, as the installer requires, but not a
 # connector token's base64: cloudflared refuses them at once and never leaves this host. It exits, and
@@ -1794,7 +1814,7 @@ docker rm --force "${project}-t-connector" >/dev/null
 harness_mounts=()
 pass "a tunnel installation's discard closes its path first and leaves nothing of it, never touching Cloudflare or the operator's token file; the other installations are as they were"
 
-fi # builder
+fi # tunnel
 if runs_part remote; then
 
 # --- Networking: a proxy on another machine (PROXY=other with PROXY_LISTEN; ADR 0104 §13, ADR 0114) --
@@ -1804,9 +1824,7 @@ step "A proxy on another machine (ADR 0114): closed until the attended check, th
 # part has not run first, H is made here as that part makes it, with its initial owner, and nothing else
 # of that part is needed.
 if ! runs_part builder; then
-  other_answers "$h" "$h_group" | put "${stage}/answers/h.env"
-  installer_with_password h-install 0 "$(openssl rand -hex 24)" install --answers "${stage}/answers/h.env"
-  expect_output "H" "Local readiness: verified through the routing endpoint."
+  make_h_alone
 fi
 # H, a PROXY=other installation from before part 2c, gains the listener. Nothing here leaves this host,
 # and no firewall is changed. CI has no second machine, so the remote proxies are stand-ins: containers

@@ -31,19 +31,22 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# `verify` runs first, alone in this workflow, and every other job waits for it (issue #180). It holds
-# every timing-sensitive unit suite, and while it ran beside the image builds and browser smokes the
-# runner's CPUs were saturated and correct tests timed out at random. The Docker-heavy jobs have
-# generous limits and lose little by starting about a minute later. If `verify` fails, nothing else
-# runs: the run cannot merge, and its runner time is not spent.
+# Every job starts when the run does, `verify` among them, each on a GitHub-hosted runner of its own:
+# a fresh virtual machine with its own CPUs, memory and Docker daemon, so no job slows another.
+# `verify` used to run first and alone (issue #180 of the previous tracker): there, every job shared
+# one self-hosted machine, and while `verify`'s timing-sensitive unit suites ran beside the image
+# builds and browser smokes its CPUs saturated and correct tests timed out at random. Hosted runners
+# share nothing, and waiting for `verify` added its 7 to 12 minutes to every run, about a fifth of
+# it. A run whose `verify` fails still cannot merge; its other jobs finish, or are cancelled by a
+# newer push.
 #
-# After `verify`, the jobs are independent and become eligible at once; the runner takes them in
-# file order, a few at a time, so the longest are listed first. The other `needs:` are genuine:
-# `package-publication` downloads `package-release`'s artifact, and `installer` judges the
-# `installer-part` jobs. Every job reports its own result. Twelve are required checks: every job
-# but the `installer-part` jobs, with the split smoke's two halves counted individually, so neither
-# needs an aggregate to block a merge, and `installer` standing for the installer suite's parts, so
-# the ruleset names one check however many parts the suite runs in.
+# The only `needs:` are genuine: `package-publication` downloads `package-release`'s artifact, and
+# `installer` judges the `installer-part` jobs. GitHub runs a limited number of an account's jobs at
+# once (20 on its Free plan) and a run starts fifteen, so beside another run some wait for a runner;
+# the longest are listed first. Every job reports its own result. Twelve are required checks: every
+# job but the `installer-part` jobs, with the split smoke's two halves counted individually, so
+# neither needs an aggregate to block a merge, and `installer` standing for the installer suite's
+# parts, so the ruleset names one check however many parts the suite runs in.
 #
 # Every job that uses Docker first points the runner's daemon at a Docker Hub mirror
 # (scripts/ci-docker-hub-mirror.sh, #117): Docker Hub limits anonymous pulls per source address, and
@@ -84,10 +87,8 @@ jobs:
   # (each starts from the installed module on its own fresh stack), so they run as parallel jobs: one
   # proves the browser pass, an API restart and a container recreation; the other disabling and
   # re-enabling the module, then removing and reinstalling it. Together they are the steps one run of
-  # `bash scripts/smoke-deploy.sh` does. It is the longest job, so it is listed early: the runner
-  # starts jobs in file order, a few at a time.
+  # `bash scripts/smoke-deploy.sh` does. It is a long job, so it is listed early.
   deploy-smoke-split:
-    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -127,26 +128,29 @@ jobs:
   # itself and runs in a harness container that sees the daemon's paths (scripts/test-installer.sh).
   # The whole acceptance suite runs on every pull request, the migration-lock refusal and the
   # uninterrupted comparison install included. As one job it took 23 to 37 minutes and alone set how
-  # long CI took, so it runs as four parts at once, each on its own runner, each making every
+  # long CI took, so it runs as five parts at once, each on its own runner, each making every
   # instance it uses. `installer`, below, is the required check that stands for all of them.
   installer-part:
     name: installer-part (${{ matrix.part }})
-    needs: verify
     runs-on: ubuntu-24.04
-    # When timed, the remote part took 6 minutes, the lifecycle and releases parts 10 to 15, and the
-    # builder part 21 (with the tunnel section, #132; about 26 with the certificate section, #135). On a
-    # slow runner the builder part passed 30 minutes, so the limit leaves room for one.
+    # Timed on 150 runs (2026-12-08 to 12), the remote part took about 6 minutes, the lifecycle part 11
+    # and the releases part 15. The builder part took 26 (31 at the 90th percentile, 41 at most) and
+    # alone set how long CI took, so its tunnel section, 12 of those minutes, is now a part of its own:
+    # each of the two is about the releases part's length. The limit, set when one slow builder run
+    # passed 30 minutes, stays.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
+          - part: builder
+            key: inst-b
+          - part: tunnel
+            key: inst-t
           - part: releases
             key: inst-r
           - part: lifecycle
             key: inst-l
-          - part: builder
-            key: inst-b
           - part: remote
             key: inst-p
     env:
@@ -188,7 +192,7 @@ jobs:
 
   # The installer suite's required check: it passes only when every part has. `always()`, not
   # `!cancelled()`: a required check that is skipped counts as passing, so this job must run, and
-  # fail, whether a part failed, was cancelled, or never started because `verify` failed.
+  # fail, whether a part failed, was cancelled, or never started.
   installer:
     needs: installer-part
     if: always()
@@ -209,7 +213,6 @@ jobs:
   # never a real credential: the accounts, repository, App, registry, and tokens are created and
   # discarded inside the job.
   release-automation:
-    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -247,7 +250,6 @@ jobs:
         run: bash scripts/ci-sweep.sh --job
 
   migration-smoke:
-    needs: verify
     runs-on: ubuntu-24.04
     # Serially, the live suite alone took 13–14 minutes on this runner, and 15 left no room (issue
     # #284). On parallel workers the whole job takes about 9 (issue #298); the limit stays.
@@ -296,7 +298,6 @@ jobs:
         run: bash scripts/ci-sweep.sh --job
 
   package-release:
-    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # What the gate proved, for the job that consumes its artifact to check it received exactly that.
@@ -424,7 +425,6 @@ jobs:
         run: bash scripts/ci-sweep.sh --job
 
   deploy-smoke:
-    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # The same-origin topology (ADR 0045), the default every installation gets, on the one generic
@@ -478,7 +478,6 @@ jobs:
         run: bash scripts/ci-sweep.sh --job
 
   infrastructure-smoke:
-    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -515,7 +514,6 @@ jobs:
         run: bash scripts/ci-sweep.sh --job
 
   image-build:
-    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -564,7 +562,6 @@ jobs:
   # one that encrypts and one that does not, which it removes itself.
   # Short, so it is listed last.
   storage-encryption:
-    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

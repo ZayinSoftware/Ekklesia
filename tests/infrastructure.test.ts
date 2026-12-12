@@ -93,12 +93,13 @@ describe("development infrastructure", () => {
     expect(commands).toContain("pnpm install --frozen-lockfile");
     expect(commands).toContain("pnpm ci:verify");
     expect(infrastructureCommands).toContain("bash scripts/smoke-infrastructure.sh");
-    // After verify, never beside it: verify runs alone first (issue #180, tests/ci-independence.test.ts).
-    expect(migration?.needs).toBe("verify");
+    // Beside verify, on a runner of its own: no job waits for it (tests/ci-independence.test.ts).
+    expect(migration?.needs).toBeUndefined();
     expect(migration?.["timeout-minutes"]).toBe(25);
     // The installer's whole acceptance suite took 23 to 38 minutes as one job (#345), so it runs as
     // parts at once (tests/ci-installer-parts.test.ts). The builder part grew to 21 to 26 minutes and
-    // passed 30 on a slow runner, so its limit is 45; no coverage is reduced for time.
+    // passed 30 on a slow runner, so the limit is 45; no coverage is reduced for time. Its tunnel
+    // section is now a part of its own, and the limit stays.
     expect(workflow.jobs?.["installer-part"]?.["timeout-minutes"]).toBe(45);
     expect(migrationActions).toEqual(verifyActions);
     expect(migrationCommands).toContain("pnpm install --frozen-lockfile");
