@@ -11560,16 +11560,23 @@ quiesce_writers() {
   quiesced_anchors="$anchors_uploaded"
 }
 
-# checkpoint_file_check <file>: a copy of the checkpoint file, read with Core's own reader
-# (core/src/cli/audit-checkpoint-file.ts) in a throwaway container from the installation's own image:
-# no network, a read-only root, and nothing mounted but the copy, read-only. It belongs to no Compose
-# project, so the fence's watch does not count it. Prints Core's one line: `ok <installation id> <seq>
-# <link hash>`, `empty <installation id>` or `refused <code>`, or nothing when the check could not run.
+# checkpoint_file_check <file> [<public key file>]: a copy of the checkpoint file, read with Core's own
+# reader (core/src/cli/audit-checkpoint-file.ts) in a throwaway container from the installation's own
+# image: no network, a read-only root, and nothing mounted but the copy, and the key when given,
+# read-only. With the installation's own public key, the newest checkpoint must be one that key signed
+# (the off-host anchors, slice S7). It belongs to no Compose project, so the fence's watch does not
+# count it. Prints Core's one line: `ok <installation id> <seq> <link hash>`, `empty <installation id>`
+# or `refused <code>`, or nothing when the check could not run.
 checkpoint_file_check() {
+  local -a mount=() key=()
+  if [[ -n "${2-}" ]]; then
+    mount=(-v "$2:/check/signing-key.pem.pub:ro")
+    key=(--key /check/signing-key.pem.pub)
+  fi
   docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
-    -v "$1:/check/checkpoints.json:ro" \
-    --entrypoint node "$image_tag" core/dist/cli/audit-checkpoint-file.js /check/checkpoints.json 2>/dev/null
+    -v "$1:/check/checkpoints.json:ro" "${mount[@]}" \
+    --entrypoint node "$image_tag" core/dist/cli/audit-checkpoint-file.js /check/checkpoints.json "${key[@]}" 2>/dev/null
 }
 
 # audit_state_script: the job's read-only mount of deploy/scripts/audit-state.sh.
@@ -12075,16 +12082,21 @@ anchors_lock_file() { printf '%s/anchors.lock' "$state_directory"; }
 audit_directory() { printf '%s/audit' "$state_directory"; }
 anchors_readback_file() { printf '%s/anchors-readback' "$state_directory"; }
 anchors_staging_directory() { printf '%s/anchors-staging' "$state_directory"; }
+# The installation's own audit signing key's public half, as create-audit-key.sh wrote it beside the
+# key (the audit-key step): never mounted writable into any container.
+audit_public_key_file() { printf '%s/audit-key/signing-key.pem.pub' "$etc_directory"; }
 # What the last call of anchors_upload copied: `<sequence> <snapshot>`, `-` for a file with no
 # checkpoint yet; empty when it copied nothing. anchors_digest is the copied file's digest.
 anchors_uploaded=""
 anchors_digest=""
 anchors_snapshot=""
 anchors_through=""
+anchors_installation=""
 
-# anchors_record <result> [reason]: the attempt, and on success the copy; the last copy and the last
-# success are carried forward through failures. A status an earlier version wrote, with the newest
-# checkpoint's time (`checkpoint-at`, and a third field in last-success), is still read.
+# anchors_record <result> [reason]: the attempt, and on success the copy, with the installation its
+# checkpoints were signed for (`installation`); the last copy, the last success and that installation
+# are carried forward through failures. A status an earlier version wrote, with the newest checkpoint's
+# time (`checkpoint-at`, and a third field in last-success), is still read.
 anchors_record() {
   local file now key value
   file="$(anchors_status_file)"
@@ -12093,10 +12105,11 @@ anchors_record() {
     printf 'attempted=%s\nresult=%s\n' "$now" "$1"
     if [[ "$1" == succeeded ]]; then
       printf 'digest=%s\nsnapshot=%s\nthrough=%s\n' "$anchors_digest" "$anchors_snapshot" "${anchors_through:--}"
+      [[ -z "$anchors_installation" ]] || printf 'installation=%s\n' "$anchors_installation"
       printf 'last-success=%s %s\n' "$now" "${anchors_through:--}"
     else
       printf 'reason=%s\n' "$2"
-      for key in digest snapshot through last-success; do
+      for key in digest snapshot through installation last-success; do
         value="$(marker_get "$file" "$key")"
         [[ -z "$value" ]] || printf '%s=%s\n' "$key" "$value"
       done
@@ -12108,7 +12121,7 @@ anchors_record() {
 # failure is recorded with why, and the last copy stands. Returns 1.
 anchors_failed() {
   rm -rf -- "$(anchors_staging_directory)" "$(anchors_readback_file)"
-  anchors_uploaded="" anchors_digest="" anchors_snapshot="" anchors_through=""
+  anchors_uploaded="" anchors_digest="" anchors_snapshot="" anchors_through="" anchors_installation=""
   anchors_record failed "$1"
   return 1
 }
@@ -12121,14 +12134,20 @@ anchors_failed() {
 # empty when it copied nothing. Returns 1, recorded with why, when a copy was due and failed.
 #   - restic reads a copy of the file staged for this call alone, where only root can reach it, never
 #     the file the audit worker replaces: what is checked is what is copied.
-#   - Core's own reader (checkpoint_file_check) reads that copy whole first, as a restore reads it.
-#     A file it refuses never reaches the repository, where nothing is ever removed; the failure is
-#     recorded and the last copy stands. A file with no checkpoint yet is copied as such.
+#   - Core's own reader (checkpoint_file_check) reads that copy whole first, as a restore reads it,
+#     with this installation's own public key (audit_public_key_file): the newest checkpoint must be
+#     one that key signed, and the signature covers the installation it names. A file it refuses
+#     never reaches the repository, where nothing is ever removed; the failure is recorded and the
+#     last copy stands. However valid another installation's file is, it is refused.
+#   - The installation the first signed copy names is this installation's audit identity, recorded
+#     with every copy: a later file naming another, signed or not (a file with no checkpoint yet has
+#     nothing signed), is refused the same way. Before any signed copy, a file with no checkpoint yet
+#     is copied as such.
 #   - The copy counts only once it is read back from the repository byte for byte the same.
 anchors_upload() {
-  local source stage digest output verdict field seq
+  local source stage digest output verdict field seq recorded key
   local -a paths=(/audit/checkpoints.json)
-  anchors_uploaded="" anchors_digest="" anchors_snapshot="" anchors_through=""
+  anchors_uploaded="" anchors_digest="" anchors_snapshot="" anchors_through="" anchors_installation=""
   source="${1:-$(audit_directory)/checkpoints.json}"
   stage="$(anchors_staging_directory)"
   (($# > 0)) || [[ -e "$source" || -L "$source" ]] || return 0
@@ -12140,6 +12159,10 @@ anchors_upload() {
   fi
   [[ "$(check_backup_transport)" == encrypted ]] ||
     anchors_failed "the backup share is not mounted with encryption required; nothing was copied." || return 1
+  key="$(audit_public_key_file)"
+  [[ ! -L "$key" && -f "$key" ]] ||
+    anchors_failed "this installation's audit signing key has no public half (${key}), so no copy can be shown to be its own; nothing was copied." ||
+    return 1
   rm -rf -- "$stage" "$(anchors_readback_file)"
   if ! ensure_directory 700 root:root "$stage" || ! cp -P -- "$source" "$stage/checkpoints.json" ||
     [[ -L "$stage/checkpoints.json" || ! -f "$stage/checkpoints.json" ]] || ! chmod 644 -- "$stage/checkpoints.json"; then
@@ -12153,16 +12176,29 @@ anchors_upload() {
   fi
   digest="$(file_digest "$stage/checkpoints.json")"
   verdict="" field="" seq=""
-  read -r verdict field seq _ <<<"$(checkpoint_file_check "$stage/checkpoints.json")" || true
+  read -r verdict field seq _ <<<"$(checkpoint_file_check "$stage/checkpoints.json" "$key")" || true
+  recorded="$(marker_get "$(anchors_status_file)" installation)"
   case "$verdict" in
+  ok | empty)
+    [[ "$field" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+      anchors_failed "the platform's checkpoint reader named no installation; nothing was copied, and the next tick tries again." ||
+      return 1
+    [[ -z "$recorded" || "$field" == "$recorded" ]] ||
+      anchors_failed "the checkpoint file names another installation than the earlier copies; nothing was copied, and the last copy stands." ||
+      return 1
+    ;;&
   ok)
     [[ "$seq" =~ ^(0|[1-9][0-9]{0,18})$ ]] ||
       anchors_failed "the platform's checkpoint reader gave no checkpoint number; nothing was copied, and the next tick tries again." ||
       return 1
-    anchors_through="$seq"
+    anchors_through="$seq" anchors_installation="$field"
     ;;
-  empty) anchors_through=- ;;
+  empty) anchors_through=- anchors_installation="$recorded" ;;
   refused)
+    if [[ "$field" == unsigned || "$field" == signing-key-other ]]; then
+      anchors_failed "the checkpoint file's newest checkpoint is not signed with this installation's own audit signing key; nothing was copied, and the last copy stands."
+      return 1
+    fi
     [[ "$field" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]] || field=unknown
     anchors_failed "the platform's checkpoint reader refused the checkpoint file (${field}); nothing was copied, and the last copy stands."
     return 1

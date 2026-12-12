@@ -65,9 +65,9 @@
 #      output nor the server's log;
 #  12. off-host anchors (slice S7): the installer's timer pair, every 5 minutes, on real systemd; a
 #      quiesced run copies the checkpoint file it is taken at and names the copy; a tick copies the
-#      file as it is, with its public key, read back with R′, and nothing when it is unchanged; a
-#      damaged file whose newest checkpoint still reads is refused by Core's reader, copied nowhere,
-#      and the last copy kept.
+#      file as it is, with its public key, read back with R′, and nothing when it is unchanged; each
+#      copy is checked by Core's reader against the installation's own public key; a damaged file
+#      whose newest checkpoint still reads is refused, copied nowhere, and the last copy kept.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -747,10 +747,14 @@ pass "the weekly restore check never starts in, or removes, a project of its nam
 
 # 10. A quiesced backup (ADR 0102 §5 step 4, §11; slice S6c). The installation's API and audit worker
 # run, as the install run's steps start them; the run stops both, and starts the same containers again.
-# Section 6's signing key, handed to the image's user as create-audit-key.sh leaves one.
-chown 1000:1000 "$work/etc/service/audit-key" "$work/etc/service/audit-key/signing-key.pem"
+# Section 6's signing key, handed to the image's user as create-audit-key.sh leaves one, with its
+# public half beside it (SPKI PEM, mode 644): the anchors' check binds each copy to it (slice S7).
+openssl pkey -in "$work/etc/service/audit-key/signing-key.pem" -pubout -out "$work/etc/service/audit-key/signing-key.pem.pub"
+chown 1000:1000 "$work/etc/service/audit-key" "$work/etc/service/audit-key/signing-key.pem" \
+  "$work/etc/service/audit-key/signing-key.pem.pub"
 chmod 700 "$work/etc/service/audit-key"
 chmod 600 "$work/etc/service/audit-key/signing-key.pem"
+chmod 644 "$work/etc/service/audit-key/signing-key.pem.pub"
 output="$(installer service //127.0.0.1/backups "${installation}
   add_backup_overlay
   for step in audit-key services; do
@@ -957,6 +961,10 @@ umount -- "$work/read-only"
 output="$(bash "$installer" maintenance anchors --answers "$work/service.answers" 2>&1)" ||
   fail "an anchors tick failed: ${output}"
 grep -qx 'result=succeeded' "$anchors_status" || fail "the anchors tick is not recorded as a copy: $(cat "$anchors_status")"
+# Checked against the installation's own public key: the copy is bound to the installation its
+# checkpoints were signed for.
+grep -qxF "installation=$(jq -r '.installationId' "$checkpoints")" "$anchors_status" ||
+  fail "the anchors copy is not bound to the installation its checkpoints name: $(cat "$anchors_status")"
 copied="$(sed -n 's/^snapshot=//p' "$anchors_status")"
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
   fail "the share could not be mounted read-only by hand."

@@ -33,7 +33,7 @@ says what exists today, how to use it, and what it does **not** yet do.
 | The audit worker: the sealer, and checkpoints signed with a host key only it holds, as the sealer role (ADR 0084 P4) | `core/src/audit/sealer.ts`, `core/src/audit/checkpointer.ts`, `core/src/cli/audit-worker.ts`, `core/src/audit/worker-status.ts`; the reference deployment's `audit` service |
 | The signing key's host file, and its public half | `core/src/audit/signing-key.ts`, `pnpm audit:signing-key`, `deploy/scripts/create-audit-key.sh` |
 | The host's checkpoint file, and files it retained | `core/src/audit/checkpoint-file.ts`, in `EKKLESIA_AUDIT_DIR` |
-| A quiesced backup's check of its copy of the checkpoint file, with the same reader | `core/src/cli/audit-checkpoint-file.ts` (`deploy/ekklesia-install` runs it in the installation's image) |
+| A quiesced backup's check of its copy of the checkpoint file, and the off-host anchors uploader's of each copy, bound with `--key` to the installation's own public key, with the same reader | `core/src/cli/audit-checkpoint-file.ts` (`deploy/ekklesia-install` runs it in the installation's image) |
 | The checkpoint, anchor, and printed-reference formats | `core/src/audit/checkpoint-format.ts` |
 | The one verification engine (chain, checkpoints, anchors, trusted keys, assurance) | `core/src/audit/assurance.ts` |
 | The verifier against the database | `core/src/audit/verify.ts`, `pnpm audit:verify` |

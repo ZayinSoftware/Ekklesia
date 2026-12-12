@@ -1105,10 +1105,14 @@ backups (ADR 0102 §14):
   so each checkpoint reaches the repository, and again in every later copy.
 - **A copy of the file, checked first.** Each copy is staged where only root can reach it, so what
   is checked is what is copied, whenever the audit worker replaces the file. The platform's own
-  checkpoint reader reads that copy whole, as a restore reads it: a file it refuses is never copied
-  (nothing in the repository is ever removed), the failure is recorded, and the last copy stands. A
-  file with no checkpoint yet is copied as such. The copy counts only once it is read back from the
-  repository byte for byte the same.
+  checkpoint reader reads that copy whole, as a restore reads it, with this installation's own public
+  key (`signing-key.pem.pub` beside the signing key): the newest checkpoint must be one that key
+  signed, and the signature covers the installation the file names. A file it refuses, however valid
+  another installation's file is, is never copied (nothing in the repository is ever removed), the
+  failure is recorded, and the last copy stands. The installation the first signed copy names is
+  recorded, and a later file naming another is refused the same way. A file with no checkpoint yet is
+  copied as such. The copy counts only once it is read back from the repository byte for byte the
+  same.
 - **With the anchors credential alone,** through the backup service, the staged copy mounted
   read-only. It never holds the data repository's credential, R or R′.
 - **A lock of its own,** never the instance's: a long backup or an install run never holds the

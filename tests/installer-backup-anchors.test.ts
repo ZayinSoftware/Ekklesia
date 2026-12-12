@@ -31,6 +31,13 @@ const KEY_ID = "b".repeat(64);
 
 /** A checkpoint file as the audit worker writes it: canonical JSON, checkpoints in ascending order. */
 function checkpointFile(...sequences: number[]): string {
+  return checkpointFileOf(INSTALLATION_ID, ...sequences);
+}
+
+/** Another installation's. */
+const OTHER_INSTALLATION = "1a2b3c4d-5e6f-4a0b-8c1d-2e3f4a5b6c7d";
+
+function checkpointFileOf(installationId: string, ...sequences: number[]): string {
   const checkpoints = sequences.map((seq) => ({
     at: `2027-06-03T10:${String(seq).padStart(2, "0")}:00.123000Z`,
     keyId: KEY_ID,
@@ -41,7 +48,7 @@ function checkpointFile(...sequences: number[]): string {
   return `${JSON.stringify({
     checkpoints,
     format: "ekklesia.security-audit.anchors.v1",
-    installationId: INSTALLATION_ID,
+    installationId,
     signingKeys: [{ keyId: KEY_ID, publicKey: "B".repeat(43) }],
   })}\n`;
 }
@@ -63,32 +70,48 @@ async function prepared(): Promise<Installation> {
   // Only what the anchors do is logged from here.
   await writeFile(path.join(installation.work, "docker-calls"), "");
   await writeFile(path.join(installation.work, "checkpoint-lines"), "");
+  // The installation's own audit signing key's public half (the audit-key step).
+  await mkdir(path.join(installation.work, "etc", "audit-key"), { recursive: true });
+  await writeFile(path.join(installation.work, PUBLIC_KEY), OWN_KEY);
   return installation;
 }
 
 const sha256 = (content: string) => createHash("sha256").update(content).digest("hex");
 
-/** Core's reader's line for a checkpoint file, as checkpointFile writes it: the newest, or none. */
-async function readable(installation: Installation, content: string, ...sequences: number[]) {
+const PUBLIC_KEY = "etc/audit-key/signing-key.pem.pub";
+const OWN_KEY = "-----BEGIN PUBLIC KEY-----\nthis installation's\n-----END PUBLIC KEY-----\n";
+const OTHER_KEY = "-----BEGIN PUBLIC KEY-----\nanother installation's\n-----END PUBLIC KEY-----\n";
+
+/**
+ * Core's reader's line for a checkpoint file, as checkpointFile writes it: the newest, or none; and
+ * the key that signed it (this installation's own, unless said), or none (`null`).
+ */
+async function readable(
+  installation: Installation,
+  content: string,
+  sequences: number[],
+  options: { installationId?: string; signer?: string | null } = {},
+) {
+  const { installationId = INSTALLATION_ID, signer = OWN_KEY } = options;
   const newest = sequences.at(-1);
   const line =
     newest === undefined
-      ? `empty ${INSTALLATION_ID}`
-      : `ok ${INSTALLATION_ID} ${newest} ${String(newest % 10).repeat(64)}`;
+      ? `empty ${installationId}`
+      : `ok ${installationId} ${newest} ${String(newest % 10).repeat(64)}`;
   await appendFile(
     path.join(installation.work, "checkpoint-lines"),
-    `${sha256(content)} ${line}\n`,
+    `${sha256(content)} ${signer === null ? "-" : sha256(signer)} ${line}\n`,
   );
 }
 
 /** The audit worker writes its checkpoint file, one Core's reader takes. */
 async function writeCheckpoints(installation: Installation, ...sequences: number[]) {
   const content = checkpointFile(...sequences);
-  await readable(installation, content, ...sequences);
+  await readable(installation, content, sequences);
   await writeFile(path.join(installation.work, "state", "audit", "checkpoints.json"), content);
 }
 
-/** What Core's reader was given: each copy's digest and path. */
+/** What Core's reader was given: each copy's digest and path, and the key's path. */
 async function checks(installation: Installation): Promise<string[]> {
   return installation.lines("checkpoint-checks").catch(() => [] as string[]);
 }
@@ -138,13 +161,21 @@ describe("anchors_upload", () => {
     expect(await anchorSnapshots(installation)).toEqual([
       `== /audit/checkpoints.json\n${checkpointFile(3, 7)}== /audit/signing-key.pub\nPUBLIC\n`,
     ]);
-    // Core's reader read the staged copy, the one restic was given, before anything was copied.
+    expect(first.installation).toBe(INSTALLATION_ID);
+    // Core's reader read the staged copy, the one restic was given, before anything was copied,
+    // with this installation's own public key.
     expect(await checks(installation)).toEqual([
-      `${sha256(checkpointFile(3, 7))} ${installation.work}/${STAGED}/checkpoints.json`,
+      `${sha256(checkpointFile(3, 7))} ${installation.work}/${STAGED}/checkpoints.json ${installation.work}/${PUBLIC_KEY}`,
     ]);
     const calls = await installation.lines("docker-calls");
     const checked = calls.findIndex((line) => line.includes("audit-checkpoint-file.js"));
     expect(checked).toBeGreaterThanOrEqual(0);
+    expect(calls[checked]).toContain(
+      `-v ${installation.work}/${PUBLIC_KEY}:/check/signing-key.pem.pub:ro `,
+    );
+    expect(calls[checked]).toMatch(
+      / core\/dist\/cli\/audit-checkpoint-file\.js \/check\/checkpoints\.json --key \/check\/signing-key\.pem\.pub$/u,
+    );
     expect(checked).toBeLessThan(calls.findIndex((line) => line.includes("ekklesia-anchor")));
     const [upload, readBack] = await anchorRuns(installation);
     expect(upload).toContain(`--volume ${installation.work}/${STAGED}:/audit:ro`);
@@ -189,7 +220,7 @@ describe("anchors_upload", () => {
     const installation = await prepared();
     await writeCheckpoints(installation, 3, 7);
     // The worker replaces its file once the copy was checked, while restic reads.
-    await readable(installation, checkpointFile(3, 7, 8), 3, 7, 8);
+    await readable(installation, checkpointFile(3, 7, 8), [3, 7, 8]);
     await writeFile(path.join(installation.work, "next.json"), checkpointFile(3, 7, 8));
     const result = await run(
       installation,
@@ -226,7 +257,7 @@ describe("anchors_upload", () => {
     // would take what it gave.
     await writeCheckpoints(installation, 3, 7, 8);
     await writeFile(path.join(installation.work, "held.json"), checkpointFile(3, 7, 9));
-    await readable(installation, checkpointFile(3, 7, 9), 3, 7, 9);
+    await readable(installation, checkpointFile(3, 7, 9), [3, 7, 9]);
     let result = await run(
       installation,
       'export FAKE_DUMP_FILE="$WORK/held.json"; anchors_upload || echo "FAILED [$anchors_uploaded]"',
@@ -321,6 +352,112 @@ describe("anchors_upload", () => {
     await rm(path.join(installation.work, "fake", "checkpoint-reader-down"));
     expect((await run(installation, "anchors_upload")).code).toBe(0);
     expect(await status(installation)).toMatchObject({ result: "succeeded", through: "8" });
+  });
+
+  it("copies nothing of a valid file another installation's key signed, though it is further along, and keeps the last copy", async () => {
+    const installation = await prepared();
+    await writeCheckpoints(installation, 3, 7);
+    expect((await run(installation, "anchors_upload")).code).toBe(0);
+    const copied = await status(installation);
+    const refusal =
+      "the checkpoint file's newest checkpoint is not signed with this installation's own audit signing key; nothing was copied, and the last copy stands.";
+
+    // Whole, validly signed by its own installation's key, and at sequence 50.
+    const foreign = checkpointFileOf(OTHER_INSTALLATION, 3, 7, 50);
+    await readable(installation, foreign, [3, 7, 50], {
+      installationId: OTHER_INSTALLATION,
+      signer: OTHER_KEY,
+    });
+    // Unsigned, and naming this installation.
+    const unsigned = checkpointFile(3, 7, 51);
+    await readable(installation, unsigned, [3, 7, 51], { signer: null });
+    for (const content of [foreign, unsigned]) {
+      await writeFile(path.join(installation.work, "state", "audit", "checkpoints.json"), content);
+      const result = await run(installation, 'anchors_upload || echo "FAILED [$anchors_uploaded]"');
+      expect(result.output).toContain("FAILED []");
+      expect(await status(installation)).toMatchObject({
+        result: "failed",
+        reason: refusal,
+        through: "7",
+        installation: INSTALLATION_ID,
+        digest: copied.digest,
+        snapshot: copied.snapshot,
+        "last-success": copied["last-success"],
+      });
+      expect(await anchorSnapshots(installation)).toHaveLength(1);
+      expect(await installation.exists(STAGED)).toBe(false);
+    }
+    // Doctor's report still gives the last copy, through 7, never 50.
+    const report = await run(installation, "backup_anchors_json");
+    expect(report.output).toContain(`"lastCopy":{"at":"${copied.attempted}","through":"7"}`);
+    expect(report.output).not.toContain('"through":"50"');
+
+    // A quiesced run's copy is held to the same.
+    await writeFile(path.join(installation.work, "state", "audit", "checkpoints.json"), foreign);
+    const quiesced = await run(
+      installation,
+      'anchors_upload "$WORK/state/audit/checkpoints.json" || echo FAILED',
+    );
+    expect(quiesced.output).toContain("FAILED");
+    expect((await status(installation)).reason).toBe(refusal);
+    expect(await anchorSnapshots(installation)).toHaveLength(1);
+  });
+
+  it("binds every copy to the installation the first signed copy named", async () => {
+    const installation = await prepared();
+    // Before the first checkpoint: copied as such, nothing to bind yet.
+    await writeCheckpoints(installation);
+    expect((await run(installation, "anchors_upload")).code).toBe(0);
+    expect(await status(installation)).toMatchObject({ result: "succeeded", through: "-" });
+    expect((await status(installation)).installation).toBeUndefined();
+    await writeCheckpoints(installation, 3);
+    expect((await run(installation, "anchors_upload")).code).toBe(0);
+    const copied = await status(installation);
+    expect(copied).toMatchObject({
+      result: "succeeded",
+      through: "3",
+      installation: INSTALLATION_ID,
+    });
+
+    // Signed with this installation's key for another installation's audit (a key copied between
+    // installations), or another installation's file with no checkpoint yet: neither is this one's.
+    const signedForOther = checkpointFileOf(OTHER_INSTALLATION, 3, 60);
+    await readable(installation, signedForOther, [3, 60], { installationId: OTHER_INSTALLATION });
+    const emptyOther = checkpointFileOf(OTHER_INSTALLATION);
+    await readable(installation, emptyOther, [], { installationId: OTHER_INSTALLATION });
+    for (const content of [signedForOther, emptyOther]) {
+      await writeFile(path.join(installation.work, "state", "audit", "checkpoints.json"), content);
+      expect((await run(installation, "anchors_upload || echo FAILED")).output).toContain("FAILED");
+      expect(await status(installation)).toMatchObject({
+        result: "failed",
+        reason:
+          "the checkpoint file names another installation than the earlier copies; nothing was copied, and the last copy stands.",
+        through: "3",
+        installation: INSTALLATION_ID,
+        snapshot: copied.snapshot,
+      });
+    }
+    expect(await anchorSnapshots(installation)).toHaveLength(2);
+    // This installation's again: copied.
+    await writeCheckpoints(installation, 3, 4);
+    expect((await run(installation, "anchors_upload")).code).toBe(0);
+    expect(await status(installation)).toMatchObject({
+      result: "succeeded",
+      through: "4",
+      installation: INSTALLATION_ID,
+    });
+  });
+
+  it("copies nothing while the installation's own public key is missing", async () => {
+    const installation = await prepared();
+    await writeCheckpoints(installation, 3);
+    await rm(path.join(installation.work, PUBLIC_KEY));
+    expect((await run(installation, "anchors_upload || echo FAILED")).output).toContain("FAILED");
+    expect((await status(installation)).reason).toBe(
+      `this installation's audit signing key has no public half (${installation.work}/${PUBLIC_KEY}), so no copy can be shown to be its own; nothing was copied.`,
+    );
+    expect(await checks(installation)).toEqual([]);
+    expect(await anchorRuns(installation)).toEqual([]);
   });
 
   it("records why a copy failed, keeps the last copy, and tries again next time though the file is unchanged", async () => {
