@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Readable } from "node:stream";
 import {
   CreateBucketCommand,
+  HeadObjectCommand,
   ListBucketsCommand,
   ListObjectsV2Command,
   PutObjectCommand,
@@ -26,14 +27,21 @@ import { isValidStorageBucketPrefix } from "../storage/binding.js";
  * Nothing is written until every object in the directory is whole: each file is read first, and its
  * size and SHA-256 must be the ones its line records. Then every bucket is made, and every object is
  * put with its MD5, so object storage refuses bytes that changed on the way. Last, every bucket is
- * listed again, and must hold exactly the export's objects, with their sizes and MD5s.
+ * listed again, and must hold exactly the export's objects: each one's size and MD5, and, read from
+ * the object itself, its type and metadata.
  *
- * Every key must be one Core itself would write (`isValidModuleStorageKey`).
+ * Every key must be one Core itself would write (`isValidModuleStorageKey`). A listing is read whole
+ * or not at all: a page that says it continues without saying where, or names a place already read,
+ * stops the import.
  *
- * It never overwrites or removes anything. An object already there with the same size and MD5 is
- * left as it is, so an import that was interrupted can run again; anything else already under the
- * prefix (another bucket, another object, or the same key with other bytes) is refused before
- * anything is written.
+ * It never overwrites or removes anything. An object already there that is exactly the export's (its
+ * size, MD5, type and metadata) is left as it is, so an import that was interrupted can run again;
+ * anything else already under the prefix (another bucket, another object, or the same key with other
+ * bytes, type or metadata) is refused before anything is written. Every object is created only where
+ * no object has its key (If-None-Match: *, which the pinned object storage honours), so one that
+ * appears after that check is never written over: unless it is exactly the export's, the import
+ * stops there. A type is compared only where the export recorded one: object storage
+ * gives an object put without a type a default of its own.
  */
 
 export class StorageImportError extends Error {
@@ -60,15 +68,31 @@ export interface StorageObjectWrite {
   readonly metadata?: Readonly<Record<string, string>> | undefined;
 }
 
-/** What an import does to object storage: list, make a bucket, and put an object. Nothing deletes. */
+/** One object as object storage describes it on its own: its size, ETag, type and metadata. */
+export interface StorageObjectHead {
+  readonly size: number;
+  readonly etag: string;
+  readonly contentType?: string | undefined;
+  readonly metadata: Readonly<Record<string, string>>;
+}
+
+/**
+ * What an import does to object storage: list, read an object's description, make a bucket, and
+ * create an object. Nothing deletes or overwrites.
+ */
 export interface StorageWriter {
   listBuckets(): Promise<readonly string[]>;
   listObjects(
     bucket: string,
     continuation: string | undefined,
   ): Promise<{ readonly objects: readonly StorageStoredObject[]; readonly next?: string }>;
+  headObject(bucket: string, key: string): Promise<StorageObjectHead>;
   ensureBucket(bucket: string): Promise<void>;
-  putObject(bucket: string, key: string, object: StorageObjectWrite): Promise<void>;
+  /**
+   * The object, created only if no object has its key: `created`, or `exists` when one already
+   * does, which is left exactly as it is.
+   */
+  putObject(bucket: string, key: string, object: StorageObjectWrite): Promise<"created" | "exists">;
 }
 
 export interface StorageImportSummary {
@@ -208,21 +232,43 @@ async function measure(path: string): Promise<{ size: number; sha256: string; md
   return { size, sha256: sha256.digest("hex"), md5: md5.digest("base64") };
 }
 
+const INCOMPLETE_LISTING =
+  "Object storage said a bucket's listing continues without saying where, so what the bucket holds could not be read whole; the import stopped.";
+
+/** A bucket's whole listing: a page that names no new place to continue from is never its last. */
 async function listAll(
   writer: StorageWriter,
   bucket: string,
 ): Promise<ReadonlyMap<string, StorageStoredObject>> {
   const found = new Map<string, StorageStoredObject>();
+  const seen = new Set<string>();
   let continuation: string | undefined;
   do {
     const page = await writer.listObjects(bucket, continuation);
     for (const object of page.objects) {
       found.set(object.key, object);
     }
+    if (page.next !== undefined) {
+      if (page.next === "" || seen.has(page.next)) {
+        throw new StorageImportError(INCOMPLETE_LISTING);
+      }
+      seen.add(page.next);
+    }
     continuation = page.next;
   } while (continuation !== undefined);
   return found;
 }
+
+const sameMetadata = (
+  found: Readonly<Record<string, string>>,
+  wanted: Readonly<Record<string, string>>,
+) => {
+  const keys = Object.keys(wanted);
+  return (
+    Object.keys(found).length === keys.length &&
+    keys.every((key) => Object.hasOwn(found, key) && found[key] === wanted[key])
+  );
+};
 
 /**
  * Imports the export in `directory` into the buckets under `prefix`. Refuses, writing nothing, when
@@ -278,6 +324,18 @@ export async function importStorage(
     bytes += measured.size;
   }
 
+  // Exactly the export's object: its size and MD5, and, read from the object itself, its type (where
+  // the export recorded one) and metadata.
+  const exact = async (object: ExportedObject): Promise<boolean> => {
+    const head = await writer.headObject(object.bucket, object.key);
+    return (
+      head.size === object.size &&
+      head.etag === etagOf(md5s.get(object.file) as string) &&
+      (object.contentType === undefined || head.contentType === object.contentType) &&
+      sameMetadata(head.metadata, object.metadata ?? {})
+    );
+  };
+
   // What is already there: only what an earlier run of this import put, exactly.
   const present = new Set<string>();
   const existing = (await writer.listBuckets()).filter((bucket) => bucket.startsWith(`${prefix}-`));
@@ -295,7 +353,8 @@ export async function importStorage(
       if (
         object === undefined ||
         stored.size !== object.size ||
-        stored.etag !== etagOf(md5s.get(object.file) as string)
+        stored.etag !== etagOf(md5s.get(object.file) as string) ||
+        !(await exact(object))
       ) {
         throw new StorageImportError(
           "Object storage already holds objects the backup does not; nothing was imported.",
@@ -313,8 +372,9 @@ export async function importStorage(
       continue;
     }
     const handle = await fs.open(join(directory, object.file), READ_FLAGS);
+    let result: "created" | "exists";
     try {
-      await writer.putObject(object.bucket, object.key, {
+      result = await writer.putObject(object.bucket, object.key, {
         body: handle.createReadStream({ autoClose: false }),
         size: object.size,
         md5: md5s.get(object.file) as string,
@@ -324,23 +384,36 @@ export async function importStorage(
     } finally {
       await handle.close();
     }
+    // An object with this key appeared after the check above (or this put was retried after it
+    // had already landed): it is left as it is, and only the export's own object is let stand.
+    if (result === "exists" && !(await exact(object))) {
+      throw new StorageImportError(
+        "An object the backup does not hold appeared in object storage while the import ran; it was left as it is, and the import stopped.",
+      );
+    }
   }
 
   // Exactly the export, read back from object storage.
   for (const bucket of buckets) {
     const stored = await listAll(writer, bucket);
     const wanted = objects.filter((object) => object.bucket === bucket);
-    if (
-      stored.size !== wanted.length ||
-      !wanted.every((object) => {
+    let whole =
+      stored.size === wanted.length &&
+      wanted.every((object) => {
         const found = stored.get(object.key);
         return (
           found !== undefined &&
           found.size === object.size &&
           found.etag === etagOf(md5s.get(object.file) as string)
         );
-      })
-    ) {
+      });
+    for (const object of wanted) {
+      if (!whole) {
+        break;
+      }
+      whole = await exact(object);
+    }
+    if (!whole) {
       throw new StorageImportError(
         "Object storage does not hold exactly the backup's objects after the import.",
       );
@@ -370,9 +443,28 @@ export function s3StorageWriter(client: S3Client): StorageWriter {
           ? []
           : [{ key: entry.Key, size: entry.Size ?? -1, etag: entry.ETag ?? "" }],
       );
-      return response.IsTruncated === true && response.NextContinuationToken !== undefined
-        ? { objects, next: response.NextContinuationToken }
-        : { objects };
+      if (response.IsTruncated !== true) {
+        return { objects };
+      }
+      // A truncated page continues only through its token (ListObjectsV2): one without a usable
+      // token is never read as the bucket's last page, as the export reads it.
+      if (
+        response.NextContinuationToken === undefined ||
+        response.NextContinuationToken === "" ||
+        response.NextContinuationToken === continuation
+      ) {
+        throw new StorageImportError(INCOMPLETE_LISTING);
+      }
+      return { objects, next: response.NextContinuationToken };
+    },
+    async headObject(bucket, key) {
+      const response = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+      return {
+        size: response.ContentLength ?? -1,
+        etag: response.ETag ?? "",
+        contentType: response.ContentType,
+        metadata: { ...(response.Metadata ?? {}) },
+      };
     },
     async ensureBucket(bucket) {
       try {
@@ -387,17 +479,30 @@ export function s3StorageWriter(client: S3Client): StorageWriter {
       }
     },
     async putObject(bucket, key, object) {
-      await client.send(
-        new PutObjectCommand({
-          Body: object.body,
-          Bucket: bucket,
-          ContentLength: object.size,
-          ContentMD5: object.md5,
-          Key: key,
-          ...(object.contentType === undefined ? {} : { ContentType: object.contentType }),
-          ...(object.metadata === undefined ? {} : { Metadata: { ...object.metadata } }),
-        }),
-      );
+      try {
+        await client.send(
+          new PutObjectCommand({
+            Body: object.body,
+            Bucket: bucket,
+            ContentLength: object.size,
+            ContentMD5: object.md5,
+            // Created only where no object has the key: the pinned object storage answers 412.
+            IfNoneMatch: "*",
+            Key: key,
+            ...(object.contentType === undefined ? {} : { ContentType: object.contentType }),
+            ...(object.metadata === undefined ? {} : { Metadata: { ...object.metadata } }),
+          }),
+        );
+        return "created";
+      } catch (error) {
+        const name = isRecord(error) ? error.name : undefined;
+        const status =
+          isRecord(error) && isRecord(error.$metadata) ? error.$metadata.httpStatusCode : undefined;
+        if (name === "PreconditionFailed" || status === 412) {
+          return "exists";
+        }
+        throw error;
+      }
     },
   };
 }

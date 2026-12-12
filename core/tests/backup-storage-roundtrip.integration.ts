@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import {
   DeleteBucketCommand,
   DeleteObjectCommand,
@@ -20,8 +21,10 @@ import { createStorageProviderConfig, type StorageProviderConfig } from "../src/
  * A backup's export of object storage, and a restore's import of it, against the pinned object
  * storage image (ADR 0102 §11 item 2 and §15 step 5): the installation's buckets exported, emptied
  * and removed, as on a new machine, then imported, and every object read back with its bytes, type
- * and metadata. A second import changes nothing; an import over an object the backup does not hold
- * is refused, writing nothing. The rules themselves are `backup-storage-import.test.ts`.
+ * and metadata. A second import changes nothing; an import over an object the backup does not hold,
+ * or holds with other metadata, is refused, writing nothing; and the import's put creates an object
+ * only where none has its key, which this object storage honours. The rules themselves are
+ * `backup-storage-import.test.ts`.
  */
 const endpointEnvironment = "EKKLESIA_TEST_STORAGE_ENDPOINT";
 const accessKeyEnvironment = "EKKLESIA_TEST_STORAGE_ACCESS_KEY";
@@ -163,6 +166,47 @@ describe("object storage, exported by a backup and imported by a restore", () =>
     expect(await importStorage(s3StorageWriter(client), prefix, directory)).toMatchObject({
       objects: 4,
       alreadyPresent: 4,
+    });
+  }, 60_000);
+
+  it("creates an object only where none has its key: object storage refuses the put over one", async () => {
+    const other = Buffer.from("other bytes");
+    const result = await s3StorageWriter(client).putObject(assets, "assets/one.png", {
+      body: Readable.from([other]),
+      size: other.byteLength,
+      md5: createHash("md5").update(other).digest("base64"),
+      contentType: "text/plain",
+    });
+    expect(result).toBe("exists");
+    const read = await client.send(new GetObjectCommand({ Bucket: assets, Key: "assets/one.png" }));
+    const body = Buffer.from(await (read.Body?.transformToByteArray() ?? new Uint8Array()));
+    expect(body.toString()).toBe("first image");
+    expect(read.ContentType).toBe("image/png");
+  }, 60_000);
+
+  it("refuses an object with the backup's bytes but other metadata, writing nothing", async () => {
+    const source = objects["nested/dir/two.txt"] as Source;
+    const put = (metadata: Record<string, string>) =>
+      client.send(
+        new PutObjectCommand({
+          Body: source.body,
+          Bucket: assets,
+          ContentType: source.contentType,
+          Key: "nested/dir/two.txt",
+          Metadata: metadata,
+        }),
+      );
+    await put({ note: "changed" });
+    await client.send(new DeleteObjectCommand({ Bucket: assets, Key: "empty" }));
+    await expect(importStorage(s3StorageWriter(client), prefix, directory)).rejects.toThrow(
+      "Object storage already holds objects the backup does not; nothing was imported.",
+    );
+    expect(await listKeys(assets)).not.toContain("empty");
+    // As it was, for the next case: the backup's metadata back, and the missing object put back.
+    await put(source.metadata ?? {});
+    expect(await importStorage(s3StorageWriter(client), prefix, directory)).toMatchObject({
+      objects: 4,
+      alreadyPresent: 3,
     });
   }, 60_000);
 
