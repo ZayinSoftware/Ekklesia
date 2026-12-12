@@ -6,16 +6,18 @@
 //   listing <restic's `snapshots --json --host <computer>`, in base64>
 //   manifest <run> <the run's /manifest.json, in base64>      (judge only: one for each run read)
 //
-// `snapshots <computer>`: the listing, decoded and checked whole, as `<id> <run> <kind> <part>` lines,
-// `<id> - - -` for a snapshot that belongs to no run; then, newest first, `read <run> <snapshot>` for
+// `snapshots <computer>`: the listing, decoded and checked whole, as `<id> <run> <kind> <part>` lines
+// (`-` for the kind of a snapshot tagged before #143, which tagged none), `<id> - - -` for a snapshot
+// that belongs to no run; then, newest first, `read <run> <snapshot>` for
 // each run whose manifest is to be read: one with a database, a files and exactly one manifest snapshot.
 //
 // `judge <computer>`: every run in the listing, newest first, as `complete <run> <kind>` or
 // `incomplete <run> <why>`. A run is complete only when its manifest reads back exactly as the backup
 // writes one (backup_manifest): one JSON document, written as JSON.stringify writes it, format 1, with
 // every field the backup writes and no other, each as the backup writes it. It must name this run, and
-// for its database and its files, snapshots that are the run's own snapshots of those parts. Anything
-// less is an incomplete run, never a restore source: it never takes a complete run's place.
+// for its database and its files, snapshots that are the run's own snapshots of those parts; and its
+// parts must be tagged alike, a run tagged before #143 being an online one. Anything less is an
+// incomplete run, never a restore source: it never takes a complete run's place.
 //
 // Anything else not as expected fails, with exit status 65 and nothing on standard output, so the
 // prune removes nothing: input that does not decode, a listing that is not one JSON array of whole
@@ -62,7 +64,9 @@ function isStringArray(value) {
 
 /**
  * A snapshot's run, kind and part, from its tags: all three as a backup writes them, or none (a
- * snapshot that belongs to no run). Anything between fails: a run tag repeated, missing or not valid.
+ * snapshot that belongs to no run). A backup made before #143 tagged its run and part alone, its kind
+ * (always online) only in its manifest: that shape, exactly, is read too, with no kind. Anything else
+ * fails: a run tag repeated, missing or not valid.
  */
 function runTags(tags, id) {
   const found = { run: [], kind: [], part: [] };
@@ -77,15 +81,15 @@ function runTags(tags, id) {
   const [part] = found.part;
   if (
     found.run.length !== 1 ||
-    found.kind.length !== 1 ||
+    found.kind.length > 1 ||
     found.part.length !== 1 ||
     !RUN.test(run) ||
-    !KINDS.includes(kind) ||
+    (kind !== undefined && !KINDS.includes(kind)) ||
     !PARTS.includes(part)
   ) {
     fail(`snapshot ${id}'s run tags are not as a backup writes them`);
   }
-  return { run, kind, part };
+  return kind === undefined ? { run, part } : { run, kind, part };
 }
 
 /**
@@ -124,10 +128,12 @@ export function readListing(text, computer) {
 /** Each run's snapshots of each part, from readListing's result. */
 export function runsOf(snapshots) {
   const runs = new Map();
-  for (const { id, run, part } of snapshots) {
+  for (const { id, run, kind, part } of snapshots) {
     if (run === undefined) continue;
-    if (!runs.has(run)) runs.set(run, { database: [], files: [], manifest: [] });
+    if (!runs.has(run)) runs.set(run, { database: [], files: [], manifest: [], kinds: new Set() });
     runs.get(run)[part].push(id);
+    // `-`: tagged before #143, with no kind.
+    runs.get(run).kinds.add(kind ?? "-");
   }
   return new Map([...runs].sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0)));
 }
@@ -138,6 +144,8 @@ export function unreadReason(parts) {
     return "a part is missing";
   }
   if (parts.manifest.length > 1) return "it has more than one manifest";
+  // One backup tags all its parts alike: before #143 with no kind, since then with the run's kind.
+  if (parts.kinds !== undefined && parts.kinds.size !== 1) return "its parts' tags disagree";
   return undefined;
 }
 
@@ -158,6 +166,10 @@ export function judgeManifest(bytes, run, parts) {
   }
   if (!validManifest(manifest)) return { why: "its manifest is damaged" };
   if (manifest.run !== run) return { why: "its manifest names another run" };
+  // A run tagged before #143 was an online backup: nothing else then wrote one.
+  if (parts.kinds?.has("-") && manifest.kind !== "online") {
+    return { why: "its tags are an online backup's, and its manifest is not" };
+  }
   const [database, files] = manifest.parts;
   if (!parts.database.includes(database.snapshot) || !parts.files.includes(files.snapshot)) {
     return { why: "its manifest does not name this run's own snapshots" };
@@ -299,7 +311,7 @@ export function snapshotLines(input, computer) {
   if (manifests.size > 0) fail("the listing alone is read");
   const snapshots = readListing(listing, computer);
   const lines = snapshots.map(({ id, run, kind, part }) =>
-    run === undefined ? `${id} - - -` : `${id} ${run} ${kind} ${part}`,
+    run === undefined ? `${id} - - -` : `${id} ${run} ${kind ?? "-"} ${part}`,
   );
   for (const [run, parts] of runsOf(snapshots)) {
     if (unreadReason(parts) === undefined) lines.push(`read ${run} ${parts.manifest[0]}`);

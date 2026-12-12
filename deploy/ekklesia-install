@@ -11784,7 +11784,8 @@ backup_now() {
 #     reads back exactly as the backup writes one, every field checked, names the run, and names a
 #     database and a files snapshot that are the run's own snapshots of those parts (ADR 0102 §11): a
 #     newer run that is not never takes a run's place. The listing and the manifests are decoded and
-#     checked whole in the installation's own image (backup-runs.mjs), never matched as text. A
+#     checked whole in the installation's own image (backup-runs.mjs), never matched as text; a run
+#     tagged before backups tagged their kind is read as the online run it was, by its manifest. A
 #     manifest that cannot be read, a listing that is not whole, or a repository with no complete run
 #     stops the prune before anything is removed. Kept: the newest complete run of each of the latest
 #     BACKUP_KEEP_DAILY days, BACKUP_KEEP_WEEKLY ISO weeks and BACKUP_KEEP_MONTHLY months that have

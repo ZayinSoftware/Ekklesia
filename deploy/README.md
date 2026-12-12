@@ -1064,7 +1064,8 @@ sudo deploy/ekklesia-install maintenance prune --instance main
    reads back exactly as the backup wrote it, every field checked, names the run, and names a
    database and a files snapshot that are the run's own snapshots of those parts (ADR 0102 §11), so
    a newer run that is not complete never takes a run's place. The list of snapshots and each
-   manifest are decoded and checked whole, in the installation's own image with no network. A
+   manifest are decoded and checked whole, in the installation's own image with no network. A run
+   from before backups tagged their kind is read as the online run it was, by its own manifest. A
    manifest that cannot be read, a list of snapshots that is not whole, or a repository with no
    complete run at all stops the prune before anything is removed. It keeps the newest complete run
    of each of the latest
