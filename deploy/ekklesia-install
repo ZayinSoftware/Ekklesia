@@ -12481,6 +12481,9 @@ restore_r=""
 restore_r_prime=""
 restore_problem=""
 restore_passed_over=()
+# 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
+# what is mounted at the mount point then is this run's own, and only that is ever unmounted at exit.
+restore_mount_owned=0
 # Each run of the computer; why each incomplete one is; what each complete one's manifest says.
 declare -A restore_found=() restore_incomplete=() restore_complete=()
 # What step 0 read from the chosen run's manifest, and from the anchors repository.
@@ -12522,7 +12525,7 @@ resolve_restore_answers() {
 # restore_target_check: in place, the instance must be this host's, with backups; otherwise nothing
 # of it may be here: no directory, no Docker resource of its project.
 restore_target_check() {
-  local directory
+  local directory resources
   set_installation_id "$(installation_id)"
   if [[ "$restore_mode" == in-place ]]; then
     [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
@@ -12538,7 +12541,9 @@ restore_target_check() {
     [[ ! -e "$directory" && ! -L "$directory" ]] ||
       die "${directory} exists. A ${restore_mode} restore makes a new installation: name an instance that has nothing on this host."
   done
-  [[ -z "$(list_project_resources)" ]] ||
+  # A listing that fails is no listing: list_project_resources has said why, and nothing is mounted.
+  resources="$(list_project_resources)" || exit 1
+  [[ -z "$resources" ]] ||
     die "Docker has containers, volumes or networks of project ${project}. A ${restore_mode} restore makes a new installation: name an instance that has nothing on this host."
 }
 
@@ -12571,8 +12576,9 @@ restore_mount_state() {
   fi
 }
 
-# restore_unmount: the share, unmounted from the restore's mount point, and the empty mount point
-# removed. Returns 1, saying so, when it could not be.
+# restore_unmount: the read-only mount of the share an interrupted restore left (as the restore mounts
+# it, and nothing else), unmounted from the restore's mount point, and the empty mount point removed.
+# Returns 1, saying so, when it could not be. A restore's own mount is restore_release's.
 restore_unmount() {
   local point
   point="$(restore_mount_point)"
@@ -12588,6 +12594,26 @@ restore_unmount() {
     return 1
     ;;
   esac
+  [[ ! -d "$point" || -L "$point" ]] || rmdir -- "$point" 2>/dev/null || true
+  rmdir -- "${state_root}/.restore" 2>/dev/null || true
+}
+
+# restore_release: the mount this run made (restore_mount_owned), unmounted, and the empty mount point
+# removed; nothing when this run mounted nothing. Nothing was mounted at the point when it mounted the
+# share, and it holds the instance's lock, so what is mounted there is its own, refused or not; a mount
+# that was there before it never is. Returns 1, saying so, when its mount could not be unmounted. Run
+# at the end of a restore, and at its exit, whatever stops it.
+restore_release() {
+  local point
+  ((restore_mount_owned)) || return 0
+  point="$(restore_mount_point)"
+  if [[ -n "$(restore_mount_line)" ]]; then
+    timeout "$BACKUP_MOUNT_SECONDS" umount -- "$point" >/dev/null 2>&1 && [[ -z "$(restore_mount_line)" ]] || {
+      note "the backup share could not be unmounted from ${point}: unmount it (umount ${point})."
+      return 1
+    }
+  fi
+  restore_mount_owned=0
   [[ ! -d "$point" || -L "$point" ]] || rmdir -- "$point" 2>/dev/null || true
   rmdir -- "${state_root}/.restore" 2>/dev/null || true
 }
@@ -12619,16 +12645,13 @@ restore_mount() {
   [[ -d "$state_root" ]] || install -d -m 755 -o root -g root -- "$state_root"
   ensure_directory 700 root:root "${state_root}/.restore"
   ensure_directory 700 root:root "$point"
+  restore_mount_owned=1
   if ! timeout "$BACKUP_MOUNT_SECONDS" mount -t cifs -o "ro,credentials=${answers[RESTORE_SHARE_CREDENTIALS]},vers=3,seal,uid=0,gid=0,forceuid,forcegid,file_mode=0400,dir_mode=0500,nosuid,nodev,noexec" \
     -- "${answers[RESTORE_SHARE]}" "$point" >/dev/null 2>&1; then
-    restore_unmount >/dev/null 2>&1 || true
     die "the backup share could not be mounted read-only. Check RESTORE_SHARE, the account in RESTORE_SHARE_CREDENTIALS, and that the server offers SMB 3 with encryption. Nothing was read."
   fi
-  if [[ "$(restore_mount_state)" != ours ]]; then
-    [[ -z "$(restore_mount_line)" ]] || timeout "$BACKUP_MOUNT_SECONDS" umount -- "$point" >/dev/null 2>&1 || true
-    restore_unmount >/dev/null 2>&1 || true
+  [[ "$(restore_mount_state)" == ours ]] ||
     die "the backup share was not mounted read-only with SMB 3 encryption required by the client, so it was refused. Nothing was read."
-  fi
 }
 
 # restore_restic <key> <repository directory> <restic arguments...>: restic, from the pinned image, on
@@ -12913,12 +12936,16 @@ command_restore() {
   resolve_restore_answers
   recovery_attended ||
     die "a restore is attended: it asks for R and R′ from recovery record 1, which are never kept on a host. Run it at a terminal; nothing was read."
+  { exec {recovery_terminal}>"$recovery_terminal_path"; } 2>/dev/null ||
+    die "the terminal could not be opened to ask for R and R′; nothing was read."
+  # From before the share is mounted until it is unmounted, whatever stops the restore (a failure, or
+  # an interruption: INT, TERM or HUP) unmounts the mount it made, and only that (restore_release).
+  trap restore_release EXIT
+  trap 'exit 130' INT TERM HUP
   say "Reading ${answers[RESTORE_SHARE]} read-only, without the backup service, for a ${restore_mode} restore of instance ${instance}."
   restore_mount
-  exec {recovery_terminal}>"$recovery_terminal_path"
-  # In a subshell of its own, run plainly with errexit on inside it, so whatever stops it (an
-  # interruption too), the share is unmounted; R and R′ never leave its variables.
-  trap : INT TERM HUP
+  # The plan, in a subshell of its own, run plainly with errexit on inside it: R and R′ never leave its
+  # variables, and whatever stops it returns here, to unmount.
   set +e
   (
     set -e
@@ -12927,9 +12954,9 @@ command_restore() {
   )
   status=$?
   set -e
-  trap - INT TERM HUP
+  restore_release || status=1
+  trap - EXIT INT TERM HUP
   exec {recovery_terminal}>&-
-  restore_unmount || status=1
   ((status == 0)) || exit 1
 }
 

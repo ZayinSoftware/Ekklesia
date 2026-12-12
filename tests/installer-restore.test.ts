@@ -106,7 +106,7 @@ const STUBS = [
   'unexpected() { echo "UNEXPECTED $*" >>"$WORK/unexpected"; return 9; }',
   "docker() {",
   '  local args="$*" repository command key dump',
-  '  case "$1" in ps | volume | network | image) cat "$WORK/resources" 2>/dev/null; return 0 ;; esac',
+  '  case "$1" in ps | volume | network | image) [[ -z "${DOCKER_LISTING_FAILS-}" ]] || return 1; cat "$WORK/resources" 2>/dev/null; return 0 ;; esac',
   '  [[ "$1" == run ]] || { unexpected "$args"; return 9; }',
   '  echo "$args" >>"$WORK/docker-calls"',
   '  if [[ "$args" == *" restic/restic:"* ]]; then',
@@ -673,6 +673,21 @@ describe("restore --plan: where it may restore", () => {
     expect(await other.installation.read("mount-calls")).toBeUndefined();
   });
 
+  it("stops before mounting anything when Docker cannot list what a proof or takeover would replace", async () => {
+    // A listing that fails says nothing about what is there: it is never taken as an empty one.
+    for (const mode of ["proof", "takeover"] as const) {
+      const host = await prepared([{ run: OLDER }]);
+      const result = await restore(host, { mode, settings: "export DOCKER_LISTING_FAILS=1" });
+      expect(result.code, mode).toBe(1);
+      expect(result.output).toContain(
+        "Docker could not list project ekklesia-restored's containers, volumes, networks or image; nothing was changed.",
+      );
+      expect(result.output).not.toContain("Reading ");
+      expect(await host.installation.read("mount-calls")).toBeUndefined();
+      expect(await host.installation.read("terminal")).toBeUndefined();
+    }
+  });
+
   it("restores in place only an installation of its own, from its own share and computer", async () => {
     const host = await prepared([
       { run: OLDEST },
@@ -765,7 +780,8 @@ describe("restore --plan: the mount", () => {
       expect(result.output).toContain(
         "the backup share was not mounted read-only with SMB 3 encryption required by the client, so it was refused. Nothing was read.",
       );
-      expect(await host.installation.read("terminal")).toBeUndefined();
+      // The terminal is open before the share is mounted, and nothing was asked at it.
+      expect((await host.installation.read("terminal")) ?? "").toBe("");
       await unmounted(host.installation);
     }
   });
@@ -807,13 +823,56 @@ describe("restore --plan: the mount", () => {
     expect(result.output).toContain(
       `something the restore did not mount is mounted at ${point}; it was left mounted, and nothing was read.`,
     );
+    // Refused on the way in, and left as it was on the way out: the restore unmounts only its own.
     expect(await host.installation.read("mountinfo")).toBe(before);
+    expect(await host.installation.lines("umount-calls")).toHaveLength(2);
     await writeFile(path.join(work, "mountinfo"), before.replace(other, ""));
     await writeFile(path.join(point, "left-behind"), "x\n");
     result = await restore(host);
     expect(result.code).toBe(1);
     expect(result.output).toContain(`${point} holds files while nothing is mounted there`);
     expect(await readdir(point)).toEqual(["left-behind"]);
+  });
+
+  it("opens the terminal before it mounts: a terminal that cannot be opened stops it with nothing mounted", async () => {
+    const host = await prepared([{ run: OLDER }]);
+    const result = await restore(host, {
+      settings: 'recovery_terminal_path="$WORK/no-terminal/tty"',
+    });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the terminal could not be opened to ask for R and R′; nothing was read.",
+    );
+    expect(await host.installation.read("mount-calls")).toBeUndefined();
+    await unmounted(host.installation);
+  });
+
+  it("unmounts what it mounted when interrupted, from the mount to the end of the plan", async () => {
+    // Right after the share is mounted, before the plan starts: the restore itself is interrupted.
+    const mounted =
+      'eval "mounting_$(declare -f restore_mount)"; restore_mount() { mounting_restore_mount; kill -"$SIGNAL" "$$"; }';
+    for (const signal of ["INT", "TERM", "HUP"]) {
+      const host = await prepared([{ run: OLDER }]);
+      const result = await restore(host, { settings: `SIGNAL=${signal}; ${mounted}` });
+      expect(result.code, signal).toBe(130);
+      expect(result.output).not.toContain("Step 0");
+      expect(await host.installation.lines("mount-calls")).toHaveLength(1);
+      expect(await host.installation.lines("umount-calls")).toHaveLength(1);
+      expect(await host.installation.read("docker-calls")).toBeUndefined();
+      expect((await host.installation.read("terminal")) ?? "").toBe("");
+      await unmounted(host.installation);
+    }
+    // While the plan reads the share: the plan and the restore are interrupted together, as at a
+    // terminal, and the plan is never shown.
+    const host = await prepared([{ run: OLDER }]);
+    const result = await restore(host, {
+      settings: 'restore_read_anchors() { kill -INT "$$" "$BASHPID"; sleep 5; }',
+    });
+    expect(result.code).toBe(130);
+    expect(result.output).toContain("Step 0: choosing the run");
+    expect(result.output).not.toContain("Restore plan: run");
+    expect(await host.installation.lines("umount-calls")).toHaveLength(1);
+    await unmounted(host.installation);
   });
 
   it("says so when the share cannot be unmounted at the end", async () => {
