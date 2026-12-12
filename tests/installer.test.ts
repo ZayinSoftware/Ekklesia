@@ -371,10 +371,29 @@ describe("the account fence (deploy/scripts/account-fence.sh)", () => {
 
 describe("the installer refuses before it needs root", () => {
   it("says a later slice's command is not in this release", async () => {
-    for (const command of ["upgrade", "rollback", "restore", "fence", "rotate", "keys"]) {
+    for (const command of ["upgrade", "rollback", "fence", "rotate", "keys"]) {
       const result = await run([command]);
       expect(result.code, command).toBe(64);
       expect(result.output).toContain(`'${command}' is not in this release of the installer`);
+    }
+  });
+
+  it("takes a restore's plan alone, with its mode and answers, and says a restore itself is not in this release", async () => {
+    const result = await run(["restore", "--mode", "proof", "--answers", "/nonexistent"]);
+    expect(result.code).toBe(64);
+    expect(result.output).toContain("a restore itself is not in this release of the installer");
+    expect(result.output).toContain("--plan shows what one would take, and changes nothing");
+    for (const args of [
+      ["restore", "--plan", "--answers", "/nonexistent"],
+      ["restore", "--mode", "proof", "--plan"],
+      ["restore", "--mode", "elsewhere", "--plan", "--answers", "/nonexistent"],
+      ["restore", "--mode", "proof", "--run", "latest", "--plan", "--answers", "/nonexistent"],
+      ["backup", "--plan"],
+      ["backup", "--mode", "proof"],
+    ]) {
+      const refused = await run(args);
+      expect(refused.code, args.join(" ")).toBe(64);
+      expect(refused.output, args.join(" ")).toContain("Usage: ekklesia-install");
     }
   });
 

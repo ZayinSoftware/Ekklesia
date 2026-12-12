@@ -69,7 +69,12 @@
 #      copy is checked by Core's reader against the installation's own public key; a damaged file
 #      whose newest checkpoint still reads is refused, copied nowhere, and the last copy kept; the
 #      weekly check compares the restored audit history with the anchors repository: *verified* when
-#      nothing was checkpointed after the quiesced run, the expected *truncation* once something was.
+#      nothing was checkpointed after the quiesced run, the expected *truncation* once something was;
+#  13. a restore's plan (ADR 0102 §15, slice S8-1), with the backup service stopped: the share mounted
+#      read-only with `seal` by the restore itself (writes refused), and a mount an interrupted plan
+#      left unmounted first; R and R′ typed; the newest complete run chosen from the share directly,
+#      two newer runs that are not complete passed over with why, and refused when --run names one;
+#      R′ in place of R refused; and the share unmounted, nothing of the new instance made.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -1065,6 +1070,82 @@ fi
   fail "the restore check did not name the range the restore lost: ${output}"
 [[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the check left its anchors copies behind."
 pass "the weekly check verifies the quiesced run by the anchors, and, once something is checkpointed after it, finds the expected truncation and names its range"
+
+# 13. A restore's plan (ADR 0102 §15; slice S8-1). Two runs newer than the quiesced one are added
+# through the service, neither complete: one with a database part alone, and one with all three parts
+# whose manifest names a files snapshot that is not its own. Then the backup service is stopped: the
+# plan reads the share alone, judging the runs in the pinned Node image as the prune does.
+now="$(date -u +%Y%m%dT%H%M%SZ)"
+partial="${now}-0000000a" broken="${now}-0000000b"
+add_part() { # <run> <part> <file name>: standard input, as a snapshot of the run's part
+  installer service //127.0.0.1/backups "restic_run data backup --json --host church-server --tag ekklesia-run=$1 \
+    --tag ekklesia-kind=online --tag ekklesia-part=$2 --stdin --stdin-filename $3" 2>/dev/null |
+    sed -n 's/^{"message_type":"summary",.*"snapshot_id":"\([0-9a-f]\{64\}\)".*/\1/p'
+}
+[[ -n "$(printf 'not a dump' | add_part "$partial" database database.dump)" ]] || fail "a partial run could not be added."
+missing_files="$(printf '0%.0s' $(seq 64))"
+broken_database="$(printf 'not a dump' | add_part "$broken" database database.dump)"
+[[ -n "$broken_database" ]] || fail "a run's database part could not be added."
+[[ -n "$(printf 'not its files' | add_part "$broken" files files)" ]] || fail "a run's files part could not be added."
+printf '{"format":1,"run":"%s","kind":"online","installation":"0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b","instance":"service","composition":{"kind":"development","version":"","revision":"%s"},"startedAt":"2026-12-08T00:00:00Z","completedAt":"2026-12-08T00:01:00Z","parts":[{"part":"database","snapshot":"%s","holds":["database.dump"],"checks":[{"check":"pg_restore --list","entries":1}]},{"part":"files","snapshot":"%s","holds":["objects","configuration","modules"],"checks":[{"check":"files staged and backed up","files":1}],"mail":"none"}]}\n' \
+  "$broken" "$(printf 'a%.0s' $(seq 40))" "$broken_database" "$missing_files" |
+  add_part "$broken" manifest manifest.json | grep -q . || fail "a broken run's manifest could not be added."
+server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
+docker stop "$server" >/dev/null
+[[ -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)" ]] ||
+  fail "the backup service is still running."
+printf 'INSTANCE=restored\nETC_ROOT=%s\nSTATE_ROOT=%s\nRESTORE_SHARE=//127.0.0.1/backups\nRESTORE_SHARE_CREDENTIALS=%s\nRESTORE_COMPUTER=church-server\n' \
+  "$work/etc" "$work/ekklesia-backup-share" "$work/share.credentials" >"$work/restore.answers"
+restore_point="$work/ekklesia-backup-share/.restore/restored"
+# The real command, its operator at a terminal stood in for by files: what they type, and the terminal.
+plan() {
+  bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
+    recovery_attended() { :; }; recovery_terminal_path="$3"; shift 3; main restore "$@"' bash \
+    "$work/installer.sh" "$repository_root" "$work/restore-terminal" --mode proof --answers "$work/restore.answers" --plan "$@" \
+    <"$work/restore-typed" 2>&1
+}
+restore_mounted() { awk -v point="$restore_point" '$5 == point { line = $6 " " $0 } END { print line }' /proc/self/mountinfo; }
+
+# Interrupted once the share is mounted: it is the share, read-only, sealed, and refuses a write.
+printf '%s\n' "${values[0]}" "${values[1]}" >"$work/restore-typed"
+output="$(EKKLESIA_INSTALL_FAULT=restore:mounted plan)" && fail "the interrupted plan did not stop: ${output}"
+mounted="$(restore_mounted)"
+[[ "$mounted" == ro,* && "$mounted" == *" - cifs //127.0.0.1/backups "* && ",${mounted##* }," == *,seal,* ]] ||
+  fail "the restore's mount is not the share, read-only and sealed: ${mounted:-nothing mounted}"
+touch "$restore_point/written" 2>/dev/null && fail "the restore's mount of the share accepted a write."
+[[ -f "$restore_point/ekklesia-backups/church-server/ekklesia/config" ]] || fail "the share's repositories are not there."
+pass "a restore mounts the share itself, read-only with encryption required, and nothing can be written through it"
+
+output="$(plan)" || fail "the restore's plan failed: ${output}"
+[[ "$output" == *"The share is still mounted, read-only, at ${restore_point} by a restore that was interrupted; it is unmounted first."* ]] ||
+  fail "the plan did not unmount the interrupted one's mount first: ${output}"
+[[ "$output" == *"Restore plan, proof mode, for instance restored: computer church-server's backups on //127.0.0.1/backups."* &&
+  "$output" == *"  Run          ${quiesced_run}, quiesced: "* &&
+  "$output" == *"  Passed over  ${broken}: its manifest does not name this run's own snapshots"* &&
+  "$output" == *"  Passed over  ${partial}: a part is missing"* &&
+  "$output" == *"the run's own copy (${quiesced_anchor:0:8}, through link "*") is there"* &&
+  "$output" == *"Restore plan: run ${quiesced_run}" ]] || fail "the plan did not choose the newest complete run, or say why newer ones were passed over: ${output}"
+[[ "$(jq '.parts[0].checks[0].entries' "$work/quiesced.json")" -gt 0 &&
+  "$output" == *"its dump read whole, $(jq '.parts[0].checks[0].entries' "$work/quiesced.json") entries, as its manifest counted"* &&
+  "$output" == *"$(jq '.parts[1].checks[0].files' "$work/quiesced.json") files (objects, configuration and module storage), as its manifest counted"* ]] ||
+  fail "the plan did not read the run's parts and find them as its manifest counted: ${output}"
+[[ -z "$(restore_mounted)" && ! -e "$restore_point" && ! -e "$work/etc/restored" && ! -e "$work/ekklesia-backup-share/restored" ]] ||
+  fail "the plan left the share mounted, or made something of the new instance."
+for value in "${values[0]}" "${values[1]}"; do
+  [[ "$output" != *"$value"* ]] || fail "R or R′ reached the plan's output."
+done
+grep -q "Type R′, the anchors repository's recovery key, from recovery record 1" "$work/restore-terminal" ||
+  fail "the plan did not ask for R′ at the terminal."
+pass "with the backup service stopped, a restore's plan reads the share directly, takes the newest complete run, says why the newer ones are not, and unmounts the share"
+
+output="$(plan --run "$broken")" && fail "a plan of an incomplete run succeeded."
+[[ "$output" == *"run ${broken} is not a restore source: its manifest does not name this run's own snapshots. Nothing was changed."* ]] ||
+  fail "a plan of an incomplete run was refused for another reason: ${output}"
+printf '%s\n' "${values[1]}" "${values[1]}" >"$work/restore-typed"
+output="$(plan)" && fail "a plan with R′ in place of R succeeded."
+[[ "$output" == *"R does not open the data repository on the share."* ]] || fail "R′ in place of R was refused for another reason: ${output}"
+[[ -z "$(restore_mounted)" && ! -e "$restore_point" ]] || fail "a refused plan left the share mounted."
+pass "a plan refuses the incomplete run --run names, and R′ in place of R, and leaves the share unmounted"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do

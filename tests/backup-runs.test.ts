@@ -4,6 +4,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   anchorsLines,
   BackupRunsError,
+  describeLines,
+  filesLines,
   judgeLines,
   judgeManifest,
   newestLines,
@@ -13,11 +15,11 @@ import {
 import { INSTALLATION, Installation, removeScratch } from "./backup-test-support.js";
 
 /**
- * backup-runs.mjs, which decides for the attended prune and the weekly restore check which runs are
- * complete (ADR 0102 §11): the listing and each manifest decoded and checked whole, never matched as
- * text. The prune's own use of it is in installer-backup-prune.test.ts, the check's in
- * installer-backup-check.test.ts; here, its input and output, and that it accepts exactly what the
- * backup's own backup_manifest writes.
+ * backup-runs.mjs, which decides for the attended prune, the weekly restore check and the restore's
+ * plan which runs are complete (ADR 0102 §11, §15): the listing and each manifest decoded and checked
+ * whole, never matched as text. The prune's own use of it is in installer-backup-prune.test.ts, the
+ * check's in installer-backup-check.test.ts, the restore's in installer-restore.test.ts; here, its
+ * input and output, and that it accepts exactly what the backup's own backup_manifest writes.
  */
 
 afterAll(removeScratch);
@@ -293,6 +295,46 @@ describe("backup-runs.mjs", () => {
     }
   });
 
+  it("describes each complete run's manifest for the restore, and an unreadable one as incomplete", async () => {
+    const release = `kind=release\nrevision=${HEX("b").slice(0, 40)}\nversion=0.2.11\nmanifest-sha256=${HEX("c")}\nrepository=ZayinSoftware/Ekklesia\ninstalled-as-prerelease=false\n`;
+    const quiesced = await written(
+      release,
+      `backup_kind=quiesced; quiesced_checkpoints=sha256:${HEX("d")}; quiesced_anchors="42 ${HEX("e")}"`,
+    );
+    const listing = [
+      ...LISTING.slice(0, 3).map((entry) => ({
+        ...entry,
+        tags: entry.tags?.map((tag) => tag.replace("=online", "=quiesced")),
+      })),
+      snapshot(HEX("4"), tags(OTHER_RUN, "database")),
+      snapshot(HEX("6"), tags(OTHER_RUN, "files")),
+      snapshot(HEX("7"), tags(OTHER_RUN, "manifest")),
+    ];
+    expect(
+      describeLines(
+        input(listing, { [RUN]: quiesced, [OTHER_RUN]: onlineManifest() }),
+        "church-server",
+      ),
+    ).toEqual([
+      `complete ${RUN} quiesced installation=${INSTALLATION} instance=main composition=release version=0.2.11 revision=${HEX("b").slice(0, 40)} started=2026-12-07T08:30:00Z completed=${JSON.parse(quiesced).completedAt} database=${HEX("1")} entries=12 files=${HEX("2")} files-count=3 mail=none anchors-through=42 anchors-snapshot=${HEX("e")}`,
+      `incomplete ${OTHER_RUN} its manifest names another run`,
+    ]);
+    // A development build's quiesced run from before S7: no version, no anchors.
+    const unreadable = `${input(listing, { [RUN]: onlineManifest(RUN, HEX("1"), HEX("2"), "quiesced") })}\nunreadable ${OTHER_RUN}`;
+    expect(describeLines(unreadable, "church-server")).toEqual([
+      `complete ${RUN} quiesced installation=${INSTALLATION} instance=main composition=development version= revision=${HEX("a").slice(0, 40)} started=2026-12-07T08:30:00Z completed=2026-12-07T08:31:00Z database=${HEX("1")} entries=12 files=${HEX("2")} files-count=3 mail=none anchors-through= anchors-snapshot=`,
+      `incomplete ${OTHER_RUN} its manifest could not be read`,
+    ]);
+    // The prune never passes over a manifest it could not read: it stops.
+    expect(() => judgeLines(unreadable, "church-server")).toThrow(BackupRunsError);
+    expect(() =>
+      describeLines(
+        `${unreadable}\nmanifest ${OTHER_RUN} ${encode(onlineManifest(OTHER_RUN))}`,
+        "church-server",
+      ),
+    ).toThrow(BackupRunsError);
+  });
+
   it("judges the newest run with a manifest from that manifest alone, and says what it names", async () => {
     const release = `kind=release\nrevision=${HEX("b").slice(0, 40)}\nversion=0.2.11\nmanifest-sha256=${HEX("c")}\nrepository=ZayinSoftware/Ekklesia\ninstalled-as-prerelease=false\n`;
     const quiesced = await written(
@@ -363,6 +405,60 @@ describe("backup-runs.mjs", () => {
       "listing",
     ]) {
       expect(() => anchorsLines(damaged, "church-server"), damaged).toThrow(BackupRunsError);
+    }
+  });
+
+  it("counts the files in restic's listing of the snapshot, and refuses another snapshot's or a torn one", () => {
+    const id = HEX("2");
+    const lines = [
+      JSON.stringify({
+        time: "2026-12-07T02:30:30Z",
+        tree: HEX("8"),
+        id,
+        short_id: id.slice(0, 8),
+        struct_type: "snapshot",
+        message_type: "snapshot",
+      }),
+      JSON.stringify({
+        name: "backup",
+        type: "dir",
+        path: "/backup",
+        struct_type: "node",
+        message_type: "node",
+      }),
+      // A file whose name looks like a node of its own.
+      JSON.stringify({
+        name: 'a","type":"file',
+        type: "file",
+        path: '/backup/a","type":"file',
+        struct_type: "node",
+        message_type: "node",
+      }),
+      JSON.stringify({ name: "b", type: "file", path: "/backup/b", struct_type: "node" }),
+      JSON.stringify({
+        name: "c",
+        type: "symlink",
+        path: "/backup/c",
+        linktarget: "b",
+        struct_type: "node",
+        message_type: "node",
+      }),
+    ];
+    expect(filesLines(`${lines.join("\n")}\n`, id)).toEqual(["2"]);
+    expect(filesLines(`${lines[0]}\n`, id)).toEqual(["0"]);
+    const refused: [string, string][] = [
+      [`${lines.join("\n")}\n`, HEX("3")],
+      [`${lines.slice(1).join("\n")}\n`, id],
+      [`${lines.join("\n")}\n{"name":"d","type":"fi`, id],
+      [
+        `${lines.join("\n")}\n${JSON.stringify({ name: "d", type: "file", struct_type: "node" })}\n`,
+        id,
+      ],
+      ["", id],
+      [`${lines.join("\n")}\n`, "not-an-id"],
+    ];
+    for (const [listing, snapshotId] of refused) {
+      expect(() => filesLines(listing, snapshotId), listing).toThrow(BackupRunsError);
     }
   });
 });

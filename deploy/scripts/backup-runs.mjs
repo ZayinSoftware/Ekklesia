@@ -1,12 +1,15 @@
-// Which backup runs are complete, for the attended prune (ADR 0102 §11 "Retention and pruning") and
-// the weekly restore check (§11, decision B4). It runs in the installation's own image, with no
-// network, from `ekklesia-install maintenance prune` and `backup --check`, and reads only what it is
-// given on standard input: it never touches a repository.
+// Which backup runs are complete, for the attended prune (ADR 0102 §11 "Retention and pruning"), the
+// weekly restore check (§11, decision B4) and the restore's step 0 (§15). It runs with no network, in
+// the installation's own image from `ekklesia-install maintenance prune` and `backup --check`, in the
+// Node image deploy/Dockerfile pins from `ekklesia-install restore` (where no installation's image may
+// be built yet), and reads only what it is given on standard input: it never touches a repository.
 //
 // The input, one line each:
 //   listing <restic's `snapshots --json --host <computer>`, in base64>
-//   manifest <run> <the run's /manifest.json, in base64>      (judge: one for each run read;
-//                                                              newest: the newest run's alone)
+//   manifest <run> <the run's /manifest.json, in base64>      (judge and describe: one for each run
+//                                                              read; newest: the newest run's alone)
+//   unreadable <run>                                          (describe: a run whose manifest restic
+//                                                              could not read, in place of its manifest)
 //
 // `snapshots <computer>`: the listing, decoded and checked whole, as `<id> <run> <kind> <part>` lines
 // (`-` for the kind of a snapshot tagged before #143, which tagged none), `<id> - - -` for a snapshot
@@ -28,14 +31,22 @@
 // anchors-through, anchors-snapshot; a value is empty where the manifest has none). Each value is one
 // the manifest's check allows, so none holds a space. An older run is never judged in its place.
 //
+// `describe <computer>`: as judge, each complete run's line followed by what its manifest says, as
+// newest says it, for the restore's plan.
+//
 // `anchors <computer>`: the anchors repository's listing (`snapshots --json --host <computer> --tag
 // ekklesia-anchor`), checked whole as above, each copy tagged ekklesia-anchor, as `copy <id> <time>`
 // lines, newest first, the time in UTC to the second.
 //
+// `files <snapshot>`: restic's `ls --json <snapshot>` itself (not base64), read whole, line by line: the
+// snapshot first, then its nodes. Its output is how many of the nodes are files, which the backup
+// counted as it staged them ("files staged and backed up").
+//
 // Anything else not as expected fails, with exit status 65 and nothing on standard output, so the
-// prune removes nothing and the check passes nothing: input that does not decode, a listing that is
-// not one JSON array of whole snapshots of this computer, a snapshot whose run tags are not as a
-// backup writes them, or a manifest missing, given twice, or given for a run that is not read.
+// prune removes nothing, the check passes nothing and the restore plans nothing: input that does not
+// decode, a listing that is not one JSON array of whole snapshots of this computer, a snapshot whose
+// run tags are not as a backup writes them, a manifest missing, given twice, or given for a run that is
+// not read, or a file listing that is not restic's for that snapshot.
 
 import { pathToFileURL } from "node:url";
 
@@ -322,6 +333,10 @@ export function readInput(text) {
     } else if (fields[0] === "manifest" && fields.length === 3 && RUN.test(fields[1])) {
       if (manifests.has(fields[1])) fail(`run ${fields[1]}'s manifest is given twice`);
       manifests.set(fields[1], decode(fields[2]));
+    } else if (fields[0] === "unreadable" && fields.length === 2 && RUN.test(fields[1])) {
+      if (manifests.has(fields[1])) fail(`run ${fields[1]}'s manifest is given twice`);
+      // null: restic could not read it.
+      manifests.set(fields[1], null);
     } else {
       fail("the input is not as the prune writes it");
     }
@@ -353,27 +368,39 @@ export function snapshotLines(input, computer) {
   return lines;
 }
 
-/** `judge`: the lines described above. */
-export function judgeLines(input, computer) {
+/** Every run in the listing, newest first: its kind and manifest when complete, otherwise why not. */
+function judgedRuns(input, computer, unreadable) {
   const { listing, manifests } = readInput(input);
-  const lines = [];
+  const runs = [];
   const read = new Set();
   for (const [run, parts] of runsOf(readListing(listing, computer))) {
     const unread = unreadReason(parts);
     if (unread !== undefined) {
-      lines.push(`incomplete ${run} ${unread}`);
+      runs.push({ run, why: unread });
       continue;
     }
     const bytes = manifests.get(run);
-    if (bytes === undefined) fail(`run ${run}'s manifest is not given`);
+    if (bytes === undefined || (bytes === null && !unreadable)) {
+      fail(`run ${run}'s manifest is not given`);
+    }
     read.add(run);
-    const { kind, why } = judgeRun(bytes, run, parts);
-    lines.push(kind === undefined ? `incomplete ${run} ${why}` : `complete ${run} ${kind}`);
+    runs.push(
+      bytes === null
+        ? { run, why: "its manifest could not be read" }
+        : { run, ...judgeRun(bytes, run, parts) },
+    );
   }
   for (const run of manifests.keys()) {
     if (!read.has(run)) fail(`run ${run}'s manifest is given, and it is not read`);
   }
-  return lines;
+  return runs;
+}
+
+/** `judge`: the lines described above. */
+export function judgeLines(input, computer) {
+  return judgedRuns(input, computer, false).map(({ run, kind, why }) =>
+    kind === undefined ? `incomplete ${run} ${why}` : `complete ${run} ${kind}`,
+  );
 }
 
 /** `newest`: the line described above. */
@@ -396,6 +423,15 @@ export function newestLines(input, computer) {
       ? `incomplete ${run} ${why}`
       : `complete ${run} ${kind} ${described(manifest).join(" ")}`,
   ];
+}
+
+/** `describe`: the lines described above. */
+export function describeLines(input, computer) {
+  return judgedRuns(input, computer, true).map(({ run, kind, why, manifest }) =>
+    kind === undefined
+      ? `incomplete ${run} ${why}`
+      : `complete ${run} ${kind} ${described(manifest).join(" ")}`,
+  );
 }
 
 /** What a complete run's manifest says, as `name=value` words. */
@@ -435,6 +471,37 @@ export function anchorsLines(input, computer) {
   );
 }
 
+/** `files`: the line described above. */
+export function filesLines(input, snapshot) {
+  if (!SNAPSHOT_ID.test(snapshot)) fail("the snapshot is not a whole identifier");
+  const lines = input.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  if (lines.length === 0) fail("the file listing is empty");
+  let files = 0;
+  lines.forEach((line, index) => {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      fail(`line ${index + 1} of the file listing is not JSON`);
+    }
+    if (!isObject(entry)) fail(`line ${index + 1} of the file listing is not an object`);
+    // message_type since restic 0.17; struct_type before, and still beside it.
+    const type = entry.message_type ?? entry.struct_type;
+    if (index === 0) {
+      if (type !== "snapshot" || entry.id !== snapshot) {
+        fail("the file listing is not that snapshot's");
+      }
+      return;
+    }
+    if (type !== "node" || typeof entry.type !== "string" || typeof entry.path !== "string") {
+      fail(`line ${index + 1} of the file listing is not a node`);
+    }
+    if (entry.type === "file") files += 1;
+  });
+  return [String(files)];
+}
+
 async function readStdin() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
@@ -445,13 +512,18 @@ const MODES = Object.freeze({
   snapshots: snapshotLines,
   judge: judgeLines,
   newest: newestLines,
+  describe: describeLines,
   anchors: anchorsLines,
+  files: filesLines,
 });
 
 async function main(argv) {
   const [mode, argument] = argv;
   if (argv.length !== 2 || !Object.hasOwn(MODES, mode) || !argument) {
-    process.stderr.write("Usage: backup-runs.mjs <snapshots|judge|newest|anchors> <computer>\n");
+    process.stderr.write(
+      "Usage: backup-runs.mjs <snapshots|judge|newest|describe|anchors> <computer>\n" +
+        "       backup-runs.mjs files <snapshot>\n",
+    );
     return 64;
   }
   try {
