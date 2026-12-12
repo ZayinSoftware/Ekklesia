@@ -33,7 +33,7 @@ says what exists today, how to use it, and what it does **not** yet do.
 | The audit worker: the sealer, and checkpoints signed with a host key only it holds, as the sealer role (ADR 0084 P4) | `core/src/audit/sealer.ts`, `core/src/audit/checkpointer.ts`, `core/src/cli/audit-worker.ts`, `core/src/audit/worker-status.ts`; the reference deployment's `audit` service |
 | The signing key's host file, and its public half | `core/src/audit/signing-key.ts`, `pnpm audit:signing-key`, `deploy/scripts/create-audit-key.sh` |
 | The host's checkpoint file, and files it retained | `core/src/audit/checkpoint-file.ts`, in `EKKLESIA_AUDIT_DIR` |
-| A quiesced backup's check of its copy of the checkpoint file, with the same reader | `core/src/cli/audit-checkpoint-file.ts` (`deploy/ekklesia-install` runs it in the installation's image) |
+| A quiesced backup's check of its copy of the checkpoint file, and the off-host anchors uploader's of each copy, bound with `--key` to the installation's own public key, with the same reader | `core/src/cli/audit-checkpoint-file.ts` (`deploy/ekklesia-install` runs it in the installation's image) |
 | The checkpoint, anchor, and printed-reference formats | `core/src/audit/checkpoint-format.ts` |
 | The one verification engine (chain, checkpoints, anchors, trusted keys, assurance) | `core/src/audit/assurance.ts` |
 | The verifier against the database | `core/src/audit/verify.ts`, `pnpm audit:verify` |
@@ -602,8 +602,12 @@ key is a problem; one by an untrusted key is reported and relied on for nothing.
 
 **Stage 2.5 owns the rest:** generating the key at installation and putting its fingerprint in the
 recovery kit, an off-host destination for checkpoint copies, and backup and restore procedures that
-keep anchors apart from database dumps. Until then the host's file is the only anchor Ekklesia keeps
-by itself, and Doctor's `audit.anchors` never passes. **Keep your own:**
+keep anchors apart from database dumps. **Off-host anchors** (ADR 0102 §14, slice S7): an
+installation with a backup share copies this file to its own anchors repository on the share every 5
+minutes when it changes, apart from the database's backups (`deploy/README.md`, *Off-host anchors*).
+Doctor's `audit.anchors` reports those copies as the installer recorded them, and says *reported*,
+never *verified*. Without them, the host's file is the only anchor Ekklesia keeps by itself, and
+`audit.anchors` never passes. **Keep your own** as well, or instead:
 
 - `pnpm audit:checkpoint -- --print` after a week's activity, on paper or anywhere off this server;
 - `pnpm audit:export` periodically, stored apart from database backups;
@@ -901,7 +905,7 @@ only such checkpoints is not relied on. A checkpoint's own time never decides.
 | Check | Pass | Warning | Failure |
 | --- | --- | --- | --- |
 | `audit.checkpoints` | The newest checkpoint is signed by this server's key, recent, and the file agrees with the database; a note names each key the marker records as suspect, with how many of its checkpoints were relied on | Unsigned, no public key to check against, signed by another key, no checkpoint or a stale worker, no file, a file behind the database, an acknowledged gap's expected truncation (findings after the head the restore left, or a checked classification where Doctor cannot classify it), an `audit.signing-key.suspect` record this server's marker does not name, or a marker of another installation | An anchor ahead of or disagreeing with the database not yet acknowledged, an acknowledged gap's anchor disagreeing at or before that head, a recorded *disagrees*, or an acknowledgement Doctor cannot classify that was never checked (each acknowledged but unresolved), a signature failing against a trusted key, a suspect-key marker that cannot be read, or this server's own key recorded as suspect |
-| `audit.anchors` | Never, in this release: Doctor sees only this server's evidence, and off-host anchors are Stage 2.5's | Always, saying what is verified and against what, or that nothing is | — (reduced assurance never stops the platform) |
+| `audit.anchors` | Only with off-host anchors (ADR 0102 §14): the installer reports a copy holding every checkpoint older than 30 minutes, and the operator confirmed the storage's deletion protection, so the copies are independent of this server. It says *reported*: Doctor never reads the repository | Off-host anchors with none copied yet, behind, or with that protection unconfirmed; without them, always, saying what is verified and against what, or that nothing is | — (reduced assurance never stops the platform) |
 | `audit.privileges` | The API's role can modify no audit table, and can call none of the sealer's functions (ADR 0084 P4) | The role owns the audit: single-role mode (D6) | The role can write any audit table or call the re-baseline, claim, or checkpoint function (`database.privileges` names each grant); or it owns a converted installation's audit (the owner role, or a superuser in recovery mode) |
 | `audit.worker` | The sealer's and the audit worker's claims are both held by the sealer role (in single-role mode, the one role) | A claim nobody holds: the worker is stopped or cannot connect; records wait | A claim held by another role: an earlier release's API, or a session holding the lock to stall sealing |
 
@@ -1248,8 +1252,9 @@ Stated plainly, as ADR 0080 §6 and §11 and ADR 0084 require:
   checkpoints are distrusted is implemented ([above](#a-signing-key-suspected-exposed)); rotation
   signed by the outgoing key and escrow in the recovery kit are **not implemented**. A lost key means new checkpoints are signed by a new key that verifiers must be told
   to trust; nothing records that hand-over yet.
-- **Off-host anchors and the restore procedure** are Stage 2.5's. Until then, the anchors that count
-  against a compromised host are only the ones operators keep themselves.
+- **The restore procedure** is Stage 2.5's (ADR 0102 §15, slice S8). Off-host anchors exist where
+  backups are configured (slice S7); elsewhere, the anchors that count against a compromised host are
+  only the ones operators keep themselves.
 
 ## What later tasks add
 

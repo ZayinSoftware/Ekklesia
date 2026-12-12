@@ -37,6 +37,7 @@ const INSTANCE = /^[a-z][a-z0-9-]*$/u;
 const MOMENT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/u;
 const REVISION = /^([0-9a-f]{40}|[0-9a-f]{64})$/u;
 const CHECKPOINTS = /^sha256:[0-9a-f]{64}$/u;
+const THROUGH = /^[0-9]{1,19}$/u;
 const VERSION = /^[0-9A-Za-z.+-]{0,100}$/u;
 const MAIL = Object.freeze(["none", "included", "unsettled"]);
 
@@ -179,7 +180,14 @@ export function judgeManifest(bytes, run, parts) {
 /** Format 1, every field the backup writes and no other, each as it writes it. */
 function validManifest(manifest) {
   const head = ["format", "run", "kind", "installation", "instance"];
-  const audit = manifest.kind === "online" ? [] : ["auditCheckpoints"];
+  // A quiesced run's manifest names its anchors since S7; one written before (#143) does not.
+  const anchored = manifest.kind !== "online" && Object.hasOwn(manifest, "anchors");
+  const audit =
+    manifest.kind === "online"
+      ? []
+      : anchored
+        ? ["auditCheckpoints", "anchors"]
+        : ["auditCheckpoints"];
   const tail = ["composition", "startedAt", "completedAt", "parts"];
   if (!hasKeys(manifest, [...head, ...audit, ...tail])) return false;
   const { composition, parts } = manifest;
@@ -199,6 +207,20 @@ function validManifest(manifest) {
     audit.length > 0 &&
     manifest.auditCheckpoints !== null &&
     !(typeof manifest.auditCheckpoints === "string" && CHECKPOINTS.test(manifest.auditCheckpoints))
+  ) {
+    return false;
+  }
+  // The anchors' snapshot that holds that checkpoint file, and its newest checkpoint (S7).
+  if (
+    anchored &&
+    manifest.anchors !== null &&
+    !(
+      hasKeys(manifest.anchors, ["through", "snapshot"]) &&
+      typeof manifest.anchors.through === "string" &&
+      THROUGH.test(manifest.anchors.through) &&
+      typeof manifest.anchors.snapshot === "string" &&
+      SNAPSHOT_ID.test(manifest.anchors.snapshot)
+    )
   ) {
     return false;
   }

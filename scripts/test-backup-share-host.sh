@@ -62,7 +62,12 @@
 #      one, whole, and the incomplete ones, prunes and checks; a snapshot that belongs to no run is
 #      left, the anchors and keys repositories are untouched, an unconfirmed prune, R′ in place of R,
 #      or a live lock another restic holds (which is kept) removes nothing, and R reaches neither the
-#      output nor the server's log.
+#      output nor the server's log;
+#  12. off-host anchors (slice S7): the installer's timer pair, every 5 minutes, on real systemd; a
+#      quiesced run copies the checkpoint file it is taken at and names the copy; a tick copies the
+#      file as it is, with its public key, read back with R′, and nothing when it is unchanged; each
+#      copy is checked by Core's reader against the installation's own public key; a damaged file
+#      whose newest checkpoint still reads is refused, copied nowhere, and the last copy kept.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -603,6 +608,24 @@ journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Certificates
   fail "the tick's journal does not show the certificates' daily task."
 pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, start from now, and run the certificates' daily task"
 
+# The off-host anchors' own pair (slice S7), every 5 minutes. No checkpoint file yet: a tick copies
+# nothing, and succeeds.
+anchors_unit="ekklesia-service-0f3c2a1b-anchors"
+systemctl is-enabled --quiet "${anchors_unit}.timer" && systemctl is-active --quiet "${anchors_unit}.timer" ||
+  fail "the anchors' timer is not enabled and active."
+for unit in "${anchors_unit}.timer" "${anchors_unit}.service"; do
+  [[ "$(systemctl show -p FragmentPath --value "$unit")" == "/etc/systemd/system/${unit}" &&
+    -z "$(systemctl show -p DropInPaths --value "$unit")" ]] || fail "${unit} is not loaded from the installation's file alone."
+done
+# It runs the same root-only runner as the nightly service, never the checkout.
+[[ "$(systemctl show -p ExecStart --value "${anchors_unit}.service")" == *"path=${runner}/deploy/ekklesia-install ;"* ]] ||
+  fail "the anchors' service does not run the installation's runner: $(systemctl show -p ExecStart --value "${anchors_unit}.service")"
+[[ "$(systemctl show -p TimersCalendar --value "${anchors_unit}.timer")" == *"OnCalendar=*-*-* *:00/5:00"* ]] ||
+  fail "the anchors' timer does not tick every 5 minutes: $(systemctl show -p TimersCalendar --value "${anchors_unit}.timer")"
+systemctl start "${anchors_unit}.service" ||
+  fail "an anchors tick with no checkpoint file failed: $(journalctl -u "${anchors_unit}.service" --no-pager -o cat | tail -n 20)"
+pass "the anchors' timer and service are enabled and loaded from the installation's files alone, run the runner, and tick every 5 minutes"
+
 # A night since: the tick runs it, under systemd, and records it; the next tick finds nothing due.
 night_missed
 systemctl start "${maintenance}.service" ||
@@ -658,7 +681,10 @@ pass "the next tick reruns nothing and clears the unit's failure, and status sti
 installer service //127.0.0.1/backups 'remove_maintenance_units' >/dev/null 2>&1 || fail "the timer could not be removed."
 [[ ! -e "/etc/systemd/system/${maintenance}.timer" && ! -e "/etc/systemd/system/${maintenance}.service" &&
   ! -e "$work/etc/service/backup/maintenance-units" && ! -e "$runner" ]] || fail "the timer's units, claim or runner remain."
+[[ ! -e "/etc/systemd/system/${anchors_unit}.timer" && ! -e "/etc/systemd/system/${anchors_unit}.service" &&
+  ! -e "$work/etc/service/backup/anchors-units" ]] || fail "the anchors' units or claim remain."
 ! systemctl is-active --quiet "${maintenance}.timer" || fail "the removed timer is still active."
+! systemctl is-active --quiet "${anchors_unit}.timer" || fail "the removed anchors' timer is still active."
 pass "removing the timer stops it and removes its units and claim"
 
 # 9. The weekly restore check (ADR 0102 §11, slice S6c), on demand. The newest complete run is the
@@ -721,10 +747,14 @@ pass "the weekly restore check never starts in, or removes, a project of its nam
 
 # 10. A quiesced backup (ADR 0102 §5 step 4, §11; slice S6c). The installation's API and audit worker
 # run, as the install run's steps start them; the run stops both, and starts the same containers again.
-# Section 6's signing key, handed to the image's user as create-audit-key.sh leaves one.
-chown 1000:1000 "$work/etc/service/audit-key" "$work/etc/service/audit-key/signing-key.pem"
+# Section 6's signing key, handed to the image's user as create-audit-key.sh leaves one, with its
+# public half beside it (SPKI PEM, mode 644): the anchors' check binds each copy to it (slice S7).
+openssl pkey -in "$work/etc/service/audit-key/signing-key.pem" -pubout -out "$work/etc/service/audit-key/signing-key.pem.pub"
+chown 1000:1000 "$work/etc/service/audit-key" "$work/etc/service/audit-key/signing-key.pem" \
+  "$work/etc/service/audit-key/signing-key.pem.pub"
 chmod 700 "$work/etc/service/audit-key"
 chmod 600 "$work/etc/service/audit-key/signing-key.pem"
+chmod 644 "$work/etc/service/audit-key/signing-key.pem.pub"
 output="$(installer service //127.0.0.1/backups "${installation}
   add_backup_overlay
   for step in audit-key services; do
@@ -760,7 +790,8 @@ grep -qx 'kind=quiesced' "$status_file" && grep -qx 'result=succeeded' "$status_
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
   fail "the share could not be mounted read-only by hand."
 data dump "$(sed -n 's/^manifest=//p' "$status_file")" /manifest.json >"$work/quiesced.json"
-jq -e --arg run "$quiesced_run" '.run == $run and .kind == "quiesced" and (.auditCheckpoints | test("^sha256:[0-9a-f]{64}$"))' \
+jq -e --arg run "$quiesced_run" '.run == $run and .kind == "quiesced" and (.auditCheckpoints | test("^sha256:[0-9a-f]{64}$")) and
+  (.anchors.snapshot | test("^[0-9a-f]{64}$")) and (.anchors.through | test("^[0-9]+$"))' \
   "$work/quiesced.json" >/dev/null || fail "the quiesced run's manifest does not say so: $(cat "$work/quiesced.json")"
 data snapshots --json --tag "ekklesia-run=${quiesced_run}" |
   jq -e 'length == 3 and all(.[]; .tags | index("ekklesia-kind=quiesced"))' >/dev/null ||
@@ -915,6 +946,78 @@ for value in "${values[0]}" "$(printf '%s' "${values[0]}" | tr '[:upper:]' '[:lo
   [[ "$output" != *"$value"* && "$(docker logs "$server" 2>&1)" != *"$value"* ]] || fail "R reached the prune's output or the server's log."
 done
 pass "with R and the instance's name, a prune keeps the newest complete run, removes the others and the incomplete ones whole, prunes and checks, and leaves what belongs to no run and the anchors and keys repositories as they were"
+
+# 12. Off-host anchors (ADR 0102 §14; slice S7). Section 10's quiesced run copied the checkpoint file it
+# was taken at, and named the copy; a tick copies the file whenever it changed since, as it is, with
+# the anchors credential alone. Read here with R′, from the share mounted read-only.
+anchors_status="$work/ekklesia-backup-share/service/anchors-status"
+anchors() { read_directly "${values[1]}" church-server-anchors/ekklesia "$@"; }
+quiesced_anchor="$(jq -r '.anchors.snapshot' "$work/quiesced.json")"
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+[[ "sha256:$(anchors dump "$quiesced_anchor" /audit/checkpoints.json | sha256sum | cut -c1-64)" == "$(jq -r '.auditCheckpoints' "$work/quiesced.json")" ]] ||
+  fail "the anchors' copy the quiesced run names is not the checkpoint file it was taken at."
+umount -- "$work/read-only"
+output="$(bash "$installer" maintenance anchors --answers "$work/service.answers" 2>&1)" ||
+  fail "an anchors tick failed: ${output}"
+grep -qx 'result=succeeded' "$anchors_status" || fail "the anchors tick is not recorded as a copy: $(cat "$anchors_status")"
+# Checked against the installation's own public key: the copy is bound to the installation its
+# checkpoints were signed for.
+grep -qxF "installation=$(jq -r '.installationId' "$checkpoints")" "$anchors_status" ||
+  fail "the anchors copy is not bound to the installation its checkpoints name: $(cat "$anchors_status")"
+copied="$(sed -n 's/^snapshot=//p' "$anchors_status")"
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+[[ "sha256:$(anchors dump "$copied" /audit/checkpoints.json | sha256sum | cut -c1-64)" == "$(sed -n 's/^digest=//p' "$anchors_status")" ]] ||
+  fail "the anchors' last copy is not the checkpoint file it recorded."
+cmp -s <(anchors dump "$copied" /audit/signing-key.pub) "$work/ekklesia-backup-share/service/audit/signing-key.pub" ||
+  fail "the anchors' copy does not hold the signing key's public half."
+anchor_count="$(anchors snapshots --json | jq length)"
+anchors snapshots --json | jq -e 'all(.[]; .hostname == "church-server" and (.tags | index("ekklesia-anchor")))' >/dev/null ||
+  fail "an anchors snapshot is not this computer's, or not tagged as an anchor."
+umount -- "$work/read-only"
+# Unchanged since: the next tick copies nothing. (The audit worker may write a new checkpoint
+# meanwhile; then the tick copies it, and records another digest.)
+copied_digest="$(sed -n 's/^digest=//p' "$anchors_status")"
+bash "$installer" maintenance anchors --answers "$work/service.answers" >/dev/null 2>&1 || fail "a second anchors tick failed."
+if [[ "$(sed -n 's/^digest=//p' "$anchors_status")" == "$copied_digest" ]]; then
+  mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+    fail "the share could not be mounted read-only by hand."
+  [[ "$(anchors snapshots --json | jq length)" == "$anchor_count" ]] || fail "a tick copied an unchanged checkpoint file."
+  umount -- "$work/read-only"
+fi
+pass "the quiesced run's anchors copy is the checkpoint file it was taken at; a tick copies the file as it is, with its public key, and nothing when it is unchanged"
+[[ ! -e "$work/ekklesia-backup-share/service/anchors-staging" && ! -e "$work/ekklesia-backup-share/service/anchors-readback" ]] ||
+  fail "an anchors copy left its staged or read-back file behind."
+# A damaged checkpoint file whose newest checkpoint still reads (review of #147): Core's own reader, in
+# the installation's image, refuses it; nothing is copied, and the last copy stands. Should the audit
+# worker replace the file meanwhile, the tick rightly copies the worker's, and this proves nothing.
+audit_file="$work/ekklesia-backup-share/service/audit/checkpoints.json"
+cp -p -- "$audit_file" "$work/checkpoints.saved"
+{ cat -- "$work/checkpoints.saved" && printf '{"checkpoints":[\n'; } >"$work/checkpoints.damaged"
+last_success="$(sed -n 's/^last-success=//p' "$anchors_status")"
+last_digest="$(sed -n 's/^digest=//p' "$anchors_status")"
+cp -- "$work/checkpoints.damaged" "$audit_file"
+tick_status=0
+output="$(bash "$installer" maintenance anchors --answers "$work/service.answers" 2>&1)" || tick_status=$?
+if cmp -s -- "$audit_file" "$work/checkpoints.damaged"; then
+  ((tick_status == 1)) || fail "an anchors tick copied a damaged checkpoint file: ${output}"
+  [[ "$output" == *"the platform's checkpoint reader refused the checkpoint file (anchor-file-invalid); nothing was copied, and the last copy stands."* ]] ||
+    fail "an anchors tick did not say why the damaged checkpoint file was not copied: ${output}"
+  grep -qx 'result=failed' "$anchors_status" && grep -qxF "last-success=${last_success}" "$anchors_status" &&
+    grep -qxF "digest=${last_digest}" "$anchors_status" ||
+    fail "the refused copy did not keep the last copy: $(cat "$anchors_status")"
+  mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+    fail "the share could not be mounted read-only by hand."
+  [[ "$(anchors snapshots --json | jq length)" == "$anchor_count" ]] || fail "a damaged checkpoint file reached the anchors repository."
+  umount -- "$work/read-only"
+  cp -- "$work/checkpoints.saved" "$audit_file"
+  bash "$installer" maintenance anchors --answers "$work/service.answers" >/dev/null 2>&1 ||
+    fail "an anchors tick after the checkpoint file was whole again failed: $(cat "$anchors_status")"
+  grep -qx 'result=succeeded' "$anchors_status" || fail "the whole file again was not copied: $(cat "$anchors_status")"
+  pass "a damaged checkpoint file whose newest checkpoint still reads is refused by Core's reader in the installation's image: nothing copied, the last copy kept, and the whole file copied again"
+fi
+rm -f -- "$work/checkpoints.saved" "$work/checkpoints.damaged"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do

@@ -2,10 +2,18 @@
 # Docker, stubbed for the installer's backup tests (tests/backup-test-support.ts); the installer's
 # `docker` wrapper runs `command docker`.
 #   - `run` is the rest-server image's htpasswd: it hashes its standard input, and refuses an empty
-#     one, so a closed standard input can't pass unnoticed.
+#     one, so a closed standard input can't pass unnoticed. A `run` of Core's checkpoint reader
+#     (checkpoint_file_check) instead prints the line $WORK/checkpoint-lines gives the mounted copy's
+#     digest (`<sha256 hex> <signer> <line>`, the signer the digest of the public key that signed its
+#     newest checkpoint, or `-`), or `refused anchor-file-invalid`, Core's own refusal of a file it
+#     can't read whole, for a copy not listed there. With a key mounted (`--key`), an `ok` line becomes
+#     `refused unsigned` or `refused signing-key-other` unless that key signed it, as Core's reader
+#     answers. Nothing at all while $WORK/fake/checkpoint-reader-down exists. Each check is logged to
+#     $WORK/checkpoint-checks: the copy's digest, its path, and the key's path or `-`.
 #   - `compose up` starts the server when its configuration label differs from the running one.
 #   - `compose run ... restic` runs ./restic, the fake restic beside this file, as the container would:
-#     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, through
+#     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, any other
+#     mount (it must be read-only) as FAKE_READ=<host directory>:<target>, through
 #     `timeout` for --entrypoint timeout, and a script for --entrypoint sh, its /tmp a fresh
 #     directory standing in for the container's memory-backed one. As Compose's attached standard
 #     input, a run that reads none of it still empties it.
@@ -20,6 +28,29 @@ here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 digest() { sha256sum | cut -c1-64; }
 case "$1" in
 run)
+  if [[ " $* " == *" core/dist/cli/audit-checkpoint-file.js "* ]]; then
+    [[ ! -e "$WORK/fake/checkpoint-reader-down" ]] || exit 125
+    source="" key="" signer="" line=""
+    for argument; do
+      [[ "$argument" != *:/check/checkpoints.json:ro ]] || source="${argument%%:*}"
+      [[ "$argument" != *:/check/signing-key.pem.pub:ro ]] || key="${argument%%:*}"
+    done
+    [[ -f "$source" && (-z "$key" || -f "$key") ]] || exit 125
+    [[ -z "$key" || " $* " == *" --key /check/signing-key.pem.pub "* ]] || exit 125
+    file="$(digest <"$source")"
+    printf '%s %s %s\n' "$file" "$source" "${key:--}" >>"$WORK/checkpoint-checks"
+    read -r signer line <<<"$(sed -n "s/^${file} //p" "$WORK/checkpoint-lines" 2>/dev/null | head -n 1)" || true
+    if [[ -z "$signer" ]]; then
+      line="refused anchor-file-invalid"
+    elif [[ -n "$key" && "$line" == ok* && "$signer" == - ]]; then
+      line="refused unsigned"
+    elif [[ -n "$key" && "$line" == ok* && "$signer" != "$(digest <"$key")" ]]; then
+      line="refused signing-key-other"
+    fi
+    echo "$line"
+    [[ "$line" != refused* ]]
+    exit
+  fi
   user="${*: -1}"
   password="$(cat)"
   [[ -n "$password" ]] || exit 3
@@ -89,10 +120,17 @@ down)
   ;;
 run)
   volume="" entrypoint=restic
+  unset FAKE_READ
   while [[ "$1" != restic ]]; do
     case "$1" in
     --volume)
-      volume="$2"
+      # The repository's credentials; any other mount is one directory of the host, read-only.
+      if [[ "$2" == *:/credentials:ro ]]; then
+        volume="$2"
+      else
+        [[ "$2" == *:ro ]] || exit 1
+        export FAKE_READ="${2%:ro}"
+      fi
       shift
       ;;
     --entrypoint)

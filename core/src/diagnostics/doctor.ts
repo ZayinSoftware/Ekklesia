@@ -186,6 +186,7 @@ import {
   moduleInventoryCheck,
   type SecurityAuditCheckId,
   securityAuditChecks,
+  securityAuditOffHostAnchors,
   skippedSecurityAuditChecks,
   unavailableSecurityAuditChecks,
 } from "./security-audit-checks.js";
@@ -1883,6 +1884,18 @@ export async function diagnoseEkklesia(
     }
   }
 
+  // The installer's report (ADR 0102 §11, §14, §16; ADR 0103 §3), read once for every check that
+  // uses it: the audit's off-host anchors below, and the host's storage, backups, certificates and
+  // remote-proxy listener further on.
+  let installationReport: InstallationReportReading | undefined;
+  try {
+    installationReport = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
+      options.installationReportFile,
+    );
+  } catch {
+    installationReport = undefined;
+  }
+
   // The security audit (ADR 0080 slice 1), only once PostgreSQL answered: its own read-only pool,
   // with the same validated transport as every other connection Doctor makes.
   let auditChecks: readonly DoctorCheck[];
@@ -1904,6 +1917,7 @@ export async function diagnoseEkklesia(
           options.auditEvidence,
         ),
         releaseMigrations,
+        securityAuditOffHostAnchors(installationReport),
       );
     } catch {
       auditChecks = unavailableSecurityAuditChecks();
@@ -2311,30 +2325,26 @@ export async function diagnoseEkklesia(
 
   // The installer's last recorded inspection of the host's storage (ADR 0102 §16), of the backup
   // destination (ADR 0103 §3) and its runs (ADR 0102 §11), and of the installation's own certificates
-  // (ADR 0112 §8): read from its report, never measured here, since this process can't see the host's
-  // block devices, mounts or TLS directory. The listener for proxies on other machines (ADR 0114 §3)
-  // comes from the same report: the installer's last comparison, never made here. The report is read
-  // once, for every check it feeds.
+  // (ADR 0112 §8): read from its report (above), never measured here, since this process can't see the
+  // host's block devices, mounts or TLS directory. The listener for proxies on other machines (ADR 0114
+  // §3) comes from the same report: the installer's last comparison, never made here.
   let storageEncryption: DoctorCheck;
   let backupStorage: DoctorCheck;
   let backupRecent: DoctorCheck;
   let remoteProxy: DoctorCheck;
   let certificates: DoctorCheck;
-  try {
-    const reading = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
-      options.installationReportFile,
-    );
-    storageEncryption = storageEncryptionCheck(reading);
-    backupStorage = backupStorageCheck(reading);
-    backupRecent = backupRecentCheck(reading, Date.now());
-    remoteProxy = remoteProxyCheck(reading);
-    certificates = certificatesCheck(reading);
-  } catch {
+  if (installationReport === undefined) {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
     backupRecent = unreadableBackupRecentCheck();
     remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
     certificates = unreadableCertificatesCheck();
+  } else {
+    storageEncryption = storageEncryptionCheck(installationReport);
+    backupStorage = backupStorageCheck(installationReport);
+    backupRecent = backupRecentCheck(installationReport, Date.now());
+    remoteProxy = remoteProxyCheck(installationReport);
+    certificates = certificatesCheck(installationReport);
   }
 
   return publishReport([

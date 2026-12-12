@@ -106,8 +106,35 @@ init*)
 "backup "*)
   open
   id="$(new_id)"
-  cat >"$repository/snapshots/$id"
+  # Paths under the read-only mount (FAKE_READ) are the snapshot's files, each as `== <path>` and
+  # its content; without any, the snapshot is standard input.
+  files=()
+  for argument in "${@:2}"; do
+    [[ -z "${FAKE_READ-}" || "$argument" != "${FAKE_READ#*:}/"* ]] || files+=("$argument")
+  done
+  if ((${#files[@]})); then
+    for file in "${files[@]}"; do
+      printf '== %s\n' "$file"
+      cat -- "${FAKE_READ%%:*}${file#"${FAKE_READ#*:}"}"
+    done >"$repository/snapshots/$id"
+    # Each file as it is, for `dump`.
+    for file in "${files[@]}"; do
+      mkdir -p "$(dirname "$repository/files/$id$file")"
+      cp -- "${FAKE_READ%%:*}${file#"${FAKE_READ#*:}"}" "$repository/files/$id$file"
+    done
+  else
+    cat >"$repository/snapshots/$id"
+  fi
   ((!json)) || printf '{"message_type":"summary","snapshot_id":"%s"}\n' "$id"
+  ;;
+"dump "*)
+  open
+  [[ -f "$repository/files/$2$3" ]] || {
+    echo "Fatal: path \"$3\" not found in snapshot" >&2
+    exit 1
+  }
+  # FAKE_DUMP_FILE: what the repository holds instead, as if the file changed while restic read it.
+  cat -- "${FAKE_DUMP_FILE:-$repository/files/$2$3}"
   ;;
 *)
   echo "fake restic: not faked: $*" >&2
