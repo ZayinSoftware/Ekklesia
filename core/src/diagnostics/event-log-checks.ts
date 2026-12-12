@@ -1,6 +1,13 @@
 import { describeSecurityAuditIntegrityProblem } from "../audit/integrity.js";
 import type { EventLogDiagnosis } from "../events/log.js";
 import { type EventConsumerView, reconcilerPastBudget } from "../events/operations.js";
+import {
+  CLEAN_RECHECK_LIMIT,
+  databaseBehindRelease,
+  databaseBehindReleaseLine,
+  EXPECTED_UPGRADE_DIFFERENCE_LINE,
+  type ReleaseMigrationState,
+} from "./release-migrations.js";
 
 /**
  * `pnpm doctor`'s event log check (ADR 0075 §3, *Operator inspection*, and ADR 0085 §2.6 and §5;
@@ -152,11 +159,21 @@ function deliveryCheck(diagnosis: EventLogDiagnosis): EventLogCheck {
   return delivery("pass", "Account events delivering", details);
 }
 
-export function eventLogChecks(diagnosis: EventLogDiagnosis): readonly EventLogCheck[] {
-  return Object.freeze([...storageChecks(diagnosis), deliveryCheck(diagnosis)]);
+/**
+ * Doctor's event log checks. `release` is what Doctor's own migration plan says about the database
+ * against this release (#44); without it, every difference from this release is a changed protection.
+ */
+export function eventLogChecks(
+  diagnosis: EventLogDiagnosis,
+  release?: ReleaseMigrationState,
+): readonly EventLogCheck[] {
+  return Object.freeze([...storageChecks(diagnosis, release), deliveryCheck(diagnosis)]);
 }
 
-function storageChecks(diagnosis: EventLogDiagnosis): readonly EventLogCheck[] {
+function storageChecks(
+  diagnosis: EventLogDiagnosis,
+  release: ReleaseMigrationState | undefined,
+): readonly EventLogCheck[] {
   if (!diagnosis.installed) {
     return Object.freeze([
       check("warning", "Event log not installed", [
@@ -165,6 +182,23 @@ function storageChecks(diagnosis: EventLogDiagnosis): readonly EventLogCheck[] {
     ]);
   }
   const counts = `${plural(diagnosis.events, "event")} in ${plural(diagnosis.streams, "stream")}`;
+  if (
+    diagnosis.protectionProblems.length > 0 &&
+    release !== undefined &&
+    databaseBehindRelease(release)
+  ) {
+    // A database behind this release differs from it exactly as a changed one would (#44): keep the
+    // failure and every object's name, and say which it may be. Applying the migrations first is only
+    // for a difference known to be the upgrade's: they replace the evidence of anything else.
+    return Object.freeze([
+      check("failure", "Event log protections differ from this release: migrations pending", [
+        ...diagnosis.protectionProblems.map(describeSecurityAuditIntegrityProblem),
+        databaseBehindReleaseLine(release),
+        EXPECTED_UPGRADE_DIFFERENCE_LINE,
+        `Otherwise, or if you can't tell: Account changes made while capture was changed produced no events, and nothing can tell which. Preserve the database as it is first, before applying anything: the migrations replace these objects, and with them the evidence of what they were. Then restore the objects from the release's migrations, not from this database, and have every consumer reconcile (ADR 0085 §2.6). ${CLEAN_RECHECK_LIMIT}`,
+      ]),
+    ]);
+  }
   if (diagnosis.protectionProblems.length > 0) {
     return Object.freeze([
       check("failure", "Event log protections changed", [

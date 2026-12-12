@@ -12,6 +12,7 @@ import {
   checkSecurityAuditIntegrity,
   EXPECTED_EVENT_LOG_FUNCTIONS,
   isEventLogIntegrityProblem,
+  readSecurityAuditDiagnosis,
   SECURITY_AUDIT_FUNCTION_DIGEST_SQL,
   verifySecurityAudit,
 } from "../src/audit/index.js";
@@ -35,6 +36,8 @@ import { readDatabaseRoleDiagnosis } from "../src/database/role-diagnosis.js";
 import { accountIdentifierChecks } from "../src/diagnostics/account-identifier-checks.js";
 import { databaseRoleChecks } from "../src/diagnostics/database-role-checks.js";
 import { eventLogChecks } from "../src/diagnostics/event-log-checks.js";
+import { releaseMigrationState } from "../src/diagnostics/release-migrations.js";
+import { securityAuditChecks } from "../src/diagnostics/security-audit-checks.js";
 import { claimSnapshotReader } from "../src/events/index.js";
 import { readEventLogDiagnosis } from "../src/events/log.js";
 import { meetsAccountIdCreationRule } from "../src/identity/account-identifier.js";
@@ -46,6 +49,7 @@ import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
   discoverAllMigrations,
+  planModuleMigrations,
 } from "../src/migrations/index.js";
 import {
   adminUrlFor,
@@ -531,6 +535,47 @@ describe.each(
         `^${counted} that this database's capture checks refuse.*Migration 0024 replaces them\\.$`,
         "mu",
       ),
+    );
+  });
+
+  it("has Doctor say this database is behind this release before 0024, still failing and naming every object (#285, GitHub #44)", async () => {
+    // What Doctor reads between pulling the new image and applying its migrations.
+    const release = releaseMigrationState(
+      await planModuleMigrations({
+        aggregate: await coreAggregate(),
+        database: createPostgresMigrationDatabase(ownerUrlFor(url)),
+      }),
+    );
+    expect(release.pendingCoreMigrations).toBeGreaterThan(0);
+    const behindLine = new RegExp(
+      `^This database is behind this release: ${release.pendingCoreMigrations} Core migrations? (is|are) not applied yet \\(postgresql\\.plan\\)\\.`,
+      "u",
+    );
+    const replaced = [
+      "Function ekklesia_core_account_identifier_creation_rule() is missing.",
+      "Trigger ekklesia_core_user_identifier_creation_rule is missing.",
+    ];
+
+    const events = eventLogChecks(await readEventLogDiagnosis(pool), release)[0];
+    expect(events).toMatchObject({
+      status: "failure",
+      summary: "Event log protections differ from this release: migrations pending",
+    });
+    expect(events?.details).toEqual(expect.arrayContaining(replaced));
+    expect(events?.details.some((line) => behindLine.test(line))).toBe(true);
+
+    const audit = securityAuditChecks(await readSecurityAuditDiagnosis(pool), release);
+    const capture = audit.find((check) => check.id === "audit.capture");
+    expect(capture).toMatchObject({
+      status: "failure",
+      summary: "Audit protections differ from this release: migrations pending",
+    });
+    expect(capture?.details).toEqual(expect.arrayContaining(replaced));
+    expect(capture?.details.some((line) => behindLine.test(line))).toBe(true);
+
+    // The same database read without the plan is the tampering report it always was.
+    expect(eventLogChecks(await readEventLogDiagnosis(pool))[0]?.summary).toBe(
+      "Event log protections changed",
     );
   });
 

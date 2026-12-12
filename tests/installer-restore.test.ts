@@ -39,6 +39,15 @@ interface RunFixture {
   brokenDump?: boolean;
   /** A quiesced run's anchors copy. */
   anchors?: { through: string; snapshot: string };
+  /** A quiesced run's manifest as #143 wrote one, before S7: no anchors field. */
+  beforeAnchors?: boolean;
+  /** The manifest's bytes, in place of the run's own; or none restic can read. */
+  manifestBytes?: string;
+  unreadableManifest?: boolean;
+  /** Tagged as a backup before #143 tagged its parts: run and part alone, no kind. */
+  untagged?: boolean;
+  /** The files snapshot's listing is another snapshot's. */
+  foreignListing?: boolean;
 }
 
 function runId(at: string, suffix: string): string {
@@ -56,9 +65,11 @@ function manifest(fixture: RunFixture): string {
   const anchors =
     kind === "quiesced"
       ? `"auditCheckpoints":"sha256:${"c".repeat(64)}",${
-          fixture.anchors === undefined
-            ? '"anchors":null,'
-            : `"anchors":{"through":"${fixture.anchors.through}","snapshot":"${fixture.anchors.snapshot}"},`
+          fixture.beforeAnchors === true
+            ? ""
+            : fixture.anchors === undefined
+              ? '"anchors":null,'
+              : `"anchors":{"through":"${fixture.anchors.through}","snapshot":"${fixture.anchors.snapshot}"},`
         }`
       : "";
   return (
@@ -95,7 +106,7 @@ const STUBS = [
   'unexpected() { echo "UNEXPECTED $*" >>"$WORK/unexpected"; return 9; }',
   "docker() {",
   '  local args="$*" repository command key dump',
-  '  case "$1" in ps | volume | network | image) cat "$WORK/resources" 2>/dev/null; return 0 ;; esac',
+  '  case "$1" in ps | volume | network | image) [[ -z "${DOCKER_LISTING_FAILS-}" ]] || return 1; cat "$WORK/resources" 2>/dev/null; return 0 ;; esac',
   '  [[ "$1" == run ]] || { unexpected "$args"; return 9; }',
   '  echo "$args" >>"$WORK/docker-calls"',
   '  if [[ "$args" == *" restic/restic:"* ]]; then',
@@ -113,6 +124,14 @@ const STUBS = [
   '    "dump "*) set -- $command; cat "$WORK/fixture/$2$3" ;;',
   '    *) unexpected "$command"; return 9 ;;',
   "    esac",
+  // backup-runs.mjs, in the Node image deploy/Dockerfile pins: no network, read-only, unprivileged,
+  // the script alone mounted; the script itself runs here.
+  '  elif [[ "$args" == *" --entrypoint node node:"* ]]; then',
+  '    local pattern="^run --rm -i --pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges --init --user 65534:65534 --memory 512m --label [^ ]+=[a-z]+ --volume ([^ ]+)/backup-runs[.]mjs:/check/backup-runs[.]mjs:ro --entrypoint node (node:[^ ]+@sha256:[0-9a-f]{64}) /check/backup-runs[.]mjs (snapshots|describe|anchors|files) [^ ]+$"',
+  '    [[ "$args" =~ $pattern && "${BASH_REMATCH[1]}" == "$scripts_directory" && "${BASH_REMATCH[2]}" == "$(pinned_node_image)" ]] ||',
+  '      { unexpected "$args"; return 9; }',
+  '    [[ "${BACKUP_RUNS_DOWN-}" != "${BASH_REMATCH[3]}" ]] || return 125',
+  '    node "$checkout/deploy/scripts/backup-runs.mjs" "${@: -2}"',
   '  elif [[ "$args" == *" postgres:"* ]]; then',
   '    [[ "$args" == "run --rm -i --pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges --init "*" --entrypoint sh postgres:"*" -c pg_restore --list && cat >/dev/null" ]] ||',
   '      { unexpected "$args"; return 9; }',
@@ -170,15 +189,23 @@ async function prepared(
       const id = snapshotId(run.run, part);
       snapshots.push({
         id,
-        tags: [
-          `ekklesia-run=${run.run}`,
-          `ekklesia-kind=${run.kind ?? "online"}`,
-          `ekklesia-part=${part}`,
-        ],
+        tags:
+          run.untagged === true
+            ? [`ekklesia-run=${run.run}`, `ekklesia-part=${part}`]
+            : [
+                `ekklesia-run=${run.run}`,
+                `ekklesia-kind=${run.kind ?? "online"}`,
+                `ekklesia-part=${part}`,
+              ],
       });
       await mkdir(path.join(fixture, id), { recursive: true });
       if (part === "manifest") {
-        await writeFile(path.join(fixture, id, "manifest.json"), manifest(run));
+        if (run.unreadableManifest !== true) {
+          await writeFile(
+            path.join(fixture, id, "manifest.json"),
+            run.manifestBytes ?? manifest(run),
+          );
+        }
       } else if (part === "database") {
         const entries = run.holdsEntries ?? run.entries ?? 12;
         const lines = [";", "; Archive created at 2026-12-07 02:30:06 UTC", ";"];
@@ -192,7 +219,7 @@ async function prepared(
         const lines = [
           JSON.stringify({
             time: "2026-12-07T02:30:30Z",
-            id,
+            id: run.foreignListing === true ? "9".repeat(64) : id,
             struct_type: "snapshot",
             message_type: "snapshot",
           }),
@@ -323,7 +350,7 @@ describe("restore --plan: the share, read-only, without the backup service", () 
       "  Files        snapshot 4d4d4d4d: 7 files (objects, configuration and module storage), as its manifest counted; Dashboard mail's settings included",
     );
     expect(result.output).toContain(
-      "  Anchors      2 copies, the newest made 2026-12-08T02:35:00Z, through link 57",
+      "  Anchors      2 copies, the newest made 2026-12-08T02:35:00Z\n",
     );
     expect(result.output).toContain(
       "A proof restore would rebuild it here as instance restored, isolated",
@@ -351,6 +378,17 @@ describe("restore --plan: the share, read-only, without the backup service", () 
       expect(result.output).not.toContain(value);
     }
     expect(await host.installation.read("unexpected")).toBeUndefined();
+    // The listings and manifests judged by backup-runs.mjs, in the pinned Node image, never as text.
+    const judged = calls
+      .split("\n")
+      .filter((call) => call.includes(" --entrypoint node node:"))
+      .map((call) => call.split(" /check/backup-runs.mjs ")[1]);
+    expect(judged).toEqual([
+      `snapshots ${COMPUTER}`,
+      `describe ${COMPUTER}`,
+      `files ${snapshotId(NEWEST, "files")}`,
+      `anchors ${COMPUTER}`,
+    ]);
     // Asked at the terminal, from record 1; nothing of the new instance was made.
     const terminal = (await host.installation.read("terminal")) ?? "";
     expect(terminal).toContain(
@@ -399,15 +437,114 @@ describe("restore --plan: the share, read-only, without the backup service", () 
       `  Passed over  ${runId("2026-12-08T06:30:05", "92929292")}: its database dump could not be read whole`,
       `  Passed over  ${runId("2026-12-08T05:30:05", "81818181")}: its database dump lists 11 entries, not the 12 its manifest counted`,
       `  Passed over  ${runId("2026-12-08T04:30:05", "70707070")}: its files snapshot holds 2 files, not the 3 its manifest counted`,
-      `  Passed over  ${runId("2026-12-08T03:30:05", "6f6f6f6f")}: the files snapshot its manifest names (6f6f6f6f) is missing`,
-      `  Passed over  ${runId("2026-12-08T02:30:05", "5e5e5e5e")}: it has no manifest, so it is incomplete`,
+      `  Passed over  ${runId("2026-12-08T03:30:05", "6f6f6f6f")}: a part is missing`,
+      `  Passed over  ${runId("2026-12-08T02:30:05", "5e5e5e5e")}: a part is missing`,
     ]);
     expect(result.output).toContain(`  Run          ${OLDER}, quiesced:`);
     expect(result.output).toContain(
-      "  Anchors      1 copies, the newest made 2026-12-07T02:31:00Z, through link 41; the run's own copy (aaaaaaaa, through link 41) is there",
+      "  Anchors      1 copies, the newest made 2026-12-07T02:31:00Z; the run's own copy (aaaaaaaa, through link 41) is there",
     );
     expect(result.output).toContain(`Restore plan: run ${OLDER}`);
     await unmounted(host.installation);
+  });
+
+  it("judges each run as the prune does: a manifest not as a backup writes it is never a restore source", async () => {
+    const at = (hour: string, suffix: string) => runId(`2026-12-08T${hour}:30:05`, suffix);
+    const naming = at("03", "6f6f6f6f");
+    const runs: RunFixture[] = [
+      { run: OLDER },
+      // One space more than a backup writes.
+      {
+        run: at("02", "5e5e5e5e"),
+        manifestBytes: manifest({ run: at("02", "5e5e5e5e") }).replace(",", ", "),
+      },
+      {
+        run: naming,
+        manifestBytes: manifest({ run: naming }).replace(
+          snapshotId(naming, "database"),
+          snapshotId(OLDER, "database"),
+        ),
+      },
+      { run: at("04", "70707070"), unreadableManifest: true },
+      { run: at("05", "81818181"), foreignListing: true },
+      { run: at("06", "92929292"), manifestBytes: manifest({ run: OLDER }) },
+      // Tagged as a backup before #143, and its manifest a quiesced run's.
+      { run: at("07", "a3a3a3a3"), untagged: true, kind: "quiesced" },
+    ];
+    const host = await prepared(runs);
+    const result = await restore(host);
+    expect(result.code, result.output).toBe(0);
+    const passed = result.output.split("\n").filter((line) => line.startsWith("  Passed over  "));
+    expect(passed).toEqual([
+      `  Passed over  ${at("07", "a3a3a3a3")}: its tags are an online backup's, and its manifest is not`,
+      `  Passed over  ${at("06", "92929292")}: its manifest names another run`,
+      `  Passed over  ${at("05", "81818181")}: its files snapshot could not be listed`,
+      `  Passed over  ${at("04", "70707070")}: its manifest could not be read`,
+      `  Passed over  ${naming}: its manifest does not name this run's own snapshots`,
+      `  Passed over  ${at("02", "5e5e5e5e")}: its manifest is damaged`,
+    ]);
+    expect(result.output).toContain(`Restore plan: run ${OLDER}`);
+    expect(await host.installation.read("unexpected")).toBeUndefined();
+    await unmounted(host.installation);
+  });
+
+  it("reads every run as earlier backups wrote them: tagged before #143, and quiesced before S7", async () => {
+    const host = await prepared(
+      [
+        { run: OLDEST, untagged: true },
+        { run: OLDER, kind: "quiesced", beforeAnchors: true },
+      ],
+      { anchors: [{ id: "a".repeat(64), time: "2026-12-07T02:31:00Z", through: "41" }] },
+    );
+    let result = await restore(host);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(`  Run          ${OLDER}, quiesced: `);
+    expect(result.output).toContain(
+      "  Anchors      1 copies, the newest made 2026-12-07T02:31:00Z\n",
+    );
+    expect(result.output).not.toContain("Passed over");
+    result = await restore(host, { run: OLDEST });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(`  Run          ${OLDEST}, online: `);
+    expect(result.output).toContain(`Restore plan: run ${OLDEST}`);
+  });
+
+  it("stops, and unmounts, when a listing is not whole or cannot be judged", async () => {
+    const host = await prepared([{ run: OLDER }], {
+      anchors: [{ id: "a".repeat(64), time: "2026-12-07T02:31:00Z", through: "41" }],
+    });
+    const fixture = path.join(host.installation.work, "fixture");
+    let result = await restore(host, { settings: "BACKUP_RUNS_DOWN=describe" });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the data repository's runs could not be judged whole; nothing was changed.",
+    );
+    await unmounted(host.installation);
+    await writeFile(
+      path.join(fixture, "anchors-snapshots.json"),
+      snapshotsJson([{ id: "a".repeat(64), tags: ["holiday-photos"] }]),
+    );
+    result = await restore(host);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the anchors repository's copies could not be read whole; nothing was changed.",
+    );
+    await unmounted(host.installation);
+    // A snapshot whose run tags are not as a backup writes them.
+    await writeFile(
+      path.join(fixture, "data-snapshots.json"),
+      snapshotsJson([
+        { id: "b".repeat(64), tags: [`ekklesia-run=${OLDER}`, "ekklesia-part=dump"] },
+      ]),
+    );
+    result = await restore(host);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the data repository's snapshots could not be read whole; nothing was changed.",
+    );
+    expect(result.output).not.toContain("Restore plan:");
+    await unmounted(host.installation);
+    expect(await host.installation.read("unexpected")).toBeUndefined();
   });
 
   it("takes the run --run names, and refuses one that is incomplete or not there", async () => {
@@ -423,7 +560,7 @@ describe("restore --plan: the share, read-only, without the backup service", () 
     result = await restore(host, { run: incomplete });
     expect(result.code).toBe(1);
     expect(result.output).toContain(
-      `run ${incomplete} is not a restore source: the files snapshot its manifest names (6f6f6f6f) is missing. Nothing was changed.`,
+      `run ${incomplete} is not a restore source: a part is missing. Nothing was changed.`,
     );
     await unmounted(host.installation);
     const absent = runId("2026-12-01T02:30:05", "01010101");
@@ -544,6 +681,21 @@ describe("restore --plan: where it may restore", () => {
     expect(await other.installation.read("mount-calls")).toBeUndefined();
   });
 
+  it("stops before mounting anything when Docker cannot list what a proof or takeover would replace", async () => {
+    // A listing that fails says nothing about what is there: it is never taken as an empty one.
+    for (const mode of ["proof", "takeover"] as const) {
+      const host = await prepared([{ run: OLDER }]);
+      const result = await restore(host, { mode, settings: "export DOCKER_LISTING_FAILS=1" });
+      expect(result.code, mode).toBe(1);
+      expect(result.output).toContain(
+        "Docker could not list project ekklesia-restored's containers, volumes, networks or image; nothing was changed.",
+      );
+      expect(result.output).not.toContain("Reading ");
+      expect(await host.installation.read("mount-calls")).toBeUndefined();
+      expect(await host.installation.read("terminal")).toBeUndefined();
+    }
+  });
+
   it("restores in place only an installation of its own, from its own share and computer", async () => {
     const host = await prepared([
       { run: OLDEST },
@@ -636,7 +788,8 @@ describe("restore --plan: the mount", () => {
       expect(result.output).toContain(
         "the backup share was not mounted read-only with SMB 3 encryption required by the client, so it was refused. Nothing was read.",
       );
-      expect(await host.installation.read("terminal")).toBeUndefined();
+      // The terminal is open before the share is mounted, and nothing was asked at it.
+      expect((await host.installation.read("terminal")) ?? "").toBe("");
       await unmounted(host.installation);
     }
   });
@@ -678,13 +831,115 @@ describe("restore --plan: the mount", () => {
     expect(result.output).toContain(
       `something the restore did not mount is mounted at ${point}; it was left mounted, and nothing was read.`,
     );
+    // Refused on the way in, and left as it was on the way out: the restore unmounts only its own.
     expect(await host.installation.read("mountinfo")).toBe(before);
+    expect(await host.installation.lines("umount-calls")).toHaveLength(2);
     await writeFile(path.join(work, "mountinfo"), before.replace(other, ""));
     await writeFile(path.join(point, "left-behind"), "x\n");
     result = await restore(host);
     expect(result.code).toBe(1);
     expect(result.output).toContain(`${point} holds files while nothing is mounted there`);
     expect(await readdir(point)).toEqual(["left-behind"]);
+  });
+
+  it("opens the terminal before it mounts: a terminal that cannot be opened stops it with nothing mounted", async () => {
+    const host = await prepared([{ run: OLDER }]);
+    const result = await restore(host, {
+      settings: 'recovery_terminal_path="$WORK/no-terminal/tty"',
+    });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the terminal could not be opened to ask for R and R′; nothing was read.",
+    );
+    expect(await host.installation.read("mount-calls")).toBeUndefined();
+    await unmounted(host.installation);
+  });
+
+  it("unmounts what it mounted when interrupted, from the mount to the end of the plan", async () => {
+    // Right after the share is mounted, before the plan starts: the restore itself is interrupted.
+    const mounted =
+      'eval "mounting_$(declare -f restore_mount)"; restore_mount() { mounting_restore_mount; kill -"$SIGNAL" "$$"; }';
+    for (const signal of ["INT", "TERM", "HUP"]) {
+      const host = await prepared([{ run: OLDER }]);
+      const result = await restore(host, { settings: `SIGNAL=${signal}; ${mounted}` });
+      expect(result.code, signal).toBe(130);
+      expect(result.output).not.toContain("Step 0");
+      expect(await host.installation.lines("mount-calls")).toHaveLength(1);
+      expect(await host.installation.lines("umount-calls")).toHaveLength(1);
+      expect(await host.installation.read("docker-calls")).toBeUndefined();
+      expect((await host.installation.read("terminal")) ?? "").toBe("");
+      await unmounted(host.installation);
+    }
+    // While the plan reads the share: the plan and the restore are interrupted together, as at a
+    // terminal, and the plan is never shown.
+    const host = await prepared([{ run: OLDER }]);
+    const result = await restore(host, {
+      settings: 'restore_read_anchors() { kill -INT "$$" "$BASHPID"; sleep 5; }',
+    });
+    expect(result.code).toBe(130);
+    expect(result.output).toContain("Step 0: choosing the run");
+    expect(result.output).not.toContain("Restore plan: run");
+    expect(await host.installation.lines("umount-calls")).toHaveLength(1);
+    await unmounted(host.installation);
+  });
+
+  it("never takes a mount table it cannot read for nothing mounted", async () => {
+    // Before it mounts: what is at the mount point is not known, so nothing is mounted.
+    let host = await prepared([{ run: OLDER }]);
+    let result = await restore(host, { settings: 'mountinfo_file="$WORK/no-mountinfo"' });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `the kernel's mount table could not be read, so what is mounted at ${host.installation.work}/state-root/.restore/restored is not known; nothing was mounted, and nothing was read.`,
+    );
+    expect(await host.installation.read("mount-calls")).toBeUndefined();
+    expect((await host.installation.read("terminal")) ?? "").toBe("");
+
+    // At the end, once it has mounted: its own mount is still unmounted, but with the table unread
+    // that is not confirmed, so the restore fails and says what to check.
+    host = await prepared([{ run: OLDER }]);
+    result = await restore(host, {
+      settings:
+        'eval "mounting_$(declare -f restore_mount)"; restore_mount() { mounting_restore_mount; mountinfo_file="$WORK/no-mountinfo"; }',
+    });
+    const point = `${host.installation.work}/state-root/.restore/restored`;
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`Restore plan: run ${OLDER}`);
+    expect(result.output).toContain(
+      `the kernel's mount table could not be read, so whether the backup share is still mounted at ${point} is not known: check it (findmnt ${point}), and unmount it if it is (umount ${point}).`,
+    );
+    expect(await host.installation.lines("umount-calls")).toEqual([`-- ${point}`]);
+  });
+
+  it("removes what a restore staged, and unmounts, whatever stops it", async () => {
+    // Steps 1 to 6 (S8-2b) stage the run's files and the import's identity under the mount's parent;
+    // whether they end, fail or are interrupted, both are gone and the share is unmounted.
+    const staging = [
+      "restore_plan=0; restore_host_answers() { :; }",
+      'restore_now() { mkdir -p "$(restore_files_directory)/backup/configuration"; printf \'x\\n\' >"$(restore_files_directory).log";',
+      "  printf 'key\\n' >\"$(restore_credentials_file)\"; echo staged; ENDING; }",
+    ].join("\n");
+    for (const [ending, code] of [
+      [":", 0],
+      ['die "stopped here."', 1],
+      ['kill -INT "$$" "$BASHPID"; sleep 5', 130],
+    ] as const) {
+      const host = await prepared([{ run: OLDER }]);
+      const result = await restore(host, { settings: staging.replace("ENDING", () => ending) });
+      expect(result.code, ending).toBe(code);
+      expect(result.output, ending).toContain("staged");
+      expect(await host.installation.lines("umount-calls"), ending).toHaveLength(1);
+      expect(await host.installation.exists("state-root/.restore/restored.files"), ending).toBe(
+        false,
+      );
+      expect(await host.installation.exists("state-root/.restore/restored.files.log"), ending).toBe(
+        false,
+      );
+      expect(
+        await host.installation.exists("state-root/.restore/restored.storage-credentials"),
+        ending,
+      ).toBe(false);
+      await unmounted(host.installation);
+    }
   });
 
   it("says so when the share cannot be unmounted at the end", async () => {

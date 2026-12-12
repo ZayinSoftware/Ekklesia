@@ -184,9 +184,13 @@ Show progress for work that takes time when reliable progress is available. Empt
 
 ## 13. Protect work and separate draft from live
 
-For draft-capable shared/public content, autosave protects meaningful work while explicit publishing changes the live revision. Preview, saved draft, scheduled publication, and live output must be distinguishable. Publishing errors must not destroy the draft.
+Work saves as people make it, as in a shared online document. Nobody should have to remember to save, and leaving a task midway must never cost work or bring a warning about unsaved changes. Real work is interrupted: someone creating an event may realize something else has to happen first. They should be able to go and do it, and find the event waiting as a draft when they return. A new item becomes a draft as soon as the person enters anything.
 
-Do not mechanically add a Publish button to every operational setting. A device assignment, live control, or existing Signage operation must follow its approved domain contract. Make immediate live effects obvious; do not silently change established playback behavior while improving editing UX.
+Publishing is always deliberate. Content becomes public, or reaches the people it is for, only when a person publishes it or deliberately schedules its publication. Editing something already published creates a draft of the change, and the published version stays as it is until the person publishes again. Preview, saved draft, scheduled publication, and live output must be distinguishable. Publishing errors must not destroy the draft.
+
+Coming back must be easy. A person should be able to return to unfinished work in one step and land where they left off, without searching for it. DESIGN §2.8 and §7.7 give the expected behavior.
+
+Saving as you go never applies a half-made change. Do not mechanically add a Publish button to every operational setting. A device assignment, live control, or existing Signage operation must follow its approved domain contract, and a change that only works complete takes effect when the person applies it. Make immediate live effects obvious; do not silently change established playback behavior while improving editing UX.
 
 Dragging, selecting, opening a folder, or inspecting a provider must not accidentally publish. A folder source that changes over time requires a deliberate decision about how those changes enter the live sequence. That decision belongs in the relevant design/contract before implementation.
 
@@ -299,6 +303,7 @@ Before calling a first-party workflow UI-complete, review the actual task rather
 - [ ] Defaults, overrides, enabled state, and selection cannot be mistaken for one another.
 - [ ] Rename, validation, menus, and changing values preserve stable layout and useful focus.
 - [ ] Save, publish, pending, live, failure, and recovery states are truthful.
+- [ ] Leaving a task midway loses no work, asks nothing, and the person can resume where they left off.
 - [ ] Deletion follows the confirmation contract and names the actual consequence.
 - [ ] Real routes, refresh, Back/Forward, and cross-surface returns preserve context.
 - [ ] Shared branding, tokens, components, Settings, resources, and public contracts are respected.
@@ -316,6 +321,8 @@ When a product decision changes, update the authoritative document deliberately 
 ## 21. Source and interpretation notes
 
 This file was prepared against `ROADMAP.md` and `DESIGN.md` as they stood in October 2026, especially ROADMAP's product-wide rules, Stage 1, data/security boundaries, release requirements, and deferrals; and DESIGN's core principles, interaction/state rules, module UX contract, locked decisions, open design work, and review checklist.
+
+The maintainer's direction of 9 December 2026 supplies the save-as-you-go, deliberate publishing, and resume expectations in §13.
 
 The maintainer's direction for Signage supplies the specific expectations for file-explorer-like selection, visible folders alongside media, group movement, folder-based timeline composition, visual ordering, contextual provider settings, stable rename, and unambiguous duration controls. Reports of prior fixes provide problem context, not proof of compliance or authority to supersede the contracts.
 
