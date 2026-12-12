@@ -28,7 +28,7 @@ import { isValidStorageBucketPrefix } from "../storage/binding.js";
  * put with its MD5, so object storage refuses bytes that changed on the way. Last, every bucket is
  * listed again, and must hold exactly the export's objects, with their sizes and MD5s.
  *
- * Every key must be one Core itself would write (`isValidModuleStorageKey`, #201).
+ * Every key must be one Core itself would write (`isValidModuleStorageKey`).
  *
  * It never overwrites or removes anything. An object already there with the same size and MD5 is
  * left as it is, so an import that was interrupted can run again; anything else already under the
@@ -153,7 +153,7 @@ function parseObject(line: string, buckets: ReadonlySet<string>): ExportedObject
   ) {
     throw new StorageImportError("The export's object list could not be read.");
   }
-  // A key Core would never write (#201): the pinned object storage resolves `..` after checking the
+  // A key Core would never write: the pinned object storage resolves `..` after checking the
   // request's signature, so such a key could put an object into another bucket.
   if (!isValidModuleStorageKey(parsed.key)) {
     throw new StorageImportError(
