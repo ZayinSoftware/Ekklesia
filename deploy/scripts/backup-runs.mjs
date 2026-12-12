@@ -1,10 +1,12 @@
-// Which backup runs are complete, for the attended prune (ADR 0102 §11 "Retention and pruning"). It
-// runs in the installation's own image, with no network, from `ekklesia-install maintenance prune`,
-// and reads only what the prune gives it on standard input: it never touches a repository.
+// Which backup runs are complete, for the attended prune (ADR 0102 §11 "Retention and pruning") and
+// the weekly restore check (§11, decision B4). It runs in the installation's own image, with no
+// network, from `ekklesia-install maintenance prune` and `backup --check`, and reads only what it is
+// given on standard input: it never touches a repository.
 //
 // The input, one line each:
 //   listing <restic's `snapshots --json --host <computer>`, in base64>
-//   manifest <run> <the run's /manifest.json, in base64>      (judge only: one for each run read)
+//   manifest <run> <the run's /manifest.json, in base64>      (judge: one for each run read;
+//                                                              newest: the newest run's alone)
 //
 // `snapshots <computer>`: the listing, decoded and checked whole, as `<id> <run> <kind> <part>` lines
 // (`-` for the kind of a snapshot tagged before #143, which tagged none), `<id> - - -` for a snapshot
@@ -19,10 +21,21 @@
 // parts must be tagged alike, a run tagged before #143 being an online one. Anything less is an
 // incomplete run, never a restore source: it never takes a complete run's place.
 //
+// `newest <computer>`: the newest run that has a manifest, judged as above from that manifest alone
+// (the input's one manifest line, which must be that run's): `incomplete <run> <why>`, or `complete
+// <run> <kind>` followed by what its manifest says, as `name=value` words (installation, instance,
+// composition, version, revision, started, completed, database, entries, files, files-count, mail,
+// anchors-through, anchors-snapshot; a value is empty where the manifest has none). Each value is one
+// the manifest's check allows, so none holds a space. An older run is never judged in its place.
+//
+// `anchors <computer>`: the anchors repository's listing (`snapshots --json --host <computer> --tag
+// ekklesia-anchor`), checked whole as above, each copy tagged ekklesia-anchor, as `copy <id> <time>`
+// lines, newest first, the time in UTC to the second.
+//
 // Anything else not as expected fails, with exit status 65 and nothing on standard output, so the
-// prune removes nothing: input that does not decode, a listing that is not one JSON array of whole
-// snapshots of this computer, a snapshot whose run tags are not as a backup writes them, or a manifest
-// missing, given twice, or given for a run that is not read.
+// prune removes nothing and the check passes nothing: input that does not decode, a listing that is
+// not one JSON array of whole snapshots of this computer, a snapshot whose run tags are not as a
+// backup writes them, or a manifest missing, given twice, or given for a run that is not read.
 
 import { pathToFileURL } from "node:url";
 
@@ -98,6 +111,14 @@ function runTags(tags, id) {
  * writes them or none. Returns each snapshot's identifier and run.
  */
 export function readListing(text, computer) {
+  return readSnapshots(text, computer).map(({ id, tags }) => ({
+    id,
+    ...(runTags(tags, id) ?? {}),
+  }));
+}
+
+/** The listing's snapshots, checked whole as readListing describes, with each one's time and tags. */
+function readSnapshots(text, computer) {
   let listing;
   try {
     listing = JSON.parse(text);
@@ -121,7 +142,7 @@ export function readListing(text, computer) {
     if (!isStringArray(paths) || paths.length === 0) fail(`snapshot ${id} has no paths`);
     if (hostname !== computer) fail(`snapshot ${id} is not this computer's`);
     if (tags !== undefined && !isStringArray(tags)) fail(`snapshot ${id}'s tags are not a list`);
-    return { id, ...(runTags(tags ?? [], id) ?? {}) };
+    return { id, time, tags: tags ?? [] };
   });
 }
 
@@ -154,6 +175,12 @@ export function unreadReason(parts) {
  * naming the run's own database and files snapshots; otherwise why it is not.
  */
 export function judgeManifest(bytes, run, parts) {
+  const { kind, why } = judgeRun(bytes, run, parts);
+  return kind === undefined ? { why } : { kind };
+}
+
+/** judgeManifest's answer, with the manifest itself when the run is complete. */
+function judgeRun(bytes, run, parts) {
   let manifest;
   try {
     manifest = JSON.parse(bytes);
@@ -174,7 +201,7 @@ export function judgeManifest(bytes, run, parts) {
   if (!parts.database.includes(database.snapshot) || !parts.files.includes(files.snapshot)) {
     return { why: "its manifest does not name this run's own snapshots" };
   }
-  return { kind: manifest.kind };
+  return { kind: manifest.kind, manifest };
 }
 
 /** Format 1, every field the backup writes and no other, each as it writes it. */
@@ -340,7 +367,7 @@ export function judgeLines(input, computer) {
     const bytes = manifests.get(run);
     if (bytes === undefined) fail(`run ${run}'s manifest is not given`);
     read.add(run);
-    const { kind, why } = judgeManifest(bytes, run, parts);
+    const { kind, why } = judgeRun(bytes, run, parts);
     lines.push(kind === undefined ? `incomplete ${run} ${why}` : `complete ${run} ${kind}`);
   }
   for (const run of manifests.keys()) {
@@ -349,22 +376,87 @@ export function judgeLines(input, computer) {
   return lines;
 }
 
+/** `newest`: the line described above. */
+export function newestLines(input, computer) {
+  const { listing, manifests } = readInput(input);
+  // runsOf: newest first.
+  const newest = [...runsOf(readListing(listing, computer))].find(
+    ([, parts]) => parts.manifest.length > 0,
+  );
+  if (newest === undefined) fail("no run has a manifest");
+  const [run, parts] = newest;
+  if (manifests.size !== 1 || !manifests.has(run)) {
+    fail(`the newest run with a manifest, ${run}, is not the one given`);
+  }
+  const unread = unreadReason(parts);
+  if (unread !== undefined) return [`incomplete ${run} ${unread}`];
+  const { kind, why, manifest } = judgeRun(manifests.get(run), run, parts);
+  return [
+    kind === undefined
+      ? `incomplete ${run} ${why}`
+      : `complete ${run} ${kind} ${described(manifest).join(" ")}`,
+  ];
+}
+
+/** What a complete run's manifest says, as `name=value` words. */
+function described(manifest) {
+  const [database, files] = manifest.parts;
+  // null, or absent (an online run's, or a quiesced one's from before S7): no anchors copy.
+  const anchors = manifest.anchors ?? undefined;
+  return [
+    `installation=${manifest.installation}`,
+    `instance=${manifest.instance}`,
+    `composition=${manifest.composition.kind}`,
+    `version=${manifest.composition.version}`,
+    `revision=${manifest.composition.revision}`,
+    `started=${manifest.startedAt}`,
+    `completed=${manifest.completedAt}`,
+    `database=${database.snapshot}`,
+    `entries=${database.checks[0].entries}`,
+    `files=${files.snapshot}`,
+    `files-count=${files.checks[0].files}`,
+    `mail=${files.mail}`,
+    `anchors-through=${anchors?.through ?? ""}`,
+    `anchors-snapshot=${anchors?.snapshot ?? ""}`,
+  ];
+}
+
+/** `anchors`: the lines described above. */
+export function anchorsLines(input, computer) {
+  const { listing, manifests } = readInput(input);
+  if (manifests.size > 0) fail("the listing alone is read");
+  const copies = readSnapshots(listing, computer).map(({ id, time, tags }) => {
+    if (!tags.includes("ekklesia-anchor")) fail(`snapshot ${id} is not an anchors copy`);
+    return { id, at: Date.parse(time) };
+  });
+  copies.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  return copies.map(
+    ({ id, at }) => `copy ${id} ${new Date(at).toISOString().replace(/\.[0-9]{3}Z$/u, "Z")}`,
+  );
+}
+
 async function readStdin() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const MODES = Object.freeze({
+  snapshots: snapshotLines,
+  judge: judgeLines,
+  newest: newestLines,
+  anchors: anchorsLines,
+});
+
 async function main(argv) {
-  const [mode, computer] = argv;
-  if (argv.length !== 2 || !["snapshots", "judge"].includes(mode) || !computer) {
-    process.stderr.write("Usage: backup-runs.mjs <snapshots|judge> <computer>\n");
+  const [mode, argument] = argv;
+  if (argv.length !== 2 || !Object.hasOwn(MODES, mode) || !argument) {
+    process.stderr.write("Usage: backup-runs.mjs <snapshots|judge|newest|anchors> <computer>\n");
     return 64;
   }
   try {
     const input = await readStdin();
-    const lines =
-      mode === "snapshots" ? snapshotLines(input, computer) : judgeLines(input, computer);
+    const lines = MODES[mode](input, argument);
     process.stdout.write(lines.map((line) => `${line}\n`).join(""));
     return 0;
   } catch (error) {

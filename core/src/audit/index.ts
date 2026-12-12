@@ -103,6 +103,13 @@ export {
   registerSecurityAuditSigningKey,
 } from "./operations.js";
 export {
+  classifySecurityAuditRestore,
+  formatSecurityAuditRestoreCheck,
+  type SecurityAuditRestoreCheck,
+  type SecurityAuditRestoreCheckResult,
+  type SecurityAuditRestoreCheckState,
+} from "./restore-check.js";
+export {
   classifySecurityAuditGap,
   type SecurityAuditGapAnchorCheckpoint,
   type SecurityAuditGapClassification,

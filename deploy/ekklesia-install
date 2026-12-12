@@ -10323,8 +10323,11 @@ maintenance_check() {
 # §10.3's order (ADR 0102 §15 steps 0 to 3), and the migration plan against it, which must show
 # nothing pending. So each week proves that a backup restores into the schema this installation
 # runs, not only that its bytes are whole (restic check, after every run).
-#   - The newest complete run: its manifest's newest snapshot, every snapshot it names present. It is
-#     read with the unattended key U, which reads as it writes (the lab's finding), never R.
+#   - The newest complete run: the newest run that has a manifest, judged as the prune judges runs
+#     (backup-runs.mjs, from restic's listing and that manifest, each checked whole): its manifest
+#     exactly as a backup writes one, naming the run's own database and files snapshots. If it is
+#     not complete, the check fails; an older run is never checked in its place. It is read with the
+#     unattended key U, which reads as it writes (the lab's finding), never R.
 #   - The disposable PostgreSQL is a Compose project of its own, `<project>_check`, made from the
 #     installation's own Compose file with only `postgres`, `provision` and `migrations`: its own
 #     internal networks and its own data, in `<STATE_ROOT>/<instance>/backup-check/<check>/`, root's
@@ -10345,24 +10348,6 @@ backup_check_status_file() { printf '%s/backup-check-status' "$state_directory";
 backup_check_root() { printf '%s/backup-check' "$state_directory"; }
 backup_check_overlay() { printf '%s/compose.check.yaml' "$(backup_check_root)"; }
 backup_check_project() { printf '%s_check' "$project"; }
-
-# The newest run, in the job's container, with U: its manifest, the newest the computer made, and
-# the database and files snapshots it names, which must all be present: `run <run> <manifest>
-# <database> <files>`. A newest manifest whose parts are missing fails the check; an older run is
-# never checked in its place.
-# shellcheck disable=SC2016
-readonly BACKUP_CHECK_FIND_SCRIPT='set -o pipefail
-ids() { grep -o "\"id\":\"[0-9a-f]\{64\}\"" | sed "s/.*\"\([0-9a-f]\{64\}\)\"/\1/"; }
-manifest="$(restic snapshots --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag ekklesia-part=manifest --latest 1 | ids | head -n 1)"
-[ -n "$manifest" ] || { echo "The data repository holds no run with a manifest." >&2; exit 1; }
-json="$(restic dump --no-cache "$manifest" /manifest.json)"
-run="$(printf "%s" "$json" | sed -n "s/^{\"format\":1,\"run\":\"\([0-9]\{8\}T[0-9]\{6\}Z-[0-9a-f]\{8\}\)\".*/\1/p")"
-database="$(printf "%s" "$json" | sed -n "s/.*{\"part\":\"database\",\"snapshot\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
-files="$(printf "%s" "$json" | sed -n "s/.*{\"part\":\"files\",\"snapshot\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
-[ -n "$run" ] && [ -n "$database" ] && [ -n "$files" ] || { echo "The newest manifest does not name its run and parts." >&2; exit 1; }
-found="$(restic snapshots --no-cache --json "$database" "$files" 2>/dev/null | ids | sort -u | wc -l)"
-[ "$found" -eq 2 ] || { echo "A snapshot the newest manifest names is missing." >&2; exit 1; }
-printf "run %s %s %s %s\n" "$run" "$manifest" "$database" "$files"'
 
 # The database part's dump, in the job's container, to its standard output.
 # shellcheck disable=SC2016
@@ -10474,18 +10459,56 @@ remove_check_project() {
   return 1
 }
 
+# backup_check_newest <check>: the newest run that has a manifest, with U, which must be complete: an
+# older run is never checked in its place. restic's listing and that manifest go to backup_runs byte
+# for byte (base64), and are decoded and checked whole there, as the prune's are (review of #146),
+# never matched as text here. Sets check_run, check_manifest, check_database, check_files, and
+# check_anchors: the anchors copy a quiesced run took with it, or `-`.
+check_run="" check_manifest="" check_database="" check_files="" check_anchors=""
+backup_check_newest() {
+  local check="$1" listing lines encoded line answer run rest word
+  local -a words=()
+  local -A said=()
+  listing="listing $(restic_run data snapshots --json --host "$(backup_computer)" 2>/dev/null | base64 -w 0)" ||
+    die "the data repository could not be read (check ${check})."
+  lines="$(printf '%s\n' "$listing" | backup_runs snapshots "$(backup_computer)")" ||
+    die "the data repository's snapshots could not be read whole (check ${check})."
+  # `<id> <run> <kind> manifest`: the newest run's manifest. backup_runs judges that it is the newest
+  # run's, and that the run has no other.
+  read -r check_manifest check_run <<<"$(awk '$4 == "manifest" { print $1, $2 }' <<<"$lines" | sort -k 2,2r -k 1,1 | head -n 1)"
+  [[ -n "$check_run" ]] || die "the data repository holds no run with a manifest (check ${check})."
+  encoded="$(restic_run data dump "$check_manifest" /manifest.json 2>/dev/null | base64 -w 0)" ||
+    die "run ${check_run}'s manifest could not be read (check ${check})."
+  line="$(printf '%s\nmanifest %s %s\n' "$listing" "$check_run" "$encoded" | backup_runs newest "$(backup_computer)")" ||
+    die "run ${check_run} could not be judged whole (check ${check})."
+  read -r answer run rest <<<"$line"
+  [[ "$run" == "$check_run" ]] || die "run ${check_run} could not be judged whole (check ${check})."
+  case "$answer" in
+  complete) ;;
+  incomplete) die "the newest run, ${check_run}, is not complete: ${rest} (check ${check})." ;;
+  *) die "run ${check_run} could not be judged whole (check ${check})." ;;
+  esac
+  # `<kind> <name>=<value>...`
+  read -r -a words <<<"$rest"
+  for word in "${words[@]:1}"; do
+    [[ "$word" =~ ^([a-z-]+)=([^[:space:]]*)$ && -z "${said[${BASH_REMATCH[1]}]+set}" ]] ||
+      die "run ${check_run} could not be judged whole (check ${check})."
+    said[${BASH_REMATCH[1]}]="${BASH_REMATCH[2]}"
+  done
+  check_database="${said[database]-}" check_files="${said[files]-}" check_anchors="${said[anchors-snapshot]-}"
+  [[ "$check_database" =~ ^[0-9a-f]{64}$ && "$check_files" =~ ^[0-9a-f]{64}$ && -n "${said[anchors-snapshot]+set}" ]] ||
+    die "run ${check_run} could not be judged whole (check ${check})."
+  check_anchors="${check_anchors:--}"
+}
+
 # backup_check_run <check> <data directory> <result file>: dies on the first failure; what it checked,
-# `<run> <manifest>`, goes to the result file.
+# `<run> <manifest>`, goes to the result file, and what the anchors showed to `<result file>.anchors`.
 backup_check_run() {
-  local check="$1" data="$2" result="$3" line run manifest database files owner name plan counts
+  local check="$1" data="$2" result="$3" run database anchors owner name plan counts
   say "Restore check ${check}: the newest complete run."
-  line="$(backup_job data --env "EKKLESIA_BACKUP_HOST=$(backup_computer)" "$BACKUP_CHECK_FIND_SCRIPT" | tail -n 1)" ||
-    die "the newest run could not be read whole from the data repository (check ${check})."
-  read -r _ run manifest database files <<<"$line"
-  [[ "$run" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ && "$manifest" =~ ^[0-9a-f]{64}$ &&
-    "$database" =~ ^[0-9a-f]{64}$ && "$files" =~ ^[0-9a-f]{64}$ ]] ||
-    die "the data repository holds no complete run (check ${check})."
-  printf '%s %s\n' "$run" "$manifest" >"$result"
+  backup_check_newest "$check"
+  run="$check_run" database="$check_database" anchors="$check_anchors"
+  printf '%s %s\n' "$run" "$check_manifest" >"$result"
   read -r owner name <<<"$(owner_role_and_database)"
   say "Restore check ${check}: run ${run}, into a disposable PostgreSQL."
   backup_check_overlay_content "$data" | write_file "$(backup_check_overlay)" 600 root:root
@@ -10508,6 +10531,72 @@ backup_check_run() {
     die "the migration plan against the restored database could not be read (check ${check})."
   [[ "$counts" == "0 0" ]] ||
     die "the migration plan against run ${run} is not empty (${counts% *} pending, ${counts#* } needing approval): the backup does not match this installation's schema (check ${check})."
+  backup_check_anchors "$check" "$run" "$anchors" "${data}.anchors" "${result}.anchors"
+}
+
+# Where the check's migrate container reads the anchors copies it is given.
+readonly BACKUP_CHECK_ANCHORS_PATH=/var/lib/ekklesia/restore-check
+
+# backup_check_anchors <check> <run> <run's anchors copy, or -> <directory> <result file>: the restored
+# audit history, compared with the anchors repository (ADR 0102 §14, §15; slice S7) by
+# `audit-verify.js --restore-check`, in the check's own project, against its disposable PostgreSQL.
+# The copies are read with the anchors credential alone, never the data repository's: the newest
+# copy, and the one a quiesced run took with it. Each copy is a restic process of its own, so the
+# weekly check reads these two; a restore reads every one. The listing is checked whole by
+# backup_runs (review of #157): one that is not fails the check. Nothing is compared only when the
+# repository holds no copy yet and the run took none with it (Doctor's audit.anchors says so); a copy
+# the run names must be there, and be read. Only `stop` fails the comparison; what was found goes to
+# the result file: verified, expected-truncation, unanchored-tail, or none.
+backup_check_anchors() {
+  local check="$1" run="$2" quiesced="$3" directory="$4" result="$5" listing lines newest="" own="" word id at
+  local files=() status=0 output classification reasons copies
+  listing="listing $(restic_run anchors snapshots --json --host "$(backup_computer)" --tag ekklesia-anchor 2>/dev/null |
+    base64 -w 0)" || die "the anchors repository could not be read (check ${check})."
+  lines="$(printf '%s\n' "$listing" | backup_runs anchors "$(backup_computer)")" ||
+    die "the anchors repository's listing could not be read whole (check ${check})."
+  # `copy <id> <time>`, newest first.
+  while read -r word id at; do
+    [[ -n "$word" ]] || continue
+    [[ "$word" == copy && "$id" =~ ^[0-9a-f]{64}$ && -n "$at" ]] ||
+      die "the anchors repository's listing could not be read whole (check ${check})."
+    [[ -n "$newest" ]] || newest="$id"
+    [[ "$id" != "$quiesced" ]] || own=1
+  done <<<"$lines"
+  [[ "$quiesced" == - || -n "$own" ]] ||
+    die "run ${run} took anchors copy ${quiesced:0:12} with it, and the anchors repository does not hold it (check ${check})."
+  if [[ -z "$newest" ]]; then
+    printf 'none' >"$result"
+    say "Restore check ${check}: the anchors repository holds no copy yet, so run ${run}'s audit history is not compared with it."
+    return 0
+  fi
+  ensure_directory 755 root:root "$directory"
+  for id in "$newest" "$quiesced"; do
+    [[ "$id" != - && ! -f "$directory/${id:0:12}.json" ]] || continue
+    restic_run anchors dump "$id" /audit/checkpoints.json >"$directory/${id:0:12}.json" 2>/dev/null ||
+      die "copy ${id:0:12} could not be read from the anchors repository (check ${check})."
+    # Public evidence, like the audit directory: the migrate container reads it as uid 1000.
+    chmod 644 -- "$directory/${id:0:12}.json"
+    files+=("${BACKUP_CHECK_ANCHORS_PATH}/${id:0:12}.json")
+  done
+  copies="${#files[@]} copies"
+  ((${#files[@]} != 1)) || copies="the newest copy"
+  say "Restore check ${check}: run ${run}'s audit history, against ${copies} from the anchors repository."
+  output="$(check_compose run --rm --no-deps -T --volume "${directory}:${BACKUP_CHECK_ANCHORS_PATH}:ro" migrate \
+    node core/dist/cli/audit-verify.js --restore-check --anchors "${files[@]}" 2>&1)" || status=$?
+  classification="$(sed -n 's/^Restore check: \([a-z-]*\)$/\1/p' <<<"$output" | tail -n 1)"
+  case "${status}:${classification}" in
+  0:verified | 0:expected-truncation | 0:unanchored-tail)
+    sed -n 's/^  Restore classification: /    /p' <<<"$output"
+    printf '%s' "$classification" >"$result"
+    ;;
+  1:stop)
+    reasons="$(sed -n '/^  Restore classification: STOP\./,/^Restore check: stop$/s/^    //p' <<<"$output" | paste -sd ' ' -)"
+    die "run ${run}'s audit history does not agree with the anchors repository: ${reasons:-see the report above} (check ${check})."
+    ;;
+  *)
+    die "run ${run}'s audit history could not be compared with the anchors repository (check ${check})."
+    ;;
+  esac
 }
 
 # backup_check_now: one check, the instance's lock already held; like backup_now, its result goes to
@@ -10517,7 +10606,7 @@ backup_check=0
 backup_quiesced=0
 backup_check_now() {
   local check started status=0 leftover="" directory reason result completed run="" manifest="" last_pass
-  local root data problem cleanup="" failure=""
+  local anchors="" root data problem cleanup="" failure=""
   backup_configured && [[ -f "$(backup_repositories_file)" ]] ||
     die "backups are not configured for instance ${instance} (BACKUP_SHARE=later); an install run with a share configures them."
   answers[BACKUP_SHARE]="$(recorded_backup share)"
@@ -10544,7 +10633,8 @@ backup_check_now() {
     for directory in "$root"/*/; do
       [[ -d "$directory" ]] || continue
       directory="${directory%/}"
-      leftover+="${leftover:+ }${directory##*/}"
+      # A check's anchors copies go with its data, named once.
+      [[ "$directory" == *.anchors ]] || leftover+="${leftover:+ }${directory##*/}"
       rm -rf -- "${directory:?}" 2>/dev/null || true
       [[ ! -e "$directory" ]] || die "what an earlier check left in ${directory} could not be removed."
     done
@@ -10558,20 +10648,22 @@ backup_check_now() {
   )
   status=$?
   set -e
-  # Removed, and then seen to be gone: the project, the restored data, and the overlay. A check
-  # whose disposable PostgreSQL is still there has not passed. What could not be removed is kept,
-  # data and overlay too, and named in the record, for the next check or the operator to remove.
+  # Removed, and then seen to be gone: the project, the restored data with the anchors copies read
+  # for it, and the overlay. A check whose disposable PostgreSQL is still there has not passed. What
+  # could not be removed is kept, data and overlay too, and named in the record, for the next check
+  # or the operator to remove.
   if ! cleanup="$(remove_check_project)"; then
     [[ ! -e "${root}/${check}" ]] || cleanup+="; the restored data in ${root}/${check} is kept with it"
   else
-    rm -rf -- "${root:?}/${check:?}" "$(backup_check_overlay)" 2>/dev/null || true
-    if [[ -e "${root}/${check}" || -e "$(backup_check_overlay)" ]]; then
+    rm -rf -- "${root:?}/${check:?}" "${root:?}/${check:?}.anchors" "$(backup_check_overlay)" 2>/dev/null || true
+    if [[ -e "${root}/${check}" || -e "${root}/${check}.anchors" || -e "$(backup_check_overlay)" ]]; then
       cleanup="the restored data in ${root}/${check}, or the overlay $(backup_check_overlay), could not be removed; remove them, or let the next check try again"
     fi
   fi
   completed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   [[ ! -f "$result" ]] || read -r run manifest <"$result" || true
   [[ ! -f "${result}.leftover" ]] || leftover="$(cat -- "${result}.leftover")"
+  [[ ! -f "${result}.anchors" ]] || anchors="$(cat -- "${result}.anchors")"
   if ((status != 0)); then
     failure="the check stopped before it completed"
     [[ ! -s "$reason" ]] || failure="$(tr -d '\n' <"$reason")"
@@ -10584,6 +10676,7 @@ backup_check_now() {
   {
     printf 'check=%s\nstarted=%s\ncompleted=%s\n' "$check" "$started" "$completed"
     [[ -z "$run" ]] || printf 'run=%s\nmanifest=%s\n' "$run" "$manifest"
+    [[ -z "$anchors" ]] || printf 'anchors=%s\n' "$anchors"
     if ((status == 0)); then
       printf 'result=passed\n'
     else
@@ -10593,14 +10686,20 @@ backup_check_now() {
     [[ -z "$leftover" ]] || printf 'left=%s\n' "$leftover"
     [[ -z "$last_pass" ]] || printf 'last-pass=%s\n' "$last_pass"
   } | write_file "$(backup_check_status_file)" 600 root:root
-  rm -f -- "$reason" "$result" "${result}.leftover"
+  rm -f -- "$reason" "$result" "${result}.leftover" "${result}.anchors"
   write_backup_report
   check_failed=0
   if ((status != 0)); then
     check_failed=1
     return 0
   fi
-  say "Restore check passed: run ${run}'s dump restores as the owner role, and the migration plan against it is empty."
+  case "$anchors" in
+  verified) anchors=", and the anchors repository verifies its audit history" ;;
+  expected-truncation) anchors=", and its audit history agrees with the anchors repository, which also holds what was written after it" ;;
+  unanchored-tail) anchors=", and its audit history agrees with the anchors repository, which holds nothing of its newest links" ;;
+  *) anchors="" ;;
+  esac
+  say "Restore check passed: run ${run}'s dump restores as the owner role, the migration plan against it is empty${anchors}."
 }
 
 # --- Step: backup-recovery (ADR 0102 §12; decision B3; slice S6a) --------------------------------

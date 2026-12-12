@@ -60,6 +60,10 @@ import {
 import { serializeSecurityAuditExportLine } from "../src/audit/export-format.js";
 import { verifySecurityAuditExport } from "../src/audit/export-verify.js";
 import {
+  classifySecurityAuditRestore,
+  formatSecurityAuditRestoreCheck,
+} from "../src/audit/restore-check.js";
+import {
   classifySecurityAuditGap,
   securityAuditFindingIsExpectedTruncation,
   securityAuditGapDisagreements,
@@ -2006,5 +2010,148 @@ describe("Doctor's audit.checkpoints and audit.anchors (ADR 0080 §10)", () => {
     const text = anchors(verified)?.details.join(" ") ?? "";
     expect(text).toContain("never independent of this server");
     expect(text).toContain("No email is needed");
+  });
+});
+
+describe("a restored database, checked against the anchors kept off the server (ADR 0102 §15, slice S7)", () => {
+  const key = newKey();
+  const original = chain(records(10));
+  const sound = { integrityOk: true, legacyNotImported: 0, unusableEvidence: 0 };
+  // The anchors repository: copies of the checkpoint file as it was at 4, at 8, and at 10.
+  const copies = (links: readonly Link[] = original, through = 10, signer: Key | null = key) =>
+    [4, 8, 10]
+      .filter((seq) => seq <= through)
+      .map((_, index, all) =>
+        anchor(
+          all.slice(0, index + 1).map((at) => checkpointAt(links, at, signer)),
+          "checkpoint-file-copy",
+          [],
+          `anchors/${index + 1}.json`,
+        ),
+      );
+  const check = (
+    links: readonly Link[],
+    anchors: ReturnType<typeof copies>,
+    state = sound,
+    options: { checkpoints?: Parameters<typeof checkpointAt>[] } = {},
+  ) =>
+    classifySecurityAuditRestore(
+      verify(links, {
+        anchors,
+        trustedKeys: [trusted(key)],
+        checkpoints: (options.checkpoints ?? []).map((args) => checkpointAt(...args)),
+      }),
+      state,
+    );
+  const lastLine = (result: ReturnType<typeof check>) =>
+    formatSecurityAuditRestoreCheck(result).at(-1);
+
+  it("verifies a restore the anchors reach no further than: a quiesced restore point", () => {
+    const result = check(original, copies());
+    expect(result).toMatchObject({
+      result: "verified",
+      head: "10",
+      verifiedThrough: "10",
+      reasons: [],
+    });
+    expect(lastLine(result)).toBe("Restore check: verified");
+  });
+
+  it("calls links an anchor saw after the restored head an expected truncation, naming the range", () => {
+    const result = check(chain(records(6)), copies());
+    expect(result).toMatchObject({
+      result: "expected-truncation",
+      head: "6",
+      verifiedThrough: "4",
+      truncatedThrough: "10",
+      anchors: 3,
+    });
+    const text = formatSecurityAuditRestoreCheck(result).join("\n");
+    expect(text).toContain("links 7 to 10");
+    expect(lastLine(result)).toBe("Restore check: expected-truncation");
+  });
+
+  it("reports links after the newest anchor as an unanchored tail, never as verified", () => {
+    const result = check(original, copies(original, 8));
+    expect(result).toMatchObject({ result: "unanchored-tail", head: "10", verifiedThrough: "8" });
+    expect(lastLine(result)).toBe("Restore check: unanchored-tail");
+  });
+
+  it("treats an empty restored chain as having lost everything an anchor holds", () => {
+    const result = check([], copies());
+    expect(result).toMatchObject({
+      result: "expected-truncation",
+      head: null,
+      truncatedThrough: "10",
+    });
+  });
+
+  it("stops where an anchor disagrees at or before the head, even when it also reaches beyond it", () => {
+    const differs = records(10);
+    differs[3] = record(4, { actor: { kind: "account", id: "someone-else" } });
+    const rewritten = check(chain(differs), copies());
+    expect(rewritten.result).toBe("stop");
+    expect(rewritten.reasons.join(" ")).toContain("at or before sequence 10");
+    // Restored to 6 with link 4 changed: every anchor is *ahead*, and still the history differs.
+    const behind = check(chain(differs.slice(0, 6)), copies());
+    expect(behind.result).toBe("stop");
+    expect(behind.reasons.join(" ")).toContain("at or before sequence 6, its head");
+    expect(behind.truncatedThrough).toBeNull();
+    expect(lastLine(behind)).toBe("Restore check: stop");
+  });
+
+  it("stops on a signature that fails, a key nobody trusts, no signature, or another installation", () => {
+    const forged = copies();
+    const last = forged[2] as (typeof forged)[number];
+    const checkpoints = [...last.file.checkpoints];
+    const newest = checkpoints[2] as (typeof checkpoints)[number];
+    const signature = Buffer.from(newest.signature ?? "", "base64");
+    signature[0] = (signature[0] ?? 0) ^ 1;
+    checkpoints[2] = { ...newest, signature: signature.toString("base64") };
+    forged[2] = { ...last, file: { ...last.file, checkpoints } };
+    expect(check(original, forged).reasons.join(" ")).toContain("fails against a trusted key");
+    expect(check(original, copies(original, 10, newKey())).reasons.join(" ")).toContain(
+      "signed by no trusted key",
+    );
+    expect(check(original, copies(original, 10, null)).reasons.join(" ")).toContain(
+      "signed by no trusted key",
+    );
+    const elsewhere = copies().map((copy) => ({
+      ...copy,
+      file: { ...copy.file, installationId: "00000000-0000-4000-8000-000000000000" },
+    }));
+    const other = check(original, elsewhere);
+    expect(other.result).toBe("stop");
+    expect(other.reasons.join(" ")).toContain("belongs to another installation");
+  });
+
+  it("stops without an anchor that holds a checkpoint, or with one given that could not be used", () => {
+    expect(check(original, []).reasons).toEqual([
+      "No anchor was given: a restore is checked against the anchors kept off the server.",
+    ]);
+    const empty = [anchor([], "checkpoint-file-copy", [], "anchors/empty.json")];
+    expect(check(original, empty).reasons.join(" ")).toContain(
+      "No anchor given holds a checkpoint",
+    );
+    expect(check(original, copies(), { ...sound, unusableEvidence: 1 }).result).toBe("stop");
+  });
+
+  it("stops on a changed protection, a legacy record outside the audit, or a chain that does not recompute", () => {
+    expect(check(original, copies(), { ...sound, integrityOk: false }).result).toBe("stop");
+    expect(check(original, copies(), { ...sound, legacyNotImported: 2 }).result).toBe("stop");
+    const altered = chain(records(10)).map((link, index) =>
+      index === 2 ? { ...link, record: record(3, { outcome: "denied" }) } : link,
+    );
+    const result = check(altered, copies());
+    expect(result.result).toBe("stop");
+    expect(result.reasons.join(" ")).toContain("The restored chain itself shows");
+  });
+
+  it("stops when the restored database's own checkpoints name a link its chain lacks", () => {
+    const result = check(chain(records(6)), copies(original, 4), sound, {
+      checkpoints: [[original, 10, key]],
+    });
+    expect(result.result).toBe("stop");
+    expect(result.reasons.join(" ")).toContain("own checkpoints disagree with its chain");
   });
 });

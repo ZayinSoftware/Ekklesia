@@ -2,19 +2,22 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  anchorsLines,
   BackupRunsError,
   judgeLines,
   judgeManifest,
+  newestLines,
   readListing,
   snapshotLines,
 } from "../deploy/scripts/backup-runs.mjs";
 import { INSTALLATION, Installation, removeScratch } from "./backup-test-support.js";
 
 /**
- * backup-runs.mjs, which decides for the attended prune which runs are complete (ADR 0102 §11): the
- * listing and each manifest decoded and checked whole, never matched as text. The prune's own use of
- * it is in installer-backup-prune.test.ts; here, its input and output, and that it accepts exactly
- * what the backup's own backup_manifest writes.
+ * backup-runs.mjs, which decides for the attended prune and the weekly restore check which runs are
+ * complete (ADR 0102 §11): the listing and each manifest decoded and checked whole, never matched as
+ * text. The prune's own use of it is in installer-backup-prune.test.ts, the check's in
+ * installer-backup-check.test.ts; here, its input and output, and that it accepts exactly what the
+ * backup's own backup_manifest writes.
  */
 
 afterAll(removeScratch);
@@ -287,6 +290,79 @@ describe("backup-runs.mjs", () => {
       expect(judgeManifest(bytes, RUN, { ...PARTS, database: [HEX("9")] })).toEqual({
         why: "its manifest does not name this run's own snapshots",
       });
+    }
+  });
+
+  it("judges the newest run with a manifest from that manifest alone, and says what it names", async () => {
+    const release = `kind=release\nrevision=${HEX("b").slice(0, 40)}\nversion=0.2.11\nmanifest-sha256=${HEX("c")}\nrepository=ZayinSoftware/Ekklesia\ninstalled-as-prerelease=false\n`;
+    const quiesced = await written(
+      release,
+      `backup_kind=quiesced; quiesced_checkpoints=sha256:${HEX("d")}; quiesced_anchors="42 ${HEX("e")}"`,
+    );
+    const listing = [
+      ...LISTING.slice(0, 3).map((entry) => ({
+        ...entry,
+        tags: entry.tags?.map((tag) => tag.replace("=online", "=quiesced")),
+      })),
+      // Older, whole, and never read.
+      snapshot(HEX("4"), tags(OTHER_RUN, "database")),
+      snapshot(HEX("6"), tags(OTHER_RUN, "files")),
+      snapshot(HEX("7"), tags(OTHER_RUN, "manifest")),
+    ];
+    expect(newestLines(input(listing, { [RUN]: quiesced }), "church-server")).toEqual([
+      `complete ${RUN} quiesced installation=${INSTALLATION} instance=main composition=release version=0.2.11 revision=${HEX("b").slice(0, 40)} started=2026-12-07T08:30:00Z completed=${JSON.parse(quiesced).completedAt} database=${HEX("1")} entries=12 files=${HEX("2")} files-count=3 mail=none anchors-through=42 anchors-snapshot=${HEX("e")}`,
+    ]);
+    // A development build's quiesced run from before S7: no version, no anchors.
+    expect(
+      newestLines(
+        input(listing, { [RUN]: onlineManifest(RUN, HEX("1"), HEX("2"), "quiesced") }),
+        "church-server",
+      ),
+    ).toEqual([
+      `complete ${RUN} quiesced installation=${INSTALLATION} instance=main composition=development version= revision=${HEX("a").slice(0, 40)} started=2026-12-07T08:30:00Z completed=2026-12-07T08:31:00Z database=${HEX("1")} entries=12 files=${HEX("2")} files-count=3 mail=none anchors-through= anchors-snapshot=`,
+    ]);
+    expect(
+      newestLines(input(listing, { [RUN]: onlineManifest(OTHER_RUN) }), "church-server"),
+    ).toEqual([`incomplete ${RUN} its manifest names another run`]);
+    // The newest run with a manifest is judged, whole or not: never an older one in its place.
+    const partial = [...listing.filter((entry) => entry.id !== HEX("2"))];
+    expect(newestLines(input(partial, { [RUN]: quiesced }), "church-server")).toEqual([
+      `incomplete ${RUN} a part is missing`,
+    ]);
+    for (const given of [
+      input(listing, { [OTHER_RUN]: onlineManifest(OTHER_RUN) }),
+      input(listing, { [RUN]: quiesced, [OTHER_RUN]: onlineManifest(OTHER_RUN) }),
+      input(listing),
+      input([snapshot(HEX("5"), ["holiday-photos"])], { [RUN]: quiesced }),
+    ]) {
+      expect(() => newestLines(given, "church-server"), given).toThrow(BackupRunsError);
+    }
+  });
+
+  it("lists the anchors repository's copies newest first, in UTC, and refuses one not tagged as a copy", () => {
+    const copy = (id: string, time: string, tagged = ["ekklesia-anchor"]) => ({
+      ...snapshot(id, tagged),
+      time,
+    });
+    const listing = [
+      copy(HEX("1"), "2026-12-07T02:30:05.123456789-06:00"),
+      copy(HEX("2"), "2026-12-07T09:00:00.5Z"),
+      copy(HEX("3"), "2026-12-06T23:59:59Z"),
+    ];
+    expect(anchorsLines(input(listing), "church-server")).toEqual([
+      `copy ${HEX("2")} 2026-12-07T09:00:00Z`,
+      `copy ${HEX("1")} 2026-12-07T08:30:05Z`,
+      `copy ${HEX("3")} 2026-12-06T23:59:59Z`,
+    ]);
+    expect(anchorsLines(input([]), "church-server")).toEqual([]);
+    for (const damaged of [
+      input([...listing, copy(HEX("4"), "2026-12-07T09:00:00Z", ["holiday-photos"])]),
+      input([...listing, { ...copy(HEX("4"), "2026-12-07T09:00:00Z"), hostname: "office" }]),
+      input([...listing, { ...copy(HEX("4"), "2026-12-07T09:00:00Z"), time: "yesterday" }]),
+      input(listing, { [RUN]: onlineManifest() }),
+      "listing",
+    ]) {
+      expect(() => anchorsLines(damaged, "church-server"), damaged).toThrow(BackupRunsError);
     }
   });
 });

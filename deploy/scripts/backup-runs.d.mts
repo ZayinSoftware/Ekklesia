@@ -34,3 +34,5 @@ export declare function readInput(text: string): {
 };
 export declare function snapshotLines(input: string, computer: string): string[];
 export declare function judgeLines(input: string, computer: string): string[];
+export declare function newestLines(input: string, computer: string): string[];
+export declare function anchorsLines(input: string, computer: string): string[];

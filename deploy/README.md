@@ -1001,10 +1001,11 @@ Each week, at `BACKUP_CHECK` (`sun 04:30` unless you give another), the timer's 
 **restore check** (ADR 0102 §11). It proves that the newest backup restores into the schema this
 installation runs, not only that its bytes are whole, which `restic check` proves after every run:
 
-1. **The newest complete run:** the newest manifest this computer wrote, and the database and files
-   snapshots it names, which must all be in the data repository. If any is missing the check fails;
-   an older run is never checked in its place. It is read with the unattended key, never the recovery
-   key.
+1. **The newest complete run:** the newest run this computer wrote a manifest for, judged as the
+   prune judges runs ([Pruning](#pruning)): restic's listing and that manifest, each decoded and
+   checked whole, the manifest exactly as a backup writes one and naming the run's own database and
+   files snapshots. If the run is not complete the check fails; an older run is never checked in its
+   place. It is read with the unattended key, never the recovery key.
 2. **A disposable PostgreSQL** of its own: a Compose project, `<project>_check`, made from the
    installation's own Compose file, with its own internal network and its own data in
    `<STATE_ROOT>/<instance>/backup-check/<check>/`, in the instance's data directory, as backup
@@ -1016,6 +1017,21 @@ installation runs, not only that its bytes are whole, which `restic check` prove
    again.
 4. **The migration plan** against it, made by this installation's image, must show nothing pending
    and nothing needing approval.
+5. **The audit history against the anchors** (ADR 0102 §14, §15): copies of the checkpoint file are
+   read from the anchors repository with the anchors' unattended key alone, never the data
+   repository's: the newest copy, and the one a quiesced run took with it. `audit-verify.js
+   --restore-check` compares the restored history with them, and with nothing else (not this
+   server's own checkpoint file), trusting this server's public key. It finds the history
+   *verified* (the anchors reach no further than the run), an *expected truncation* (an anchor holds
+   links written after the run, and every link the run has agrees with them), or an *unanchored
+   tail* (links after the newest copy): each passes. Anything else is a **stop**, and the check fails
+   with the comparison's reasons: an anchor that disagrees at or before the run's head, a signature
+   that fails, an anchor of another installation or signed by no trusted key, or a chain that does not
+   recompute. The anchors repository's listing is decoded and checked whole: one that is not fails
+   the check. Only when it holds no copy yet, and the run took none with it, is there nothing to
+   compare (Doctor's `audit.anchors` says so), and the check says that; a copy the run names must be
+   there and be read, or the check fails. Each copy is a restic process of its own, so the weekly
+   check reads these two; a restore reads every one.
 
 The disposable PostgreSQL and its data are removed when the check ends, whatever its result, and the
 check then makes sure they are gone. A check whose disposable PostgreSQL or data is still there
@@ -1028,7 +1044,8 @@ and fails until that is removed. A week's check is tried once. A tick that finds
 night's run. Run one now with `ekklesia-install backup --check`; it takes the instance's lock, as a
 backup does.
 
-The result goes to `<STATE_ROOT>/<instance>/backup-check-status`, a failure's with why. `status`
+The result goes to `<STATE_ROOT>/<instance>/backup-check-status`, a failure's with why, and what the
+anchors showed (`anchors=verified`, `expected-truncation`, `unanchored-tail`, or `none`). `status`
 shows it. The report gives Doctor's `backup.recent` the check's schedule and when it was scheduled,
 the last check, and the last that passed, never a failure's reason. Recent nightly backups never stand
 in for a restore check that has not run: `backup.recent` warns when no check is scheduled (a schedule
@@ -3314,6 +3331,7 @@ reports direct mode for an API that trusts its proxy. The running API's own valu
 | List suspended permission records, and what recovery would do (read-only) | `docker compose run --rm migrations node core/dist/cli/permission-records.js --list` |
 | Recover suspended permission records ([how](#recovering-suspended-permission-records); records `permission.reactivate`) | `docker compose run --rm migrations node core/dist/cli/permission-records.js --reactivate --core` (or `--module <id>`, `--permission <id>`; add `--dry-run` first) |
 | Verify the security audit's chain (read-only, except one `audit.verify.failed` record on a problem) | `docker compose run --rm migrate node core/dist/cli/audit-verify.js` (add `--anchors <files>` for anchors you kept, mounted in) |
+| Check a restored database against the anchors kept off this server (ADR 0102 §15's classification; only the files given count as anchors; exits 0 to proceed, 1 to stop) | `docker compose run --rm -v /path/to/kept:/kept:ro migrate node core/dist/cli/audit-verify.js --restore-check --anchors /kept/…`; the last line is `Restore check: verified`, `expected-truncation`, `unanchored-tail` or `stop` |
 | Create the audit signing key | `sudo sh scripts/create-audit-key.sh /etc/ekklesia/audit-key "$EKKLESIA_IMAGE"` |
 | Show the key's fingerprint | `docker compose run --rm --no-deps audit node core/dist/cli/audit-signing-key.js show` |
 | Record the key's registration (informational) | `docker compose run --rm --no-deps audit node core/dist/cli/audit-signing-key.js register --operator "<name>"` |

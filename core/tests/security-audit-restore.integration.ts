@@ -12,6 +12,7 @@ import { SECURITY_AUDIT_CHECKPOINT_FILE } from "../src/audit/checkpoint-file.js"
 import { readSecurityAuditHostEvidence } from "../src/audit/host-evidence.js";
 import {
   appendSecurityAuditRecordWith,
+  classifySecurityAuditRestore,
   startSecurityAuditCheckpointer,
   verifySecurityAudit,
 } from "../src/audit/index.js";
@@ -25,6 +26,7 @@ import {
   createSecurityAuditSigningKey,
   loadSecurityAuditSigningKey,
 } from "../src/audit/signing-key.js";
+import { loadSuppliedEvidence } from "../src/audit/supplied-evidence.js";
 import {
   createDatabaseProvisioningSql,
   createPrivilegeReconciliationSql,
@@ -519,6 +521,9 @@ describe.sequential("audit restores onto real clusters (ADR 0080 slice 3, plan t
       await sealAll(cluster);
       const newer = await checkpoint();
       const newerSeq = newer.status === "checkpointed" ? newer.checkpoint.seq : "";
+      // What the anchors repository holds by then: a copy made with the backup, and a newer one.
+      const newerCopy = path.join(work, "newer-copy.json");
+      await copyFile(path.join(directory, SECURITY_AUDIT_CHECKPOINT_FILE), newerCopy);
       await close();
 
       await restore(cluster, older);
@@ -584,6 +589,38 @@ describe.sequential("audit restores onto real clusters (ADR 0080 slice 3, plan t
         expect(words).toContain("unless it was restored from the same backup");
         expect(words).toContain("never independent of this server");
         expect(words).not.toContain("independent of the host");
+
+        // `audit:verify --restore-check` (ADR 0102 §15, slice S7): only the copies given count. The
+        // copy made with the backup verifies the restore; with the newer one, the links after the
+        // restored head are the expected truncation, and nothing the database has disagrees.
+        const offHost = async (files: readonly string[]) => {
+          const supplied = await loadSuppliedEvidence({
+            anchorPaths: files,
+            publicKeyPaths: [`${keyPath}.pub`],
+          });
+          // As the command runs: with the runtime role, as `verify` above.
+          const runtime = createValidatedPostgresPool(runtimeUrl(cluster));
+          const result = await verifySecurityAudit(runtime.pool, {
+            anchors: supplied.anchors,
+            trustedKeys: supplied.trustedKeys,
+          }).finally(() => runtime.close());
+          return classifySecurityAuditRestore(result, {
+            integrityOk: result.integrity.ok,
+            legacyNotImported: result.legacyNotImported,
+            unusableEvidence: supplied.problems.length,
+          });
+        };
+        expect(await offHost([restoredWithTheDatabase])).toMatchObject({
+          result: "verified",
+          head: oldHead,
+          verifiedThrough: oldHead,
+        });
+        expect(await offHost([restoredWithTheDatabase, newerCopy])).toMatchObject({
+          result: "expected-truncation",
+          head: oldHead,
+          truncatedThrough: newerSeq,
+          reasons: [],
+        });
       } finally {
         await closeRestored();
       }
