@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -495,6 +496,46 @@ describe("what stays refused, through both readers (#274)", () => {
     expect(
       (await loadSuppliedEvidence({ anchorPaths: [(await written(tail)).file] })).problems,
     ).toEqual([]);
+  });
+
+  it("takes an anchor input's digest only when asked, from the one pass that parsed it: an export's every byte, to its end", async () => {
+    // What follows the first link is never decoded. For audit:suspect-key, which records the digest,
+    // it is read through the same descriptor (several read chunks here), so the digest is of the
+    // very bytes checked; the verifiers ask for no digest, and read no further than the first link.
+    const lines = good().split("\n");
+    const tail = Buffer.concat([
+      Buffer.from(`${lines.slice(0, 3).join("\n")}\n`),
+      Buffer.from([0xff, 0x0a]),
+      Buffer.alloc(200_000, 0x61),
+    ]);
+    const anchorPaths = [(await written(tail)).file, historical];
+    const recorded = await loadSuppliedEvidence({ anchorPaths, digests: true });
+    expect(recorded.problems).toEqual([]);
+    expect(recorded.anchorDigests).toEqual([
+      createHash("sha256").update(tail).digest("hex"),
+      HISTORICAL_SHA256,
+    ]);
+    const verified = await loadSuppliedEvidence({ anchorPaths });
+    expect(verified.problems).toEqual([]);
+    expect(verified.anchors).toEqual(recorded.anchors);
+    expect(verified.anchorDigests).toBeUndefined();
+  });
+
+  it("opens an export given as an anchor without following a link, and never waits on a pipe", async () => {
+    const made = await directory();
+    const { file } = await written(good());
+    await symlink(file, path.join(made, "linked.jsonl"));
+    execFileSync("mkfifo", [path.join(made, "pipe.jsonl")]);
+    const supplied = await loadSuppliedEvidence({
+      anchorPaths: [path.join(made, "linked.jsonl"), path.join(made, "pipe.jsonl")],
+      digests: true,
+    });
+    expect(supplied.anchors).toEqual([]);
+    expect(supplied.anchorDigests).toEqual([]);
+    expect(supplied.problems).toEqual([
+      { code: "symbolic-link", label: "linked.jsonl" },
+      { code: "cannot-open", label: "pipe.jsonl" },
+    ]);
   });
 
   it("refuses CR used as a line separator, and U+2028 or U+2029 used as one between objects, which the earlier reader accepted", async () => {

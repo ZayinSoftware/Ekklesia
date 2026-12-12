@@ -7,6 +7,13 @@ import type {
   BackupProtectionRecord,
   InstallationReportReading,
 } from "./installation-report.js";
+import {
+  CLEAN_RECHECK_LIMIT,
+  databaseBehindRelease,
+  databaseBehindReleaseLine,
+  EXPECTED_UPGRADE_DIFFERENCE_LINE,
+  type ReleaseMigrationState,
+} from "./release-migrations.js";
 
 /**
  * `pnpm doctor`'s security audit checks (ADR 0080 §10; Stage 2 implementation plan, tasks 8 and 12).
@@ -120,8 +127,15 @@ export function unavailableSecurityAuditChecks(): readonly SecurityAuditCheck[] 
   ]);
 }
 
+/**
+ * Doctor's audit checks. `release` is what Doctor's own migration plan says about the database
+ * against this release (#44); without it, every difference from this release is a changed protection.
+ * `offHost` is what the installer's report says about the off-host anchor copies
+ * (`securityAuditOffHostAnchors`); without it, the anchors check sees only this server's file.
+ */
 export function securityAuditChecks(
   diagnosis: SecurityAuditDiagnosis,
+  release?: ReleaseMigrationState,
   offHost?: SecurityAuditOffHostAnchors,
 ): readonly SecurityAuditCheck[] {
   if (!diagnosis.installed) {
@@ -151,10 +165,26 @@ export function securityAuditChecks(
         ]);
 
   const integrity = diagnosis.integrity;
+  // A database behind this release differs from it exactly as a changed one would (#44): the checks
+  // keep their failure and name every object, and say which it may be. Applying the migrations first
+  // is only for a difference known to be the upgrade's: they replace the evidence of anything else.
+  const behind = databaseBehindRelease(release);
   const boundaryLine = `Boundary records in the last 24 h: ${diagnosis.boundary.suppressed} held back by flood bounds · ${diagnosis.boundary.lost} lost`;
   const protections = `${integrity?.triggersChecked ?? 0} triggers and ${integrity?.functionsChecked ?? 0} functions as this release installs them · nothing else acting on ${integrity?.tablesChecked ?? 0} protected tables`;
   let capture: SecurityAuditCheck;
-  if (integrity !== null && !integrity.ok) {
+  if (integrity !== null && !integrity.ok && release !== undefined && behind) {
+    capture = check(
+      "audit.capture",
+      "failure",
+      "Audit protections differ from this release: migrations pending",
+      [
+        ...integrity.problems.map(describeSecurityAuditIntegrityProblem),
+        databaseBehindReleaseLine(release),
+        EXPECTED_UPGRADE_DIFFERENCE_LINE,
+        `Otherwise, or if you can't tell, preserve the database as it is first, before applying anything: the migrations replace these objects, and with them the evidence of what they were. Then restore the objects from the release's migrations, not from this database. ${CLEAN_RECHECK_LIMIT} Sealing has stopped until they match this release.`,
+      ],
+    );
+  } else if (integrity !== null && !integrity.ok) {
     capture = check("audit.capture", "failure", "Audit protections changed", [
       ...integrity.problems.map(describeSecurityAuditIntegrityProblem),
       "Sealing has stopped until they are restored as this release installs them. Preserve the database as it is, and restore the objects from the release's migrations, not from this database.",
@@ -187,7 +217,9 @@ export function securityAuditChecks(
     ]);
   } else if (integrity !== null && !integrity.ok) {
     sealing = check("audit.sealing", "warning", "Sealing stopped", [
-      "An audit protection changed (see audit.capture).",
+      behind
+        ? "An audit protection differs from this release while its migrations are pending (see audit.capture)."
+        : "An audit protection changed (see audit.capture).",
       `${plural(waiting.count, "record")} wait unsealed.`,
     ]);
   } else if (
@@ -272,7 +304,9 @@ export function securityAuditChecks(
       // unwritten, or let be changed before sealing (#189): never a plain pass here.
       chain = check("audit.integrity", "warning", "Audit chain cannot be relied on", [
         ...chainLines,
-        "An audit protection changed (see audit.capture): records may have been dropped, or changed before they were sealed, and the chain cannot show it.",
+        behind
+          ? `An audit protection differs from this release while its migrations are pending (see audit.capture). Unless the difference is known to be the upgrade's, records may have been dropped, or changed before they were sealed, and the chain cannot show it. ${CLEAN_RECHECK_LIMIT}`
+          : "An audit protection changed (see audit.capture): records may have been dropped, or changed before they were sealed, and the chain cannot show it.",
         ...(baseline.matches ? [] : [baselineProblem]),
         ...(inconsistent ? [inconsistentLine] : ["Run pnpm audit:verify."]),
       ]);
@@ -582,6 +616,49 @@ function checkpointsCheck(diagnosis: SecurityAuditDiagnosis): SecurityAuditCheck
       );
     }
   }
+  // The suspect-key marker (ADR 0080 A8's necessary part; slice S12-2). A recorded suspect key whose
+  // evidence was applied is a note on a pass: the recovery it belongs to is complete. A marker that
+  // cannot be read, or a signing key in use that is recorded as suspect, fails.
+  const notes: string[] = [];
+  const marker = host?.suspectKeys;
+  if (marker?.status === "unreadable") {
+    failures.push(
+      `This server's suspect-key marker cannot be read (${marker.code}), so a signing key recorded as suspect would be relied on. Restore it from the audit directory's backup, or make it again in the audit service (pnpm audit:suspect-key).`,
+    );
+  }
+  if (marker?.status === "ok") {
+    const suspect = new Set(marker.file.keys.map((key) => key.keyId));
+    if (host?.publicKey.status === "ok" && suspect.has(host.publicKey.keyId)) {
+      failures.push(
+        `This server's signing key ${short(host.publicKey.keyId)} is recorded as suspect: every checkpoint it signs from now on proves nothing. Replace the signing key.`,
+      );
+    }
+    if (verification?.suspectKeys.marker === "other-installation") {
+      warnings.push(
+        "This server's suspect-key marker belongs to another installation, so it was not applied.",
+      );
+    }
+    for (const key of marker.file.keys) {
+      const applied = verification?.suspectKeys.keys.find((entry) => entry.keyId === key.keyId);
+      notes.push(
+        applied === undefined
+          ? `Signing key ${short(key.keyId)} is recorded as suspect from ${key.from} (audit.signing-key.suspect ${key.recordId}); ${plural(key.held.length, "checkpoint")} of it, held by evidence from before then, may be relied on. The chain was not verified here.`
+          : `Signing key ${short(key.keyId)} is recorded as suspect from ${key.from} (audit.signing-key.suspect ${key.recordId}): ${plural(applied.relied, "checkpoint")} of it relied on, each held by evidence from before then; ${applied.notRelied === 1 ? "1 other it signed proves" : `${applied.notRelied} others it signed prove`} nothing.`,
+      );
+    }
+  }
+  if (verification !== null && marker !== undefined && marker.status !== "unreadable") {
+    const named = new Set(
+      marker.status === "ok" ? marker.file.keys.map((key) => key.recordId) : [],
+    );
+    for (const record of verification.suspectRecords) {
+      if (!named.has(record.recordId)) {
+        warnings.push(
+          `audit.signing-key.suspect ${record.recordId} is in the database, but this server's suspect-key marker does not name it. A record in the database alone counts for nothing, so key ${record.keyId === null ? "?" : short(record.keyId)} is relied on as any trusted key. Make the marker in the audit service (pnpm audit:suspect-key) if the key is suspect.`,
+        );
+      }
+    }
+  }
   switch (diagnosis.fileComparison) {
     case "not-configured":
       warnings.push(
@@ -612,20 +689,20 @@ function checkpointsCheck(diagnosis: SecurityAuditDiagnosis): SecurityAuditCheck
     return check("audit.checkpoints", "failure", "Audit evidence contradicts the database", [
       ...failures,
       ...warnings,
+      ...notes,
       "Preserve the database and the audit directory as they are. Run pnpm audit:verify with every anchor you hold.",
     ]);
   }
   if (warnings.length > 0) {
-    return check(
-      "audit.checkpoints",
-      "warning",
-      "Audit checkpoints give reduced assurance",
-      warnings,
-    );
+    return check("audit.checkpoints", "warning", "Audit checkpoints give reduced assurance", [
+      ...warnings,
+      ...notes,
+    ]);
   }
   return check("audit.checkpoints", "pass", "Audit checkpoints signed and current", [
     `Newest at sequence ${newest?.seq ?? "?"}, ${Math.floor((diagnosis.checkpoints.newestAgeSeconds ?? 0) / 60)} min ago, signed by this server's key ${short(newest?.keyId ?? "")}.`,
     "The checkpoint file agrees with the database.",
+    ...notes,
   ]);
 }
 

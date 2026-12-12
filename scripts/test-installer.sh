@@ -17,7 +17,8 @@
 # What it proves (ADR 0102 S1's acceptance, and the owner's S1b list):
 #   - refusals before anything is made: unknown or malformed answers, a command not in this release,
 #     Compose older than 2.24 (with a stub CLI reporting each version), a checkout with uncommitted
-#     changes, and a directory or volume the installer did not create (it never adopts one);
+#     changes, and a directory, volume or backup service network the installer did not create (it
+#     never adopts one);
 #   - one instance killed at every step, at the points a step can be interrupted (before it acts, in
 #     the middle of writing a file, after it acted but before it was recorded), and once by its own
 #     process id while Compose starts the services, re-run each time until it reaches Doctor with
@@ -44,7 +45,16 @@
 #     service's exact flags; on the deployed gate, held connections ended within 2 s of each closing and
 #     within 12 s of the guard's last renewal (measured and printed), the gate's watchdog, restarts, the
 #     host binding, interrupted runs, tunnel-remove, tunnel-provision and discard; and installations
-#     from before part 2b taking the new steps as no-ops.
+#     from before part 2b taking the new steps as no-ops;
+#   - a proxy on another machine (PROXY_LISTEN, ADR 0104 §13, ADR 0114), with stand-in sources holding
+#     TEST-ONLY documentation addresses inside the test's own containers, never a firewall change: the
+#     refusals of ADR 0114 §2; one binding on exactly PROXY_LISTEN; closed until the attended check;
+#     verify-source end to end (the listener names the stand-in's own address whatever X-Forwarded-For
+#     says, an unlisted stand-in is refused at the handshake with a valid certificate), failing and
+#     interrupted; this host refused at the handshake through the published port; held connections
+#     ended within 3 s of closed, a hung guard and a killed enforcer (measured and printed); a re-run
+#     changing nothing; restarts; revocation; V1's Docker version and networking changes; and a renewal
+#     of the routing service's certificate served by the listener too before it counts as done.
 
 set -Eeuo pipefail
 
@@ -56,19 +66,22 @@ source "$repository_root/scripts/lib/ci-project.sh"
 # shellcheck source=scripts/lib/listing.sh
 source "$repository_root/scripts/lib/listing.sh"
 
-# The suite has three parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
+# The suite has five parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
 # and its own Docker daemon. Each part makes every instance it uses itself:
 #   lifecycle  the refusals; instance A killed at every step and re-run; B beside A; credentials and
 #              limits; discard (B and C); and the damaged installation E, with A's owner last;
-#   builder    the image builder (F and G);
-#   releases   the release server, release composition (R), first modules and first use (M), and
+#   builder    the image builder (F and G), and a proxy on this host (H and K), with H's certificates;
+#   tunnel     an existing Cloudflare Tunnel (T and U, and H, made again here when the builder part
+#              does not run);
+#   remote     a proxy on another machine (H, made again here when the builder part does not run);
+#   releases   a disposable GitHub, release composition (R), first modules and first use (M), and
 #              networking (X, Y and M through their proxies).
 # EKKLESIA_INSTALLER_PART names one; unset, or `all`, runs every part in one run, in the order below.
 part="${EKKLESIA_INSTALLER_PART:-all}"
 case "$part" in
-all | lifecycle | builder | releases) ;;
+all | lifecycle | builder | tunnel | remote | releases) ;;
 *)
-  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder or releases." >&2
+  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder, tunnel, remote or releases." >&2
   exit 2
   ;;
 esac
@@ -102,6 +115,8 @@ y="${base}-y"
 # PROXY=other's two installations, on two groups (ADR 0104 §12).
 h="${base}-h"
 k="${base}-k"
+h_group=4242
+k_group=4343
 # PROXY=tunnel's two, each an existing Cloudflare Tunnel's (ADR 0113): T published, U discarded.
 t="${base}-t"
 u="${base}-u"
@@ -120,8 +135,9 @@ for name in "$builder" "$small_builder" "$foreign_builder" "$other_root_builder"
   "$interrupt_builder" "$unused_builder"; do
   ((${#name} <= 63)) || { echo "test-installer: builder name ${name} is longer than 63 characters." >&2; exit 1; }
 done
-release_project="${project}-releases"
-release_dir="${stage}/release-server"
+# The test's GitHub (scripts/lib/installer-github.ts): its image, built here and removed at the end.
+github_image="${project}:github"
+github_built=0
 etc_root="${stage}/etc"
 state_root="${stage}/state"
 # PROXY=other's state root. Short, as an operator's would be: the routing socket's path must fit in a
@@ -147,6 +163,9 @@ cleanup() {
   for instance in "${instances[@]}"; do
     docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" |
       xargs -r docker rm --force --volumes >/dev/null 2>&1 || status=1
+    # What the installer starts outside Compose: a proxy on another machine's verification container.
+    docker ps --all --quiet --filter "label=org.ekklesia.install.project=ekklesia-${instance}" |
+      xargs -r docker rm --force --volumes >/dev/null 2>&1 || status=1
     docker network ls --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" |
       xargs -r docker network rm >/dev/null 2>&1 || status=1
     docker volume ls --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" |
@@ -165,16 +184,15 @@ cleanup() {
     docker rm --force "buildx_buildkit_${name}0" >/dev/null 2>&1 || true
     docker volume rm --force "buildx_buildkit_${name}0_state" >/dev/null 2>&1 || true
   done
-  if [[ -f "${release_dir}/Caddyfile" || -n "$(docker ps --all --quiet --filter "label=com.docker.compose.project=${release_project}")" ]]; then
-    RELEASE_SERVER_DIR="$release_dir" docker compose --project-name "$release_project" \
-      --file scripts/lib/release-server.compose.yaml down --volumes --remove-orphans --timeout 10 >/dev/null 2>&1 || status=1
-  fi
   docker run --rm --network none "${label[@]}" -v /tmp:/host-tmp --entrypoint rm "$postgres_image" \
     -rf "/host-tmp/${project}" "/host-tmp/${short_root#/tmp/}" >/dev/null 2>&1 || status=1
   docker network ls --quiet --filter "label=${EKKLESIA_CI_LABEL}=${project}" |
     xargs -r docker network rm >/dev/null 2>&1 || true
   if ((harness_built)); then
     docker image rm --force "$harness_image" >/dev/null 2>&1 || true
+  fi
+  if ((github_built)); then
+    docker image rm --force "$github_image" >/dev/null 2>&1 || true
   fi
   echo "test-installer: part ${part} finished in $(($(date +%s) - started)) s, status ${status}."
   exit "$status"
@@ -183,9 +201,10 @@ trap cleanup EXIT INT TERM
 
 # hrun <command...>: in the harness, as root, on the daemon's paths. EKKLESIA_INSTALL_FAULT from
 # `fault`, when set, and any further variables from `caller_environment` (`-e NAME=value` pairs). On
-# the Docker host's network, the view an installer on the host has: buildx fetches registry tokens on
-# the client's side of the build, and the release tests reach their server on the host's loopback.
-# `harness_mounts`, when set, adds mounts of the Docker host's own files.
+# the Docker host's network, the view an installer on the host has (buildx fetches registry tokens on
+# the client's side of the build); while the release and module tests run, on the test GitHub's
+# network instead, where GitHub's names are that GitHub's (ADR 0108 §15). `harness_mounts`, when set,
+# adds mounts of the Docker host's own files.
 caller_environment=()
 harness_mounts=()
 harness_network=host
@@ -261,6 +280,17 @@ expect_verified_again() {
   }
 }
 
+# steps_acted: the steps the last installer run acted in, in order, instead of verifying them again.
+steps_acted() {
+  { grep '^==> \[' <<<"$output" | grep -v ': done, and verified again$' |
+    sed 's/^==> \[[^]]*\] \([a-z-]*\):.*$/\1/' | paste -sd ' ' -; } || true
+}
+# fail_acted <message>: fails, naming the steps the last run acted in, after what it noted.
+fail_acted() {
+  grep '^ekklesia-install: ' <<<"$output" >&2 || true
+  fail "$1: the run acted in $(steps_acted)."
+}
+
 put() { # put <path in stage> : stdin, mode 600, root-owned
   hrun sh -c 'umask 077; cat >"$1"' put "$1"
 }
@@ -270,6 +300,15 @@ answers_for() { # answers_for <instance> [extra lines]
   printf 'ETC_ROOT=%s\nSTATE_ROOT=%s\nCONFIRM_MIGRATIONS=yes\n' "$etc_root" "$state_root"
   printf 'COMPOSITION=development\nBUILDER=%s\nOWNER_EMAIL=owner@%s.installer.test\n' "$builder" "$1"
   printf '%s' "${2:-}"
+}
+
+# other_answers <instance> <group> [extra lines]: PROXY=other, on the short state root.
+other_answers() {
+  answers_for "$1" "PROXY=other"$'\n'"PROXY_GROUP=$2"$'\n'"${3:-}" | sed "s#^STATE_ROOT=.*#STATE_ROOT=${short_state_root}#"
+}
+endpoint_of() { printf '%s/.routing/%s' "$short_state_root" "$1"; }
+image_of() {
+  docker image ls --filter "label=org.ekklesia.install.instance=$1" --format '{{.Repository}}:{{.Tag}}' | head -n 1
 }
 
 # The facts a re-run must leave exactly as they were. [state root]: one other than the stage's.
@@ -428,12 +467,18 @@ docker volume create "${label[@]}" "ekklesia-${d}_postgres-data" >/dev/null
 installer foreign-volume 1 install --answers "${stage}/answers/d.env"
 expect_output "a foreign volume" "that this installation did not create (or Docker could not say who did); the installer never adopts one"
 docker volume rm "ekklesia-${d}_postgres-data" >/dev/null
+# The backup service's own project too: a network another installation left, as Compose names it.
+docker network create "${label[@]}" --label "com.docker.compose.project=ekklesia-${d}_backup" \
+  "ekklesia-${d}_backup_backup" >/dev/null
+installer foreign-backup-network 1 install --answers "${stage}/answers/d.env"
+expect_output "a foreign backup network" "a Docker network of project ekklesia-${d}_backup exists that this installation did not create"
+docker network rm "ekklesia-${d}_backup_backup" >/dev/null
 hrun mkdir -p "${etc_root}/${d}"
 installer foreign-directory 1 install --answers "${stage}/answers/d.env"
 expect_output "a foreign directory" "was not created by this installation; the installer never adopts a directory"
 nothing_made="$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${d}")"
 [[ -z "$nothing_made" ]] || fail "a refused install started containers."
-pass "a volume and a directory the installer did not create are refused, and nothing is started"
+pass "a volume, a backup service network and a directory the installer did not create are refused, and nothing is started"
 
 # --- Instance A: killed at every step ------------------------------------------------------------
 
@@ -592,11 +637,12 @@ installer a-status-recorded 0 status --answers "${stage}/answers/a.env"
 expect_output "status" "Verification of data by A. Operator, recorded 2026-01-01T00:00:00Z: void: it was recorded for another installation"
 expect_output "status" "A void verification never applies again; only a new one replaces it (confirm storage-encryption --replace)."
 # Killed during a transition, it leaves a report that says nothing of storage encryption, which
-# status and the record say too, until a transition completes.
+# status and the record say too, until a transition completes. The certificates section is not part
+# of a transition: it stays.
 fault=storage-encryption:verified
 installer a-confirm-interrupted 137 "${confirm[@]}" --location data --by "B. Operator" --how "Checked again" --replace
 fault=""
-[[ "$(hrun cat "${state_root}/${a}/report/installation-report.json")" == '{"format":"ekklesia-installation-report","version":1,"backups":{"destination":"not-configured"}}' ]] ||
+[[ "$(hrun jq -c 'del(.certificates)' "${state_root}/${a}/report/installation-report.json")" == '{"format":"ekklesia-installation-report","version":1,"backups":{"destination":"not-configured"}}' ]] ||
   fail "an interrupted transition left a storage-encryption result in the report."
 hrun test -e "${state_root}/${a}/storage-encryption.pending" || fail "an interrupted transition left no mark."
 hrun jq -e '.storageEncryption == null' "${state_root}/${a}/installation.json" >/dev/null ||
@@ -724,31 +770,11 @@ installer f-discard 0 discard --answers "${stage}/answers/f.env" --confirm "$f"
 installer g-discard 0 discard --answers "${stage}/answers/g-interrupt.env" --confirm "$g"
 
 fi # builder
-if runs_part builder; then
 
-# --- Networking: a proxy on this host (PROXY=other) ----------------------------------------------
+# --- Shared by the parts that use H, a PROXY=other installation: builder, tunnel and remote -------
 
-step "A proxy on this host (PROXY=other): the installation's own routing service, on a group-only socket"
-caddy_image="$(sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]]*\)$/\1/p' deploy/compose.proxy.yaml)"
-[[ "$caddy_image" == caddy:*@sha256:* ]] || fail "compose.proxy.yaml's pinned Caddy image was not found."
 # TEST-ONLY: a second kind of operator proxy, pinned here alone. The README's nginx example is this one.
 nginx_image="nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236"
-h_group=4242
-k_group=4343
-host_proxies="${project}-host-proxies"
-# Two networks for the stand-ins: the deploy smoke's sign-in check needs a client address of its own,
-# because its edge checks exhaust the sign-in limiter for theirs on purpose.
-docker network create "${label[@]}" "$host_proxies" >/dev/null || fail "the stand-ins' network could not be made."
-docker network create "${label[@]}" "${host_proxies}-s" >/dev/null || fail "the stand-ins' second network could not be made."
-
-# other_answers <instance> <group> [extra lines]: PROXY=other, on the short state root.
-other_answers() {
-  answers_for "$1" "PROXY=other"$'\n'"PROXY_GROUP=$2"$'\n'"${3:-}" | sed "s#^STATE_ROOT=.*#STATE_ROOT=${short_state_root}#"
-}
-endpoint_of() { printf '%s/.routing/%s' "$short_state_root" "$1"; }
-image_of() {
-  docker image ls --filter "label=org.ekklesia.install.instance=$1" --format '{{.Repository}}:{{.Tag}}' | head -n 1
-}
 
 # socket_get <instance> <user:group> <path>: one HTTPS request through instance's routing socket,
 # from a container running as that user and group, the installation CA trusted: the HTTP status,
@@ -767,6 +793,27 @@ socket_get() {
       request.on("error", (error) => console.log(error.code ?? "error"));
       request.end();' "$1.installer.test" "$3"
 }
+
+# make_h_alone: H as the builder part makes it, with its initial owner, for a part that needs H and
+# nothing else of the builder part, when that part has not run first.
+make_h_alone() {
+  other_answers "$h" "$h_group" | put "${stage}/answers/h.env"
+  installer_with_password h-install 0 "$(openssl rand -hex 24)" install --answers "${stage}/answers/h.env"
+  expect_output "H" "Local readiness: verified through the routing endpoint."
+}
+
+if runs_part builder; then
+
+# --- Networking: a proxy on this host (PROXY=other) ----------------------------------------------
+
+step "A proxy on this host (PROXY=other): the installation's own routing service, on a group-only socket"
+caddy_image="$(sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]]*\)$/\1/p' deploy/compose.proxy.yaml)"
+[[ "$caddy_image" == caddy:*@sha256:* ]] || fail "compose.proxy.yaml's pinned Caddy image was not found."
+host_proxies="${project}-host-proxies"
+# Two networks for the stand-ins: the deploy smoke's sign-in check needs a client address of its own,
+# because its edge checks exhaust the sign-in limiter for theirs on purpose.
+docker network create "${label[@]}" "$host_proxies" >/dev/null || fail "the stand-ins' network could not be made."
+docker network create "${label[@]}" "${host_proxies}-s" >/dev/null || fail "the stand-ins' second network could not be made."
 
 # H: with its initial owner, on group 4242. K: owner pending, on group 4343. Both on this host.
 h_password="$(openssl rand -hex 24)"
@@ -987,6 +1034,172 @@ installer h-omitted 0 install --answers "${stage}/answers/h-omitted.env"
 expect_output "omitted networking" "Local readiness: verified through the routing endpoint."
 pass "an install run never changes an installation's routing group; omitted, its recorded one is used"
 
+# --- Internal certificates (ADR 0112 §8) ---------------------------------------------------------
+# On H, whose routing service has a certificate of its own beside the database's and object storage's,
+# and whose operator's proxy (the stand-in Caddy) verifies it: an external verifier for rotation. Every
+# expired or nearly expired certificate here is TEST-ONLY, planted from H's own CA (plant-leaf).
+
+step "Internal certificates on H: renewed when due, interruptions finished, failures reported, the CA rotated with overlapping trust"
+h_tls="${etc_root}/${h}/tls"
+h_routing_tls="${etc_root}/${h}/routing"
+leaf_state() { # leaf_state <name>: `<state> <reason> <matched|mixed>`
+  case "$1" in
+  routing) host leaf-state "$h_tls" "$h_routing_tls" routing "${h}.installer.test" "storage.${h}.installer.test" ;;
+  *) host leaf-state "$h_tls" "$h_tls" "$1" "$1" ;;
+  esac
+}
+# h_ready: H answers ready, with its database, through its routing service, verified by the CA its
+# endpoint holds. A restarted database is reconnected to on the API's next query, so a few tries.
+h_ready() {
+  local attempt
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" != 200 ]] || return 0
+    ((attempt == 10)) || sleep 3
+  done
+  return 1
+}
+h_maintenance() { installer "$1" "$2" maintenance certificates --answers "${stage}/answers/h.env"; }
+
+# The transition from an installation the previous installer made: its tls step recorded with other
+# inputs, its certificates valid. The step acts once, renews nothing, and restarts nothing.
+h_containers="$(instance_state "$h" "$short_state_root" | grep '^/')"
+h_fingerprints="$(hrun sh -c 'for f in "$@"; do openssl x509 -noout -fingerprint -sha256 -in "$f"; done' fp \
+  "${h_tls}/postgres.crt" "${h_tls}/object-storage.crt" "${h_routing_tls}/routing.crt")"
+hrun sh -c 'printf "inputs=sha256:%s\n" "$(printf "before S3b-1" | sha256sum | cut -d " " -f 1)" >"$1"' put \
+  "${short_state_root}/${h}/steps/tls"
+installer h-certificates-transition 0 install --answers "${stage}/answers/h.env"
+expect_output "the transition" "The installation CA ends on"
+grep -qF "tls: done, and verified again" <<<"$output" && fail "the transition did not act in H's tls step."
+grep -qF "renewing it" <<<"$output" && fail "the transition renewed a certificate that was not due."
+[[ "$(hrun sh -c 'for f in "$@"; do openssl x509 -noout -fingerprint -sha256 -in "$f"; done' fp \
+  "${h_tls}/postgres.crt" "${h_tls}/object-storage.crt" "${h_routing_tls}/routing.crt")" == "$h_fingerprints" ]] ||
+  fail "the transition replaced a certificate."
+[[ "$(instance_state "$h" "$short_state_root" | grep '^/')" == "$h_containers" ]] || fail "the transition restarted a container."
+pass "from the previous installer's installation, the tls step acts once, renews nothing that is not due, and restarts nothing"
+
+# An expired certificate (#126): the install run's tls step renews it, and says nothing of a discard.
+host plant-leaf "$h_tls" "$h_tls" object-storage 1000 -400 -1 object-storage
+[[ "$(leaf_state object-storage)" == "due expired matched" ]] || fail "the planted certificate is not read as expired."
+installer h-certificates-expired 0 install --answers "${stage}/answers/h.env"
+expect_output "an expired certificate" "object-storage: expired; renewing it from the installation CA."
+expect_output "an expired certificate" "object-storage: renewed; object-storage restarted and serves it, verified by name and chain."
+grep -qiF "discard" <<<"$output" && fail "a run with an expired certificate spoke of a discard."
+[[ "$(leaf_state object-storage)" == "valid ok matched" ]] || fail "the expired certificate was not renewed."
+h_ready || fail "H was not ready after its object storage's certificate was renewed."
+pass "an expired server certificate is renewed by the install run's tls step, verified by name and chain, and no discard is advised"
+
+# In its last third, by the daily task: the database's, and the routing service's.
+host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+host plant-leaf "$h_tls" "$h_routing_tls" routing 0 -600 200 "${h}.installer.test" "storage.${h}.installer.test"
+h_maintenance h-certificates-due 0
+expect_output "certificates due" "postgres: less than a third of its lifetime is left; renewing it from the installation CA."
+expect_output "certificates due" "postgres: renewed; postgres restarted and serves it, verified by name and chain."
+expect_output "certificates due" "routing: renewed; routing restarted and serves it, verified by name and chain."
+expect_output "certificates due" "Certificates: nothing needs the operator."
+for name in postgres routing; do
+  [[ "$(leaf_state "$name")" == "valid ok matched" ]] || fail "${name}'s certificate was not renewed."
+done
+h_ready || fail "H was not ready through its routing service, with its database, after the renewals."
+pass "in their last third, the database's and the routing service's certificates are renewed by the daily task, restarted and verified"
+
+# Interrupted at each move of a replacement: the next run finds the old pair or the new, and finishes.
+for point in certificates:stage certificates:commit certificates:between certificates:restart; do
+  host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+  fault="$point"
+  h_maintenance "h-certificates-${point#certificates:}" 137
+  fault=""
+  h_maintenance "h-certificates-after-${point#certificates:}" 0
+  [[ "$point" == certificates:stage ]] || expect_output "after ${point}" "postgres: finishing a renewal an earlier run began."
+  [[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "after an interruption at ${point}, postgres is not renewed and whole."
+  hrun sh -c 'ls "$1" | grep -e "\.next$" -e "\.previous$" -e "\.renewal$"' list "$h_tls" &&
+    fail "after an interruption at ${point}, a staged, previous or journal file was left behind."
+  h_ready || fail "H was not ready after a renewal interrupted at ${point} was finished."
+done
+pass "a renewal interrupted while staging, after its journal, between its two renames, or before its restart is finished by the next run, never leaving a mix"
+
+# Refused: the service cannot use the renewed pair. The previous one is put back and served, and the
+# failure is reported at once, in status and Doctor's report, until a renewal succeeds.
+host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+fault=certificates:refuse
+h_maintenance h-certificates-refused 1
+fault=""
+expect_output "a refused renewal" "postgres: postgres did not serve the renewed certificate, verified by name and chain. The previous certificate is put back."
+[[ "$(leaf_state postgres)" == "due last-third matched" ]] || fail "the previous pair was not put back whole."
+h_ready || fail "H was not ready with its database's previous certificate."
+installer h-certificates-status 0 status --answers "${stage}/answers/h.env"
+expect_output "status after a refused renewal" "WARNING: the last renewal of postgres's certificate failed"
+hrun jq -e '.certificates.renewalFailure == {"id": "postgres", "reason": "refused", "at": .certificates.renewalFailure.at}' \
+  "${short_state_root}/${h}/report/installation-report.json" >/dev/null || fail "the report does not carry the failed renewal."
+h_maintenance h-certificates-after-refusal 0
+[[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "postgres was not renewed once its service could use the pair."
+hrun jq -e '.certificates | has("renewalFailure") | not' "${short_state_root}/${h}/report/installation-report.json" >/dev/null ||
+  fail "a renewal that succeeded left the failure reported."
+pass "a renewal the service refuses is rolled back, served as before, and reported at once until a renewal succeeds"
+
+# Failed: the CA's key is not on the server. The pair in use stays, and the failure is reported; an
+# install run goes on, with the warning.
+host plant-leaf "$h_tls" "$h_tls" postgres 70 -600 200 postgres
+hrun mv "${h_tls}/ca.key" "${stage}/h-ca.key"
+h_maintenance h-certificates-keyless 1
+expect_output "no CA key" "postgres's certificate could not be renewed:"
+expect_output "no CA key" "The certificate in use is unchanged."
+[[ "$(leaf_state postgres)" == "due last-third matched" ]] || fail "a failed renewal changed the pair in use."
+installer h-certificates-keyless-install 0 install --answers "${stage}/answers/h.env"
+expect_output "an install run without the CA key" "WARNING: The installation CA's key (ca.key) is not in"
+h_ready || fail "H was not ready while its CA's key was away."
+hrun mv "${stage}/h-ca.key" "${h_tls}/ca.key"
+h_maintenance h-certificates-key-back 0
+[[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "postgres was not renewed once the CA's key was back."
+pass "without the CA's key, the pair in use is kept and the failure reported; an install run still completes; with the key back, it is renewed"
+
+# Damaged: a server key gone. The install run stops and says how to restore or reissue it, never to
+# discard; the operator's --reissue issues a new pair.
+hrun mv "${h_tls}/postgres.key" "${stage}/h-postgres.key"
+installer h-certificates-damaged 1 install --answers "${stage}/answers/h.env"
+expect_output "a missing key" "ekklesia-install maintenance certificates --instance ${h} --reissue postgres"
+grep -qiF "discard" <<<"$output" && fail "a run with a missing key spoke of a discard."
+installer h-certificates-reissue 0 maintenance certificates --answers "${stage}/answers/h.env" --reissue postgres
+[[ "$(leaf_state postgres)" == "valid ok matched" ]] || fail "--reissue did not issue a new pair for postgres."
+hrun rm "${stage}/h-postgres.key"
+h_ready || fail "H was not ready after its database's pair was reissued."
+pass "a missing server key stops the run with how to restore or reissue it, never a discard; --reissue issues a new pair from the CA"
+
+# CA rotation, attended, with overlapping trust. The stand-in Caddy is the operator's proxy: it reads the
+# endpoint's ca.crt when it starts, so taking the bundle is restarting it.
+installer h-rotate-begin 0 ca-rotate --answers "${stage}/answers/h.env"
+expect_output "rotation begun" "your proxy on this host, which verifies the routing endpoint against $(endpoint_of "$h")/ca.crt"
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${h_tls}/ca.crt")" == 2 ]] || fail "the trust bundle is not the old CA and the new."
+hrun cmp -s "${h_tls}/ca.crt" "$(endpoint_of "$h")/ca.crt" || fail "the routing endpoint does not hold the trust bundle."
+h_ready || fail "H was not ready with the trust bundle."
+installer h-rotate-early 1 ca-rotate --answers "${stage}/answers/h.env" --finish --confirm "$h"
+expect_output "finished early" "the rotation is not confirmed and reissued yet"
+docker restart "${project}-caddy-h" >/dev/null
+fault=ca-rotate:signer
+installer h-rotate-signer 137 ca-rotate --answers "${stage}/answers/h.env" --confirm "$h"
+fault=""
+h_ready || fail "H was not ready after a rotation was interrupted as the new CA began to sign."
+installer h-rotate-confirm 0 ca-rotate --answers "${stage}/answers/h.env" --confirm "$h"
+expect_output "rotation confirmed" "Every server certificate is issued by the new CA, and verified by name and chain."
+for name in postgres object-storage routing; do
+  [[ "$(leaf_state "$name")" == "valid ok matched" ]] || fail "${name} was not reissued from the new CA."
+done
+h_ready || fail "H was not ready with its certificates reissued from the new CA."
+installer h-rotate-soon 1 ca-rotate --answers "${stage}/answers/h.env" --finish --confirm "$h"
+expect_output "finished within the overlap" "the old CA stays trusted for 24 hours after the reissue"
+hrun sed -i 's/^reissued=.*/reissued=2000-01-01T00:00:00Z/' "${h_tls}/rotation/state"
+installer h-rotate-finish 0 ca-rotate --answers "${stage}/answers/h.env" --finish --confirm "$h"
+expect_output "rotation finished" "The rotation is finished."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${h_tls}/ca.crt")" == 1 ]] || fail "the old CA is still trusted after the rotation finished."
+hrun cmp -s "${h_tls}/ca.crt" "$(endpoint_of "$h")/ca.crt" || fail "the routing endpoint does not hold the new CA alone."
+hrun sh -c 'ls "$1"/archive/*/previous.crt >/dev/null && ! ls "$1"/archive/*/ca.key 2>/dev/null' archive "$h_tls" ||
+  fail "the old CA was not archived, or the new CA's key was archived with it."
+docker restart "${project}-caddy-h" >/dev/null
+h_ready || fail "H was not ready with the new CA alone."
+# The rotation leaves nothing for an install run to do: every step but Doctor is verified again.
+installer h-after-rotation 0 install --answers "${stage}/answers/h.env"
+[[ "$(steps_acted)" == doctor ]] || fail_acted "after the rotation, an install run did more than Doctor's checks"
+pass "ca-rotate: the bundle everywhere first, reissue only once confirmed, interrupted and resumed, the finish refused early and within the overlap, then the new CA alone, which an install run verifies again"
+
 # Discard (K: its owner is pending): its routing service, ingress network and endpoint go with it.
 installer k-discard 0 discard --answers "${stage}/answers/k.env" --confirm "$k"
 [[ -z "$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${k}")" &&
@@ -999,11 +1212,18 @@ docker rm --force "${project}-caddy-h" >/dev/null
 pass "discarding an installation behind a proxy on this host removes its routing service, ingress network and endpoint, and leaves the other installation as it was"
 
 fi # builder
-if runs_part builder; then
+if runs_part tunnel; then
 
 # --- Networking: an existing Cloudflare Tunnel (PROXY=tunnel, TUNNEL=existing) ---------------------
 
 step "An existing Cloudflare Tunnel (ADR 0113): closed until publish, and then only through the exposure gate"
+# Its own part: after the builder part's sections it alone set how long CI took. It needs H, the
+# PROXY=other installation from before part 2b that it upgrades and that a discard beside it must
+# leave alone. When the builder part has not run first, H is made here, before anything of this
+# section, as that part makes it, and nothing else of that part is needed.
+if ! runs_part builder; then
+  make_h_alone
+fi
 # Nothing real: no Cloudflare account, tunnel, token or DNS. The installer's own connector, the pinned
 # cloudflared, is given TEST-ONLY tokens that are one line, as the installer requires, but not a
 # connector token's base64: cloudflared refuses them at once and never leaves this host. It exits, and
@@ -1594,7 +1814,443 @@ docker rm --force "${project}-t-connector" >/dev/null
 harness_mounts=()
 pass "a tunnel installation's discard closes its path first and leaves nothing of it, never touching Cloudflare or the operator's token file; the other installations are as they were"
 
-fi # builder
+fi # tunnel
+if runs_part remote; then
+
+# --- Networking: a proxy on another machine (PROXY=other with PROXY_LISTEN; ADR 0104 §13, ADR 0114) --
+
+step "A proxy on another machine (ADR 0114): closed until the attended check, then only for PROXY_CLIENTS with a pinned certificate"
+# Its own part: after the builder part's sections it would not fit that part's time. When the builder
+# part has not run first, H is made here as that part makes it, with its initial owner, and nothing else
+# of that part is needed.
+if ! runs_part builder; then
+  make_h_alone
+fi
+# H, a PROXY=other installation from before part 2c, gains the listener. Nothing here leaves this host,
+# and no firewall is changed. CI has no second machine, so the remote proxies are stand-ins: containers
+# on H's own remote network, each holding a TEST-ONLY documentation address (192.0.2.0/24) that only
+# exists inside its own network namespace. They connect to routing-remote directly on that network, and
+# an on-link route to their addresses, added inside routing-remote's own network namespace, carries the
+# answers back: the listener sees exactly the stand-in's address, with no Docker relay between. The
+# published port itself is checked from this host, which must be refused at the handshake. The
+# attended check from a real second machine (ADR 0114 §3) is the maintainer's, and is not this.
+remote_port=18443
+listed_source=192.0.2.10
+unlisted_source=192.0.2.11
+listen_ip="$(hrun ip -o -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+[[ "$listen_ip" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]] ||
+  fail "this host's address towards other machines (${listen_ip:-none}) is not a private IPv4 address, as H's PRIVATE=yes requires."
+# An address inside H's own ingress network: Docker's, never a remote machine's.
+docker_address="$(hrun sed -n 's/^ingress-subnet=\(.*\)\.0\/24$/\1/p' "${etc_root}/${h}/network").40"
+remote_answers() { # remote_answers <PROXY_LISTEN> <PROXY_CLIENTS>
+  other_answers "$h" "$h_group" "PROXY_LISTEN=$1"$'\n'"PROXY_CLIENTS=$2"$'\n'
+}
+remote_answers "${listen_ip}:${remote_port}" "$listed_source" | put "${stage}/answers/h-remote.env"
+rr="ekklesia-${h}-routing-remote-1"
+h_routing="${etc_root}/${h}/routing"
+
+# remote_unchanged <before>: H's files and containers are as they were, or what differs, on stderr.
+remote_unchanged() {
+  local after
+  after="$(instance_state "$h" "$short_state_root")"
+  [[ "$after" == "$1" ]] && return 0
+  diff <(printf '%s\n' "$1") <(printf '%s\n' "$after") >&2 || true
+  return 1
+}
+
+# Refused before anything is made: each form ADR 0114 §2 refuses, and the IPv6 form, deferred.
+h_before="$(instance_state "$h" "$short_state_root")"
+for refusal in \
+  "${listen_ip}:${remote_port}|127.0.0.1|PROXY_CLIENTS cannot hold a loopback address (127.0.0.1)" \
+  "${listen_ip}:${remote_port}|${listen_ip}|PROXY_CLIENTS cannot hold PROXY_LISTEN's own address (${listen_ip})" \
+  "${listen_ip}:${remote_port}|${docker_address}|PROXY_CLIENTS cannot hold an address in a Docker network or its gateway (${docker_address}" \
+  "${listen_ip}:${remote_port}|224.0.0.251|PROXY_CLIENTS cannot hold a multicast address (224.0.0.251)" \
+  "0.0.0.0:${remote_port}|${listed_source}|never 0.0.0.0" \
+  "[::1]:${remote_port}|${listed_source}|PROXY_LISTEN's IPv6 form is deferred (ADR 0114)" \
+  "${listen_ip}:${remote_port}|2001:db8::10|PROXY_CLIENTS' IPv6 addresses are deferred (ADR 0114)" \
+  "192.0.2.99:${remote_port}|${listed_source}|PROXY_LISTEN's address, 192.0.2.99, is not one of this host's addresses"; do
+  IFS='|' read -r refused_listen refused_clients message <<<"$refusal"
+  remote_answers "$refused_listen" "$refused_clients" | put "${stage}/answers/h-refused.env"
+  installer h-remote-refused 1 install --answers "${stage}/answers/h-refused.env"
+  expect_output "PROXY_LISTEN=${refused_listen} PROXY_CLIENTS=${refused_clients}" "$message"
+done
+remote_unchanged "$h_before" || fail "a refused PROXY_LISTEN or PROXY_CLIENTS changed H."
+pass "PROXY_CLIENTS naming loopback, PROXY_LISTEN's own address, an address in a Docker network or multicast, PROXY_LISTEN on 0.0.0.0 or on another host's address, and either in IPv6 (deferred) are refused, changing nothing"
+
+# H gains the listener: published on exactly PROXY_LISTEN, and closed, since no attended check exists.
+installer h-remote 0 install --answers "${stage}/answers/h-remote.env"
+expect_output "H, remote" "for group ${h_group} alone, and the listener for proxies on other machines, published on ${listen_ip}:${remote_port} alone"
+expect_output "H, remote" "remote client address: unverified; the listener stays closed"
+expect_output "H, remote" "No proxy has a certificate yet"
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$rr")" == \
+  "{\"${remote_port}/tcp\":[{\"HostIp\":\"${listen_ip}\",\"HostPort\":\"${remote_port}\"}]}" ]] ||
+  fail "routing-remote publishes $(docker inspect --format '{{json .HostConfig.PortBindings}}' "$rr"), not ${listen_ip}:${remote_port} alone."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${h}"); do
+  name="$(docker inspect --format '{{.Name}}' "$id")"
+  [[ "$name" == "/${rr}" || "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$id")" == '{}' ]] ||
+    fail "${name} publishes a port."
+  [[ "$(docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' "$id")" != *client-ca* ]] || fail "${name} mounts the client CA."
+done
+[[ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' "$rr")" == \
+  'true [ALL] [no-new-privileges:true]' ]] || fail "routing-remote is not read-only, without capabilities and new privileges."
+[[ "$(hrun stat -c '%u %a' "${h_routing}/client-ca" "${h_routing}/client-ca/ca.key" | tr '\n' ' ')" == "0 700 0 600 " ]] ||
+  fail "the client CA is not root's alone."
+[[ "$(hrun cat "${h_routing}/gate/state")" == closed ]] || fail "H's gate record is not closed."
+remote_listening() { docker exec "$rr" sh -c 'cat /proc/net/tcp; cat /proc/net/tcp6 2>/dev/null; true' | awk -v port="$(printf '%04X' "$remote_port")" '$2 ~ ":" port "$" && $4 == "0A" { found = 1 } END { exit !found }'; }
+! remote_listening || fail "routing-remote listens before any attended check."
+jq -e '.remoteProxy == {"verification":"unverified","listener":"closed","hold":null,"checkedAt":.remoteProxy.checkedAt,"verifiedAt":null}' \
+  <<<"$(hrun cat "${short_state_root}/${h}/report/installation-report.json")" >/dev/null ||
+  fail "H's installation report does not say the client address is unverified and the listener closed."
+pass "an installation from before part 2c gains the listener: published on exactly PROXY_LISTEN by routing-remote alone, read-only and unprivileged, the client CA root's and in no container, and closed, reported unverified"
+
+# Certificates: one made here, one from a request whose subject and extensions are ignored.
+installer h-issue-edge1 0 proxy-client issue --answers "${stage}/answers/h-remote.env" --name edge1 --generate-key
+expect_output "issue edge1" "Issued edge1's certificate"
+expect_output "issue edge1" "The listener stays closed: remote client address: unverified"
+edge1_serial="$(hrun awk '$1 == "edge1" && $6 == "active" { print $2 }' "${h_routing}/clients.pins")"
+[[ "$edge1_serial" =~ ^[0-9a-f]+$ ]] || fail "edge1's certificate was not pinned."
+hrun sh -c 'cd "$1" && openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -subj "/CN=admin" \
+  -addext "basicConstraints=critical,CA:TRUE" -keyout edge2.key -out edge2.csr 2>/dev/null && chmod 600 edge2.key' csr "$stage" ||
+  fail "edge2's TEST-ONLY request could not be made."
+installer h-issue-edge2 0 proxy-client issue --answers "${stage}/answers/h-remote.env" --name edge2 --csr "${stage}/edge2.csr"
+edge2_serial="$(hrun awk '$1 == "edge2" && $6 == "active" { print $2 }' "${h_routing}/clients.pins")"
+[[ "$(hrun openssl x509 -noout -subject -ext basicConstraints,extendedKeyUsage -in "${h_routing}/clients/edge2/${edge2_serial}.crt" | tr '\n' ' ')" == \
+  *"CN=edge2"*"CA:FALSE"*"TLS Web Client Authentication"* ]] || fail "edge2's certificate took its request's subject or extensions."
+hrun test ! -e "${h_routing}/clients/edge2/${edge2_serial}.key" || fail "a key was kept for a certificate issued from a request."
+! remote_listening || fail "issuing a certificate opened the listener before the attended check."
+pass "certificates are issued for client authentication alone, under the installer's name, pinned; the listener stays closed until the attended check"
+
+# The stand-in sources, on H's remote network: every connection they make to it carries their address.
+remote_subnet="$(docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' "ekklesia-${h}_remote")"
+for source in "listed:${listed_source}" "unlisted:${unlisted_source}"; do
+  docker run --detach --name "${project}-source-${source%%:*}" "${label[@]}" --network "ekklesia-${h}_remote" \
+    --cap-drop ALL --cap-add NET_ADMIN --entrypoint sh "$postgres_image" \
+    -c "ip addr add ${source#*:}/32 dev eth0 && ip route replace ${remote_subnet} dev eth0 src ${source#*:} && exec sleep 3600" >/dev/null ||
+    fail "the ${source%%:*} stand-in source could not start."
+done
+# remote_routes: routing-remote's address now, and the on-link routes back to the stand-ins inside its
+# network namespace, which a restart makes afresh.
+remote_routes() {
+  rr_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"ekklesia-${h}_remote\").IPAddress}}" "$rr")" || return 1
+  docker run --rm --network "container:${rr}" --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint sh "$postgres_image" -c '
+    device="$(ip -o -4 addr show | awk -v a="$1" "\$4 ~ \"^\" a \"/\" { print \$2 }")"
+    [ -n "$device" ] && ip route replace "$2/32" dev "$device" && ip route replace "$3/32" dev "$device"' \
+    routes "$rr_ip" "$listed_source" "$unlisted_source"
+}
+remote_routes || fail "the route back to the stand-ins could not be added in routing-remote's network namespace."
+h_ca="${etc_root}/${h}/tls/ca.crt"
+# remote_client <listed|unlisted> <certificate> <key> <remote-streams.mjs arguments...>
+remote_client() {
+  local source="$1" certificate="$2" key="$3"
+  shift 3
+  docker run --rm --network "container:${project}-source-${source}" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+    -v "${h_ca}:/check/ca.crt:ro" -v "${certificate}:/check/client.crt:ro" -v "${key}:/check/client.key:ro" \
+    -v "${stage}/src/scripts/lib/remote-streams.mjs:/check/remote-streams.mjs:ro" \
+    --entrypoint node "$(image_of "$h")" /check/remote-streams.mjs "$@"
+}
+# remote_handshake <listed|unlisted> <certificate> <key>: accepted or refused, by deploy/scripts/remote-check.mjs.
+remote_handshake() {
+  docker run --rm --network "container:${project}-source-$1" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+    -v "${h_ca}:/check/ca.crt:ro" -v "$2:/check/client.crt:ro" -v "$3:/check/client.key:ro" \
+    -v "${stage}/src/deploy/scripts:/check/scripts:ro" -e CHECK_CA_FILE=/check/ca.crt \
+    -e CHECK_CLIENT_CERT=/check/client.crt -e CHECK_CLIENT_KEY=/check/client.key \
+    --entrypoint node "$(image_of "$h")" /check/scripts/remote-check.mjs handshake "$rr_ip" "$remote_port" "${h}.installer.test"
+}
+# From this host, through the published port: refused at the handshake, with no server certificate.
+host_refused() {
+  local text
+  text="$(hrun sh -c 'openssl s_client -connect "$1" -servername "$2" </dev/null 2>&1' refused "${listen_ip}:${remote_port}" "${h}.installer.test")" || true
+  grep -q 'no peer certificate available' <<<"$text" && ! grep -q 'BEGIN CERTIFICATE' <<<"$text"
+}
+edge1_crt="${h_routing}/clients/edge1/${edge1_serial}.crt"
+edge1_key="${h_routing}/clients/edge1/${edge1_serial}.key"
+
+# The attended check (verify-source), run here against the stand-ins, its operator's answers through a
+# FIFO: the listener answers one route, naming the address it sees; the listed stand-in connects with
+# its own certificate and the verification one, with a forged X-Forwarded-For; the unlisted one is
+# refused at the handshake with the verification certificate.
+hrun sh -c 'rm -f "$1" && mkfifo -m 600 "$1"' fifo "${stage}/verify-input"
+verify_source() { # verify_source <name> <expected status>: in the background, its answers from the FIFO
+  runs=$((runs + 1))
+  run_log="${stage}/runs/$(printf '%03d' "$runs")-$1.log"
+  (
+    status=0
+    hrun bash -c 'deploy/ekklesia-install proxy-client verify-source --answers "$1" 2>&1 <>"$2" | tee "$RUN_LOG"; exit "${PIPESTATUS[0]}"' \
+      verify "${stage}/answers/h-remote.env" "${stage}/verify-input" >/dev/null </dev/null || status=$?
+    # The stage is root's: this runs as the runner's user, so it says so on stderr, not in a file there.
+    [[ "$status" == "$2" ]] || { echo "test-installer: verify-source exited ${status}, not $2." >&2; exit 1; }
+  ) &
+  verify_pid=$!
+  verify_log="$run_log"
+  run_log=""
+}
+verify_answer() { printf '%s' "$1" | hrun sh -c 'cat >"$1"' answer "${stage}/verify-input"; }
+verify_wait_for() { # verify_wait_for <fixed text>
+  for _ in $(seq 1 120); do
+    hrun grep -qF -- "$1" "$verify_log" 2>/dev/null && return 0
+    sleep 1
+  done
+  hrun tail -n 20 "$verify_log" >&2 || true
+  fail "verify-source never said '$1'."
+}
+verify_finished() { # verify_finished: its output, once it ended as expected
+  wait "$verify_pid" || { hrun cat "$verify_log" >&2 || true; fail "verify-source did not end as expected."; }
+  output="$(hrun cat "$verify_log")"
+}
+verify_source h-verify-source 0
+verify_wait_for "It must be refused during the handshake"
+verify_serial="$(hrun awk '$1 == "verify" && $6 == "verify" { print $2 }' "${h_routing}/clients.pins")"
+[[ "$verify_serial" =~ ^[0-9a-f]+$ ]] || fail "the verification certificate was not pinned for verify mode."
+verify_crt="${h_routing}/clients/verify/${verify_serial}.crt"
+verify_key="${h_routing}/clients/verify/${verify_serial}.key"
+[[ "$(hrun cut -d ' ' -f 1 "${h_routing}/gate/state")" == verify ]] || fail "the gate record is not in verify mode."
+seen="$(remote_client listed "$edge1_crt" "$edge1_key" get "$rr_ip" "$remote_port" "${h}.installer.test" 203.0.113.50)"
+[[ "$seen" == "peer ${listed_source} | certificate sha256:"* ]] || fail "the verify route answered '${seen}' to the listed stand-in, not its own address."
+seen="$(remote_client listed "$verify_crt" "$verify_key" get "$rr_ip" "$remote_port" "${h}.installer.test")"
+[[ "$seen" == "peer ${listed_source} | certificate sha256:"* ]] || fail "the verification certificate was not accepted from the listed stand-in."
+[[ "$(remote_handshake unlisted "$verify_crt" "$verify_key")" == refused ]] ||
+  fail "the unlisted stand-in was not refused at the handshake with a valid verification certificate."
+verify_answer $'\nyes\nyes\n'
+verify_finished
+expect_output "verify-source" "  ${listed_source} ${edge1_serial} edge1"
+expect_output "verify-source" "  ${listed_source} ${verify_serial} verify"
+expect_output "verify-source" "The listener is closed: it opens at the next install run, or with ekklesia-install proxy-client reopen."
+[[ "$(hrun awk '$1 == "verify" { print $6 }' "${h_routing}/clients.pins")" == revoked ]] && hrun test ! -e "$verify_key" ||
+  fail "the verification certificate was not revoked and its key deleted."
+[[ "$(hrun sed -n 's/^seen=//p' "${h_routing}/source-verified")" == "$listed_source" ]] ||
+  fail "the record does not hold the address the listener saw."
+for field in docker-version rootless userns listen clients listen-interface host-addresses docker-networks binding; do
+  [[ -n "$(hrun sed -n "s/^${field}=//p" "${h_routing}/source-verified")" ]] || fail "the record has no ${field}."
+done
+[[ "$(hrun cat "${h_routing}/gate/state")" == closed ]] || fail "the gate is not closed after the verification."
+pass "verify-source: the listener names the listed stand-in's own address whatever X-Forwarded-For says, refuses the unlisted one at the handshake even with the verification certificate, and records the result with Docker's version and the networking configuration; the verification certificate is revoked, its key deleted, and the listener left closed"
+
+# Opened: by reopen, which probes in the verification container first.
+installer h-reopen 0 proxy-client reopen --answers "${stage}/answers/h-remote.env"
+expect_output "reopen" "Verified in the verification container:"
+expect_output "reopen" "The listener is open on ${listen_ip}:${remote_port}, and refuses this host at the handshake."
+remote_listening || fail "routing-remote does not listen after reopen."
+[[ -z "$(docker ps --all --quiet --filter "name=^ekklesia-${h}-remote-check$")" ]] || fail "the verification container was left behind."
+host_refused || fail "this host was not refused at the handshake through the published port."
+ready="$(docker run --rm --network "container:${project}-source-listed" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+  -v "${stage}/src/deploy/scripts/ingress-check.mjs:/check/ingress-check.mjs:ro" -v "${h_ca}:/check/ca.crt:ro" \
+  -v "${edge1_crt}:/check/client.crt:ro" -v "${edge1_key}:/check/client.key:ro" \
+  -e "CHECK_API_ORIGIN=https://${h}.installer.test" -e "CHECK_DASHBOARD_ORIGIN=https://${h}.installer.test" \
+  -e "CHECK_ADDRESS=${rr_ip}" -e "CHECK_PORT=${remote_port}" -e CHECK_CA_FILE=/check/ca.crt \
+  -e CHECK_CLIENT_CERT=/check/client.crt -e CHECK_CLIENT_KEY=/check/client.key \
+  --entrypoint node "$(image_of "$h")" /check/ingress-check.mjs 2>&1)" || {
+  printf '%s\n' "$ready" >&2
+  fail "the listed stand-in with edge1's certificate did not reach H's Dashboard and API."
+}
+[[ "$(remote_handshake unlisted "$edge1_crt" "$edge1_key")" == refused ]] || fail "the unlisted stand-in was accepted with a pinned certificate."
+jq -e '.remoteProxy.verification == "verified" and .remoteProxy.listener == "open" and .remoteProxy.hold == null' \
+  <<<"$(hrun cat "${short_state_root}/${h}/report/installation-report.json")" >/dev/null ||
+  fail "H's installation report does not say the client address is verified and the listener open."
+pass "reopened after the verification container's probe: the listed stand-in reaches the Dashboard and the API with a pinned certificate; the unlisted one is refused at the handshake with the same certificate, and so is this host through the published port"
+
+# A re-run changes nothing, and an ordinary restart keeps the result.
+h_before="$(instance_state "$h" "$short_state_root")"
+installer h-remote-again 0 install --answers "${stage}/answers/h-remote.env"
+expect_output "H, remote, again" "publish: done, and verified again"
+expect_output "H, remote, again" "remote client address: verified from another machine on"
+remote_unchanged "$h_before" || {
+  printf '%s\n' "$output" | tail -n 60 >&2
+  fail "a re-run of H with its listener open changed its files or containers."
+}
+docker restart "$rr" >/dev/null
+for _ in $(seq 1 60); do remote_listening 2>/dev/null && break; sleep 1; done
+remote_listening || fail "routing-remote did not listen again after a restart."
+remote_routes || fail "the route back to the stand-ins could not be added again."
+installer h-remote-status 0 status --answers "${stage}/answers/h-remote.env"
+expect_output "status after a restart" "listener open on ${listen_ip}:${remote_port}; remote client address: verified"
+pass "a re-run changes nothing; restarted, routing-remote listens again on the recorded verification, which an ordinary restart never invalidates"
+
+# The bounds on the deployed listener (ADR 0104 §13): held connections from the listed stand-in end
+# within 3 s of `closed`, of the guard hanging, and of the enforcer being killed.
+# remote_measure <name> <close command...>: prints the milliseconds from the command's moment (its
+# last line) to the last held connection's end.
+remote_measure() {
+  local name="$1" holder="${project}-remote-hold" log applied ended
+  shift
+  docker rm --force "$holder" >/dev/null 2>&1 || true
+  docker run --detach --name "$holder" --network "container:${project}-source-listed" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+    -v "${h_ca}:/check/ca.crt:ro" -v "${edge1_crt}:/check/client.crt:ro" -v "${edge1_key}:/check/client.key:ro" \
+    -v "${stage}/src/scripts/lib/remote-streams.mjs:/check/remote-streams.mjs:ro" \
+    --entrypoint node "$(image_of "$h")" /check/remote-streams.mjs hold "$rr_ip" "$remote_port" "${h}.installer.test" >/dev/null ||
+    fail "${name}: the held connections could not be started."
+  for _ in $(seq 1 60); do
+    log="$(docker logs "$holder" 2>&1)"
+    grep -q '^established 3$' <<<"$log" && break
+    sleep 0.25
+  done
+  grep -q '^established 3$' <<<"$log" || { printf '%s\n' "$log" >&2; fail "${name}: the connections were not established."; }
+  applied="$("$@")" || fail "${name}: the listener could not be closed."
+  [[ "$(docker wait "$holder")" == 0 ]] || { docker logs "$holder" >&2; fail "${name}: the held connections did not end."; }
+  ended="$(docker logs "$holder" 2>&1 | sed -n 's/^ended //p')"
+  docker rm --force "$holder" >/dev/null
+  echo $((ended - ${applied##*$'\n'}))
+}
+# Each of these prints the moment it acted, taken just before it did, so a bound is never counted from a
+# moment after what it measures (as 2b's t_signal).
+remote_close() {
+  local at
+  at="$(date +%s%3N)"
+  hrun sh -c 'printf "closed\n" >"$1.next" && mv -f "$1.next" "$1"' close "${h_routing}/gate/state" && echo "$at"
+}
+# remote_signal <guard|enforcer> <signal>: from the host's process namespace, as a crash or a hang is. In
+# the installation's image, as root with only CAP_KILL: its node takes the system clock's time just
+# before the signal, the clock the holder's times come from.
+remote_signal() {
+  docker run --rm --pid host --network none --user 0:0 --cap-drop ALL --cap-add KILL "${label[@]}" --entrypoint sh "$(image_of "$h")" -c '
+    pid="$1"
+    if [ "$2" = guard ]; then
+      pid=""
+      for status in /proc/[0-9]*/status; do
+        [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$status" 2>/dev/null)" = "$1" ] || continue
+        candidate="${status#/proc/}"
+        candidate="${candidate%/status}"
+        tr "\0" " " <"/proc/${candidate}/cmdline" 2>/dev/null | grep -q "remote-guard.sh *$" && pid="$candidate"
+      done
+    fi
+    [ -n "$pid" ] || exit 1
+    exec node -e "const at = Date.now(); process.kill(Number(process.argv[1]), process.argv[2]); console.log(at);" "$pid" "SIG$3"' \
+    signal "$(docker inspect --format '{{.State.Pid}}' "$rr")" "$1" "$2"
+}
+took="$(remote_measure "closed" remote_close)"
+echo "     closed bound: every held connection ended ${took} ms after the record said closed"
+((took >= 0 && took <= 3000)) || fail "the held connections ended ${took} ms after closed, beyond 3000 ms."
+installer h-reopen-after-close 0 proxy-client reopen --answers "${stage}/answers/h-remote.env"
+took="$(remote_measure "the guard hung" remote_signal guard STOP)"
+echo "     hung guard: every held connection ended ${took} ms after the guard stopped"
+((took >= 0 && took <= 3000)) || fail "the held connections ended ${took} ms after the guard hung, beyond 3000 ms."
+! remote_listening || fail "routing-remote listened on with its guard hung."
+remote_signal guard CONT >/dev/null
+for _ in $(seq 1 30); do remote_listening && break; sleep 1; done
+remote_listening || fail "routing-remote did not listen again once its guard continued."
+restarts="$(docker inspect --format '{{.RestartCount}}' "$rr")"
+took="$(remote_measure "the enforcer killed" remote_signal enforcer KILL)"
+echo "     enforcer killed: every held connection ended ${took} ms after"
+((took >= 0 && took <= 3000)) || fail "the held connections ended ${took} ms after the enforcer was killed, beyond 3000 ms."
+for _ in $(seq 1 60); do [[ "$(docker inspect --format '{{.RestartCount}}' "$rr")" == "$((restarts + 1))" ]] && remote_listening 2>/dev/null && break; sleep 1; done
+remote_listening || fail "Docker did not start routing-remote again, listening, after its enforcer was killed."
+remote_routes || fail "the route back to the stand-ins could not be added again."
+pass "on the deployed listener, held connections end within 3 s of closed, of the guard hanging, and of the enforcer being killed; Docker starts it again on the recorded verification"
+
+# Revocation (ADR 0104 §13): closed first, persisted, regenerated, verified, reopened; edge1's
+# connections end, and its certificate is refused from then on, while edge2 is not.
+# The machine's own copies, as edge1 would still hold them.
+hrun cp "$edge1_crt" "${stage}/edge1.crt"
+hrun cp "$edge1_key" "${stage}/edge1.key"
+installer h-revoke-edge1 0 proxy-client revoke --answers "${stage}/answers/h-remote.env" --name edge1 \
+  --check-key "${stage}/edge1.key" --confirm "$h"
+expect_output "revoke edge1" "The listener is open on ${listen_ip}:${remote_port}"
+[[ "$(hrun awk -v s="$edge1_serial" '$2 == s { print $6 }' "${h_routing}/clients.pins")" == revoked ]] && hrun test ! -e "$edge1_key" ||
+  fail "edge1's certificate was not revoked, its key deleted."
+hrun test ! -e "${h_routing}/remote/pins/edge1-${edge1_serial}.pem" || fail "edge1's pin is still in the listener's configuration."
+[[ "$(remote_handshake listed "${stage}/edge1.crt" "${stage}/edge1.key")" == refused ]] || fail "a revoked certificate was accepted."
+[[ "$(remote_handshake listed "${h_routing}/clients/edge2/${edge2_serial}.crt" "${stage}/edge2.key")" == accepted ]] ||
+  fail "edge2 was refused after edge1's revocation."
+pass "revoking edge1 persists it, deletes its key, takes its pin from the listener and reopens it: edge1 is refused, edge2 accepted"
+
+# V1 (ADR 0114 §3): Docker's version changing keeps the listener open and asks for the check again,
+# never counting as verified; a networking change that invalidates the check closes it until
+# verify-source passes again. TEST-ONLY: the record is edited as such a change would leave it.
+hrun sed -i 's/^docker-version=.*/docker-version=0.0.0-test/' "${h_routing}/source-verified"
+installer h-docker-changed 0 status --answers "${stage}/answers/h-remote.env"
+expect_output "Docker's version changed" "verified under Docker 0.0.0-test, which has since changed to"
+expect_output "Docker's version changed" "The listener stays open; repeat the attended check"
+remote_listening || fail "a Docker version change closed the listener."
+jq -e '.remoteProxy.verification == "revalidate" and .remoteProxy.listener == "open"' \
+  <<<"$(hrun cat "${short_state_root}/${h}/report/installation-report.json")" >/dev/null ||
+  fail "the installation report does not ask for the check again after Docker's version changed."
+hrun sed -i 's/^listen-interface=.*/listen-interface=test0/' "${h_routing}/source-verified"
+installer h-interface-changed 0 status --answers "${stage}/answers/h-remote.env"
+expect_output "the listener's interface changed" "listener closed (invalidated)"
+for _ in $(seq 1 10); do remote_listening || break; sleep 0.5; done
+! remote_listening || fail "an invalidating change left the listener open."
+installer h-reopen-invalidated 1 proxy-client reopen --answers "${stage}/answers/h-remote.env"
+installer h-install-invalidated 0 install --answers "${stage}/answers/h-remote.env"
+expect_output "an install run after invalidation" "a change invalidated the attended check"
+! remote_listening || fail "an install run opened an invalidated listener."
+jq -e '.remoteProxy.verification == "invalidated" and .remoteProxy.listener == "closed" and .remoteProxy.hold == "invalidated"' \
+  <<<"$(hrun cat "${short_state_root}/${h}/report/installation-report.json")" >/dev/null ||
+  fail "the installation report does not say the check was invalidated and the listener closed."
+pass "Docker's version changing keeps the listener open, reported as due for the check again; an invalidating change closes it, held through reopen and install runs, until verify-source passes again"
+
+# verify-source that fails records nothing: the unlisted stand-in alone connects (with the verification
+# certificate it is refused, so nothing is seen), and a run interrupted in verify mode is closed by the
+# next command, its certificate revoked.
+verify_source h-verify-nothing 1
+verify_wait_for "It must be refused during the handshake"
+verify_serial="$(hrun awk '$1 == "verify" && $6 == "verify" { print $2 }' "${h_routing}/clients.pins")"
+[[ "$(remote_handshake unlisted "${h_routing}/clients/verify/${verify_serial}.crt" "${h_routing}/clients/verify/${verify_serial}.key")" == refused ]] ||
+  fail "the unlisted stand-in was accepted in verify mode."
+verify_answer $'\n'
+verify_finished
+expect_output "a verification that saw nothing" "no connection with the verification certificate was seen"
+[[ "$(hrun cat "${h_routing}/gate/state")" == closed && "$(hrun sed -n 's/^reason=//p' "${h_routing}/remote-hold")" == invalidated ]] ||
+  fail "a failed verification did not leave the listener closed and held as before."
+[[ "$(hrun awk -v s="$verify_serial" '$2 == s { print $6 }' "${h_routing}/clients.pins")" == revoked ]] || fail "the failed verification's certificate was not revoked."
+fault=proxy-client:verifying
+installer h-verify-killed 137 proxy-client verify-source --answers "${stage}/answers/h-remote.env"
+fault=""
+installer h-after-verify-killed 0 proxy-client list --answers "${stage}/answers/h-remote.env"
+expect_output "after an interrupted verification" "An attended verification was interrupted: its certificate is revoked and its key deleted, and the listener is closed."
+[[ "$(hrun cat "${h_routing}/gate/state")" == closed ]] || fail "an interrupted verification left the gate open."
+[[ -z "$(hrun awk '$6 == "verify"' "${h_routing}/clients.pins")" ]] || fail "an interrupted verification left its certificate pinned."
+pass "a verification that sees no connection records nothing and leaves the listener held closed; one interrupted in verify mode is closed by the next command, its certificate revoked"
+
+# The full check again reopens it.
+verify_source h-verify-again 0
+verify_wait_for "It must be refused during the handshake"
+verify_serial="$(hrun awk '$1 == "verify" && $6 == "verify" { print $2 }' "${h_routing}/clients.pins")"
+remote_client listed "${h_routing}/clients/edge2/${edge2_serial}.crt" "${stage}/edge2.key" get "$rr_ip" "$remote_port" "${h}.installer.test" >/dev/null
+remote_client listed "${h_routing}/clients/verify/${verify_serial}.crt" "${h_routing}/clients/verify/${verify_serial}.key" get "$rr_ip" "$remote_port" "${h}.installer.test" >/dev/null
+verify_answer $'\nyes\nyes\n'
+verify_finished
+installer h-install-verified 0 install --answers "${stage}/answers/h-remote.env"
+remote_listening || fail "the install run after a passing verification did not open the listener."
+host_refused || fail "this host was not refused at the handshake after the listener reopened."
+pass "verify-source passing again clears the hold, and the next install run opens the listener"
+
+# A renewal of the routing service's certificate is done only once the listener serves it too (ADR 0112
+# §8): routing-remote, which binds the same file, is restarted onto it, and the listed stand-in is served
+# the renewed certificate, verified by name and chain against the installation's trust.
+remote_served() { # the SHA-256 fingerprint of what the listener serves the listed stand-in, verified
+  docker run --rm --network "container:${project}-source-listed" --read-only --cap-drop ALL --user 0 "${label[@]}" \
+    -v "${h_ca}:/check/ca.crt:ro" -v "${h_routing}/clients/edge2/${edge2_serial}.crt:/check/client.crt:ro" \
+    -v "${stage}/edge2.key:/check/client.key:ro" --entrypoint node "$(image_of "$h")" -e '
+      const tls = require("node:tls");
+      const { readFileSync } = require("node:fs");
+      const [host, port, servername] = process.argv.slice(1);
+      const socket = tls.connect({ host, port: Number(port), servername, ca: readFileSync("/check/ca.crt"),
+        cert: readFileSync("/check/client.crt"), key: readFileSync("/check/client.key"), timeout: 10000 }, () => {
+        process.stdout.write(`${socket.getPeerCertificate().fingerprint256}\n`);
+        socket.end();
+      });
+      socket.on("timeout", () => socket.destroy(new Error("timeout")));
+      socket.on("error", (error) => { process.stdout.write(`failed: ${error.code ?? error.message}\n`); process.exitCode = 1; });' \
+    "$rr_ip" "$remote_port" "${h}.installer.test"
+}
+routing_fingerprint() { hrun openssl x509 -noout -fingerprint -sha256 -in "${h_routing}/routing.crt" | sed 's/^[^=]*=//'; }
+before_renewal="$(remote_served)" || fail "the listed stand-in was not served a certificate that verifies: ${before_renewal}"
+[[ "$before_renewal" == "$(routing_fingerprint)" ]] || fail "before the renewal, the listener serves another certificate than the routing service's."
+installer h-remote-renewal 0 maintenance certificates --answers "${stage}/answers/h-remote.env" --reissue routing
+expect_output "a renewal with the listener open" "routing: renewed; routing restarted and serves it, verified by name and chain."
+expect_output "a renewal with the listener open" "Certificates: nothing needs the operator."
+[[ "$(routing_fingerprint)" != "$before_renewal" ]] || fail "--reissue routing did not issue a new certificate."
+remote_routes || fail "the route back to the stand-ins could not be added again after routing-remote restarted."
+for _ in $(seq 1 20); do remote_listening && break; sleep 0.5; done
+remote_listening || fail "the listener did not open again after routing-remote restarted onto the renewed certificate."
+served="$(remote_served)" || fail "after the renewal, the listed stand-in was not served a certificate that verifies: ${served}"
+[[ "$served" == "$(routing_fingerprint)" ]] || fail "after the renewal, the listener serves ${served}, not the renewed certificate."
+hrun sh -c 'ls "$1" | grep -e "\.previous$" -e "\.renewal$" -e "\.unverified$"' list "$h_routing" &&
+  fail "the renewal left its journal, previous pair or pending mark behind."
+host_refused || fail "this host was not refused at the handshake after the renewal."
+docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
+pass "a renewal of the routing service's certificate restarts routing-remote onto it, and a proxy on another machine is served it, verified by name and chain, before it counts as done"
+
+fi # remote
 if runs_part lifecycle; then
 
 # --- Instance B beside A -------------------------------------------------------------------------
@@ -1706,7 +2362,10 @@ pass "with its image gone, an installation is rebuilt only from its recorded com
 
 # --- Discard -------------------------------------------------------------------------------------
 
-step "Committed material is never made again; discard"
+# ADR 0112 §8 amends what this step once said of all committed material: credentials and the audit
+# key are never made again, the CA is never replaced except by rotation, and a server certificate is
+# reissued only by renewal, from the CA in use (proved on H, above).
+step "Committed credentials and keys are never made again (the CA only by rotation, a server certificate only by renewal); discard"
 hrun mv "${etc_root}/${b}/env/backup.env" "${stage}/backup-b.env"
 installer b-no-backup-credential 1 install --answers "${stage}/answers/b-1g.env"
 expect_output "a missing backup credential" "backup.env is missing or not root-only"
@@ -1789,150 +2448,11 @@ pass "a discard killed while it held the account fence removed nothing"
 fi # lifecycle
 if runs_part releases; then
 
-# --- Release composition (S2a) -------------------------------------------------------------------
+# --- GitHub, as the installer reaches it (ADR 0108 §11, §15) --------------------------------------
 
-step "Release composition: verified against the release server before anything is made"
-hrun cp -a "${stage}/src" "${stage}/release-src"
-host release-tls "$release_dir"
-release_compose=(docker compose --project-name "$release_project" --file scripts/lib/release-server.compose.yaml)
-RELEASE_SERVER_DIR="$release_dir" "${release_compose[@]}" up --detach --wait --wait-timeout 180 >/dev/null 2>&1 ||
-  fail "the disposable release server did not become ready."
-release_port="$(RELEASE_SERVER_DIR="$release_dir" "${release_compose[@]}" port tls 8443 | sed 's/.*://')"
-[[ "$release_port" =~ ^[0-9]+$ ]] || fail "the release server's port is unknown."
-release_url="https://127.0.0.1:${release_port}"
-release_ca="${release_dir}/certs/ca.crt"
-release_admin_password="admin-$(openssl rand -hex 12)"
-RELEASE_SERVER_DIR="$release_dir" "${release_compose[@]}" exec -T -u git gitea gitea admin user create --admin \
-  --username ekklesia-admin --password "$release_admin_password" --email admin@installer.test \
-  --must-change-password=false >/dev/null
-hrun curl -fsS --cacert "$release_ca" -u "ekklesia-admin:${release_admin_password}" -H "Content-Type: application/json" \
-  -X POST --data '{"username":"Zayin","visibility":"public"}' "${release_url}/api/v1/orgs" >/dev/null
-hrun curl -fsS --cacert "$release_ca" -u "ekklesia-admin:${release_admin_password}" -H "Content-Type: application/json" \
-  -X POST --data '{"name":"Ekklesia","default_branch":"main","private":false}' "${release_url}/api/v1/orgs/Zayin/repos" >/dev/null
-caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
-fixtures="$(host release-fixtures "${stage}/release-src" "$release_url" "$release_ca")"
-caller_environment=()
-declare -A release_commit=()
-while IFS='=' read -r version commit; do
-  [[ -n "$version" ]] && release_commit[$version]="$commit"
-done <<<"$fixtures"
-[[ "${release_commit[0.9.0]:-}" =~ ^[0-9a-f]{40}$ ]] || fail "the release fixtures are incomplete."
-pass "a disposable release server over HTTPS, with 12 release commits, their tags, branches and releases"
-
-release_answers() { # release_answers <version> [extra lines]: for instance R
-  printf 'INSTANCE=%s\nHOSTNAME=%s.installer.test\nSTORAGE_HOSTNAME=storage.%s.installer.test\n' "$r" "$r" "$r"
-  printf 'ETC_ROOT=%s\nSTATE_ROOT=%s\nCONFIRM_MIGRATIONS=yes\nCOMPOSITION=release\nRELEASE=%s\n' \
-    "$etc_root" "$state_root" "$1"
-  printf 'RELEASE_REPOSITORY=%s/Zayin/Ekklesia\nOWNER_EMAIL=owner@%s.installer.test\n' "$release_url" "$r"
-  printf '%s' "${2:-}"
-}
-at_release() { hrun git -c safe.directory="${stage}/release-src" -C "${stage}/release-src" checkout -q "$1"; }
-# release_refused <name> <answers file> <expected text>: refused, and nothing of R was made.
-release_refused() {
-  installer "$1" 1 install --answers "$2"
-  expect_output "$1" "$3"
-  hrun sh -c '! test -e "$1/$3" && ! test -e "$2/$3"' check "$etc_root" "$state_root" "$r" ||
-    fail "$1: the refused install made a directory."
-  [[ -z "$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${r}")" ]] &&
-    [[ -z "$(docker volume ls --quiet --filter "label=com.docker.compose.project=ekklesia-${r}")" ]] &&
-    [[ -z "$(docker image ls --quiet --filter "label=org.ekklesia.install.instance=${r}")" ]] ||
-    fail "$1: the refused install made a Docker resource."
-  [[ -z "$(docker ps --all --quiet --filter "name=^buildx_buildkit_${unused_builder}0\$")" ]] ||
-    fail "$1: the refused install created a builder."
-}
-refusal() { # refusal <name> <version> <checkout> <expected text> [extra answer lines]
-  at_release "$3"
-  release_answers "$2" "BUILDER=${unused_builder}"$'\n'"RELEASE_CA_FILE=${release_ca}"$'\n'"${5:-}" |
-    put "${stage}/answers/r-$1.env"
-  release_refused "r-$1" "${stage}/answers/r-$1.env" "$4"
-}
-
-r0="${release_commit[0.9.0]}"
-harness_checkout="${stage}/release-src"
-refusal no-prerelease-opt-in 0.9.0 "$r0" "release v0.9.0 is a prerelease: installing it needs PRERELEASE=yes"
-at_release "$r0"
-release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n' | put "${stage}/answers/r-no-ca.env"
-release_refused r-no-ca "${stage}/answers/r-no-ca.env" "the release repository could not be read over verified HTTPS"
-release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n' |
-  sed "s#^RELEASE_REPOSITORY=https#RELEASE_REPOSITORY=http#" |
-  put "${stage}/answers/r-http.env"
-release_refused r-http "${stage}/answers/r-http.env" "RELEASE_REPOSITORY must be the repository's https address"
-refusal wrong-version 0.9.1 "$r0" "the checkout's files state version 0.9.0, not 0.9.1"
-refusal local-tag-only 0.9.1 "${release_commit[0.9.1]}" "the release repository has no tag v0.9.1"
-refusal tag-elsewhere 0.9.2 "${release_commit[0.9.2]}" "the release repository's tag v0.9.2 names commit"
-refusal branch-elsewhere 0.9.3 "${release_commit[0.9.3]}" "branch release/v0.9.3 does not name the checkout's commit"
-refusal no-release 0.9.4 "${release_commit[0.9.4]}" "no published release v0.9.4 exists"
-caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
-host assert-draft "$release_url" "$release_ca" 0.9.5
-caller_environment=()
-refusal draft 0.9.5 "${release_commit[0.9.5]}" "a draft is never installable"
-refusal manifest-revision 0.9.6 "${release_commit[0.9.6]}" "manifest names another commit than the checkout's"
-refusal manifest-modified 0.9.7 "${release_commit[0.9.7]}" "built from modified source"
-refusal manifest-malformed 0.9.8 "${release_commit[0.9.8]}" "(MANIFEST_MALFORMED)"
-refusal manifest-oversized 0.9.9 "${release_commit[0.9.9]}" "(TOO_LARGE)"
-refusal manifest-missing 0.9.10 "${release_commit[0.9.10]}" "(MANIFEST_MISSING)"
-at_release "$r0"
-release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n' | sed 's/^COMPOSITION=release$/COMPOSITION=development/' |
-  put "${stage}/answers/r-development-on-release.env"
-release_refused r-development-on-release "${stage}/answers/r-development-on-release.env" \
-  "this checkout is release 0.9.0, not a development line"
-pass "15 refusals, each before anything was made: no prerelease opt-in, no CA, http, the files' version, a local tag only, a tag or branch elsewhere, no release, a draft, a manifest for another commit, from modified source, malformed, oversized or missing, and a development build of a release commit"
-
-step "Release composition: release 0.9.0 installed, verified, and kept"
-at_release "$r0"
-release_answers 0.9.0 "BUILDER=${builder}"$'\n'"PRERELEASE=yes"$'\n'"RELEASE_CA_FILE=${release_ca}"$'\n' |
-  put "${stage}/answers/r.env"
-installer r-install 3 install --answers "${stage}/answers/r.env"
-expect_output "release 0.9.0" "Release 0.9.0 verified: tag, branch and manifest name commit ${r0}, a prerelease."
-expect_output "release 0.9.0" "Releases are not independently signed: trust ends at the release server and its TLS."
-expect_output "release 0.9.0" "✓ Release 0.9.0"
-expect_output "release 0.9.0" "Required checks passed: database.roles, database.privileges, database.owner-rights, audit.privileges, audit.worker"
-r_image="$(docker image ls --filter "label=org.ekklesia.install.instance=${r}" --format '{{.Repository}}:{{.Tag}}' | sed -n 1p)"
-[[ "$(docker image inspect --format '{{index .Config.Labels "org.ekklesia.build"}} {{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$r_image")" == "release 0.9.0 ${r0}" ]] ||
-  fail "the release image is not labelled release 0.9.0 at its commit."
-hrun jq -e --arg r "$r0" '.composition.kind == "release" and .composition.version == "0.9.0"
-  and .composition.revision == $r and (.composition.manifestSha256 | test("^[0-9a-f]{64}$"))
-  and .composition.installedAsPrerelease == true' "${state_root}/${r}/installation.json" >/dev/null ||
-  fail "the record does not hold release 0.9.0's composition."
-pass "release 0.9.0 installed: labelled and recorded as that release, Doctor says Release 0.9.0, the required checks pass"
-before="$(instance_state "$r")"
-installer r-rerun 3 install --answers "${stage}/answers/r.env"
-caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
-host promote "$release_url" "$release_ca" 0.9.0
-caller_environment=()
-installer r-rerun-promoted 3 install --answers "${stage}/answers/r.env"
-diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
-  fail "a re-run, or the release's promotion, changed the installation."
-pass "a re-run verifies the release again and changes nothing; the release's promotion is not a new composition"
-hrun sh -c 'grep -v "^RELEASE_REPOSITORY=" "$1" >"$2"' x "${stage}/answers/r.env" "${stage}/answers/r-recorded-repository.env"
-installer r-rerun-recorded-repository 3 install --answers "${stage}/answers/r-recorded-repository.env"
-expect_output "the recorded repository" "Verifying release 0.9.0 against ${release_url}/Zayin/Ekklesia: its tag"
-hrun sh -c 'sed "s#^RELEASE_REPOSITORY=.*#RELEASE_REPOSITORY=$3#" "$1" >"$2"' x "${stage}/answers/r.env" \
-  "${stage}/answers/r-other-repository.env" "${release_url}/Zayin/Ekklesia-mirror"
-installer r-other-repository 1 install --answers "${stage}/answers/r-other-repository.env"
-expect_output "another repository" "this installation's releases come from ${release_url}/Zayin/Ekklesia, and RELEASE_REPOSITORY names another repository"
-! grep -qF "Verifying release" <<<"$output" || fail "a refused change of release source contacted a server."
-diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
-  fail "a re-run without RELEASE_REPOSITORY, or with another one, changed the installation."
-pass "the release repository is part of the composition: a re-run without it keeps the recorded one, and another one is refused before any server is contacted"
-at_release "${release_commit[0.9.11]}"
-release_answers 0.9.11 "BUILDER=${builder}"$'\n'"RELEASE_CA_FILE=${release_ca}"$'\n' | put "${stage}/answers/r-upgrade.env"
-installer r-upgrade 1 install --answers "${stage}/answers/r-upgrade.env"
-expect_output "another release" "this installation's composition has version 0.9.0, and this run's has 0.9.11"
-at_release "$r0"
-hrun sh -c 'sed "s/^COMPOSITION=release\$/COMPOSITION=development/" "$1" >"$2"' x "${stage}/answers/r.env" \
-  "${stage}/answers/r-to-development.env"
-installer r-to-development 1 install --answers "${stage}/answers/r-to-development.env"
-expect_output "a change of kind" "this installation is a release installation; it never becomes a development one"
-[[ "$(instance_state "$r")" == "$before" ]] || fail "a refused upgrade changed the installation."
-pass "another release, or a development build, on a release installation is refused as an upgrade"
-harness_checkout="${stage}/src"
-
-# --- First modules (S2b) -------------------------------------------------------------------------
-
-step "First modules: pinned, from the reviewed catalog, their digest checked before anything opens them"
+step "Releases: a disposable GitHub under GitHub's own names, with the test's CA and Sigstore instance"
 # The module template, packaged by the canonical packager from the commit under test, as the deploy
-# smoke test does: a disposable first-party module, published as a prerelease on the release server.
+# smoke test does: a disposable first-party module, published as a prerelease of Signage's repository.
 # The context is a clone of the commit under test, made here: the docker client reads it, and in CI
 # the client runs in the job's container, which cannot see the stage under the Docker host's /tmp.
 module_build="$(mktemp -d)"
@@ -1949,47 +2469,369 @@ module_file=example-0.1.0-any.tar.gz
 module_sha256="$(sha256sum "${module_build}/out/${module_file}" | awk '{ print $1 }')"
 hrun sh -c 'cat >"$1"' x "${stage}/${module_file}" <"${module_build}/out/${module_file}"
 rm -rf "$module_build"
-# v0.1.1 carries no module at all: random bytes, gzipped. Its digest is right, so only the image's own
-# verifier can refuse it.
+# Release 0.1.1 carries no module at all: random bytes, gzipped. It is authorized and its digest is
+# right, so only the image's own verifier can refuse it.
 hrun sh -c 'head -c 4096 /dev/urandom | gzip >"$1"' x "${stage}/example-0.1.1-any.tar.gz"
 bogus_sha256="$(hrun sha256sum "${stage}/example-0.1.1-any.tar.gz" | awk '{ print $1 }')"
-caller_environment=(-e "RELEASE_ADMIN_PASSWORD=${release_admin_password}")
-host module-release "$release_url" "$release_ca" "${stage}/${module_file}" "${stage}/example-0.1.1-any.tar.gz"
-caller_environment=()
-# The fixture catalog: one commit on a copy of the commit under test, naming this run's repository.
-# The installer reads the catalog from the commit it installs, as it does the real one.
+
+# The pinned verifier (ADR 0108 §18): the GitHub CLI's own release archive for the Docker host's
+# machine. The test's GitHub serves it from cli/cli, as GitHub does, once it has checked it against the
+# installer's pin. EKKLESIA_TEST_GH_ARCHIVE names a copy already downloaded; otherwise it is downloaded
+# from GitHub's release.
+case "$(docker info --format '{{.Architecture}}')" in
+x86_64 | amd64) gh_machine=amd64 ;;
+aarch64 | arm64) gh_machine=arm64 ;;
+*) fail "the Docker host's machine has no pinned verifier." ;;
+esac
+gh_file="$(sed -n "s/^ *file: \"\(gh_[0-9.]*_linux_${gh_machine}\.tar\.gz\)\",\$/\1/p" deploy/scripts/release-authorization.mjs)"
+[[ "$gh_file" =~ ^gh_([0-9]+\.[0-9]+\.[0-9]+)_linux_ ]] || fail "the installer's pinned verifier was not found."
+gh_version="${BASH_REMATCH[1]}"
+github_dir="${stage}/github"
+github_ca="${github_dir}/ca.crt"
+host github-tls "$github_dir"
+if [[ -n "${EKKLESIA_TEST_GH_ARCHIVE:-}" ]]; then
+  hrun sh -c 'cat >"$1"' x "${github_dir}/${gh_file}" <"$EKKLESIA_TEST_GH_ARCHIVE"
+else
+  hrun curl -fsSL --proto =https --retry 3 --max-time 300 -o "${github_dir}/${gh_file}" \
+    "https://github.com/cli/cli/releases/download/v${gh_version}/${gh_file}" ||
+    fail "the pinned verifier's archive could not be downloaded from its release."
+fi
+
+# The test's GitHub (scripts/lib/installer-github.ts): its own image, Node and Git, on a network of
+# its own whose aliases are GitHub's names, so the harness, and the release helpers its own copy of
+# the installer starts there, reach it exactly as an installer reaches GitHub. Two copies of the
+# commit under test become its release and module checkouts.
+github_network="${project}-github"
+github_container="${project}-github"
+docker network create "${label[@]}" "$github_network" >/dev/null || fail "the test GitHub's network could not be made."
+docker build --quiet "${label[@]}" --label "${EKKLESIA_CI_CREATED_LABEL}=$(date +%s)" --tag "$github_image" - \
+  <scripts/lib/installer-github.Dockerfile >/dev/null || fail "the test GitHub's image could not be built."
+github_built=1
+hrun cp -a "${stage}/src" "${stage}/release-src"
 hrun cp -a "${stage}/src" "${stage}/module-src"
-hrun sh -c 'cd "$1" && printf "example %s\n" "$2" >>deploy/module-catalog &&
-  git -c safe.directory="$1" -c user.name=installer-test -c user.email=test@installer.test commit -qam "test: a disposable module in the catalog"' \
-  x "${stage}/module-src" "${release_url}/Zayin/Example"
+github_names=()
+for name in github.com api.github.com uploads.github.com objects.githubusercontent.com \
+  release-assets.githubusercontent.com token.actions.githubusercontent.com; do
+  github_names+=(--network-alias "$name")
+done
+docker run --detach --name "$github_container" "${label[@]}" --network "$github_network" "${github_names[@]}" \
+  -v "${stage}:${stage}" -w "${stage}/src" "$github_image" node scripts/lib/installer-github.ts \
+  --tls-key "${github_dir}/server.key" --tls-cert "${github_dir}/server.crt" --ca "$github_ca" \
+  --network "$github_network" --release-checkout "${stage}/release-src" --module-checkout "${stage}/module-src" \
+  --verifier "${github_dir}/${gh_file}" --module "${stage}/${module_file}" \
+  --bogus-module "${stage}/example-0.1.1-any.tar.gz" --out "${github_dir}/fixtures.json" >/dev/null ||
+  fail "the test GitHub did not start."
+for _ in $(seq 1 300); do
+  docker exec "$github_container" test -s "${github_dir}/fixtures.json" 2>/dev/null && break
+  [[ "$(docker inspect --format '{{.State.Running}}' "$github_container" 2>/dev/null)" == true ]] || break
+  sleep 1
+done
+docker exec "$github_container" test -s "${github_dir}/fixtures.json" 2>/dev/null || {
+  docker logs --tail 40 "$github_container" >&2 || true
+  fail "the test GitHub did not make its releases."
+}
+declare -A release_commit=() release_id=()
+while read -r version commit; do
+  release_commit[$version]="$commit"
+done < <(hrun jq -r '.commits | to_entries[] | "\(.key) \(.value)"' "${github_dir}/fixtures.json")
+while read -r version id; do
+  release_id[$version]="$id"
+done < <(hrun jq -r '.releases | to_entries[] | "\(.key) \(.value)"' "${github_dir}/fixtures.json")
+read -r github_base github_side github_token < <(hrun jq -r '"\(.base) \(.side) \(.token)"' "${github_dir}/fixtures.json")
+[[ "${release_commit[0.9.25]:-}" =~ ^[0-9a-f]{40}$ && "${release_id[0.9.0]:-}" =~ ^[0-9]+$ &&
+  "$github_base" =~ ^[0-9a-f]{40}$ && "$github_side" =~ ^[0-9a-f]{40}$ && -n "$github_token" ]] ||
+  fail "the test GitHub's releases are incomplete."
+# From here, the harness is on the test's network: GitHub's names are the test's GitHub.
+harness_network="$github_network"
+github_release() { # github_release <version>: `<draft> <prerelease> <immutable>`, as the writer sees it
+  caller_environment=(-e "GITHUB_FIXTURE_TOKEN=${github_token}")
+  host github-release "$github_ca" ZayinSoftware/Ekklesia "v$1"
+  caller_environment=()
+}
+[[ "$(github_release 0.9.5)" == "true false false" ]] || fail "release 0.9.5 is not a draft on the test GitHub."
+[[ "$(github_release 0.9.7)" == "false false false" ]] || fail "release 0.9.7 is not a mutable release on the test GitHub."
+[[ "$(github_release 0.9.21)" == "false false true" ]] ||
+  fail "release 0.9.21 is not flagged as a full release on the test GitHub."
+pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 4 of a module in Signage's repository, and the pinned verifier's own release"
+
+# --- Release composition (S2a; ADR 0108 §18) ------------------------------------------------------
+
+step "Release composition: verified on GitHub, its release authorization first, before anything is made"
+release_answers() { # release_answers <version> [extra lines]: for instance R
+  printf 'INSTANCE=%s\nHOSTNAME=%s.installer.test\nSTORAGE_HOSTNAME=storage.%s.installer.test\n' "$r" "$r" "$r"
+  printf 'ETC_ROOT=%s\nSTATE_ROOT=%s\nCONFIRM_MIGRATIONS=yes\nCOMPOSITION=release\nRELEASE=%s\n' \
+    "$etc_root" "$state_root" "$1"
+  printf 'RELEASE_REPOSITORY=https://github.com/ZayinSoftware/Ekklesia\nOWNER_EMAIL=owner@%s.installer.test\n' "$r"
+  printf '%s' "${2:-}"
+}
+at_release() { hrun git -c safe.directory="${stage}/release-src" -C "${stage}/release-src" checkout -q "$1"; }
+# release_refused <name> <answers file> <expected text>: refused, and nothing of R was made, not even
+# the run's own working directory left behind.
+release_refused() {
+  installer "$1" 1 install --answers "$2"
+  expect_output "$1" "$3"
+  hrun sh -c '! test -e "$1/$3" && ! test -e "$2/$3" && [ -z "$(find "$1" -maxdepth 1 -name ".$3.release.*")" ]' \
+    check "$etc_root" "$state_root" "$r" || fail "$1: the refused install made or left a directory."
+  [[ -z "$(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${r}")" ]] &&
+    [[ -z "$(docker volume ls --quiet --filter "label=com.docker.compose.project=ekklesia-${r}")" ]] &&
+    [[ -z "$(docker image ls --quiet --filter "label=org.ekklesia.install.instance=${r}")" ]] ||
+    fail "$1: the refused install made a Docker resource."
+  [[ -z "$(docker ps --all --quiet --filter "name=^buildx_buildkit_${unused_builder}0\$")" ]] ||
+    fail "$1: the refused install created a builder."
+}
+refusal() { # refusal <name> <version> <checkout> <expected text> [extra answer lines]
+  at_release "$3"
+  release_answers "$2" "BUILDER=${unused_builder}"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n'"${5:-}" |
+    put "${stage}/answers/r-$1.env"
+  release_refused "r-$1" "${stage}/answers/r-$1.env" "$4"
+}
+refused_authorization() { # refused_authorization <name> <version> <code and reason>
+  refusal "$1" "$2" "${release_commit[$2]}" "release v$2 was refused: its release authorization did not verify ($3"
+}
+
+r0="${release_commit[0.9.0]}"
+harness_checkout="${stage}/release-src"
+refusal no-prerelease-opt-in 0.9.0 "$r0" \
+  "release v0.9.0 is a prerelease, as its signed release manifest says: installing it needs PRERELEASE=yes"
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n' | put "${stage}/answers/r-no-ca.env"
+release_refused r-no-ca "${stage}/answers/r-no-ca.env" "the release repository could not be read over verified HTTPS"
+for other in http://github.com/ZayinSoftware/Ekklesia https://git.example.org/ZayinSoftware/Ekklesia \
+  https://github.com/ZayinSoftware/Ekklesia.git; do
+  release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n' |
+    sed "s#^RELEASE_REPOSITORY=.*#RELEASE_REPOSITORY=${other}#" | put "${stage}/answers/r-not-github.env"
+  release_refused r-not-github "${stage}/answers/r-not-github.env" \
+    "RELEASE_REPOSITORY must be a repository on GitHub, https://github.com/<owner>/<repository>: no other release server is trusted."
+done
+refusal wrong-version 0.9.1 "$r0" "the checkout's files state version 0.9.0, not 0.9.1"
+refusal local-tag-only 0.9.1 "${release_commit[0.9.1]}" "the release repository has no tag v0.9.1"
+refusal tag-elsewhere 0.9.2 "${release_commit[0.9.2]}" "the release repository's tag v0.9.2 names commit ${github_base}"
+refusal branch-elsewhere 0.9.3 "${release_commit[0.9.3]}" "branch release/v0.9.3 does not name the checkout's commit"
+refusal no-release 0.9.4 "${release_commit[0.9.4]}" "no published release v0.9.4 exists"
+refusal draft 0.9.5 "${release_commit[0.9.5]}" "no published release v0.9.5 exists (a draft is never installable)"
+refusal manifest-revision 0.9.6 "${release_commit[0.9.6]}" "release v0.9.6's verified manifest names another commit than the checkout's"
+refusal mutable 0.9.7 "${release_commit[0.9.7]}" "release v0.9.7 is not immutable yet"
+refused_authorization manifest-malformed 0.9.8 "MANIFEST_MALFORMED"
+refused_authorization manifest-oversized 0.9.9 "TOO_LARGE: release asset ekklesia-release-manifest.json"
+refused_authorization manifest-missing 0.9.10 "ASSET_MISSING: release asset ekklesia-release-manifest.json"
+refused_authorization bundle-missing 0.9.12 "ASSET_MISSING: release asset ekklesia-release-authorization.sigstore.json"
+refused_authorization bad-signature 0.9.13 "AUTHORIZATION_REFUSED"
+refused_authorization other-workflow 0.9.14 "AUTHORIZATION_REFUSED"
+refused_authorization other-ref 0.9.15 "AUTHORIZATION_REFUSED"
+refused_authorization self-hosted 0.9.16 "AUTHORIZATION_REFUSED"
+refused_authorization recreated-repository 0.9.17 "AUTHORIZATION_MISMATCH"
+refused_authorization other-manifest 0.9.18 "AUTHORIZATION_REFUSED"
+refused_authorization unprotected-manifest 0.9.19 "MANIFEST_UNPROTECTED"
+refused_authorization incomplete 0.9.20 "AUTHORIZATION_MISMATCH"
+refused_authorization other-trigger 0.9.24 "AUTHORIZATION_MISMATCH: the signing certificate names another trigger"
+refused_authorization partial-train 0.9.25 "AUTHORIZATION_MISMATCH"
+expect_output "a partial train" "the release manifest does not name exactly ZayinSoftware/Ekklesia's 9 packages, each once"
+# Its Git answers with a redirect to Ekklesia's. Followed, its tag would be found there, and the run
+# would go on to ask for a release this repository does not have.
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n'"PRERELEASE=yes"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n' |
+  sed 's#^RELEASE_REPOSITORY=.*#RELEASE_REPOSITORY=https://github.com/ZayinSoftware/Redirected#' |
+  put "${stage}/answers/r-redirected.env"
+release_refused r-redirected "${stage}/answers/r-redirected.env" "the release repository could not be read over verified HTTPS"
+refusal flagged-full 0.9.21 "${release_commit[0.9.21]}" \
+  "release v0.9.21 is a prerelease, as its signed release manifest says: installing it needs PRERELEASE=yes"
+refusal parent-not-base 0.9.22 "${release_commit[0.9.22]}" \
+  "release v0.9.22's commit ${release_commit[0.9.22]} does not have the base commit ${github_base} as its only parent"
+refusal base-off-main 0.9.23 "${release_commit[0.9.23]}" \
+  "release v0.9.23's base commit ${github_side} is not in main's history on GitHub"
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n' | sed 's/^COMPOSITION=release$/COMPOSITION=development/' |
+  put "${stage}/answers/r-development-on-release.env"
+release_refused r-development-on-release "${stage}/answers/r-development-on-release.env" \
+  "this checkout is release 0.9.0, not a development line"
+pass "refused before anything is made: no prerelease opt-in, no CA, a release server other than GitHub, the files' version, a tag only on this host, a tag or branch elsewhere, no release, a draft, a manifest for another commit, a mutable release"
+pass "refused before anything is made: a manifest malformed, oversized or missing; no authorization; a bad signature; another workflow, ref or runner; a re-created repository; an authorization for another manifest; an unprotected manifest; an incomplete composition; another trigger; a partial train; a repository whose Git redirects"
+pass "refused before anything is made: a prerelease GitHub flags as a full release, a release commit whose parent is not its base, a base not in main's history, and a development build of a release commit"
+
+step "Release composition: a first install's checkout, made by verify-release only once the release verified"
+# The release checkout's own copy of the installer stands for main's: the same code, run before any
+# checkout of the release it verifies exists.
+at_release "$r0"
+hrun mkdir -p "${stage}/verified"
+printf 'ETC_ROOT=%s\nRELEASE_CA_FILE=%s\nPRERELEASE=yes\n' "$etc_root" "$github_ca" | put "${stage}/answers/v.env"
+# verify_refused <name> <version> <answers file> <expected text>: refused, says nothing verified, and
+# leaves no checkout, no directory it cloned into, and no working directory.
+verify_refused() {
+  installer "v-$1" 1 verify-release --release "$2" --into "${stage}/verified/$1" --answers "$3"
+  expect_output "v-$1" "$4"
+  ! grep -qF "Release $2 verified" <<<"$output" || fail "v-$1: a refused release was said to verify."
+  hrun sh -c '! test -e "$1/$2" && [ -z "$(find "$1" -mindepth 1 -maxdepth 1 -name ".$2.verifying.*")" ] &&
+    [ -z "$(find "$3" -maxdepth 1 -name ".verify_release.release.*")" ]' x "${stage}/verified" "$1" "$etc_root" ||
+    fail "v-$1: the refused verify-release left a directory behind."
+}
+verify_refused no-tag 0.9.1 "${stage}/answers/v.env" "the release repository has no tag v0.9.1"
+verify_refused mutable 0.9.7 "${stage}/answers/v.env" "release v0.9.7 is not immutable yet"
+verify_refused other-trigger 0.9.24 "${stage}/answers/v.env" \
+  "its release authorization did not verify (AUTHORIZATION_MISMATCH: the signing certificate names another trigger"
+verify_refused partial-train 0.9.25 "${stage}/answers/v.env" \
+  "the release manifest does not name exactly ZayinSoftware/Ekklesia's 9 packages, each once"
+hrun sh -c 'cat "$1"; echo RELEASE_REPOSITORY=https://github.com/ZayinSoftware/Redirected' x "${stage}/answers/v.env" |
+  put "${stage}/answers/v-redirected.env"
+verify_refused redirected 0.9.0 "${stage}/answers/v-redirected.env" "the release repository could not be read over verified HTTPS"
+hrun mkdir "${stage}/verified/exists"
+installer v-exists 1 verify-release --release 0.9.0 --into "${stage}/verified/exists" --answers "${stage}/answers/v.env"
+expect_output "an existing directory" "already exists: --into names a new directory"
+! grep -qF "Verifying release" <<<"$output" || fail "verify-release contacted GitHub for a directory that exists."
+installer v-verified 0 verify-release --release 0.9.0 --into "${stage}/verified/0.9.0" --answers "${stage}/answers/v.env"
+expect_output "verify-release" "Release 0.9.0 verified: its release authorization was signed by ZayinSoftware/Ekklesia's release workflow on main (run "
+expect_output "verify-release" "and its manifest, tag and release branch name commit ${r0}, whose only parent, ${github_base}, is in main's history; a prerelease."
+expect_output "verify-release" "/verified/0.9.0, at commit ${r0}. Install it with that checkout's own installer:"
+[[ "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.0" rev-parse HEAD)" == "$r0" &&
+  -z "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.0" status --porcelain)" ]] ||
+  fail "verify-release did not check the verified commit out, clean."
+hrun sh -c '[ -z "$(find "$1" -mindepth 1 -maxdepth 1 -name ".*.verifying.*")" ] &&
+  [ -z "$(find "$2" -maxdepth 1 -name ".verify_release.release.*")" ] && ! test -e "$2/$4" && ! test -e "$3/$4"' \
+  x "${stage}/verified" "$etc_root" "$state_root" "$r" || fail "verify-release left a working directory, or made an installation's."
+# A full release, whose verified sentence has no prerelease clause.
+installer v-verified-full 0 verify-release --release 0.9.11 --into "${stage}/verified/0.9.11" --answers "${stage}/answers/v.env"
+expect_output "verify-release of a full release" "name commit ${release_commit[0.9.11]}, whose only parent, ${github_base}, is in main's history."
+[[ "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.11" rev-parse HEAD)" == "${release_commit[0.9.11]}" ]] ||
+  fail "verify-release did not check a full release's verified commit out."
+hrun rm -rf "${stage}/verified"
+pass "verify-release checks a release (a prerelease, and a full release) out only once it verified, at the verified commit, keeping nothing of an installation; no tag, a mutable release, another trigger, a partial train, a redirecting repository, and an existing directory are refused, leaving nothing"
+
+step "Release composition: release 0.9.0 installed, verified, and kept"
+at_release "$r0"
+release_answers 0.9.0 "BUILDER=${builder}"$'\n'"PRERELEASE=yes"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n' |
+  put "${stage}/answers/r.env"
+installer r-install 3 install --answers "${stage}/answers/r.env"
+expect_output "release 0.9.0" "Release 0.9.0 verified: its release authorization was signed by ZayinSoftware/Ekklesia's release workflow on main (run "
+expect_output "release 0.9.0" "and its manifest, tag, release branch and checkout name commit ${r0}, whose only parent, ${github_base}, is in main's history; a prerelease."
+! grep -qF "not independently signed" <<<"$output" || fail "the installer still says releases are not independently signed."
+expect_output "release 0.9.0" "✓ Release 0.9.0"
+expect_output "release 0.9.0" "Required checks passed: database.roles, database.privileges, database.owner-rights, audit.privileges, audit.worker"
+r_image="$(docker image ls --filter "label=org.ekklesia.install.instance=${r}" --format '{{.Repository}}:{{.Tag}}' | sed -n 1p)"
+[[ "$(docker image inspect --format '{{index .Config.Labels "org.ekklesia.build"}} {{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$r_image")" == "release 0.9.0 ${r0}" ]] ||
+  fail "the release image is not labelled release 0.9.0 at its commit."
+hrun jq -e --arg r "$r0" '.composition.kind == "release" and .composition.version == "0.9.0"
+  and .composition.revision == $r and (.composition.manifestSha256 | test("^[0-9a-f]{64}$"))
+  and .composition.repository == "https://github.com/ZayinSoftware/Ekklesia"
+  and .composition.installedAsPrerelease == true' "${state_root}/${r}/installation.json" >/dev/null ||
+  fail "the record does not hold release 0.9.0's composition."
+# The verifier and its trust state, kept with the installation (ADR 0108 §18): root's directory, holding
+# the helpers' own, which hold the pinned archive and nothing of the test's.
+[[ "$(hrun sh -c 'cd "$1" && stat -c "%u:%g %a %n" . verifier trust && ls -A verifier' x "${state_root}/${r}/release-verification")" == \
+  "0:0 700 ."$'\n'"65534:65534 700 verifier"$'\n'"65534:65534 700 trust"$'\n'"${gh_file}" ]] ||
+  fail "the verifier and its trust state were not kept with the installation, as only the release helpers' own."
+hrun sh -c '[ -z "$(find "$1" -maxdepth 1 -name ".$2.release.*")" ]' x "$etc_root" "$r" ||
+  fail "the install left its working directory behind."
+pass "release 0.9.0 installed: labelled and recorded as that release, its verifier and trust state kept with it, Doctor says Release 0.9.0, the required checks pass"
+before="$(instance_state "$r")"
+installer r-rerun 3 install --answers "${stage}/answers/r.env"
+expect_output "a re-run" "Release 0.9.0 verified: its release authorization was signed"
+caller_environment=(-e "GITHUB_FIXTURE_TOKEN=${github_token}")
+host github-flag "$github_ca" ZayinSoftware/Ekklesia "${release_id[0.9.0]}" false
+caller_environment=()
+[[ "$(github_release 0.9.0)" == "false false true" ]] || fail "release 0.9.0 is still flagged as a prerelease on the test GitHub."
+installer r-rerun-promoted 3 install --answers "${stage}/answers/r.env"
+expect_output "a re-run after GitHub's flag changed" "is in main's history; a prerelease."
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
+  fail "a re-run, or GitHub's prerelease flag, changed the installation."
+pass "a re-run verifies the release again, with its kept verifier, and changes nothing; GitHub's editable prerelease flag changes nothing: the signed manifest classifies a release"
+hrun sh -c 'grep -v "^RELEASE_REPOSITORY=" "$1" >"$2"' x "${stage}/answers/r.env" "${stage}/answers/r-recorded-repository.env"
+installer r-rerun-recorded-repository 3 install --answers "${stage}/answers/r-recorded-repository.env"
+expect_output "the recorded repository" "Verifying release 0.9.0 from https://github.com/ZayinSoftware/Ekklesia: its release authorization"
+hrun sh -c 'sed "s#^RELEASE_REPOSITORY=.*#RELEASE_REPOSITORY=$3#" "$1" >"$2"' x "${stage}/answers/r.env" \
+  "${stage}/answers/r-other-repository.env" "https://github.com/ZayinSoftware/Ekklesia-mirror"
+installer r-other-repository 1 install --answers "${stage}/answers/r-other-repository.env"
+expect_output "another repository" "this installation's releases come from https://github.com/ZayinSoftware/Ekklesia, and RELEASE_REPOSITORY names another repository"
+! grep -qF "Verifying release" <<<"$output" || fail "a refused change of release source contacted GitHub."
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
+  fail "a re-run without RELEASE_REPOSITORY, or with another one, changed the installation."
+pass "the release repository is part of the composition: a re-run without it keeps the recorded one, and another one is refused before GitHub is contacted"
+at_release "${release_commit[0.9.11]}"
+release_answers 0.9.11 "BUILDER=${builder}"$'\n'"RELEASE_CA_FILE=${github_ca}"$'\n' | put "${stage}/answers/r-upgrade.env"
+installer r-upgrade 1 install --answers "${stage}/answers/r-upgrade.env"
+expect_output "another release" "this installation's composition has version 0.9.0, and this run's has 0.9.11"
+at_release "$r0"
+hrun sh -c 'sed "s/^COMPOSITION=release\$/COMPOSITION=development/" "$1" >"$2"' x "${stage}/answers/r.env" \
+  "${stage}/answers/r-to-development.env"
+installer r-to-development 1 install --answers "${stage}/answers/r-to-development.env"
+expect_output "a change of kind" "this installation is a release installation; it never becomes a development one"
+[[ "$(instance_state "$r")" == "$before" ]] || fail "a refused upgrade changed the installation."
+pass "another release, or a development build, on a release installation is refused as an upgrade"
+
+step "Release composition: the kept verifier and trust state fail closed"
+kept="${state_root}/${r}/release-verification"
+at_release "$r0"
+# kept_refused <name> <expected text>: refused before anything changes.
+kept_refused() {
+  installer "r-kept-$1" 1 install --answers "${stage}/answers/r.env"
+  expect_output "r-kept-$1" "this installation's kept release verifier and trust state (${kept}) $2. A run never starts them again by itself"
+  ! grep -qF "Release 0.9.0 verified" <<<"$output" || fail "r-kept-$1: the release was verified without its kept trust state."
+}
+hrun mv -T "$kept" "${stage}/kept-aside"
+kept_refused missing "are missing"
+hrun sh -c '! test -e "$1" && mv -T "$2" "$1"' x "$kept" "${stage}/kept-aside" || fail "a refused run made the kept directory again."
+hrun sh -c 'mv -T "$1/trust" "$2" && ln -s "$2" "$1/trust"' x "$kept" "${stage}/trust-aside"
+kept_refused symlink "hold a symbolic link as trust"
+hrun sh -c 'rm "$1/trust" && mv -T "$2" "$1/trust"' x "$kept" "${stage}/trust-aside"
+hrun chmod 755 "${kept}/verifier"
+kept_refused mode "hold verifier with another owner or mode than the release helpers' 700"
+hrun chmod 700 "${kept}/verifier"
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 ||
+  fail "a run refused for its kept trust state changed the installation."
+# A keep interrupted before its record: a part half copied, another with the wrong mode. The record
+# was never written, so the next run keeps this run's own again, whole.
+hrun rm "${etc_root}/${r}/release-verification"
+hrun sh -c 'mkdir "$1/.trust.incoming" && chmod 755 "$1/verifier"' x "$kept"
+installer r-kept-again 3 install --answers "${stage}/answers/r.env"
+expect_output "a re-run that keeps them again" "Release 0.9.0 verified: its release authorization was signed"
+[[ "$(hrun sh -c 'cd "$1" && stat -c "%u:%g %a %n" . verifier trust && ls -A . && ls -A verifier' x "$kept")" == \
+  "0:0 700 ."$'\n'"65534:65534 700 verifier"$'\n'"65534:65534 700 trust"$'\n'"trust"$'\n'"verifier"$'\n'"${gh_file}" ]] ||
+  fail "an interrupted keep was not completed, whole, by the next run."
+hrun test -f "${etc_root}/${r}/release-verification" || fail "the next run did not record the kept trust state."
+pass "the kept verifier and trust state fail closed: missing, a symbolic link or another mode, a re-run refuses and changes nothing; an interrupted keep, never recorded, is kept again whole"
+harness_checkout="${stage}/src"
+
+# --- First modules (S2b; ADR 0108 §18) ------------------------------------------------------------
+
+step "First modules: pinned, from the reviewed catalog, their release authorization verified, their digest checked"
+# The test's GitHub made the module checkout: the commit under test, the harness's own copy of the
+# installer, and one commit naming the disposable module in the catalog as Signage's. The installer
+# reads the catalog from the commit it installs, as it does the real one.
 harness_checkout="${stage}/module-src"
 # M serves the Dashboard on its own origin, behind an existing proxy (ADR 0045, ADR 0102 §7).
 m_network="PROXY=existing"$'\n'"ORIGINS=split"$'\n'"DASHBOARD_HOSTNAME=dashboard.${m}.installer.test"$'\n'
 module_answers() { # module_answers <name> <pin> [extra lines]
-  answers_for "$m" "MODULE_1=$2"$'\n'"${3-MODULE_CA_FILE=${release_ca}}"$'\n'"${m_network}" | put "${stage}/answers/m-$1.env"
+  answers_for "$m" "MODULE_1=$2"$'\n'"${3-MODULE_CA_FILE=${github_ca}}"$'\n'"${m_network}" | put "${stage}/answers/m-$1.env"
 }
 module_refused() { # module_refused <name> <expected text>
   installer "m-$1" 1 install --answers "${stage}/answers/m-$1.env"
   expect_output "m-$1" "$2"
-  hrun sh -c '! test -e "$1/$3" && ! test -e "$2/$3"' check "$etc_root" "$state_root" "$m" ||
-    fail "m-$1: the refused install made a directory."
+  hrun sh -c '! test -e "$1/$3" && ! test -e "$2/$3" && [ -z "$(find "$1" -maxdepth 1 -name ".$3.release.*")" ]' \
+    check "$etc_root" "$state_root" "$m" || fail "m-$1: the refused install made or left a directory."
 }
-pin="example 0.1.0 any ${release_url}/Zayin/Example"
+signage=https://github.com/ZayinSoftware/Signage
+pin="example 0.1.0 any ${signage}"
 module_answers wrong-digest "${pin} $(printf '0%.0s' {1..64}) prerelease"
 module_refused wrong-digest "module example 0.1.0's package does not have its pinned SHA-256; nothing was opened or made"
-module_answers not-catalogued "other 0.1.0 any ${release_url}/Zayin/Other ${module_sha256} prerelease"
-module_refused not-catalogued "module other from ${release_url}/Zayin/Other is not in the reviewed module catalog"
-module_answers other-repository "example 0.1.0 any ${release_url}/Zayin/Elsewhere ${module_sha256} prerelease"
-module_refused other-repository "module example from ${release_url}/Zayin/Elsewhere is not in the reviewed module catalog"
+module_answers not-catalogued "other 0.1.0 any https://github.com/ZayinSoftware/Other ${module_sha256} prerelease"
+module_refused not-catalogued "module other from https://github.com/ZayinSoftware/Other is not in the reviewed module catalog"
+module_answers other-repository "example 0.1.0 any https://github.com/ZayinSoftware/Elsewhere ${module_sha256} prerelease"
+module_refused other-repository "module example from https://github.com/ZayinSoftware/Elsewhere is not in the reviewed module catalog"
+module_answers not-github "example 0.1.0 any https://git.example.org/ZayinSoftware/Signage ${module_sha256} prerelease"
+module_refused not-github "MODULE_1 must be '<module id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>>"
 module_answers no-prerelease-opt-in "${pin} ${module_sha256}"
-module_refused no-prerelease-opt-in "module example 0.1.0 is a prerelease: installing it needs 'prerelease' at the end of its pin"
+module_refused no-prerelease-opt-in "module example 0.1.0 is a prerelease, as its signed release manifest says: installing it needs 'prerelease' at the end of its pin"
 module_answers no-ca "${pin} ${module_sha256} prerelease" ""
-module_refused no-ca "module example 0.1.0's release could not be read or was refused (TLS_VERIFICATION_FAILED)"
-pass "refused before anything is made: a wrong digest, a module or repository not in the reviewed catalog, a prerelease without its opt-in, and an unverified server"
+module_refused no-ca "the pinned release verifier could not be obtained (DOWNLOAD_TLS_VERIFICATION_FAILED"
+module_answers not-covered "example 0.1.2 any ${signage} ${module_sha256} prerelease"
+module_refused not-covered "module example 0.1.2's release was refused: its release authorization did not verify (AUTHORIZATION_MISMATCH"
+module_answers other-signer "example 0.1.3 any ${signage} ${module_sha256} prerelease"
+module_refused other-signer "module example 0.1.3's release was refused: its release authorization did not verify (AUTHORIZATION_REFUSED"
+module_answers no-release "example 0.1.4 any ${signage} ${module_sha256} prerelease"
+module_refused no-release "module example has no published release v0.1.4"
+pass "refused before anything is made: a wrong digest, a module or repository not in the reviewed catalog, a server other than GitHub, a prerelease without its opt-in, an unverified server, a package its authorization does not cover, another repository's authorization, and no release"
 
 # Interruption and refusal (ADR 0102 §8): nothing installed means the pins may still be corrected; once
 # they are recorded, before the first package enters module storage, a run never resumes with others.
-module_answers verifier-refused "example 0.1.1 any ${release_url}/Zayin/Example ${bogus_sha256} prerelease"
+module_answers verifier-refused "example 0.1.1 any ${signage} ${bogus_sha256} prerelease"
 installer m-verifier-refused 1 install --answers "${stage}/answers/m-verifier-refused.env"
 expect_output "a package the verifier refuses" "module example 0.1.1 was refused by the image's verifier; nothing was installed, and its pin may be corrected."
 hrun sh -c '! test -e "$1/modules" && [ -z "$(ls -A "$2/modules")" ]' x "${etc_root}/${m}" "${state_root}/${m}" ||
@@ -2073,7 +2915,7 @@ hrun sh -c 'grep -v "^MODULE_1=" "$1" >"$2"' x "${stage}/answers/m-install.env" 
 installer m-rerun-recorded 3 install --answers "${stage}/answers/m-recorded.env"
 expect_output "a re-run" "modules: done, and verified again"
 ! grep -qF "Fetching module" <<<"$output" || fail "a re-run fetched the installed module again."
-module_answers changed "example 0.1.1 any ${release_url}/Zayin/Example ${module_sha256} prerelease"
+module_answers changed "example 0.1.1 any ${signage} ${module_sha256} prerelease"
 installer m-changed 1 install --answers "${stage}/answers/m-changed.env"
 expect_output "a changed pin" "Changing modules is not in this release of the installer"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$m")") >&2 ||
@@ -2143,6 +2985,8 @@ expect_output "after the owner" "owner: done, and verified again"
 ! grep -qF "Initial platform owner" <<<"$output" || fail "a run after the owner was created ran the initial-owner command again."
 pass "the owner is created only with a password on standard input, after Doctor; killed before its step was recorded, the next run finds the bootstrap complete and asks for nothing; a later run never runs the command again"
 harness_checkout="${stage}/src"
+# GitHub is not contacted from here on: the harness is back on the Docker host's network.
+harness_network=host
 
 # --- Networking: an existing proxy, same and split origins, host names of their own -------------
 
@@ -2314,7 +3158,7 @@ pass "an install run never changes how an installation is reached; omitted, its 
 harness_checkout="${stage}/module-src"
 host routes "${etc_root}/${m}" "${m}.installer.test" "storage.${m}.installer.test" "ekklesia-${m}" "dashboard.${m}.installer.test"
 stand_in_start "$m"
-module_answers with-proxy "${pin} ${module_sha256} prerelease" "MODULE_CA_FILE=${release_ca}"$'\n'"PROXY_CA_FILE=${stage}/stand-in-${m}-ca.crt"
+module_answers with-proxy "${pin} ${module_sha256} prerelease" "MODULE_CA_FILE=${github_ca}"$'\n'"PROXY_CA_FILE=${stage}/stand-in-${m}-ca.crt"
 installer m-with-proxy 0 install --answers "${stage}/answers/m-with-proxy.env"
 expect_output "M, through its proxy" "ok     the Dashboard at https://dashboard.${m}.installer.test, naming the API's origin"
 expect_output "M, through its proxy" "ok     the API's readiness at https://${m}.installer.test, with its database"

@@ -44,9 +44,10 @@ and serves until it is stopped. The same control methods are called with `POST
 - **Rulesets**, which add up as on GitHub. A ref covered by several is refused when any of them
   forbids the change and the actor cannot bypass that one, whatever the others allow. Bypass actors
   can be organization owners, repository roles, or apps (the GitHub Actions app, id 15368, for job
-  tokens). Only administrators see a ruleset's bypass list. The rules are enforced alike for REST ref
-  changes, for tags a release creates when it is published, and for Git pushes, which are refused
-  with GitHub's `GH013` wording.
+  tokens). Only administrators see a ruleset's bypass list. Each change to a ruleset, its bypass
+  list included, moves its `updated_at` on. The rules are enforced alike for REST ref changes, for
+  tags a release creates when it is published, and for Git pushes, which are refused with GitHub's
+  `GH013` wording.
 - **Releases.** Drafts are invisible to readers and to tag lookups. Publishing creates the tag from
   `target_commitish` as the caller, through the rulesets. A writer may publish a release for a tag
   that already exists. With the repository's immutable-releases setting on, a published release
@@ -59,13 +60,16 @@ and serves until it is stopped. The same control methods are called with `POST
 - **CI evidence.** Check runs with their app and check suite, workflow runs by check suite, and the
   pull requests associated with a commit.
 - **Attestations.** Bundles stored through the attestations API, found by subject digest. The fake
-  stores them and does not verify signatures: that is the verifier's job.
+  stores them and does not verify signatures: that is the verifier's job. A GitHub App installation
+  token, whose grant names Contents only, is refused on a read, as a token without Attestations: read
+  is; a public repository's store is read without a token.
 - **OIDC.** A job's ID token, requested with its request token and an audience, signed with a key
   made for the process and published at `/.well-known/jwks`. The claims follow GitHub's, and a test
   can override any of them.
 - **Faults**, each for a given host, method and path, and for a number of requests: an injected
   status, a connection dropped before the request is handled or after it was (the write happened),
-  a stale answer (the last answer to the same read), and a redirect elsewhere.
+  a stale answer (the last answer to the same read), and a redirect elsewhere. Git over HTTP takes
+  only the redirect, so a client's refusal to follow one can be proved.
 - **Rate limits.** Anonymous API calls are limited (60 by default) and answered with GitHub's
   `x-ratelimit-*` headers, then a 403.
 - **An event log** of every request, its actor and status, and every ref a push tried to change,

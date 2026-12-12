@@ -2,15 +2,25 @@
 # Docker, stubbed for the installer's backup tests (tests/backup-test-support.ts); the installer's
 # `docker` wrapper runs `command docker`.
 #   - `run` is the rest-server image's htpasswd: it hashes its standard input, and refuses an empty
-#     one, so a closed standard input can't pass unnoticed.
+#     one, so a closed standard input can't pass unnoticed. A `run` of Core's checkpoint reader
+#     (checkpoint_file_check) instead prints the line $WORK/checkpoint-lines gives the mounted copy's
+#     digest (`<sha256 hex> <signer> <line>`, the signer the digest of the public key that signed its
+#     newest checkpoint, or `-`), or `refused anchor-file-invalid`, Core's own refusal of a file it
+#     can't read whole, for a copy not listed there. With a key mounted (`--key`), an `ok` line becomes
+#     `refused unsigned` or `refused signing-key-other` unless that key signed it, as Core's reader
+#     answers. Nothing at all while $WORK/fake/checkpoint-reader-down exists. Each check is logged to
+#     $WORK/checkpoint-checks: the copy's digest, its path, and the key's path or `-`.
 #   - `compose up` starts the server when its configuration label differs from the running one.
 #   - `compose run ... restic` runs ./restic, the fake restic beside this file, as the container would:
 #     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, any other
 #     mount (it must be read-only) as FAKE_READ=<host directory>:<target>, through
 #     `timeout` for --entrypoint timeout, and a script for --entrypoint sh, its /tmp a fresh
-#     directory standing in for the container's memory-backed one.
+#     directory standing in for the container's memory-backed one. As Compose's attached standard
+#     input, a run that reads none of it still empties it.
 #   - `create`, `cp` and `rm` are the pinned restic image's container the backup job's binary is
 #     copied out of: `cp` streams a tar holding `restic`, a small script standing in for the binary.
+#   - `ps`, `container inspect` and `network ls` answer the installer's ownership check of the backup
+#     project: the running server, labelled with the installation's id, and no network.
 # Every call's arguments are logged to $WORK/docker-calls, so a test can show no secret was ever one.
 set -u
 printf '%s\n' "$*" >>"$WORK/docker-calls"
@@ -18,6 +28,29 @@ here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 digest() { sha256sum | cut -c1-64; }
 case "$1" in
 run)
+  if [[ " $* " == *" core/dist/cli/audit-checkpoint-file.js "* ]]; then
+    [[ ! -e "$WORK/fake/checkpoint-reader-down" ]] || exit 125
+    source="" key="" signer="" line=""
+    for argument; do
+      [[ "$argument" != *:/check/checkpoints.json:ro ]] || source="${argument%%:*}"
+      [[ "$argument" != *:/check/signing-key.pem.pub:ro ]] || key="${argument%%:*}"
+    done
+    [[ -f "$source" && (-z "$key" || -f "$key") ]] || exit 125
+    [[ -z "$key" || " $* " == *" --key /check/signing-key.pem.pub "* ]] || exit 125
+    file="$(digest <"$source")"
+    printf '%s %s %s\n' "$file" "$source" "${key:--}" >>"$WORK/checkpoint-checks"
+    read -r signer line <<<"$(sed -n "s/^${file} //p" "$WORK/checkpoint-lines" 2>/dev/null | head -n 1)" || true
+    if [[ -z "$signer" ]]; then
+      line="refused anchor-file-invalid"
+    elif [[ -n "$key" && "$line" == ok* && "$signer" == - ]]; then
+      line="refused unsigned"
+    elif [[ -n "$key" && "$line" == ok* && "$signer" != "$(digest <"$key")" ]]; then
+      line="refused signing-key-other"
+    fi
+    echo "$line"
+    [[ "$line" != refused* ]]
+    exit
+  fi
   user="${*: -1}"
   password="$(cat)"
   [[ -n "$password" ]] || exit 3
@@ -45,6 +78,16 @@ cp)
   exit 0
   ;;
 rm) exit 0 ;;
+container)
+  # `container inspect` of the server, for the installer's ownership check: the installation id its
+  # labels carry, from resources.yaml, as Compose would put it there.
+  sed -n 's/^ *org\.ekklesia\.install\.id: "\(.*\)"$/\1/p' "$WORK/etc/backup/resources.yaml" 2>/dev/null | head -n 1
+  exit 0
+  ;;
+network)
+  # `network ls`, for the same check: no network is listed.
+  exit 0
+  ;;
 compose) shift ;;
 *) exit 1 ;;
 esac
@@ -106,6 +149,11 @@ run)
     export RESTIC_REPOSITORY_FILE="${volume%%:*}/repository" RESTIC_PASSWORD_FILE="${volume%%:*}/key"
   else
     unset RESTIC_REPOSITORY_FILE RESTIC_PASSWORD_FILE
+  fi
+  # Compose attaches the caller's standard input to the container whatever it runs, so a run that
+  # reads none of it still empties it.
+  if [[ "$entrypoint" != sh && " $* " != *" /dev/stdin "* ]]; then
+    cat >/dev/null
   fi
   case "$entrypoint" in
   restic) exec "$here/restic" "$@" ;;

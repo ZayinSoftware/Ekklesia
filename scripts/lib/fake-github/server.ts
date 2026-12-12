@@ -62,6 +62,23 @@ export type { Origins } from "./rest.ts";
 export type Role = keyof Origins;
 const ROLES: readonly Role[] = ["api", "uploads", "web", "objects", "actions"];
 
+/** GitHub's own host names, and the host each serves: for `FakeGitHubOptions.githubHostNames`. */
+export const GITHUB_HOST_NAMES: Readonly<Record<string, Role>> = Object.freeze({
+  "api.github.com": "api",
+  "uploads.github.com": "uploads",
+  "github.com": "web",
+  "objects.githubusercontent.com": "objects",
+  "release-assets.githubusercontent.com": "objects",
+  "token.actions.githubusercontent.com": "actions",
+});
+const GITHUB_ORIGINS: Origins = Object.freeze({
+  api: "https://api.github.com",
+  uploads: "https://uploads.github.com",
+  web: "https://github.com",
+  objects: "https://release-assets.githubusercontent.com",
+  actions: "https://token.actions.githubusercontent.com",
+});
+
 export type Fault =
   /** Answer with this status and a GitHub-shaped body, without doing anything. */
   | { readonly kind: "status"; readonly status: number; readonly message?: string }
@@ -128,6 +145,13 @@ export interface FakeGitHubOptions {
   readonly root?: string;
   /** Serve HTTPS with this key and certificate instead of HTTP. */
   readonly tls?: { readonly key: string | Buffer; readonly cert: string | Buffer };
+  /**
+   * Serve every host on this one listener instead, under GitHub's own host names, told apart by the
+   * request's Host header (`GITHUB_HOST_NAMES`): for a client that reaches GitHub only by its real
+   * names, through a name resolution and a CA the test controls (the installer's tests, ADR 0108
+   * §15). Needs `tls`, whose certificate must name every one of them.
+   */
+  readonly githubHostNames?: { readonly address: string; readonly port: number };
 }
 
 /** The control methods reachable over `/_fake/control/<method>`. */
@@ -141,6 +165,7 @@ const CONTROL_METHODS = [
   "createRepository",
   "setCollaborator",
   "addRuleset",
+  "updateRuleset",
   "removeRuleset",
   "setImmutableReleases",
   "setVisibility",
@@ -196,6 +221,8 @@ export class FakeGitHub {
   #oidc: OidcIssuer | undefined;
   #nextId = 1000;
   #seq = 0;
+  /** The last time a ruleset was stamped with: each change gets a later one, as on GitHub. */
+  #rulesetStamp = 0;
   readonly #users = new Map<string, UserAccount>();
   readonly #apps = new Map<string, { slug: string; id: number }>();
   readonly #owners = new Map<string, number>();
@@ -236,7 +263,27 @@ export class FakeGitHub {
 
   async start(): Promise<Origins> {
     const origins: Partial<Record<Role, string>> = {};
-    for (const role of ROLES) {
+    const named = this.#options.githubHostNames;
+    if (named !== undefined) {
+      const tls = this.#options.tls;
+      if (tls === undefined) throw new Error("GitHub's host names need TLS");
+      const server = createHttpsServer({ key: tls.key, cert: tls.cert }, (request, response) => {
+        const host = (request.headers.host ?? "").replace(/:443$/u, "").toLowerCase();
+        const role = Object.hasOwn(GITHUB_HOST_NAMES, host) ? GITHUB_HOST_NAMES[host] : undefined;
+        if (role === undefined) {
+          response.writeHead(421).end();
+          return;
+        }
+        this.#handle(role, request, response).catch(() => {
+          if (!response.headersSent) response.writeHead(500);
+          response.end();
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(named.port, named.address, resolve));
+      this.#servers.set("api", server);
+      Object.assign(origins, GITHUB_ORIGINS);
+    }
+    for (const role of named === undefined ? ROLES : []) {
       const handler = (request: IncomingMessage, response: ServerResponse) => {
         this.#handle(role, request, response).catch(() => {
           if (!response.headersSent) response.writeHead(500);
@@ -454,6 +501,7 @@ export class FakeGitHub {
 
   addRuleset(repository: string, input: RulesetInput): number {
     const id = this.#nextId++;
+    const stamp = this.#nextRulesetStamp();
     this.#repository(repository).rulesets.push({
       id,
       name: input.name,
@@ -464,8 +512,39 @@ export class FakeGitHub {
       },
       rules: [...input.rules],
       bypass_actors: [...(input.bypassActors ?? [])],
+      created_at: stamp,
+      updated_at: stamp,
     });
     return id;
+  }
+
+  /** Changes a ruleset, as an administrator editing it does: what `changes` names, and its `updated_at`. */
+  updateRuleset(repository: string, id: number, changes: Partial<RulesetInput>): void {
+    const rulesets = this.#repository(repository).rulesets;
+    const index = rulesets.findIndex((ruleset) => ruleset.id === id);
+    const current = rulesets[index];
+    if (current === undefined) throw new Error(`no ruleset ${id}`);
+    rulesets[index] = {
+      ...current,
+      name: changes.name ?? current.name,
+      target: changes.target ?? current.target,
+      enforcement: changes.enforcement ?? current.enforcement,
+      conditions: {
+        ref_name: {
+          include: [...(changes.include ?? current.conditions.ref_name.include)],
+          exclude: [...(changes.exclude ?? current.conditions.ref_name.exclude)],
+        },
+      },
+      rules: [...(changes.rules ?? current.rules)],
+      bypass_actors: [...(changes.bypassActors ?? current.bypass_actors)],
+      updated_at: this.#nextRulesetStamp(),
+    };
+  }
+
+  /** A whole second later than the last stamp, so a change always shows in `updated_at`. */
+  #nextRulesetStamp(): string {
+    this.#rulesetStamp = Math.max(Math.floor(Date.now() / 1000), this.#rulesetStamp + 1);
+    return new Date(this.#rulesetStamp * 1000).toISOString().replace(/\.000Z$/u, "Z");
   }
 
   removeRuleset(repository: string, id: number): void {
@@ -637,11 +716,17 @@ export class FakeGitHub {
     this.#events.push({ seq: ++this.#seq, kind: "request", ...event });
   }
 
-  #takeFault(role: Role, method: string, pathname: string): Fault | undefined {
+  #takeFault(
+    role: Role,
+    method: string,
+    pathname: string,
+    only?: Fault["kind"],
+  ): Fault | undefined {
     const index = this.#faults.findIndex(
       ({ rule }) =>
         rule.role === role &&
         (rule.method === undefined || rule.method === method) &&
+        (only === undefined || rule.fault.kind === only) &&
         globMatches(rule.path, pathname),
     );
     if (index < 0) return undefined;
@@ -689,6 +774,20 @@ export class FakeGitHub {
     const label = actor === undefined ? "invalid-token" : actorLabel(actor);
 
     if (role === "web" && /^\/[^/]+\/[^/]+\.git\//.test(url.pathname)) {
+      // Git takes only a redirect fault, so a client's refusal to follow one can be proved.
+      const fault = this.#takeFault(role, method, url.pathname, "redirect");
+      if (fault?.kind === "redirect") {
+        this.#write(response, method, { status: 302, headers: { location: fault.location } });
+        this.#record({
+          role,
+          method,
+          path: url.pathname,
+          actor: label,
+          status: 302,
+          fault: "redirect",
+        });
+        return;
+      }
       const status = await this.#serveGit(url, request, response, actor);
       this.#record({ role, method, path: url.pathname, actor: label, status });
       return;
