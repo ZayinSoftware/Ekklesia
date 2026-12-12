@@ -100,6 +100,10 @@ const suites: Readonly<Record<string, Classification>> = {
     kind: "no-database",
     reason: "Object storage only.",
   },
+  "core/tests/backup-storage-roundtrip.integration.ts": {
+    kind: "no-database",
+    reason: "Object storage only.",
+  },
   "core/tests/module-delivery.integration.ts": {
     kind: "no-database",
     reason: "Object storage only.",
