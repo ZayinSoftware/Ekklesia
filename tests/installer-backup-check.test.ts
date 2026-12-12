@@ -117,7 +117,7 @@ describe("BACKUP_CHECK", () => {
     );
     expect(first.code, first.output).toBe(0);
     expect(await installation.read("etc/backup/schedule")).toBe(
-      "time=02:30\nwarn-hours=26\ncheck=sun 04:30\n",
+      "time=02:30\nwarn-hours=26\ncheck=sun 04:30\nkeep-daily=14\nkeep-weekly=8\nkeep-monthly=12\nkeep-upgrade-days=365\n",
     );
     const now = /NOW=(\S+)/u.exec(first.output)?.[1];
     expect(await installation.read("state/maintenance")).toContain(`check-slot=${now}\n`);

@@ -320,7 +320,7 @@ describe("the backup service (ADR 0102 §11, §12)", () => {
   it("runs a pinned, hardened, append-only REST server over TLS 1.3, on an internal network with no port", async () => {
     const backup = await compose("compose.backup.yaml");
     const services = backup.services ?? {};
-    expect(Object.keys(services).sort()).toEqual(["job", "rest-server", "restic"]);
+    expect(Object.keys(services).sort()).toEqual(["job", "prune", "rest-server", "restic"]);
     expect(backup.networks?.backup?.internal).toBe(true);
     for (const [name, service] of Object.entries(services)) {
       // The job's image is the installation's pinned PostgreSQL image, which the installer names.
@@ -334,8 +334,22 @@ describe("the backup service (ADR 0102 §11, §12)", () => {
       // The job alone reads files other users own, as it stages them (below); nothing else is added.
       expect(service.cap_add, name).toEqual(name === "job" ? ["DAC_READ_SEARCH"] : undefined);
       expect(service.security_opt, name).toContain("no-new-privileges:true");
-      expect(service.network_mode, name).toBeUndefined();
+      // The prune alone has no network at all: it reads the repository on the share directly.
+      expect(service.network_mode, name).toBe(name === "prune" ? "none" : undefined);
     }
+    // Attended pruning (slice S6c): the client's own pinned restic image, only in its own profile, and
+    // given nothing but what the installer mounts and R on its standard input.
+    const prune = services.prune;
+    expect(prune?.image).toBe(services.restic?.image);
+    expect(prune?.profiles).toEqual(["prune"]);
+    expect(prune?.networks).toBeUndefined();
+    expect(prune?.volumes).toBeUndefined();
+    expect(prune?.environment).toEqual({
+      RESTIC_REPOSITORY: "/repository",
+      RESTIC_CACHE_DIR: "/work/cache",
+      TMPDIR: "/work/tmp",
+    });
+    expect(JSON.stringify(prune)).not.toMatch(/PASSWORD|credentials|htpasswd/iu);
     const server = services["rest-server"];
     expect(server?.image).toMatch(/^restic\/rest-server:/u);
     expect(server?.command).toEqual(

@@ -160,6 +160,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install backup [--answers FILE] [--instance NAME] [--check | --quiesced]
        ekklesia-install maintenance due [--answers FILE] [--instance NAME]
        ekklesia-install maintenance certificates [--answers FILE] [--instance NAME] [--reissue NAME]
+       ekklesia-install maintenance prune [--answers FILE] [--instance NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --confirm NAME
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --finish --confirm NAME
@@ -297,6 +298,7 @@ answer_known() {
   TUNNEL | "$TUNNEL_TOKEN_ANSWER") return 0 ;;
   MODULE_[1-9]) return 0 ;;
   BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS | BACKUP_COMPUTER | BACKUP_TIME | BACKUP_WARN_HOURS | BACKUP_CHECK) return 0 ;;
+  BACKUP_KEEP_DAILY | BACKUP_KEEP_WEEKLY | BACKUP_KEEP_MONTHLY | BACKUP_KEEP_UPGRADE_DAYS) return 0 ;;
   esac
   local entry service
   for entry in "${DEFAULT_LIMITS[@]}"; do
@@ -507,6 +509,26 @@ valid_answer() {
   BACKUP_WARN_HOURS)
     [[ "$value" =~ ^[1-9][0-9]{0,2}$ ]] && ((value >= 25 && value <= 168)) || {
       echo "BACKUP_WARN_HOURS must be a whole number of hours from 25 to 168: how old the last successful backup may be before Doctor warns."
+      return 1
+    }
+    ;;
+  BACKUP_KEEP_DAILY)
+    [[ "$value" =~ ^[1-9][0-9]{0,2}$ ]] && ((value <= 400)) || {
+      echo "BACKUP_KEEP_DAILY must be a whole number from 1 to 400: for how many of the latest days with a backup the newest run is kept when backups are pruned."
+      return 1
+    }
+    ;;
+  BACKUP_KEEP_WEEKLY | BACKUP_KEEP_MONTHLY | BACKUP_KEEP_UPGRADE_DAYS)
+    local most
+    case "$key" in
+    BACKUP_KEEP_WEEKLY) most=520 ;; BACKUP_KEEP_MONTHLY) most=240 ;; *) most=3650 ;;
+    esac
+    [[ "$value" =~ ^(0|[1-9][0-9]{0,3})$ ]] && ((value <= most)) || {
+      case "$key" in
+      BACKUP_KEEP_WEEKLY) echo "BACKUP_KEEP_WEEKLY must be a whole number from 0 to 520: for how many of the latest weeks with a backup the newest run is kept when backups are pruned." ;;
+      BACKUP_KEEP_MONTHLY) echo "BACKUP_KEEP_MONTHLY must be a whole number from 0 to 240: for how many of the latest months with a backup the newest run is kept when backups are pruned." ;;
+      *) echo "BACKUP_KEEP_UPGRADE_DAYS must be a whole number of days from 0 to 3650: how long every upgrade's restore point is kept when backups are pruned." ;;
+      esac
       return 1
     }
     ;;
@@ -8505,7 +8527,8 @@ resolve_backup_answers() {
     answer BACKUP_SHARE "" later
     if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
       local key
-      for key in BACKUP_COMPUTER BACKUP_TIME BACKUP_WARN_HOURS BACKUP_CHECK; do
+      for key in BACKUP_COMPUTER BACKUP_TIME BACKUP_WARN_HOURS BACKUP_CHECK BACKUP_KEEP_DAILY BACKUP_KEEP_WEEKLY \
+        BACKUP_KEEP_MONTHLY BACKUP_KEEP_UPGRADE_DAYS; do
         [[ -z "${answers[$key]+set}" ]] || die "${key} is only for a backup share."
       done
       return 0
@@ -9080,6 +9103,7 @@ backup_runs_status() {
   status="$(backup_status_file)"
   if [[ -n "$time" ]]; then
     say "  schedule            nightly at ${time}, this host's local time ($(date +%Z)); Doctor warns after ${warn} hours without a successful backup"
+    say "  retention           the newest complete run of each of the latest $(retention_shown BACKUP_KEEP_DAILY) days, $(retention_shown BACKUP_KEEP_WEEKLY) weeks and $(retention_shown BACKUP_KEEP_MONTHLY) months, and upgrade restore points for $(retention_shown BACKUP_KEEP_UPGRADE_DAYS) days; applied only at a terminal (ekklesia-install maintenance prune)"
     maintenance_certificates_status
   else
     say "  schedule            not set up yet: the install run's backup-schedule step sets it"
@@ -9105,6 +9129,25 @@ backup_runs_status() {
   [[ -z "$left" ]] || say "  staging             a crashed run (${left}) had left its staging; this run removed it"
   say "  last success        ${success:-none yet}"
   backup_check_lines
+  backup_prune_lines
+}
+
+# retention_shown <answer>: the schedule's value, or its default for a schedule written before it.
+retention_shown() {
+  local value
+  value="$(recorded_schedule "$(schedule_setting "$1")")"
+  printf '%s' "${value:-$(schedule_default "$1")}"
+}
+
+# backup_prune_lines: the last attended prune, as status shows it.
+backup_prune_lines() {
+  local status
+  status="$(backup_prune_status_file)"
+  if [[ -n "$(marker_get "$status" pruned)" ]]; then
+    say "  last prune          $(marker_get "$status" pruned): kept $(marker_get "$status" kept) complete run(s), removed $(marker_get "$status" removed) older and $(marker_get "$status" incomplete) incomplete"
+  else
+    say "  last prune          never"
+  fi
 }
 
 # backup_check_lines: the weekly restore check, as status shows it.
@@ -9226,7 +9269,7 @@ backup_resources_content() {
       ${INSTANCE_LABEL}: \"${instance}\""
   printf '# Written by ekklesia-install for instance %s. Regenerated on every run; do not edit.\n' "$instance"
   printf 'services:\n'
-  for service in rest-server restic job; do
+  for service in rest-server restic job prune; do
     printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
     [[ "$service" != rest-server ]] ||
       printf '      %s: "%s"\n' "$BACKUP_CONFIGURATION_LABEL" "$(backup_service_configuration)"
@@ -9581,7 +9624,8 @@ backup_restic_binary() { printf '%s/bin/restic' "$(backup_directory)"; }
 
 pinned_restic_image() {
   local image
-  image="$(sed -n 's/^[[:space:]]*image: \(restic\/restic:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.backup.yaml")"
+  # The client and the prune name the same image; two different ones are no single pin.
+  image="$(sed -n 's/^[[:space:]]*image: \(restic\/restic:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.backup.yaml" | sort -u)"
   [[ "$image" == restic/restic:*@sha256:* && "$image" != *$'\n'* ]] || return 1
   printf '%s' "$image"
 }
@@ -9745,6 +9789,13 @@ verify_backup_job() {
 
 readonly BACKUP_TIME_DEFAULT="02:30"
 readonly BACKUP_WARN_HOURS_DEFAULT=26
+# Retention, applied only by the attended `maintenance prune` (decision B4): the newest run of each of
+# the latest 14 days, 8 weeks and 12 months with a backup, by this host's local calendar, and every
+# upgrade's restore point for a year.
+readonly BACKUP_KEEP_DAILY_DEFAULT=14
+readonly BACKUP_KEEP_WEEKLY_DEFAULT=8
+readonly BACKUP_KEEP_MONTHLY_DEFAULT=12
+readonly BACKUP_KEEP_UPGRADE_DAYS_DEFAULT=365
 readonly BACKUP_CHECK_DEFAULT="sun 04:30"
 readonly MAINTENANCE_TICK="*:0/15"
 
@@ -9761,6 +9812,32 @@ maintenance_record() {
 }
 # Named by the installation as well as the instance: two configuration roots may each have a `main`.
 maintenance_unit_base() { printf 'ekklesia-%s-%s-maintenance' "$instance" "${install_id:0:8}"; }
+
+readonly BACKUP_RETENTION_KEYS=(BACKUP_KEEP_DAILY BACKUP_KEEP_WEEKLY BACKUP_KEEP_MONTHLY BACKUP_KEEP_UPGRADE_DAYS)
+
+# schedule_setting <answer>: its key in the schedule file; schedule_default <answer>: its default.
+schedule_setting() {
+  case "$1" in
+  BACKUP_TIME) printf time ;;
+  BACKUP_WARN_HOURS) printf warn-hours ;;
+  BACKUP_CHECK) printf check ;;
+  BACKUP_KEEP_DAILY) printf keep-daily ;;
+  BACKUP_KEEP_WEEKLY) printf keep-weekly ;;
+  BACKUP_KEEP_MONTHLY) printf keep-monthly ;;
+  BACKUP_KEEP_UPGRADE_DAYS) printf keep-upgrade-days ;;
+  esac
+}
+schedule_default() {
+  case "$1" in
+  BACKUP_TIME) printf '%s' "$BACKUP_TIME_DEFAULT" ;;
+  BACKUP_WARN_HOURS) printf '%s' "$BACKUP_WARN_HOURS_DEFAULT" ;;
+  BACKUP_CHECK) printf '%s' "$BACKUP_CHECK_DEFAULT" ;;
+  BACKUP_KEEP_DAILY) printf '%s' "$BACKUP_KEEP_DAILY_DEFAULT" ;;
+  BACKUP_KEEP_WEEKLY) printf '%s' "$BACKUP_KEEP_WEEKLY_DEFAULT" ;;
+  BACKUP_KEEP_MONTHLY) printf '%s' "$BACKUP_KEEP_MONTHLY_DEFAULT" ;;
+  BACKUP_KEEP_UPGRADE_DAYS) printf '%s' "$BACKUP_KEEP_UPGRADE_DAYS_DEFAULT" ;;
+  esac
+}
 
 # The maintenance runner. The timer's service runs the installer as root, unattended, so it never runs
 # the checkout: a checkout may belong to, or be writable by, someone other than root, and is moved and
@@ -9864,12 +9941,9 @@ write_maintenance_runner() {
 # recorded value, else the default.
 resolve_backup_schedule() {
   local key setting default
-  for key in BACKUP_TIME BACKUP_WARN_HOURS BACKUP_CHECK; do
-    case "$key" in
-    BACKUP_TIME) setting=time default="$BACKUP_TIME_DEFAULT" ;;
-    BACKUP_WARN_HOURS) setting=warn-hours default="$BACKUP_WARN_HOURS_DEFAULT" ;;
-    BACKUP_CHECK) setting=check default="$BACKUP_CHECK_DEFAULT" ;;
-    esac
+  for key in BACKUP_TIME BACKUP_WARN_HOURS BACKUP_CHECK "${BACKUP_RETENTION_KEYS[@]}"; do
+    setting="$(schedule_setting "$key")"
+    default="$(schedule_default "$key")"
     if [[ -n "${answers[$key]+set}" ]]; then
       answer "$key" ""
     else
@@ -9947,6 +10021,8 @@ maintenance_answers_content() {
 backup_schedule_content() {
   printf 'time=%s\nwarn-hours=%s\ncheck=%s\n' "${answers[BACKUP_TIME]}" "${answers[BACKUP_WARN_HOURS]}" \
     "${answers[BACKUP_CHECK]}"
+  printf 'keep-daily=%s\nkeep-weekly=%s\nkeep-monthly=%s\nkeep-upgrade-days=%s\n' "${answers[BACKUP_KEEP_DAILY]}" \
+    "${answers[BACKUP_KEEP_WEEKLY]}" "${answers[BACKUP_KEEP_MONTHLY]}" "${answers[BACKUP_KEEP_UPGRADE_DAYS]}"
 }
 
 # maintenance_units_state: whose the two units are. `ours`: the claim names them, and each that exists
@@ -10096,6 +10172,7 @@ command_maintenance() {
   case "$maintenance_subject" in
   certificates) command_maintenance_certificates ;;
   due) maintenance_due ;;
+  prune) command_maintenance_prune ;;
   *) usage ;;
   esac
 }
@@ -11617,6 +11694,276 @@ backup_now() {
   fi
 }
 
+# --- Command: maintenance prune (ADR 0102 §11 "Retention and pruning"; decision B4; slice S6c) ------
+# The one way anything leaves the data repository, and always attended: the backup service is
+# append-only for every user, and nothing on this host holds a credential that deletes. An operator
+# at a terminal types the recovery key R from record 1; restic then works on the data repository
+# directly on the share, never through the server, in a container with no network (compose.backup.yaml
+# `prune`), with R on its standard input alone. Only the data repository is ever given to it: the
+# anchors and keys repositories are never pruned.
+#   - R is checked first: it must open the repository and be the key this installation recorded as R.
+#   - Retention is by whole runs, never single snapshots. A run is complete when its one manifest
+#     reads back exactly as the backup writes one, every field checked, names the run, and names a
+#     database and a files snapshot that are the run's own snapshots of those parts (ADR 0102 §11): a
+#     newer run that is not never takes a run's place. The listing and the manifests are decoded and
+#     checked whole in the installation's own image (backup-runs.mjs), never matched as text; a run
+#     tagged before backups tagged their kind is read as the online run it was, by its manifest. A
+#     manifest that cannot be read, a listing that is not whole, or a repository with no complete run
+#     stops the prune before anything is removed. Kept: the newest complete run of each of the latest
+#     BACKUP_KEEP_DAILY days, BACKUP_KEEP_WEEKLY ISO weeks and BACKUP_KEEP_MONTHLY months that have
+#     one, by this host's local calendar (as restic's own --keep-daily and the rest choose, applied to
+#     runs), and every upgrade's restore point younger than BACKUP_KEEP_UPGRADE_DAYS. The newest
+#     complete run is therefore always kept. Every other complete run is removed, whole, and so is
+#     every incomplete run, which is never a restore source. A snapshot of this computer that names
+#     no run is not the installation's, and is left as it is; another computer's are never listed.
+#   - The plan is shown, and nothing is removed until the operator types the instance's name. Then
+#     `forget` the removed runs' snapshots, `prune` what no snapshot uses any more (a failed run's
+#     uploads too), and `restic check`.
+#   - It takes the instance's lock, so no backup, check or tick runs meanwhile. Locks restic finds stale
+#     in the repository (one a stopped run left, 30 minutes after its last refresh) are removed first;
+#     a live one never is, since a restore may be reading the repository from another computer: while
+#     one remains, nothing is removed, and restic's own exclusive lock refuses any that comes later.
+#     restic's own work
+#     (its cache and temporary packs, encrypted) is in `<STATE_ROOT>/<instance>/backup-prune/`, root's,
+#     mode 700, removed when it ends, whatever its result.
+#   - The result goes to `<STATE_ROOT>/<instance>/backup-prune-status`, and status shows it.
+
+backup_prune_root() { printf '%s/backup-prune' "$state_directory"; }
+backup_prune_status_file() { printf '%s/backup-prune-status' "$state_directory"; }
+backup_data_repository_directory() { printf '%s/%s/ekklesia' "$(backup_data_directory)" "$(backup_computer)"; }
+
+# prune_restic <R> <restic arguments...>: restic on the data repository directly on the share, with R
+# on its standard input; nothing else reaches it.
+prune_restic() {
+  local value="$1"
+  shift
+  printf '%s' "$value" | backup_compose --profile prune run --rm --no-deps -T \
+    --volume "$(backup_data_repository_directory):/repository" --volume "$(backup_prune_root)/work:/work" \
+    prune --password-file /dev/stdin "$@"
+}
+
+# backup_runs <snapshots|judge> <computer>: deploy/scripts/backup-runs.mjs in the installation's own image,
+# with no network, standard input passed: restic's listing and the manifests read, each decoded and
+# checked whole there, never matched as text here. It fails, with nothing on its output, on anything
+# not as a backup writes it.
+backup_runs() {
+  docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/backup-runs.mjs:/check/backup-runs.mjs:ro" \
+    --entrypoint node "$image_tag" /check/backup-runs.mjs "$@" 2>/dev/null
+}
+
+# retention_plan <daily> <weekly> <monthly> <upgrade days> <now>: the complete runs on standard input,
+# `<run> <kind>` lines, each as `keep <run> <why>` (daily, weekly, monthly or upgrade, comma-separated)
+# or `remove <run>`, newest first. The buckets are this host's local calendar (TZ applies); a run's
+# time is the start its identifier names.
+retention_plan() {
+  local daily="$1" weekly="$2" monthly="$3" upgrade_days="$4" now="$5"
+  local -a runs=() kinds=() times=()
+  local run kind index epoch day week month why last_day="" last_week="" last_month="" days=0 weeks=0 months=0
+  while read -r run kind; do
+    [[ -n "$run" ]] || continue
+    runs+=("$run")
+    kinds+=("$kind")
+  done < <(sort -r -u)
+  ((${#runs[@]} > 0)) || return 0
+  mapfile -t times < <(for run in "${runs[@]}"; do
+    printf '%s-%s-%s %s:%s:%s UTC\n' "${run:0:4}" "${run:4:2}" "${run:6:2}" "${run:9:2}" "${run:11:2}" "${run:13:2}"
+  done | date -f - '+%s %F %G-W%V %Y-%m')
+  ((${#times[@]} == ${#runs[@]})) || return 1
+  for index in "${!runs[@]}"; do
+    read -r epoch day week month <<<"${times[index]}"
+    why=""
+    if ((days < daily)) && [[ "$day" != "$last_day" ]]; then
+      why+=",daily" days=$((days + 1)) last_day="$day"
+    fi
+    if ((weeks < weekly)) && [[ "$week" != "$last_week" ]]; then
+      why+=",weekly" weeks=$((weeks + 1)) last_week="$week"
+    fi
+    if ((months < monthly)) && [[ "$month" != "$last_month" ]]; then
+      why+=",monthly" months=$((months + 1)) last_month="$month"
+    fi
+    if [[ "${kinds[index]}" == upgrade ]] && ((now - epoch < upgrade_days * 86400)); then
+      why+=",upgrade"
+    fi
+    if [[ -n "$why" ]]; then
+      printf 'keep %s %s\n' "${runs[index]}" "${why#,}"
+    else
+      printf 'remove %s\n' "${runs[index]}"
+    fi
+  done
+}
+
+# recorded_retention <answer>: the schedule's value, or its default for a schedule written before it.
+recorded_retention() {
+  local value
+  value="$(recorded_schedule "$(schedule_setting "$1")")"
+  if [[ -z "$value" ]]; then
+    schedule_default "$1"
+  elif valid_answer "$1" "$value" >/dev/null; then
+    printf '%s' "$value"
+  else
+    die "the retention in the backup schedule ($(backup_schedule_file)) is damaged; run the installer again to rewrite it. Nothing was pruned."
+  fi
+}
+
+command_maintenance_prune() {
+  local repository status
+  require_root
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  take_lock
+  backup_configured && backups_set_up ||
+    die "backups are not set up for instance ${instance}, so there is nothing to prune."
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  # What the run reads, each checked plainly before anything is asked: a die in $(...) ends only that.
+  local key
+  for key in "${BACKUP_RETENTION_KEYS[@]}"; do
+    recorded_retention "$key" >/dev/null
+    answers["$key"]="$(recorded_retention "$key")"
+  done
+  recovery_attended ||
+    die "pruning is attended: it asks for the recovery key R from record 1, which is never kept on this host. Run it at a terminal; nothing was pruned."
+  [[ "$-" != *x* ]] ||
+    die "pruning never runs with shell tracing on (it would write R to its trace); run it again without it. Nothing was pruned."
+  [[ "$(check_backup_transport)" == encrypted ]] ||
+    die "the backup share is not mounted with encryption required; nothing was pruned."
+  require_local_docker "A backup share" - "$(backup_mount_point)"
+  repository="$(backup_data_repository_directory)"
+  [[ -d "$repository" && ! -L "$repository" && -f "$repository/config" ]] ||
+    die "the data repository is not on the share where it was made (ekklesia-backups$(backup_repository_path data)); nothing was pruned."
+  ensure_directory 700 root:root "$(backup_prune_root)"
+  rm -rf -- "$(backup_prune_root)/work"
+  ensure_directory 700 root:root "$(backup_prune_root)/work"
+  ensure_directory 700 root:root "$(backup_prune_root)/work/cache"
+  ensure_directory 700 root:root "$(backup_prune_root)/work/tmp"
+  exec {recovery_terminal}>"$recovery_terminal_path"
+  # In a subshell of its own, run plainly with errexit on inside it, so whatever stops it, its work
+  # directory is removed; R never leaves its variables, and only ever reaches restic's standard input.
+  set +e
+  (
+    set -e
+    prune_now
+  )
+  status=$?
+  set -e
+  exec {recovery_terminal}>&-
+  rm -rf -- "$(backup_prune_root)/work"
+  ((status == 0)) || exit 1
+}
+
+# prune_now: inside command_maintenance_prune's subshell, errexit on.
+prune_now() {
+  local value listed current locks snapshots listing lines judged id run kind part plan reason answer encoded
+  local -A ids=() incomplete_why=()
+  local -a foreign=() complete=() incomplete=() kept=() remove=() forget=()
+  value="$(recovery_typed "$(recovery_ask "Type R, the data repository's recovery key, from record 1 (its groups of five, hyphens optional): ")")"
+  recovery_clear
+  listed="$(prune_restic "$value" key list --json 2>/dev/null)" ||
+    die "R does not open the data repository on the share; nothing was pruned. Check it against record 1."
+  current="$(printf '%s' "$listed" | tr '{' '\n' | sed -n 's/^"current":true,"id":"\([0-9a-f]\{64\}\)".*/\1/p')"
+  [[ -n "$current" && "$current" == "$(recorded_recovery data-key)" ]] ||
+    die "the key typed opens the data repository, but it is not R as this installation recorded it; nothing was pruned."
+  # Stale locks only, never a live one (review of #146): the instance's lock covers this host alone,
+  # and a restore may be reading the repository from another computer. While a lock remains, nothing
+  # is removed; one taken after this, restic's own exclusive lock refuses at `forget`.
+  prune_restic "$value" unlock >/dev/null 2>&1 ||
+    die "restic could not clear the data repository's stale locks; nothing was pruned."
+  locks="$(prune_restic "$value" list locks 2>/dev/null)" ||
+    die "the data repository's locks could not be listed; nothing was pruned."
+  [[ -z "$locks" ]] ||
+    die "the data repository is locked by another restic (a restore or a check, perhaps from another computer), or by one stopped less than 30 minutes ago; nothing was pruned. Run the prune again once it has finished."
+  # The listing and each manifest go to backup_runs as restic wrote them, byte for byte (base64), and
+  # are decoded and checked whole there (review of #146): one JSON array of this computer's whole
+  # snapshots, each run's tags as a backup writes them.
+  listing="listing $(prune_restic "$value" snapshots --json --host "$(backup_computer)" 2>/dev/null | base64 -w 0)" ||
+    die "the data repository's snapshots could not be listed; nothing was pruned."
+  lines="$(printf '%s\n' "$listing" | backup_runs snapshots "$(backup_computer)")" ||
+    die "the data repository's snapshots could not be read whole; nothing was pruned."
+  snapshots="$listing"
+  # A run counts as complete only by its manifest (ADR 0102 §11), read for every run that has one,
+  # newest first. One that cannot be read stops the prune: what it would say is not known.
+  while read -r id run kind part; do
+    [[ -n "$id" ]] || continue
+    if [[ "$id" == read ]]; then
+      # `read <run> <its manifest snapshot>`
+      encoded="$(prune_restic "$value" dump "$kind" /manifest.json 2>/dev/null | base64 -w 0)" ||
+        die "the manifest of run ${run} could not be read; nothing was pruned."
+      snapshots+=$'\n'"manifest ${run} ${encoded}"
+    elif [[ "$run" == - ]]; then
+      foreign+=("$id")
+    else
+      ids[$run]+=" ${id}"
+    fi
+  done <<<"$lines"
+  judged="$(printf '%s\n' "$snapshots" | backup_runs judge "$(backup_computer)")" ||
+    die "the data repository's runs could not be judged whole; nothing was pruned."
+  while read -r answer run reason; do
+    [[ -n "$answer" ]] || continue
+    [[ -n "${ids[$run]+set}" ]] || die "the data repository's runs could not be judged whole; nothing was pruned."
+    case "$answer" in
+    complete) complete+=("${run} ${reason}") ;;
+    incomplete)
+      incomplete+=("$run")
+      incomplete_why[$run]="$reason"
+      ;;
+    *) die "the data repository's runs could not be judged whole; nothing was pruned." ;;
+    esac
+  done <<<"$judged"
+  ((${#complete[@]} + ${#incomplete[@]} == ${#ids[@]})) ||
+    die "the data repository's runs could not be judged whole; nothing was pruned."
+  # A prune never leaves the repository with nothing to restore from.
+  ((${#complete[@]} > 0 || ${#incomplete[@]} == 0)) ||
+    die "no run in the data repository is complete, so it holds nothing to restore from; nothing was pruned. Run a backup first."
+  plan=""
+  if ((${#complete[@]} > 0)); then
+    plan="$(printf '%s\n' "${complete[@]}" | retention_plan "${answers[BACKUP_KEEP_DAILY]}" "${answers[BACKUP_KEEP_WEEKLY]}" \
+      "${answers[BACKUP_KEEP_MONTHLY]}" "${answers[BACKUP_KEEP_UPGRADE_DAYS]}" "$(date +%s)")" ||
+      die "the retention plan could not be made; nothing was pruned."
+  fi
+  while read -r answer run reason; do
+    case "$answer" in
+    keep) kept+=("${run}  ${reason}") ;;
+    remove) remove+=("$run") ;;
+    esac
+  done <<<"$plan"
+  if ((${#incomplete[@]} > 0)); then
+    mapfile -t incomplete < <(printf '%s\n' "${incomplete[@]}" | sort -r)
+  fi
+  say "Retention, by this host's local calendar: the newest complete run of each of the latest ${answers[BACKUP_KEEP_DAILY]} days, ${answers[BACKUP_KEEP_WEEKLY]} weeks and ${answers[BACKUP_KEEP_MONTHLY]} months that have one, and every upgrade's restore point for ${answers[BACKUP_KEEP_UPGRADE_DAYS]} days."
+  say "  keeps     ${#kept[@]} complete run(s)"
+  for run in "${kept[@]}"; do say "            ${run}"; done
+  say "  removes   ${#remove[@]} older complete run(s)"
+  for run in "${remove[@]}"; do say "            ${run}"; done
+  say "  removes   ${#incomplete[@]} incomplete run(s), which are never a restore source"
+  for run in "${incomplete[@]}"; do say "            ${run}  (${incomplete_why[$run]})"; done
+  if ((${#foreign[@]} > 0)); then
+    say "  leaves    ${#foreign[@]} snapshot(s) of this computer that belong to no run, as they are"
+  fi
+  answer="$(recovery_ask "To remove them and prune the data repository, type the instance's name (${instance}); anything else stops: ")"
+  [[ "$answer" == "$instance" ]] || die "not confirmed; nothing was removed."
+  for run in "${remove[@]}" "${incomplete[@]}"; do
+    # shellcheck disable=SC2206
+    forget+=(${ids[$run]})
+  done
+  if ((${#forget[@]} > 0)); then
+    say "Removing $((${#remove[@]} + ${#incomplete[@]})) run(s), ${#forget[@]} snapshot(s)."
+    prune_restic "$value" forget "${forget[@]}" >/dev/null 2>&1 ||
+      die "restic could not remove the runs' snapshots; run the prune again."
+  fi
+  say "Pruning the data no snapshot uses any more (a failed run's uploads too)."
+  prune_restic "$value" prune >/dev/null 2>&1 ||
+    die "restic's prune did not complete; run the prune again."
+  say "Checking the data repository."
+  prune_restic "$value" check >/dev/null 2>&1 ||
+    die "restic check found the data repository damaged after the prune."
+  value=""
+  printf 'pruned=%s\nkept=%s\nremoved=%s\nincomplete=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${#kept[@]}" \
+    "${#remove[@]}" "${#incomplete[@]}" | write_file "$(backup_prune_status_file)" 600 root:root
+  say "Pruned: ${#kept[@]} complete run(s) kept, ${#remove[@]} older and ${#incomplete[@]} incomplete removed, and the data repository checked."
+}
+
 # --- Step: doctor --------------------------------------------------------------------------------
 # Always run: Doctor is how every earlier step is verified once more.
 
@@ -12416,7 +12763,7 @@ main() {
     ;;
   backup) ;;
   maintenance)
-    [[ "${1-}" == certificates || "${1-}" == due ]] || usage
+    [[ "${1-}" == certificates || "${1-}" == due || "${1-}" == prune ]] || usage
     subject="$1"
     shift
     ;;

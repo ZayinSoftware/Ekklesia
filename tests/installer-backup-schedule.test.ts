@@ -158,7 +158,7 @@ describe("the schedule's answers", () => {
     const first = await installation.run(STEP);
     expect(first.code, first.output).toBe(0);
     expect(await installation.read("etc/backup/schedule")).toBe(
-      "time=02:30\nwarn-hours=26\ncheck=sun 04:30\n",
+      "time=02:30\nwarn-hours=26\ncheck=sun 04:30\nkeep-daily=14\nkeep-weekly=8\nkeep-monthly=12\nkeep-upgrade-days=365\n",
     );
     expect(await installation.mode("etc/backup/schedule")).toBe("600");
     const again = await installation.run(
@@ -211,8 +211,30 @@ describe("the schedule's answers", () => {
     });
     expect(changed.code, changed.output).toBe(0);
     expect(await installation.read("etc/backup/schedule")).toBe(
-      "time=23:15\nwarn-hours=50\ncheck=sun 04:30\n",
+      "time=23:15\nwarn-hours=50\ncheck=sun 04:30\nkeep-daily=14\nkeep-weekly=8\nkeep-monthly=12\nkeep-upgrade-days=365\n",
     );
+  });
+
+  it("records the retention the attended prune applies (B4: 14 days, 8 weeks, 12 months, upgrade points a year), changeable", async () => {
+    const installation = await scheduled();
+    const changed = await installation.run(STEP, {
+      answers: {
+        BACKUP_SHARE: "//nas.example.org/backups",
+        BACKUP_KEEP_DAILY: "30",
+        BACKUP_KEEP_WEEKLY: "0",
+        BACKUP_KEEP_MONTHLY: "240",
+        BACKUP_KEEP_UPGRADE_DAYS: "0",
+      },
+    });
+    expect(changed.code, changed.output).toBe(0);
+    expect(await installation.read("etc/backup/schedule")).toBe(
+      "time=02:30\nwarn-hours=26\ncheck=sun 04:30\nkeep-daily=30\nkeep-weekly=0\nkeep-monthly=240\nkeep-upgrade-days=0\n",
+    );
+    // A later run without them keeps them.
+    const again = await installation.run(
+      `${STEP}\nprintf '%s %s' "\${answers[BACKUP_KEEP_DAILY]}" "\${answers[BACKUP_KEEP_MONTHLY]}"`,
+    );
+    expect(again.output).toContain("30 240");
   });
 
   it("refuses a time or a limit that is not one, and either without a share", async () => {
@@ -235,6 +257,16 @@ describe("the schedule's answers", () => {
         "200",
         "BACKUP_WARN_HOURS must be a whole number of hours from 25 to 168",
       ],
+      // The newest run is always kept: at least one day.
+      ["BACKUP_KEEP_DAILY", "0", "BACKUP_KEEP_DAILY must be a whole number from 1 to 400"],
+      ["BACKUP_KEEP_DAILY", "014", "BACKUP_KEEP_DAILY must be a whole number from 1 to 400"],
+      ["BACKUP_KEEP_WEEKLY", "521", "BACKUP_KEEP_WEEKLY must be a whole number from 0 to 520"],
+      ["BACKUP_KEEP_MONTHLY", "-1", "BACKUP_KEEP_MONTHLY must be a whole number from 0 to 240"],
+      [
+        "BACKUP_KEEP_UPGRADE_DAYS",
+        "1 year",
+        "BACKUP_KEEP_UPGRADE_DAYS must be a whole number of days from 0 to 3650",
+      ],
     ] as const) {
       const installation = await scheduled();
       const result = await installation.run(STEP, {
@@ -250,6 +282,11 @@ describe("the schedule's answers", () => {
     });
     expect(refused.code).not.toBe(0);
     expect(refused.output).toContain("BACKUP_TIME is only for a backup share.");
+    const keep = await later.run("resolve_backup_answers", {
+      answers: { BACKUP_SHARE: "later", BACKUP_KEEP_DAILY: "7" },
+    });
+    expect(keep.code).not.toBe(0);
+    expect(keep.output).toContain("BACKUP_KEEP_DAILY is only for a backup share.");
   });
 });
 

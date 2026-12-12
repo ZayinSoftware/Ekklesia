@@ -395,6 +395,10 @@ secret.
 | `BACKUP_TIME` | With a share: when the nightly backup runs, `HH:MM` in 24 hours, in this host's local time ([The nightly backup](#the-nightly-backup)). Recorded; a later install run may change it | `02:30` |
 | `BACKUP_CHECK` | With a share: when the weekly restore check runs, a day (`mon` to `sun`) and `HH:MM`, in this host's local time ([The weekly restore check](#the-weekly-restore-check)). Recorded; a later install run may change it | `sun 04:30` |
 | `BACKUP_WARN_HOURS` | With a share: how old, in hours, the last successful backup may be before Doctor's `backup.recent` warns, 25 to 168. Recorded; a later install run may change it | `26` |
+| `BACKUP_KEEP_DAILY` | With a share: for how many of the latest days with a backup an attended prune keeps the newest run, 1 to 400, in this host's local calendar ([Pruning](#pruning)). Recorded; a later install run may change it | `14` |
+| `BACKUP_KEEP_WEEKLY` | With a share: the same for the latest weeks (ISO weeks, Monday to Sunday), 0 to 520 | `8` |
+| `BACKUP_KEEP_MONTHLY` | With a share: the same for the latest months, 0 to 240 | `12` |
+| `BACKUP_KEEP_UPGRADE_DAYS` | With a share: for how many days an attended prune keeps every upgrade's restore point, whatever else it removes, 0 to 3650 | `365` |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -422,7 +426,7 @@ secret.
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
-| `backup-schedule` | With a share: the nightly backup's systemd timer and service, written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS` and `BACKUP_CHECK` recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
+| `backup-schedule` | With a share: the nightly backup's systemd timer and service, written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
@@ -1031,6 +1035,56 @@ scheduled. Before the first is due, it says by when. **A failed check never stop
 ```sh
 sudo deploy/ekklesia-install backup --check --instance main     # a restore check now
 ```
+
+#### Pruning
+
+Nothing is ever removed from the backups on a schedule. The backup service is append-only for every
+key the host keeps, and nothing on this host holds a credential that deletes: what is removed is
+removed by **an operator at a terminal, with the recovery key R** from record 1
+([Recovery keys and records](#recovery-keys-and-records); ADR 0102 §11). Run it every month or two,
+or when the share fills:
+
+```sh
+sudo deploy/ekklesia-install maintenance prune --instance main
+```
+
+1. **R, typed** from record 1, is checked first: it must open the data repository and be the key
+   this installation recorded as R. The screen is cleared once it is typed. It reaches restic on its
+   standard input alone, never an argument, a file, or the output, and the command refuses to run
+   with shell tracing on.
+2. **restic works on the data repository directly,** on the encrypted share, never through the
+   append-only backup service, in a container with no network at all. Only the data repository is
+   ever given to it: the anchors and keys repositories are **never pruned**. Its cache and temporary
+   files (encrypted) are in `<STATE_ROOT>/<instance>/backup-prune/`, removed when it ends, whatever
+   its result.
+3. **The plan, by whole runs,** never single snapshots. A run is complete only when its manifest
+   reads back exactly as the backup wrote it, every field checked, names the run, and names a
+   database and a files snapshot that are the run's own snapshots of those parts (ADR 0102 §11), so
+   a newer run that is not complete never takes a run's place. The list of snapshots and each
+   manifest are decoded and checked whole, in the installation's own image with no network. A run
+   from before backups tagged their kind is read as the online run it was, by its own manifest. A
+   manifest that cannot be read, a list of snapshots that is not whole, or a repository with no
+   complete run at all stops the prune before anything is removed. It keeps the newest complete run
+   of each of the latest
+   `BACKUP_KEEP_DAILY` days (`14`), `BACKUP_KEEP_WEEKLY` weeks (`8`) and `BACKUP_KEEP_MONTHLY` months
+   (`12`) that have one, by this host's local calendar, as restic's own `--keep-daily` and the rest
+   choose; and every upgrade's restore point younger than `BACKUP_KEEP_UPGRADE_DAYS` (`365`). The
+   newest complete run is always kept. Every other complete run is removed, and so is every
+   incomplete run (one that failed part-way, or whose manifest does not match it), which is never a
+   restore source; the plan says why each is incomplete. A snapshot of this
+   computer that belongs to no run is left as it is; another computer's are never listed.
+4. **Nothing is removed until you type the instance's name.** The plan is shown first: what is kept
+   and why, and what is removed.
+5. **restic removes those runs' snapshots, prunes the data no snapshot uses any more** (a failed
+   run's uploads too), **and checks the repository.**
+
+It takes the instance's lock, so no backup, restore check or tick runs meanwhile. The result goes to
+`<STATE_ROOT>/<instance>/backup-prune-status`, and `status` shows the retention and the last prune.
+A prune interrupted part-way leaves the repository whole: run it again. It first removes the locks
+restic finds stale in the repository: one an interrupted run left becomes stale 30 minutes after it
+was last refreshed. A live lock is never removed, since another computer may be restoring from the
+repository: while one remains, the prune stops and removes nothing. Run it again once that work has
+finished.
 
 #### Internal certificates
 
@@ -2273,7 +2327,8 @@ protections ([The backup destination](#the-backup-destination); ADR 0102 §11, A
 the backup service and makes its repositories there ([The backup service](#the-backup-service)),
 and, at a terminal, their recovery keys and records ([Recovery keys and records](#recovery-keys-and-records)).
 Backups then run nightly ([The nightly backup](#the-nightly-backup)), and each week the newest is
-restored into a disposable PostgreSQL ([The weekly restore check](#the-weekly-restore-check)).
+restored into a disposable PostgreSQL ([The weekly restore check](#the-weekly-restore-check)). Old
+runs are removed only by an operator at a terminal ([Pruning](#pruning)).
 Restoring an installation comes with ADR 0102's slice S8. Until then, take a quiesced backup before
 each upgrade ([A quiesced backup](#a-quiesced-backup)); restoring its database by hand follows the
 order below.
