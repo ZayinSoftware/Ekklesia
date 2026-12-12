@@ -135,9 +135,9 @@ async function staged(
   );
 }
 
-// The run's CA and server certificates, whole unless the CA says otherwise; init-tls.sh's checks are
-// the host test's.
-const TRUST = `verify_tls_material() { [[ -f "$etc_directory/tls/ca.crt" && -f "$etc_directory/tls/postgres.key" ]] && ! grep -q DAMAGED "$etc_directory/tls/ca.crt"; }`;
+// The run's CA and server certificates, whole unless the CA says otherwise. What restore_trust_whole
+// asks of them is the next test's; the real certificates are the host test's.
+const TRUST = `restore_trust_whole() { [[ -f "$etc_directory/tls/ca.crt" && -f "$etc_directory/tls/postgres.key" ]] && ! grep -q DAMAGED "$etc_directory/tls/ca.crt"; }`;
 
 describe("restore: the run's configuration (step 1)", () => {
   it("restores the credentials and trust, sets only what this host decides, and voids the old storage's verifications", async () => {
@@ -223,6 +223,58 @@ describe("restore: the run's configuration (step 1)", () => {
     );
     expect(await installation.exists("new/etc/restored/tls/ca.crt")).toBe(false);
     expect(await installation.exists("new/etc/restored/env")).toBe(false);
+  });
+
+  it("takes the run's trust as whole only when a CA in it signed both certificates, each with its own key, owned for its service", async () => {
+    // server-certificate.sh's answers (its own tests are installer-certificates.test.ts), stubbed: a
+    // certificate only due on this host is renewed from the run's CA; anything else is not whole.
+    const installation = await Installation.create();
+    const result = await installation.run(
+      [
+        TARGET,
+        'mkdir -p "$etc_directory/tls"; : >"$etc_directory/tls/ca.crt"',
+        'damaged_material() { printf "%s" "${DAMAGED-}"; }',
+        'leaf_check() { local v="LEAF_${1//-/_}"; printf "%s - -\\n" "${!v-valid ok}"; }',
+        'stat() { case "${*: -1}" in *postgres.key) echo "${POSTGRES_OWNER:-70 600}" ;; *object-storage.key) echo "${STORAGE_OWNER:-1000 600}" ;; *) command stat "$@" ;; esac; }',
+        'judge() { if (eval "$1"; restore_trust_whole); then echo "whole: $1"; else echo "not whole: $1"; fi; }',
+        "judge :",
+        ...["names", "expired", "last-third", "beyond-authority", "issuer"].map(
+          (reason) => `judge "LEAF_object_storage='due ${reason}'"`,
+        ),
+        `judge "LEAF_postgres='due names'; LEAF_object_storage='due expired'"`,
+        ...[
+          "due untrusted",
+          "due key-mismatch",
+          "damaged missing-key",
+          "damaged unreadable-certificate",
+          "",
+        ].map((answer) => `judge "LEAF_postgres='${answer}'"`),
+        `judge "DAMAGED='the installation CA is damaged'"`,
+        `judge "POSTGRES_OWNER='0 600'"`,
+        `judge "STORAGE_OWNER='1000 644'"`,
+        'judge "rm -- \\"\\$etc_directory/tls/ca.crt\\""',
+      ].join("\n"),
+      { answers: HOST_ANSWERS },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output.trim().split("\n")).toEqual([
+      "whole: :",
+      "whole: LEAF_object_storage='due names'",
+      "whole: LEAF_object_storage='due expired'",
+      "whole: LEAF_object_storage='due last-third'",
+      "whole: LEAF_object_storage='due beyond-authority'",
+      "whole: LEAF_object_storage='due issuer'",
+      "whole: LEAF_postgres='due names'; LEAF_object_storage='due expired'",
+      "not whole: LEAF_postgres='due untrusted'",
+      "not whole: LEAF_postgres='due key-mismatch'",
+      "not whole: LEAF_postgres='damaged missing-key'",
+      "not whole: LEAF_postgres='damaged unreadable-certificate'",
+      "not whole: LEAF_postgres=''",
+      "not whole: DAMAGED='the installation CA is damaged'",
+      "not whole: POSTGRES_OWNER='0 600'",
+      "not whole: STORAGE_OWNER='1000 644'",
+      'not whole: rm -- "$etc_directory/tls/ca.crt"',
+    ]);
   });
 
   it("copies module storage again when an interrupted step left part of it", async () => {

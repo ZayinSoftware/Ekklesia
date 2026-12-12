@@ -13153,6 +13153,28 @@ act_restore_directories() {
   [[ -f "$(restore_record_file)" ]] || write_restore_record in-progress
 }
 
+# restore_trust_whole: the run's installation CA and server certificates, as restored, belong together
+# (D6): the CA's certificate reads and its key, where there is one, is its own (damaged_material); each
+# server certificate's key is there and its own, and a CA in ca.crt signed it (the one in use, or the one a
+# rotation the run was taken during replaces); and each key is owned as its service reads it. A
+# certificate that is only due (its names on this host, its age) is renewed by the tls step from the run's
+# own CA; the trust itself is never made again, so a key that is not its certificate's, or a certificate
+# no CA in ca.crt signed, stops the restore as missing material does.
+restore_trust_whole() {
+  local name state reason
+  [[ -f "$(tls_directory)/ca.crt" && -z "$(damaged_material)" ]] || return 1
+  for name in postgres object-storage; do
+    state="" reason=""
+    read -r state reason _ <<<"$(leaf_check "$name")" || true
+    case "${state}:${reason}" in
+    valid:ok | due:issuer | due:names | due:expired | due:last-third | due:beyond-authority) ;;
+    *) return 1 ;;
+    esac
+  done
+  [[ "$(stat -c '%u %a' -- "$(tls_directory)/postgres.key" 2>/dev/null)" == "70 600" ]] &&
+    [[ "$(stat -c '%u %a' -- "$(tls_directory)/object-storage.key" 2>/dev/null)" == "1000 600" ]]
+}
+
 # --- Step: restore-configuration (§15 step 1) ---
 
 inputs_restore_configuration() { printf '%s %s' "${restore_chosen[run]}" "${restore_chosen[files]}" | digest_of; }
@@ -13166,7 +13188,7 @@ act_restore_configuration() {
   cp -a -- "$etc/tls" "$etc_directory/tls"
   chown root:root -- "$etc_directory/tls"
   chmod 700 -- "$etc_directory/tls"
-  verify_tls_material || {
+  restore_trust_whole || {
     rm -rf -- "${etc_directory:?}/tls"
     install -d -m 700 -o root -g root -- "$etc_directory/tls"
     die "run ${restore_chosen[run]}'s installation CA and server certificates are not whole (a key is missing, or the CA does not verify them). Trust is never made again silently: regenerating it is a later slice's explicit option. Nothing more was restored."
@@ -13223,7 +13245,7 @@ act_restore_configuration() {
 
 verify_restore_configuration() {
   local name
-  verify_tls_material && [[ "$(stat -c '%U %a' -- "$etc_directory/env" 2>/dev/null)" == "root 700" ]] || return 1
+  restore_trust_whole && [[ "$(stat -c '%U %a' -- "$etc_directory/env" 2>/dev/null)" == "root 700" ]] || return 1
   for name in "${ENV_FILES[@]}"; do
     [[ -f "$etc_directory/env/${name}.env" ]] || return 1
   done
