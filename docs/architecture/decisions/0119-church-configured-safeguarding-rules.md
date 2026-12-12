@@ -3,8 +3,11 @@
 - Status: **Accepted** (2026-12-11). The maintainer chose this direction on 2026-12-11: safeguarding
   rules are safe defaults that a church may change, and lowering one takes two people. On review of
   DESIGN §20A (pull request #202) he chose to let a church lower the two-adult rule too, through this
-  ADR, and confirmed the details §20A had proposed, including the approver exclusion in §2. It takes
-  effect with his approval of that pull request, which carries it.
+  ADR, and confirmed the details §20A had proposed, including the approver exclusion in §2. On a
+  further review he made four more protections fixed rather than settings: Accounts bound to the
+  real people they claim to be, a minor's own activation of their messaging, no product feature that
+  lets a guardian act as the child, and recorded contact restrictions (§4). It takes effect with his
+  approval of that pull request, which carries it.
 - Date: 2026-12-11
 - Amends:
   - [0078](0078-protected-content-and-emergency-access.md) §6: the rules a module must enforce for
@@ -39,16 +42,22 @@ The independent review of pull request #202 pointed out that DESIGN §20A made t
 church setting while 0078 §6 still required it. The maintainer chose to keep it configurable and to
 record that here, rather than leave the product design and the ADR in conflict.
 
+A further review showed two gaps underneath. The counts these rules rely on, two adults and two
+people, mean something only if each Account belongs to a real, distinct person, and guardian consent
+does not establish that: a stranger can claim to be a child, and a parent can operate their child's
+Account. A recorded family relationship is also not permission to contact a child. The maintainer
+made the protections for both fixed rather than settings (§4).
+
 ## Decision
 
 ### 1. Safeguarding rules are church settings with protective defaults
 
-The safeguarding rules DESIGN §20A describes are settings. Examples are the two-adult rule for
+The safeguarding rules DESIGN §20A describes are settings, apart from what §4 lists. Examples are the two-adult rule for
 conversations with minors, the age thresholds, guardian consent for minor accounts, and who may check
 a child out. Each starts at its protective value.
 
 One setting is the church's ordinary choice rather than a protection: whether minors may message each
-other, with no adult in the conversation (DESIGN §20A.5). It starts on, and one person with the
+other, with no adult in the conversation (DESIGN §20A.6). It starts on, and one person with the
 authority to manage safeguarding settings changes it either way. It is still audited and on the
 timeline (§3).
 
@@ -71,8 +80,9 @@ it. The contract for that declaration is left to the implementation, through Cor
   different person approves it before it takes effect. The approval is bound to that change, fresh,
   time-limited, and verified again when the change is applied. The approver is never the
   requester's spouse or a member of the requester's household, so that one household, or one person
-  holding a family member's phone, cannot act as both people. Who else may approve is for task 21a's
-  ADR to decide.
+  holding a family member's phone, cannot act as both people. Both are verified, different people:
+  an unverified Account, or a second Account of the same person, never counts as the second person
+  (DESIGN §20A.3). Who else may approve is for task 21a's ADR to decide.
 - **Until that two-person authorization exists, nothing can be lowered.** Every setting stays at its
   default. Nothing in this ADR allows one person to lower a protection in the meantime.
 - **Raising a protection** takes one person with that authority, and takes effect at once.
@@ -95,7 +105,7 @@ it. The contract for that declaration is left to the implementation, through Cor
   safeguarding team and its governance keyholders.
 - Settings → Safeguarding shows every change on a timeline: what changed, who requested it, who
   approved it, and when. Restoring a protection never removes the record that it was lowered.
-- The church's privacy policy describes its settings as they currently are (DESIGN §20A.10).
+- The church's privacy policy describes its settings as they currently are (DESIGN §20A.11).
 
 ### 4. What is not a setting
 
@@ -107,9 +117,16 @@ No church setting reaches:
 - **0078's access rules for safeguarding content**, including no emergency access, the recorded
   purpose, and the bounds on requested access;
 - **the security audit** (0080);
-- **Parent Call never appearing on an output that feeds the livestream** (DESIGN locked decision 83).
+- **Parent Call never appearing on an output that feeds the livestream** (DESIGN locked decision 83);
+- **the binding of Accounts to the real people they claim to be** (DESIGN §20A.3): a church chooses
+  its own verification procedure, but no setting makes an unverified Account verified, counts one
+  person twice, starts a minor's messaging without the minor activating it in person, or gives a
+  guardian a product feature that lets them act as the child;
+- **an active contact restriction** that staff recorded (DESIGN §20A.4), which no setting, role,
+  membership, or guardian authority overrides.
 
-Changing any of these needs its own decision.
+A configuration choice never manufactures a verified identity or sets aside an individual's active
+contact restriction. Changing any of these needs its own decision.
 
 ## Consequences
 
@@ -117,8 +134,9 @@ Changing any of these needs its own decision.
   every change and who made it.
 - One person cannot lower a protection alone, even the lead of the safeguarding team or an
   administrator. Two people acting together can, visibly and on the record, as 0078 §5a accepts for
-  its own two-person routes. One person holding two Accounts defeats any count of people; that is an
-  identity problem, and the announcements and timeline exist to make it visible.
+  its own two-person routes. The count is of verified, different people, not Accounts (DESIGN
+  §20A.3), so a second Account of the same person never counts. No software can prove who is holding
+  a device, so the announcements and the timeline still exist to make misuse visible.
 - A church that lowers a rule is responsible for that choice. Ekklesia makes no legal determination.
 - Implementation depends on Governance & Recovery's two-person authorization. Until then the
   defaults are fixed in practice, which is the safe state.
