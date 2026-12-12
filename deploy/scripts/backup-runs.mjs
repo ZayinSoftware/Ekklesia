@@ -180,7 +180,14 @@ export function judgeManifest(bytes, run, parts) {
 /** Format 1, every field the backup writes and no other, each as it writes it. */
 function validManifest(manifest) {
   const head = ["format", "run", "kind", "installation", "instance"];
-  const audit = manifest.kind === "online" ? [] : ["auditCheckpoints", "anchors"];
+  // A quiesced run's manifest names its anchors since S7; one written before (#143) does not.
+  const anchored = manifest.kind !== "online" && Object.hasOwn(manifest, "anchors");
+  const audit =
+    manifest.kind === "online"
+      ? []
+      : anchored
+        ? ["auditCheckpoints", "anchors"]
+        : ["auditCheckpoints"];
   const tail = ["composition", "startedAt", "completedAt", "parts"];
   if (!hasKeys(manifest, [...head, ...audit, ...tail])) return false;
   const { composition, parts } = manifest;
@@ -205,7 +212,7 @@ function validManifest(manifest) {
   }
   // The anchors' snapshot that holds that checkpoint file, and its newest checkpoint (S7).
   if (
-    audit.length > 0 &&
+    anchored &&
     manifest.anchors !== null &&
     !(
       hasKeys(manifest.anchors, ["through", "snapshot"]) &&

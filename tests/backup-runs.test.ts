@@ -274,6 +274,12 @@ describe("backup-runs.mjs", () => {
     for (const [composition, settings, kind] of cases) {
       const bytes = await written(composition, settings);
       expect(judgeManifest(bytes, RUN, PARTS), `${settings}: ${bytes}`).toEqual({ kind });
+      // What #143's backup wrote for a quiesced run, before S7 named its anchors, is complete too.
+      if (kind === "quiesced") {
+        const before = bytes.replace(/"anchors":(null|\{[^}]*\}),/u, "");
+        expect(before).not.toBe(bytes);
+        expect(judgeManifest(before, RUN, PARTS)).toEqual({ kind });
+      }
       // Another run's, or one naming snapshots that are not this run's, is not complete.
       expect(judgeManifest(bytes, OTHER_RUN, PARTS)).toEqual({
         why: "its manifest names another run",

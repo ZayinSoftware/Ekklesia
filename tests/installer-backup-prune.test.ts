@@ -446,6 +446,13 @@ describe("maintenance prune", () => {
         damaged,
       ],
       [
+        "a quiesced run's anchors in another place",
+        manifestJson(newest, "quiesced")
+          .replace(`"anchors":{"through":"42","snapshot":"${HEX("a")}"},`, "")
+          .replace('"parts":[', `"anchors":{"through":"42","snapshot":"${HEX("a")}"},"parts":[`),
+        damaged,
+      ],
+      [
         "a quiesced run's anchors not as the backup writes them",
         manifestJson(newest, "quiesced").replace('"through":"42"', '"through":42'),
         damaged,
