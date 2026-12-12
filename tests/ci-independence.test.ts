@@ -5,14 +5,16 @@ import { parse } from "yaml";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
- * CI starts every job at once, `verify` among them. `verify` used to run first and alone (issue #180
- * of the previous tracker): every job then shared one self-hosted machine, and while `verify`'s unit
- * suites ran beside the image builds and browser smokes its CPUs saturated and correct tests timed
- * out. Each job now has a GitHub-hosted runner of its own, a fresh virtual machine, and waiting for
- * `verify` only added its 7 to 12 minutes to every run. The jobs are independent of each other, so
- * this holds every dependency to the genuine ones (a job that consumes another's artifact, and the
- * required check that judges the installer suite's parts), every job that consumes something to the
- * job that produces it, every job to a hosted runner, and the whole graph free of cycles.
+ * CI starts every job at once, `verify` among them, as soon as `commit-under-test` has stated the
+ * commit under test, seconds after the run starts (ADR 0120). `verify` used to run first and alone
+ * (issue #180 of the previous tracker): every job then shared one self-hosted machine, and while
+ * `verify`'s unit suites ran beside the image builds and browser smokes its CPUs saturated and correct
+ * tests timed out. Each job now has a GitHub-hosted runner of its own, a fresh virtual machine, and
+ * waiting for `verify` only added its 7 to 12 minutes to every run. The jobs are independent of each
+ * other, so this holds every dependency to the genuine ones (the verdict every job takes, a job that
+ * consumes another's artifact, and the required check that judges the installer suite's parts), every
+ * job that consumes something to the job that produces it, every job to a hosted runner, and the
+ * whole graph free of cycles.
  */
 
 interface Step {
@@ -51,8 +53,10 @@ function ancestorsOf(
 }
 
 describe("CI starts every job at once", () => {
-  it("starts verify at once: it waits for nothing", async () => {
-    expect(needsOf((await jobs()).verify as Job)).toEqual([]);
+  it("starts verify at once: it waits only for commit-under-test, which waits for nothing", async () => {
+    const all = await jobs();
+    expect(needsOf(all.verify as Job)).toEqual(["commit-under-test"]);
+    expect(needsOf(all["commit-under-test"] as Job)).toEqual([]);
   });
 
   it("makes no job wait for verify, directly or through another job", async () => {
@@ -80,14 +84,28 @@ describe("CI starts every job at once", () => {
     }
   });
 
-  it("keeps every dependency genuine: an artifact consumer, and the installer's judge", async () => {
+  it("keeps every dependency genuine: the verdict, an artifact consumer, and the installer's judge", async () => {
     const dependencies = Object.fromEntries(
       Object.entries(await jobs())
         .map(([id, job]) => [id, needsOf(job)] as const)
         .filter(([, parents]) => parents.length > 0),
     );
+    const verdictOnly = [
+      "verify",
+      "deploy-smoke-split",
+      "installer-part",
+      "release-automation",
+      "migration-smoke",
+      "package-release",
+      "deploy-smoke",
+      "infrastructure-smoke",
+      "image-build",
+      "storage-encryption",
+    ];
     expect(dependencies).toEqual({
-      "package-publication": ["package-release"],
+      ...Object.fromEntries(verdictOnly.map((id) => [id, ["commit-under-test"]])),
+      "package-publication": ["commit-under-test", "package-release"],
+      // It takes the verdict through the parts it judges.
       installer: ["installer-part"],
     });
   });

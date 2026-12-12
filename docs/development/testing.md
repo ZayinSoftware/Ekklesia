@@ -349,6 +349,18 @@ before the first install, naming the same mirror. The installer itself is unchan
 workstation, the builders pull from Docker Hub. `tests/ci-docker-hub-mirror.test.ts` holds every Docker
 job to the step.
 
+**The merge queue reuses a pull request run that passed on the same files** (ADR 0120). Every CI run
+starts with `commit-under-test`, which leaves a notice naming the commit the run checks out: for a
+pull request that is GitHub's test merge, not the pull request's head. In a merge queue run the same
+job runs `scripts/ci-already-passed.ts`, which reuses the newest pull request run of `ci.yml` on the
+pull request's head when every job of it passed and the commit it names has the queue commit's tree.
+Every other job then runs one step that names that run, and reports success under its own name;
+otherwise, or when anything cannot be read, every job runs in full. A pull request's run and `main`'s
+push run always run everything. `tests/ci-already-passed.test.ts` holds the workflow to that wiring
+(every step guarded, no job skipped, `installer` still `always()`) and proves the decision against a
+stubbed GitHub, every way it must decline included. To see what a queue run decided, open its
+`commit-under-test` job: its notice says which run it reused, or why it ran everything.
+
 **Database roles (ADR 0084, phase P1a).** Each scenario's database is provisioned exactly as an
 installation is, with the SQL `pnpm database:provision` emits: migrations run as its owner role and
 everything else as its runtime role, which is neither a superuser nor an owner. The disposable

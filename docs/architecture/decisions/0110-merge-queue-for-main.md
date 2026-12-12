@@ -11,6 +11,10 @@
     push list, because it refused the queue's own update of `main`. The push-list condition in the
     bullet above, §4's last paragraph and §5's "a place on the push list" no longer apply; §4's six
     conditions are unchanged.
+  - **Amended by [0120](0120-merge-queue-reuses-a-passing-run-on-identical-files.md) (2026-12-12):**
+    a queue run whose commit has exactly the files a pull request run of CI passed every job on
+    reuses that run, each job reporting success without running its steps again (§2, and §3's third
+    point). Otherwise it runs everything, as §2 says.
 - Date: 2026-12-05
 - Amends [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 5 and its
   *Consequences*: how the pre-merge procedure is carried out (§3). Every guarantee of rule 5 stays.
