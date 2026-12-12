@@ -11545,11 +11545,17 @@ quiesce_writers() {
     quiesced_checkpoint="$(checkpoint_file_check "$2/.checkpoints.json")" || true
   fi
   # §5 step 4: the anchors uploader once, so the off-host anchors reach exactly the checkpoint this
-  # run is taken at. No copy, no run: its restore would have nothing off the host to verify against.
-  # It runs in the backup's own Compose project, which the fence's watch does not count.
+  # run is taken at: it copies these staged bytes afresh, and names only a snapshot it read back the
+  # same. No copy, no run: its restore would have nothing off the host to verify against. It runs in
+  # the backup's own Compose project, which the fence's watch does not count.
   take_anchors_lock
-  anchors_upload ||
-    die "the off-host anchors could not be copied before the run ($(marker_get "$(anchors_status_file)" reason)); nothing was backed up."
+  anchors_uploaded=""
+  if [[ "$quiesced_checkpoints" != none ]]; then
+    anchors_upload "$2/.checkpoints.json" ||
+      die "the off-host anchors could not be copied before the run ($(marker_get "$(anchors_status_file)" reason)); nothing was backed up."
+    [[ -n "$anchors_uploaded" && "$anchors_digest" == "$quiesced_checkpoints" ]] ||
+      die "the off-host anchors' copy is not the checkpoint file this run is taken at; nothing was backed up."
+  fi
   release_anchors_lock
   quiesced_anchors="$anchors_uploaded"
 }
@@ -12050,7 +12056,9 @@ prune_now() {
 # The worker makes a checkpoint at most every 15 minutes, and the file keeps its newest 512, so each
 # checkpoint reaches the repository, and again in every later copy. Nothing there is ever removed:
 # the service is append-only, and the prune is never given this repository.
-#   - The audit directory is mounted read-only into a client that holds only the anchors credential.
+#   - A copy of the file, staged where only root can reach it and read whole by Core's own reader
+#     first, is mounted read-only into a client that holds only the anchors credential; the copy
+#     counts once read back from the repository byte for byte the same.
 #   - A lock of its own (`<STATE_ROOT>/<instance>/anchors.lock`), never the instance's: a long backup
 #     or an install run never holds the anchors back. A quiesced backup takes it, to copy the
 #     checkpoint its run is taken at (§5 step 4).
@@ -12066,24 +12074,17 @@ anchors_status_file() { printf '%s/anchors-status' "$state_directory"; }
 anchors_lock_file() { printf '%s/anchors.lock' "$state_directory"; }
 audit_directory() { printf '%s/audit' "$state_directory"; }
 anchors_readback_file() { printf '%s/anchors-readback' "$state_directory"; }
+anchors_staging_directory() { printf '%s/anchors-staging' "$state_directory"; }
 # What the last call of anchors_upload copied: `<sequence> <snapshot>`, `-` for a file with no
-# checkpoint yet; empty when there was no checkpoint file to copy.
+# checkpoint yet; empty when it copied nothing. anchors_digest is the copied file's digest.
 anchors_uploaded=""
 anchors_digest=""
 anchors_snapshot=""
 anchors_through=""
-anchors_at=""
-
-# checkpoint_head <file>: `<sequence> <time>` of the newest checkpoint in a checkpoint file, empty when
-# it has none. The file is canonical JSON (RFC 8785: members sorted by name), its checkpoints in
-# ascending order, so the last is the newest.
-checkpoint_head() {
-  { grep -o '"at":"[0-9T:.Z-]*","keyId":[^,]*,"linkHash":"[0-9a-f]*","seq":"[0-9]*"' -- "$1" 2>/dev/null || true; } |
-    tail -n 1 | sed -n 's/^"at":"\([^"]*\)",.*,"seq":"\([0-9]*\)"$/\2 \1/p'
-}
 
 # anchors_record <result> [reason]: the attempt, and on success the copy; the last copy and the last
-# success are carried forward through failures.
+# success are carried forward through failures. A status an earlier version wrote, with the newest
+# checkpoint's time (`checkpoint-at`, and a third field in last-success), is still read.
 anchors_record() {
   local file now key value
   file="$(anchors_status_file)"
@@ -12091,12 +12092,11 @@ anchors_record() {
   {
     printf 'attempted=%s\nresult=%s\n' "$now" "$1"
     if [[ "$1" == succeeded ]]; then
-      printf 'digest=%s\nsnapshot=%s\nthrough=%s\ncheckpoint-at=%s\n' "$anchors_digest" "$anchors_snapshot" \
-        "${anchors_through:--}" "${anchors_at:--}"
-      printf 'last-success=%s %s %s\n' "$now" "${anchors_through:--}" "${anchors_at:--}"
+      printf 'digest=%s\nsnapshot=%s\nthrough=%s\n' "$anchors_digest" "$anchors_snapshot" "${anchors_through:--}"
+      printf 'last-success=%s %s\n' "$now" "${anchors_through:--}"
     else
       printf 'reason=%s\n' "$2"
-      for key in digest snapshot through checkpoint-at last-success; do
+      for key in digest snapshot through last-success; do
         value="$(marker_get "$file" "$key")"
         [[ -z "$value" ]] || printf '%s=%s\n' "$key" "$value"
       done
@@ -12104,55 +12104,95 @@ anchors_record() {
   } | write_file "$file" 600 root:root
 }
 
-# anchors_upload: one copy of the checkpoint file, when it changed since the last; sets
-# anchors_uploaded. Returns 1, recorded with why, when a copy was due and failed.
+# anchors_failed <reason>: a copy that was due and failed: nothing staged or read back is left, the
+# failure is recorded with why, and the last copy stands. Returns 1.
+anchors_failed() {
+  rm -rf -- "$(anchors_staging_directory)" "$(anchors_readback_file)"
+  anchors_uploaded="" anchors_digest="" anchors_snapshot="" anchors_through=""
+  anchors_record failed "$1"
+  return 1
+}
+
+# anchors_upload [<checkpoint file>]: one copy of a checkpoint file to the anchors repository. With no
+# argument (the timer), the audit worker's own file, when it changed since the last copy. Given one
+# (a quiesced backup, §5 step 4: the copy its run took once the worker stopped), that file, copied
+# afresh every time: the snapshot the run names is one this call made and read back, never one a
+# status file remembers. Sets anchors_uploaded and anchors_digest to what this call copied, both
+# empty when it copied nothing. Returns 1, recorded with why, when a copy was due and failed.
+#   - restic reads a copy of the file staged for this call alone, where only root can reach it, never
+#     the file the audit worker replaces: what is checked is what is copied.
+#   - Core's own reader (checkpoint_file_check) reads that copy whole first, as a restore reads it.
+#     A file it refuses never reaches the repository, where nothing is ever removed; the failure is
+#     recorded and the last copy stands. A file with no checkpoint yet is copied as such.
+#   - The copy counts only once it is read back from the repository byte for byte the same.
 anchors_upload() {
-  local file status digest output
+  local source stage digest output verdict field seq
   local -a paths=(/audit/checkpoints.json)
-  anchors_uploaded=""
-  file="$(audit_directory)/checkpoints.json"
-  status="$(anchors_status_file)"
-  [[ -e "$file" || -L "$file" ]] || return 0
-  if [[ -L "$file" || ! -f "$file" ]]; then
-    anchors_record failed "the checkpoint file is not a regular file; nothing was copied."
-    return 1
-  fi
-  digest="$(file_digest "$file")"
-  if [[ "$digest" == "$(marker_get "$status" digest)" && "$(marker_get "$status" result)" == succeeded ]]; then
-    anchors_uploaded="$(marker_get "$status" through) $(marker_get "$status" snapshot)"
+  anchors_uploaded="" anchors_digest="" anchors_snapshot="" anchors_through=""
+  source="${1:-$(audit_directory)/checkpoints.json}"
+  stage="$(anchors_staging_directory)"
+  (($# > 0)) || [[ -e "$source" || -L "$source" ]] || return 0
+  [[ ! -L "$source" && -f "$source" ]] ||
+    anchors_failed "the checkpoint file is not a regular file; nothing was copied." || return 1
+  if (($# == 0)) && [[ "$(file_digest "$source")" == "$(marker_get "$(anchors_status_file)" digest)" &&
+    "$(marker_get "$(anchors_status_file)" result)" == succeeded ]]; then
     return 0
   fi
-  if [[ "$(check_backup_transport)" != encrypted ]]; then
-    anchors_record failed "the backup share is not mounted with encryption required; nothing was copied."
+  [[ "$(check_backup_transport)" == encrypted ]] ||
+    anchors_failed "the backup share is not mounted with encryption required; nothing was copied." || return 1
+  rm -rf -- "$stage" "$(anchors_readback_file)"
+  if ! ensure_directory 700 root:root "$stage" || ! cp -P -- "$source" "$stage/checkpoints.json" ||
+    [[ -L "$stage/checkpoints.json" || ! -f "$stage/checkpoints.json" ]] || ! chmod 644 -- "$stage/checkpoints.json"; then
+    anchors_failed "the checkpoint file could not be staged for the copy; nothing was copied, and the next tick tries again."
     return 1
   fi
-  [[ -L "$(audit_directory)/signing-key.pub" || ! -f "$(audit_directory)/signing-key.pub" ]] ||
+  if [[ -f "$(audit_directory)/signing-key.pub" && ! -L "$(audit_directory)/signing-key.pub" ]] &&
+    cp -P -- "$(audit_directory)/signing-key.pub" "$stage/signing-key.pub" &&
+    [[ -f "$stage/signing-key.pub" && ! -L "$stage/signing-key.pub" ]]; then
     paths+=(/audit/signing-key.pub)
-  if ! output="$(restic_run --within "$ANCHORS_UPLOAD_SECONDS" --read "$(audit_directory):/audit" anchors \
+  fi
+  digest="$(file_digest "$stage/checkpoints.json")"
+  verdict="" field="" seq=""
+  read -r verdict field seq _ <<<"$(checkpoint_file_check "$stage/checkpoints.json")" || true
+  case "$verdict" in
+  ok)
+    [[ "$seq" =~ ^(0|[1-9][0-9]{0,18})$ ]] ||
+      anchors_failed "the platform's checkpoint reader gave no checkpoint number; nothing was copied, and the next tick tries again." ||
+      return 1
+    anchors_through="$seq"
+    ;;
+  empty) anchors_through=- ;;
+  refused)
+    [[ "$field" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]] || field=unknown
+    anchors_failed "the platform's checkpoint reader refused the checkpoint file (${field}); nothing was copied, and the last copy stands."
+    return 1
+    ;;
+  *)
+    anchors_failed "the checkpoint file could not be read with the platform's checkpoint reader; nothing was copied, and the next tick tries again."
+    return 1
+    ;;
+  esac
+  if ! output="$(restic_run --within "$ANCHORS_UPLOAD_SECONDS" --read "${stage}:/audit" anchors \
     backup --json --host "$(backup_computer)" --tag ekklesia-anchor "${paths[@]}" 2>/dev/null)"; then
-    anchors_record failed "the backup service did not take the copy (it may be stopped, or the share unreachable); the next tick tries again."
+    anchors_failed "the backup service did not take the copy (it may be stopped, or the share unreachable); the next tick tries again."
     return 1
   fi
   anchors_snapshot="$(printf '%s\n' "$output" |
     sed -n 's/^{"message_type":"summary",.*"snapshot_id":"\([0-9a-f]\{64\}\)".*/\1/p' | tail -n 1)"
-  if [[ -z "$anchors_snapshot" ]]; then
-    anchors_record failed "restic reported no snapshot of the copy; the next tick tries again."
-    return 1
-  fi
-  # What is recorded is what the repository holds, read back: the audit worker may have replaced the
-  # file (atomically, core/src/audit/checkpoint-file.ts) between the digest above and restic reading it.
+  [[ -n "$anchors_snapshot" ]] ||
+    anchors_failed "restic reported no snapshot of the copy; the next tick tries again." || return 1
   if ! restic_run --within "$ANCHORS_UPLOAD_SECONDS" anchors dump "$anchors_snapshot" /audit/checkpoints.json \
     >"$(anchors_readback_file)" 2>/dev/null; then
-    rm -f -- "$(anchors_readback_file)"
-    anchors_record failed "the copy could not be read back from the anchors repository; the next tick tries again."
+    anchors_failed "the copy could not be read back from the anchors repository; the next tick tries again."
     return 1
   fi
-  anchors_digest="$(file_digest "$(anchors_readback_file)")"
-  anchors_through="" anchors_at=""
-  read -r anchors_through anchors_at <<<"$(checkpoint_head "$(anchors_readback_file)")" || true
-  rm -f -- "$(anchors_readback_file)"
+  [[ "$(file_digest "$(anchors_readback_file)")" == "$digest" ]] ||
+    anchors_failed "the copy read back from the anchors repository is not the file that was copied; the next tick tries again." ||
+    return 1
+  rm -rf -- "$stage" "$(anchors_readback_file)"
+  anchors_digest="$digest"
   anchors_record succeeded
-  anchors_uploaded="${anchors_through:--} ${anchors_snapshot}"
+  anchors_uploaded="${anchors_through} ${anchors_snapshot}"
 }
 
 # take_anchors_lock: waits for the anchors' lock, at most ANCHORS_LOCK_SECONDS, trying every 2
@@ -12217,12 +12257,12 @@ anchors_report() {
 
 # The anchors as status shows them.
 backup_anchors_lines() {
-  local status read_at through at snapshot
+  local status read_at through snapshot
   status="$(anchors_status_file)"
-  read -r read_at through at <<<"$(marker_get "$status" last-success)" || true
+  read -r read_at through _ <<<"$(marker_get "$status" last-success)" || true
   snapshot="$(marker_get "$status" snapshot)"
   if [[ -n "${read_at-}" ]]; then
-    say "  anchors             copied every 5 minutes when the checkpoint file changes; last copy ${read_at}: through checkpoint ${through} (${at}), snapshot ${snapshot:0:8}"
+    say "  anchors             copied every 5 minutes when the checkpoint file changes; last copy ${read_at}: through checkpoint ${through}, snapshot ${snapshot:0:8}"
   else
     say "  anchors             copied every 5 minutes when the checkpoint file changes; none yet"
   fi

@@ -65,7 +65,9 @@
 #      output nor the server's log;
 #  12. off-host anchors (slice S7): the installer's timer pair, every 5 minutes, on real systemd; a
 #      quiesced run copies the checkpoint file it is taken at and names the copy; a tick copies the
-#      file as it is, with its public key, read back with R′, and nothing when it is unchanged.
+#      file as it is, with its public key, read back with R′, and nothing when it is unchanged; a
+#      damaged file whose newest checkpoint still reads is refused by Core's reader, copied nowhere,
+#      and the last copy kept.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -977,6 +979,37 @@ if [[ "$(sed -n 's/^digest=//p' "$anchors_status")" == "$copied_digest" ]]; then
   umount -- "$work/read-only"
 fi
 pass "the quiesced run's anchors copy is the checkpoint file it was taken at; a tick copies the file as it is, with its public key, and nothing when it is unchanged"
+[[ ! -e "$work/ekklesia-backup-share/service/anchors-staging" && ! -e "$work/ekklesia-backup-share/service/anchors-readback" ]] ||
+  fail "an anchors copy left its staged or read-back file behind."
+# A damaged checkpoint file whose newest checkpoint still reads (review of #147): Core's own reader, in
+# the installation's image, refuses it; nothing is copied, and the last copy stands. Should the audit
+# worker replace the file meanwhile, the tick rightly copies the worker's, and this proves nothing.
+audit_file="$work/ekklesia-backup-share/service/audit/checkpoints.json"
+cp -p -- "$audit_file" "$work/checkpoints.saved"
+{ cat -- "$work/checkpoints.saved" && printf '{"checkpoints":[\n'; } >"$work/checkpoints.damaged"
+last_success="$(sed -n 's/^last-success=//p' "$anchors_status")"
+last_digest="$(sed -n 's/^digest=//p' "$anchors_status")"
+cp -- "$work/checkpoints.damaged" "$audit_file"
+tick_status=0
+output="$(bash "$installer" maintenance anchors --answers "$work/service.answers" 2>&1)" || tick_status=$?
+if cmp -s -- "$audit_file" "$work/checkpoints.damaged"; then
+  ((tick_status == 1)) || fail "an anchors tick copied a damaged checkpoint file: ${output}"
+  [[ "$output" == *"the platform's checkpoint reader refused the checkpoint file (anchor-file-invalid); nothing was copied, and the last copy stands."* ]] ||
+    fail "an anchors tick did not say why the damaged checkpoint file was not copied: ${output}"
+  grep -qx 'result=failed' "$anchors_status" && grep -qxF "last-success=${last_success}" "$anchors_status" &&
+    grep -qxF "digest=${last_digest}" "$anchors_status" ||
+    fail "the refused copy did not keep the last copy: $(cat "$anchors_status")"
+  mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
+    fail "the share could not be mounted read-only by hand."
+  [[ "$(anchors snapshots --json | jq length)" == "$anchor_count" ]] || fail "a damaged checkpoint file reached the anchors repository."
+  umount -- "$work/read-only"
+  cp -- "$work/checkpoints.saved" "$audit_file"
+  bash "$installer" maintenance anchors --answers "$work/service.answers" >/dev/null 2>&1 ||
+    fail "an anchors tick after the checkpoint file was whole again failed: $(cat "$anchors_status")"
+  grep -qx 'result=succeeded' "$anchors_status" || fail "the whole file again was not copied: $(cat "$anchors_status")"
+  pass "a damaged checkpoint file whose newest checkpoint still reads is refused by Core's reader in the installation's image: nothing copied, the last copy kept, and the whole file copied again"
+fi
+rm -f -- "$work/checkpoints.saved" "$work/checkpoints.damaged"
 
 # Removing the service and the mount leaves the repositories on the share.
 for instance in other service; do

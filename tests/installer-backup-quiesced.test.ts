@@ -109,7 +109,7 @@ const STUBS = [
   "add_ingress_overlay() { :; }; verify_backup_job() { :; }; check_backup_transport() { printf encrypted; }",
   "step_recorded_inputs() { printf 'sha256:x'; }; backup_recovery_enrolled() { :; }; sleep() { :; }",
   // The anchors uploader (slice S7), its own tests in installer-backup-anchors.test.ts.
-  'take_anchors_lock() { :; }; anchors_upload() { echo anchors >>"$WORK/order"; anchors_uploaded="7 $(printf 5%.0s {1..64})"; }',
+  'take_anchors_lock() { :; }; anchors_upload() { echo anchors >>"$WORK/order"; anchors_digest="$(file_digest "$1")"; anchors_uploaded="7 $(printf 5%.0s {1..64})"; }',
   "backup_compose() { :; }",
   "project_starts() {",
   "  if ((${2%.*} > $(date +%s) + 3600)); then",
@@ -327,6 +327,7 @@ describe("a quiesced backup", () => {
     const manifest = JSON.parse((await installation.read("manifest.json")) ?? "{}");
     expect(manifest.kind).toBe("quiesced");
     expect(manifest.auditCheckpoints).toBeNull();
+    expect(manifest.anchors).toBeNull();
   });
 
   it("waits, before it stops the audit worker, until the worker has sealed what the API wrote last", async () => {
@@ -449,10 +450,11 @@ describe("a quiesced backup", () => {
       expect(result.code).toBe(1);
       expect(result.output).toContain(reason);
       expect(result.output).toContain("no manifest was written, so the run is incomplete");
+      // With no file, the anchors uploader has nothing of the run's to copy (slice S7).
       expect(await order(installation)).toEqual([
         "stop api",
         "stop audit",
-        "anchors",
+        ...(file === null ? [] : ["anchors"]),
         "database ",
         "start audit",
         "start api",

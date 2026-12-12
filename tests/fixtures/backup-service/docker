@@ -2,7 +2,11 @@
 # Docker, stubbed for the installer's backup tests (tests/backup-test-support.ts); the installer's
 # `docker` wrapper runs `command docker`.
 #   - `run` is the rest-server image's htpasswd: it hashes its standard input, and refuses an empty
-#     one, so a closed standard input can't pass unnoticed.
+#     one, so a closed standard input can't pass unnoticed. A `run` of Core's checkpoint reader
+#     (checkpoint_file_check) instead prints the line $WORK/checkpoint-lines gives the mounted copy's
+#     digest (`<sha256 hex> <line>`), or `refused anchor-file-invalid`, Core's own refusal of a file it
+#     can't read whole, for a copy not listed there; nothing at all while $WORK/fake/checkpoint-reader-
+#     down exists. Each check is logged to $WORK/checkpoint-checks: the copy's digest and its path.
 #   - `compose up` starts the server when its configuration label differs from the running one.
 #   - `compose run ... restic` runs ./restic, the fake restic beside this file, as the container would:
 #     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, any other
@@ -21,6 +25,18 @@ here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 digest() { sha256sum | cut -c1-64; }
 case "$1" in
 run)
+  if [[ " $* " == *" core/dist/cli/audit-checkpoint-file.js "* ]]; then
+    [[ ! -e "$WORK/fake/checkpoint-reader-down" ]] || exit 125
+    source=""
+    for argument; do [[ "$argument" != *:/check/checkpoints.json:ro ]] || source="${argument%%:*}"; done
+    [[ -f "$source" ]] || exit 125
+    file="$(digest <"$source")"
+    printf '%s %s\n' "$file" "$source" >>"$WORK/checkpoint-checks"
+    line="$(sed -n "s/^${file} //p" "$WORK/checkpoint-lines" 2>/dev/null | head -n 1)"
+    echo "${line:-refused anchor-file-invalid}"
+    [[ "${line:-refused}" != refused* ]]
+    exit
+  fi
   user="${*: -1}"
   password="$(cat)"
   [[ -n "$password" ]] || exit 3

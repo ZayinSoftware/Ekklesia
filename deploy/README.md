@@ -889,9 +889,10 @@ encryption, the backup service up), in this order:
    seconds, until the worker has sealed every audit record the API wrote (its final checkpoint covers
    only what is sealed). The manifest names the checkpoint file's digest (`auditCheckpoints`), so a
    restore can tell which off-host anchors reach exactly this state. **The anchors uploader copies
-   that file once** ([Off-host anchors](#off-host-anchors)), and the manifest names the copy
-   (`anchors`: its newest checkpoint and its snapshot). If it can't, nothing is backed up: a restore
-   of the run would have nothing off this host to verify against.
+   that file once** ([Off-host anchors](#off-host-anchors)), the very bytes the run read, afresh even
+   when an earlier copy holds them, and the manifest names the copy (`anchors`: its newest checkpoint
+   and its snapshot, read back the same). If it can't, nothing is backed up: a restore of the run
+   would have nothing off this host to verify against.
 3. **No one-shot service** (`migrate`, `migrations`, `provision`) may be running, `docker compose
    run` ones included. This is checked before anything stops, and again after; if one is, nothing is
    backed up. The nightly timer's tick does nothing while the run holds the instance's lock.
@@ -1101,10 +1102,14 @@ backups (ADR 0102 §14):
   runs `ekklesia-install maintenance anchors`, from the same root-only copy of the installer as the
   nightly backup's service. When the file has changed since the last copy, one
   snapshot takes it, with the signing key's public half. The file keeps its newest 512 checkpoints,
-  so each checkpoint reaches the repository, and again in every later copy. The copy is then read
-  back, and what the repository holds is what is recorded, since the audit worker may replace the
-  file while it is read.
-- **With the anchors credential alone,** through the backup service, the audit directory mounted
+  so each checkpoint reaches the repository, and again in every later copy.
+- **A copy of the file, checked first.** Each copy is staged where only root can reach it, so what
+  is checked is what is copied, whenever the audit worker replaces the file. The platform's own
+  checkpoint reader reads that copy whole, as a restore reads it: a file it refuses is never copied
+  (nothing in the repository is ever removed), the failure is recorded, and the last copy stands. A
+  file with no checkpoint yet is copied as such. The copy counts only once it is read back from the
+  repository byte for byte the same.
+- **With the anchors credential alone,** through the backup service, the staged copy mounted
   read-only. It never holds the data repository's credential, R or R′.
 - **A lock of its own,** never the instance's: a long backup or an install run never holds the
   anchors back. It never starts or changes the backup service: while that is down, a copy fails, the
