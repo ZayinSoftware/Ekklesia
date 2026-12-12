@@ -68,6 +68,14 @@ function runTags(id: string, part: string, kind: string): string[] {
   return [`ekklesia-run=${id}`, `ekklesia-part=${part}`, `ekklesia-kind=${kind}`];
 }
 
+/** A run as a backup made before #143 tagged it: its run and part alone, its kind (online) only in its manifest. */
+function legacyRun(id: string): Snapshot[] {
+  return ["database", "files", "manifest"].map((part) => ({
+    id: partId(id, part),
+    tags: [`ekklesia-run=${id}`, `ekklesia-part=${part}`],
+  }));
+}
+
 /** A run's manifest, as backup_manifest writes it, naming the given database and files snapshots. */
 function manifestJson(
   id: string,
@@ -458,6 +466,58 @@ describe("maintenance prune", () => {
           .map((snapshot) => snapshot.id)
           .join(" ")}`,
       ]);
+    }
+  });
+
+  it("prunes a repository whose older runs were tagged before #143 beside today's runs, judging each by its own manifest", async () => {
+    // Two days kept: today's newest run and the newer of two runs an earlier installer made.
+    const installation = await configured(
+      [
+        ...run(newest, "online"),
+        ...legacyRun(middle),
+        ...legacyRun(oldest),
+        ...run(broken, "online", ["database"]),
+      ],
+      twoDays,
+    );
+    const result = await prune(installation, [R, "main"]);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `keeps     2 complete run(s)\n            ${newest}  daily\n            ${middle}  daily`,
+    );
+    expect(result.output).toContain(`removes   1 older complete run(s)\n            ${oldest}`);
+    expect(await calls(installation)).toEqual([
+      ...listed,
+      ...dumps(newest, middle, oldest),
+      `forget ${[...legacyRun(oldest).map((snapshot) => snapshot.id), partId(broken, "database")].join(" ")}`,
+      "prune",
+      "check",
+    ]);
+
+    // Such a run is complete only by its own whole online manifest, naming its own snapshots.
+    const oneDay = "keep-daily=1\nkeep-weekly=0\nkeep-monthly=0\nkeep-upgrade-days=365\n";
+    for (const [json, why] of [
+      [
+        manifestJson(middle, "quiesced"),
+        "its tags are an online backup's, and its manifest is not",
+      ],
+      [
+        manifestJson(middle, "online", partId(oldest, "database")),
+        "its manifest does not name this run's own snapshots",
+      ],
+      [
+        manifestJson(middle, "online").replace('"entries":12', '"entries":"12"'),
+        "its manifest is damaged",
+      ],
+    ] as const) {
+      const legacy = await configured([...legacyRun(middle), ...legacyRun(oldest)], oneDay);
+      await writeManifest(legacy, partId(middle, "manifest"), json);
+      const pruned = await prune(legacy, [R, "main"]);
+      expect(pruned.code, pruned.output).toBe(0);
+      expect(pruned.output, why).toContain(
+        `keeps     1 complete run(s)\n            ${oldest}  daily`,
+      );
+      expect(pruned.output, why).toContain(`            ${middle}  (${why})`);
     }
   });
 

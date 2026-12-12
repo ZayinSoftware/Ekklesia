@@ -16,6 +16,8 @@ export interface RunParts {
   readonly database: string[];
   readonly files: string[];
   readonly manifest: string[];
+  /** The kinds its snapshots are tagged with, `-` for one tagged before #143 (none). */
+  readonly kinds?: Set<string>;
 }
 
 export declare function readListing(text: string, computer: string): ListedSnapshot[];
