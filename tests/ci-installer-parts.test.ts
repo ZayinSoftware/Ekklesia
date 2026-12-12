@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
- * The installer suite (scripts/test-installer.sh) runs in CI as four parts at once, one
+ * The installer suite (scripts/test-installer.sh) runs in CI as five parts at once, one
  * `installer-part` job each: as one job it took 23 to 37 minutes and alone set how long CI took.
  * Branch protection still requires one check, `installer`, which passes only when every part has.
  * What must hold: every section of the suite runs in exactly one part, the parts the workflow runs
@@ -31,7 +31,7 @@ const workflow = async () =>
   (parse(await read(".github/workflows/ci.yml")) as { jobs: Record<string, Job> }).jobs;
 const script = () => read("scripts/test-installer.sh");
 
-const PARTS = ["lifecycle", "builder", "remote", "releases"];
+const PARTS = ["lifecycle", "builder", "tunnel", "remote", "releases"];
 
 /** Each `step` title of the script, with the part whose block it is in (undefined: in none). */
 function stepsByPart(text: string): { title: string; part: string | undefined }[] {
@@ -58,7 +58,7 @@ describe("the installer suite's parts", () => {
   it("are the parts the script accepts, and it runs every part without one named", async () => {
     const text = await script();
     expect(text).toContain('part="${EKKLESIA_INSTALLER_PART:-all}"');
-    expect(text).toContain("all | lifecycle | builder | remote | releases) ;;");
+    expect(text).toContain("all | lifecycle | builder | tunnel | remote | releases) ;;");
     expect(text).toContain('runs_part() { [[ "$part" == all || "$part" == "$1" ]]; }');
   });
 
@@ -94,6 +94,36 @@ describe("the installer suite's parts", () => {
     expect(partOf("A proxy on this host (PROXY=other)")).toBe("builder");
     // Its own part, since the builder part's sections leave no time for it; it makes H again there.
     expect(partOf("A proxy on another machine")).toBe("remote");
+    // Its own part too: with it, the builder part took about 26 minutes and alone set how long CI
+    // took. It makes H again there, as the remote part does.
+    expect(partOf("An existing Cloudflare Tunnel")).toBe("tunnel");
+  });
+
+  it("make H in the tunnel and remote parts when the builder part, which makes it, has not run", async () => {
+    const text = await script();
+    const blockOf = (part: string) => {
+      const start = text.indexOf(`\nif runs_part ${part}; then\n`);
+      expect(start, part).toBeGreaterThan(-1);
+      return text.slice(start, text.indexOf(`\nfi # ${part}\n`, start));
+    };
+    // Outside every part's block, so a part run alone has it: the last block line before it closes one.
+    const outsideEveryBlock = (at: number) =>
+      text.lastIndexOf("\nfi # ", at) > text.lastIndexOf("\nif runs_part ", at);
+    const helper = text.indexOf("\nmake_h_alone() {\n");
+    expect(helper).toBeGreaterThan(-1);
+    expect(outsideEveryBlock(helper)).toBe(true);
+    for (const part of ["tunnel", "remote"]) {
+      const block = blockOf(part);
+      expect(block, part).toContain("if ! runs_part builder; then\n  make_h_alone\nfi\n");
+      // Before the part's first use of H.
+      expect(block.indexOf("make_h_alone"), part).toBeLessThan(block.indexOf('"$h"'));
+    }
+    // What the tunnel part takes from the builder part's PROXY=other section is outside every block.
+    for (const shared of ['\nnginx_image="nginx:', "\nsocket_get() {\n"]) {
+      const at = text.indexOf(shared);
+      expect(at, shared).toBeGreaterThan(-1);
+      expect(outsideEveryBlock(at), shared).toBe(true);
+    }
   });
 
   it("are the parts the workflow runs, one leg each, every leg to completion", async () => {

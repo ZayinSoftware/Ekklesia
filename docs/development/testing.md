@@ -71,11 +71,13 @@ both policies in place.
 
 **Test parallelism in `pnpm verify`** (issue #181). Turbo runs up to ten test tasks at once, and each
 `vitest run` starts one worker per CPU less one, unless `maxWorkers` or `VITEST_MAX_WORKERS` says
-otherwise; no configuration here does. On the 8-CPU CI runner that is 7 workers per suite, and
-`verify` alone holds the CPUs at or near 100% for about 40 s. In CI it runs first and alone
-(#183 in the previous tracker), so no other job in its run competes with it.
+otherwise; no configuration here does. On the previous tracker's 8-CPU CI runner that was 7 workers
+per suite, and `verify` alone held the CPUs at or near 100% for about 40 s. Every job shared that one
+machine, so `verify` ran first and alone (#183 there). On GitHub each job has a hosted runner of its
+own, a fresh virtual machine, so `verify` starts with the other jobs and none of them competes with it
+(`tests/ci-independence.test.ts`); waiting for it had added 7 to 12 minutes to every run.
 
-Capping the workers was measured on the runner itself (2026-11-12): a complete `pnpm verify` in a fresh
+Capping the workers was measured on that runner (2026-11-12): a complete `pnpm verify` in a fresh
 `node:24.18.0` container, Turbo's cache cleared, twice per setting, nothing else running:
 
 | Workers per suite | `pnpm verify` | Peak memory | Peak load | Time at ≥ 95% CPU | Failures |
@@ -2040,16 +2042,17 @@ These need Docker and build images locally; nothing is pushed or published.
     It leaves nothing behind but the lock file after interruptions at four points, and refuses once
     an owner exists.
 
-  CI runs the suite in four parts at once, one `installer-part` job each, on its own runner:
+  CI runs the suite in five parts at once, one `installer-part` job each, on its own runner:
   `lifecycle` (the refusals, instance A killed at every step, B beside it, credentials and limits,
-  discard, and the damaged installation), `builder` (the image builder, a proxy on this host, and
-  an existing Cloudflare Tunnel), `remote` (a proxy on another machine), and `releases` (release
-  composition, first modules, first use, and networking). Each part makes every instance it uses.
+  discard, and the damaged installation), `builder` (the image builder, and a proxy on this host
+  with its certificates), `tunnel` (an existing Cloudflare Tunnel), `remote` (a proxy on another
+  machine), and `releases` (release composition, first modules, first use, and networking). Each
+  part makes every instance it uses.
   The required check is `installer`, which passes only when every part has, so branch
   protection names one check. `EKKLESIA_INSTALLER_PART=builder pnpm test:installer` runs one part;
   without it, every part runs in one go, as CI ran it before the split. Each part prints its
   duration and its number of installer runs, and the parts' runs add up to one full run's, but for
-  H's install, which `remote` makes again when it runs without `builder`.
+  H's install, which `tunnel` and `remote` each make again when they run without `builder`.
 
   It prints the services' memory peaks under their limits.
 - `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-encryption`, a required check:
