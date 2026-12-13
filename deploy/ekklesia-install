@@ -661,10 +661,17 @@ network_file() { printf '%s/network' "$etc_directory"; }
 recorded_network() { marker_get "$(network_file)" "$1"; }
 
 # network_answer <key> <recorded key> <default>: the answer, else the recorded value, else the default.
-# A given answer that differs from the recorded one is refused: an install run never changes it.
+# A given answer that differs from the recorded one is refused: an install run never changes it. The one
+# exception is a verified takeover's PROXY=none, which is the restore's own (restore_host_answers forces
+# it), never the installation's: the install run that takes it over gives the live PROXY, and records it
+# before the instance leaves isolation (command_install), so a run that continues the takeover is held
+# to it like any other.
 network_answer() {
   local key="$1" recorded
   recorded="$(recorded_network "$2")"
+  if [[ "$key" == PROXY && "$recorded" == none ]] && takeover_unbound; then
+    recorded=""
+  fi
   if [[ -n "${answers[$key]+set}" ]]; then
     answer "$key" ""
     [[ -z "$recorded" || "$recorded" == "${answers[$key]}" ]] ||
@@ -757,7 +764,7 @@ add_isolation_overlay() {
 # (restore_taken_over).
 restore_leave_isolation() {
   local index overlay
-  local -a kept=()
+  local -a kept=() running=() every=()
   overlay="$(isolation_file)"
   restore_mode="$(recorded_restore mode)"
   restore_chosen[run]="$(recorded_restore run)"
@@ -769,8 +776,20 @@ restore_leave_isolation() {
     say "Taking over: instance ${instance}, restored from run ${restore_chosen[run]}, continues the takeover an earlier install run began."
   fi
   if [[ -f "$overlay" ]]; then
+    # Stopped with the files it runs with: an overlay this run adds (its ingress, its backups) is written
+    # only by a later step, and Compose refuses a file that is not there.
+    for ((index = 0; index < ${#compose_args[@]}; index++)); do
+      if [[ "${compose_args[index]}" == --file && ! -f "${compose_args[index + 1]:-}" ]]; then
+        index=$((index + 1))
+        continue
+      fi
+      running+=("${compose_args[index]}")
+    done
+    every=("${compose_args[@]}")
+    compose_args=("${running[@]}")
     compose down --remove-orphans >/dev/null 2>&1 ||
       die "instance ${instance}'s isolated services could not be stopped, so it has not left isolation: it is still isolated, and is shown as being taken over until an install run finishes taking it over. Run ekklesia-install install --answers <file> again; nothing else was changed."
+    compose_args=("${every[@]}")
     rm -f -- "$overlay"
   fi
   # The overlay leaves every later Compose command of this run, with the `--file` before it.
@@ -13402,6 +13421,12 @@ refuse_restored_instance() {
 # is, and that one is never discarded (§5).
 proof_restore_copy() { [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == proof ]]; }
 
+# takeover_unbound: a takeover restore verified and still isolated, which no install run has begun to take
+# over: its network record is still the restore's own.
+takeover_unbound() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover && "$(recorded_restore result)" == verified ]]
+}
+
 # restore_status: what status shows of a restored instance.
 restore_status() {
   local line
@@ -13444,7 +13469,7 @@ restore_resume_check() {
 # for. A restore publishes nothing and backs up nothing until it leaves isolation (slices S8-3, S8-4).
 restore_host_answers() {
   [[ "${answers[PROXY]:-none}" == none ]] ||
-    die "a restore publishes nothing (PROXY=none): how the restored installation is reached is set as it leaves isolation, in a later slice of ADR 0102 §15. Nothing was read."
+    die "a restore publishes nothing (PROXY=none): how a takeover is reached is set as it leaves isolation, by the install run that takes it over (its PROXY then), and a proof never leaves isolation. Nothing was read."
   answers[PROXY]=none
   [[ "${answers[BACKUP_SHARE]:-later}" == later ]] ||
     die "a restore sets up no backups (BACKUP_SHARE=later): a proof restore never has any, and a takeover enrols a new backup service as it leaves isolation. Nothing was read."
@@ -14623,6 +14648,10 @@ command_install() {
   # directories step claims what was checked here.
   if [[ -f "$(restore_record_file)" ]] && [[ "$(recorded_restore result)" =~ ^(verified|taking-over)$ ]]; then
     plan_hostname_claim
+    # The claim checked under the lock is recorded, with how the installation is reached (its PROXY, in
+    # place of the restore's none), before anything stops: from here a run that continues the takeover is
+    # held to them, and the directories step finds its subnets recorded, never choosing them again.
+    write_network "${claimed_subnets[@]}"
     restore_leave_isolation
   fi
   step_number=0
