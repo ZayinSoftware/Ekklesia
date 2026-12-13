@@ -459,7 +459,9 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     const result = await installation.run(
       [
         target(),
+        ': >"$WORK/compose.yaml"',
         'compose_args=(--project-name ekklesia-restored --file "$WORK/compose.yaml"); add_isolation_overlay',
+        // An overlay this run adds, not yet written: not in the stop, kept for every later command.
         'compose_args+=(--file "$WORK/backup.yaml")',
         'compose() { echo "COMPOSE $* [${compose_args[*]##*/}]" >>"$WORK/compose-calls"; }',
         "restore_leave_isolation",
@@ -473,7 +475,7 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
       `Taking over: instance restored, restored from run ${RUN} and verified isolated, leaves isolation and becomes the live installation.`,
     );
     expect(await installation.lines("compose-calls")).toEqual([
-      "COMPOSE down --remove-orphans [--project-name ekklesia-restored --file compose.yaml --file isolation.yaml --file backup.yaml]",
+      "COMPOSE down --remove-orphans [--project-name ekklesia-restored --file compose.yaml --file isolation.yaml]",
     ]);
     expect(result.output).toContain(
       `ARGS --project-name ekklesia-restored --file ${installation.work}/compose.yaml --file ${installation.work}/backup.yaml`,
@@ -507,13 +509,65 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     expect(leaving).toBeGreaterThan(install.indexOf("remote_preflight"));
     // Under the host name lock, the directories step's claim checked first, the lock held on.
     expect(leaving).toBeGreaterThan(install.indexOf("take_hostnames_lock"));
-    expect(install.slice(leaving - 30, leaving)).toContain("plan_hostname_claim\n");
+    // The claim checked under the lock, then recorded with the live PROXY, before anything stops.
+    const before = install.slice(
+      install.lastIndexOf("    plan_hostname_claim\n", leaving),
+      leaving,
+    );
+    expect(before).toMatch(
+      /^ {4}plan_hostname_claim\n[\s\S]* {4}write_network "\$\{claimed_subnets\[@\]\}"\n {4}$/u,
+    );
     expect(leaving).toBeLessThan(install.indexOf('for step in "${STEPS[@]}"'));
-    expect(install.slice(leaving - 120, leaving)).toContain(
+    expect(install.slice(install.lastIndexOf("\n  if [[", leaving), leaving)).toContain(
       '"$(recorded_restore result)" =~ ^(verified|taking-over)$',
     );
     // Taken over only once every step has run.
     expect(install).toMatch(/\n {2}done\n {2}current_step=""\n {2}restore_taken_over\n/u);
+  });
+
+  it("takes the live PROXY in place of the restore's none only until an install run binds it", async () => {
+    const RESOLVE = [
+      target(),
+      "answers[HOSTNAME]=www.example.org; answers[STORAGE_HOSTNAME]=files.example.org",
+      'compose_args=(--project-name ekklesia-restored --file "$WORK/compose.yaml")',
+    ];
+    for (const [state, proxy, given, taken] of [
+      ["verified", "none", "existing", true],
+      ["taking-over", "none", "existing", false],
+      ["taken-over", "none", "existing", false],
+      ["no restore", "none", "existing", false],
+      // Bound by an earlier run once it was checked under the lock, though it was stopped before
+      // leaving isolation.
+      ["verified", "existing", "none", false],
+    ] as const) {
+      const installation = await Installation.create();
+      if (state === "no restore") {
+        await mkdir(path.join(installation.work, "new/etc/restored"), { recursive: true });
+      } else {
+        await recorded(installation, VERIFIED.replace("result=verified", `result=${state}`));
+        await mkdir(path.join(installation.work, "new/etc/restored"), { recursive: true });
+      }
+      await writeFile(
+        path.join(installation.work, "new/etc/restored/network"),
+        `proxy=${proxy}\norigins=same\ndashboard-hostname=\nprivate=yes\nhostnames=files.example.org www.example.org\ningress-subnet=\n`,
+      );
+      const result = await installation.run(
+        [
+          ...RESOLVE,
+          `answers[PROXY]=${given}`,
+          'resolve_network_answers && echo "PROXY=${answers[PROXY]}"',
+        ].join("\n"),
+      );
+      if (taken) {
+        expect(result.code, state).toBe(0);
+        expect(result.output).toContain(`PROXY=${given}`);
+      } else {
+        expect(result.code, `${state} ${proxy}`).toBe(1);
+        expect(result.output).toContain(
+          `PROXY differs from what instance restored was installed with (${proxy}); an install run never changes how it is reached.`,
+        );
+      }
+    }
   });
 
   it("leaves isolation only once nothing can refuse the run, and is being taken over until the run finishes", async () => {
@@ -522,20 +576,30 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     await mkdir(path.join(installation.work, "new/etc/restored"), { recursive: true });
     const overlay = path.join(installation.work, "new/etc/restored/isolation.yaml");
     await writeFile(overlay, "networks: {}\n");
+    await writeFile(path.join(installation.work, "compose.yaml"), "services: {}\n");
+    // The network record as the restore's directories step leaves it: PROXY=none, its own.
+    const network = path.join(installation.work, "new/etc/restored/network");
+    await writeFile(
+      network,
+      "proxy=none\norigins=same\ndashboard-hostname=\nprivate=yes\nhostnames=files.example.org www.example.org\ningress-subnet=",
+    );
     const record = await installation.read("new/state/restored/restore");
-    // command_install itself, every check before the preflights passing.
+    // command_install itself, through the real network resolver, every check before it passing. The
+    // install run gives the installation's own PROXY, a proxy already on the host.
     const INSTALL = [
       target(),
+      "answers[HOSTNAME]=www.example.org; answers[STORAGE_HOSTNAME]=files.example.org; answers[PROXY]=existing",
       "resolve_install_answers() { :; }; set_image_tag() { :; }; preflight() { :; }",
-      "resolve_composition() { :; }; resolve_first_use() { :; }; resolve_network_answers() { :; }",
+      "resolve_composition() { :; }; resolve_first_use() { :; }",
       "resolve_backup_answers() { :; }; add_backup_overlay() { :; }; refuse_used_hostnames() { :; }",
       "verify_composition() { :; }; refuse_unintended_upgrade() { :; }; resolve_modules() { :; }",
       "fetch_modules() { :; }; refuse_foreign_directories() { :; }; refuse_foreign_resources() { :; }",
       "refuse_interrupted_configure() { :; }; composition_description() { echo the release; }",
+      // The host's networks and routes: none in the way; each time the subnets are chosen, noted.
+      'used_ipv4_ranges() { echo chosen >>"$WORK/subnet-choices"; }',
       // The host name lock is the real one, under $WORK.
-      "answers[PROXY]=none",
       'compose_args=(--project-name ekklesia-restored --file "$WORK/compose.yaml"); add_isolation_overlay',
-      'compose() { echo "COMPOSE $*" >>"$WORK/compose-calls"; }',
+      'compose() { echo "COMPOSE $* [${compose_args[*]##*/}]" >>"$WORK/compose-calls"; }',
     ];
     for (const [refusing, script, refusal] of [
       [
@@ -575,12 +639,12 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
       expect(await installation.exists("compose-calls"), refusing).toBe(false);
       expect(await installation.read("new/etc/restored/isolation.yaml")).toBe("networks: {}\n");
       expect(await installation.read("new/state/restored/restore")).toBe(record);
+      expect(await readFile(network, "utf8"), refusing).toMatch(/^proxy=none\n/u);
     }
 
     // Stopped by a step once it has left isolation: being taken over, not the live installation.
     const STOPPING = [
       ...INSTALL,
-      "tunnel_preflight() { :; }; remote_preflight() { :; }",
       'run_step() { die "the $1 step stopped."; }',
       "command_install",
     ].join("\n");
@@ -590,8 +654,17 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
       `Taking over: instance restored, restored from run ${RUN} and verified isolated, leaves isolation and becomes the live installation.`,
     );
     expect(result.output).toContain("the directories step stopped.");
-    expect(await installation.lines("compose-calls")).toEqual(["COMPOSE down --remove-orphans"]);
+    // Stopped with the files it runs with: the ingress overlay this run adds is not written yet.
+    const DOWN =
+      "COMPOSE down --remove-orphans [--project-name ekklesia-restored --file compose.yaml --file isolation.yaml]";
+    expect(await installation.lines("compose-calls")).toEqual([DOWN]);
     expect(await installation.exists("new/etc/restored/isolation.yaml")).toBe(false);
+    // The live PROXY and the subnet chosen under the lock, recorded before anything stopped.
+    const bound = await readFile(network, "utf8");
+    expect(bound).toMatch(
+      /^proxy=existing\norigins=same\ndashboard-hostname=\nprivate=yes\nhostnames=files\.example\.org www\.example\.org\ningress-subnet=10\.249\.\d+\.0\/24\n$/u,
+    );
+    expect(await installation.lines("subnet-choices")).toHaveLength(1);
     const takingOver = await installation.read("new/state/restored/restore");
     expect(takingOver).toMatch(
       new RegExp(
@@ -628,17 +701,26 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     expect(result.output).toContain(
       `Taking over: instance restored, restored from run ${RUN}, continues the takeover an earlier install run began.`,
     );
-    expect(await installation.lines("compose-calls")).toEqual(["COMPOSE down --remove-orphans"]);
+    expect(await installation.lines("compose-calls")).toEqual([DOWN]);
     expect(await installation.read("new/state/restored/restore")).toBe(takingOver);
+    expect(await readFile(network, "utf8")).toBe(bound);
+    expect(await installation.lines("subnet-choices")).toHaveLength(1);
+    // From here it is held to the PROXY it was taken over with, as any installation.
+    result = await installation.run(
+      [...INSTALL, "answers[PROXY]=none", "command_install"].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "PROXY differs from what instance restored was installed with (existing); an install run never changes how it is reached.",
+    );
 
     // A run that runs every step takes it over.
     result = await installation.run(
       [
         ...INSTALL,
         "answers[BACKUP_SHARE]=later",
-        "tunnel_preflight() { :; }; remote_preflight() { :; }",
         'run_step() { echo "STEP $1"; }; skip_step() { echo "SKIP $1"; }',
-        "write_first_use() { :; }; claim_hostnames() { :; }; keep_release_verification() { :; }",
+        "write_first_use() { :; }; keep_release_verification() { :; }",
         "ingress_description() { :; }; tunnel_step_description() { :; }; publish_step_description() { :; }",
         "inspect_and_report_storage_encryption() { :; }; write_record() { :; }; report_readiness() { :; }",
         "storage_encryption_rendered() { :; }; rendered_value() { echo not-confirmed; }",
@@ -648,6 +730,9 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     );
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("STEP publish");
+    // The directories step's claim records what was checked under the lock: no subnet chosen again.
+    expect(await readFile(network, "utf8")).toBe(bound);
+    expect(await installation.lines("subnet-choices")).toHaveLength(1);
     expect(await installation.read("new/state/restored/restore")).toMatch(
       new RegExp(
         `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\nresult=taken-over\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
