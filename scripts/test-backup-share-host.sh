@@ -1222,20 +1222,39 @@ for expected in "The share is still mounted, read-only, at ${restore_point} by a
   [[ "$output" == *"$expected"* ]] || fail "the restore continued after the dump committed did not say: ${expected}: ${output}"
 done
 
-# Continued to the end: from the same run, every finished step verified again, the objects read back
-# from object storage itself; then checked against every anchor and started isolated.
-output="$(restore)" || fail "the interrupted restore could not be continued: ${output}"
+# Continued, from the same run, every finished step verified again, the objects read back from object
+# storage itself; checked against every anchor, and interrupted once more before anything starts.
+output="$(EKKLESIA_INSTALL_FAULT=services:before restore)" && fail "the restore did not stop before its services: ${output}"
 for expected in "restore-database: done, and verified again" "restore-objects: done, and verified again" \
   "The migration plan against the restored database is empty: nothing to migrate." \
   "==> [16/19] restore-anchors: every copy in the anchors repository, read with R′" \
   "==> [17/19] restore-check: run ${quiesced_run}'s audit history, against every anchors copy, before anything starts" \
-  "EXPECTED TRUNCATION. An anchor holds links " "restore gap(s) in the audit service, as restored-from-backup" \
-  "==> [18/19] services: starting every service, isolated" "Result: READY" \
-  "A proof restore never leaves isolation" "Proved: run ${quiesced_run}"; do
+  "EXPECTED TRUNCATION. An anchor holds links " "restore gap(s) in the audit service, as restored-from-backup"; do
   [[ "$output" == *"$expected"* ]] || fail "the continued restore did not say: ${expected}: ${output}"
 done
 grep -q "^Object storage holds exactly the backup's " "$work/ekklesia-backup-share/restored/logs/restore-objects-check.log" ||
   fail "the continued restore did not read the objects back: $(cat "$work/ekklesia-backup-share/restored/logs/restore-objects-check.log" 2>&1)"
+
+# The check is bound to the evidence it read: one copy's bytes changed since, the restore stops before
+# anything starts; the same bytes back, it continues from its check.
+restored_anchors="$work/ekklesia-backup-share/restored/restore-anchors"
+read -r first_copy _ <"$restored_anchors/copies"
+cp -p -- "$restored_anchors/${first_copy}.json" "$work/kept-copy.json"
+printf ' ' >>"$restored_anchors/${first_copy}.json"
+output="$(restore)" && fail "the restore continued over anchors evidence that changed after its check: ${output}"
+[[ "$output" == *"no longer match the record of what was read from the share"* ]] ||
+  fail "the restore over changed anchors evidence was refused for another reason: ${output}"
+[[ -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-restored --filter label=com.docker.compose.service=api)" ]] ||
+  fail "B's API was started over changed anchors evidence."
+cp -p -- "$work/kept-copy.json" "$restored_anchors/${first_copy}.json"
+
+# Continued to the end: the check verified again against the same evidence, then started isolated.
+output="$(restore)" || fail "the interrupted restore could not be continued: ${output}"
+for expected in "restore-anchors: done, and verified again" "restore-check: done, and verified again" \
+  "==> [18/19] services: starting every service, isolated" "Result: READY" \
+  "A proof restore never leaves isolation" "Proved: run ${quiesced_run}"; do
+  [[ "$output" == *"$expected"* ]] || fail "the continued restore did not say: ${expected}: ${output}"
+done
 say_time=$(($(date +%s) - restore_started))
 grep -qx 'result=proved' "$restored_record" && grep -qx 'checked=expected-truncation' "$restored_record" &&
   grep -qx 'wipe=once the proof is accepted: ekklesia-install discard --instance restored' "$restored_record" ||
@@ -1245,7 +1264,7 @@ grep -qx 'result=proved' "$restored_record" && grep -qx 'checked=expected-trunca
 for value in "${values[0]}" "${values[1]}"; do
   [[ "$output" != *"$value"* ]] || fail "R or R′ reached the restore's output."
 done
-pass "a proof restore interrupted just after its dump committed is recorded as in progress, its database recording the dump, and refused by install; run again, it does not restore the dump twice, and, interrupted once more and continued, verifies what it had done, the objects read back from object storage, checks every anchor, finds the expected truncation and acknowledges it, starts isolated, Doctor READY, and leaves no mount or staged file (${say_time} s)"
+pass "a proof restore interrupted just after its dump committed is recorded as in progress, its database recording the dump, and refused by install; run again, it does not restore the dump twice; interrupted once more and continued, it verifies what it had done, the objects read back from object storage, checks every anchor, finds the expected truncation and acknowledges it; over a copy changed after its check it stops before anything starts; with the copy as checked, it starts isolated, Doctor READY, and leaves no mount or staged file (${say_time} s)"
 
 # Every anchors copy, as the share held them, checked; each gap acknowledged where only the audit
 # service writes, checked against its anchor.
@@ -1257,13 +1276,16 @@ umount -- "$work/read-only"
 [[ "$(wc -l <"$restored_state/restore-anchors/copies")" -ge 2 && "$(wc -l <"$restored_state/restore-anchors/copies")" -le "$copies" ]] &&
   grep -qx "anchors=$(wc -l <"$restored_state/restore-anchors/copies")" "$restored_record" ||
   fail "B was not checked against every anchors copy the share held ($copies now): $(cat "$restored_record")"
-while read -r id; do
-  [[ -s "$restored_state/restore-anchors/${id:0:12}.json" ]] || fail "anchors copy ${id:0:12} was not kept with B."
+while read -r id digest; do
+  [[ "sha256:$(sha256sum <"$restored_state/restore-anchors/${id}.json" | cut -d ' ' -f 1)" == "$digest" ]] ||
+    fail "anchors copy ${id:0:12} was not kept with B as its inventory records."
 done <"$restored_state/restore-anchors/copies"
+grep -qx "evidence=sha256:$(sha256sum <"$restored_state/restore-anchors/copies" | cut -d ' ' -f 1)" "$restored_state/restore-check" ||
+  fail "B's check is not bound to the anchors inventory it read: $(cat "$restored_state/restore-check")"
 gaps="$(sed -n 's/^gaps=//p' "$restored_state/restore-check")"
 [[ "$gaps" -ge 1 && "$(find "$restored_state/audit/acknowledged" -type f | wc -l)" -ge "$gaps" ]] ||
   fail "B's restore gaps were not acknowledged in its audit directory: $(cat "$restored_state/restore-check")"
-pass "B was checked against every anchors copy the share held, kept with it, and each of its ${gaps} restore gap(s) acknowledged in its audit service"
+pass "B was checked against every anchors copy the share held, kept with it as its inventory records, the check bound to that inventory, and each of its ${gaps} restore gap(s) acknowledged in its audit service"
 
 # B is the run's: its credentials and trust, its own host names, its records, its module storage.
 restored_etc="$work/etc/restored"

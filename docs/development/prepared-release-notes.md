@@ -11,8 +11,11 @@ here is a version number: which release carries a change is decided when it is r
 (below) begins. From its Compose step the new instance runs with its own isolation overlay
 (`<ETC_ROOT>/<instance>/isolation.yaml`): its outbound network is internal, nothing is published, and
 its audit worker has no signing key. Every copy in the anchors repository is read with R′ and kept in
-`<STATE_ROOT>/<instance>/restore-anchors`; the share is unmounted; then, before anything starts,
-`audit-verify.js --restore-check` compares the restored audit history with every copy. A verified
+`<STATE_ROOT>/<instance>/restore-anchors`, with an inventory of each copy's snapshot id and digest
+(no anchors repository, no copy, or not the copy the run's manifest names stops the restore there,
+before anything starts); the share is unmounted; then, before anything starts,
+`audit-verify.js --restore-check` compares the restored audit history with every copy. Its result is
+bound to that inventory: a restore continued over changed evidence stops. A verified
 history or an unanchored tail proceeds; an expected truncation proceeds once each restore gap is
 acknowledged as `restored-from-backup` in the audit service, checked against its anchor; anything else
 stops the restore for good (recorded `stopped`, never started, never continued). The instance then

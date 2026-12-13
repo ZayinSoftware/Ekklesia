@@ -12963,7 +12963,7 @@ restore_show_plan() {
   esac
   case "${restore_chosen[anchors-own]}" in
   present) anchors+="; the run's own copy (${restore_chosen[anchors-snapshot]:0:8}, through link ${restore_chosen[anchors-through]}) is there" ;;
-  missing) anchors+="; the run's own copy (${restore_chosen[anchors-snapshot]:0:8}) is missing" ;;
+  missing) anchors+="; the run's own copy (${restore_chosen[anchors-snapshot]:0:8}) is missing: a restore would stop at its anchors step" ;;
   esac
   say ""
   say "Restore plan, ${restore_mode} mode, for instance ${instance}: computer $(restore_computer)'s backups on ${answers[RESTORE_SHARE]}."
@@ -13511,81 +13511,125 @@ verify_restore_audit_key() {
 # history is checked against. Kept with the instance, in its own directory: checkpoint files name no
 # secret, and they are what the check found its result in. Read once: a restore continued later checks
 # against the copies it read first, never against one its own services could have made disagree.
+# Without evidence there is no check: a share with no anchors repository for this computer, one with no
+# copy, or one without the copy the run's manifest names, stops the restore here, as its plan says,
+# before anything starts. Once every copy is read, the inventory `copies` records each one's whole
+# snapshot id and the digest of the bytes kept; the check is bound to that inventory (restore-check).
 
 readonly RESTORE_ANCHORS_PATH=/var/lib/ekklesia/restore-anchors
 restore_anchors_directory() { printf '%s/restore-anchors' "$state_directory"; }
+# restore_anchor_file <id>: where a copy's checkpoint file is kept, by its whole snapshot id.
+restore_anchor_file() { printf '%s/%s.json' "$(restore_anchors_directory)" "$1"; }
 
 inputs_restore_anchors() { printf 'anchors %s' "${restore_chosen[run]}" | digest_of; }
 
 act_restore_anchors() {
-  local directory repository listing lines status=0 word id at total count=0
+  local directory repository listing lines status=0 word id at total count=0 own=missing own_snapshot="${restore_chosen[anchors-snapshot]-}"
   local -a ids=()
   directory="$(restore_anchors_directory)"
   repository="$(restore_computer)-anchors"
+  # An inventory made already, which its step no longer verifies: what the check was, or would be,
+  # bound to has changed since it was read. It is never read again over it.
+  [[ ! -e "$directory/copies" ]] ||
+    die "the anchors copies kept with instance ${instance} (${directory}) no longer match the record of what was read from the share; the restore cannot be checked against them, and nothing of it was started. Discard it (ekklesia-install discard --instance ${instance}), then restore again."
+  [[ -f "$(restore_repository_directory "$repository")/config" ]] ||
+    die "the share holds no anchors repository for $(restore_computer), so run ${restore_chosen[run]}'s audit history cannot be checked against any anchor (ADR 0102 §15); nothing of the restore was started."
   ensure_directory 755 root:root "$directory"
-  if [[ -f "$(restore_repository_directory "$repository")/config" ]]; then
-    # The listing read whole, as the plan reads it (restore_read_anchors): byte for byte to
-    # backup-runs.mjs, which refuses any listing it cannot read entirely.
-    listing="listing $(restore_restic "$restore_r_prime" "$repository" snapshots --json --host "$(restore_computer)" \
-      --tag ekklesia-anchor 2>/dev/null | base64 -w 0)" || status=$?
-    case "$status" in
-    0) ;;
-    12) die "R′ does not open the anchors repository on the share. Check it against record 1; nothing of the restore was started." ;;
-    *) die "the anchors repository's copies could not be listed; nothing of the restore was started." ;;
-    esac
-    lines="$(printf '%s\n' "$listing" | restore_runs anchors "$(restore_computer)")" ||
+  # The listing read whole, as the plan reads it (restore_read_anchors): byte for byte to
+  # backup-runs.mjs, which refuses any listing it cannot read entirely.
+  listing="listing $(restore_restic "$restore_r_prime" "$repository" snapshots --json --host "$(restore_computer)" \
+    --tag ekklesia-anchor 2>/dev/null | base64 -w 0)" || status=$?
+  case "$status" in
+  0) ;;
+  12) die "R′ does not open the anchors repository on the share. Check it against record 1; nothing of the restore was started." ;;
+  *) die "the anchors repository's copies could not be listed; nothing of the restore was started." ;;
+  esac
+  lines="$(printf '%s\n' "$listing" | restore_runs anchors "$(restore_computer)")" ||
+    die "the anchors repository's copies could not be read whole; nothing of the restore was started."
+  # `copy <id> <time>`, newest first; kept oldest first.
+  while read -r word id at; do
+    [[ -n "$word" ]] || continue
+    [[ "$word" == copy && "$id" =~ ^[0-9a-f]{64}$ && "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
       die "the anchors repository's copies could not be read whole; nothing of the restore was started."
-    # `copy <id> <time>`, newest first; kept oldest first.
-    while read -r word id at; do
-      [[ -n "$word" ]] || continue
-      [[ "$word" == copy && "$id" =~ ^[0-9a-f]{64}$ && "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
-        die "the anchors repository's copies could not be read whole; nothing of the restore was started."
-      ids=("$id" "${ids[@]}")
-    done <<<"$lines"
-  fi
+    ids=("$id" "${ids[@]}")
+    [[ "$id" != "$own_snapshot" ]] || own=present
+  done <<<"$lines"
   total=${#ids[@]}
+  ((total > 0)) ||
+    die "the anchors repository holds no copy yet, so run ${restore_chosen[run]}'s audit history cannot be checked against any anchor (ADR 0102 §15); nothing of the restore was started."
+  [[ -z "$own_snapshot" || "$own" == present ]] ||
+    die "the anchors copy run ${restore_chosen[run]}'s manifest names (${own_snapshot:0:8}) is not in the anchors repository, so its audit history cannot be checked against the anchor taken with it (ADR 0102 §15); nothing of the restore was started."
   say "    ${total} copies in the anchors repository, read with R′, one at a time."
   for id in "${ids[@]}"; do
     count=$((count + 1))
-    if [[ ! -s "$directory/${id:0:12}.json" ]]; then
+    # A copy read whole by an earlier, interrupted run of this step is kept: only a whole dump is ever
+    # renamed into place.
+    if [[ ! -s "$(restore_anchor_file "$id")" ]]; then
       restore_restic "$restore_r_prime" "$repository" dump "$id" /audit/checkpoints.json \
-        >"$directory/.${id:0:12}.json.part" 2>/dev/null && [[ -s "$directory/.${id:0:12}.json.part" ]] ||
+        >"$directory/.${id}.json.part" 2>/dev/null && [[ -s "$directory/.${id}.json.part" ]] || {
+        rm -f -- "$directory/.${id}.json.part"
         die "anchors copy ${id:0:12} could not be read from the share; nothing of the restore was started. Run the restore again to continue it."
-      chmod 644 -- "$directory/.${id:0:12}.json.part"
-      mv -f -- "$directory/.${id:0:12}.json.part" "$directory/${id:0:12}.json"
+      }
+      chmod 644 -- "$directory/.${id}.json.part"
+      mv -f -- "$directory/.${id}.json.part" "$(restore_anchor_file "$id")"
     fi
     ((count % 25 != 0 && count != total)) || say "    ${count} of ${total} read"
   done
-  { ((total == 0)) || printf '%s\n' "${ids[@]}"; } | write_file "$directory/copies" 644 root:root
+  # The inventory: each copy's whole id and the digest of its bytes, oldest first.
+  for id in "${ids[@]}"; do
+    printf '%s %s\n' "$id" "$(file_digest "$(restore_anchor_file "$id")")"
+  done | write_file "$directory/copies" 644 root:root
 }
 
+# verify_restore_anchors: the inventory whole (at least one copy, the run's own among them where its
+# manifest names one), and every copy's bytes still those it records.
 verify_restore_anchors() {
-  local directory id
+  local directory id digest own=missing count=0
   directory="$(restore_anchors_directory)"
-  [[ -f "$directory/copies" ]] || return 1
-  while read -r id; do
-    [[ "$id" =~ ^[0-9a-f]{64}$ && -s "$directory/${id:0:12}.json" ]] || return 1
+  [[ -f "$directory/copies" && ! -L "$directory/copies" ]] || return 1
+  while read -r id digest; do
+    [[ "$id" =~ ^[0-9a-f]{64}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    [[ -f "$(restore_anchor_file "$id")" && ! -L "$(restore_anchor_file "$id")" ]] || return 1
+    [[ "$(file_digest "$(restore_anchor_file "$id")")" == "$digest" ]] || return 1
+    [[ "$id" != "${restore_chosen[anchors-snapshot]-}" ]] || own=present
+    count=$((count + 1))
   done <"$directory/copies"
+  ((count > 0)) && [[ -z "${restore_chosen[anchors-snapshot]-}" || "$own" == present ]]
 }
 
 # --- Step: restore-check (§15 steps 6 to 8), isolated, before any service starts ---
 # Nothing has sealed a link of the restored installation's own yet, so its head is the run's: what the
-# anchors are compared with. Its result is kept in <STATE_ROOT>/<instance>/restore-check, and the
-# check's whole report in the instance's logs.
+# anchors are compared with. Its result is kept in <STATE_ROOT>/<instance>/restore-check, bound to the
+# inventory of the copies it read (`evidence=`, the digest of restore-anchors/copies, whose lines bind
+# each copy's bytes), and the check's whole report in the instance's logs. A result is relied on only
+# while that inventory, and every copy's bytes, are still the ones it was made against; one made against
+# other evidence is never made again over it: the restore stops, nothing started.
 
 restore_check_file() { printf '%s/restore-check' "$state_directory"; }
 restore_operator() { printf 'ekklesia-install restore of run %s' "${restore_chosen[run]}"; }
 
 inputs_restore_check() { printf 'check %s' "${restore_chosen[run]}" | digest_of; }
 
+# restore_check_evidence: the digest of the inventory the check reads, once every copy's bytes are
+# verified against it; status 1, and nothing, otherwise.
+restore_check_evidence() {
+  verify_restore_anchors || return 1
+  file_digest "$(restore_anchors_directory)/copies"
+}
+
 act_restore_check() {
-  local directory id output status=0 classification reasons log="$state_directory/logs/restore-check.log" checked
+  local directory id digest evidence recorded output status=0 classification reasons log="$state_directory/logs/restore-check.log" checked
   local -a files=() anchors=() gaps=()
   directory="$(restore_anchors_directory)"
-  while read -r id; do
-    if [[ -n "$id" ]]; then files+=("${RESTORE_ANCHORS_PATH}/${id:0:12}.json"); fi
+  evidence="$(restore_check_evidence)" ||
+    die "the anchors copies kept with instance ${instance} (${directory}) do not match the record of what was read from the share; nothing of the restore was started. Discard it (ekklesia-install discard --instance ${instance}), then restore again."
+  recorded="$(marker_get "$(restore_check_file)" evidence 2>/dev/null || true)"
+  [[ ! -e "$(restore_check_file)" || "$recorded" == "$evidence" ]] ||
+    die "run ${restore_chosen[run]}'s check was made against other anchors evidence than instance ${instance} now keeps (${directory}); a check is never made again over other evidence, and nothing of the restore was started. Discard it (ekklesia-install discard --instance ${instance}), then restore again."
+  while read -r id digest; do
+    files+=("${RESTORE_ANCHORS_PATH}/${id}.json")
   done <"$directory/copies"
-  ((${#files[@]} == 0)) || anchors=(--anchors "${files[@]}")
+  anchors=(--anchors "${files[@]}")
   say "    Run ${restore_chosen[run]}'s audit history, against all ${#files[@]} anchors copies (audit-verify --restore-check, in migrate)."
   output="$(compose run --rm --no-deps -T --volume "${directory}:${RESTORE_ANCHORS_PATH}:ro" migrate \
     node core/dist/cli/audit-verify.js --restore-check "${anchors[@]}" 2>&1)" || status=$?
@@ -13630,12 +13674,19 @@ act_restore_check() {
       die "the restore gaps could not all be acknowledged, each checked against its anchor (the report is in ${state_directory}/logs/restore-acknowledge.log); nothing of the restore was started. Run the restore again to check it again."
     }
   fi
-  printf 'result=%s\nanchors=%s\ngaps=%s\nat=%s\n' "$classification" "${#files[@]}" "${#gaps[@]}" \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_check_file)" 600 root:root
+  # The evidence is still what was checked, then the result bound to it.
+  [[ "$(restore_check_evidence)" == "$evidence" ]] ||
+    die "the anchors copies kept with instance ${instance} changed while they were checked; nothing of the restore was started. Discard it (ekklesia-install discard --instance ${instance}), then restore again."
+  printf 'result=%s\nanchors=%s\ngaps=%s\nevidence=%s\nat=%s\n' "$classification" "${#files[@]}" "${#gaps[@]}" \
+    "$evidence" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_check_file)" 600 root:root
 }
 
+# verify_restore_check: a result that passes, made against exactly the evidence kept now.
 verify_restore_check() {
-  [[ "$(marker_get "$(restore_check_file)" result)" =~ ^(verified|expected-truncation|unanchored-tail)$ ]]
+  local evidence
+  [[ "$(marker_get "$(restore_check_file)" result)" =~ ^(verified|expected-truncation|unanchored-tail)$ ]] &&
+    evidence="$(restore_check_evidence)" &&
+    [[ "$(marker_get "$(restore_check_file)" evidence)" == "$evidence" ]]
 }
 
 # restore_now: steps 1 to 6, and the anchors, with R and R′ held; the share stays mounted until they are

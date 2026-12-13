@@ -1247,8 +1247,11 @@ command says so. The answers file adds this host's own names to the share's: `HO
   its checkpoints are unsigned. No mail, backups, ingress or tunnel exist for it.
 - **Every anchors copy.** Read with R′ from the anchors repository, oldest first, into
   `<STATE_ROOT>/<instance>/restore-anchors` (each read whole before it is kept), and kept there as the
-  evidence the check used. The repository's listing is read whole, as the plan reads it, or the
-  restore stops. Then the share is unmounted, before anything of the restore starts.
+  evidence the check used, with an inventory, `copies`, of each copy's whole snapshot id and the
+  digest of its bytes. The repository's listing is read whole, as the plan reads it, or the restore
+  stops. Without evidence there is no check: a share with no anchors repository for the computer, a
+  repository with no copy, or one without the copy the run's manifest names stops the restore here,
+  as its plan says, before anything starts. Then the share is unmounted.
 - **The check, before anything starts.** `audit-verify.js --restore-check`, with every copy, compares
   the restored database's audit history with the anchors (§15's table), before any restored service
   can add a link to it. `verified` and `unanchored-tail` proceed. `expected-truncation` (the anchors
@@ -1256,7 +1259,11 @@ command says so. The answers file adds this host's own names to the share's: `HO
   as `restored-from-backup`, in the audit service, each checked against its anchor among the same
   copies. Anything else **stops the restore for good**: the instance is recorded as stopped, never
   started, never continued and never acknowledged; discard it and restore a run whose history agrees
-  with the anchors, or investigate. The whole report is in `logs/restore-check.log`.
+  with the anchors, or investigate. The whole report is in `logs/restore-check.log`. The result,
+  in `restore-check`, is bound to the inventory it was made against (`evidence=`): a restore
+  continued later relies on it only while the inventory and every copy's bytes are unchanged. If they
+  changed, the restore stops, nothing started, and is never checked again over other evidence:
+  discard it and restore again.
 - **Started isolated, then Doctor.** Every service starts, isolated, and Doctor must report READY with
   the checks an installation needs. The instance is then recorded as `proved`, with the check's result,
   how many anchors copies it read, and that it is wiped once the proof is accepted; `status` shows it.

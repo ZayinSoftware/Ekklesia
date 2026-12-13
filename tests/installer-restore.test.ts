@@ -644,7 +644,9 @@ describe("restore --plan: the share, read-only, without the backup service", () 
     });
     result = await restore(host);
     expect(result.code, result.output).toBe(0);
-    expect(result.output).toContain("; the run's own copy (dddddddd) is missing");
+    expect(result.output).toContain(
+      "; the run's own copy (dddddddd) is missing: a restore would stop at its anchors step",
+    );
   });
 });
 
