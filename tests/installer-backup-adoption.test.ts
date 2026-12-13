@@ -55,7 +55,7 @@ async function oldRepository(
   const directory = path.join(installation.work, SHARE_DIRECTORY, name, "ekklesia");
   await mkdir(path.join(directory, "keys"), { recursive: true });
   await mkdir(path.join(directory, "snapshots"), { recursive: true });
-  const id = sha256(`config ${name}`);
+  const id = repositoryId(name);
   await writeFile(path.join(directory, "config"), id);
   const keys: Record<string, string> = {};
   for (const [label, password] of Object.entries(passwords)) {
@@ -77,6 +77,39 @@ async function keyHashes(installation: Installation, name: string): Promise<stri
   );
 }
 
+/** The identifier of the repository oldRepository makes under that name. */
+const repositoryId = (name: string) => sha256(`config ${name}`);
+
+/**
+ * Instance `main`'s restore record: taken over from run RUN of computer church-server, naming the
+ * repositories its restore read the run from by their identifiers, the share's unless given others.
+ */
+function restoreRecord(
+  identities: Partial<Record<"data" | "anchors" | "keys", string>> = {},
+): string {
+  const named = {
+    data: repositoryId("church-server"),
+    anchors: repositoryId("church-server-anchors"),
+    keys: repositoryId("church-server-keys"),
+    ...identities,
+  };
+  return [
+    "mode=takeover",
+    `run=${RUN}`,
+    "installation=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+    "computer=church-server",
+    ...Object.entries(named)
+      .filter(([, identity]) => identity !== "")
+      .map(([repository, identity]) => `${repository}-repository=${identity}`),
+    "result=taken-over",
+    "at=2026-12-08T04:00:00Z",
+    "checked=expected-truncation",
+    "anchors=7",
+    `key=${"c3".repeat(32)}`,
+    "",
+  ].join("\n");
+}
+
 /** Instance `main`, taken over from run RUN of computer church-server, whose repositories are on the share. */
 async function takenOver(): Promise<{
   installation: Installation;
@@ -86,10 +119,7 @@ async function takenOver(): Promise<{
 }> {
   const installation = await Installation.create();
   await installation.recordDestination();
-  await writeFile(
-    path.join(installation.work, "state", "restore"),
-    `mode=takeover\nrun=${RUN}\ninstallation=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b\ncomputer=church-server\nresult=taken-over\nat=2026-12-08T04:00:00Z\nchecked=expected-truncation\nanchors=7\nkey=${"c3".repeat(32)}\n`,
-  );
+  await writeFile(path.join(installation.work, "state", "restore"), restoreRecord());
   const data = await oldRepository(installation, "church-server", {
     unattended: OLD_UNATTENDED,
     recovery: R,
@@ -258,6 +288,73 @@ describe("a takeover's backups", () => {
     expect(terminal).not.toContain("Type R (record 1)");
   });
 
+  it("add and record nothing in a repository the restore did not read, though R or R′ opens it", async () => {
+    // The share holds, at the run's paths, repositories the restore never read (another share's, or
+    // another opened by the same recovery key): each one's identifier differs from the record's.
+    for (const [repository, typed, refusal] of [
+      [
+        "church-server",
+        [R],
+        `the data repository at /church-server/ekklesia is not the one run ${RUN} was restored from: its identifier differs from the one the restore read, though R opens it. Nothing was added or recorded; check BACKUP_SHARE.`,
+      ],
+      [
+        "church-server-anchors",
+        [R, R2],
+        `the anchors repository at /church-server-anchors/ekklesia is not the one run ${RUN} was restored from: its identifier differs from the one the restore read, though R′ opens it. Nothing was added or recorded; check BACKUP_SHARE.`,
+      ],
+    ] as const) {
+      const { installation } = await takenOver();
+      await writeFile(
+        path.join(installation.work, SHARE_DIRECTORY, repository, "ekklesia", "config"),
+        sha256("another repository"),
+      );
+      const result = await installation.run(ADOPT, { typed: [...typed] });
+      expect(result.code, repository).not.toBe(0);
+      expect(result.output, repository).toContain(refusal);
+      // Both repositories untouched: every typed key proved first, and nothing added to either.
+      expect(await keyHashes(installation, "church-server"), repository).toHaveLength(2);
+      expect(await keyHashes(installation, "church-server-anchors"), repository).toHaveLength(2);
+      expect(await installation.exists("etc/backup/recovery.pending"), repository).toBe(false);
+      expect(await installation.exists("etc/backup/repositories"), repository).toBe(false);
+      expect(await installation.exists(`${SHARE_DIRECTORY}/../../../inits`), repository).toBe(
+        false,
+      );
+    }
+    // A restore record that names no repository it read binds the takeover to none: nothing is added.
+    const { installation } = await takenOver();
+    await writeFile(
+      path.join(installation.work, "state", "restore"),
+      restoreRecord({ anchors: "none" }),
+    );
+    const result = await installation.run(ADOPT, { typed: [R, R2] });
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(
+      `the restore of run ${RUN} records no anchors repository it read the run from, so the anchors repository at /church-server-anchors/ekklesia cannot be taken for that run's. Nothing was added or recorded`,
+    );
+    expect(await keyHashes(installation, "church-server")).toHaveLength(2);
+    expect(await keyHashes(installation, "church-server-anchors")).toHaveLength(2);
+  });
+
+  it("verify the recorded repositories against the restore's until the records are made again", async () => {
+    const { installation } = await takenOver();
+    expect((await installation.run(ADOPT, { typed: [R, R2] })).code).toBe(0);
+    // The record of the repositories this host's keys were added to, then the restore's naming another.
+    await writeFile(
+      path.join(installation.work, "state", "restore"),
+      restoreRecord({ data: sha256("another repository") }),
+    );
+    const result = await installation.run(
+      `verify_backup_repositories || echo UNVERIFIED\n${REPOSITORIES}`,
+      { typed: [] },
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("UNVERIFIED");
+    expect(result.output).toContain(
+      `the data repository at /church-server/ekklesia is not the one run ${RUN} was restored from: its identifier differs from the one the restore read, though this host's key opens it.`,
+    );
+    expect(result.output).not.toContain("REPOSITORIES-VERIFIED");
+  });
+
   it("add nothing when R or R′ does not open its repository", async () => {
     const { installation } = await takenOver();
     const result = await installation.run(ADOPT, {
@@ -295,6 +392,107 @@ describe("a takeover's backups", () => {
     expect(terminal).not.toContain("BACKUP RECOVERY RECORD");
     expect(await installation.exists("etc/backup/recovery")).toBe(false);
     expect((await installation.read("etc/backup/recovery.pending")) ?? "").not.toContain("made=");
+  });
+
+  it("show no record when K opens a keys repository the restore did not read", async () => {
+    const { installation } = await takenOver();
+    expect((await installation.run(ADOPT, { typed: [R, R2] })).code).toBe(0);
+    await writeFile(
+      path.join(installation.work, SHARE_DIRECTORY, "church-server-keys", "ekklesia", "config"),
+      sha256("another repository"),
+    );
+    const result = await installation.run(RECOVERY, {
+      typed: [R, R2, K],
+      values: [NEW_KEYS_PASSWORD],
+    });
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(
+      `the keys repository at /church-server-keys/ekklesia is not the one run ${RUN} was restored from: its identifier differs from the one the restore read, though K opens it.`,
+    );
+    expect((await installation.read("terminal")) ?? "").not.toContain("BACKUP RECOVERY RECORD");
+    expect((await installation.read("etc/backup/recovery.pending")) ?? "").not.toContain("made=");
+    expect(
+      await readdir(
+        path.join(
+          installation.work,
+          SHARE_DIRECTORY,
+          "church-server-keys",
+          "ekklesia",
+          "snapshots",
+        ),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("never make a keys repository, or write another, after an interruption once the records are confirmed", async () => {
+    // Killed just after the records were confirmed and their progress saved, before anything was added.
+    const confirmed = [
+      'eval "original_$(declare -f recovery_progress_add)"',
+      'recovery_progress_add() { original_recovery_progress_add "$@"; [[ "$1" != made ]] || kill -KILL "$$" "$BASHPID"; }',
+      RECOVERY,
+    ].join("\n");
+    const keysDirectory = (installation: Installation) =>
+      path.join(installation.work, SHARE_DIRECTORY, "church-server-keys");
+    for (const change of ["gone", "another"] as const) {
+      const { installation } = await takenOver();
+      expect((await installation.run(ADOPT, { typed: [R, R2] })).code).toBe(0);
+      const killed = await installation.run(confirmed, {
+        typed: [R, R2, K, ...CONFIRMED],
+        values: [NEW_KEYS_PASSWORD],
+      });
+      expect(killed.code, change).not.toBe(0);
+      expect(await installation.read("etc/backup/recovery.pending"), change).toContain("made=");
+      const { rm } = await import("node:fs/promises");
+      if (change === "gone") {
+        await rm(keysDirectory(installation), { recursive: true });
+      } else {
+        // Another repository K opens, at the same path.
+        await writeFile(
+          path.join(keysDirectory(installation), "ekklesia", "config"),
+          sha256("another repository"),
+        );
+      }
+      const resumed = await installation.run(RECOVERY, {
+        typed: [R, R2, NEW_KEYS_PASSWORD, K],
+      });
+      expect(resumed.code, change).not.toBe(0);
+      expect(resumed.output, change).toContain(
+        change === "gone"
+          ? `the keys repository run ${RUN} was restored from is gone from the share (/church-server-keys/ekklesia): a takeover's signing key is backed up only in it, and nothing was made in its place. Nothing was written`
+          : `the keys repository at /church-server-keys/ekklesia is not the one run ${RUN} was restored from: its identifier differs from the one the restore read, though K opens it. Nothing was written`,
+      );
+      // No repository made in its place, nothing written to another, and no record.
+      expect(await installation.exists(`${SHARE_DIRECTORY}/../../../inits`), change).toBe(false);
+      if (change === "gone") {
+        expect(await installation.exists(`${SHARE_DIRECTORY}/church-server-keys`), change).toBe(
+          false,
+        );
+      } else {
+        expect(
+          await readdir(path.join(keysDirectory(installation), "ekklesia", "snapshots")),
+          change,
+        ).toHaveLength(1);
+      }
+      expect(await installation.exists("etc/backup/recovery"), change).toBe(false);
+      expect(await installation.read("etc/backup/recovery.pending"), change).not.toContain(
+        "keys-repository=",
+      );
+    }
+  });
+
+  it("never make records 1 and 2 anew for a takeover", async () => {
+    const { installation } = await takenOver();
+    expect((await installation.run(ADOPT, { typed: [R, R2] })).code).toBe(0);
+    const { rm } = await import("node:fs/promises");
+    await rm(path.join(installation.work, "etc/backup/recovery.pending"));
+    const result = await installation.run(RECOVERY, { typed: [...CONFIRMED] });
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(
+      `instance main is a takeover of run ${RUN}: its recovery records are made again with the R, R′ and K that run's repositories hold`,
+    );
+    expect((await installation.read("terminal")) ?? "").not.toContain("BACKUP RECOVERY RECORD");
+    expect(await keyHashes(installation, "church-server")).toHaveLength(3);
+    expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
   });
 
   it("need a terminal, and add nothing without one", async () => {

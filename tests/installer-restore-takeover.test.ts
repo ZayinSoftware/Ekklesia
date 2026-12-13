@@ -22,6 +22,13 @@ afterAll(removeScratch);
 
 const RUN = "20261207T023005Z-3c3c3c3c";
 const K = "KKKKKLLLLLMMMMMNNNNNOOOOOPPPPPQQQQQRRRRR";
+/** The keys repository's restic identifier, as its config holds it. */
+const KEYS_ID = "e5".repeat(32);
+/** The data and anchors repositories' identifiers, as step 0 reads them. */
+const DATA_ID = "d6".repeat(32);
+const ANCHORS_ID = "a7".repeat(32);
+/** The repositories a restore read the run from, as its record names them. */
+const IDENTITIES = `data-repository=${DATA_ID}\nanchors-repository=${ANCHORS_ID}\nkeys-repository=${KEYS_ID}\n`;
 const COPY = "b2".repeat(32);
 
 function signingKey(): { pem: string; pub: string; fingerprint: string; publicKey: string } {
@@ -54,6 +61,8 @@ function target(line: string = LIVE.fingerprint): string {
     `  [[ "$key" == "${K}" ]] || return 12`,
     // With $WORK/dump-fails, a dump writes the whole key, then fails, as a read error after it would.
     '  case "$1" in snapshots) cat "$WORK/keys-snapshots.json" ;;',
+    // The keys repository's config: its identifier, KEYS_ID unless $WORK/keys-id names another.
+    `  cat) printf '{\\n  "version": 2,\\n  "id": "%s",\\n  "chunker_polynomial": "3c657535c4d6f5"\\n}\\n' "$(cat "$WORK/keys-id" 2>/dev/null || echo ${KEYS_ID})" ;;`,
     '  dump) cat "$WORK/keys/$2.pem"; [[ ! -e "$WORK/dump-fails" ]] || return 1 ;; esac; }',
     // backup-runs.mjs itself, as restore_runs runs it in the pinned Node image: the keys listing read
     // whole, as tests/installer-restore-keys.test.ts checks.
@@ -204,7 +213,10 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
       "signing-key.pem.pub",
     ]);
     expect(await installation.read("new/state/restored/restore-key")).toMatch(
-      new RegExp(`^fingerprint=${LIVE.fingerprint}\\nsnapshot=${COPY}\\nat=\\S+Z\\n$`, "u"),
+      new RegExp(
+        `^fingerprint=${LIVE.fingerprint}\\nsnapshot=${COPY}\\nrepository=${KEYS_ID}\\nat=\\S+Z\\n$`,
+        "u",
+      ),
     );
     expect(result.output).not.toContain(LIVE.pem.split("\n")[1]);
     // Verified again only against the line typed in the same run: a continued takeover with another
@@ -299,7 +311,10 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
       expect(await installation.mode("new/etc/restored/audit-key/signing-key.pem.pub")).toBe("644");
       expect(await readdir(directory)).toEqual(["signing-key.pem", "signing-key.pem.pub"]);
       expect(await installation.read("new/state/restored/restore-key")).toMatch(
-        new RegExp(`^fingerprint=${LIVE.fingerprint}\\nsnapshot=${COPY}\\nat=\\S+Z\\n$`, "u"),
+        new RegExp(
+          `^fingerprint=${LIVE.fingerprint}\\nsnapshot=${COPY}\\nrepository=${KEYS_ID}\\nat=\\S+Z\\n$`,
+          "u",
+        ),
       );
       // The source is listed and proved again whatever the earlier pass did; a staged copy is read
       // once more to be published, a published one is not.
@@ -436,7 +451,11 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
 describe("takeover: verified isolated, then taken over by an install run", () => {
   it("records a verified takeover, isolated until an install run takes it over", async () => {
     const installation = await Installation.create();
-    await recorded(installation, "result=in-progress\nat=2026-12-08T03:00:00Z\n");
+    // Step 0 named the data and anchors repositories as the restore began; its audit-key step, the keys.
+    await recorded(
+      installation,
+      `data-repository=${DATA_ID}\nanchors-repository=${ANCHORS_ID}\nresult=in-progress\nat=2026-12-08T03:00:00Z\n`,
+    );
     await writeFile(
       path.join(installation.work, "new/state/restored/restore-check"),
       "result=expected-truncation\nanchors=7\ngaps=2\nat=2026-12-08T03:10:00Z\n",
@@ -451,7 +470,9 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
       "storage_encryption_rendered() { :; }; rendered_value() { echo not-confirmed; }",
       'storage_inspection_file() { printf "%s/inspection" "$WORK"; }; echo "format 2026-12-08T03:11:00Z" >"$WORK/inspection"',
     ].join("\n");
-    const result = await installation.run([target(), STUBS, "restore_isolated"].join("\n"));
+    const result = await installation.run(
+      [target(), STUBS, `restore_identities[keys]=${KEYS_ID}`, "restore_isolated"].join("\n"),
+    );
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain(
       "It stays isolated until you take it over: ekklesia-install install --answers <file>",
@@ -460,10 +481,81 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     expect(result.output).not.toContain("Proved:");
     expect(await installation.read("new/state/restored/restore")).toMatch(
       new RegExp(
-        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\nresult=verified\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
+        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\n${IDENTITIES}result=verified\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
         "u",
       ),
     );
+  });
+
+  it("continues only from the repositories it began with", async () => {
+    const installation = await Installation.create();
+    await recorded(
+      installation,
+      `data-repository=${DATA_ID}\nanchors-repository=${ANCHORS_ID}\nresult=in-progress\nat=2026-12-08T03:00:00Z\n`,
+    );
+    const resume = (data: string, anchors: string) =>
+      installation.run(
+        [
+          target(),
+          `install_id=${INSTALLATION}; restore_resuming=1; restore_chosen[installation]=${INSTALLATION}`,
+          // What step 0 of this run read; anything past the check stops here.
+          `restore_identities=([data]=${data} [anchors]=${anchors})`,
+          "restore_stage_files() { echo STAGING; exit 0; }",
+          "restore_now",
+        ].join("\n"),
+      );
+    let result = await resume(DATA_ID, ANCHORS_ID);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("STAGING");
+    for (const [data, anchors, repository] of [
+      ["f8".repeat(32), ANCHORS_ID, "data"],
+      [DATA_ID, "none", "anchors"],
+    ] as const) {
+      result = await resume(data, anchors);
+      expect(result.code, repository).toBe(1);
+      expect(result.output, repository).toContain(
+        `the share's ${repository} repository is not the one this restore of run ${RUN} began reading: its identifier differs from the one its record names. A restore continues only from the repositories it began with; check RESTORE_SHARE. Nothing was changed.`,
+      );
+      expect(result.output, repository).not.toContain("STAGING");
+    }
+  });
+
+  it("names the repositories it read in its record, and keeps them through every later result", async () => {
+    const installation = await Installation.create();
+    const result = await installation.run(
+      [
+        target(),
+        `install_id=${INSTALLATION}`,
+        `restore_identities=([data]=${DATA_ID} [anchors]=${ANCHORS_ID})`,
+        "write_restore_record in-progress",
+        'cp "$state_directory/restore" "$WORK/in-progress"',
+        // A later run: what this run's audit-key step read, and nothing read again of the others.
+        `restore_identities=([keys]=${KEYS_ID})`,
+        'write_restore_record verified "key=x"',
+        'cp "$state_directory/restore" "$WORK/verified"',
+        // The install run taking it over reads none of them.
+        "restore_identities=()",
+        'write_restore_record taken-over "key=x"',
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.read("in-progress")).toMatch(
+      new RegExp(
+        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\ndata-repository=${DATA_ID}\\nanchors-repository=${ANCHORS_ID}\\nresult=in-progress\\nat=\\S+\\n$`,
+        "u",
+      ),
+    );
+    for (const [file, outcome] of [
+      ["verified", "verified"],
+      ["new/state/restored/restore", "taken-over"],
+    ] as const) {
+      expect(await installation.read(file)).toMatch(
+        new RegExp(
+          `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\n${IDENTITIES}result=${outcome}\\nat=\\S+\\nkey=x\\n$`,
+          "u",
+        ),
+      );
+    }
   });
 
   it("is taken over by install alone; configure waits, and a taken-over instance is any installation", async () => {
@@ -521,7 +613,7 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
 
   it("leaves isolation: stops everything isolated, removes the overlay from every later command, and records the takeover", async () => {
     const installation = await Installation.create();
-    await recorded(installation, VERIFIED);
+    await recorded(installation, IDENTITIES + VERIFIED);
     await mkdir(path.join(installation.work, "new/etc/restored"), { recursive: true });
     await writeFile(
       path.join(installation.work, "new/etc/restored/isolation.yaml"),
@@ -555,13 +647,13 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     // Being taken over until the install run has run every step; only then taken over.
     expect(await installation.read("while-taking-over")).toMatch(
       new RegExp(
-        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\nresult=taking-over\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
+        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\n${IDENTITIES}result=taking-over\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
         "u",
       ),
     );
     expect(await installation.read("new/state/restored/restore")).toMatch(
       new RegExp(
-        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\nresult=taken-over\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
+        `^mode=takeover\\nrun=${RUN}\\ninstallation=${INSTALLATION}\\ncomputer=church-server\\n${IDENTITIES}result=taken-over\\nat=\\S+\\nchecked=expected-truncation\\nanchors=7\\nkey=${LIVE.fingerprint}\\n$`,
         "u",
       ),
     );

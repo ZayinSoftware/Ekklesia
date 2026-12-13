@@ -1505,6 +1505,12 @@ done
 grep -qx 'mode=takeover' "$taken_state/restore" && grep -qx 'result=verified' "$taken_state/restore" &&
   grep -qx 'computer=church-server' "$taken_state/restore" && grep -qx "run=${quiesced_run}" "$taken_state/restore" ||
   fail "the takeover is not recorded as verified: $(cat "$taken_state/restore")"
+# The repositories it read the run from, by the identifiers A recorded making them: what C's backups
+# are bound to (takeover_repository_check).
+grep -qx "data-repository=$(sed -n 's/^data=//p' "$work/etc/service/backup/repositories")" "$taken_state/restore" &&
+  grep -qx "anchors-repository=$(sed -n 's/^anchors=//p' "$work/etc/service/backup/repositories")" "$taken_state/restore" &&
+  grep -qx "keys-repository=$(sed -n 's/^keys-repository=//p' "$work/etc/service/backup/recovery")" "$taken_state/restore" ||
+  fail "the takeover's record does not name the repositories A made: $(cat "$taken_state/restore")"
 cmp -s "$taken_etc/audit-key/signing-key.pem" "$work/etc/service/audit-key/signing-key.pem" &&
   [[ "$(stat -c '%u:%g %a' "$taken_etc/audit-key/signing-key.pem")" == "1000:1000 600" ]] ||
   fail "C's signing key is not the live one, restored in the audit worker's form."

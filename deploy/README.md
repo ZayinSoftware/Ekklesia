@@ -1321,7 +1321,12 @@ differences, and then `install` takes it over.
   isolated and `verified`. Until every step has run, `status` shows it as being taken over, not yet
   the live installation, and only `install` continues it, held to the `PROXY` it began with; then it
   is recorded `taken-over`.
-- **Its backups continue in the run's repositories.** `BACKUP_COMPUTER` is the run's (another is
+- **Its backups continue in the run's repositories, and only in them.** The restore records each
+  repository it read the run from (data, anchors and keys) by its restic identifier, and a restore
+  continued later reads only those. The install refuses a repository whose identifier differs before
+  adding a key to it or backing up the signing key into it (the same paths on another share, or another
+  repository the same key opens), and a keys repository that is gone: it never makes one in its place.
+  `BACKUP_COMPUTER` is the run's (another is
   refused: new repositories belong to recovery from a compromise). The new backup service has new
   REST credentials and unattended keys. At a terminal, the install run asks for R and R′ from record 1
   and adds this host's keys to the data and anchors repositories with them, each proved by opening its

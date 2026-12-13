@@ -20,7 +20,12 @@ isolated. Then `ekklesia-install install --answers <file>`, with the installatio
 `BACKUP_SHARE` and `BACKUP_SHARE_CREDENTIALS`, takes it over. Once every check that can refuse the
 run has passed, it records the installation's `PROXY` and leaves isolation (its services are stopped
 and started again outside it). A run that stops part-way leaves it shown as being taken over, and
-running the install again finishes it. Its backups continue in the repositories the run came from. `BACKUP_COMPUTER` is the run's; another is refused. The new backup service has new REST
+running the install again finishes it. Its backups continue in the repositories the run came from, and
+only in them: the restore records each repository it read (data, anchors and keys) by its restic
+identifier, and the install refuses, before adding a key or backing up the signing key, a repository
+whose identifier differs (the same paths on another share, or another repository the same key opens)
+or a keys repository that is gone, which it never makes again; a restore continued later reads only
+the repositories it began with. `BACKUP_COMPUTER` is the run's; another is refused. The new backup service has new REST
 credentials and unattended keys; the install, at a terminal, adds this host's keys with R and R′
 typed from record 1, proves K from record 2 against the keys repository, and makes records 1 and 2
 again: the same R, R′ and K, with the share's new password and a new keys REST password. Write both

@@ -118,8 +118,9 @@ describe("restore: no audit signing key (§15 step 4)", () => {
   // the line typed in the same run.
   const PROVED = [
     `restore_line_fingerprint=${FINGERPRINT}`,
-    `restore_prove_signing_key() { restore_key_snapshot=${"d4".repeat(32)}; restore_key_fingerprint=${FINGERPRINT}; }`,
-    // The copy read again by the verification, with the same K.
+    `restore_prove_signing_key() { restore_key_snapshot=${"d4".repeat(32)}; restore_key_fingerprint=${FINGERPRINT}; restore_identities[keys]=${"e5".repeat(32)}; }`,
+    // The repository and the copy read again by the verification, with the same K.
+    `restore_repository_identity() { echo ${"e5".repeat(32)}; }`,
     `restore_key_read() { restore_key_public=""; restore_key_fingerprint=${FINGERPRINT}; }`,
   ].join("\n");
 

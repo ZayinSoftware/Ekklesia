@@ -9674,6 +9674,7 @@ check_backup_repository() {
     [[ "$id" =~ ^[0-9a-f]{64}$ ]] || die "the ${repository} repository's identifier could not be read."
     [[ -z "$recorded" || "$id" == "$recorded" ]] ||
       die "the ${repository} repository at $(backup_repository_path "$repository") is not the one this installation made: its identifier differs from the recorded one, though its credentials open it. Nothing was made or recorded, and the record of the original was kept; see deploy/README.md (Backups)."
+    [[ -z "$(backup_takeover_run)" ]] || takeover_repository_check "$repository" "$id" "this host's key"
     printf 'present'
     ;;
   10)
@@ -9717,6 +9718,25 @@ backup_takeover_run() {
   recorded_restore run
 }
 
+# takeover_repository_check <repository> <identifier> <what opened it>: a takeover's backups continue
+# only in the repositories its restore read the run from, the ones its record names by identifier
+# (write_restore_record): the same paths on another share, or another repository the same key opens,
+# are never one of them. Checked before this host's key is added to one, before one is recorded, and
+# before the signing key is backed up into the keys repository.
+takeover_repository_check() {
+  local restored path
+  restored="$(recorded_restore "${1}-repository")"
+  if [[ "$1" == keys ]]; then
+    path="/$(backup_computer)-keys/ekklesia"
+  else
+    path="$(backup_repository_path "$1")"
+  fi
+  [[ "$restored" =~ ^[0-9a-f]{64}$ ]] ||
+    die "the restore of run $(recorded_restore run) records no ${1} repository it read the run from, so the ${1} repository at ${path} cannot be taken for that run's. Nothing was added or recorded; see deploy/README.md (Taking over)."
+  [[ "$2" == "$restored" ]] ||
+    die "the ${1} repository at ${path} is not the one run $(recorded_restore run) was restored from: its identifier differs from the one the restore read, though ${3} opens it. Nothing was added or recorded; check BACKUP_SHARE."
+}
+
 # backup_adoption_due: a takeover whose repositories don't all have this host's key yet, which an
 # operator adds at a terminal (backup_adopt).
 backup_adoption_due() {
@@ -9732,18 +9752,21 @@ adopted_r=""
 adopted_r_prime=""
 
 # backup_adopted_key <repository>: its recovery key, typed from record 1 (R for the data repository, R′
-# for the anchors) and proved by opening the repository with it alone. Three tries.
+# for the anchors) and proved by opening the repository with it alone; the repository it opens must be
+# the one the restore read the run from (takeover_repository_check). Three tries.
 backup_adopted_key() {
-  local repository="$1" name="R" attempt value status
+  local repository="$1" name="R" attempt value status config
   [[ "$repository" == data ]] || name="R′"
   for attempt in 1 2 3; do
     value="$(recovery_typed "$(recovery_ask "Type ${name}, the ${repository} repository's recovery key, from record 1 (its groups of five, hyphens optional): ")")"
     if [[ "$value" =~ ^[A-Z2-7]{40}$ ]]; then
       status=0
-      printf '%s' "$value" | restic_run --within "$BACKUP_REACH_SECONDS" "$repository" --password-file /dev/stdin cat config \
-        >/dev/null 2>&1 || status=$?
+      config="$(printf '%s' "$value" | restic_run --within "$BACKUP_REACH_SECONDS" "$repository" --password-file /dev/stdin \
+        cat config 2>/dev/null)" || status=$?
       case "$status" in
       0)
+        takeover_repository_check "$repository" \
+          "$(printf '%s\n' "$config" | sed -n 's/^[[:space:]]*"id": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p')" "$name"
         printf '%s' "$value"
         return 0
         ;;
@@ -9830,6 +9853,9 @@ verify_backup_repositories() {
   [[ "$(recorded_repository computer)" == "$(backup_computer)" ]] || return 1
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     [[ -n "$(recorded_repository "$repository")" && "$(repository_id "$repository")" == "$(recorded_repository "$repository")" ]] || return 1
+    # A takeover's, until its records are made again: the repositories its restore read the run from.
+    [[ -z "$(backup_takeover_run)" || "$(recorded_repository "$repository")" == "$(recorded_restore "${repository}-repository")" ]] ||
+      return 1
   done
 }
 
@@ -11119,10 +11145,13 @@ recovery_key_add() {
   printf '%s' "$output" | sed -n 's/^saved new key with ID \([0-9a-f]\{64\}\)$/\1/p'
 }
 
-# keys_repository_write <REST password> <K>: the keys repository made (when it is not there yet) and the
-# signing key backed up into it, through the server as its attended REST user. The credentials and the
-# key reach the client on its standard input alone, and live only in its memory-backed /tmp. Prints
-# `repository <id>`, `key <id>` and `snapshot <id>`.
+# keys_repository_write <REST password> <K> [<identifier>]: the signing key backed up into the keys
+# repository, through the server as its attended REST user. Only a first enrollment, given no
+# identifier, makes the repository when it is not there yet; given one (a takeover's: the keys
+# repository its restore read the signing key from), the repository must be there and be that one, or
+# nothing is written: `missing` or `other <id>`. The credentials and the key reach the client on its
+# standard input alone, and live only in its memory-backed /tmp. Prints `repository <id>`, `key <id>`
+# and `snapshot <id>`.
 keys_repository_write() {
   {
     printf 'rest:https://%s-keys:%s@backup:8000/%s-keys/ekklesia/\n%s\n' \
@@ -11139,19 +11168,25 @@ keys_repository_write() {
     timeout "$1" restic --no-cache cat config >/dev/null 2>&1 || status=$?
     case "$status" in
     0) ;;
-    10) restic --no-cache init >/dev/null ;;
+    10)
+      if [ -n "$3" ]; then echo missing; exit 1; fi
+      restic --no-cache init >/dev/null
+      ;;
     *) echo "refused $status"; exit 1 ;;
     esac
-    restic --no-cache cat config | sed -n "s/^ *\"id\": \"\([0-9a-f]*\)\".*/repository \1/p"
+    id="$(restic --no-cache cat config | sed -n "s/^ *\"id\": \"\([0-9a-f]*\)\".*/\1/p")"
+    if [ -n "$3" ] && [ "$id" != "$3" ]; then echo "other $id"; exit 1; fi
+    echo "repository $id"
     restic --no-cache key list --json | tr "{" "\n" | sed -n "s/^\"current\":true,\"id\":\"\([0-9a-f]*\)\".*/key \1/p"
     restic --no-cache backup --quiet --json --stdin --stdin-filename signing-key.pem --tag signing-key --host "$2" |
       sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]*\)\".*/snapshot \1/p"
-  ' keys "$BACKUP_REACH_SECONDS" "$(backup_computer)"
+  ' keys "$BACKUP_REACH_SECONDS" "$(backup_computer)" "${3-}"
 }
 
 # keys_repository_opens <REST password> <K>: restic's exit status opening the keys repository through
-# the server as its attended REST user (0 opens, 10 not there, 12 K doesn't open it). The credentials reach
-# the client on its standard input alone, as keys_repository_write's.
+# the server as its attended REST user (0 opens, 10 not there, 12 K doesn't open it), and when it opens,
+# the repository's identifier, from its config. The credentials reach the client on its standard input
+# alone, as keys_repository_write's.
 keys_repository_opens() {
   printf 'rest:https://%s-keys:%s@backup:8000/%s-keys/ekklesia/\n%s\n' "$(backup_computer)" "$1" "$(backup_computer)" "$2" |
     backup_compose --profile client run --rm --no-deps -T --entrypoint sh restic -euc '
@@ -11161,20 +11196,23 @@ keys_repository_opens() {
     printf "%s\n" "$repository" >/tmp/repository
     printf "%s" "$key" >/tmp/key
     export RESTIC_REPOSITORY_FILE=/tmp/repository RESTIC_PASSWORD_FILE=/tmp/key
-    timeout "$1" restic --no-cache cat config >/dev/null 2>&1' keys "$BACKUP_REACH_SECONDS"
+    config="$(timeout "$1" restic --no-cache cat config 2>/dev/null)" || exit "$?"
+    printf "%s\n" "$config" | sed -n "s/^ *\"id\": \"\([0-9a-f]*\)\".*/\1/p"' keys "$BACKUP_REACH_SECONDS"
 }
 
 # adopted_keys_key <REST password>: a takeover's K, typed from record 2 and proved by opening the keys
-# repository it came with, before any record shows it. Three tries.
+# repository it came with, before any record shows it: the one the restore read the signing key from
+# (takeover_repository_check). Three tries.
 adopted_keys_key() {
-  local attempt value status
+  local attempt value status identity
   for attempt in 1 2 3; do
     value="$(recovery_typed "$(recovery_ask "Type K, the keys repository's key, from record 2 (its groups of five, hyphens optional): ")")"
     if [[ "$value" =~ ^[A-Z2-7]{40}$ ]]; then
       status=0
-      keys_repository_opens "$1" "$value" || status=$?
+      identity="$(keys_repository_opens "$1" "$value")" || status=$?
       case "$status" in
       0)
+        takeover_repository_check keys "$identity" K
         printf '%s' "$value"
         return 0
         ;;
@@ -11277,7 +11315,7 @@ inputs_backup_recovery() {
 }
 
 act_backup_recovery() {
-  local made data anchors password key id output digest field keys_repository keys_key snapshot keys_user_set=0
+  local made data anchors password key id output digest field keys_repository keys_key snapshot keys_user_set=0 restored
   [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
   if [[ -f "$(backup_recovery_file)" && -f "$(backup_recovery_progress_file)" ]]; then
     finish_recovery_record
@@ -11298,6 +11336,10 @@ act_backup_recovery() {
   [[ "$-" != *x* ]] ||
     die "the recovery keys are never made with shell tracing on (it would write them to its trace); run the installer again without it."
   exec {recovery_terminal}>>"$recovery_terminal_path"
+  # A first enrollment's, alone: a takeover's records are made again with the R, R′ and K its repositories
+  # already hold, from what backup_adopt kept; new ones would never open them.
+  [[ -f "$(backup_recovery_progress_file)" || -z "$(backup_takeover_run)" ]] ||
+    die "instance ${instance} is a takeover of run $(backup_takeover_run): its recovery records are made again with the R, R′ and K that run's repositories hold, and the record of this host's keys being added to them ($(backup_recovery_progress_file)) is missing: new records would hold keys that open none of them, so none are made. Nothing was made; see deploy/README.md (Taking over)."
   if [[ ! -f "$(backup_recovery_progress_file)" ]]; then
     made="$(date -u +%Y-%m-%d)"
     data="$(new_recovery_value)"
@@ -11353,10 +11395,25 @@ act_backup_recovery() {
   fi
   if ! keys_repository_written; then
     ((keys_user_set)) || set_keys_rest_user "$password"
+    # A takeover's signing key is backed up only into the keys repository its restore read it from,
+    # however the run got here (a run interrupted after its records were confirmed included): never into
+    # one made in its place, or another K opens.
+    restored=""
+    if [[ -n "$(backup_takeover_run)" ]]; then
+      restored="$(recorded_restore keys-repository)"
+      takeover_repository_check keys "$restored" K
+    fi
     # The digest of what is backed up, taken before it is read: kept with the snapshot that holds it.
     digest="$(file_digest "$(signing_key_file)")"
-    output="$(keys_repository_write "$password" "$key")" ||
-      die "the keys repository could not be written$([[ "$output" == refused* ]] && printf ' (a keys repository is there that K does not open)'); run the installer again at a terminal."
+    output="$(keys_repository_write "$password" "$key" "$restored")" || case "$output" in
+    missing)
+      die "the keys repository run $(backup_takeover_run) was restored from is gone from the share (/$(backup_computer)-keys/ekklesia): a takeover's signing key is backed up only in it, and nothing was made in its place. Nothing was written; check BACKUP_SHARE, then run the installer again at a terminal."
+      ;;
+    other\ *)
+      die "the keys repository at /$(backup_computer)-keys/ekklesia is not the one run $(backup_takeover_run) was restored from: its identifier differs from the one the restore read, though K opens it. Nothing was written; check BACKUP_SHARE."
+      ;;
+    *) die "the keys repository could not be written$([[ "$output" == refused* ]] && printf ' (a keys repository is there that K does not open)'); run the installer again at a terminal." ;;
+    esac
     [[ "$output" =~ (^|$'\n')repository\ ([0-9a-f]{64}) ]] && keys_repository="${BASH_REMATCH[2]}" &&
       [[ "$output" =~ (^|$'\n')key\ ([0-9a-f]{64}) ]] && keys_key="${BASH_REMATCH[2]}" &&
       [[ "$output" =~ (^|$'\n')snapshot\ ([0-9a-f]{64}) ]] && snapshot="${BASH_REMATCH[2]}" &&
@@ -12795,6 +12852,13 @@ restore_mount_owned=0
 declare -A restore_found=() restore_incomplete=() restore_complete=()
 # What step 0 read from the chosen run's manifest, and from the anchors repository.
 declare -A restore_chosen=()
+# The repositories this restore reads, by the restic identifier each one's config holds, read with its
+# own key: `data` (R) and `anchors` (R′, `none` when the share holds none) in step 0 of every run of the
+# restore, `keys` (K) by its restore-audit-key step. Its record keeps them (write_restore_record): a
+# restore continues only from the repositories it began with (restore_now), and a takeover's backups
+# continue only in the ones it read the run from (takeover_repository_check).
+readonly RESTORE_REPOSITORIES=(data anchors keys)
+declare -A restore_identities=()
 
 restore_mount_point() { printf '%s/.restore/%s' "$state_root" "$instance"; }
 restore_computer() { printf '%s' "${answers[RESTORE_COMPUTER]}"; }
@@ -13007,6 +13071,14 @@ restore_restic_into() {
     "$image" --no-lock --no-cache --password-file /dev/stdin --repo /repository "$@"
 }
 
+# restore_repository_identity <key> <repository directory>: the repository's restic identifier, from its
+# config read with the key; restic's exit status when it could not be read.
+restore_repository_identity() {
+  local config
+  config="$(restore_restic "$1" "$2" cat config 2>/dev/null)" || return
+  printf '%s\n' "$config" | sed -n 's/^[[:space:]]*"id": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p'
+}
+
 # restore_listing: a PostgreSQL custom-format dump on standard input, listed by `pg_restore --list` in
 # the pinned PostgreSQL image, with no network, and then read to its end: the whole dump is read, so
 # restic proves every part of it.
@@ -13094,6 +13166,9 @@ restore_snapshots_listed() {
   12) die "R does not open the data repository on the share. Check it against record 1; nothing was changed." ;;
   *) die "the data repository's snapshots could not be listed; nothing was changed." ;;
   esac
+  restore_identities[data]="$(restore_repository_identity "$restore_r" "$(restore_computer)")" &&
+    [[ "${restore_identities[data]}" =~ ^[0-9a-f]{64}$ ]] ||
+    die "the data repository's identifier could not be read from its config with R; nothing was changed."
   lines="$(printf '%s\n' "$listing" | restore_runs snapshots "$(restore_computer)")" ||
     die "the data repository's snapshots could not be read whole; nothing was changed."
   input="$listing"
@@ -13210,6 +13285,7 @@ restore_read_anchors() {
   restore_chosen+=([anchors-copies]=0 [anchors-newest]="" [anchors-newest-at]="" [anchors-own]="")
   if [[ ! -f "$(restore_repository_directory "$repository")/config" ]]; then
     restore_chosen[anchors-copies]=none
+    restore_identities[anchors]=none
     return 0
   fi
   listing="listing $(restore_restic "$restore_r_prime" "$repository" snapshots --json --host "$(restore_computer)" \
@@ -13219,6 +13295,9 @@ restore_read_anchors() {
   12) die "R′ does not open the anchors repository on the share. Check it against record 1; nothing was changed." ;;
   *) die "the anchors repository's copies could not be listed; nothing was changed." ;;
   esac
+  restore_identities[anchors]="$(restore_repository_identity "$restore_r_prime" "$repository")" &&
+    [[ "${restore_identities[anchors]}" =~ ^[0-9a-f]{64}$ ]] ||
+    die "the anchors repository's identifier could not be read from its config with R′; nothing was changed."
   lines="$(printf '%s\n' "$listing" | restore_runs anchors "$(restore_computer)")" ||
     die "the anchors repository's copies could not be read whole; nothing was changed."
   # `copy <id> <time>`, newest first.
@@ -13375,14 +13454,21 @@ restore_staged() { printf '%s/backup/%s' "$(restore_files_directory)" "$1"; }
 restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 
 # write_restore_record <result> [<line>...]: in-progress while the steps run, then stopped or proved,
-# with each further `key=value` line given. It names the computer whose repositories held the run: a
-# takeover's backups continue in them (backup_takeover_run).
+# with each further `key=value` line given. It names the computer whose repositories held the run, and
+# each repository the restore read it from by its identifier (restore_identities), as this run read
+# them or as the record already named them: a takeover's backups continue only in those
+# (backup_takeover_run, takeover_repository_check).
 write_restore_record() {
-  local computer="${answers[RESTORE_COMPUTER]:-}"
+  local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories=""
   [[ -n "$computer" || ! -f "$(restore_record_file)" ]] || computer="$(recorded_restore computer)"
+  for repository in "${RESTORE_REPOSITORIES[@]}"; do
+    identity="${restore_identities[$repository]-}"
+    [[ -n "$identity" || ! -f "$(restore_record_file)" ]] || identity="$(recorded_restore "${repository}-repository")"
+    [[ -z "$identity" ]] || repositories+="${repository}-repository=${identity}"$'\n'
+  done
   {
-    printf 'mode=%s\nrun=%s\ninstallation=%s\ncomputer=%s\nresult=%s\nat=%s\n' "$restore_mode" "${restore_chosen[run]}" \
-      "$install_id" "$computer" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'mode=%s\nrun=%s\ninstallation=%s\ncomputer=%s\n%sresult=%s\nat=%s\n' "$restore_mode" "${restore_chosen[run]}" \
+      "$install_id" "$computer" "$repositories" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     shift
     (($# == 0)) || printf '%s\n' "$@"
   } | write_file "$(restore_record_file)" 600 root:root
@@ -13871,6 +13957,10 @@ restore_signing_key_copy() {
   12) die "K does not open the keys repository on the share. Check it against record 2; nothing more was restored." ;;
   *) die "the keys repository's copies could not be listed; nothing more was restored." ;;
   esac
+  restore_identities[keys]="$(restore_repository_identity "$restore_k" "$repository")" &&
+    [[ "${restore_identities[keys]}" =~ ^[0-9a-f]{64}$ ]] ||
+    die "the keys repository's identifier could not be read from its config with K; nothing more was restored."
+  restore_key_repository_bound
   lines="$(printf '%s\n' "$listing" | restore_runs keys "$(restore_computer)")" ||
     die "the keys repository's copies could not be read whole; nothing more was restored."
   # `copy <id> <time>`, newest first: the newest is the one proved.
@@ -14083,8 +14173,19 @@ act_restore_audit_key() {
     restore_key_owned "$directory"
     say "    The keys repository's copy ${restore_key_snapshot:0:8} is the key of the line kept off the server (fingerprint ${restore_key_fingerprint:0:16}…): restored, for this installation's audit worker."
   fi
-  printf 'fingerprint=%s\nsnapshot=%s\nat=%s\n' "$restore_key_fingerprint" "$restore_key_snapshot" \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_key_file)" 600 root:root
+  printf 'fingerprint=%s\nsnapshot=%s\nrepository=%s\nat=%s\n' "$restore_key_fingerprint" "$restore_key_snapshot" \
+    "${restore_identities[keys]}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_key_file)" 600 root:root
+}
+
+# restore_key_repository_bound: the keys repository restore_signing_key_copy read is the one an earlier
+# pass of this restore recorded reading the key from, if any did: a restore continues only from the
+# repositories it began with.
+restore_key_repository_bound() {
+  local bound
+  [[ -f "$(restore_key_file)" ]] || return 0
+  bound="$(marker_get "$(restore_key_file)" repository)"
+  [[ -z "$bound" || "$bound" == "${restore_identities[keys]}" ]] ||
+    die "the share's keys repository is not the one this restore first read the audit signing key from: its identifier differs. A restore continues only from the repositories it began with; check RESTORE_SHARE. Nothing more was changed."
 }
 
 # verify_restore_audit_key: the key's directory listed; the copy proved again with this run's own
@@ -14093,11 +14194,16 @@ act_restore_audit_key() {
 # too; otherwise the step runs again, and says what is wrong. A proof's key directory is empty; a
 # takeover's holds that key and its public half, as create-audit-key.sh leaves them.
 verify_restore_audit_key() {
-  local directory="$etc_directory/audit-key" held recorded
+  local directory="$etc_directory/audit-key" held recorded bound identity
   held="$(restore_key_directory_listing "$directory")" || return 1
   recorded="$(marker_get "$(restore_key_file)" fingerprint)" &&
-    restore_key_snapshot="$(marker_get "$(restore_key_file)" snapshot)" || return 1
-  [[ "$recorded" =~ ^[0-9a-f]{64}$ && "$restore_key_snapshot" =~ ^[0-9a-f]{64}$ ]] || return 1
+    restore_key_snapshot="$(marker_get "$(restore_key_file)" snapshot)" &&
+    bound="$(marker_get "$(restore_key_file)" repository)" || return 1
+  [[ "$recorded" =~ ^[0-9a-f]{64}$ && "$restore_key_snapshot" =~ ^[0-9a-f]{64}$ && "$bound" =~ ^[0-9a-f]{64}$ ]] || return 1
+  # The keys repository read in this run, with this run's K, is the one the copy was proved from.
+  identity="$(restore_repository_identity "$restore_k" "$(restore_computer)-keys")" && [[ "$identity" == "$bound" ]] ||
+    return 1
+  restore_identities[keys]="$identity"
   restore_key_read || return 1
   [[ -z "$(restore_key_problem)" && "$restore_key_fingerprint" == "$recorded" ]] || return 1
   if [[ "$restore_mode" == proof ]]; then
@@ -14302,9 +14408,17 @@ verify_restore_check() {
 # restore_now: steps 1 to 6, and the anchors, with R and R′ held; the share stays mounted until they are
 # done.
 restore_now() {
-  local step
+  local step repository
   if ((restore_resuming)) && [[ "${restore_chosen[installation]}" != "$install_id" ]]; then
     die "run ${restore_chosen[run]} is installation ${restore_chosen[installation]}'s, and instance ${instance} is being restored as installation ${install_id}. Nothing was changed."
+  fi
+  # A restore continues only from the repositories it began with: the ones step 0 read in this run are
+  # those its record names (the keys repository, by its own step: restore_key_repository_bound).
+  if ((restore_resuming)); then
+    for repository in data anchors; do
+      [[ "$(recorded_restore "${repository}-repository")" == "${restore_identities[$repository]-}" ]] ||
+        die "the share's ${repository} repository is not the one this restore of run ${restore_chosen[run]} began reading: its identifier differs from the one its record names. A restore continues only from the repositories it began with; check RESTORE_SHARE. Nothing was changed."
+    done
   fi
   restore_stage_files
   restore_prepare
