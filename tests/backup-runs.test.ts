@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   anchorsLines,
+  keysLines,
   BackupRunsError,
   describeLines,
   filesLines,
@@ -405,6 +406,31 @@ describe("backup-runs.mjs", () => {
       "listing",
     ]) {
       expect(() => anchorsLines(damaged, "church-server"), damaged).toThrow(BackupRunsError);
+    }
+  });
+
+  it("lists the keys repository's copies of the signing key newest first, and refuses any other snapshot", () => {
+    const copy = (id: string, time: string, tagged = ["signing-key"]) => ({
+      ...snapshot(id, tagged),
+      time,
+    });
+    const listing = [
+      copy(HEX("1"), "2026-12-01T02:30:05Z"),
+      copy(HEX("2"), "2026-12-07T09:00:00.5Z"),
+    ];
+    expect(keysLines(input(listing), "church-server")).toEqual([
+      `copy ${HEX("2")} 2026-12-07T09:00:00Z`,
+      `copy ${HEX("1")} 2026-12-01T02:30:05Z`,
+    ]);
+    expect(keysLines(input([]), "church-server")).toEqual([]);
+    for (const damaged of [
+      input([...listing, copy(HEX("4"), "2026-12-07T09:00:00Z", ["ekklesia-anchor"])]),
+      input([...listing, { ...copy(HEX("4"), "2026-12-07T09:00:00Z"), hostname: "office" }]),
+      input([...listing, copy(HEX("2"), "2026-12-07T09:00:00Z")]),
+      input(listing, { [RUN]: onlineManifest() }),
+      "listing",
+    ]) {
+      expect(() => keysLines(damaged, "church-server"), damaged).toThrow(BackupRunsError);
     }
   });
 

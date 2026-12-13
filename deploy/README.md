@@ -1190,6 +1190,8 @@ says so.
   and whether a quiesced run's own copy is among them. With none, a restore would stop at its anchors
   step. What the copies' checkpoints say is read later, by the platform's own reader, when a restore
   checks the audit history against them.
+- **The keys repository.** Whether the share holds one for `RESTORE_COMPUTER`. A plan never asks for
+  K; without `--plan`, a proof or takeover restore does.
 
 ```sh
 sudo deploy/ekklesia-install restore --mode proof --answers restore.env --plan
@@ -1216,6 +1218,16 @@ command says so. The answers file adds this host's own names to the share's: `HO
   the run's selection, from the run's module storage, each checked by the image's own verifier against
   the run's modules record; nothing is fetched. Its initial owner and breach check are the run's.
   Answers may repeat any of these; one that differs is refused.
+- **The audit signing key, proved (§15 step 4).** After R and R′, the restore asks for K, typed from
+  recovery record 2, and for the signing key's `ekklesia-audit-key-v1 <fingerprint> <public key>`
+  line that `create-audit-key.sh` printed when the key was made and you kept off the server (or its
+  fingerprint alone). K reads the keys repository's listing whole, as the prune reads a listing
+  (every snapshot this computer's signing key, or the restore stops), then its newest copy; the key
+  passes from restic to `openssl` through a pipe, never a file, and its fingerprint must be the line's,
+  or the restore stops before anything of the instance is composed. A proof restore keeps only the
+  fingerprint (`<STATE_ROOT>/<instance>/restore-key`): its audit worker never runs with the key. A restore
+  continued later reads the recorded copy again with the K and the line typed then, and proves it
+  again unless both still agree with it.
 - **Restored, never generated.** Every env file, so the credentials match the dump's roles, the
   objects' identity and each other; and the installation CA with its server certificates, which must
   be whole or the restore stops (trust is never made again silently). Only what this host's answers
