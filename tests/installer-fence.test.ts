@@ -1,7 +1,12 @@
-import { readFile } from "node:fs/promises";
+import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { Installation, removeScratch, repositoryRoot } from "./backup-test-support.js";
+import {
+  INSTALLATION,
+  Installation,
+  removeScratch,
+  repositoryRoot,
+} from "./backup-test-support.js";
 
 /**
  * `ekklesia-install fence` (ADR 0102 §15; slice S12-3): the old host's side of a migration or a
@@ -15,14 +20,12 @@ afterAll(removeScratch);
 const SOURCE = path.join(repositoryRoot, "deploy", "ekklesia-install");
 
 /** The steps fence calls, each logging its name (and what the record says when it runs). */
-const STEPS = [
+const STAND_INS = [
   'calls() { printf "%s\\n" "$*" >>"$WORK/calls"; }',
   "add_ingress_overlay() { :; }; add_backup_overlay() { :; }; add_isolation_overlay() { :; }",
   "refuse_foreign_resources() { :; }",
   "take_anchors_lock() { calls anchors-lock; }; release_anchors_lock() { calls anchors-unlock; }",
   'close_tunnel() { calls "tunnel $(recorded_fence state)"; }',
-  'remove_maintenance_units() { calls "timers $(recorded_fence state)"; }',
-  'remove_backup_mount() { calls "share $1 $(recorded_fence state)"; }',
   'compose() { calls "compose $*"; }',
   'recorded_network() { [[ "$1" != proxy ]] || cat "$WORK/proxy" 2>/dev/null || true; }',
   // Docker's containers: `running` holds `<project> <id>` lines; stop removes a line, unless `stuck`.
@@ -34,7 +37,78 @@ const STEPS = [
   "  *) return 1 ;;",
   "  esac",
   "}",
+];
+const TIMERS = 'remove_maintenance_units() { calls "timers $(recorded_fence state)"; }';
+const SHARE = 'remove_backup_mount() { calls "share $1 $(recorded_fence state)"; }';
+const STEPS = [...STAND_INS, TIMERS, SHARE].join("\n");
+
+/**
+ * systemd, for the fence's own removal of the timers and the share's unit: unit files in
+ * $WORK/systemd, loaded while there or until the next reload ($WORK/loaded), a timer running while
+ * $WORK/active-<unit> is there, and a fault for each way systemd can fail it ($WORK/fault-<name>).
+ */
+const SYSTEMCTL = [
+  "#!/usr/bin/env bash",
+  'printf "%s\\n" "$*" >>"$WORK/systemctl-calls"',
+  "for unit; do :; done",
+  'fault() { [[ -e "$WORK/fault-$1" ]]; }',
+  'loaded() { [[ -f "$WORK/systemd/$1" ]] || grep -qxF -- "$1" "$WORK/loaded" 2>/dev/null; }',
+  'case "$1" in',
+  'daemon-reload) ! fault reload || exit 1; fault stays-loaded || ls "$WORK/systemd" >"$WORK/loaded" ;;',
+  'disable) ! fault disable || exit 1; fault keeps-running || rm -f "$WORK/active-$unit" ;;',
+  "show)",
+  "  ! fault show || exit 1",
+  '  case "$2" in',
+  '  --property=FragmentPath) if loaded "$unit"; then echo "$WORK/systemd/$unit"; else echo; fi ;;',
+  '  --property=LoadState) if loaded "$unit"; then echo loaded; else echo not-found; fi ;;',
+  '  --property=ActiveState) if [[ -e "$WORK/active-$unit" ]]; then echo active; else echo inactive; fi ;;',
+  "  *) echo ;;",
+  "  esac",
+  "  ;;",
+  "*) exit 1 ;;",
+  "esac",
+  "",
 ].join("\n");
+const SYSTEMD = 'systemd_directory="$WORK/systemd"';
+const ANCHORS = `ekklesia-main-${INSTALLATION.slice(0, 8)}-anchors`;
+const NIGHTLY = `ekklesia-main-${INSTALLATION.slice(0, 8)}-maintenance`;
+
+/** A fenceable instance whose two timers run, written and claimed by it, and whose share is unmounted. */
+async function timed(): Promise<Installation> {
+  const installation = await fenceable();
+  await writeFile(path.join(installation.work, "bin", "systemctl"), SYSTEMCTL);
+  await chmod(path.join(installation.work, "bin", "systemctl"), 0o755);
+  const setup = await installation.run(
+    [
+      SYSTEMD,
+      'mkdir -p "$systemd_directory"',
+      'for base in "$(anchors_unit_base)" "$(maintenance_unit_base)"; do',
+      '  for suffix in service timer; do backup_unit_header >"$systemd_directory/$base.$suffix"; echo >>"$systemd_directory/$base.$suffix"; done',
+      '  : >"$WORK/active-$base.timer"',
+      "done",
+      'anchors_unit_base >"$(anchors_claim_file)"; maintenance_unit_base >"$(maintenance_claim_file)"',
+      'ls "$systemd_directory" >"$WORK/loaded"; : >"$WORK/mountinfo"',
+    ].join("\n"),
+  );
+  expect(setup.code, setup.output).toBe(0);
+  return installation;
+}
+
+/** What is left of the two timers: their files, their claims and what systemd has loaded. */
+async function timers(installation: Installation): Promise<string[]> {
+  const left: string[] = [];
+  for (const base of [ANCHORS, NIGHTLY]) {
+    for (const suffix of ["service", "timer"]) {
+      if (await installation.exists(`systemd/${base}.${suffix}`))
+        left.push(`file ${base}.${suffix}`);
+    }
+  }
+  for (const claim of ["anchors-units", "maintenance-units"]) {
+    if (await installation.exists(`etc/backup/${claim}`)) left.push(`claim ${claim}`);
+  }
+  for (const unit of await installation.lines("loaded")) left.push(`loaded ${unit}`);
+  return left;
+}
 
 async function fenceable(): Promise<Installation> {
   const installation = await Installation.create();
@@ -134,6 +208,96 @@ describe("fence: the old host stops for good", () => {
       expect(await installation.read("state/fenced")).toMatch(/^state=fenced\n/u);
       expect(await installation.lines("running")).toEqual(["other c0ffee04"]);
     }
+  });
+});
+
+describe("fence: what it reports gone, systemd and the kernel answer is gone (review of #172)", () => {
+  const REAL = [...STAND_INS, SYSTEMD].join("\n");
+
+  it("stops each timer, removes its files, and lets go of its claim only once systemd no longer has it", async () => {
+    const installation = await timed();
+    const result = await installation.run(`${REAL}\nconfirm_name=main\ncommand_fence`);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "The nightly maintenance's and the anchors' timers are stopped and removed; systemd no longer has them.",
+    );
+    expect(await timers(installation)).toEqual([]);
+    const calls = (await installation.lines("systemctl-calls")).filter(
+      (call) => !call.startsWith("show"),
+    );
+    expect(calls).toEqual([
+      `disable --now --quiet ${ANCHORS}.timer`,
+      "daemon-reload",
+      `disable --now --quiet ${NIGHTLY}.timer`,
+      "daemon-reload",
+    ]);
+    expect(await installation.read("state/fenced")).toMatch(/^state=fenced\n/u);
+  });
+
+  it("stays fencing, with the timer's claim kept, when the timer won't stop or systemd won't answer for it, and a second run finishes it", async () => {
+    const cases: Array<[string, string, boolean]> = [
+      // A failed stop: the timer, its files and its claim stay as they were.
+      ["disable", `${ANCHORS}.timer could not be stopped and disabled`, true],
+      // Stopped, says systemctl, but systemd still runs it.
+      ["keeps-running", `systemd does not answer that ${ANCHORS}.timer is stopped`, true],
+      // systemd gives no answer at all: unknown is never stopped.
+      ["show", `systemd does not answer that ${ANCHORS}.timer is stopped`, true],
+      // The files are gone, but systemd still has the timer until it reloads.
+      [
+        "reload",
+        `systemd could not reload its units once ${ANCHORS}.timer and .service were removed`,
+        false,
+      ],
+      // Reloaded, yet systemd still has the timer: the claim stays until it is gone.
+      ["stays-loaded", `systemd does not answer that ${ANCHORS}.timer is gone`, false],
+    ];
+    for (const [fault, message, filesStay] of cases) {
+      const installation = await timed();
+      await installation.run(`: >"$WORK/fault-${fault}"`);
+      const first = await installation.run(`${REAL}\nconfirm_name=main\ncommand_fence`);
+      expect(first.code, fault).not.toBe(0);
+      expect(first.output, fault).toContain(message);
+      expect(first.output, fault).not.toContain("timers are stopped and removed");
+      expect(await installation.read("state/fenced"), fault).toMatch(/^state=fencing\n/u);
+      const left = await timers(installation);
+      expect(left, fault).toContain("claim anchors-units");
+      expect(left, fault).toContain(`loaded ${ANCHORS}.timer`);
+      expect(left.includes(`file ${ANCHORS}.timer`), fault).toBe(filesStay);
+      // Nothing after the timers ran: the services and the share wait for the next run.
+      expect(await installation.lines("calls"), fault).toEqual(["anchors-lock"]);
+      await installation.run(`rm -f "$WORK/fault-${fault}" "$WORK/calls"`);
+      const second = await installation.run(`${REAL}\ncommand_fence`);
+      expect(second.code, `${fault}: ${second.output}`).toBe(0);
+      expect(second.output, fault).toContain("was interrupted. Finishing it:");
+      expect(await timers(installation), fault).toEqual([]);
+      expect(await installation.read("state/fenced"), fault).toMatch(/^state=fenced\n/u);
+    }
+  });
+
+  it("stays fencing while the kernel's mount table can't be read, or shows the share still mounted", async () => {
+    const installation = await fenceable();
+    const steps = [...STAND_INS, TIMERS, SYSTEMD].join("\n");
+    const unreadable = await installation.run(
+      `${steps}\nconfirm_name=main\nmountinfo_file="$WORK/no-mount-table"\ncommand_fence`,
+    );
+    expect(unreadable.code).not.toBe(0);
+    expect(unreadable.output).toContain(
+      `the kernel's mount table could not be read, so whether something is still mounted at ${installation.work}/state-root/.backup/main is not known; nothing more was removed.`,
+    );
+    expect(unreadable.output).not.toContain("The backup share is unmounted");
+    expect(await installation.read("state/fenced")).toMatch(/^state=fencing\n/u);
+    // Readable, and the share is still there (the harness's table mounts it).
+    const mounted = await installation.run(`${steps}\ncommand_fence`);
+    expect(mounted.code).not.toBe(0);
+    expect(mounted.output).toContain(
+      `something is still mounted at ${installation.work}/state-root/.backup/main; nothing more was removed.`,
+    );
+    expect(await installation.read("state/fenced")).toMatch(/^state=fencing\n/u);
+    await installation.run(': >"$WORK/mountinfo"');
+    const finished = await installation.run(`${steps}\ncommand_fence`);
+    expect(finished.code, finished.output).toBe(0);
+    expect(finished.output).toContain("The backup share is unmounted, and its unit removed.");
+    expect(await installation.read("state/fenced")).toMatch(/^state=fenced\n/u);
   });
 });
 

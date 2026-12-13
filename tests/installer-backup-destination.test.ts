@@ -83,6 +83,9 @@ class Installation {
         // A file system mounted with no unit of its own gets a name from the kernel's mount table:
         // a mount unit only, never the maintenance timer or its service.
         '  --property=SourcePath) if [[ -e "$WORK/fake/source" ]]; then cat "$WORK/fake/source"; elif [[ "$unit" == *.mount && ! -e "$WORK/systemd/$unit" && -s "$WORK/mountinfo" ]]; then echo /proc/self/mountinfo; else echo; fi ;;',
+        // A unit is loaded while its file is there; no timer is ever started here.
+        '  --property=LoadState) [[ -f "$WORK/systemd/$unit" ]] && echo loaded || echo not-found ;;',
+        "  --property=ActiveState) echo inactive ;;",
         "  *) echo ;;",
         "  esac",
         "  ;;",

@@ -1361,6 +1361,10 @@ sudo deploy/ekklesia-install fence --answers answers.env
 - **Then, in order,** it closes the tunnel's path (for `PROXY=tunnel`), removes the nightly
   maintenance's and the anchors' timers, stops every container of the installation and of its backup
   service, and unmounts the backup share and removes its unit.
+- **It reports only what it confirmed.** A timer counts as removed once systemd answers that it is
+  stopped and no longer loaded, and the share as unmounted once the kernel's mount table, read whole,
+  shows nothing at its mount point. Until then the fence stays unfinished, and this installation's
+  claim on the timer or the share's unit stays, so a second run finds them and finishes.
 - **Nothing is removed.** The containers, their volumes, configuration and logs stay, for an
   investigation. Nothing on the share is touched, and Cloudflare and the share's server are never
   contacted.
