@@ -120,6 +120,8 @@ const STUBS = [
   '    key="$(cat)"; echo "$key" >>"$WORK/keys"',
   `    case "\${repository}:\${key}" in "${COMPUTER}:${R}" | "${COMPUTER}-anchors:${R_PRIME}") ;; *) return 12 ;; esac`,
   '    case "$command" in',
+  // Each repository's config: its identifier, the digest of its name unless the fixture names another.
+  `    "cat config") printf '{\\n  "version": 2,\\n  "id": "%s",\\n  "chunker_polynomial": "3c657535c4d6f5"\\n}\\n' "$(cat "$WORK/fixture/$repository.id" 2>/dev/null || printf %s "$repository" | sha256sum | cut -c 1-64)" ;;`,
   `    "snapshots --json --host ${COMPUTER}") cat "$WORK/fixture/data-snapshots.json" ;;`,
   `    "snapshots --json --host ${COMPUTER} --tag ekklesia-anchor") cat "$WORK/fixture/anchors-snapshots.json" ;;`,
   '    "ls --json "*) cat "$WORK/fixture/${command#ls --json }/ls" ;;',
@@ -391,6 +393,13 @@ describe("restore --plan: the share, read-only, without the backup service", () 
       `files ${snapshotId(NEWEST, "files")}`,
       `anchors ${COMPUTER}`,
     ]);
+    // Step 0 reads each repository's identifier from its config, with its own key: the repositories a
+    // restore's record names, and the only ones it continues from.
+    const configs = calls
+      .split("\n")
+      .filter((call) => call.endsWith(" --repo /repository cat config"))
+      .map((call) => /\/ekklesia-backups\/([a-z0-9-]+)\/ekklesia:/u.exec(call)?.[1]);
+    expect(configs).toEqual([COMPUTER, `${COMPUTER}-anchors`]);
     // Asked at the terminal, from record 1; nothing of the new instance was made.
     const terminal = (await host.installation.read("terminal")) ?? "";
     expect(terminal).toContain(
@@ -400,6 +409,32 @@ describe("restore --plan: the share, read-only, without the backup service", () 
       "Type R′, the anchors repository's recovery key, from recovery record 1",
     );
     expect(await host.installation.exists("new")).toBe(false);
+  });
+
+  it("stops, and unmounts, when a repository's identifier cannot be read from its config", async () => {
+    for (const [repository, refusal] of [
+      [
+        COMPUTER,
+        "the data repository's identifier could not be read from its config with R; nothing was changed.",
+      ],
+      [
+        `${COMPUTER}-anchors`,
+        "the anchors repository's identifier could not be read from its config with R′; nothing was changed.",
+      ],
+    ] as const) {
+      const host = await prepared([{ run: OLDER }], {
+        anchors: [{ id: "a".repeat(64), time: "2026-12-08T01:00:00.123456789Z", through: "41" }],
+      });
+      await writeFile(
+        path.join(host.installation.work, "fixture", `${repository}.id`),
+        "unreadable",
+      );
+      const result = await restore(host);
+      expect(result.code, repository).toBe(1);
+      expect(result.output, repository).toContain(refusal);
+      expect(result.output, repository).not.toContain("Restore plan:");
+      await unmounted(host.installation);
+    }
   });
 
   it("plans a proof or takeover from any installation's run: the share's newest complete one", async () => {
