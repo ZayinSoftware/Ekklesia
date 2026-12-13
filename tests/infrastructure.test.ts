@@ -93,8 +93,9 @@ describe("development infrastructure", () => {
     expect(commands).toContain("pnpm install --frozen-lockfile");
     expect(commands).toContain("pnpm ci:verify");
     expect(infrastructureCommands).toContain("bash scripts/smoke-infrastructure.sh");
-    // Beside verify, on a runner of its own: no job waits for it (tests/ci-independence.test.ts).
-    expect(migration?.needs).toBeUndefined();
+    // Beside verify, on a runner of its own: it waits for no job but the queue's reuse verdict
+    // (ADR 0120, tests/ci-independence.test.ts).
+    expect(migration?.needs).toBe("queue-reuse");
     expect(migration?.["timeout-minutes"]).toBe(25);
     // The installer's whole acceptance suite took 23 to 38 minutes as one job (#345), so it runs as
     // parts at once (tests/ci-installer-parts.test.ts). The builder part grew to 21 to 26 minutes and
