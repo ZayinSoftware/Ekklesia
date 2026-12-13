@@ -57,9 +57,11 @@ const copied = (through = "3"): Entry => ({
 });
 
 function anchorsCheck(reading: InstallationReportReading, diagnosis: unknown = HEALTHY) {
-  return securityAuditChecks(diagnosis as never, securityAuditOffHostAnchors(reading)).find(
-    (check) => check.id === "audit.anchors",
-  );
+  return securityAuditChecks(
+    diagnosis as never,
+    undefined,
+    securityAuditOffHostAnchors(reading),
+  ).find((check) => check.id === "audit.anchors");
 }
 
 const HEALTHY = HEALTHY_SECURITY_AUDIT_DIAGNOSIS;
@@ -190,7 +192,7 @@ describe("audit.anchors with off-host anchors (ADR 0102 §14)", () => {
     ]) {
       expect(securityAuditOffHostAnchors(reading)).toBeUndefined();
       expect(
-        securityAuditChecks(HEALTHY as never, securityAuditOffHostAnchors(reading)).find(
+        securityAuditChecks(HEALTHY as never, undefined, securityAuditOffHostAnchors(reading)).find(
           (check) => check.id === "audit.anchors",
         ),
       ).toEqual(before);

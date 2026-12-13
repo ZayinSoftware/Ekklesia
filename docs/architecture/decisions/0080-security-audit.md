@@ -17,6 +17,11 @@
 
   It also moves the off-host destination for checkpoint copies into Stage 2.5a. This ADR's text is
   unchanged. Of those amendments, §6's is implemented (slice S8a); the others are not.
+- Cross-reference (2026-12-11): [0117](0117-owner-password-reset-at-the-terminal.md) (**Accepted**)
+  amends §3 and §5 for the host operator's terminal reset of a platform owner's password: one new
+  action, `account.password.operator-reset`, and `auth.password.reset.request` and
+  `auth.password.changed`, which that Core path now also writes, attributed to the operator. This
+  ADR's text is unchanged.
 - §5's capture of an active permission's update amended by: [0093](0093-permission-review.md) §6
   (migration 0022), which describes the host operator's exact acceptance of a pending declaration as
   `permission.declaration.accept`; every other such change stays unattributed.

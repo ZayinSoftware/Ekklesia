@@ -116,6 +116,9 @@
     **P3** and **S0**, each only when the maintainer authorizes it.
   - **First work done (2026-12-01):** P3 is complete (PR #321), and S0 is complete for planning
     purposes ([0103](0103-backup-responsibility-boundary.md)).
+  - **§15 amended by [0117](0117-owner-password-reset-at-the-terminal.md) (2026-12-11):** in
+    recovery, the host operator can set a platform owner's new password at the server's terminal,
+    without mail (slice S12-1b).
 - Date: 2026-11-30
 - Implements:
   - the workspace ROADMAP's Stage 2.5a, and the Stage 2 implementation plan's 2.5a rows (§5);

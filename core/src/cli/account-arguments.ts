@@ -132,3 +132,41 @@ export function parseBootstrapArguments(
       )
     : Object.freeze({ ok: true as const, value: Object.freeze({ encoded, userId: decoded }) });
 }
+
+export const ACCOUNT_RECOVERY_USAGE =
+  "Usage: pnpm accounts:end-every-session -- --reason recovery  |  pnpm accounts:invalidate-passwords -- --reason recovery";
+
+export interface AccountRecoveryArguments {
+  readonly mode: "end-every-session" | "invalidate-passwords";
+  readonly reason: "recovery";
+}
+
+/**
+ * `accounts:end-every-session` and `accounts:invalidate-passwords` (ADR 0102 §15): one mode flag and
+ * `--reason recovery`, each exactly once. They change every Account, so nothing names one, and the
+ * reason is required: no default runs either by accident.
+ */
+export function parseAccountRecoveryArguments(
+  argv: readonly string[],
+): ArgumentsResult<AccountRecoveryArguments> {
+  let mode: AccountRecoveryArguments["mode"] | undefined;
+  let reason: string | undefined;
+  let reasons = 0;
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (flag === "--end-every-session" || flag === "--invalidate-passwords") {
+      if (mode !== undefined) return refuse(ACCOUNT_RECOVERY_USAGE);
+      mode = flag === "--end-every-session" ? "end-every-session" : "invalidate-passwords";
+    } else if (flag === "--reason") {
+      reasons += 1;
+      reason = argv[index + 1];
+      index += 1;
+    } else if (flag !== "--") {
+      return refuse(ACCOUNT_RECOVERY_USAGE);
+    }
+  }
+  if (mode === undefined || reasons !== 1 || reason !== "recovery") {
+    return refuse(ACCOUNT_RECOVERY_USAGE);
+  }
+  return Object.freeze({ ok: true as const, value: Object.freeze({ mode, reason }) });
+}

@@ -2,12 +2,22 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
+import {
+  HeadObjectCommand,
+  ListBucketsCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { exportStorage, type StorageReader } from "../src/backup/storage-export.js";
 import {
+  checkStorage,
   importStorage,
   StorageImportError,
   type StorageWriter,
+  s3StorageWriter,
 } from "../src/backup/storage-import.js";
 import { CREDENTIALS_FILE_VARIABLE, main } from "../src/cli/storage-import.js";
 
@@ -88,22 +98,38 @@ interface Stored {
 
 const md5Hex = (value: string | Buffer) => createHash("md5").update(value).digest("hex");
 
+const stored = (object: string | FakeObject): Stored => {
+  const value = typeof object === "string" ? { body: object } : object;
+  return {
+    body: value.body,
+    etag: `"${md5Hex(value.body)}"`,
+    contentType: value.contentType,
+    metadata: value.metadata,
+  };
+};
+
 /**
  * Object storage in memory, two objects a page. Like the real server, it refuses a body whose MD5 is
- * not the Content-MD5 sent with it, and reports a single put's ETag as its MD5, quoted.
+ * not the Content-MD5 sent with it, reports a single put's ETag as its MD5, quoted, and creates an
+ * object only where none has its key (If-None-Match: *), leaving one that does as it is.
  */
-function fakeStorage(initial: Record<string, Record<string, string>> = {}) {
+function fakeStorage(initial: Record<string, Record<string, string | FakeObject>> = {}) {
   const buckets = new Map<string, Map<string, Stored>>();
   for (const [bucket, objects] of Object.entries(initial)) {
     buckets.set(
       bucket,
-      new Map(
-        Object.entries(objects).map(([key, body]) => [key, { body, etag: `"${md5Hex(body)}"` }]),
-      ),
+      new Map(Object.entries(objects).map(([key, object]) => [key, stored(object)])),
     );
   }
   const calls: string[] = [];
-  const writer: StorageWriter & { failPutAfter?: number | undefined; dropPuts?: boolean } = {
+  const writer: StorageWriter & {
+    failPutAfter?: number | undefined;
+    dropPuts?: boolean;
+    /** Stored without its metadata, as storage that loses it would. */
+    dropMetadata?: boolean;
+    /** Put in place by someone else just before the import's first put. */
+    appears?: { bucket: string; key: string; object: string | FakeObject } | undefined;
+  } = {
     async listBuckets() {
       calls.push("listBuckets");
       return [...buckets.keys()];
@@ -118,6 +144,19 @@ function fakeStorage(initial: Record<string, Record<string, string>> = {}) {
       });
       return start + 2 < keys.length ? { objects, next: String(start + 2) } : { objects };
     },
+    async headObject(bucket, key) {
+      calls.push(`headObject ${bucket} ${key}`);
+      const found = buckets.get(bucket)?.get(key);
+      if (found === undefined) {
+        throw new Error("NotFound");
+      }
+      return {
+        size: Buffer.byteLength(found.body),
+        etag: found.etag,
+        contentType: found.contentType,
+        metadata: { ...(found.metadata ?? {}) },
+      };
+    },
     async ensureBucket(bucket) {
       calls.push(`ensureBucket ${bucket}`);
       if (!buckets.has(bucket)) {
@@ -126,6 +165,10 @@ function fakeStorage(initial: Record<string, Record<string, string>> = {}) {
     },
     async putObject(bucket, key, object) {
       calls.push(`putObject ${bucket} ${key}`);
+      if (writer.appears !== undefined) {
+        buckets.get(writer.appears.bucket)?.set(writer.appears.key, stored(writer.appears.object));
+        writer.appears = undefined;
+      }
       if (writer.failPutAfter !== undefined && writer.failPutAfter-- <= 0) {
         throw new Error("connection reset by arn:secret-detail");
       }
@@ -138,15 +181,20 @@ function fakeStorage(initial: Record<string, Record<string, string>> = {}) {
         throw new Error("BadDigest");
       }
       expect(body.byteLength).toBe(object.size);
+      if (buckets.get(bucket)?.has(key)) {
+        return "exists";
+      }
       if (writer.dropPuts) {
-        return;
+        return "created";
       }
       buckets.get(bucket)?.set(key, {
         body: body.toString(),
         etag: `"${md5Hex(body)}"`,
         contentType: object.contentType,
-        metadata: object.metadata === undefined ? undefined : { ...object.metadata },
+        metadata:
+          object.metadata === undefined || writer.dropMetadata ? undefined : { ...object.metadata },
       });
+      return "created";
     },
   };
   return { buckets, calls, writer };
@@ -258,6 +306,158 @@ describe("importStorage", () => {
     }
   });
 
+  it("takes an object already there for the backup's only with its type and metadata too", async () => {
+    // As a retry finds them: the backup's bytes, under the backup's key, described otherwise.
+    const cases: readonly [string, Record<string, Record<string, FakeObject>>][] = [
+      [
+        "another type",
+        { [ASSETS]: { "a/one.png": { body: "first image", contentType: "image/jpeg" } } },
+      ],
+      ["other metadata", { [ASSETS]: { "b/two": { body: "", metadata: { note: "changed" } } } }],
+      ["metadata lost", { [ASSETS]: { "b/two": { body: "" } } }],
+      [
+        "metadata added",
+        {
+          [ASSETS]: {
+            "a/one.png": { body: "first image", contentType: "image/png", metadata: { x: "y" } },
+          },
+        },
+      ],
+    ];
+    for (const [label, initial] of cases) {
+      const directory = await exported();
+      const storage = fakeStorage(initial);
+      await expect(importStorage(storage.writer, PREFIX, directory), label).rejects.toThrow(
+        "Object storage already holds objects the backup does not; nothing was imported.",
+      );
+      expect(writes(storage.calls), label).toEqual([]);
+    }
+  });
+
+  it("never writes over an object that appears after its check, and stops unless it is the backup's own", async () => {
+    let directory = await exported();
+    let storage = fakeStorage();
+    storage.writer.appears = {
+      bucket: ASSETS,
+      key: "c/a key, not a path",
+      object: "someone else's",
+    };
+    await expect(importStorage(storage.writer, PREFIX, directory)).rejects.toThrow(
+      "An object the backup does not hold appeared in object storage while the import ran; it was left as it is, and the import stopped.",
+    );
+    expect(storage.buckets.get(ASSETS)?.get("c/a key, not a path")?.body).toBe("someone else's");
+
+    // Exactly the backup's (a put that landed, then was sent again): it stands, and the import ends.
+    directory = await exported();
+    storage = fakeStorage();
+    storage.writer.appears = {
+      bucket: ASSETS,
+      key: "a/one.png",
+      object: { body: "first image", contentType: "image/png" },
+    };
+    expect(await importStorage(storage.writer, PREFIX, directory)).toMatchObject({ objects: 3 });
+  });
+
+  it("reads a listing whole or not at all: a page that continues to nowhere, or back, stops it before any write", async () => {
+    for (const pages of [[""], ["a", "b", "a"]]) {
+      const directory = await exported();
+      const storage = fakeStorage({ [ASSETS]: {} });
+      let page = 0;
+      storage.writer.listObjects = async () => {
+        const next = pages[page];
+        page += 1;
+        return next === undefined ? { objects: [] } : { objects: [], next };
+      };
+      await expect(
+        importStorage(storage.writer, PREFIX, directory),
+        JSON.stringify(pages),
+      ).rejects.toThrow(
+        "Object storage said a bucket's listing continues without saying where, so what the bucket holds could not be read whole; the import stopped.",
+      );
+      expect(writes(storage.calls)).toEqual([]);
+    }
+    // Through the S3 writer: a truncated page whose token is missing, empty, or the one asked with.
+    const truncated: Record<string, unknown>[] = [
+      { IsTruncated: true, Contents: [] },
+      { IsTruncated: true, Contents: [], NextContinuationToken: "" },
+    ];
+    for (const response of truncated) {
+      const sent: unknown[] = [];
+      const client = {
+        send: vi.fn(async (command: unknown) => {
+          sent.push(command);
+          if (command instanceof ListBucketsCommand) {
+            return { Buckets: [{ Name: ASSETS }] };
+          }
+          if (command instanceof ListObjectsV2Command) {
+            return response;
+          }
+          throw new Error("not expected");
+        }),
+      } as unknown as S3Client;
+      await expect(
+        importStorage(s3StorageWriter(client), PREFIX, await exported()),
+        JSON.stringify(response),
+      ).rejects.toThrow("listing continues without saying where");
+      expect(
+        sent.filter(
+          (command) =>
+            !(command instanceof ListBucketsCommand || command instanceof ListObjectsV2Command),
+        ),
+      ).toEqual([]);
+    }
+    const again = {
+      send: vi.fn(async () => ({ IsTruncated: true, Contents: [], NextContinuationToken: "t" })),
+    } as unknown as S3Client;
+    await expect(s3StorageWriter(again).listObjects(ASSETS, "t")).rejects.toThrow(
+      "listing continues without saying where",
+    );
+  });
+
+  it("creates through the S3 writer only where no object has the key, and reads an object's own type and metadata", async () => {
+    const sent: unknown[] = [];
+    let refuse = false;
+    const client = {
+      send: vi.fn(async (command: unknown) => {
+        sent.push(command);
+        if (command instanceof PutObjectCommand && refuse) {
+          throw Object.assign(
+            new Error("At least one of the pre-conditions you specified did not hold"),
+            {
+              name: "PreconditionFailed",
+              $metadata: { httpStatusCode: 412 },
+            },
+          );
+        }
+        if (command instanceof HeadObjectCommand) {
+          return {
+            ContentLength: 3,
+            ETag: '"e"',
+            ContentType: "text/plain",
+            Metadata: { note: "kept" },
+          };
+        }
+        return {};
+      }),
+    } as unknown as S3Client;
+    const writer = s3StorageWriter(client);
+    const object = {
+      body: Readable.from([Buffer.from("abc")]),
+      size: 3,
+      md5: "kAFQmDzST7DWlj99KOF/cg==",
+    };
+    expect(await writer.putObject(ASSETS, "k", object)).toBe("created");
+    expect((sent.at(-1) as PutObjectCommand).input.IfNoneMatch).toBe("*");
+    refuse = true;
+    expect(await writer.putObject(ASSETS, "k", object)).toBe("exists");
+    expect(await writer.headObject(ASSETS, "k")).toEqual({
+      size: 3,
+      etag: '"e"',
+      contentType: "text/plain",
+      metadata: { note: "kept" },
+    });
+  });
+
   it("finishes an import that was interrupted, leaving what it already put", async () => {
     const directory = await exported();
     const storage = fakeStorage();
@@ -279,12 +479,14 @@ describe("importStorage", () => {
   });
 
   it("fails when object storage does not hold exactly the backup's objects afterwards", async () => {
-    const directory = await exported();
-    const storage = fakeStorage();
-    storage.writer.dropPuts = true;
-    await expect(importStorage(storage.writer, PREFIX, directory)).rejects.toThrow(
-      "Object storage does not hold exactly the backup's objects after the import.",
-    );
+    for (const loss of ["dropPuts", "dropMetadata"] as const) {
+      const directory = await exported();
+      const storage = fakeStorage();
+      storage.writer[loss] = true;
+      await expect(importStorage(storage.writer, PREFIX, directory), loss).rejects.toThrow(
+        "Object storage does not hold exactly the backup's objects after the import.",
+      );
+    }
   });
 
   it("imports an export with no object at all", async () => {
@@ -300,11 +502,84 @@ describe("importStorage", () => {
   });
 });
 
+describe("checkStorage", () => {
+  it("passes object storage that holds exactly the backup's objects, and writes nothing", async () => {
+    const directory = await exported();
+    const storage = fakeStorage();
+    await importStorage(storage.writer, PREFIX, directory);
+    storage.calls.length = 0;
+    expect(await checkStorage(storage.writer, PREFIX, directory)).toEqual({
+      buckets: 2,
+      objects: 3,
+      bytes: 35,
+      alreadyPresent: 3,
+    });
+    expect(writes(storage.calls)).toEqual([]);
+    expect(storage.calls.filter((call) => call.startsWith("headObject"))).toHaveLength(3);
+  });
+
+  it("fails, writing nothing, when an object is missing or is not the backup's, or something else is there", async () => {
+    const directory = await exported();
+    const cases: [string, (buckets: Map<string, Map<string, Stored>>) => void][] = [
+      ["an object missing", (buckets) => buckets.get(ASSETS)?.delete("b/two")],
+      ["a bucket missing", (buckets) => buckets.delete(EMPTY)],
+      ["other bytes", (buckets) => buckets.get(ASSETS)?.set("b/two", stored("changed"))],
+      [
+        "other metadata",
+        (buckets) =>
+          buckets.get(ASSETS)?.set("b/two", stored({ body: "", metadata: { note: "other" } })),
+      ],
+      [
+        "another type",
+        (buckets) =>
+          buckets
+            .get(ASSETS)
+            ?.set("a/one.png", stored({ body: "first image", contentType: "image/jpeg" })),
+      ],
+      ["another object", (buckets) => buckets.get(EMPTY)?.set("extra", stored("extra"))],
+      [
+        "another bucket",
+        (buckets) => buckets.set("ekklesia-other--bucket-111111111111", new Map()),
+      ],
+    ];
+    for (const [what, change] of cases) {
+      const storage = fakeStorage();
+      await importStorage(storage.writer, PREFIX, directory);
+      change(storage.buckets);
+      storage.calls.length = 0;
+      await expect(checkStorage(storage.writer, PREFIX, directory), what).rejects.toThrow(
+        "Object storage does not hold exactly the backup's objects: one is missing or is not the backup's, or something else is there.",
+      );
+      expect(writes(storage.calls), what).toEqual([]);
+    }
+  });
+
+  it("refuses an export that is not whole, as the import does", async () => {
+    const directory = await exported();
+    const storage = fakeStorage();
+    await importStorage(storage.writer, PREFIX, directory);
+    await writeFile(path.join(directory, "objects", "00000001"), "tampered");
+    await expect(checkStorage(storage.writer, PREFIX, directory)).rejects.toBeInstanceOf(
+      StorageImportError,
+    );
+  });
+});
+
 describe("the storage-import command", () => {
-  it("takes --from once and nothing else", async () => {
+  it("takes --from once, and --check after it, and nothing else", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      for (const argv of [[], ["--from"], ["--from", "a", "--from", "b"], ["--to", "a"]]) {
+      for (const argv of [
+        [],
+        ["--from"],
+        ["--from", "a", "--from", "b"],
+        ["--to", "a"],
+        ["--check"],
+        ["--from", "--check"],
+        ["--check", "--from", "a"],
+        ["--from", "a", "--check", "--check"],
+        ["--from", "a", "--verify"],
+      ]) {
         expect(await main(argv, {})).toBe(64);
       }
     } finally {

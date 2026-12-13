@@ -11,8 +11,9 @@ import {
 
 /**
  * The backup job's run (ADR 0102 §11; slice S6b), with its containers stubbed: the configuration is
- * staged from the allowlist alone, never with what is never backed up; the parts run in order, the
- * manifest last, then `restic check`; staging is removed whatever happens, and one a crashed run left
+ * staged from the allowlist alone, never with what is never backed up; the parts run in order, then
+ * `restic check`, then the manifest last, so a manifest on the share always marks a checked run;
+ * staging is removed whatever happens, and one a crashed run left
  * is removed and reported; and the result reaches the status file, failed runs too. The job's own
  * scripts (the streamed dump read back by pg_restore, the files part's count, the manifest snapshot)
  * run against the real images and the real backup service in scripts/test-backup-share-host.sh.
@@ -23,6 +24,15 @@ afterAll(removeScratch);
 const HEX = (character: string) => character.repeat(64);
 
 /** An installation as the install run leaves it with a share: what the job's checks look for. */
+/** Docker's listings, for the installer's ownership checks: see the fixture's own comment. */
+const dockerListings = path.join(
+  repositoryRoot,
+  "tests",
+  "fixtures",
+  "backup-service",
+  "docker-listings.sh",
+);
+
 async function configured(): Promise<Installation> {
   const installation = await Installation.create();
   await installation.recordDestination();
@@ -203,14 +213,14 @@ describe("the configuration a backup stages", () => {
 });
 
 describe("a backup run", () => {
-  it("backs up the database, then the files, then writes the manifest last and checks the repository", async () => {
+  it("backs up the database, then the files, checks the repository, then writes the manifest last", async () => {
     const installation = await configured();
     const result = await backup(installation);
     expect(result.code, result.output).toBe(0);
     expect(result.output).toMatch(/Backed up: run \d{8}T\d{6}Z-[0-9a-f]{8}, complete and checked/u);
     expect(
       (await installation.lines("order")).filter((line) => !line.startsWith("service")),
-    ).toEqual(["database", "export", "files", "manifest", "check"]);
+    ).toEqual(["database", "export", "files", "check", "manifest"]);
     // The backup service is started first, through its own gate.
     expect((await installation.lines("order"))[0]).toMatch(/^service up --detach --wait/u);
 
@@ -282,8 +292,8 @@ describe("a backup run", () => {
     expect(await readdir(path.join(installation.work, "state", "backup-staging"))).toEqual([]);
   });
 
-  it("records a failed run with its reason, removes its staging, and never writes a manifest after a failed part", async () => {
-    const parts = ["database", "export", "files", "manifest", "check"] as const;
+  it("records a failed run with its reason, removes its staging, and never writes a manifest after a failed part or check", async () => {
+    const parts = ["database", "export", "files", "check", "manifest"] as const;
     const reasons: Record<(typeof parts)[number], string> = {
       database: "the database could not be backed up and read back",
       export: "object storage could not be exported through the backup's read-only identity",
@@ -308,6 +318,8 @@ describe("a backup run", () => {
         (await installation.lines("order")).filter((line) => !line.startsWith("service")),
         part,
       ).toEqual(parts.slice(0, index + 1));
+      // Nothing was given to the repository as the run's manifest, unless its own write failed.
+      expect(await installation.exists("manifest.json"), part).toBe(part === "manifest");
     }
   });
 
@@ -330,6 +342,25 @@ describe("a backup run", () => {
         "check_backup_transport() { printf not-mounted; }",
         "the backup share is not mounted with encryption required; nothing was backed up",
         async () => {},
+      ],
+      [
+        // Docker's listings stubbed: a same-named backup project another installation left.
+        `source ${JSON.stringify(dockerListings)}`,
+        "a Docker container of project ekklesia-main_backup exists that this installation did not create",
+        async (installation) => {
+          await writeFile(
+            path.join(
+              installation.work,
+              "fake",
+              "docker-ps-label=com.docker.compose.project=ekklesia-main_backup",
+            ),
+            "c1\n",
+          );
+          await writeFile(
+            path.join(installation.work, "fake", "docker-owner-c1"),
+            "7d1e9b2c-3a4f-4e5d-9c6b-0a1f2e3d4c5b",
+          );
+        },
       ],
     ];
     for (const [index, [override, reason, prepare]] of cases.entries()) {

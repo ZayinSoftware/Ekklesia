@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { Installation, removeScratch } from "./backup-test-support.js";
+import { Installation, removeScratch, repositoryRoot } from "./backup-test-support.js";
 
 /**
  * A restore's audit signing key (ADR 0102 §15 step 4; slice S8-4a), with restic stubbed and the real
@@ -46,6 +46,9 @@ function target(line: { fingerprint: string; publicKey?: string } = LIVE): strin
     'restore_restic() { local key="$1" repository="$2"; shift 2; printf "%s %s\\n" "$repository" "$*" >>"$WORK/restic-calls";',
     '  [[ "$key" == "$K_EXPECTED" ]] || return 12',
     '  case "$1" in snapshots) cat "$WORK/keys-snapshots.json" ;; dump) cat "$WORK/keys/$2.pem" ;; esac; }',
+    // backup-runs.mjs itself, as restore_runs runs it in the pinned Node image (whose command line
+    // installer-restore.test.ts checks): the listing read whole, or refused.
+    `restore_runs() { printf "%s\\n" "$*" >>"$WORK/runs-calls"; node ${JSON.stringify(path.join(repositoryRoot, "deploy/scripts/backup-runs.mjs"))} "$@"; }`,
   ].join("\n");
 }
 
@@ -240,6 +243,55 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
     }
   });
 
+  it("never reads a keys listing it cannot read whole, or a snapshot that is not a copy of the key", async () => {
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    const whole = JSON.parse(
+      await readFile(path.join(installation.work, "keys-snapshots.json"), "utf8"),
+    ) as Record<string, unknown>[];
+    for (const [listing, why] of [
+      ["[", "truncated"],
+      [JSON.stringify([{ ...whole[0], tree: undefined }, whole[1]]), "a copy without its tree"],
+      [JSON.stringify([whole[0], { ...whole[1], tags: ["ekklesia-anchor"] }]), "not a key's copy"],
+      [JSON.stringify([whole[0], whole[0]]), "a copy listed twice"],
+    ] as const) {
+      await writeFile(path.join(installation.work, "keys-snapshots.json"), listing);
+      const result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+      expect(result.code, why).toBe(1);
+      expect(result.output, why).toContain(
+        "the keys repository's copies could not be read whole; nothing more was restored.",
+      );
+      expect(await installation.exists("new/state/restored/restore-key"), why).toBe(false);
+    }
+    expect(
+      (await installation.lines("restic-calls")).filter((call) => call.includes(" dump ")),
+    ).toEqual([]);
+    expect(await installation.lines("runs-calls")).toEqual(
+      Array.from({ length: 4 }, () => "keys church-server"),
+    );
+  });
+
+  it("verifies a proved copy again only against the line typed in the same run", async () => {
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    let result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    result = await installation.run(
+      [target(), "if verify_restore_audit_key; then echo VERIFIED; else echo UNVERIFIED; fi"].join(
+        "\n",
+      ),
+    );
+    expect(result.output.trim().split("\n").at(-1)).toBe("VERIFIED");
+    // Continued with another line typed: not verified, so the copy is proved again against it.
+    result = await installation.run(
+      [
+        target({ fingerprint: EARLIER.fingerprint }),
+        "if verify_restore_audit_key; then echo VERIFIED; else echo UNVERIFIED; fi",
+      ].join("\n"),
+    );
+    expect(result.output.trim().split("\n").at(-1)).toBe("UNVERIFIED");
+  });
+
   it("refuses a key's directory that holds anything, before the keys repository is read", async () => {
     const installation = await Installation.create();
     await keysRepository(installation, COPIES);
@@ -261,7 +313,7 @@ describe("restore: K and the line, asked only where a restore proves the key", (
     'restore_key() { echo "ASKED $1 record $3"; restore_key_value="KEY-$1"; }',
     'restore_key_line() { echo "ASKED the line"; }',
     "restore_choose_run() { :; }; restore_read_anchors() { :; }; restore_show_plan() { echo PLAN; }",
-    "restore_now() { :; }; restore_cleanup() { :; }; restore_unmount() { :; }; restore_isolated() { :; }",
+    "restore_now() { :; }; restore_cleanup() { :; }; restore_release() { :; }; restore_isolated() { :; }",
     'instance=restored; state_directory="$WORK/new/state/restored"',
   ].join("\n");
 
