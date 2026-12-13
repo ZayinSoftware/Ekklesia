@@ -661,10 +661,17 @@ network_file() { printf '%s/network' "$etc_directory"; }
 recorded_network() { marker_get "$(network_file)" "$1"; }
 
 # network_answer <key> <recorded key> <default>: the answer, else the recorded value, else the default.
-# A given answer that differs from the recorded one is refused: an install run never changes it.
+# A given answer that differs from the recorded one is refused: an install run never changes it. The one
+# exception is a verified takeover's PROXY=none, which is the restore's own (restore_host_answers forces
+# it), never the installation's: the install run that takes it over gives the live PROXY, and records it
+# before the instance leaves isolation (command_install), so a run that continues the takeover is held
+# to it like any other.
 network_answer() {
   local key="$1" recorded
   recorded="$(recorded_network "$2")"
+  if [[ "$key" == PROXY && "$recorded" == none ]] && takeover_unbound; then
+    recorded=""
+  fi
   if [[ -n "${answers[$key]+set}" ]]; then
     answer "$key" ""
     [[ -z "$recorded" || "$recorded" == "${answers[$key]}" ]] ||
@@ -745,6 +752,63 @@ add_isolation_overlay() {
     [[ "$argument" != "$overlay" ]] || return 0
   done
   compose_args+=(--file "$overlay")
+}
+
+# restore_leave_isolation: an install run takes over a verified takeover (§15 step 9: only then may the
+# restore leave isolation), once every check that can refuse the run has passed. The record says
+# `taking-over` first, so whatever stops the run from here leaves an instance status shows as being taken
+# over, never as live; the next install run continues it. Everything of the instance stops and its
+# networks go, the volumes kept, since Compose does not change an existing network's isolation; the
+# overlay is removed. The run's own steps then bring it onto the network as any installation, under
+# their normal authorization, and only once they all have does the record say `taken-over`
+# (restore_taken_over).
+restore_leave_isolation() {
+  local index overlay
+  local -a kept=() running=() every=()
+  overlay="$(isolation_file)"
+  restore_mode="$(recorded_restore mode)"
+  restore_chosen[run]="$(recorded_restore run)"
+  if [[ "$(recorded_restore result)" == verified ]]; then
+    say "Taking over: instance ${instance}, restored from run ${restore_chosen[run]} and verified isolated, leaves isolation and becomes the live installation."
+    write_restore_record taking-over "checked=$(recorded_restore checked)" "anchors=$(recorded_restore anchors)" \
+      "key=$(recorded_restore key)"
+  else
+    say "Taking over: instance ${instance}, restored from run ${restore_chosen[run]}, continues the takeover an earlier install run began."
+  fi
+  if [[ -f "$overlay" ]]; then
+    # Stopped with the files it runs with: an overlay this run adds (its ingress, its backups) is written
+    # only by a later step, and Compose refuses a file that is not there.
+    for ((index = 0; index < ${#compose_args[@]}; index++)); do
+      if [[ "${compose_args[index]}" == --file && ! -f "${compose_args[index + 1]:-}" ]]; then
+        index=$((index + 1))
+        continue
+      fi
+      running+=("${compose_args[index]}")
+    done
+    every=("${compose_args[@]}")
+    compose_args=("${running[@]}")
+    compose down --remove-orphans >/dev/null 2>&1 ||
+      die "instance ${instance}'s isolated services could not be stopped, so it has not left isolation: it is still isolated, and is shown as being taken over until an install run finishes taking it over. Run ekklesia-install install --answers <file> again; nothing else was changed."
+    compose_args=("${every[@]}")
+    rm -f -- "$overlay"
+  fi
+  # The overlay leaves every later Compose command of this run, with the `--file` before it.
+  for ((index = 0; index < ${#compose_args[@]}; index++)); do
+    if [[ "${compose_args[index]}" == --file && "${compose_args[index + 1]:-}" == "$overlay" ]]; then
+      index=$((index + 1))
+      continue
+    fi
+    kept+=("${compose_args[index]}")
+  done
+  compose_args=("${kept[@]}")
+}
+
+# restore_taken_over: an install run that took a takeover over has run every one of its steps: the
+# instance is the live installation.
+restore_taken_over() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore result)" == taking-over ]] || return 0
+  write_restore_record taken-over "checked=$(recorded_restore checked)" "anchors=$(recorded_restore anchors)" \
+    "key=$(recorded_restore key)"
 }
 
 # installation_hostnames: every host name this installation answers on, sorted, one per line.
@@ -1023,6 +1087,16 @@ write_network() {
 # it), checked once more and recorded, so two installations started at once cannot both take a host
 # name. Releases the lock.
 claim_hostnames() {
+  plan_hostname_claim
+  write_network "${claimed_subnets[@]}"
+  release_hostnames_lock
+}
+
+# plan_hostname_claim: what claim_hostnames records, every refusal of it made, nothing written: the host
+# names checked against every other installation's under the lock, and the subnets each network gets
+# (claimed_subnets: ingress, tunnel, remote).
+claimed_subnets=()
+plan_hostname_claim() {
   local subnet tunnel_subnet="" remote_subnet=""
   refuse_used_hostnames
   subnet="$(recorded_network ingress-subnet)"
@@ -1042,8 +1116,7 @@ claim_hostnames() {
     [[ -n "$remote_subnet" ]] ||
       remote_subnet="$(choose_ingress_subnet "$subnet" $(tr ',' '\n' <<<"${answers[PROXY_CLIENTS]}" | sed 's#$#/32#'))" || exit 1
   fi
-  write_network "$subnet" "$tunnel_subnet" "$remote_subnet"
-  release_hostnames_lock
+  claimed_subnets=("$subnet" "$tunnel_subnet" "$remote_subnet")
 }
 
 # --- PROXY=existing: the installation's own ingress network --------------------------------------
@@ -12533,6 +12606,11 @@ restore_run=""
 restore_plan=0
 restore_r=""
 restore_r_prime=""
+# K, from record 2, and the audit signing key's line kept off the server when the key was made: what a
+# proof or takeover restore proves the keys repository's copy of the key against (§15 step 4).
+restore_k=""
+restore_line_fingerprint=""
+restore_line_public=""
 restore_problem=""
 restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
@@ -12695,7 +12773,7 @@ restore_release() {
 # files, or over another mount; a read-only mount of the share an interrupted restore left is
 # unmounted first.
 restore_mount() {
-  local point path state
+  local point path state held
   point="$(restore_mount_point)"
   [[ "$(realpath -m -- "$point")" == "$point" ]] ||
     die "${point}: its path goes through a symbolic link or is not normalized; the backup share is mounted only where the installer names it directly. Nothing was read."
@@ -12714,8 +12792,13 @@ restore_mount() {
     die "something the restore did not mount is mounted at ${point}; it was left mounted, and nothing was read. Unmount it, then try again."
     ;;
   esac
-  [[ ! -d "$point" || -z "$(ls -A -- "$point")" ]] ||
-    die "${point} holds files while nothing is mounted there; they are not the share's, so nothing was mounted over them. Nothing was read."
+  # A listing that fails never counts as empty.
+  if [[ -d "$point" ]]; then
+    held="$(ls -A -- "$point")" ||
+      die "${point} could not be listed, so whether it holds files is not known; nothing was mounted over it, and nothing was read."
+    [[ -z "$held" ]] ||
+      die "${point} holds files while nothing is mounted there; they are not the share's, so nothing was mounted over them. Nothing was read."
+  fi
   [[ -d "$state_root" ]] || install -d -m 755 -o root -g root -- "$state_root"
   ensure_directory 700 root:root "${state_root}/.restore"
   ensure_directory 700 root:root "$point"
@@ -12768,6 +12851,42 @@ restore_key() {
   recovery_clear
   [[ "$restore_key_value" =~ ^[A-Z2-7]{40}$ ]] ||
     die "what was typed for ${1} is not a recovery key: 40 letters and digits from 2 to 7, in groups of five, as record ${3} shows it. Nothing was changed."
+}
+
+# restore_key_line: the audit signing key's `ekklesia-audit-key-v1 <fingerprint> <public key>` line, kept
+# off the server when the key was made, typed or pasted at the terminal; or its fingerprint alone. Sets
+# restore_line_fingerprint, and restore_line_public when the line names the key. Neither is a secret.
+restore_key_line() {
+  local typed
+  local -a words=()
+  typed="$(recovery_ask "Type or paste the audit signing key's line, kept off the server when the key was made (ekklesia-audit-key-v1 <fingerprint> <public key>), or its fingerprint alone: ")"
+  read -r -a words <<<"$typed" || true
+  if [[ "${words[0]:-}" == ekklesia-audit-key-v1 ]]; then
+    restore_line_fingerprint="${words[1]:-}"
+    restore_line_public="${words[2]:-}"
+    ((${#words[@]} <= 3)) || restore_line_public="?"
+  else
+    restore_line_fingerprint="$(printf '%s' "$typed" | tr -d ' \t:' | tr '[:upper:]' '[:lower:]')"
+    restore_line_public=""
+  fi
+  [[ "$restore_line_fingerprint" =~ ^[0-9a-f]{64}$ && ("$restore_line_public" == "" || "$restore_line_public" =~ ^[A-Za-z0-9+/]{43}=$) ]] ||
+    die "what was typed is not the audit signing key's line: ekklesia-audit-key-v1, its fingerprint (64 hexadecimal characters) and its public key, as create-audit-key.sh printed them; or the fingerprint alone. Nothing was changed."
+}
+
+# restore_confirm_fenced: a takeover starts the live signing key on this host, so the old host must be
+# fenced first (§15, Fencing): the installer cannot see the storage server, so the operator confirms it,
+# typing the instance's name, before anything of the restore is made.
+restore_confirm_fenced() {
+  local typed
+  recovery_show "" "A takeover makes this host the live installation, and starts its audit signing key here. Before" \
+    "anything of it starts, the old host must be fenced (ADR 0102 §15, Fencing):" \
+    "  - the share account's password changed on the storage server, and RESTORE_SHARE_CREDENTIALS holding the new one;" \
+    "  - every connection the old host holds to the share ended on the storage server;" \
+    "  - the old host cut off from the network, or stopped by fence;" \
+    "  - nothing of the installation served by it any more: its DNS name, tunnel connector or ingress gone or moved." ""
+  typed="$(recovery_ask "Type the instance's name, ${instance}, to confirm the old host is fenced: ")"
+  [[ "$typed" == "$instance" ]] ||
+    die "the old host's fencing was not confirmed (the name typed is not ${instance}); nothing was changed."
 }
 
 # restore_runs <mode> <argument>: deploy/scripts/backup-runs.mjs, as the prune runs it (backup_runs),
@@ -12972,6 +13091,13 @@ restore_show_plan() {
   say "  Database     snapshot ${restore_chosen[database]:0:8}: its dump read whole, ${restore_chosen[entries]} entries, as its manifest counted"
   say "  Files        snapshot ${restore_chosen[files]:0:8}: ${restore_chosen[files-count]} files (objects, configuration and module storage), as its manifest counted; ${mail}"
   say "  Anchors      ${anchors}"
+  if [[ "$restore_mode" != in-place ]]; then
+    if [[ -f "$(restore_repository_directory "$(restore_computer)-keys")/config" ]]; then
+      say "  Keys         a keys repository is there: without --plan, the restore asks for K (record 2) and the audit signing key's line kept when the key was made, and proves the key's copy by its fingerprint"
+    else
+      say "  Keys         the share holds no keys repository for this computer: a restore would stop at its audit-key step"
+    fi
+  fi
   for line in "${restore_passed_over[@]}"; do
     say "  Passed over  ${line}"
   done
@@ -13021,11 +13147,14 @@ restore_show_plan() {
 #     identity (storage-import.js, slice S8-2a), and read back whole whenever the step is verified
 #     again. Then the migration plan, which must be empty: nothing is migrated.
 #   - Nothing else is made: no ingress, tunnel, mail or backups. A restore takes PROXY=none and
-#     BACKUP_SHARE=later. Dashboard mail's settings and the audit signing key are not restored: the
-#     key's directory stays empty (§15 step 4: a proof never starts a signer with the live key).
+#     BACKUP_SHARE=later. Dashboard mail's settings are not restored.
+#   - The audit signing key (§15 step 4): the keys repository's copy, read with K from record 2, is
+#     proved by its fingerprint against the `ekklesia-audit-key-v1` line the operator kept off the
+#     server when the key was made, typed at the terminal. A proof never starts a signer with the live
+#     key: the key's directory stays empty (slice S8-4a).
 # Then, still with the share mounted, every copy in the anchors repository is read with R′, one restic
 # process each, into <STATE_ROOT>/<instance>/restore-anchors, where they stay with the instance: public
-# evidence, which names no secret. Then R and R′ are forgotten, what was staged is removed, and the
+# evidence, which names no secret. Then R, R′ and K are forgotten, what was staged is removed, and the
 # share is unmounted, before anything of the restored installation starts (§15). Steps 7 to 9 (slice
 # S8-3), isolated (above, the isolation overlay):
 #   - The check (§15 steps 6 to 8), before any service starts, so nothing has sealed a link of its own
@@ -13041,12 +13170,16 @@ restore_show_plan() {
 #   - A proof restore never leaves isolation (§15): it is recorded as proved, with when the machine is
 #     to be wiped, and `install` and `configure` refuse it for good. `discard` removes it, Accounts and
 #     all: its data is a copy, and the installation it was taken from stays where it is.
-# Only a proof restore runs yet: a takeover (leaving isolation, the signing key from the keys
-# repository) and an in-place restore are later slices of §15, and take --plan alone.
+# A takeover (slice S8-4b) confirms the old host's fencing before anything is made, keeps the
+# installation's own host names, restores the signing key once proved, runs its audit worker with it in
+# isolation, and ends verified, still isolated: an install run alone takes it over, leaving isolation
+# (restore_leave_isolation). Until its backups continue after a takeover (slice S8-4b2), `main` takes a
+# takeover with --plan alone, as it does an in-place restore (slice S8-5).
 # The instance records its restore in <STATE_ROOT>/<instance>/restore: the mode, the run, the
-# installation and its result (in-progress, stopped or proved). An interrupted restore is continued by
-# running it again: it continues from the same run, in the same mode, verifying again every step it
-# finished, as an install run does.
+# installation and its result (in-progress, stopped, proved; a takeover's verified, then taking-over while
+# the install run taking it over runs, then taken-over once that run has run every step).
+# An interrupted restore is continued by running it again: it continues from the same run, in the same
+# mode, verifying again every step it finished, as an install run does.
 
 readonly RESTORE_STEPS=(directories restore-configuration image modules tls secrets restore-audit-key compose
   data-services cluster-isolation provision restore-database restore-objects migrations superuser-password
@@ -13080,6 +13213,16 @@ write_restore_record() {
 refuse_restored_instance() {
   [[ -n "$install_id" && -f "$(restore_record_file)" ]] || return 0
   case "$(recorded_restore result)" in
+  taken-over) return 0 ;;
+  verified)
+    # A verified takeover leaves isolation by an install run alone (restore_leave_isolation).
+    [[ "${1:-}" != install ]] || return 0
+    die "instance ${instance} is a takeover of run $(recorded_restore run), verified and still isolated: ekklesia-install install --answers <file> takes it over, leaving isolation. This command would start it outside isolation; nothing was changed."
+    ;;
+  taking-over)
+    [[ "${1:-}" != install ]] || return 0
+    die "instance ${instance} is being taken over from run $(recorded_restore run), and the install run doing it did not finish: run ekklesia-install install --answers <file> again to finish it. Nothing was changed."
+    ;;
   in-progress)
     die "instance ${instance} is being restored from run $(recorded_restore run), and that restore was interrupted: run ekklesia-install restore --mode $(recorded_restore mode) again to continue it. This command would start it outside isolation; nothing was changed."
     ;;
@@ -13098,6 +13241,12 @@ refuse_restored_instance() {
 # is, and that one is never discarded (§5).
 proof_restore_copy() { [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == proof ]]; }
 
+# takeover_unbound: a takeover restore verified and still isolated, which no install run has begun to take
+# over: its network record is still the restore's own.
+takeover_unbound() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover && "$(recorded_restore result)" == verified ]]
+}
+
 # restore_status: what status shows of a restored instance.
 restore_status() {
   local line
@@ -13105,7 +13254,10 @@ restore_status() {
   case "$(recorded_restore result)" in
   in-progress) line+=": interrupted; run the restore again to continue it" ;;
   stopped) line+=": STOPPED, isolated; its audit history does not agree with the anchors ($(recorded_restore reason))" ;;
-  proved) line+=": proved $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies; isolated for good. Wipe it $(recorded_restore wipe)" ;;
+  proved) line+=": proved $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies, the signing key's copy proved (fingerprint $(recorded_restore key | cut -c 1-16)…); isolated for good. Wipe it $(recorded_restore wipe)" ;;
+  verified) line+=": verified $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies, the signing key restored (fingerprint $(recorded_restore key | cut -c 1-16)…); isolated until an install run takes it over" ;;
+  taking-over) line+=": being taken over since $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies: the install run taking it over did not finish, so it is not yet the live installation; run ekklesia-install install --answers <file> again to finish it" ;;
+  taken-over) line+=": taken over $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies; the live installation" ;;
   *) line+=": $(recorded_restore result)" ;;
   esac
   say "Restore:       ${line}"
@@ -13137,7 +13289,7 @@ restore_resume_check() {
 # for. A restore publishes nothing and backs up nothing until it leaves isolation (slices S8-3, S8-4).
 restore_host_answers() {
   [[ "${answers[PROXY]:-none}" == none ]] ||
-    die "a restore publishes nothing (PROXY=none): how the restored installation is reached is set as it leaves isolation, in a later slice of ADR 0102 §15. Nothing was read."
+    die "a restore publishes nothing (PROXY=none): how a takeover is reached is set as it leaves isolation, by the install run that takes it over (its PROXY then), and a proof never leaves isolation. Nothing was read."
   answers[PROXY]=none
   [[ "${answers[BACKUP_SHARE]:-later}" == later ]] ||
     die "a restore sets up no backups (BACKUP_SHARE=later): a proof restore never has any, and a takeover enrols a new backup service as it leaves isolation. Nothing was read."
@@ -13177,6 +13329,24 @@ restore_answer() {
   answers["$1"]="$2"
 }
 
+# restore_host_names <the run's etc>: the host names a restore may answer on. A proof never uses the
+# live installation's: it must never act as the original. A takeover becomes the live installation on
+# its own: the host name moves to this host (§15).
+restore_host_names() {
+  local base delivery
+  base="$(env_get "$1/env/ekklesia.env" EKKLESIA_IDENTITY_BASE_URL 2>/dev/null || true)"
+  delivery="$(env_get "$1/env/ekklesia.env" S3_DELIVERY_ENDPOINT 2>/dev/null || true)"
+  base="$(url_host "${base//\"/}")"
+  delivery="$(url_host "${delivery//\"/}")"
+  if [[ "$restore_mode" == proof ]]; then
+    [[ "$base" != "${answers[HOSTNAME],,}" && "$delivery" != "${answers[STORAGE_HOSTNAME],,}" ]] ||
+      die "a proof restore never uses the live installation's host names: give HOSTNAME and STORAGE_HOSTNAME names of its own. Nothing was changed."
+  else
+    [[ -n "$base" && "$base" == "${answers[HOSTNAME],,}" && "$delivery" == "${answers[STORAGE_HOSTNAME],,}" ]] ||
+      die "a takeover keeps the installation's own host names: HOSTNAME and STORAGE_HOSTNAME must be run ${restore_chosen[run]}'s (${base:-none} and ${delivery:-none}). A new name is a change of its own, once the takeover is done. Nothing was changed."
+  fi
+}
+
 restore_staged_composition_description() {
   local etc
   etc="$(restore_staged_etc)"
@@ -13205,7 +13375,7 @@ restore_composition_matches() {
 
 # restore_prepare: an install run's preparation, with the run's composition, modules and first use.
 restore_prepare() {
-  local etc kind n pins=() base delivery
+  local etc kind n pins=()
   etc="$(restore_staged_etc)"
   kind="$(marker_get "$etc/composition" kind)"
   [[ "$kind" == release || "$kind" == development ]] ||
@@ -13230,13 +13400,7 @@ restore_prepare() {
     restore_answer OWNER_EMAIL "$(marker_get "$etc/first-use" owner-email)" "initial owner"
     restore_answer PASSWORD_BREACH_CHECK "$(marker_get "$etc/first-use" password-breach-check)" "password breach check"
   fi
-  if [[ "$restore_mode" == proof ]]; then
-    # A proof never uses the live installation's names: it must never act as the original.
-    base="$(env_get "$etc/env/ekklesia.env" EKKLESIA_IDENTITY_BASE_URL 2>/dev/null || true)"
-    delivery="$(env_get "$etc/env/ekklesia.env" S3_DELIVERY_ENDPOINT 2>/dev/null || true)"
-    [[ "$(url_host "${base//\"/}")" != "${answers[HOSTNAME],,}" && "$(url_host "${delivery//\"/}")" != "${answers[STORAGE_HOSTNAME],,}" ]] ||
-      die "a proof restore never uses the live installation's host names: give HOSTNAME and STORAGE_HOSTNAME names of its own. Nothing was changed."
-  fi
+  restore_host_names "$etc"
   preflight
   resolve_composition
   set_installation_id "${restore_chosen[installation]}"
@@ -13491,19 +13655,229 @@ act_restore_migrations() {
   say "    The migration plan against the restored database is empty: nothing to migrate."
 }
 
-# --- Step: restore-audit-key (§15 step 4): a proof never holds the live key ---
-# The key's directory, which `audit` mounts, made by the directories step and kept empty: the isolation
-# overlay runs the audit worker without a key.
+# --- Step: restore-audit-key (§15 step 4): the keys repository's copy, proved; a proof never holds it ---
+# The keys repository, read with K, holds the audit signing key alone. Its copy is proved by computing
+# its fingerprint and comparing it with the `ekklesia-audit-key-v1` line the operator kept off the
+# server when the key was made: never with anything the share or the run holds. The private key passes
+# from restic to openssl through a pipe, never a file, an argument or the output. A proof keeps the
+# key's directory, which `audit` mounts, empty: the isolation overlay runs the audit worker without a
+# key. What was proved is kept in <STATE_ROOT>/<instance>/restore-key: the fingerprint and the
+# snapshot, neither a secret.
 
-inputs_restore_audit_key() { printf 'no key %s' "$restore_mode" | digest_of; }
+restore_key_file() { printf '%s/restore-key' "$state_directory"; }
+# A takeover's staging file for the key, in the key's directory: the restore's own, and nothing else's.
+readonly RESTORE_KEY_STAGING=.signing-key.pem.part
+# What restore_signing_key_copy and restore_key_read read: the snapshot, and the key's public half
+# and fingerprint.
+restore_key_snapshot=""
+restore_key_public=""
+restore_key_fingerprint=""
 
-act_restore_audit_key() {
-  [[ -z "$(ls -A -- "$etc_directory/audit-key")" ]] ||
-    die "${etc_directory}/audit-key is not empty: a proof restore never holds an audit signing key. Nothing more was changed."
+# restore_signing_key_copy: the newest copy of the signing key in RESTORE_COMPUTER's keys repository,
+# listed whole with K: restore_key_snapshot.
+restore_signing_key_copy() {
+  local repository listing lines status=0 word id at
+  repository="$(restore_computer)-keys"
+  [[ -f "$(restore_repository_directory "$repository")/config" ]] ||
+    die "the share holds no keys repository for computer $(restore_computer) (ekklesia-backups/${repository}/ekklesia), so the audit signing key cannot be proved. Nothing more was restored."
+  # The listing read whole, as the anchors' is: byte for byte to backup-runs.mjs, which refuses any
+  # listing it cannot read entirely, or a snapshot that is not a copy of the key.
+  listing="listing $(restore_restic "$restore_k" "$repository" snapshots --json --host "$(restore_computer)" \
+    --tag signing-key 2>/dev/null | base64 -w 0)" || status=$?
+  case "$status" in
+  0) ;;
+  12) die "K does not open the keys repository on the share. Check it against record 2; nothing more was restored." ;;
+  *) die "the keys repository's copies could not be listed; nothing more was restored." ;;
+  esac
+  lines="$(printf '%s\n' "$listing" | restore_runs keys "$(restore_computer)")" ||
+    die "the keys repository's copies could not be read whole; nothing more was restored."
+  # `copy <id> <time>`, newest first: the newest is the one proved.
+  restore_key_snapshot=""
+  while read -r word id at; do
+    [[ -n "$word" ]] || continue
+    [[ "$word" == copy && "$id" =~ ^[0-9a-f]{64}$ && "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+      die "the keys repository's copies could not be read whole; nothing more was restored."
+    [[ -n "$restore_key_snapshot" ]] || restore_key_snapshot="$id"
+  done <<<"$lines"
+  [[ -n "$restore_key_snapshot" ]] ||
+    die "the keys repository holds no copy of the audit signing key; nothing more was restored."
 }
 
+# restore_key_dump: the copy restore_key_snapshot names, on standard output, from the keys repository
+# read with K. Nothing on it when K, the repository or the copy cannot be read.
+restore_key_dump() {
+  restore_restic "$restore_k" "$(restore_computer)-keys" dump "$restore_key_snapshot" /signing-key.pem 2>/dev/null
+}
+
+# restore_key_read: the copy restore_key_snapshot names, from the keys repository read with K, through a
+# pipe to openssl: its public half and fingerprint set, Ed25519 only, as create-audit-key.sh makes it.
+# Both commands must succeed: it returns 2, setting neither, when restic did not read the copy whole (a
+# wrong K, a copy gone, a read error, even after bytes enough for a key), and 1 when what was read is no
+# Ed25519 key. The private key passes only through the pipe, never a file, an argument or the output.
+restore_key_read() {
+  local spki status=0
+  local -a statuses=()
+  restore_key_public="" restore_key_fingerprint=""
+  spki="$(
+    set +e
+    restore_key_dump | openssl pkey -pubout -outform DER 2>/dev/null | openssl base64 -A
+    statuses=("${PIPESTATUS[@]}")
+    ((statuses[0] == 0)) || exit 2
+    ((statuses[1] == 0 && statuses[2] == 0)) || exit 1
+  )" || status=$?
+  ((status == 0)) || return "$status"
+  restore_key_spki "$spki"
+}
+
+# restore_key_identity: a private key on standard input (a takeover's restored file): its public half
+# and fingerprint set, as restore_key_read sets them. Fails, setting neither, on anything else.
+restore_key_identity() {
+  local spki
+  restore_key_public="" restore_key_fingerprint=""
+  spki="$(openssl pkey -pubout -outform DER 2>/dev/null | openssl base64 -A)" || return 1
+  restore_key_spki "$spki"
+}
+
+# restore_key_spki <public key DER, base64>: an Ed25519 key's, its public half and fingerprint set.
+restore_key_spki() {
+  # An Ed25519 public key's DER: a fixed 12-byte header, then the 32-byte key.
+  [[ "$1" =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]] || return 1
+  restore_key_public="$(printf '%s' "$1" | openssl base64 -d -A | tail -c 32 | openssl base64 -A)"
+  restore_key_fingerprint="$(printf '%s' "$1" | openssl base64 -d -A | tail -c 32 | openssl dgst -sha256 -r | cut -d ' ' -f 1)"
+}
+
+# restore_key_problem: why the key read is not the one of the line typed (its fingerprint, and its
+# public key when the line names one), or nothing.
+restore_key_problem() {
+  if [[ -z "$restore_key_fingerprint" ]]; then
+    printf "the keys repository's copy %s could not be read as an Ed25519 signing key" "${restore_key_snapshot:0:8}"
+  elif [[ "$restore_key_fingerprint" != "$restore_line_fingerprint" ]]; then
+    printf "the keys repository's audit signing key (copy %s) has fingerprint %s, not %s, the one in the line typed. Check the line against the one kept when the key was made" \
+      "${restore_key_snapshot:0:8}" "$restore_key_fingerprint" "$restore_line_fingerprint"
+  elif [[ -n "$restore_line_public" && "$restore_key_public" != "$restore_line_public" ]]; then
+    printf "the line typed names fingerprint %s with another public key than the keys repository's copy holds" \
+      "$restore_line_fingerprint"
+  fi
+}
+
+# restore_prove_signing_key: the keys repository's newest copy against the line typed from the
+# operator's own.
+restore_prove_signing_key() {
+  local problem status=0
+  restore_signing_key_copy
+  restore_key_read || status=$?
+  ((status != 2)) ||
+    die "the keys repository's copy ${restore_key_snapshot:0:8} could not be read whole with K; nothing more was restored."
+  problem="$(restore_key_problem)"
+  [[ -z "$problem" ]] || die "${problem}; nothing more was restored."
+}
+
+# restore_key_matches_proved <file>: whether a private key file is exactly the copy just proved (its
+# public half and fingerprint those restore_prove_signing_key set). Leaves them as they were.
+restore_key_matches_proved() {
+  local fingerprint="$restore_key_fingerprint" public="$restore_key_public" status=0
+  [[ -f "$1" && ! -L "$1" ]] && restore_key_identity <"$1" &&
+    [[ "$restore_key_fingerprint" == "$fingerprint" && "$restore_key_public" == "$public" ]] || status=1
+  restore_key_fingerprint="$fingerprint" restore_key_public="$public"
+  return "$status"
+}
+
+# restore_signing_key_into <directory>: a takeover's (§15 step 4): the copy restore_prove_signing_key
+# proved, read again with K into the restore's own staging file, root's with umask 077 in the
+# directory (root's and mode 700 until it is published), checked to be that copy, and renamed into
+# place. A copy restic did not read whole, or that is not the one proved, leaves nothing.
+restore_signing_key_into() {
+  local directory="$1" part
+  part="${directory}/${RESTORE_KEY_STAGING}"
+  rm -f -- "$part"
+  if ! (umask 077 && restore_key_dump >"$part"); then
+    rm -f -- "$part"
+    die "the keys repository's copy ${restore_key_snapshot:0:8} could not be read whole with K; nothing more was restored."
+  fi
+  if ! restore_key_matches_proved "$part"; then
+    rm -f -- "$part"
+    die "the keys repository's copy ${restore_key_snapshot:0:8}, read again, is not the key just proved; nothing more was restored."
+  fi
+  fault_point restore-audit-key staged
+  mv -fT -- "$part" "${directory}/signing-key.pem"
+  fault_point restore-audit-key published
+}
+
+# restore_key_owned <directory>: the published key given to the image's user, as create-audit-key.sh
+# leaves it: mode 600, in a directory of mode 700. Run on every pass, so an interrupted one finishes.
+restore_key_owned() {
+  chown 1000:1000 -- "$1/signing-key.pem"
+  chmod 600 -- "$1/signing-key.pem"
+  chown 1000:1000 -- "$1"
+  chmod 700 -- "$1"
+}
+
+# restore_key_directory_listing <directory>: what the key's directory holds, listed whole; nothing
+# printed when it holds nothing. Fails when it is not a directory of its own, or cannot be listed: a
+# listing that fails never counts as empty.
+restore_key_directory_listing() {
+  [[ -d "$1" && ! -L "$1" ]] || return 1
+  ls -A -- "$1"
+}
+
+inputs_restore_audit_key() { printf 'key %s %s' "$restore_mode" "${restore_chosen[run]}" | digest_of; }
+
+act_restore_audit_key() {
+  local directory="$etc_directory/audit-key" held
+  held="$(restore_key_directory_listing "$directory")" || {
+    [[ "$restore_mode" != proof ]] ||
+      die "${directory} could not be listed, so whether it holds an audit signing key is not known: a proof restore never holds one. Nothing more was changed."
+    die "${directory} could not be listed, so what it holds is not known; nothing more was changed."
+  }
+  if [[ "$restore_mode" == proof ]]; then
+    [[ -z "$held" ]] ||
+      die "${directory} is not empty: a proof restore never holds an audit signing key. Nothing more was changed."
+    restore_prove_signing_key
+    say "    The keys repository's copy ${restore_key_snapshot:0:8} is the key of the line kept off the server (fingerprint ${restore_key_fingerprint:0:16}…): proved, and never started."
+  else
+    # Resumable at every point: the restore's own staging file, left by an interrupted pass, is removed;
+    # the source is proved again whatever an earlier pass did; a key an earlier pass published is kept
+    # only if it is exactly that copy; then its ownership and the record are completed.
+    if [[ $'\n'"$held"$'\n' == *$'\n'"$RESTORE_KEY_STAGING"$'\n'* ]]; then
+      rm -f -- "${directory:?}/${RESTORE_KEY_STAGING}" ||
+        die "${directory}/${RESTORE_KEY_STAGING}, left by an interrupted run, could not be removed; nothing more was changed."
+      held="$(restore_key_directory_listing "$directory")" ||
+        die "${directory} could not be listed, so what it holds is not known; nothing more was changed."
+    fi
+    [[ -z "$held" || "$held" == signing-key.pem ]] ||
+      die "${directory} holds files a takeover did not put there; nothing more was changed."
+    restore_prove_signing_key
+    if [[ -n "$held" ]]; then
+      restore_key_matches_proved "$directory/signing-key.pem" ||
+        die "${directory} holds a signing key that is not the keys repository's copy of the line typed; nothing more was changed. Discard this instance and restore again."
+    else
+      restore_signing_key_into "$directory"
+    fi
+    restore_key_owned "$directory"
+    say "    The keys repository's copy ${restore_key_snapshot:0:8} is the key of the line kept off the server (fingerprint ${restore_key_fingerprint:0:16}…): restored, for this installation's audit worker."
+  fi
+  printf 'fingerprint=%s\nsnapshot=%s\nat=%s\n' "$restore_key_fingerprint" "$restore_key_snapshot" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_key_file)" 600 root:root
+}
+
+# verify_restore_audit_key: the key's directory listed; the copy proved again with this run's own
+# inputs: the recorded copy read with the K typed in this run, and both fields of the line typed in this
+# run checked against it. A result an earlier run saved stands only if this run's K and line prove it
+# too; otherwise the step runs again, and says what is wrong. A proof's key directory is empty; a
+# takeover's holds that key, as create-audit-key.sh leaves it.
 verify_restore_audit_key() {
-  [[ -d "$etc_directory/audit-key" && ! -L "$etc_directory/audit-key" && -z "$(ls -A -- "$etc_directory/audit-key")" ]]
+  local directory="$etc_directory/audit-key" held recorded
+  held="$(restore_key_directory_listing "$directory")" || return 1
+  recorded="$(marker_get "$(restore_key_file)" fingerprint)" &&
+    restore_key_snapshot="$(marker_get "$(restore_key_file)" snapshot)" || return 1
+  [[ "$recorded" =~ ^[0-9a-f]{64}$ && "$restore_key_snapshot" =~ ^[0-9a-f]{64}$ ]] || return 1
+  restore_key_read || return 1
+  [[ -z "$(restore_key_problem)" && "$restore_key_fingerprint" == "$recorded" ]] || return 1
+  if [[ "$restore_mode" == proof ]]; then
+    [[ -z "$held" ]]
+  else
+    verify_audit_key && restore_key_identity <"$directory/signing-key.pem" && [[ "$restore_key_fingerprint" == "$recorded" ]]
+  fi
 }
 
 # --- Step: restore-anchors (§15 step 6's evidence, read while the share is mounted) ---
@@ -13727,7 +14101,13 @@ restore_now() {
     modules) run_step "$step" "the run's ${#module_pins[@]} module(s), from its module storage, checked by the image's own verifier" act_restore_modules ;;
     tls) run_step "$step" "the run's CA and server certificates, kept (init-tls.sh)" ;;
     secrets) run_step "$step" "the run's credentials and env files, restored, never generated" ;;
-    restore-audit-key) run_step "$step" "no audit signing key: a proof never starts a signer with the live key" ;;
+    restore-audit-key)
+      if [[ "$restore_mode" == proof ]]; then
+        run_step "$step" "the keys repository's copy of the audit signing key, read with K and proved by its fingerprint; a proof never starts a signer with it"
+      else
+        run_step "$step" "the keys repository's copy of the audit signing key, read with K, proved by its fingerprint, and restored"
+      fi
+      ;;
     compose) run_step "$step" "Compose files, settings, resource limits and labels, and the restore's isolation" ;;
     data-services) run_step "$step" "starting postgres and object storage, empty" ;;
     cluster-isolation) run_step "$step" "connections limited to the installation's database (isolate-cluster.sh)" ;;
@@ -13763,8 +14143,14 @@ restore_isolated() {
   done
   current_step=""
   checked="$(marker_get "$(restore_check_file)" result)"
-  write_restore_record proved "checked=${checked}" "anchors=$(marker_get "$(restore_check_file)" anchors)" \
-    "wipe=once the proof is accepted: ekklesia-install discard --instance ${instance}"
+  if [[ "$restore_mode" == proof ]]; then
+    write_restore_record proved "checked=${checked}" "anchors=$(marker_get "$(restore_check_file)" anchors)" \
+      "key=$(marker_get "$(restore_key_file)" fingerprint)" \
+      "wipe=once the proof is accepted: ekklesia-install discard --instance ${instance}"
+  else
+    write_restore_record verified "checked=${checked}" "anchors=$(marker_get "$(restore_check_file)" anchors)" \
+      "key=$(marker_get "$(restore_key_file)" fingerprint)"
+  fi
   if [[ ! -f "$state_directory/history" ]]; then
     printf 'restore %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$state_directory/history" 600 root:root
   fi
@@ -13775,9 +14161,14 @@ restore_isolated() {
   *) words="it agrees with the anchors, which hold nothing of its newest links (an unanchored tail)" ;;
   esac
   say ""
-  say "Run ${restore_chosen[run]} is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; and Doctor reports READY."
-  say "A proof restore never leaves isolation: no outbound network, no mail, no backups, nothing published. Its data is real: once the proof is accepted, wipe it (ekklesia-install discard --instance ${instance}); its record says so."
-  say "Proved: run ${restore_chosen[run]}"
+  say "Run ${restore_chosen[run]} is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; the keys repository's copy of its signing key proved by its fingerprint; and Doctor reports READY."
+  if [[ "$restore_mode" == proof ]]; then
+    say "A proof restore never leaves isolation: no outbound network, no mail, no backups, nothing published. Its data is real: once the proof is accepted, wipe it (ekklesia-install discard --instance ${instance}); its record says so."
+    say "Proved: run ${restore_chosen[run]}"
+  else
+    say "It stays isolated until you take it over: ekklesia-install install --answers <file>, with the installation's own answers, its PROXY and its BACKUP_SHARE, leaves isolation and brings it onto the network as the live installation."
+    say "Verified: run ${restore_chosen[run]}"
+  fi
 }
 
 # restore_cleanup: what the restore staged, removed whatever ended it: the run's files, and the storage
@@ -13818,6 +14209,12 @@ restore_mounted() {
   restore_r="$restore_key_value"
   restore_key R′ "the anchors repository's recovery key" 1
   restore_r_prime="$restore_key_value"
+  if ((!restore_plan)) && [[ "$restore_mode" != in-place ]]; then
+    restore_key K "the keys repository's key" 2
+    restore_k="$restore_key_value"
+    restore_key_line
+    [[ "$restore_mode" != takeover ]] || restore_confirm_fenced
+  fi
   restore_key_value=""
   say "Step 0: choosing the run, read directly from the share with R."
   restore_choose_run
@@ -13828,9 +14225,9 @@ restore_mounted() {
     return 0
   fi
   restore_now
-  # Before anything of the restored installation starts: R and R′ forgotten, what was staged removed,
+  # Before anything of the restored installation starts: R, R′ and K forgotten, what was staged removed,
   # and the share unmounted (§15).
-  restore_r="" restore_r_prime=""
+  restore_r="" restore_r_prime="" restore_k=""
   restore_cleanup ||
     die "what the restore staged could not all be removed (above), so nothing of the restore was started. Remove it, then run the restore again to continue it."
   # Only the mount this restore made, as at its end (restore_end).
@@ -14034,7 +14431,7 @@ command_install() {
   resolve_install_answers
   take_lock
   set_installation_id "$(installation_id)"
-  refuse_restored_instance
+  refuse_restored_instance install
   preflight
   # The composition is resolved and verified, and compared with the recorded one, before anything is
   # made: a refusal here leaves no directory, volume, network, image or builder behind.
@@ -14059,11 +14456,22 @@ command_install() {
   fi
   tunnel_preflight
   remote_preflight
+  # Held from here to just after the directories step, where the host names are recorded.
+  take_hostnames_lock
+  # Only once every check that can refuse this run has passed, the host name claim's under the lock
+  # included: a refused run leaves a verified takeover isolated, as it was. The lock is held on, so the
+  # directories step claims what was checked here.
+  if [[ -f "$(restore_record_file)" ]] && [[ "$(recorded_restore result)" =~ ^(verified|taking-over)$ ]]; then
+    plan_hostname_claim
+    # The claim checked under the lock is recorded, with how the installation is reached (its PROXY, in
+    # place of the restore's none), before anything stops: from here a run that continues the takeover is
+    # held to them, and the directories step finds its subnets recorded, never choosing them again.
+    write_network "${claimed_subnets[@]}"
+    restore_leave_isolation
+  fi
   step_number=0
   local step first_install=0 storage_summary
   [[ -n "$(step_recorded_inputs doctor 2>/dev/null || true)" ]] || first_install=1
-  # Held from here to just after the directories step, where the host names are recorded.
-  take_hostnames_lock
   for step in "${STEPS[@]}"; do
     case "$step" in
     directories)
@@ -14121,6 +14529,7 @@ command_install() {
     esac
   done
   current_step=""
+  restore_taken_over
   if ((first_install)) && [[ ! -f "$state_directory/history" ]]; then
     printf 'install %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$state_directory/history" 600 root:root
   fi
@@ -14155,8 +14564,10 @@ command_status() {
     die "no installation named ${instance} under ${etc_root}."
   add_ingress_overlay
   add_backup_overlay
-  # A restored instance's steps are its restore's (slice S8).
-  [[ ! -f "$(restore_record_file)" ]] || steps=("${RESTORE_STEPS[@]}" "${RESTORE_ISOLATED_STEPS[@]}")
+  # A restored instance's steps are its restore's, until it is taken over (slice S8); then an install
+  # run's.
+  [[ ! -f "$(restore_record_file)" ]] || [[ "$(recorded_restore result)" =~ ^(taking-over|taken-over)$ ]] ||
+    steps=("${RESTORE_STEPS[@]}" "${RESTORE_ISOLATED_STEPS[@]}")
   for step in "${steps[@]}"; do
     if [[ -n "$(step_recorded_inputs "$step" 2>/dev/null || true)" ]]; then
       done_steps+=" $step"

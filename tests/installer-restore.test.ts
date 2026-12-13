@@ -1,4 +1,4 @@
-import { chmod, mkdir, readdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { INSTALLATION, Installation, removeScratch, SHARE } from "./backup-test-support.js";
@@ -19,6 +19,8 @@ afterAll(removeScratch);
 const R = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH";
 const R_TYPED = "abcde-fghij-klmno-pqrst-uvwxy-z2345-67abc-defgh";
 const R_PRIME = "QRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWX";
+// What a restore past its plan also asks (S8-4a): K, from record 2, and the audit signing key's line.
+const RESTORING = [R_TYPED, R_PRIME, "MNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST", "ab".repeat(32)];
 const OTHER_INSTALLATION = "9e8d7c6b-5a49-4382-a716-0f1e2d3c4b5a";
 const REVISION = "0123456789abcdef0123456789abcdef01234567";
 const COMPUTER = "church-server";
@@ -842,6 +844,16 @@ describe("restore --plan: the mount", () => {
     expect(result.code).toBe(1);
     expect(result.output).toContain(`${point} holds files while nothing is mounted there`);
     expect(await readdir(point)).toEqual(["left-behind"]);
+    // One that cannot be listed is never taken for empty: nothing is mounted over it.
+    await rm(path.join(point, "left-behind"));
+    result = await restore(host, {
+      settings: 'ls() { [[ "${*: -1}" == */.restore/restored ]] && return 2; command ls "$@"; }',
+    });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `${point} could not be listed, so whether it holds files is not known; nothing was mounted over it, and nothing was read.`,
+    );
+    expect(await host.installation.read("mountinfo")).toBe(before.replace(other, ""));
   });
 
   it("opens the terminal before it mounts: a terminal that cannot be opened stops it with nothing mounted", async () => {
@@ -928,7 +940,10 @@ describe("restore --plan: the mount", () => {
       ['kill -INT "$$" "$BASHPID"; sleep 5', 130],
     ] as const) {
       const host = await prepared([{ run: OLDER }]);
-      const result = await restore(host, { settings: staging.replace("ENDING", () => ending) });
+      const result = await restore(host, {
+        typed: RESTORING,
+        settings: staging.replace("ENDING", () => ending),
+      });
       expect(result.code, ending).toBe(code);
       expect(result.output, ending).toContain("staged");
       expect(await host.installation.lines("umount-calls"), ending).toHaveLength(1);
@@ -959,7 +974,7 @@ describe("restore --plan: the mount", () => {
       'rm() { [[ "${*: -1}" == */restored.files ]] && return 1; command rm "$@"; }',
     ].join("\n");
     const host = await prepared([{ run: OLDER }]);
-    const result = await restore(host, { settings });
+    const result = await restore(host, { typed: RESTORING, settings });
     expect(result.code).toBe(1);
     const files = `${host.installation.work}/state-root/.restore/restored.files`;
     expect(result.output).toContain(

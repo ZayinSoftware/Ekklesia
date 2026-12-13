@@ -38,6 +38,10 @@
 // ekklesia-anchor`), checked whole as above, each copy tagged ekklesia-anchor, as `copy <id> <time>`
 // lines, newest first, the time in UTC to the second.
 //
+// `keys <computer>`: the keys repository's listing of the audit signing key's copies (`snapshots --json
+// --host <computer> --tag signing-key`), read as `anchors` reads its listing, each copy tagged
+// signing-key.
+//
 // `files <snapshot>`: restic's `ls --json <snapshot>` itself (not base64), read whole, line by line: the
 // snapshot first, then its nodes. Its output is how many of the nodes are files, which the backup
 // counted as it staged them ("files staged and backed up").
@@ -459,10 +463,20 @@ function described(manifest) {
 
 /** `anchors`: the lines described above. */
 export function anchorsLines(input, computer) {
+  return copyLines(input, computer, "ekklesia-anchor", "an anchors copy");
+}
+
+/** `keys`: the lines described above. */
+export function keysLines(input, computer) {
+  return copyLines(input, computer, "signing-key", "a copy of the signing key");
+}
+
+/** A listing whose every snapshot is tagged <tag>, as `copy <id> <time>` lines, newest first. */
+function copyLines(input, computer, tag, what) {
   const { listing, manifests } = readInput(input);
   if (manifests.size > 0) fail("the listing alone is read");
   const copies = readSnapshots(listing, computer).map(({ id, time, tags }) => {
-    if (!tags.includes("ekklesia-anchor")) fail(`snapshot ${id} is not an anchors copy`);
+    if (!tags.includes(tag)) fail(`snapshot ${id} is not ${what}`);
     return { id, at: Date.parse(time) };
   });
   copies.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
@@ -514,6 +528,7 @@ const MODES = Object.freeze({
   newest: newestLines,
   describe: describeLines,
   anchors: anchorsLines,
+  keys: keysLines,
   files: filesLines,
 });
 
@@ -521,7 +536,7 @@ async function main(argv) {
   const [mode, argument] = argv;
   if (argv.length !== 2 || !Object.hasOwn(MODES, mode) || !argument) {
     process.stderr.write(
-      "Usage: backup-runs.mjs <snapshots|judge|newest|describe|anchors> <computer>\n" +
+      "Usage: backup-runs.mjs <snapshots|judge|newest|describe|anchors|keys> <computer>\n" +
         "       backup-runs.mjs files <snapshot>\n",
     );
     return 64;
