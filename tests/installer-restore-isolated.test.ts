@@ -120,8 +120,7 @@ describe("restore: no audit signing key (§15 step 4)", () => {
     `restore_line_fingerprint=${FINGERPRINT}`,
     `restore_prove_signing_key() { restore_key_snapshot=${"d4".repeat(32)}; restore_key_fingerprint=${FINGERPRINT}; }`,
     // The copy read again by the verification, with the same K.
-    "restore_key_dump() { :; }",
-    `restore_key_identity() { restore_key_public=""; restore_key_fingerprint=${FINGERPRINT}; }`,
+    `restore_key_read() { restore_key_public=""; restore_key_fingerprint=${FINGERPRINT}; }`,
   ].join("\n");
 
   it("keeps the key's directory empty, and stops on one that holds anything", async () => {

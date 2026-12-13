@@ -50,7 +50,9 @@ function target(line: string = LIVE.fingerprint): string {
     'stat() { if [[ "$1 $2" == "-c %u %a" ]]; then command stat -c "1000 %a" "${@:3}"; else command stat "$@"; fi; }',
     'restore_restic() { local key="$1" repository="$2"; shift 2; printf "%s %s\\n" "$repository" "$*" >>"$WORK/restic-calls";',
     `  [[ "$key" == "${K}" ]] || return 12`,
-    '  case "$1" in snapshots) cat "$WORK/keys-snapshots.json" ;; dump) cat "$WORK/keys/$2.pem" ;; esac; }',
+    // With $WORK/dump-fails, a dump writes the whole key, then fails, as a read error after it would.
+    '  case "$1" in snapshots) cat "$WORK/keys-snapshots.json" ;;',
+    '  dump) cat "$WORK/keys/$2.pem"; [[ ! -e "$WORK/dump-fails" ]] || return 1 ;; esac; }',
     // backup-runs.mjs itself, as restore_runs runs it in the pinned Node image: the keys listing read
     // whole, as tests/installer-restore-keys.test.ts checks.
     `restore_runs() { node ${JSON.stringify(path.join(repositoryRoot, "deploy/scripts/backup-runs.mjs"))} "$@"; }`,
@@ -214,7 +216,12 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
   });
 
   it("keeps no part of a copy that is not the line's key, nor of one that is no key", async () => {
-    for (const [pem, refusal] of [
+    for (const [pem, refusal, fails] of [
+      [
+        LIVE.pem,
+        "the keys repository's copy b2b2b2b2 could not be read whole with K; nothing more was restored.",
+        true,
+      ],
       [
         OTHER.pem,
         `the keys repository's audit signing key (copy b2b2b2b2) has fingerprint ${OTHER.fingerprint}, not ${LIVE.fingerprint}, the one in the line typed.`,
@@ -226,6 +233,7 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
     ] as const) {
       const installation = await Installation.create();
       await keysRepository(installation, pem);
+      if (fails) await writeFile(path.join(installation.work, "dump-fails"), "");
       const result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
       expect(result.code).toBe(1);
       expect(result.output).toContain(refusal);
