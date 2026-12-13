@@ -255,6 +255,18 @@ Availability expectations depend on the surface. Central services and the public
 
 Show online, offline, cached, stale, pending, and acknowledged states honestly. Do not present a queued Parent Call as received or a stale display heartbeat as proof of current playback. Recovery after restart or lost connectivity must be documented and tested where the workflow depends on it.
 
+## 17A. Deterministic by design
+
+Ekklesia's platform and first-party workflows must not require artificial intelligence to operate. Automated behavior must follow explicit, predictable, and auditable rules established by the church. AI-assisted software development does not constitute an AI runtime dependency. Independently developed modules may introduce optional AI integrations, subject to explicit church approval and existing security requirements.
+
+A church must be able to tell why the product did something and what it will do next. Automated behavior, such as a scheduled publication, a playback rule, a reminder, an escalation, a duplicate warning, or an update the church chose to apply automatically, follows rules a person can read: the church's own settings, or the defaults and safeguards the platform documents and the church can see. The same settings and the same information produce the same result, and someone with the right access can find out afterward which rule produced it. Where a rule weighs evidence, such as how closely two People records match, it states what it compares and how much each match counts, so its outcome can be explained.
+
+Here, artificial intelligence means machine-learned or generative models, such as large language models, whose results do not follow from rules a person can state. Fixed rules, schedules, calculations, and comparisons are not artificial intelligence, however automatic they are.
+
+Using AI tools to write, review, or test Ekklesia does not change this. What ships is ordinary software that runs without any AI service, and it is reviewed and tested like any other change.
+
+Ekklesia's own first-party modules, such as Signage, offer no AI integrations; the allowance above is for modules developed by others. Such an integration is optional: nothing in the platform or in a first-party workflow depends on it, and it does nothing until a church administrator explicitly turns it on, after being told in plain language what it does, which information it uses, and where that information goes. It is installed, approved, and updated like any other module access (§17; DESIGN §12.3 to §12.5; ROADMAP §3.5): a connection to an outside AI service is a **Direct external connection**, and new access on update needs new approval. It works within the platform's permissions, encryption, and safeguarding rules, never around them. Turning it on does not exempt it from the rest of this principle: when and where it acts follows the church's explicit settings, and publishing or sending what it produces stays a person's deliberate action (§13).
+
 ## 18. Apply the principles without expanding the roadmap
 
 These principles travel across domains while preserving their specific contracts:
@@ -304,6 +316,7 @@ Before calling a first-party workflow UI-complete, review the actual task rather
 - [ ] Rename, validation, menus, and changing values preserve stable layout and useful focus.
 - [ ] Save, publish, pending, live, failure, and recovery states are truthful.
 - [ ] Leaving a task midway loses no work, asks nothing, and the person can resume where they left off.
+- [ ] The workflow works without artificial intelligence, and its automated behavior follows rules the church can read and predict.
 - [ ] Deletion follows the confirmation contract and names the actual consequence.
 - [ ] Real routes, refresh, Back/Forward, and cross-surface returns preserve context.
 - [ ] Shared branding, tokens, components, Settings, resources, and public contracts are respected.
@@ -325,5 +338,7 @@ This file was prepared against `ROADMAP.md` and `DESIGN.md` as they stood in Oct
 The maintainer's direction of 9 December 2026 supplies the save-as-you-go, deliberate publishing, and resume expectations in §13.
 
 The maintainer's direction for Signage supplies the specific expectations for file-explorer-like selection, visible folders alongside media, group movement, folder-based timeline composition, visual ordering, contextual provider settings, stable rename, and unambiguous duration controls. Reports of prior fixes provide problem context, not proof of compliance or authority to supersede the contracts.
+
+The maintainer's direction of 13 December 2026 supplies the deterministic-by-design principle in §17A.
 
 The legacy Announcements branch/archive is historical inspiration, not an architectural dependency or a reason to restore obsolete implementation choices. This document does not claim a source-code or screenshot audit of that legacy implementation. The actionable intent is captured from the maintainer's stated workflow expectations.
