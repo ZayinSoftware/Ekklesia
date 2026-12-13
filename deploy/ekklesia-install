@@ -12905,7 +12905,7 @@ restore_release() {
 # files, or over another mount; a read-only mount of the share an interrupted restore left is
 # unmounted first.
 restore_mount() {
-  local point path state
+  local point path state held
   point="$(restore_mount_point)"
   [[ "$(realpath -m -- "$point")" == "$point" ]] ||
     die "${point}: its path goes through a symbolic link or is not normalized; the backup share is mounted only where the installer names it directly. Nothing was read."
@@ -12924,8 +12924,13 @@ restore_mount() {
     die "something the restore did not mount is mounted at ${point}; it was left mounted, and nothing was read. Unmount it, then try again."
     ;;
   esac
-  [[ ! -d "$point" || -z "$(ls -A -- "$point")" ]] ||
-    die "${point} holds files while nothing is mounted there; they are not the share's, so nothing was mounted over them. Nothing was read."
+  # A listing that fails never counts as empty.
+  if [[ -d "$point" ]]; then
+    held="$(ls -A -- "$point")" ||
+      die "${point} could not be listed, so whether it holds files is not known; nothing was mounted over it, and nothing was read."
+    [[ -z "$held" ]] ||
+      die "${point} holds files while nothing is mounted there; they are not the share's, so nothing was mounted over them. Nothing was read."
+  fi
   [[ -d "$state_root" ]] || install -d -m 755 -o root -g root -- "$state_root"
   ensure_directory 700 root:root "${state_root}/.restore"
   ensure_directory 700 root:root "$point"
@@ -13821,7 +13826,8 @@ restore_signing_key_copy() {
     die "the keys repository holds no copy of the audit signing key; nothing more was restored."
 }
 
-# restore_key_dump: the copy, on standard output, from the keys repository read with K.
+# restore_key_dump: the copy restore_key_snapshot names, on standard output, from the keys repository
+# read with K. Nothing on it when K, the repository or the copy cannot be read.
 restore_key_dump() {
   restore_restic "$restore_k" "$(restore_computer)-keys" dump "$restore_key_snapshot" /signing-key.pem 2>/dev/null
 }
@@ -13838,7 +13844,8 @@ restore_key_identity() {
   restore_key_fingerprint="$(printf '%s' "$spki" | openssl base64 -d -A | tail -c 32 | openssl dgst -sha256 -r | cut -d ' ' -f 1)"
 }
 
-# restore_key_problem: why the key read is not the one of the line typed, or nothing.
+# restore_key_problem: why the key read is not the one of the line typed (its fingerprint, and its
+# public key when the line names one), or nothing.
 restore_key_problem() {
   if [[ -z "$restore_key_fingerprint" ]]; then
     printf "the keys repository's copy %s could not be read as an Ed25519 signing key" "${restore_key_snapshot:0:8}"
@@ -13851,8 +13858,9 @@ restore_key_problem() {
   fi
 }
 
-# restore_prove_signing_key: a proof's check. The copy goes from restic to openssl through a pipe, never
-# a file, an argument or the output.
+# restore_prove_signing_key: the keys repository's newest copy against the line typed from the
+# operator's own. The copy goes from restic to openssl through a pipe, never a file, an argument or the
+# output.
 restore_prove_signing_key() {
   local problem
   restore_signing_key_copy
@@ -13884,12 +13892,25 @@ restore_signing_key_into() {
   chmod 700 -- "$directory"
 }
 
+# restore_key_directory_listing <directory>: what the key's directory holds, listed whole; nothing
+# printed when it holds nothing. Fails when it is not a directory of its own, or cannot be listed: a
+# listing that fails never counts as empty.
+restore_key_directory_listing() {
+  [[ -d "$1" && ! -L "$1" ]] || return 1
+  ls -A -- "$1"
+}
+
 inputs_restore_audit_key() { printf 'key %s %s' "$restore_mode" "${restore_chosen[run]}" | digest_of; }
 
 act_restore_audit_key() {
-  local directory="$etc_directory/audit-key"
+  local directory="$etc_directory/audit-key" held
+  held="$(restore_key_directory_listing "$directory")" || {
+    [[ "$restore_mode" != proof ]] ||
+      die "${directory} could not be listed, so whether it holds an audit signing key is not known: a proof restore never holds one. Nothing more was changed."
+    die "${directory} could not be listed, so what it holds is not known; nothing more was changed."
+  }
   if [[ "$restore_mode" == proof ]]; then
-    [[ -z "$(ls -A -- "$directory")" ]] ||
+    [[ -z "$held" ]] ||
       die "${directory} is not empty: a proof restore never holds an audit signing key. Nothing more was changed."
     restore_prove_signing_key
     say "    The keys repository's copy ${restore_key_snapshot:0:8} is the key of the line kept off the server (fingerprint ${restore_key_fingerprint:0:16}…): proved, and never started."
@@ -13901,7 +13922,7 @@ act_restore_audit_key() {
       [[ -z "$(restore_key_problem)" && -n "$restore_key_snapshot" ]] ||
         die "${directory} holds a signing key that is not the one of the line typed; nothing more was changed. Discard this instance and restore again."
     else
-      [[ -z "$(ls -A -- "$directory")" ]] ||
+      [[ -z "$held" ]] ||
         die "${directory} holds files a takeover did not put there; nothing more was changed."
       restore_signing_key_into "$directory"
     fi
@@ -13911,17 +13932,23 @@ act_restore_audit_key() {
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_key_file)" 600 root:root
 }
 
-# verify_restore_audit_key: the copy proved against the very line typed in this run (a restore
-# continued with another line proves the copy again against it); a proof's key directory still empty,
-# a takeover's holding that key.
+# verify_restore_audit_key: the key's directory listed; the copy proved again with this run's own
+# inputs: the recorded copy read with the K typed in this run, and both fields of the line typed in this
+# run checked against it. A result an earlier run saved stands only if this run's K and line prove it
+# too; otherwise the step runs again, and says what is wrong. A proof's key directory is empty; a
+# takeover's holds that key, as create-audit-key.sh leaves it.
 verify_restore_audit_key() {
-  local directory="$etc_directory/audit-key" recorded
-  recorded="$(marker_get "$(restore_key_file)" fingerprint)"
-  [[ "$recorded" =~ ^[0-9a-f]{64}$ && "$recorded" == "$restore_line_fingerprint" && -d "$directory" && ! -L "$directory" ]] || return 1
+  local directory="$etc_directory/audit-key" held recorded
+  held="$(restore_key_directory_listing "$directory")" || return 1
+  recorded="$(marker_get "$(restore_key_file)" fingerprint)" &&
+    restore_key_snapshot="$(marker_get "$(restore_key_file)" snapshot)" || return 1
+  [[ "$recorded" =~ ^[0-9a-f]{64}$ && "$restore_key_snapshot" =~ ^[0-9a-f]{64}$ ]] || return 1
+  restore_key_identity < <(restore_key_dump) || return 1
+  [[ -z "$(restore_key_problem)" && "$restore_key_fingerprint" == "$recorded" ]] || return 1
   if [[ "$restore_mode" == proof ]]; then
-    [[ -z "$(ls -A -- "$directory")" ]]
+    [[ -z "$held" ]]
   else
-    verify_audit_key && [[ "$(restore_key_identity <"$directory/signing-key.pem" && printf '%s' "$restore_key_fingerprint")" == "$recorded" ]]
+    verify_audit_key && restore_key_identity <"$directory/signing-key.pem" && [[ "$restore_key_fingerprint" == "$recorded" ]]
   fi
 }
 

@@ -202,6 +202,15 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
       [target(OTHER.fingerprint), "verify_restore_audit_key || echo UNVERIFIED"].join("\n"),
     );
     expect(again.output).toContain("UNVERIFIED");
+    // Nor with a mistyped K: the recorded copy is read again with this run's K.
+    const mistyped = await installation.run(
+      [target(), "restore_k=MISTYPED", "verify_restore_audit_key || echo UNVERIFIED"].join("\n"),
+    );
+    expect(mistyped.output).toContain("UNVERIFIED");
+    const same = await installation.run(
+      [target(), "verify_restore_audit_key && echo VERIFIED"].join("\n"),
+    );
+    expect(same.output).toContain("VERIFIED");
   });
 
   it("keeps no part of a copy that is not the line's key, nor of one that is no key", async () => {

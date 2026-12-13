@@ -37,8 +37,8 @@ asks, after R and R′, for K from recovery record 2 and for the audit signing k
 fingerprint alone). It reads the keys repository's listing whole with K (a listing it cannot read
 whole, or that holds anything but this computer's signing key copies, stops it), reads the newest
 copy, computes its fingerprint without writing the key anywhere, and stops before anything of the new
-instance is composed unless it is the line's; a restore continued with another line proves the copy
-again. The proof's record names the fingerprint; the key itself is never
+instance is composed unless it is the line's. A restore continued later reads the recorded copy again
+with the K and line typed then, and proves it again unless both still agree with it. The proof's record names the fingerprint; the key itself is never
 kept. Keep that line with the recovery records: a restore cannot go on without it. `--plan` says
 whether the share holds a keys repository, and never asks for K. No migration, permission, or
 contract changes.
