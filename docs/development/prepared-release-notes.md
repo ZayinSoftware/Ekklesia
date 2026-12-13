@@ -5,6 +5,26 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## A proof or takeover restore rebuilds a backup run as a new instance (ADR 0102 §15, slice S8-2b)
+
+**For operators:** `ekklesia-install restore --mode proof|takeover --answers <file>`, without
+`--plan`, now rebuilds the chosen run on this host as a new instance, at a terminal with R and R′
+typed: the run's files restored with R and counted; its env files, CA and server certificates,
+composition, installation id, modules and first use restored, never generated (this checkout must be
+the run's commit); only this host's names set again (`HOSTNAME`, `STORAGE_HOSTNAME`; a proof refuses
+the live installation's); the storage-encryption verifications voided (#101); the dump streamed into
+the empty database as the owner role between two provisionings; the objects imported as the
+installation's own identity; and an empty migration plan required. Only its PostgreSQL and object
+storage start. Starting it isolated and checking its audit history against the anchors come with the
+next slice, and until then `install` and `configure` refuse the instance. An interrupted restore is
+continued by running it again. `in-place` still says it is not in this release.
+
+New `deploy/scripts/restore-database.sh` restores the dump in one transaction that also records the
+run and its dump's snapshot as the comment on schema public. `deploy/scripts/database-state.sh`
+reports two more facts, `tables=<n>` and `restore-mark`. `storage-import.js` gains `--check`, which
+reads object storage back without writing, and a continued restore uses it. No migration,
+permission, or contract changes.
+
 ## Doctor says when a database is behind this release (#285, GitHub #44; ADR 0102 §5, slice S9-0)
 
 **For operators:** nothing to do. Doctor compares the database's audit and event log protections with
@@ -210,7 +230,8 @@ recovery record 1, mounts the share named by `RESTORE_SHARE` itself, read-only w
 required, and reads it without the backup service or the host that made the backups. It chooses the
 newest complete run of `RESTORE_COMPUTER` (or the one `--run` names), passes over newer runs that are
 not complete and says why, and reports the anchors repository's copies. The share is unmounted when
-it ends. A restore itself is not in this release: without `--plan`, the command says so.
+it ends. Without `--plan`, a proof or takeover restore goes on to rebuild the run (slice S8-2b,
+above); an in-place restore is not in this release, and the command says so.
 
 No migration, permission, or contract changes.
 

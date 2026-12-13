@@ -13,7 +13,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { exportStorage, s3StorageReader } from "../src/backup/storage-export.js";
-import { importStorage, s3StorageWriter } from "../src/backup/storage-import.js";
+import { checkStorage, importStorage, s3StorageWriter } from "../src/backup/storage-import.js";
 import { physicalBucketName } from "../src/storage/binding.js";
 import { createStorageProviderConfig, type StorageProviderConfig } from "../src/storage/config.js";
 
@@ -21,7 +21,9 @@ import { createStorageProviderConfig, type StorageProviderConfig } from "../src/
  * A backup's export of object storage, and a restore's import of it, against the pinned object
  * storage image (ADR 0102 §11 item 2 and §15 step 5): the installation's buckets exported, emptied
  * and removed, as on a new machine, then imported, and every object read back with its bytes, type
- * and metadata. A second import changes nothing; an import over an object the backup does not hold,
+ * and metadata. A second import changes nothing; the restore's check reads it whole, writing nothing,
+ * and finds an object that went missing, which an import puts back; an import over an object the backup
+ * does not hold,
  * or holds with other metadata, is refused, writing nothing; and the import's put creates an object
  * only where none has its key, which this object storage honours. The rules themselves are
  * `backup-storage-import.test.ts`.
@@ -166,6 +168,25 @@ describe("object storage, exported by a backup and imported by a restore", () =>
     expect(await importStorage(s3StorageWriter(client), prefix, directory)).toMatchObject({
       objects: 4,
       alreadyPresent: 4,
+    });
+  }, 60_000);
+
+  it("checks it whole, writing nothing, and finds an object that went missing, which an import puts back", async () => {
+    expect(await checkStorage(s3StorageWriter(client), prefix, directory)).toMatchObject({
+      buckets: 2,
+      objects: 4,
+    });
+    await client.send(new DeleteObjectCommand({ Bucket: assets, Key: "empty" }));
+    await expect(checkStorage(s3StorageWriter(client), prefix, directory)).rejects.toThrow(
+      "Object storage does not hold exactly the backup's objects",
+    );
+    expect(await listKeys(assets)).not.toContain("empty");
+    expect(await importStorage(s3StorageWriter(client), prefix, directory)).toMatchObject({
+      objects: 4,
+      alreadyPresent: 3,
+    });
+    expect(await checkStorage(s3StorageWriter(client), prefix, directory)).toMatchObject({
+      objects: 4,
     });
   }, 60_000);
 

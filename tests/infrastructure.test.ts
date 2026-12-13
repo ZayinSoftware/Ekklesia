@@ -101,9 +101,10 @@ describe("development infrastructure", () => {
     // passed 30 on a slow runner, so the limit is 45; no coverage is reduced for time. Its tunnel
     // section is now a part of its own, and the limit stays.
     expect(workflow.jobs?.["installer-part"]?.["timeout-minutes"]).toBe(45);
-    // storage-encryption also runs the backup share's host suite (S6 to S8-1): 9 to 10 minutes, past
-    // its old limit of ten on a slow runner (#208), so the limit is 20; no coverage is reduced for time.
-    expect(workflow.jobs?.["storage-encryption"]?.["timeout-minutes"]).toBe(20);
+    // storage-encryption also runs the backup share's host suite (S6 to S8-2b): its backups alone take
+    // 9 to 10 minutes (#208) and the restore adds a few more, so the limit is 30, which leaves room for
+    // a slow runner; no coverage is reduced for time.
+    expect(workflow.jobs?.["storage-encryption"]?.["timeout-minutes"]).toBe(30);
     expect(migrationActions).toEqual(verifyActions);
     expect(migrationCommands).toContain("pnpm install --frozen-lockfile");
     expect(migrationCommands).toContain("pnpm test:migrations:integration");

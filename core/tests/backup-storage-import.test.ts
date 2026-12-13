@@ -13,6 +13,7 @@ import {
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { exportStorage, type StorageReader } from "../src/backup/storage-export.js";
 import {
+  checkStorage,
   importStorage,
   StorageImportError,
   type StorageWriter,
@@ -501,11 +502,84 @@ describe("importStorage", () => {
   });
 });
 
+describe("checkStorage", () => {
+  it("passes object storage that holds exactly the backup's objects, and writes nothing", async () => {
+    const directory = await exported();
+    const storage = fakeStorage();
+    await importStorage(storage.writer, PREFIX, directory);
+    storage.calls.length = 0;
+    expect(await checkStorage(storage.writer, PREFIX, directory)).toEqual({
+      buckets: 2,
+      objects: 3,
+      bytes: 35,
+      alreadyPresent: 3,
+    });
+    expect(writes(storage.calls)).toEqual([]);
+    expect(storage.calls.filter((call) => call.startsWith("headObject"))).toHaveLength(3);
+  });
+
+  it("fails, writing nothing, when an object is missing or is not the backup's, or something else is there", async () => {
+    const directory = await exported();
+    const cases: [string, (buckets: Map<string, Map<string, Stored>>) => void][] = [
+      ["an object missing", (buckets) => buckets.get(ASSETS)?.delete("b/two")],
+      ["a bucket missing", (buckets) => buckets.delete(EMPTY)],
+      ["other bytes", (buckets) => buckets.get(ASSETS)?.set("b/two", stored("changed"))],
+      [
+        "other metadata",
+        (buckets) =>
+          buckets.get(ASSETS)?.set("b/two", stored({ body: "", metadata: { note: "other" } })),
+      ],
+      [
+        "another type",
+        (buckets) =>
+          buckets
+            .get(ASSETS)
+            ?.set("a/one.png", stored({ body: "first image", contentType: "image/jpeg" })),
+      ],
+      ["another object", (buckets) => buckets.get(EMPTY)?.set("extra", stored("extra"))],
+      [
+        "another bucket",
+        (buckets) => buckets.set("ekklesia-other--bucket-111111111111", new Map()),
+      ],
+    ];
+    for (const [what, change] of cases) {
+      const storage = fakeStorage();
+      await importStorage(storage.writer, PREFIX, directory);
+      change(storage.buckets);
+      storage.calls.length = 0;
+      await expect(checkStorage(storage.writer, PREFIX, directory), what).rejects.toThrow(
+        "Object storage does not hold exactly the backup's objects: one is missing or is not the backup's, or something else is there.",
+      );
+      expect(writes(storage.calls), what).toEqual([]);
+    }
+  });
+
+  it("refuses an export that is not whole, as the import does", async () => {
+    const directory = await exported();
+    const storage = fakeStorage();
+    await importStorage(storage.writer, PREFIX, directory);
+    await writeFile(path.join(directory, "objects", "00000001"), "tampered");
+    await expect(checkStorage(storage.writer, PREFIX, directory)).rejects.toBeInstanceOf(
+      StorageImportError,
+    );
+  });
+});
+
 describe("the storage-import command", () => {
-  it("takes --from once and nothing else", async () => {
+  it("takes --from once, and --check after it, and nothing else", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      for (const argv of [[], ["--from"], ["--from", "a", "--from", "b"], ["--to", "a"]]) {
+      for (const argv of [
+        [],
+        ["--from"],
+        ["--from", "a", "--from", "b"],
+        ["--to", "a"],
+        ["--check"],
+        ["--from", "--check"],
+        ["--check", "--from", "a"],
+        ["--from", "a", "--check", "--check"],
+        ["--from", "a", "--verify"],
+      ]) {
         expect(await main(argv, {})).toBe(64);
       }
     } finally {
