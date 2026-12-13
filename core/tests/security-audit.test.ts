@@ -240,6 +240,16 @@ describe("Core's action schemas", () => {
       "account.deactivated": [],
       "account.reactivated": [],
       "account.sessions.end": ["sessions:count", "reason:enum"],
+      // ADR 0102 §15: counts only, never a hash, a token, or the Accounts concerned.
+      "account.sessions.end-all": [
+        "sessions:count",
+        "accounts:count",
+        "verifications:count",
+        "reason:enum",
+      ],
+      "account.password.invalidate-all": ["credentials:count", "accounts:count", "reason:enum"],
+      // ADR 0117 §7: the operator's terminal reset of an owner's password, counts and a reason only.
+      "account.password.operator-reset": ["sessions:count", "resetTokens:count", "reason:enum"],
       "account.deleted": [],
       // ADR 0097 §2: never a search text, an email, a name, or the Accounts a list returned.
       "account.directory.read": [
@@ -287,6 +297,12 @@ describe("Core's action schemas", () => {
         "missingAtLeast:count",
       ],
       "audit.signing-key.register": ["keyId:identifier", "publicKey:identifier"],
+      "audit.signing-key.suspect": [
+        "keyId:identifier",
+        "from:identifier",
+        "evidence:count",
+        "held:count",
+      ],
       "auth.email.verified": [],
       "auth.password.changed": [],
       "auth.password.check.degraded": ["cause:enum"],
@@ -1080,6 +1096,63 @@ describe("what is reported", () => {
       expect(changed.problems.map(summarizeSecurityAuditIntegrityProblem)).toContain(
         "trigger-unexpected ekklesia_core_security_audit.zz_filter",
       );
+    });
+
+    it("says a database behind this release may explain it, keeping every failure and name (#44)", () => {
+      const sentences = changed.problems.map(describeSecurityAuditIntegrityProblem);
+      const diagnosis = {
+        ...HEALTHY_SECURITY_AUDIT_DIAGNOSIS,
+        integrity: changed,
+        verification: { ...clean, integrity: changed },
+      } as never;
+      const behind = securityAuditChecks(diagnosis, { pendingCoreMigrations: 2 });
+      expect(behind[1]).toMatchObject({
+        id: "audit.capture",
+        status: "failure",
+        summary: "Audit protections differ from this release: migrations pending",
+      });
+      expect(behind[1]?.details.slice(0, sentences.length)).toEqual(sentences);
+      expect(behind[1]?.details[sentences.length]).toBe(
+        "This database is behind this release: 2 Core migrations are not applied yet (postgresql.plan). A release's migrations replace and add protections like these, so until they are applied this release cannot tell an upgrade from a change.",
+      );
+      // Applying the migrations first is only for a difference known to be the upgrade's.
+      expect(behind[1]?.details[sentences.length + 1]).toBe(
+        "If every difference above is one the pending migrations make (this database is being upgraded, the earlier release's Doctor found its protections in place just before, and this release's notes name these objects), apply them, then run Doctor again.",
+      );
+      // Anything else is preserved first, before anything is applied, and a clean recheck proves
+      // only the current protections (review of #160).
+      expect(behind[1]?.details[sentences.length + 2]).toBe(
+        "Otherwise, or if you can't tell, preserve the database as it is first, before applying anything: the migrations replace these objects, and with them the evidence of what they were. Then restore the objects from the release's migrations, not from this database. Doctor passing after the migrations shows only that the protections now match this release, not that nothing went uncaptured while they differed. Sealing has stopped until they match this release.",
+      );
+      expect(behind[1]?.details).toHaveLength(sentences.length + 3);
+      expect(behind[2]).toMatchObject({ id: "audit.sealing", status: "warning" });
+      expect(behind[2]?.details[0]).toBe(
+        "An audit protection differs from this release while its migrations are pending (see audit.capture).",
+      );
+      expect(behind[3]).toMatchObject({
+        id: "audit.integrity",
+        status: "warning",
+        summary: "Audit chain cannot be relied on",
+      });
+      expect(behind[3]?.details).toContain(
+        "An audit protection differs from this release while its migrations are pending (see audit.capture). Unless the difference is known to be the upgrade's, records may have been dropped, or changed before they were sealed, and the chain cannot show it. Doctor passing after the migrations shows only that the protections now match this release, not that nothing went uncaptured while they differed.",
+      );
+
+      // A current database, or one Doctor could not plan, keeps the tampering wording unchanged.
+      for (const release of [undefined, { pendingCoreMigrations: 0 }]) {
+        const current = securityAuditChecks(diagnosis, release);
+        expect(current[1]?.summary).toBe("Audit protections changed");
+        expect(current[2]?.details[0]).toBe("An audit protection changed (see audit.capture).");
+        expect(current.flatMap((check) => check.details).join(" ")).not.toContain(
+          "behind this release",
+        );
+      }
+      // Pending migrations change nothing where the protections match this release.
+      expect(
+        securityAuditChecks(HEALTHY_SECURITY_AUDIT_DIAGNOSIS as never, {
+          pendingCoreMigrations: 2,
+        }),
+      ).toEqual(securityAuditChecks(HEALTHY_SECURITY_AUDIT_DIAGNOSIS as never));
     });
 
     it("never says the chain shows nothing wrong, and fails audit:verify", () => {

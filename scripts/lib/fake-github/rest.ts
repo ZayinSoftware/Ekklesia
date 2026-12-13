@@ -394,6 +394,8 @@ const routes: readonly Route[] = [
           source_type: "Repository",
           source: repository.fullName,
           enforcement: ruleset.enforcement,
+          created_at: ruleset.created_at,
+          updated_at: ruleset.updated_at,
         })),
       );
       return json(200, page, headers);
@@ -420,6 +422,8 @@ const routes: readonly Route[] = [
         current_user_can_bypass: canBypass(ruleset, request.actor, repository, state.users)
           ? "always"
           : "never",
+        created_at: ruleset.created_at,
+        updated_at: ruleset.updated_at,
       });
     },
   },
@@ -893,6 +897,9 @@ const routes: readonly Route[] = [
     method: "GET",
     pattern: new RegExp(`^${REPO}/attestations/(sha256:[0-9a-f]{64})$`),
     handler: (state, request, match, repository) => {
+      // GitHub asks a token for Attestations: read here. An App installation token's grant names
+      // Contents only, so it is refused; a public repository's store is read without a token.
+      if (request.actor.kind === "app") throw notAccessibleByIntegration();
       const digest = match[3] as string;
       const found = repository.attestations.filter((attestation) =>
         attestation.subjectDigests.includes(digest),

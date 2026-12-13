@@ -85,9 +85,41 @@ export function formatSecurityAuditCheckpoints(report: SecurityAuditChainReport)
       "    A key named only by the database or the export is never trusted for that reason. Supply its fingerprint from somewhere independent (--trusted-key) if it is genuine.",
     );
   }
+  if (summary.suspectKey > 0) {
+    lines.push(
+      `    ${summary.suspectKey} of them signed by a key recorded as suspect, and not held by the evidence its marker records: not relied on (below).`,
+    );
+  }
+  lines.push(...formatSecurityAuditSuspectKeys(report));
   if (report.trustedKeys.length === 0) {
     lines.push(
       "    No trusted key was given: supply the public key (--public-key), a fingerprint (--trusted-key), or an anchor that carries one.",
+    );
+  }
+  return lines;
+}
+
+/**
+ * The suspect-key marker as applied (ADR 0080 A8's necessary part; slice S12-2): each key it names,
+ * from when, and how many of its checkpoints were relied on because evidence from before then held
+ * them. Nothing when there is no marker.
+ */
+export function formatSecurityAuditSuspectKeys(report: SecurityAuditChainReport): string[] {
+  const suspect = report.suspectKeys;
+  if (suspect.marker === "other-installation") {
+    return [
+      "  Suspect keys: this server's suspect-key marker belongs to another installation, and was not used.",
+    ];
+  }
+  if (suspect.keys.length === 0) {
+    return [];
+  }
+  const lines = [
+    "  Suspect keys (this server's marker; a record in the database alone counts for nothing):",
+  ];
+  for (const key of suspect.keys) {
+    lines.push(
+      `    Key ${key.keyId}, suspected exposed from ${key.from} (audit.signing-key.suspect ${key.recordId}): ${key.relied} of its checkpoints relied on, each held by evidence from before then (${key.held} held in all); ${key.notRelied === 1 ? "1 other it signed proves" : `${key.notRelied} others it signed prove`} nothing. A checkpoint's own time never decides.`,
     );
   }
   return lines;
@@ -100,6 +132,8 @@ const anchorStatus: Readonly<Record<SecurityAuditAnchorReport["status"], string>
   "other-installation": "belongs to another installation, and was not used",
   unsigned: "is unsigned, so it cannot establish anything against someone who can write it",
   "untrusted-key": "is signed by a key that is not trusted, so it was not relied on",
+  "suspect-key":
+    "is signed by a key recorded as suspect, at checkpoints no evidence from before its exposure holds, so it was not relied on",
   "invalid-signature": "has a signature that FAILS against a trusted key",
   empty: "holds no checkpoint",
 });

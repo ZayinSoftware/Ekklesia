@@ -93,13 +93,18 @@ describe("development infrastructure", () => {
     expect(commands).toContain("pnpm install --frozen-lockfile");
     expect(commands).toContain("pnpm ci:verify");
     expect(infrastructureCommands).toContain("bash scripts/smoke-infrastructure.sh");
-    // After verify, never beside it: verify runs alone first (issue #180, tests/ci-independence.test.ts).
-    expect(migration?.needs).toBe("verify");
+    // Beside verify, on a runner of its own: no job waits for it (tests/ci-independence.test.ts).
+    expect(migration?.needs).toBeUndefined();
     expect(migration?.["timeout-minutes"]).toBe(25);
     // The installer's whole acceptance suite took 23 to 38 minutes as one job (#345), so it runs as
-    // three parts at once (tests/ci-installer-parts.test.ts), each well within its limit; no coverage
-    // is reduced for time.
-    expect(workflow.jobs?.["installer-part"]?.["timeout-minutes"]).toBe(30);
+    // parts at once (tests/ci-installer-parts.test.ts). The builder part grew to 21 to 26 minutes and
+    // passed 30 on a slow runner, so the limit is 45; no coverage is reduced for time. Its tunnel
+    // section is now a part of its own, and the limit stays.
+    expect(workflow.jobs?.["installer-part"]?.["timeout-minutes"]).toBe(45);
+    // storage-encryption also runs the backup share's host suite (S6 to S8-2b): its backups alone take
+    // 9 to 10 minutes (#208) and the restore adds a few more, so the limit is 30, which leaves room for
+    // a slow runner; no coverage is reduced for time.
+    expect(workflow.jobs?.["storage-encryption"]?.["timeout-minutes"]).toBe(30);
     expect(migrationActions).toEqual(verifyActions);
     expect(migrationCommands).toContain("pnpm install --frozen-lockfile");
     expect(migrationCommands).toContain("pnpm test:migrations:integration");

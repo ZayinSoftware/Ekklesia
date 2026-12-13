@@ -99,6 +99,7 @@ export {
 } from "./integrity.js";
 export {
   acknowledgeSecurityAuditGap,
+  recordSecurityAuditSuspectKey,
   registerSecurityAuditSigningKey,
 } from "./operations.js";
 export {

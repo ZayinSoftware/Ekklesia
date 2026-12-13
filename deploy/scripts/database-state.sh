@@ -16,8 +16,12 @@
 #   tables=<n>                      how many tables the installation's database holds outside
 #                                   PostgreSQL's own schemas: a restore puts a dump only into a database
 #                                   that holds none (ADR 0102 §15)
+#   restore-mark=none|other|<mark>  what restore-database.sh recorded, in the transaction that restored a
+#                                   dump, as the comment on schema public: the mark
+#                                   (`ekklesia-restore:<run>:<database snapshot>`), `none` when there is
+#                                   no comment or no schema public, `other` for any other comment
 #
-# It prints no row of any table, only those five facts. Exit status 0 means every fact was
+# It prints no row of any table, only those six facts. Exit status 0 means every fact was
 # established; anything else means none should be relied on. Whether Accounts exist is
 # `account-fence.sh`'s to establish: a discard must also hold them still while it decides.
 
@@ -55,5 +59,11 @@ FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p')
   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
   AND n.nspname NOT LIKE 'pg\_%';
+SELECT 'restore-mark=' || CASE
+  WHEN d.description IS NULL THEN 'none'
+  WHEN d.description ~ '^ekklesia-restore:[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}:[0-9a-f]{64}$' THEN d.description
+  ELSE 'other'
+END
+FROM (SELECT pg_catalog.obj_description(pg_catalog.to_regnamespace('public'), 'pg_namespace') AS description) d;
 COMMIT;
 SQL

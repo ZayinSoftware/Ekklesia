@@ -304,6 +304,11 @@ describe("nothing overrides the gate, in the command the release workflow runs",
     expect(result.output).toContain(
       `${SIGNAGE} v0.3.1 is a GitHub release whose release authorization is not verified`,
     );
+    // The command verifies with the pinned verifier, which holds no identity for the fake's
+    // repository; it never falls back to verifying nothing.
+    expect(result.output).toContain(
+      `(${SIGNAGE} is not a repository whose release authorization this release can verify)`,
+    );
   });
 });
 
