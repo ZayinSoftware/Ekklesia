@@ -17,9 +17,10 @@ names (`HOSTNAME` and `STORAGE_HOSTNAME` must be the run's), restores the audit 
 keys repository once its fingerprint is proved against the line you kept, checks the audit history
 against every anchors copy, starts the instance isolated with the live key, and ends `verified`, still
 isolated. Then `ekklesia-install install --answers <file>`, with the installation's `PROXY` and its
-`BACKUP_SHARE` and `BACKUP_SHARE_CREDENTIALS`, takes it over: it leaves isolation (its services are
-stopped and started again outside it), and its backups continue in the repositories the run came
-from. `BACKUP_COMPUTER` is the run's; another is refused. The new backup service has new REST
+`BACKUP_SHARE` and `BACKUP_SHARE_CREDENTIALS`, takes it over. Once every check that can refuse the
+run has passed, it records the installation's `PROXY` and leaves isolation (its services are stopped
+and started again outside it). A run that stops part-way leaves it shown as being taken over, and
+running the install again finishes it. Its backups continue in the repositories the run came from. `BACKUP_COMPUTER` is the run's; another is refused. The new backup service has new REST
 credentials and unattended keys; the install, at a terminal, adds this host's keys with R and R′
 typed from record 1, proves K from record 2 against the keys repository, and makes records 1 and 2
 again: the same R, R′ and K, with the share's new password and a new keys REST password. Write both

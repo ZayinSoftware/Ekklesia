@@ -1312,9 +1312,14 @@ differences, and then `install` takes it over.
   with it, so its checkpoints are signed, and the restore ends `verified`, still isolated.
 - **Taken over by `install`.** `sudo deploy/ekklesia-install install --answers <file>`, with the
   installation's own answers: its `PROXY` and ingress, and its `BACKUP_SHARE` with
-  `BACKUP_SHARE_CREDENTIALS` holding the share's new password. The run stops the isolated services,
-  removes the isolation overlay, records the instance `taken-over`, and brings it onto the network
-  through its normal steps, under their normal authorization.
+  `BACKUP_SHARE_CREDENTIALS` holding the share's new password. The run makes every check that can
+  refuse it first (the tunnel and proxy checks, and the host names claimed under the host name lock),
+  and records how the installation is reached (its `PROXY` replaces the restore's `none`). Only then
+  does it stop the isolated services and remove the isolation overlay, and it brings the instance onto
+  the network through its normal steps, under their normal authorization. A refused run leaves it
+  isolated and `verified`. Until every step has run, `status` shows it as being taken over, not yet
+  the live installation, and only `install` continues it, held to the `PROXY` it began with; then it
+  is recorded `taken-over`.
 - **Its backups continue in the run's repositories.** `BACKUP_COMPUTER` is the run's (another is
   refused: new repositories belong to recovery from a compromise). The new backup service has new
   REST credentials and unattended keys. At a terminal, the install run asks for R and R′ from record 1
