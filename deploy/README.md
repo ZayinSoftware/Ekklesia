@@ -23,6 +23,7 @@ specific to one organization.
 | [`scripts/isolate-cluster.sh`](scripts/isolate-cluster.sh) | On a dedicated cluster only: lets the installation's roles connect to its own database and no other. The installer runs it on the clusters it creates. |
 | [`scripts/remove-superuser-password.sh`](scripts/remove-superuser-password.sh) | Removes the bootstrap superuser's network password; the socket still reaches it. |
 | [`scripts/database-state.sh`](scripts/database-state.sh) | Read-only: the facts about the database that the installer checks. |
+| [`scripts/restore-database.sh`](scripts/restore-database.sh) | A restore's: a backup run's dump into the empty database as the owner role, in one transaction that records which dump it was ([Restoring](#restoring)). |
 | [`scripts/account-fence.sh`](scripts/account-fence.sh) | Read-only: says whether any Account or owner exists, and holds them still (no Account, owner, or migration can be added) until it is released. `discard` decides with it. |
 | [`Dockerfile`](Dockerfile) | The one production image, for the API and every operator command ([The production image](#the-production-image)). |
 | [`display-kiosk.md`](display-kiosk.md) | Setting up an unattended display screen: launch, pairing, and recovery. |
@@ -1161,7 +1162,9 @@ A restore rebuilds an installation from a complete backup run, isolated, and let
 only once its audit history agrees with the off-host anchors (ADR 0102 §15). Its first part is its
 plan: `restore --plan` reads the backup share **without the backup service or the host that made the
 backups**, chooses the run, and says what a restore would take. It changes nothing on the share or in
-any installation; a restore itself comes with later slices, and without `--plan` the command says so.
+any installation. Without `--plan`, a proof restore goes on to rebuild the installation
+([Restoring](#restoring)); a takeover or in-place restore comes with a later slice, and the command
+says so.
 
 - **Three modes.** `proof` (another machine, the original still live) and `takeover` (another
   machine, once the old host is fenced) restore onto a host where the instance does not exist: no
@@ -1191,6 +1194,91 @@ any installation; a restore itself comes with later slices, and without `--plan`
 ```sh
 sudo deploy/ekklesia-install restore --mode proof --answers restore.env --plan
 sudo deploy/ekklesia-install restore --mode in-place --answers answers.env --plan --run 20261207T023005Z-1a2b3c4d
+```
+
+#### Restoring
+
+Without `--plan`, a `proof` restore rebuilds the chosen run as a new instance on this host, checks
+its audit history against every anchors copy, and starts it isolated (ADR 0102 §15). It takes
+everything that matters from the run, never generating or fetching it. A proof restore never leaves
+isolation: `install` and `configure` refuse the instance for good, and it is wiped once the proof is
+accepted. A `takeover` restore, which leaves isolation on the new host, comes with a later slice; the
+command says so. The answers file adds this host's own names to the share's: `HOSTNAME` and
+`STORAGE_HOSTNAME` (a proof restore refuses the live installation's), with `PROXY=none` and
+`BACKUP_SHARE=later`, which a restore takes and refuses to change.
+
+- **The run's files.** Restored with R into `<STATE_ROOT>/.restore/<instance>.files` (root's, mode
+  700), every file read back as restic writes it, as many as the manifest counted. That directory is
+  removed when the restore ends, whatever its result.
+- **The run's composition, installation and modules.** The new instance is the run's installation (its
+  id), of the run's composition: this installer's checkout must be the run's commit (and release), or
+  the restore stops, since only that gives an empty migration plan (an upgrade is S9). Its modules are
+  the run's selection, from the run's module storage, each checked by the image's own verifier against
+  the run's modules record; nothing is fetched. Its initial owner and breach check are the run's.
+  Answers may repeat any of these; one that differs is refused.
+- **Restored, never generated.** Every env file, so the credentials match the dump's roles, the
+  objects' identity and each other; and the installation CA with its server certificates, which must
+  be whole or the restore stops (trust is never made again silently). Only what this host's answers
+  decide is set again: its host names and the settings made from them, and a superuser password for the
+  new cluster alone, removed by its own step as an install run removes it. The storage-encryption
+  verifications come back and are voided at once: what was attested of the old host's storage says
+  nothing of this one's. Dashboard mail's settings, the audit signing key and the backup's credentials
+  are not restored.
+- **The database.** The roles provisioned; the run's dump streamed from the share into the empty
+  database as the owner role (`scripts/restore-database.sh`: `pg_restore --no-owner --no-privileges`
+  into psql), never written to a disk; the roles provisioned again. It is one transaction, which
+  also records the run and its dump's snapshot as the comment on schema public, so the database
+  itself says whether the dump committed: a restore interrupted just after it never restores it
+  twice, and never refuses its own tables. A database that holds tables the restore did not commit
+  is refused.
+- **The objects.** Imported into the new object storage as the installation's own storage identity
+  (`storage-import.js`), from a file only the image's user reads, removed when the import ends. A
+  bucket's listing is read whole or not at all. An object already there with the backup's size,
+  checksum and metadata (and content type, where the backup recorded one) is kept; any other is
+  refused, and nothing is overwritten or removed: each object is written only where none has its key.
+  Whenever the step is verified again, object storage itself is read back (`storage-import.js
+  --check`, which writes nothing): an object missing since is imported again, and one that is no
+  longer the backup's stops the restore.
+- **The migration plan** against the restored database must be empty: nothing is migrated.
+- **Isolated from the start.** From its Compose step on, the instance runs with an overlay of its
+  own, `<ETC_ROOT>/<instance>/isolation.yaml` (mode 600), which every later command adds: its one
+  outbound network is internal too, so nothing of it reaches beyond this host, and nothing is
+  published. Its audit worker has no signing key: a proof never starts a signer with the live key, so
+  its checkpoints are unsigned. No mail, backups, ingress or tunnel exist for it.
+- **Every anchors copy.** Read with R′ from the anchors repository, oldest first, into
+  `<STATE_ROOT>/<instance>/restore-anchors` (each read whole before it is kept), and kept there as the
+  evidence the check used, with an inventory, `copies`, of each copy's whole snapshot id and the
+  digest of its bytes. The repository's listing is read whole, as the plan reads it, or the restore
+  stops. A restore interrupted once the inventory is written continues from it, reading nothing
+  again, while every copy still matches it. Without evidence there is no check: a share with no anchors repository for the computer, a
+  repository with no copy, or one without the copy the run's manifest names stops the restore here,
+  as its plan says, before anything starts. Then the share is unmounted.
+- **The check, before anything starts.** `audit-verify.js --restore-check`, with every copy, compares
+  the restored database's audit history with the anchors (§15's table), before any restored service
+  can add a link to it. `verified` and `unanchored-tail` proceed. `expected-truncation` (the anchors
+  hold links written after the run) proceeds once each restore gap the check recorded is acknowledged,
+  as `restored-from-backup`, in the audit service, each checked against its anchor among the same
+  copies. Anything else **stops the restore for good**: the instance is recorded as stopped, never
+  started, never continued and never acknowledged; discard it and restore a run whose history agrees
+  with the anchors, or investigate. The whole report is in `logs/restore-check.log`. The result,
+  in `restore-check`, is bound to the inventory it was made against (`evidence=`): a restore
+  continued later relies on it only while the inventory and every copy's bytes are unchanged. If they
+  changed, the restore stops, nothing started, and is never checked again over other evidence:
+  discard it and restore again.
+- **Started isolated, then Doctor.** Every service starts, isolated, and Doctor must report READY with
+  the checks an installation needs. The instance is then recorded as `proved`, with the check's result,
+  how many anchors copies it read, and that it is wiped once the proof is accepted; `status` shows it.
+- **Interrupted?** Run the same command again: it continues from the same run, in the same mode,
+  verifying again every step it had finished. Its record is `<STATE_ROOT>/<instance>/restore`. An
+  instance that was restored is never restored again; discard it first.
+- **What it staged** (the run's files, and the storage identity's file, with the copy written
+  before it is renamed into place) is removed before anything of the restore starts, and again
+  however the restore ends; any that could not be removed is named, with the command that removes
+  it, and the restore fails, starting nothing. A restore killed outright leaves them until it is run
+  again, which removes them.
+
+```sh
+sudo deploy/ekklesia-install restore --mode proof --answers restore.env
 ```
 
 #### Internal certificates
@@ -1298,7 +1386,9 @@ never makes new trust silently.
 `discard` removes the instance's containers, networks, volumes and directories, after you type its
 name (`--confirm <name>` in a script). It is how to start again after a failed install.
 - It refuses once the instance has an owner or any Account (ADR 0102 §5). Such an installation is
-  the one an upgrade starts from, and is never discarded.
+  the one an upgrade starts from, and is never discarded. A proof restore's copy is the exception: its
+  Accounts are the copy's, and it is discarded with them once the proof is accepted, while the
+  installation it was taken from is not touched.
 - It refuses, too, once the instance has a backup (ADR 0102 §5): a snapshot in its data or anchors
   repository, or its audit signing key backed up in its keys repository. When that can't be
   established, because the share isn't mounted with encryption, the backup service doesn't answer,

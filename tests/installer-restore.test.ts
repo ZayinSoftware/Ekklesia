@@ -644,7 +644,9 @@ describe("restore --plan: the share, read-only, without the backup service", () 
     });
     result = await restore(host);
     expect(result.code, result.output).toBe(0);
-    expect(result.output).toContain("; the run's own copy (dddddddd) is missing");
+    expect(result.output).toContain(
+      "; the run's own copy (dddddddd) is missing: a restore would stop at its anchors step",
+    );
   });
 });
 
@@ -664,6 +666,14 @@ describe("restore --plan: where it may restore", () => {
     expect(result.code).toBe(1);
     expect(result.output).toContain(
       "Docker has containers, volumes or networks of project ekklesia-restored. A proof restore makes a new installation",
+    );
+    // An installation of that name, its first step done (S8-2b continues only a restore of its own).
+    await mkdir(path.join(other.installation.work, "new", "state", "restored", "steps"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(other.installation.work, "new", "state", "restored", "steps", "directories"),
+      "inputs=sha256:1\n",
     );
     result = await restore(other, { settings: "installation_id() { printf '%s' 0f3c2a1b; }" });
     expect(result.code).toBe(1);
@@ -900,6 +910,68 @@ describe("restore --plan: the mount", () => {
       `the kernel's mount table could not be read, so whether the backup share is still mounted at ${point} is not known: check it (findmnt ${point}), and unmount it if it is (umount ${point}).`,
     );
     expect(await host.installation.lines("umount-calls")).toEqual([`-- ${point}`]);
+  });
+
+  it("removes what a restore staged, and unmounts, whatever stops it", async () => {
+    // Steps 1 to 6 (S8-2b) stage the run's files and the import's identity (and write_file's copy of it,
+    // which an interrupted write leaves) under the mount's parent; whether they end, fail or are
+    // interrupted, all are gone and the share is unmounted.
+    const staging = [
+      // Steps 7 to 9 (S8-3) are tested in installer-restore-isolated.test.ts.
+      "restore_plan=0; restore_host_answers() { :; }; restore_isolated() { :; }",
+      'restore_now() { mkdir -p "$(restore_files_directory)/backup/configuration"; printf \'x\\n\' >"$(restore_files_directory).log";',
+      "  printf 'key\\n' >\"$(restore_credentials_file)\"; printf 'key\\n' >\"$(restore_credentials_file).next\"; echo staged; ENDING; }",
+    ].join("\n");
+    for (const [ending, code] of [
+      [":", 0],
+      ['die "stopped here."', 1],
+      ['kill -INT "$$" "$BASHPID"; sleep 5', 130],
+    ] as const) {
+      const host = await prepared([{ run: OLDER }]);
+      const result = await restore(host, { settings: staging.replace("ENDING", () => ending) });
+      expect(result.code, ending).toBe(code);
+      expect(result.output, ending).toContain("staged");
+      expect(await host.installation.lines("umount-calls"), ending).toHaveLength(1);
+      expect(await host.installation.exists("state-root/.restore/restored.files"), ending).toBe(
+        false,
+      );
+      expect(await host.installation.exists("state-root/.restore/restored.files.log"), ending).toBe(
+        false,
+      );
+      expect(
+        await host.installation.exists("state-root/.restore/restored.storage-credentials"),
+        ending,
+      ).toBe(false);
+      expect(
+        await host.installation.exists("state-root/.restore/restored.storage-credentials.next"),
+        ending,
+      ).toBe(false);
+      await unmounted(host.installation);
+    }
+  });
+
+  it("tries every removal, names what it could not remove, still unmounts, and fails", async () => {
+    // The run's files cannot be removed; the log and the identity's file after them still are.
+    const settings = [
+      "restore_plan=0; restore_host_answers() { :; }",
+      'restore_now() { mkdir -p "$(restore_files_directory)/backup/configuration"; printf \'x\\n\' >"$(restore_files_directory).log";',
+      '  printf \'key\\n\' >"$(restore_credentials_file)"; echo "Restored: run done"; }',
+      'rm() { [[ "${*: -1}" == */restored.files ]] && return 1; command rm "$@"; }',
+    ].join("\n");
+    const host = await prepared([{ run: OLDER }]);
+    const result = await restore(host, { settings });
+    expect(result.code).toBe(1);
+    const files = `${host.installation.work}/state-root/.restore/restored.files`;
+    expect(result.output).toContain(
+      `${files}, which the restore staged, could not be removed. It holds the run's backup data or the storage identity's keys: remove it (rm -rf ${files}).`,
+    );
+    expect(await host.installation.exists("state-root/.restore/restored.files")).toBe(true);
+    expect(await host.installation.exists("state-root/.restore/restored.files.log")).toBe(false);
+    expect(await host.installation.exists("state-root/.restore/restored.storage-credentials")).toBe(
+      false,
+    );
+    expect(await host.installation.lines("umount-calls")).toHaveLength(1);
+    expect(await host.installation.read("mountinfo")).not.toContain("/.restore/restored ");
   });
 
   it("says so when the share cannot be unmounted at the end", async () => {

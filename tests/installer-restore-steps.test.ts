@@ -1,0 +1,930 @@
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  INSTALLATION,
+  Installation,
+  removeScratch,
+  repositoryRoot,
+} from "./backup-test-support.js";
+
+/**
+ * A proof or takeover restore's steps 1 to 6 (ADR 0102 §15; slice S8-2b), each of the installer's own
+ * functions run with Docker, Compose and restic stubbed: the run's files restored with R and counted;
+ * the run's configuration restored, never generated (its credentials and trust kept, only what this
+ * host's answers decide set again, the storage verifications voided, #101); the run's own composition,
+ * modules and first use, refused when the answers or this checkout differ; the dump streamed into an
+ * empty database as the owner role between two provisionings; the objects imported as the
+ * installation's own identity, from a file the image's user alone reads; an empty migration plan; and
+ * a restore continued only in its mode, from its run, while install and configure refuse the instance.
+ * The real share, restic, PostgreSQL and object storage are in scripts/test-backup-share-host.sh.
+ */
+
+afterAll(removeScratch);
+
+const RUN = "20261207T023005Z-3c3c3c3c";
+const FILES = "3c3c3c3c".padEnd(64, "2");
+const DATABASE = "3c3c3c3c".padEnd(64, "1");
+const REVISION = "0123456789abcdef0123456789abcdef01234567";
+const R = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH";
+const STORAGE_SECRET = "Storage-Secret-4f9c2e";
+const RUNTIME_PASSWORD = "Runtime-Passw0rd-71";
+
+/** The new instance, `restored`, its run chosen; and `install` without -o and -g, as a test may. */
+const TARGET = [
+  'instance=restored; project=ekklesia-restored; etc_directory="$WORK/new/etc/restored"',
+  'state_directory="$WORK/new/state/restored"; restore_mode=proof',
+  `restore_chosen[run]=${RUN}; restore_chosen[files]=${FILES}; restore_chosen[database]=${DATABASE}`,
+  `restore_chosen[installation]=${INSTALLATION}; restore_r=${R}; answers[RESTORE_COMPUTER]=church-server`,
+  'install() { local a=(); while (($#)); do case "$1" in -o | -g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; command install "${a[@]}"; }',
+  // chown is a no-op here (backup-test-support.ts), so what it would have given root reads as root's,
+  // whoever runs the test: CI runs it as an ordinary user.
+  'stat() { if [[ "$1 $2" == "-c %U %a" ]]; then command stat -c "root %a" "${@:3}"; else command stat "$@"; fi; }',
+  'mkdir -p "$etc_directory" "$state_directory/steps" "$state_directory/logs" "$state_directory/modules"',
+].join("\n");
+
+const HOST_ANSWERS = {
+  HOSTNAME: "proof.example.org",
+  STORAGE_HOSTNAME: "storage.proof.example.org",
+  ORIGINS: "same",
+  PROXY: "none",
+  BACKUP_SHARE: "later",
+};
+
+const STAGED = "state-root/.restore/restored.files/backup";
+
+/** What the run's files part holds, as restic restored it: configuration, module storage, objects. */
+async function staged(
+  installation: Installation,
+  options: { damagedTrust?: boolean; modules?: string; firstUse?: boolean } = {},
+): Promise<void> {
+  const etc = path.join(installation.work, STAGED, "configuration", "etc");
+  for (const directory of ["env", "tls"]) {
+    await mkdir(path.join(etc, directory), { recursive: true });
+  }
+  const env: Record<string, string[]> = {
+    ekklesia: [
+      `DATABASE_URL=postgres://ekklesia_runtime:${RUNTIME_PASSWORD}@postgres:5432/ekklesia?sslmode=verify-full`,
+      "EKKLESIA_IDENTITY_SECRET=Identity-Secret-0a1b",
+      "S3_ENDPOINT=https://object-storage:8333",
+      "S3_REGION=us-east-1",
+      "S3_FORCE_PATH_STYLE=true",
+      "S3_BUCKET_PREFIX=ekklesia",
+      "S3_ACCESS_KEY=Storage-Access-77",
+      `S3_SECRET_KEY=${STORAGE_SECRET}`,
+      'EKKLESIA_DATABASE_CA="the old CA"',
+      "EKKLESIA_IDENTITY_BASE_URL=https://ekklesia.example.org",
+      "EKKLESIA_IDENTITY_TRUSTED_ORIGINS=https://dashboard.example.org",
+      "EKKLESIA_DASHBOARD_ORIGIN=https://dashboard.example.org",
+      "S3_DELIVERY_ENDPOINT=https://storage.example.org",
+      "EKKLESIA_PASSWORD_BREACH_CHECK=off",
+    ],
+    audit: [
+      "EKKLESIA_SEALER_DATABASE_URL=postgres://ekklesia_sealer:Sealer-1@postgres:5432/ekklesia",
+    ],
+    backup: [
+      "EKKLESIA_BACKUP_DATABASE_URL=postgres://ekklesia_backup:Backup-1@postgres:5432/ekklesia",
+    ],
+    migrations: [
+      "EKKLESIA_MIGRATION_DATABASE_URL=postgres://ekklesia_owner:Owner-1@postgres:5432/ekklesia?sslmode=verify-full",
+    ],
+    // Removed once the cluster was initialized: never in a backup.
+    postgres: ["POSTGRES_USER=postgres", "POSTGRES_DB=postgres"],
+    "object-storage": [
+      "AWS_ACCESS_KEY_ID=Storage-Access-77",
+      `AWS_SECRET_ACCESS_KEY=${STORAGE_SECRET}`,
+    ],
+  };
+  for (const [name, lines] of Object.entries(env)) {
+    await writeFile(path.join(etc, "env", `${name}.env`), `${lines.join("\n")}\n`);
+  }
+  await writeFile(
+    path.join(etc, "tls", "ca.crt"),
+    `-----BEGIN CERTIFICATE-----\nTHE-RUN-CA${options.damagedTrust === true ? " DAMAGED" : ""}\n-----END CERTIFICATE-----\n`,
+  );
+  for (const file of [
+    "ca.key",
+    "postgres.crt",
+    "postgres.key",
+    "object-storage.crt",
+    "object-storage.key",
+  ]) {
+    await writeFile(path.join(etc, "tls", file), `${file}\n`);
+  }
+  await writeFile(path.join(etc, "composition"), `kind=development\nrevision=${REVISION}\n`);
+  await writeFile(path.join(etc, "modules"), options.modules ?? "selection=0\n");
+  if (options.firstUse !== false) {
+    await writeFile(
+      path.join(etc, "first-use"),
+      "owner-email=owner@example.org\npassword-breach-check=off\n",
+    );
+  }
+  await writeFile(
+    path.join(etc, "storage-encryption.verifications"),
+    `${["data", "recorded", INSTALLATION, "sha256:old-host", "disk:sda", "2026-01-01T00:00:00Z", "A. Operator", "Encrypted in the hypervisor"].join("\t")}\n`,
+  );
+  await mkdir(path.join(installation.work, STAGED, "modules", "example"), { recursive: true });
+  await writeFile(
+    path.join(installation.work, STAGED, "modules", "example", "ekklesia.package.json"),
+    "{}\n",
+  );
+  await mkdir(path.join(installation.work, STAGED, "objects", "objects"), { recursive: true });
+  await writeFile(
+    path.join(installation.work, STAGED, "objects", "buckets.json"),
+    '["ekklesia-files"]\n',
+  );
+}
+
+// The run's CA and server certificates, whole unless the CA says otherwise. What restore_trust_whole
+// asks of them is the next test's; the real certificates are the host test's.
+const TRUST = `restore_trust_whole() { [[ -f "$etc_directory/tls/ca.crt" && -f "$etc_directory/tls/postgres.key" ]] && ! grep -q DAMAGED "$etc_directory/tls/ca.crt"; }`;
+
+describe("restore: the run's configuration (step 1)", () => {
+  it("restores the credentials and trust, sets only what this host decides, and voids the old storage's verifications", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    const result = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        "act_restore_configuration && verify_restore_configuration && echo CONFIGURATION-VERIFIED",
+      ].join("\n"),
+      {
+        answers: {
+          ...HOST_ANSWERS,
+          OWNER_EMAIL: "owner@example.org",
+          PASSWORD_BREACH_CHECK: "off",
+        },
+      },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("CONFIGURATION-VERIFIED");
+    const ekklesia = (await installation.read("new/etc/restored/env/ekklesia.env")) ?? "";
+    // Restored, never generated: the credentials match the dump's roles and the objects' identity.
+    expect(ekklesia).toContain(
+      `DATABASE_URL=postgres://ekklesia_runtime:${RUNTIME_PASSWORD}@postgres:5432/ekklesia?sslmode=verify-full\n`,
+    );
+    expect(ekklesia).toContain(`S3_SECRET_KEY=${STORAGE_SECRET}\n`);
+    expect(ekklesia).toContain("EKKLESIA_IDENTITY_SECRET=Identity-Secret-0a1b\n");
+    expect(ekklesia).toContain("S3_BUCKET_PREFIX=ekklesia\n");
+    // This host's names, and the run's own CA as the database's.
+    expect(ekklesia).toContain("EKKLESIA_IDENTITY_BASE_URL=https://proof.example.org\n");
+    expect(ekklesia).toContain("EKKLESIA_IDENTITY_TRUSTED_ORIGINS=https://proof.example.org\n");
+    expect(ekklesia).toContain("S3_DELIVERY_ENDPOINT=https://storage.proof.example.org\n");
+    expect(ekklesia).toContain("THE-RUN-CA");
+    expect(ekklesia).not.toContain("the old CA");
+    expect(ekklesia).not.toContain("EKKLESIA_DASHBOARD_ORIGIN=");
+    expect(ekklesia).not.toMatch(/https:\/\/(ekklesia|dashboard|storage)\.example\.org/u);
+    // A new superuser password, for the new cluster alone.
+    expect(await installation.read("new/etc/restored/env/postgres.env")).toMatch(
+      /^POSTGRES_USER=postgres\nPOSTGRES_DB=postgres\nPOSTGRES_PASSWORD=[0-9a-f]{48}\n$/u,
+    );
+    expect(await installation.read("new/etc/restored/env/object-storage.env")).toBe(
+      `AWS_ACCESS_KEY_ID=Storage-Access-77\nAWS_SECRET_ACCESS_KEY=${STORAGE_SECRET}\n`,
+    );
+    expect(await installation.mode("new/etc/restored/env")).toBe("700");
+    expect(await installation.mode("new/etc/restored/env/ekklesia.env")).toBe("600");
+    expect(await installation.exists("new/etc/restored/env.new")).toBe(false);
+    expect(await installation.read("new/state/restored/steps/secrets.committed")).toMatch(
+      /^staging=sha256:[0-9a-f]{64}\n$/u,
+    );
+    // The run's trust, composition and modules, byte for byte; its first use; its module storage.
+    expect(await installation.read("new/etc/restored/tls/ca.crt")).toContain("THE-RUN-CA");
+    expect(await installation.read("new/etc/restored/tls/ca.key")).toBe("ca.key\n");
+    expect(await installation.read("new/etc/restored/composition")).toBe(
+      `kind=development\nrevision=${REVISION}\n`,
+    );
+    expect(await installation.read("new/etc/restored/modules")).toBe("selection=0\n");
+    expect(await installation.read("new/etc/restored/first-use")).toBe(
+      "owner-email=owner@example.org\npassword-breach-check=off\n",
+    );
+    expect(
+      await installation.exists("new/state/restored/modules/example/ekklesia.package.json"),
+    ).toBe(true);
+    // What was attested of the old host's storage, voided for good (#101).
+    const verifications =
+      (await installation.read("new/etc/restored/storage-encryption.verifications")) ?? "";
+    expect(verifications.split("\t").slice(0, 3)).toEqual(["data", "void-restore", INSTALLATION]);
+    // Nothing a restore does not restore: mail's settings, the signing key, the backup's credentials.
+    expect(await installation.exists("new/etc/restored/audit-key/signing-key.pem")).toBe(false);
+    expect(await installation.exists("new/etc/restored/backup")).toBe(false);
+    expect(await installation.exists("new/state/restored/mail/mail.json")).toBe(false);
+  });
+
+  it("stops before any credential when the run's trust is not whole, and never makes it again", async () => {
+    const installation = await Installation.create();
+    await staged(installation, { damagedTrust: true });
+    const result = await installation.run([TARGET, TRUST, "act_restore_configuration"].join("\n"), {
+      answers: HOST_ANSWERS,
+    });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `run ${RUN}'s installation CA and server certificates are not whole (a key is missing, or the CA does not verify them). Trust is never made again silently`,
+    );
+    expect(await installation.exists("new/etc/restored/tls/ca.crt")).toBe(false);
+    expect(await installation.exists("new/etc/restored/env")).toBe(false);
+  });
+
+  it("takes the run's trust as whole only when a CA in it signed both certificates, each with its own key, owned for its service", async () => {
+    // server-certificate.sh's answers (its own tests are installer-certificates.test.ts), stubbed: a
+    // certificate only due on this host is renewed from the run's CA; anything else is not whole.
+    const installation = await Installation.create();
+    const result = await installation.run(
+      [
+        TARGET,
+        'mkdir -p "$etc_directory/tls"; : >"$etc_directory/tls/ca.crt"',
+        'damaged_material() { printf "%s" "${DAMAGED-}"; }',
+        'leaf_check() { local v="LEAF_${1//-/_}"; printf "%s - -\\n" "${!v-valid ok}"; }',
+        'stat() { case "${*: -1}" in *postgres.key) echo "${POSTGRES_OWNER:-70 600}" ;; *object-storage.key) echo "${STORAGE_OWNER:-1000 600}" ;; *) command stat "$@" ;; esac; }',
+        'judge() { if (eval "$1"; restore_trust_whole); then echo "whole: $1"; else echo "not whole: $1"; fi; }',
+        "judge :",
+        ...["names", "expired", "last-third", "beyond-authority", "issuer"].map(
+          (reason) => `judge "LEAF_object_storage='due ${reason}'"`,
+        ),
+        `judge "LEAF_postgres='due names'; LEAF_object_storage='due expired'"`,
+        ...[
+          "due untrusted",
+          "due key-mismatch",
+          "damaged missing-key",
+          "damaged unreadable-certificate",
+          "",
+        ].map((answer) => `judge "LEAF_postgres='${answer}'"`),
+        `judge "DAMAGED='the installation CA is damaged'"`,
+        `judge "POSTGRES_OWNER='0 600'"`,
+        `judge "STORAGE_OWNER='1000 644'"`,
+        'judge "rm -- \\"\\$etc_directory/tls/ca.crt\\""',
+      ].join("\n"),
+      { answers: HOST_ANSWERS },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output.trim().split("\n")).toEqual([
+      "whole: :",
+      "whole: LEAF_object_storage='due names'",
+      "whole: LEAF_object_storage='due expired'",
+      "whole: LEAF_object_storage='due last-third'",
+      "whole: LEAF_object_storage='due beyond-authority'",
+      "whole: LEAF_object_storage='due issuer'",
+      "whole: LEAF_postgres='due names'; LEAF_object_storage='due expired'",
+      "not whole: LEAF_postgres='due untrusted'",
+      "not whole: LEAF_postgres='due key-mismatch'",
+      "not whole: LEAF_postgres='damaged missing-key'",
+      "not whole: LEAF_postgres='damaged unreadable-certificate'",
+      "not whole: LEAF_postgres=''",
+      "not whole: DAMAGED='the installation CA is damaged'",
+      "not whole: POSTGRES_OWNER='0 600'",
+      "not whole: STORAGE_OWNER='1000 644'",
+      'not whole: rm -- "$etc_directory/tls/ca.crt"',
+    ]);
+  });
+
+  it("copies module storage again when an interrupted step left part of it", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    await mkdir(path.join(installation.work, "new/state/restored/modules/half-copied"), {
+      recursive: true,
+    });
+    const result = await installation.run(
+      [TARGET, TRUST, 'act_restore_configuration && ls -A "$state_directory/modules"'].join("\n"),
+      {
+        answers: {
+          ...HOST_ANSWERS,
+          OWNER_EMAIL: "owner@example.org",
+          PASSWORD_BREACH_CHECK: "off",
+        },
+      },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output.trim().split("\n").at(-1)).toBe("example");
+  });
+});
+
+describe("restore: the run's own composition, modules and first use", () => {
+  // Everything an install run's preparation checks that is not the run's: stubbed here.
+  const PREPARE = [
+    `preflight() { source_revision=\${CHECKOUT:-${REVISION}}; }`,
+    'for name in resolve_first_use resolve_network_answers resolve_backup_answers add_backup_overlay refuse_used_hostnames verify_composition resolve_modules refuse_foreign_directories refuse_foreign_resources refuse_interrupted_configure; do eval "$name() { :; }"; done',
+    'restore_prepare && echo "PREPARED ${answers[COMPOSITION]} ${answers[OWNER_EMAIL]} $install_id $image_tag"',
+  ].join("\n");
+
+  it("takes the run's composition, installation, modules and first use as the answers", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    const result = await installation.run([TARGET, PREPARE].join("\n"), { answers: HOST_ANSWERS });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `PREPARED development owner@example.org ${INSTALLATION} ekklesia-restored:development-0f3c2a1b`,
+    );
+  });
+
+  it("refuses answers that differ from the run's, and a checkout of another composition", async () => {
+    for (const [answers, settings, expected] of [
+      [{ COMPOSITION: "release" }, "", `COMPOSITION differs from run ${RUN}'s composition`],
+      [
+        { OWNER_EMAIL: "someone@example.org" },
+        "",
+        `OWNER_EMAIL differs from run ${RUN}'s initial owner`,
+      ],
+      [
+        { MODULE_1: "example 1.0.0 any https://github.com/example/module 0000" },
+        "",
+        `MODULE_1 names a module run ${RUN} does not have`,
+      ],
+      [
+        { HOSTNAME: "ekklesia.example.org" },
+        "",
+        "a proof restore never uses the live installation's host names",
+      ],
+      [
+        {},
+        "CHECKOUT=fedcba9876543210fedcba9876543210fedcba98",
+        `run ${RUN} was made by a development build of commit ${REVISION}, and this installer's checkout is`,
+      ],
+    ] as const) {
+      const installation = await Installation.create();
+      await staged(installation);
+      const result = await installation.run([TARGET, settings, PREPARE].join("\n"), {
+        answers: { ...HOST_ANSWERS, ...answers },
+      });
+      expect(result.code, expected).toBe(1);
+      expect(result.output).toContain(expected);
+      expect(result.output).not.toContain("PREPARED");
+    }
+  });
+
+  it("refuses a run without a record of its modules", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    await rm(path.join(installation.work, STAGED, "configuration", "etc", "modules"));
+    const result = await installation.run([TARGET, PREPARE].join("\n"), { answers: HOST_ANSWERS });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`run ${RUN}'s configuration holds no record of its modules`);
+  });
+
+  it("publishes nothing and backs up nothing", async () => {
+    for (const [answers, expected] of [
+      [{ PROXY: "existing" }, "a restore publishes nothing (PROXY=none)"],
+      [
+        { BACKUP_SHARE: "//nas.example.org/backups" },
+        "a restore sets up no backups (BACKUP_SHARE=later)",
+      ],
+    ] as const) {
+      const installation = await Installation.create();
+      const result = await installation.run(
+        [TARGET, "restore_host_answers && echo ANSWERED"].join("\n"),
+        {
+          answers: { ...HOST_ANSWERS, ...answers },
+        },
+      );
+      expect(result.code, expected).toBe(1);
+      expect(result.output).toContain(expected);
+    }
+    const installation = await Installation.create();
+    const result = await installation.run(
+      [
+        TARGET,
+        'unset "answers[PROXY]" "answers[BACKUP_SHARE]"',
+        'restore_host_answers && echo "ANSWERED ${answers[PROXY]} ${answers[BACKUP_SHARE]}"',
+      ].join("\n"),
+      { answers: HOST_ANSWERS },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("ANSWERED none later");
+  });
+});
+
+describe("restore: the run's files (step 1)", () => {
+  /** restic's `restore` into /target, writing these files under backup/. */
+  const RESTIC = (files: string[]): string =>
+    [
+      "docker() {",
+      '  printf "%s\\n" "$*" >>"$WORK/docker-calls"; cat >>"$WORK/keys"',
+      '  local target; target="$(printf "%s\\n" "$*" | sed -n "s/.*--volume \\([^ ]*\\):\\/target .*/\\1/p")"',
+      '  [[ -n "$target" ]] || return 9',
+      ...files.map(
+        (file) =>
+          `  mkdir -p "$target/backup/$(dirname ${file})"; echo x >"$target/backup/${file}"`,
+      ),
+      "}",
+      `restore_chosen[files-count]=${files.length}`,
+    ].join("\n");
+  const PARTS = [
+    "configuration/etc/composition",
+    "modules/example/ekklesia.package.json",
+    "objects/buckets.json",
+  ];
+
+  it("restores them with R alone, every file verified, as many as the manifest counted", async () => {
+    const installation = await Installation.create();
+    await mkdir(path.join(installation.work, "state-root/.restore/restored.files/left-behind"), {
+      recursive: true,
+    });
+    const result = await installation.run(
+      [TARGET, RESTIC(PARTS), "restore_stage_files && echo STAGED"].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("STAGED");
+    expect(result.output).toContain("an interrupted restore left");
+    const [call] = await installation.lines("docker-calls");
+    expect(call).toMatch(
+      /^run --rm -i --pull missing --network none --read-only --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --volume \S+\/state-root\/\.restore\/restored\.files:\/target --security-opt no-new-privileges /u,
+    );
+    expect(call).toContain(
+      "/state-root/.restore/restored/ekklesia-backups/church-server/ekklesia:/repository:ro restic/restic:",
+    );
+    expect(call).toContain(
+      `--no-lock --no-cache --password-file /dev/stdin --repo /repository restore ${FILES} --target /target --verify`,
+    );
+    expect(call).not.toContain(R);
+    expect(await installation.read("keys")).toBe(R);
+    expect(await installation.exists("state-root/.restore/restored.files/left-behind")).toBe(false);
+    expect(await installation.exists("state-root/.restore/restored.files.log")).toBe(false);
+  });
+
+  it("refuses a files part that holds another number of files than its manifest counted", async () => {
+    const installation = await Installation.create();
+    const result = await installation.run(
+      [TARGET, RESTIC(PARTS), "restore_chosen[files-count]=4", "restore_stage_files"].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `run ${RUN}'s files part restored 3 files, not the 4 its manifest counted.`,
+    );
+  });
+});
+
+describe("restore: the database and the objects (§15 steps 1 to 4)", () => {
+  // restore-database.sh, stubbed: what it is given, and the mark its transaction records (its own
+  // behaviour against the pinned PostgreSQL is the host test's); database-state.sh's facts from that.
+  const COMPOSE = [
+    "restore_database_script() {",
+    '  cat >"$WORK/restored-dump"; printf "%s\\n" "$*" >>"$WORK/restore-calls"',
+    '  [[ -z "${PG_RESTORE_FAILS-}" ]] || return 1',
+    '  [[ -n "${NO_MARK-}" ]] || printf "%s\\n" "$3" >"$WORK/mark"',
+    "}",
+    'restore_restic() { printf "%s\\n" "$*" >"$WORK/restic-call"; printf "the dump\\n"; }',
+    'act_provision() { echo PROVISIONED >>"$WORK/provisioned"; }',
+    "verify_provision() { :; }",
+    'database_state() { case "$1" in tables) echo "${TABLES:-0}" ;; restore-mark) cat "$WORK/mark" 2>/dev/null || echo "${MARK:-none}" ;; *) return 1 ;; esac; }',
+  ].join("\n");
+  const MARK = `ekklesia-restore:${RUN}:${DATABASE}`;
+
+  async function withOwner(installation: Installation): Promise<void> {
+    const env = path.join(installation.work, "new/etc/restored/env");
+    await mkdir(env, { recursive: true });
+    await writeFile(
+      path.join(env, "migrations.env"),
+      "EKKLESIA_MIGRATION_DATABASE_URL=postgres://ekklesia_owner:Owner-1@postgres:5432/ekklesia?sslmode=verify-full\n",
+    );
+  }
+
+  it("streams the run's dump into the empty database as the owner role, in one transaction that records it, between two provisionings", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    await withOwner(installation);
+    let result = await installation.run(
+      [
+        TARGET,
+        COMPOSE,
+        "verify_restore_database || echo UNVERIFIED",
+        "act_restore_database && verify_restore_database && echo VERIFIED",
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("UNVERIFIED");
+    expect(result.output).toContain("VERIFIED");
+    expect(await installation.read("restic-call")).toBe(
+      `${R} church-server dump ${DATABASE} /database.dump\n`,
+    );
+    expect(await installation.lines("restore-calls")).toEqual([`ekklesia_owner ekklesia ${MARK}`]);
+    expect(await installation.read("restored-dump")).toBe("the dump\n");
+    expect(await installation.lines("provisioned")).toEqual(["PROVISIONED"]);
+
+    // Continued: the database itself says the dump is in, so only the roles are provisioned again.
+    result = await installation.run(
+      [TARGET, COMPOSE, "act_restore_database && echo RESTORED"].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `Run ${RUN}'s dump is in the database already: its transaction committed before the restore was interrupted, so it is not restored again.`,
+    );
+    expect(await installation.lines("restore-calls")).toHaveLength(1);
+    expect(await installation.lines("provisioned")).toEqual(["PROVISIONED", "PROVISIONED"]);
+  });
+
+  it("continues a restore interrupted just after the dump's transaction committed, without restoring it again", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    await withOwner(installation);
+    let result = await installation.run(
+      [
+        TARGET,
+        COMPOSE,
+        "export EKKLESIA_INSTALL_FAULT=restore-database:committed",
+        "act_restore_database",
+      ].join("\n"),
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("fault injected at restore-database:committed");
+    expect(await installation.read("mark")).toBe(`${MARK}\n`);
+    expect(await installation.read("provisioned")).toBeUndefined();
+    result = await installation.run(
+      [TARGET, COMPOSE, "act_restore_database && verify_restore_database && echo VERIFIED"].join(
+        "\n",
+      ),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("is in the database already");
+    expect(result.output).toContain("VERIFIED");
+    expect(await installation.lines("restore-calls")).toHaveLength(1);
+    expect(await installation.lines("provisioned")).toEqual(["PROVISIONED"]);
+  });
+
+  it("never restores into a database that holds tables it did not commit, or takes a dump it cannot see committed", async () => {
+    for (const [settings, expected] of [
+      [
+        "TABLES=5",
+        "the new installation's database already holds 5 tables, which the restore did not put there",
+      ],
+      [
+        "TABLES=5 MARK=other",
+        "the new installation's database already holds 5 tables, which the restore did not put there",
+      ],
+      [
+        `TABLES=5 MARK=ekklesia-restore:${RUN}:${FILES}`,
+        "the new installation's database already holds 5 tables, which the restore did not put there",
+      ],
+      [
+        "PG_RESTORE_FAILS=1",
+        "could not be restored as the owner role; its one transaction left the database empty",
+      ],
+      [
+        "NO_MARK=1",
+        `run ${RUN}'s dump was restored, but the database does not record its transaction as committed`,
+      ],
+    ] as const) {
+      const installation = await Installation.create();
+      await withOwner(installation);
+      const result = await installation.run(
+        [TARGET, COMPOSE, `export ${settings}`, "act_restore_database"].join("\n"),
+      );
+      expect(result.code, settings).toBe(1);
+      expect(result.output, settings).toContain(expected);
+      expect(await installation.read("provisioned"), settings).toBeUndefined();
+      const verified = await installation.run(
+        [TARGET, COMPOSE, `export ${settings}`, "verify_restore_database"].join("\n"),
+      );
+      expect(verified.code, settings).toBe(1);
+    }
+  });
+
+  const IMPORT = [
+    "docker() {",
+    '  printf "%s\\n" "$*" >>"$WORK/docker-calls"',
+    '  local file; file="$(printf "%s\\n" "$*" | sed -n "s/.*--volume \\([^ ]*\\):\\/run\\/ekklesia\\/restore\\/credentials:ro .*/\\1/p")"',
+    '  cp "$file" "$WORK/credentials-seen"; stat -c "%a" "$file" >"$WORK/credentials-mode"',
+    '  if [[ "$*" == *" --from /import --check" ]]; then',
+    '    echo "Object storage holds exactly the backup\'s 3 objects (35 bytes) in 1 buckets."',
+    '    if [[ -n "${CHECK_FAILS_ONCE-}" && ! -e "$WORK/check-failed" ]]; then : >"$WORK/check-failed"; return 1; fi',
+    '    [[ -z "${CHECK_FAILS-}" ]]; return',
+    "  fi",
+    '  echo "Imported 3 objects in 1 bucket."; [[ -z "${IMPORT_FAILS-}" ]]',
+    "}",
+    'chown() { printf "%s\\n" "$*" >>"$WORK/chowned"; }',
+    'image_tag="ekklesia-restored:development-0f3c2a1b"',
+  ].join("\n");
+
+  async function withEnvironment(installation: Installation): Promise<void> {
+    await staged(installation);
+    const env = path.join(installation.work, "new/etc/restored/env");
+    await mkdir(env, { recursive: true });
+    await writeFile(
+      path.join(env, "ekklesia.env"),
+      [
+        "S3_ENDPOINT=https://object-storage:8333",
+        "S3_REGION=us-east-1",
+        "S3_FORCE_PATH_STYLE=true",
+        "S3_BUCKET_PREFIX=ekklesia",
+        "S3_ACCESS_KEY=Storage-Access-77",
+        `S3_SECRET_KEY=${STORAGE_SECRET}`,
+        "",
+      ].join("\n"),
+    );
+  }
+
+  it("imports the objects as the installation's own identity, from a file the image's user alone reads", async () => {
+    const installation = await Installation.create();
+    await withEnvironment(installation);
+    const result = await installation.run(
+      [TARGET, IMPORT, "act_restore_objects && echo IMPORTED"].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("    Imported 3 objects in 1 bucket.");
+    const [call] = await installation.lines("docker-calls");
+    expect(call).toMatch(
+      /^run --rm --network ekklesia-restored_storage --read-only --cap-drop ALL --security-opt no-new-privileges --init /u,
+    );
+    for (const part of [
+      "--env NODE_EXTRA_CA_CERTS=/run/ekklesia/tls/ca.crt",
+      "--env EKKLESIA_STORAGE_IMPORT_CREDENTIALS_FILE=/run/ekklesia/restore/credentials",
+      "--env S3_ENDPOINT=https://object-storage:8333 --env S3_REGION=us-east-1 --env S3_FORCE_PATH_STYLE=true --env S3_BUCKET_PREFIX=ekklesia",
+      "/state-root/.restore/restored.files/backup/objects:/import:ro",
+      "--entrypoint node ekklesia-restored:development-0f3c2a1b core/dist/cli/storage-import.js --from /import",
+    ]) {
+      expect(call).toContain(part);
+    }
+    // The secret only in the file, never an argument or the output; the file gone afterwards.
+    expect(call).not.toContain(STORAGE_SECRET);
+    expect(call).not.toContain("Storage-Access-77");
+    expect(result.output).not.toContain(STORAGE_SECRET);
+    expect(await installation.read("credentials-seen")).toBe(
+      `Storage-Access-77\n${STORAGE_SECRET}\n`,
+    );
+    expect(await installation.read("credentials-mode")).toBe("400\n");
+    expect(await installation.exists("state-root/.restore/restored.storage-credentials")).toBe(
+      false,
+    );
+    expect(await installation.read("chowned")).toContain(
+      `-R 1000:1000 -- ${installation.work}/${STAGED}/objects`,
+    );
+    expect(await installation.read("new/state/restored/steps/restore-objects.imported")).toBe(
+      `${FILES}\n`,
+    );
+  });
+
+  it("reads object storage itself again whenever the step is verified, as the installation's own identity", async () => {
+    const installation = await Installation.create();
+    await withEnvironment(installation);
+    const marker = path.join(
+      installation.work,
+      "new/state/restored/steps/restore-objects.imported",
+    );
+    // No record of the step: nothing is read.
+    let result = await installation.run(
+      [TARGET, IMPORT, "verify_restore_objects || echo UNVERIFIED"].join("\n"),
+    );
+    expect(result.output).toContain("UNVERIFIED");
+    expect(await installation.read("docker-calls")).toBeUndefined();
+    await mkdir(path.dirname(marker), { recursive: true });
+    await writeFile(marker, `${FILES}\n`);
+    for (const [settings, expected] of [
+      ["", "VERIFIED"],
+      ["export CHECK_FAILS=1", "UNVERIFIED"],
+    ] as const) {
+      result = await installation.run(
+        [
+          TARGET,
+          IMPORT,
+          settings,
+          "if verify_restore_objects; then echo VERIFIED; else echo UNVERIFIED; fi",
+        ].join("\n"),
+      );
+      expect(result.output.trim().split("\n").at(-1), settings).toBe(expected);
+      const call = (await installation.lines("docker-calls")).at(-1) as string;
+      expect(call).toContain(
+        "--entrypoint node ekklesia-restored:development-0f3c2a1b core/dist/cli/storage-import.js --from /import --check",
+      );
+      expect(call).toContain("/state-root/.restore/restored.files/backup/objects:/import:ro");
+      expect(call).not.toContain(STORAGE_SECRET);
+      expect(await installation.read("credentials-mode")).toBe("400\n");
+      expect(await installation.exists("state-root/.restore/restored.storage-credentials")).toBe(
+        false,
+      );
+    }
+  });
+
+  it("imports again, when a continued restore finds an object missing, before it counts the step done", async () => {
+    const installation = await Installation.create();
+    await withEnvironment(installation);
+    const result = await installation.run(
+      [
+        TARGET,
+        IMPORT,
+        "write_record() { :; }",
+        "export CHECK_FAILS_ONCE=1",
+        'mkdir -p "$state_directory/steps"',
+        'mark_step restore-objects "$(inputs_restore_objects)"',
+        'printf "%s\\n" "${restore_chosen[files]}" >"$(restore_objects_marker)"',
+        'step_number=0; step_total=14; run_step restore-objects "the run\'s objects" && echo DONE',
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("==> [1/14] restore-objects: the run's objects");
+    expect(result.output).not.toContain("done, and verified again");
+    expect(result.output).toContain("    Imported 3 objects in 1 bucket.");
+    expect(result.output).toContain("DONE");
+    const calls = await installation.lines("docker-calls");
+    expect(calls.map((call) => (call.endsWith(" --check") ? "check" : "import"))).toEqual([
+      "check",
+      "import",
+      "check",
+    ]);
+  });
+
+  it("leaves no copy of the identity when its file is interrupted, or fails, before it is renamed into place", async () => {
+    const installation = await Installation.create();
+    await withEnvironment(installation);
+    const credentials = "state-root/.restore/restored.storage-credentials";
+    // Killed between write_file's staged copy and its rename: the copy is what is left.
+    let result = await installation.run(
+      [
+        TARGET,
+        IMPORT,
+        "current_step=restore-objects",
+        "export EKKLESIA_INSTALL_FAULT=restore-objects:mid",
+        "act_restore_objects",
+      ].join("\n"),
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("fault injected at restore-objects:mid");
+    expect(await installation.exists(`${credentials}.next`)).toBe(true);
+    expect(await installation.exists(credentials)).toBe(false);
+    expect(await installation.read("docker-calls")).toBeUndefined();
+    // The restore's cleanup, at its end however it ends, removes the copy.
+    result = await installation.run([TARGET, "restore_cleanup && echo CLEANED"].join("\n"));
+    expect(result.output).toContain("CLEANED");
+    expect(await installation.exists(`${credentials}.next`)).toBe(false);
+    // The next import removes whatever is under either name before it writes the identity: never
+    // writing through what an earlier run left there.
+    await writeFile(path.join(installation.work, "elsewhere"), "untouched\n");
+    await symlink(
+      path.join(installation.work, "elsewhere"),
+      path.join(installation.work, `${credentials}.next`),
+    );
+    result = await installation.run(
+      [TARGET, IMPORT, "act_restore_objects && echo IMPORTED"].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("IMPORTED");
+    expect(await installation.read("elsewhere")).toBe("untouched\n");
+    expect(await installation.read("credentials-seen")).toBe(
+      `Storage-Access-77\n${STORAGE_SECRET}\n`,
+    );
+    expect(await installation.exists(credentials)).toBe(false);
+    expect(await installation.exists(`${credentials}.next`)).toBe(false);
+    // A rename that fails: nothing runs, and neither name is left.
+    await rm(path.join(installation.work, "docker-calls"));
+    result = await installation.run(
+      [TARGET, IMPORT, "mv() { return 1; }", "act_restore_objects"].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `run ${RUN}'s objects could not be imported into the new object storage`,
+    );
+    expect(await installation.read("docker-calls")).toBeUndefined();
+    expect(await installation.exists(credentials)).toBe(false);
+    expect(await installation.exists(`${credentials}.next`)).toBe(false);
+  });
+
+  it("removes the identity's file and records nothing when the import fails", async () => {
+    const installation = await Installation.create();
+    await withEnvironment(installation);
+    const result = await installation.run(
+      [TARGET, IMPORT, "export IMPORT_FAILS=1", "act_restore_objects"].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `run ${RUN}'s objects could not be imported into the new object storage`,
+    );
+    expect(await installation.exists("state-root/.restore/restored.storage-credentials")).toBe(
+      false,
+    );
+    expect(await installation.exists("new/state/restored/steps/restore-objects.imported")).toBe(
+      false,
+    );
+  });
+});
+
+describe("restore: the migration plan (§15 step 6)", () => {
+  it("must be empty: nothing is migrated", async () => {
+    for (const [plan, code, expected] of [
+      [
+        "Migration plan (24 applied, 0 pending, 0 approval-blocked)",
+        0,
+        "The migration plan against the restored database is empty",
+      ],
+      [
+        "Migration plan (23 applied, 1 pending, 0 approval-blocked)",
+        1,
+        `the migration plan against run ${RUN} is not empty (1 pending, 0 needing approval)`,
+      ],
+    ] as const) {
+      const installation = await Installation.create();
+      const result = await installation.run(
+        [TARGET, `migration_plan() { echo "${plan}"; }`, "act_restore_migrations"].join("\n"),
+      );
+      expect(result.code, plan).toBe(code);
+      expect(result.output).toContain(expected);
+    }
+  });
+});
+
+describe("restore: an instance a restore made", () => {
+  async function recorded(
+    result: string | null,
+    options: { directoriesDone?: boolean } = {},
+  ): Promise<Installation> {
+    const installation = await Installation.create();
+    await mkdir(path.join(installation.work, "new/state/restored/steps"), { recursive: true });
+    if (result !== null) {
+      await writeFile(
+        path.join(installation.work, "new/state/restored/restore"),
+        `mode=proof\nrun=${RUN}\ninstallation=${INSTALLATION}\nresult=${result}\nat=2026-12-08T03:00:00Z\n`,
+      );
+    }
+    if (options.directoriesDone === true) {
+      await writeFile(
+        path.join(installation.work, "new/state/restored/steps/directories"),
+        "inputs=sha256:1\n",
+      );
+    }
+    return installation;
+  }
+
+  const CHECK = (settings: string): string =>
+    [
+      TARGET,
+      `installation_id() { printf '%s' ${INSTALLATION}; }; list_project_resources() { :; }`,
+      'restore_run=""',
+      settings,
+      'restore_target_check && echo "RESUMING ${restore_run} ${restore_resuming}"',
+    ].join("\n");
+
+  it("is continued only in its mode, from its run, and never once it is restored", async () => {
+    let installation = await recorded("in-progress");
+    let result = await installation.run(CHECK(""));
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(`RESUMING ${RUN} 1`);
+    for (const [settings, expected] of [
+      [
+        `restore_run=20261208T023005Z-4d4d4d4d`,
+        `instance restored is being restored from run ${RUN}; a restore continues from the run it began with`,
+      ],
+      [
+        "restore_mode=takeover",
+        "instance restored is being restored in proof mode; a restore continues in the mode it began in",
+      ],
+    ] as const) {
+      result = await installation.run(CHECK(settings));
+      expect(result.code, settings).toBe(1);
+      expect(result.output).toContain(expected);
+    }
+    installation = await recorded("restored");
+    result = await installation.run(CHECK(""));
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `instance restored was already restored from run ${RUN}; it is never restored again.`,
+    );
+  });
+
+  it("refuses an installation no restore made, and says how to clear one an interruption left", async () => {
+    let installation = await recorded(null, { directoriesDone: true });
+    let result = await installation.run(CHECK(""));
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `instance restored is installed on this host (installation ${INSTALLATION}).`,
+    );
+    installation = await recorded(null);
+    result = await installation.run(CHECK(""));
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "was left by an install or restore run interrupted before its first step was done: discard it (ekklesia-install discard --instance restored)",
+    );
+  });
+
+  it("is refused by install and configure until it leaves isolation", async () => {
+    for (const [result, expected] of [
+      [
+        "in-progress",
+        "and that restore was interrupted: run ekklesia-install restore --mode proof again to continue it.",
+      ],
+      ["restored", `instance restored was restored from run ${RUN} and has not left isolation`],
+    ] as const) {
+      const installation = await recorded(result);
+      const refused = await installation.run(
+        [TARGET, `install_id=${INSTALLATION}`, "refuse_restored_instance"].join("\n"),
+      );
+      expect(refused.code, result).toBe(1);
+      expect(refused.output).toContain(expected);
+      expect(refused.output).toContain(
+        "This command would start it outside isolation; nothing was changed.",
+      );
+    }
+    const installation = await recorded(null);
+    const allowed = await installation.run(
+      [TARGET, `install_id=${INSTALLATION}`, "refuse_restored_instance && echo ALLOWED"].join("\n"),
+    );
+    expect(allowed.output).toContain("ALLOWED");
+  });
+
+  it("is refused by the install and configure commands themselves, before anything else", async () => {
+    const code = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
+    for (const command of ["command_install", "command_configure"]) {
+      const body = code.slice(code.indexOf(`${command}() {`));
+      const guard = body.indexOf("refuse_restored_instance");
+      expect(guard, command).toBeGreaterThan(
+        body.indexOf('set_installation_id "$(installation_id)"'),
+      );
+      expect(guard, command).toBeLessThan(body.indexOf("add_backup_overlay"));
+    }
+  });
+});
