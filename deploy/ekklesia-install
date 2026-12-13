@@ -13845,8 +13845,10 @@ act_restore_migrations() {
 # snapshot, neither a secret.
 
 restore_key_file() { printf '%s/restore-key' "$state_directory"; }
-# A takeover's staging file for the key, in the key's directory: the restore's own, and nothing else's.
+# A takeover's staging files for the key and its public half, in the key's directory: the restore's own,
+# and nothing else's.
 readonly RESTORE_KEY_STAGING=.signing-key.pem.part
+readonly RESTORE_KEY_PUBLIC_STAGING=.signing-key.pem.pub.part
 # What restore_signing_key_copy and restore_key_read read: the snapshot, and the key's public half
 # and fingerprint.
 restore_key_snapshot=""
@@ -13983,11 +13985,38 @@ restore_signing_key_into() {
   fault_point restore-audit-key published
 }
 
+# restore_key_public_pem: the public half of the copy just proved, as create-audit-key.sh writes it
+# beside the key (Core's PEM SubjectPublicKeyInfo: an Ed25519 key's fits one line). Every reader of the
+# installation's own public key reads this file: the anchors tick binds each copy to it (anchors_upload).
+restore_key_public_pem() {
+  printf -- '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA%s\n-----END PUBLIC KEY-----\n' "$restore_key_public"
+}
+
+# restore_key_public_matches <file>: whether a file is exactly the proved copy's public half.
+restore_key_public_matches() {
+  [[ -f "$1" && ! -L "$1" ]] && [[ "$(cat -- "$1" && printf x)" == "$(restore_key_public_pem && printf x)" ]]
+}
+
+# restore_key_public_into <directory>: the proved copy's public half written beside the key, through the
+# restore's own staging file, and renamed into place.
+restore_key_public_into() {
+  local part="${1}/${RESTORE_KEY_PUBLIC_STAGING}"
+  rm -f -- "$part"
+  (umask 022 && restore_key_public_pem >"$part") || {
+    rm -f -- "$part"
+    die "the signing key's public half could not be written into ${1}; nothing more was restored."
+  }
+  mv -fT -- "$part" "${1}/signing-key.pem.pub"
+  fault_point restore-audit-key public
+}
+
 # restore_key_owned <directory>: the published key given to the image's user, as create-audit-key.sh
-# leaves it: mode 600, in a directory of mode 700. Run on every pass, so an interrupted one finishes.
+# leaves it: mode 600, its public half mode 644, in a directory of mode 700. Run on every pass, so an
+# interrupted one finishes.
 restore_key_owned() {
-  chown 1000:1000 -- "$1/signing-key.pem"
+  chown 1000:1000 -- "$1/signing-key.pem" "$1/signing-key.pem.pub"
   chmod 600 -- "$1/signing-key.pem"
+  chmod 644 -- "$1/signing-key.pem.pub"
   chown 1000:1000 -- "$1"
   chmod 700 -- "$1"
 }
@@ -14015,23 +14044,41 @@ act_restore_audit_key() {
     restore_prove_signing_key
     say "    The keys repository's copy ${restore_key_snapshot:0:8} is the key of the line kept off the server (fingerprint ${restore_key_fingerprint:0:16}…): proved, and never started."
   else
-    # Resumable at every point: the restore's own staging file, left by an interrupted pass, is removed;
-    # the source is proved again whatever an earlier pass did; a key an earlier pass published is kept
-    # only if it is exactly that copy; then its ownership and the record are completed.
-    if [[ $'\n'"$held"$'\n' == *$'\n'"$RESTORE_KEY_STAGING"$'\n'* ]]; then
-      rm -f -- "${directory:?}/${RESTORE_KEY_STAGING}" ||
-        die "${directory}/${RESTORE_KEY_STAGING}, left by an interrupted run, could not be removed; nothing more was changed."
-      held="$(restore_key_directory_listing "$directory")" ||
-        die "${directory} could not be listed, so what it holds is not known; nothing more was changed."
-    fi
-    [[ -z "$held" || "$held" == signing-key.pem ]] ||
-      die "${directory} holds files a takeover did not put there; nothing more was changed."
+    # Resumable at every point: the restore's own staging files, left by an interrupted pass, are removed;
+    # the source is proved again whatever an earlier pass did; a key, or its public half, an earlier pass
+    # published is kept only if it is exactly that copy's; then what is missing is written, and its
+    # ownership and the record are completed. The key is published before its public half, so a public
+    # half alone is never a takeover's.
+    local entry staging private=0 public=0
+    for staging in "$RESTORE_KEY_STAGING" "$RESTORE_KEY_PUBLIC_STAGING"; do
+      [[ $'\n'"$held"$'\n' == *$'\n'"$staging"$'\n'* ]] || continue
+      rm -f -- "${directory:?}/${staging}" ||
+        die "${directory}/${staging}, left by an interrupted run, could not be removed; nothing more was changed."
+    done
+    held="$(restore_key_directory_listing "$directory")" ||
+      die "${directory} could not be listed, so what it holds is not known; nothing more was changed."
+    while IFS= read -r entry; do
+      case "$entry" in
+      "") ;;
+      signing-key.pem) private=1 ;;
+      signing-key.pem.pub) public=1 ;;
+      *) die "${directory} holds files a takeover did not put there; nothing more was changed." ;;
+      esac
+    done <<<"$held"
+    ((private || !public)) ||
+      die "${directory} holds a public key without its signing key, which a takeover never leaves; nothing more was changed. Discard this instance and restore again."
     restore_prove_signing_key
-    if [[ -n "$held" ]]; then
+    if ((private)); then
       restore_key_matches_proved "$directory/signing-key.pem" ||
         die "${directory} holds a signing key that is not the keys repository's copy of the line typed; nothing more was changed. Discard this instance and restore again."
     else
       restore_signing_key_into "$directory"
+    fi
+    if ((public)); then
+      restore_key_public_matches "$directory/signing-key.pem.pub" ||
+        die "${directory} holds a public key that is not the keys repository's copy's; nothing more was changed. Discard this instance and restore again."
+    else
+      restore_key_public_into "$directory"
     fi
     restore_key_owned "$directory"
     say "    The keys repository's copy ${restore_key_snapshot:0:8} is the key of the line kept off the server (fingerprint ${restore_key_fingerprint:0:16}…): restored, for this installation's audit worker."
@@ -14044,7 +14091,7 @@ act_restore_audit_key() {
 # inputs: the recorded copy read with the K typed in this run, and both fields of the line typed in this
 # run checked against it. A result an earlier run saved stands only if this run's K and line prove it
 # too; otherwise the step runs again, and says what is wrong. A proof's key directory is empty; a
-# takeover's holds that key, as create-audit-key.sh leaves it.
+# takeover's holds that key and its public half, as create-audit-key.sh leaves them.
 verify_restore_audit_key() {
   local directory="$etc_directory/audit-key" held recorded
   held="$(restore_key_directory_listing "$directory")" || return 1
@@ -14056,7 +14103,9 @@ verify_restore_audit_key() {
   if [[ "$restore_mode" == proof ]]; then
     [[ -z "$held" ]]
   else
-    verify_audit_key && restore_key_identity <"$directory/signing-key.pem" && [[ "$restore_key_fingerprint" == "$recorded" ]]
+    restore_key_public_matches "$directory/signing-key.pem.pub" &&
+      [[ "$(stat -c '%u %a' -- "$directory/signing-key.pem.pub" 2>/dev/null)" == "1000 644" ]] &&
+      verify_audit_key && restore_key_identity <"$directory/signing-key.pem" && [[ "$restore_key_fingerprint" == "$recorded" ]]
   fi
 }
 

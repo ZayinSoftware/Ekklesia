@@ -1308,7 +1308,8 @@ differences, and then `install` takes it over.
 - **The installation's own names.** `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a takeover
   becomes the installation. A new name is a change of its own, once the takeover is done.
 - **The live signing key.** Proved by its fingerprint as in a proof, then restored into
-  `<ETC_ROOT>/<instance>/audit-key` in the form the audit worker reads. The instance runs isolated
+  `<ETC_ROOT>/<instance>/audit-key` in the form the audit worker reads, with its public half beside it
+  as `create-audit-key.sh` leaves one (the anchors tick binds each copy to it). The instance runs isolated
   with it, so its checkpoints are signed, and the restore ends `verified`, still isolated.
 - **Taken over by `install`.** `sudo deploy/ekklesia-install install --answers <file>`, with the
   installation's own answers: its `PROXY` and ingress, and its `BACKUP_SHARE` with

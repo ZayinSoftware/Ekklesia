@@ -24,11 +24,13 @@ const RUN = "20261207T023005Z-3c3c3c3c";
 const K = "KKKKKLLLLLMMMMMNNNNNOOOOOPPPPPQQQQQRRRRR";
 const COPY = "b2".repeat(32);
 
-function signingKey(): { pem: string; fingerprint: string; publicKey: string } {
+function signingKey(): { pem: string; pub: string; fingerprint: string; publicKey: string } {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const raw = publicKey.export({ format: "der", type: "spki" }).subarray(12);
   return {
     pem: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+    // The public half as Core's audit-signing-key.js create writes it beside the key.
+    pub: publicKey.export({ format: "pem", type: "spki" }).toString(),
     fingerprint: createHash("sha256").update(raw).digest("hex"),
     publicKey: raw.toString("base64"),
   };
@@ -191,8 +193,15 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
     expect(await installation.read("new/etc/restored/audit-key/signing-key.pem")).toBe(LIVE.pem);
     expect(await installation.mode("new/etc/restored/audit-key/signing-key.pem")).toBe("600");
     expect(await installation.mode("new/etc/restored/audit-key")).toBe("700");
+    // Its public half beside it, byte for byte as create-audit-key.sh writes it: the anchors tick binds
+    // every copy to it.
+    expect(await installation.read("new/etc/restored/audit-key/signing-key.pem.pub")).toBe(
+      LIVE.pub,
+    );
+    expect(await installation.mode("new/etc/restored/audit-key/signing-key.pem.pub")).toBe("644");
     expect(await readdir(path.join(installation.work, "new/etc/restored/audit-key"))).toEqual([
       "signing-key.pem",
+      "signing-key.pem.pub",
     ]);
     expect(await installation.read("new/state/restored/restore-key")).toMatch(
       new RegExp(`^fingerprint=${LIVE.fingerprint}\\nsnapshot=${COPY}\\nat=\\S+Z\\n$`, "u"),
@@ -213,6 +222,15 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
       [target(), "verify_restore_audit_key && echo VERIFIED"].join("\n"),
     );
     expect(same.output).toContain("VERIFIED");
+    // Nor once its public half is another key's.
+    await writeFile(
+      path.join(installation.work, "new/etc/restored/audit-key/signing-key.pem.pub"),
+      OTHER.pub,
+    );
+    const otherPublic = await installation.run(
+      [target(), "verify_restore_audit_key || echo UNVERIFIED"].join("\n"),
+    );
+    expect(otherPublic.output).toContain("UNVERIFIED");
   });
 
   it("keeps no part of a copy that is not the line's key, nor of one that is no key", async () => {
@@ -243,8 +261,9 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
   });
 
   it("resumes wherever a run stopped: the source proved again, the key finished, owned and recorded", async () => {
-    // Stopped with the copy staged, and again with it published but not yet owned or recorded.
-    for (const point of ["staged", "published"] as const) {
+    // Stopped with the copy staged, with it published, and with its public half published, not yet
+    // owned or recorded.
+    for (const point of ["staged", "published", "public"] as const) {
       const installation = await Installation.create();
       await keysRepository(installation, LIVE.pem);
       const directory = path.join(installation.work, "new/etc/restored/audit-key");
@@ -257,9 +276,13 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
       );
       expect(result.code, point).not.toBe(0);
       expect(result.output).toContain(`fault injected at restore-audit-key:${point}`);
-      expect(await readdir(directory)).toEqual([
-        point === "staged" ? ".signing-key.pem.part" : "signing-key.pem",
-      ]);
+      expect(await readdir(directory)).toEqual(
+        {
+          staged: [".signing-key.pem.part"],
+          published: ["signing-key.pem"],
+          public: ["signing-key.pem", "signing-key.pem.pub"],
+        }[point],
+      );
       expect(await installation.exists("new/state/restored/restore-key")).toBe(false);
       const before = (await installation.lines("restic-calls")).length;
       result = await installation.run(
@@ -270,7 +293,11 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
       expect(await installation.read("new/etc/restored/audit-key/signing-key.pem")).toBe(LIVE.pem);
       expect(await installation.mode("new/etc/restored/audit-key/signing-key.pem")).toBe("600");
       expect(await installation.mode("new/etc/restored/audit-key")).toBe("700");
-      expect(await readdir(directory)).toEqual(["signing-key.pem"]);
+      expect(await installation.read("new/etc/restored/audit-key/signing-key.pem.pub")).toBe(
+        LIVE.pub,
+      );
+      expect(await installation.mode("new/etc/restored/audit-key/signing-key.pem.pub")).toBe("644");
+      expect(await readdir(directory)).toEqual(["signing-key.pem", "signing-key.pem.pub"]);
       expect(await installation.read("new/state/restored/restore-key")).toMatch(
         new RegExp(`^fingerprint=${LIVE.fingerprint}\\nsnapshot=${COPY}\\nat=\\S+Z\\n$`, "u"),
       );
@@ -318,6 +345,7 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
     for (const files of [
       ["notes"],
       [".signing-key.pem.part", "notes"],
+      [".signing-key.pem.pub.part", "notes"],
       ["x.signing-key.pem.part"],
     ]) {
       const installation = await Installation.create();
@@ -330,6 +358,49 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
       expect(result.output).toContain("holds files a takeover did not put there");
       expect(await installation.exists("restic-calls")).toBe(false);
     }
+  });
+
+  it("keeps a public half there only while it is exactly the proved copy's, and never one alone", async () => {
+    for (const [files, refusal] of [
+      [
+        { "signing-key.pem": LIVE.pem, "signing-key.pem.pub": OTHER.pub },
+        "holds a public key that is not the keys repository's copy's; nothing more was changed. Discard this instance and restore again.",
+      ],
+      [
+        { "signing-key.pem.pub": LIVE.pub },
+        "holds a public key without its signing key, which a takeover never leaves; nothing more was changed.",
+      ],
+    ] as const) {
+      const installation = await Installation.create();
+      await keysRepository(installation, LIVE.pem);
+      const directory = path.join(installation.work, "new/etc/restored/audit-key");
+      await mkdir(directory, { recursive: true });
+      for (const [file, content] of Object.entries(files)) {
+        await writeFile(path.join(directory, file), content);
+      }
+      const result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(refusal);
+      expect((await readdir(directory)).sort()).toEqual(Object.keys(files).sort());
+      expect(await installation.exists("new/state/restored/restore-key")).toBe(false);
+    }
+
+    // A staging file of the public half an interrupted run left: removed, and the half written whole.
+    const installation = await Installation.create();
+    await keysRepository(installation, LIVE.pem);
+    const directory = path.join(installation.work, "new/etc/restored/audit-key");
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, "signing-key.pem"), LIVE.pem);
+    await writeFile(path.join(directory, ".signing-key.pem.pub.part"), "-----BEGIN PUB");
+    const result = await installation.run(
+      [target(), "act_restore_audit_key && verify_restore_audit_key && echo RESTORED"].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("RESTORED");
+    expect(await readdir(directory)).toEqual(["signing-key.pem", "signing-key.pem.pub"]);
+    expect(await installation.read("new/etc/restored/audit-key/signing-key.pem.pub")).toBe(
+      LIVE.pub,
+    );
   });
 
   it("never publishes a copy that, read again to be written, is not the key just proved", async () => {

@@ -1508,6 +1508,10 @@ grep -qx 'mode=takeover' "$taken_state/restore" && grep -qx 'result=verified' "$
 cmp -s "$taken_etc/audit-key/signing-key.pem" "$work/etc/service/audit-key/signing-key.pem" &&
   [[ "$(stat -c '%u:%g %a' "$taken_etc/audit-key/signing-key.pem")" == "1000:1000 600" ]] ||
   fail "C's signing key is not the live one, restored in the audit worker's form."
+# Its public half beside it, as create-audit-key.sh leaves one: C's anchors tick binds each copy to it.
+cmp -s "$taken_etc/audit-key/signing-key.pem.pub" "$work/etc/service/audit-key/signing-key.pem.pub" &&
+  [[ "$(stat -c '%u:%g %a' "$taken_etc/audit-key/signing-key.pem.pub")" == "1000:1000 644" ]] ||
+  fail "C's signing key has not the live key's public half beside it, as create-audit-key.sh leaves one."
 [[ -f "$taken_etc/isolation.yaml" ]] || fail "C is not isolated before it is taken over."
 pass "a takeover restore, the old host's fencing confirmed, restores the run with the live signing key, checks it against the anchors, and ends verified, still isolated ($(($(date +%s) - takeover_started)) s)"
 
