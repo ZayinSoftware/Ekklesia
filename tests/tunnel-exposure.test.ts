@@ -4,7 +4,7 @@ import { chownSync, promises as fsPromises, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { endianness, tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -343,14 +343,47 @@ function refused(port: number): Promise<boolean> {
   });
 }
 
-/** The kernel's state of this process's TCP connection from a local port ("01" is established), or
- * "gone" once the kernel no longer holds it. Read from /proc, so it holds whether or not the socket
- * is being read. */
-function tcpState(localPort: number | undefined): string {
-  const hex = (localPort ?? 0).toString(16).toUpperCase().padStart(4, "0");
+/** One TCP connection's two ends, as /proc/net/tcp writes them: an IPv4 address as the kernel's 32-bit
+ * word in this host's byte order, and the port, both in hex. */
+interface Connection {
+  local: string;
+  remote: string;
+}
+
+function procEndpoint(address: string | undefined, port: number | undefined): string {
+  const octets = (address ?? "").split(".").map(Number);
+  if (
+    octets.length !== 4 ||
+    !octets.every((octet) => Number.isInteger(octet) && octet >= 0 && octet <= 255) ||
+    port === undefined
+  ) {
+    throw new Error("not a connected IPv4 endpoint");
+  }
+  const bytes = Buffer.from(octets);
+  const word = endianness() === "LE" ? bytes.readUInt32LE(0) : bytes.readUInt32BE(0);
+  return `${word.toString(16).toUpperCase().padStart(8, "0")}:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+/** A connected socket's connection, taken while it is connected: once it is reset, Node may no longer
+ * know its ends. */
+function connectionOf(socket: net.Socket): Connection {
+  return {
+    local: procEndpoint(socket.localAddress, socket.localPort),
+    remote: procEndpoint(socket.remoteAddress, socket.remotePort),
+  };
+}
+
+/** The kernel's state of a TCP connection ("01" is established), or "gone" once the kernel no longer
+ * holds it. Read from /proc, so it holds whether or not the socket is being read. /proc/net/tcp lists
+ * every connection in the network namespace, every process's, so it is matched by both ends: Linux
+ * reuses a local port for a connection to another destination while an earlier connection from that
+ * port is still in TIME_WAIT ("06"), and that line can come first (#166). */
+function tcpState(connection: Connection): string {
   for (const line of readFileSync("/proc/net/tcp", "utf8").split("\n").slice(1)) {
     const fields = line.trim().split(/\s+/u);
-    if (fields[1]?.endsWith(`:${hex}`)) return fields[3] ?? "gone";
+    if (fields[1] === connection.local && fields[2] === connection.remote) {
+      return fields[3] ?? "gone";
+    }
   }
   return "gone";
 }
@@ -446,6 +479,53 @@ async function ended(streams: Stream[], since: number): Promise<number> {
   return Math.max(...times) - since;
 }
 
+/** A server that ends each connection once its client has ended it, so the client closes first. */
+async function plainServer(): Promise<number> {
+  const server = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.on("end", () => socket.end());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  return (server.address() as net.AddressInfo).port;
+}
+
+describe("one connection's state, read from /proc/net/tcp (these tests' own reading, #166)", () => {
+  it("reads each connection's own line, while an earlier one from the same local port is still in TIME_WAIT", async () => {
+    const first = await plainServer();
+    const second = await plainServer();
+    // The earlier connection: its client closes first, so the kernel keeps its end in TIME_WAIT.
+    const earlier = net.connect({ host: "127.0.0.1", port: first, localAddress: "127.0.0.1" });
+    earlier.on("error", () => {});
+    cleanups.push(() => {
+      earlier.destroy();
+    });
+    await new Promise<void>((resolve) => earlier.once("connect", () => resolve()));
+    const localPort = earlier.localPort;
+    const old = connectionOf(earlier);
+    earlier.end();
+    await until(() => tcpState(old) === "06", 2_000);
+    // A connection to another destination from that same local port, as Linux may choose for itself.
+    const later = net.connect({
+      host: "127.0.0.1",
+      port: second,
+      localAddress: "127.0.0.1",
+      ...(localPort === undefined ? {} : { localPort }),
+    });
+    later.on("error", () => {});
+    cleanups.push(() => {
+      later.destroy();
+    });
+    await new Promise<void>((resolve) => later.once("connect", () => resolve()));
+    const current = connectionOf(later);
+    expect(current.local).toBe(old.local);
+    expect(current.remote).not.toBe(old.remote);
+    // Both lines are in the table; each reading finds its own, whichever the kernel lists first.
+    expect(tcpState(current)).toBe("01");
+    expect(tcpState(old)).toBe("06");
+  });
+});
+
 describe("the exposure gate (ADR 0109 §8): closed by default, and every connection ended when the path closes", () => {
   it("starts closed, and opens only after a full evaluation and a renewal seen since it started", async () => {
     const setup = await rig();
@@ -526,17 +606,18 @@ describe("the exposure gate (ADR 0109 §8): closed by default, and every connect
       socket.destroy();
     });
     await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+    const connection = connectionOf(socket);
     socket.write("GET /flood HTTP/1.1\r\nHost: ekklesia.example.org\r\n\r\n");
     await new Promise<void>((resolve) => socket.once("data", () => resolve()));
     // The reader stops: its window closes, and what the gate has queued for it stays queued.
     socket.pause();
     await new Promise((resolve) => setTimeout(resolve, 1_000));
-    expect(tcpState(socket.localPort)).toBe("01");
+    expect(tcpState(connection)).toBe("01");
     const at = performance.now();
     await atomically(path.join(setup.state, "fence"), "fenced\n");
     // A plain close would leave the connection established, its end queued behind the data the
     // reader never takes. A reset ends it at once.
-    await until(() => tcpState(socket.localPort) !== "01", CLOSED_BOUND_MS);
+    await until(() => tcpState(connection) !== "01", CLOSED_BOUND_MS);
     console.log(
       `closed bound, a reader that stopped reading: its connection was reset ${Math.round(performance.now() - at)} ms after the fence`,
     );
@@ -584,13 +665,14 @@ describe("the exposure gate (ADR 0109 §8): closed by default, and every connect
       socket.destroy();
     });
     await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+    const connection = connectionOf(socket);
     socket.write(
       "GET /body/small HTTP/1.1\r\nHost: ekklesia.example.org\r\nConnection: close\r\n\r\n",
     );
     await until(() => setup.gate.status().connections === 1, 3_000);
     // The server sent everything and closed; the reader never reads, so its side never closes.
     await until(() => setup.gate.status().connections === 0, 3_000);
-    await until(() => tcpState(socket.localPort) !== "01", 1_000);
+    await until(() => tcpState(connection) !== "01", 1_000);
   });
 
   it("ends every connection within 12 s of the guard's last renewal when the guard stops, with nothing else changed", async () => {

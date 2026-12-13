@@ -1068,6 +1068,16 @@ write_network() {
 # it), checked once more and recorded, so two installations started at once cannot both take a host
 # name. Releases the lock.
 claim_hostnames() {
+  plan_hostname_claim
+  write_network "${claimed_subnets[@]}"
+  release_hostnames_lock
+}
+
+# plan_hostname_claim: what claim_hostnames records, every refusal of it made, nothing written: the host
+# names checked against every other installation's under the lock, and the subnets each network gets
+# (claimed_subnets: ingress, tunnel, remote).
+claimed_subnets=()
+plan_hostname_claim() {
   local subnet tunnel_subnet="" remote_subnet=""
   refuse_used_hostnames
   subnet="$(recorded_network ingress-subnet)"
@@ -1087,8 +1097,7 @@ claim_hostnames() {
     [[ -n "$remote_subnet" ]] ||
       remote_subnet="$(choose_ingress_subnet "$subnet" $(tr ',' '\n' <<<"${answers[PROXY_CLIENTS]}" | sed 's#$#/32#'))" || exit 1
   fi
-  write_network "$subnet" "$tunnel_subnet" "$remote_subnet"
-  release_hostnames_lock
+  claimed_subnets=("$subnet" "$tunnel_subnet" "$remote_subnet")
 }
 
 # --- PROXY=existing: the installation's own ingress network --------------------------------------
@@ -14607,16 +14616,18 @@ command_install() {
   fi
   tunnel_preflight
   remote_preflight
-  # Only once every check that can refuse this run has passed: a refused run leaves a verified takeover
-  # isolated, as it was.
+  # Held from here to just after the directories step, where the host names are recorded.
+  take_hostnames_lock
+  # Only once every check that can refuse this run has passed, the host name claim's under the lock
+  # included: a refused run leaves a verified takeover isolated, as it was. The lock is held on, so the
+  # directories step claims what was checked here.
   if [[ -f "$(restore_record_file)" ]] && [[ "$(recorded_restore result)" =~ ^(verified|taking-over)$ ]]; then
+    plan_hostname_claim
     restore_leave_isolation
   fi
   step_number=0
   local step first_install=0 storage_summary
   [[ -n "$(step_recorded_inputs doctor 2>/dev/null || true)" ]] || first_install=1
-  # Held from here to just after the directories step, where the host names are recorded.
-  take_hostnames_lock
   for step in "${STEPS[@]}"; do
     case "$step" in
     directories)

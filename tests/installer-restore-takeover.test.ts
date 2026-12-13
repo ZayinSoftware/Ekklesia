@@ -505,6 +505,9 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     expect(leaving).toBeGreaterThan(install.indexOf("refuse_interrupted_configure"));
     expect(leaving).toBeGreaterThan(install.indexOf("tunnel_preflight"));
     expect(leaving).toBeGreaterThan(install.indexOf("remote_preflight"));
+    // Under the host name lock, the directories step's claim checked first, the lock held on.
+    expect(leaving).toBeGreaterThan(install.indexOf("take_hostnames_lock"));
+    expect(install.slice(leaving - 30, leaving)).toContain("plan_hostname_claim\n");
     expect(leaving).toBeLessThan(install.indexOf('for step in "${STEPS[@]}"'));
     expect(install.slice(leaving - 120, leaving)).toContain(
       '"$(recorded_restore result)" =~ ^(verified|taking-over)$',
@@ -529,23 +532,46 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
       "verify_composition() { :; }; refuse_unintended_upgrade() { :; }; resolve_modules() { :; }",
       "fetch_modules() { :; }; refuse_foreign_directories() { :; }; refuse_foreign_resources() { :; }",
       "refuse_interrupted_configure() { :; }; composition_description() { echo the release; }",
-      "take_hostnames_lock() { :; }; answers[BACKUP_SHARE]=later",
+      // The host name lock is the real one, under $WORK.
+      "answers[PROXY]=none; answers[BACKUP_SHARE]=later",
       'compose_args=(--project-name ekklesia-restored --file "$WORK/compose.yaml"); add_isolation_overlay',
       'compose() { echo "COMPOSE $*" >>"$WORK/compose-calls"; }',
     ];
-    for (const [refusing, refusal] of [
-      ["tunnel_preflight", "refused by tunnel_preflight."],
-      ["remote_preflight", "refused by remote_preflight."],
+    for (const [refusing, script, refusal] of [
+      [
+        "tunnel",
+        'tunnel_preflight() { die "refused by tunnel_preflight. Nothing was changed."; }',
+        "refused by tunnel_preflight.",
+      ],
+      [
+        "remote",
+        'remote_preflight() { die "refused by remote_preflight. Nothing was changed."; }',
+        "refused by remote_preflight.",
+      ],
       // Backups to adopt, and no terminal to type R and R′ at.
-      ["adoption", "its backups continue in the repositories that run came from"],
+      [
+        "adoption",
+        'answers[BACKUP_SHARE]="//127.0.0.1/backups"',
+        "its backups continue in the repositories that run came from",
+      ],
+      // Another installation holds the host name lock past its wait.
+      [
+        "lock",
+        "flock() { return 1; }; sleep() { :; }",
+        "has been claiming its host names for 120 seconds; run the installer again once it is done. Nothing was changed.",
+      ],
+      // Another installation claimed the name after the check without the lock: the check under it refuses.
+      [
+        "claimed",
+        'refuse_used_hostnames() { [[ -z "$hostnames_lock_fd" ]] || die "www.example.org is already a host name of other under $etc_root. Nothing was changed."; }',
+        "www.example.org is already a host name of other",
+      ],
     ] as const) {
       const result = await installation.run(
         [
           ...INSTALL,
           "tunnel_preflight() { :; }; remote_preflight() { :; }",
-          refusing === "adoption"
-            ? 'answers[BACKUP_SHARE]="//127.0.0.1/backups"'
-            : `${refusing}() { die "refused by ${refusing}. Nothing was changed."; }`,
+          script,
           "command_install",
         ].join("\n"),
       );
