@@ -2828,8 +2828,8 @@ expect_output "another installer" "Run it with that installer: sudo ${stage}/rel
 ! grep -qF "Verifying release" <<<"$output" || fail "another installer contacted GitHub for an upgrade."
 at_release "$r0"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 || fail "an upgrade plan changed the installation."
-hrun sh -c '[ -z "$(find "$1" -maxdepth 1 -name ".$2.release.*")" ]' x "$etc_root" "$r" ||
-  fail "an upgrade plan left its working directory behind."
+hrun sh -c '[ -z "$(find "$1" -maxdepth 1 -name ".$2.release.*")" ] && [ ! -e "$1/.builder..lock" ]' x "$etc_root" "$r" ||
+  fail "an upgrade plan left its working directory behind, or judged a builder with no name."
 pass "an upgrade plan, from the installed release's own installer and its kept answers, verifies the target with the kept verifier, says what blocks it, refuses a newest release that does not verify and any other installer, and changes nothing"
 harness_checkout="${stage}/src"
 

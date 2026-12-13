@@ -653,7 +653,11 @@ resolve_install_answers() {
     answer "$(limit_key "$service" cpus)" "" "$cpus"
     answer "$(limit_key "$service" memory)" "" "$memory"
   done
-  # The image build's own limits (owner decision B1): they constrain the builder that runs it.
+  resolve_builder_answers
+}
+
+# The image build's own limits (owner decision B1): they constrain the builder that runs it.
+resolve_builder_answers() {
   answer BUILDER "" ekklesia-install
   answer BUILD_CPUS "" 2
   answer BUILD_MEMORY "" 4G
@@ -16025,6 +16029,8 @@ command_upgrade() {
     esac
   fi
   upgrade_release_answers
+  # Preflight judges the installation's own builder, the one the target's image is built in.
+  resolve_builder_answers
   preflight
   refuse_other_installer
   # Step 1: the target, found and verified by the installed release's own verifier.
