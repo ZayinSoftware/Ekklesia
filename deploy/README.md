@@ -1225,8 +1225,9 @@ command says so. The answers file adds this host's own names to the share's: `HO
   (every snapshot this computer's signing key, or the restore stops), then its newest copy; the key
   passes from restic to `openssl` through a pipe, never a file, and its fingerprint must be the line's,
   or the restore stops before anything of the instance is composed. A proof restore keeps only the
-  fingerprint (`<STATE_ROOT>/<instance>/restore-key`): its audit worker never runs with the key, and a
-  restore continued with another line proves the copy again against that line.
+  fingerprint (`<STATE_ROOT>/<instance>/restore-key`): its audit worker never runs with the key. A restore
+  continued later reads the recorded copy again with the K and the line typed then, and proves it
+  again unless both still agree with it.
 - **Restored, never generated.** Every env file, so the credentials match the dump's roles, the
   objects' identity and each other; and the installation CA with its server certificates, which must
   be whole or the restore stops (trust is never made again silently). Only what this host's answers
