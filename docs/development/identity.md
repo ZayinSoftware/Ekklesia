@@ -751,6 +751,76 @@ docker compose run --rm migrations node core/dist/cli/account-status.js --deacti
   revocation: it was authorized when it connected and may stay open up to five minutes from then.
   Traffic does not extend that, and its reconnect is refused (ADR 0088 §4).
 
+## Compromise recovery: every session and every password (ADR 0102 §15)
+
+```sh
+pnpm accounts:end-every-session -- --reason recovery
+pnpm accounts:invalidate-passwords -- --reason recovery
+# reference deployment:
+docker compose run --rm migrations node core/dist/cli/account-recovery.js --end-every-session --reason recovery
+docker compose run --rm migrations node core/dist/cli/account-recovery.js --invalidate-passwords --reason recovery
+```
+
+- **For recovery from a compromise only,** run by the host operator with the API stopped or isolated,
+  as the recovery procedure does. `--reason recovery` is required, once: nothing runs either command
+  by default. Like `accounts:deactivate`, each runs as the database's **owner** role and refuses the
+  runtime role.
+- **`accounts:end-every-session`** deletes every session and every outstanding verification and
+  password-reset token, in one transaction. Better Auth keeps sessions in the database and caches
+  none in its cookie, so a running API refuses each ended session on its next request. Every Account,
+  sign-in method, and password stays; everyone signs in again.
+- **`accounts:invalidate-passwords`** also replaces each password with the hash of a random value
+  that is never kept, a different one for each Account, so no password, old or guessed, signs in.
+  The Account and its sign-in method stay, so each person sets a new password through the ordinary
+  reset, under the password policy (ADR 0101). A reset link sent before the command no longer works.
+  Only a password that is there is replaced: a credential row whose password is null or empty has no
+  password sign-in, and is left as it is and not counted, so no Account gains one.
+- **A sign-in in flight** either commits first, and its session is then ended, or waits for the
+  command and is a sign-in after it: each takes every Account's user row `FOR UPDATE`, in identifier
+  order, as deactivation takes one (ADR 0088 §4).
+- **Replacing the identity secret** (`EKKLESIA_IDENTITY_SECRET`) is the installer's step, not these
+  commands'. A cookie signed under the old secret is refused once the API starts with the new one,
+  even while its session row still exists (`apps/api/tests/recovery-credentials.integration.ts`).
+- **Each run is recorded** (see [the security audit](security-audit.md)). A failure changes nothing.
+
+## Resetting a platform owner's password at the terminal (ADR 0117)
+
+```sh
+pnpm accounts:reset-owner-password -- --email owner@example.org --reason lost-access --operator "<name>"
+# reference deployment, from deploy/:
+docker compose run --rm -it migrate node core/dist/cli/reset-owner-password.js \
+  --email owner@example.org --reason lost-access --operator "<name>"
+```
+
+For an owner who has lost their password when mail can't deliver a reset link, and for compromise
+recovery after `accounts:invalidate-passwords` (`--reason compromise`). It needs only the database:
+no mail, no running API.
+
+- **A platform owner only.** An unrevoked owner, not deactivated, with a password sign-in: a password
+  credential record that holds a password, never one without (that would add a sign-in). Any other
+  Account is refused before a password is asked for, and again inside the transaction, with nothing
+  changed. Other Accounts reset theirs with the emailed link.
+- **The host operator only.** It runs on the server, with the `migrate` service's connection, the
+  one `identity:create-initial-owner` uses. No route, API endpoint, or Dashboard action reaches it.
+- **At a terminal only.** The new password is typed without echo, checked by the policy straight
+  away (up to 3 attempts), and confirmed. It is never read from an argument (`--password` is refused),
+  an environment variable, a file, or a pipe. Run it with `-it` on the reference deployment.
+- **Better Auth's own reset, through the seam.** In one transaction, an in-process Better Auth
+  instance requests a reset for the owner, keeping the token in the process instead of mailing it, and
+  completes it. The policy runs on `/reset-password` as for any reset; a refused password changes
+  nothing.
+- **What it ends:** every session the owner holds and every outstanding password-reset token for them.
+  Nobody is signed in: the owner signs in normally afterwards. Better Auth's reset also deletes every
+  expired verification row, as each reset does.
+- **What it records:** `auth.password.reset.request`, `auth.password.changed`, and
+  `account.password.operator-reset` (with the counts and the reason), all as the `operator`, with the
+  `--operator` label and the operating-system user. No record names the owner as the actor.
+- **What it never changes:** another sign-in method, the Account, its address or verification state,
+  roles, or grants. Ekklesia has no two-factor authentication; when it does, its ADR decides how this
+  command treats a second factor.
+- **In a compromise,** run it with the API stopped or before the installation is published: a sign-in
+  already in progress can outlast the reset, as with an emailed reset.
+
 ## What is and is not operational
 
 Email/password sign-in, principal resolution, sign-out, the Dashboard's host-owned browser flow,

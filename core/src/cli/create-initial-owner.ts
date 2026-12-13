@@ -27,6 +27,7 @@ import {
   runWithPasswordHandoff,
 } from "../password-breach/index.js";
 import { resolveExecutableDatabaseTransport } from "./database-transport-environment.js";
+import { promptHidden } from "./hidden-prompt.js";
 import {
   type NewPassword,
   NewPasswordNotGivenError,
@@ -101,45 +102,6 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     throw new InitialOwnerCliError(usage);
   }
   return name === undefined ? { email } : { email, name };
-}
-
-/** Reads one line without echoing it. No dependency is added for this: the command needs exactly
- * one hidden field, and Node's own raw-mode stdin is enough. */
-function promptHidden(prompt: string): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    const input = process.stdin;
-    process.stdout.write(prompt);
-    input.setRawMode(true);
-    input.resume();
-    input.setEncoding("utf8");
-    let value = "";
-    const finish = (settle: () => void): void => {
-      input.removeListener("data", onData);
-      input.setRawMode(false);
-      input.pause();
-      process.stdout.write("\n");
-      settle();
-    };
-    const onData = (chunk: string): void => {
-      for (const character of chunk) {
-        if (character === "\r" || character === "\n" || character === "\u0004") {
-          finish(() => resolve(value));
-          return;
-        }
-        if (character === "\u0003") {
-          finish(() => reject(new InitialOwnerCliError("Cancelled. No changes were made.")));
-          return;
-        }
-        // Backspace and delete, so a mistyped character can be corrected in a field nobody can see.
-        if (character === "\u007f" || character === "\b") {
-          value = value.slice(0, -1);
-          continue;
-        }
-        value += character;
-      }
-    };
-    input.on("data", onData);
-  });
 }
 
 /** Reads standard input to end, for automated deployment. */

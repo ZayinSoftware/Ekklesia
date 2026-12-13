@@ -1,5 +1,7 @@
-import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   INSTALLATION,
@@ -17,7 +19,8 @@ import {
  * - the timer and its service: written once the claim names them, enabled, verified again, and
  *   never a unit this installation did not write;
  * - the tick (`maintenance due`): nothing while the instance is busy or nothing is due; a due slot
- *   recorded before its run; a failed run's exit status;
+ *   recorded before its run; a failed run's exit status; the certificates' daily task after the
+ *   slot's backup, once a slot (#135's contract);
  * - what the report gives Doctor's backup.recent.
  *
  * The real timer, on real systemd, ticks in scripts/test-backup-share-host.sh.
@@ -25,9 +28,20 @@ import {
 
 afterAll(removeScratch);
 
+const execFileAsync = promisify(execFile);
+
 const BASE = `ekklesia-main-${INSTALLATION.slice(0, 8)}-maintenance`;
 const ANCHORS = `ekklesia-main-${INSTALLATION.slice(0, 8)}-anchors`;
-const SYSTEMD = 'systemd_directory="$WORK/systemd"';
+/**
+ * systemd's directory, and what an install run gives the step: the revision it installs (this
+ * checkout's commit) and, since these tests are not root, the owner the maintenance runner must have.
+ */
+const SYSTEMD = [
+  'systemd_directory="$WORK/systemd"',
+  'runner_owner_uid="$(id -u)"',
+  'source_revision="$(git -c safe.directory="$checkout" -C "$checkout" rev-parse HEAD)"',
+].join("; ");
+const RUNNER = "etc/backup/maintenance-runner";
 
 /** systemctl as these tests need it: calls logged, and `show` answering from the unit files. */
 const SYSTEMCTL = [
@@ -165,16 +179,15 @@ describe("the schedule's answers", () => {
       new RegExp(`^backup-slot=${now}\n`, "u"),
     );
     expect(await installation.mode("state/maintenance")).toBe("600");
-    // A later run with the same time, or another limit, leaves what the ticks recorded.
-    await writeFile(
-      path.join(installation.work, "state", "maintenance"),
-      "backup-slot=2027-06-01\n",
-    );
+    // A later run with the same time, or another limit, leaves what the ticks recorded (and the
+    // weekly check's start, installer-backup-check.test.ts).
+    const recorded = "backup-slot=2027-06-01\ncheck-since=2027-05-29T10:00:00Z\n";
+    await writeFile(path.join(installation.work, "state", "maintenance"), recorded);
     const same = await installation.run(STEP, {
       answers: { BACKUP_SHARE: "//nas.example.org/backups", BACKUP_WARN_HOURS: "48" },
     });
     expect(same.code, same.output).toBe(0);
-    expect(await installation.read("state/maintenance")).toBe("backup-slot=2027-06-01\n");
+    expect(await installation.read("state/maintenance")).toBe(recorded);
     // Another time starts again from now.
     const changed = await installation.run(
       `${STEP}\nprintf 'NOW=%s\\n' "$(backup_slot "$(date +%s)" 23:15)"`,
@@ -182,7 +195,9 @@ describe("the schedule's answers", () => {
     );
     expect(changed.code, changed.output).toBe(0);
     const again = /NOW=(\S+)/u.exec(changed.output)?.[1];
-    expect(await installation.read("state/maintenance")).toBe(`backup-slot=${again}\n`);
+    expect(await installation.read("state/maintenance")).toBe(
+      `backup-slot=${again}\ncheck-since=2027-05-29T10:00:00Z\n`,
+    );
   });
 
   it("changes when a later run gives another value", async () => {
@@ -289,8 +304,9 @@ describe("the timer and its service", () => {
         `# Written by ekklesia-install for instance main (installation ${INSTALLATION}). Do not edit.`,
       );
     }
+    // The same root-only runner as the nightly service, never the checkout.
     expect(service).toContain(
-      `ExecStart=${repositoryRoot}/deploy/ekklesia-install maintenance anchors --answers ${installation.work}/etc/backup/maintenance.answers\n`,
+      `ExecStart=${installation.work}/${RUNNER}/deploy/ekklesia-install maintenance anchors --answers ${installation.work}/etc/backup/maintenance.answers\n`,
     );
     expect(service).toContain("Type=oneshot\nUser=root\n");
     expect(timer).toContain("OnCalendar=*:0/5\nPersistent=true\n");
@@ -307,6 +323,7 @@ describe("the timer and its service", () => {
     expect(await installation.exists(`systemd/${ANCHORS}.timer`)).toBe(false);
     expect(await installation.exists(`systemd/${ANCHORS}.service`)).toBe(false);
     expect(await installation.exists("etc/backup/anchors-units")).toBe(false);
+    expect(await installation.exists(RUNNER)).toBe(false);
   });
 
   it("are written with the claim first, run the tick every 15 minutes, and are enabled and verified", async () => {
@@ -324,7 +341,7 @@ describe("the timer and its service", () => {
     }
     expect(service).toContain("Type=oneshot\nUser=root\n");
     expect(service).toContain(
-      `ExecStart=${repositoryRoot}/deploy/ekklesia-install maintenance due --answers ${installation.work}/etc/backup/maintenance.answers\n`,
+      `ExecStart=${installation.work}/${RUNNER}/deploy/ekklesia-install maintenance due --answers ${installation.work}/etc/backup/maintenance.answers\n`,
     );
     // After the share's mount, which it never requires: the run itself says when the share is gone.
     expect(service).toContain(
@@ -351,6 +368,104 @@ describe("the timer and its service", () => {
       `${SYSTEMD}\nresolve_backup_schedule\nverify_backup_schedule && echo VERIFIED`,
     );
     expect(again.output).toContain("VERIFIED");
+  });
+
+  it("runs a copy of the installed revision's deploy directory, never the checkout (review of #141)", async () => {
+    const installation = await scheduled();
+    expect((await installation.run(STEP)).code).toBe(0);
+    const git = (args: string) =>
+      execFileAsync("git", [
+        "-c",
+        `safe.directory=${repositoryRoot}`,
+        "-C",
+        repositoryRoot,
+        ...args.split(" "),
+      ]);
+    const listing = (await git("ls-tree -r --full-tree HEAD -- deploy")).stdout;
+    expect(await installation.read(`${RUNNER}/.tree`)).toBe(listing);
+    for (const line of listing.trimEnd().split("\n")) {
+      const [meta, file] = line.split("\t") as [string, string];
+      const [mode, , id] = meta.split(" ");
+      const copy = path.join(installation.work, RUNNER, file);
+      expect(
+        (await execFileAsync("git", ["hash-object", "--no-filters", copy])).stdout.trim(),
+      ).toBe(id);
+      expect(((await stat(copy)).mode & 0o777).toString(8)).toBe(mode === "100755" ? "755" : "644");
+    }
+    expect(await installation.mode(RUNNER)).toBe("755");
+    // The step's inputs carry the revision's deploy tree: another revision is another runner.
+    const tree = (await git("rev-parse HEAD:deploy")).stdout.trim();
+    expect((await installation.run(`${SYSTEMD}\nmaintenance_runner_revision`)).output).toBe(
+      `${tree}\n`,
+    );
+  });
+
+  it("puts back a runner that differs from the revision in any way, and verifies only a whole one", async () => {
+    const changes: Record<string, string> = {
+      "a changed file": `printf '#\\n' >>"$WORK/${RUNNER}/deploy/ekklesia-install"`,
+      "a file added": `: >"$WORK/${RUNNER}/deploy/scripts/extra.sh"`,
+      "a file removed": `rm "$WORK/${RUNNER}/deploy/compose.yaml"`,
+      "a file others can write": `chmod g+w "$WORK/${RUNNER}/deploy/compose.backup.yaml"`,
+      "a directory others can write": `chmod o+w "$WORK/${RUNNER}/deploy/scripts"`,
+      "a link": `ln -s /etc/passwd "$WORK/${RUNNER}/deploy/linked"`,
+      "a mode changed": `chmod a-x "$WORK/${RUNNER}/deploy/ekklesia-install"`,
+      "a damaged listing": `printf 'x\\n' >>"$WORK/${RUNNER}/.tree"`,
+    };
+    for (const [kind, change] of Object.entries(changes)) {
+      const installation = await scheduled();
+      expect((await installation.run(STEP)).code, kind).toBe(0);
+      const changed = await installation.run(
+        `${SYSTEMD}\n${change}\nresolve_backup_schedule\nverify_backup_schedule && echo VERIFIED || echo NOT-VERIFIED`,
+      );
+      expect(changed.output, kind).toContain("NOT-VERIFIED");
+      const restored = await installation.run(STEP);
+      expect(restored.output, kind).toContain("SCHEDULE-VERIFIED");
+      expect(await installation.exists(`${RUNNER}.next`), kind).toBe(false);
+      expect(await installation.exists(`${RUNNER}.previous`), kind).toBe(false);
+    }
+  });
+
+  it("refuses to set the runner up where someone other than root could change it", async () => {
+    const installation = await scheduled();
+    // The configuration root writable by anyone, without the sticky bit.
+    await chmod(path.join(installation.work, "etc"), 0o777);
+    const refused = await installation.run(STEP);
+    expect(refused.code).not.toBe(0);
+    expect(refused.output).toContain(
+      "is reached through a link, or it or a directory above it belongs to someone other than root or can be written by someone else; the nightly maintenance, which runs as root, would run what they could change.",
+    );
+    expect(await installation.exists(RUNNER)).toBe(false);
+    expect(await installation.exists(`systemd/${BASE}.service`)).toBe(false);
+    await chmod(path.join(installation.work, "etc"), 0o755);
+    // The configuration root reached through a link, whose target is root's alone: the unit would
+    // follow the link afresh on every start, so it is refused (review of #141).
+    const linked = await installation.run(
+      `ln -s "$WORK/etc" "$WORK/etc-link"; etc_directory="$WORK/etc-link"\n${STEP}`,
+    );
+    expect(linked.code).not.toBe(0);
+    expect(linked.output).toContain("is reached through a link");
+    expect(await installation.exists(RUNNER)).toBe(false);
+    expect(await installation.exists(`systemd/${BASE}.service`)).toBe(false);
+    // Every directory of a canonical path, never one with a link or another spelling. The scratch
+    // directory is under the sticky /tmp, which root owns: it passes. A directory of another owner than root (here the tests' own user, once
+    // they stand for root no longer) never does, sticky or not.
+    const root = process.getuid?.() === 0;
+    const judged = await installation.run(
+      [
+        'runner_owner_uid="$(id -u)"',
+        'root_only_path "$WORK/etc" && echo scratch',
+        "root_only_path / && echo /",
+        'mkdir -m 1777 "$WORK/sticky"',
+        'runner_owner_uid=0; root_only_path "$WORK/sticky" && echo "sticky" || echo "sticky refused"',
+        'ln -s "$WORK/etc" "$WORK/linked"; chmod 777 "$WORK/etc"',
+        'runner_owner_uid="$(id -u)"; root_only_path "$WORK/linked" || echo "link refused"',
+        'chmod 755 "$WORK/etc"; root_only_path "$WORK/linked" || echo "link to root-only refused"',
+        'root_only_path "$WORK/etc/" || echo "not canonical refused"',
+      ].join("\n"),
+    );
+    expect(judged.output).toBe(
+      `scratch\n/\n${root ? "sticky" : "sticky refused"}\nlink refused\nlink to root-only refused\nnot canonical refused\n`,
+    );
   });
 
   it("refuses a unit by their names that this installation did not write, and leaves it as it is", async () => {
@@ -413,6 +528,8 @@ describe("the timer and its service", () => {
     expect(await installation.exists(`systemd/${BASE}.timer`)).toBe(false);
     expect(await installation.exists(`systemd/${BASE}.service`)).toBe(false);
     expect(await installation.exists("etc/backup/maintenance-units")).toBe(false);
+    // The runner with them: nothing is left that only they ran.
+    expect(await installation.exists(RUNNER)).toBe(false);
     expect((await calls(installation)).slice(-2)).toEqual([
       `disable --now --quiet ${BASE}.timer`,
       "daemon-reload",
@@ -431,12 +548,17 @@ describe("the timer and its service", () => {
     expect(result.output).toBe(`${BASE}\nekklesia-main-11111111-maintenance`);
   });
 
-  it("refuses a checkout or configuration root a unit file cannot name plainly", async () => {
+  it("refuses a configuration root a unit file cannot name plainly", async () => {
+    // The units name the runner and the answers under it; the checkout, which they never name, may be
+    // anywhere.
     const installation = await scheduled();
-    const result = await installation.run(`checkout="/srv/my checkout"\n${STEP}`);
+    const result = await installation.run(
+      `mv "$WORK/etc" "$WORK/my etc"; etc_directory="$WORK/my etc"\n${STEP}`,
+    );
     expect(result.code).not.toBe(0);
     expect(result.output).toContain("holds characters a systemd unit cannot name it with");
     expect(await installation.exists(`systemd/${BASE}.service`)).toBe(false);
+    expect(await installation.exists(`my etc/backup/maintenance-runner`)).toBe(false);
   });
 });
 
@@ -446,6 +568,8 @@ describe("the tick", () => {
     'lock_file="$WORK/.main.lock"',
     'backup_now() { printf "run\\n" >>"$WORK/runs"; backup_failed="${FAILS:-0}"; }',
     'backup_recovery_enrolled() { [[ -z "${PENDING-}" ]]; }',
+    // #135's daily task, as S6 calls it: plainly, reading certificate_problems afterwards.
+    'maintenance_certificates() { printf "certificates\\n" >>"$WORK/runs"; certificate_problems="${NEEDED:-0}"; }',
     "maintenance_due",
   ].join("\n");
 
@@ -466,13 +590,18 @@ describe("the tick", () => {
     const installation = await ready();
     const first = await installation.run(TICK);
     expect(first.code, first.output).toBe(0);
-    const slot = (await installation.read("state/maintenance")) ?? "";
-    expect(slot).toMatch(/^backup-slot=\d{4}-\d{2}-\d{2}\ncheck-slot=9999-12-31\n$/u);
+    const state = (await installation.read("state/maintenance")) ?? "";
+    const slot = /^backup-slot=(\d{4}-\d{2}-\d{2})\n/u.exec(state)?.[1];
+    expect(slot).toBeDefined();
+    expect(state).toBe(
+      `backup-slot=${slot}\ncheck-slot=9999-12-31\ncertificates-day=${slot}\ncertificates-result=${slot} ok\n`,
+    );
     expect(await installation.mode("state/maintenance")).toBe("600");
-    expect(await installation.lines("runs")).toEqual(["run"]);
+    // The certificates' daily task after the backup, once for the slot, like it.
+    expect(await installation.lines("runs")).toEqual(["run", "certificates"]);
     const second = await installation.run(TICK);
     expect(second.code).toBe(0);
-    expect(await installation.lines("runs")).toEqual(["run"]);
+    expect(await installation.lines("runs")).toEqual(["run", "certificates"]);
   });
 
   it("exits 1 when the run it started failed, and does not try that slot again", async () => {
@@ -480,6 +609,80 @@ describe("the tick", () => {
     const failed = await installation.run(`FAILS=1\n${TICK}`);
     expect(failed.code).toBe(1);
     expect((await installation.run(`FAILS=1\n${TICK}`)).code).toBe(0);
+    // A failed backup still has the certificates' task run after it.
+    expect(await installation.lines("runs")).toEqual(["run", "certificates"]);
+  });
+
+  it("exits 1 when the certificates need the operator, and does not run them again that slot", async () => {
+    const installation = await ready();
+    const needed = await installation.run(`NEEDED=1\n${TICK}`);
+    expect(needed.code, needed.output).toBe(1);
+    expect((await installation.run(`NEEDED=1\n${TICK}`)).code).toBe(0);
+    expect(await installation.lines("runs")).toEqual(["run", "certificates"]);
+  });
+
+  it("keeps what the certificates found for status after the next tick clears the unit's failure", async () => {
+    // A oneshot unit's failure lasts only until its next tick succeeds (review of #141).
+    const installation = await ready();
+    expect((await installation.run(`NEEDED=1\n${TICK}`)).code).toBe(1);
+    expect((await installation.run(TICK)).code).toBe(0);
+    const slot = /^backup-slot=(.*)$/mu.exec(
+      (await installation.read("state/maintenance")) ?? "",
+    )?.[1];
+    expect(await installation.read("state/maintenance")).toContain(
+      `certificates-result=${slot} needed\n`,
+    );
+    const status = await installation.run(`${SYSTEMD}\nbackup_runs_status`);
+    expect(status.output).toContain(
+      `certificates        checked after the backup of ${slot}: NEED THE OPERATOR; run ekklesia-install maintenance certificates to see why`,
+    );
+  });
+
+  it("shows a certificates task that never finished as stopped, and one that found nothing as such", async () => {
+    const installation = await ready();
+    // The task ends the run, as one of its refusals would.
+    const stopped = await installation.run(
+      TICK.replace(/^maintenance_certificates\(\).*$/mu, "maintenance_certificates() { exit 1; }"),
+    );
+    expect(stopped.code).toBe(1);
+    const slot = /^backup-slot=(.*)$/mu.exec(
+      (await installation.read("state/maintenance")) ?? "",
+    )?.[1];
+    expect((await installation.run(`${SYSTEMD}\nbackup_runs_status`)).output).toContain(
+      `certificates        the task after the backup of ${slot} stopped before it finished; run ekklesia-install maintenance certificates`,
+    );
+    const fresh = await ready();
+    expect((await fresh.run(TICK)).code).toBe(0);
+    expect((await fresh.run(`${SYSTEMD}\nbackup_runs_status`)).output).toContain(
+      `certificates        checked after the backup of ${slot}: nothing needed the operator`,
+    );
+    expect((await (await ready()).run(`${SYSTEMD}\nbackup_runs_status`)).output).toContain(
+      "certificates        checked nightly, after the backup; not yet",
+    );
+  });
+
+  it("runs the certificates' task in a slot whose backup an earlier release's tick already made", async () => {
+    // An installation upgraded from the release whose tick only backed up: its slot is recorded,
+    // and no certificates day yet.
+    const installation = await ready();
+    expect((await installation.run(TICK)).code).toBe(0);
+    const state = (await installation.read("state/maintenance")) ?? "";
+    await writeFile(
+      path.join(installation.work, "state", "maintenance"),
+      state.replace(/^certificates-.*\n/gmu, ""),
+    );
+    const result = await installation.run(TICK);
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.lines("runs")).toEqual(["run", "certificates", "certificates"]);
+    expect(await installation.read("state/maintenance")).toBe(state);
+  });
+
+  it("runs the real certificates' task under errexit, exiting 1 when it needs someone", async () => {
+    // Unstubbed: an installation with no TLS material yet needs the installer run, and says so.
+    const installation = await ready();
+    const result = await installation.run(TICK.replace(/^maintenance_certificates\(\).*\n/mu, ""));
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain("has no TLS material yet: run the installer first.");
     expect(await installation.lines("runs")).toEqual(["run"]);
   });
 
@@ -516,7 +719,8 @@ describe("the tick", () => {
     const waiting = await installation.run(`PENDING=yes\n${TICK}`);
     expect(waiting.code, waiting.output).toBe(0);
     expect(waiting.output).toContain("waits for the installer to finish setting backups up");
-    expect(await installation.exists("runs")).toBe(false);
+    // Nothing backed up; the certificates' task still runs after the slot.
+    expect(await installation.lines("runs")).toEqual(["certificates"]);
     expect(await installation.read("state/maintenance")).not.toContain("backup-slot=2000-01-01");
   });
 
@@ -536,8 +740,13 @@ describe("the tick", () => {
     expect(started.output).toContain(
       "the quiesced backup 20261206T023000Z-0badc0de was interrupted",
     );
-    // The audit worker before the API, then the night's run.
-    expect(await installation.lines("runs")).toEqual(["start audit", "start api", "run"]);
+    // The audit worker before the API, then the night's run, then the certificates' daily task.
+    expect(await installation.lines("runs")).toEqual([
+      "start audit",
+      "start api",
+      "run",
+      "certificates",
+    ]);
     expect(await installation.exists("state/quiesced")).toBe(false);
 
     // One that will not start fails the tick, keeps the record for the next, and the night still runs.
@@ -550,7 +759,12 @@ describe("the tick", () => {
     const failed = await installation.run(`START_FAILS=1\n${services}\n${TICK}`);
     expect(failed.code).toBe(1);
     expect(failed.output).toContain("the audit worker did not start again");
-    expect(await installation.lines("runs")).toEqual(["start audit", "start audit", "run"]);
+    expect(await installation.lines("runs")).toEqual([
+      "start audit",
+      "start audit",
+      "run",
+      "certificates",
+    ]);
     expect(await installation.read("state/quiesced")).toBe(interrupted);
   });
 
@@ -591,6 +805,9 @@ describe("what the report gives Doctor", () => {
         },
         lastSuccess: { run: "20270601T023000Z-00000001", completedAt: "2027-06-01T02:40:00Z" },
         stagingLeft: true,
+        // The weekly check's schedule and start (installer-backup-check.test.ts).
+        checkSchedule: "sun 04:30",
+        checkScheduledAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u),
       },
     });
     expect(result.output).not.toContain("database");

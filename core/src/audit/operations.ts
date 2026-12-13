@@ -205,3 +205,67 @@ export async function registerSecurityAuditSigningKey(
     }),
   );
 }
+
+/**
+ * The transaction lock every marker update holds (PostgreSQL's two-key advisory space, distinct
+ * from every other Core lock): two overlapping `audit:suspect-key` runs read, merge and replace the
+ * marker one after the other, so neither entry is lost.
+ */
+export const SECURITY_AUDIT_SUSPECT_KEY_LOCK_NAMESPACE = 1_500_000_014;
+export const SECURITY_AUDIT_SUSPECT_KEY_LOCK_KEY = 1;
+
+/**
+ * `pnpm audit:suspect-key` (ADR 0080 A8's necessary part, ADR 0102 §15, decision C2; slice S12-2):
+ * appends `audit.signing-key.suspect`, the key, *T*, and how much evidence was given and held. The
+ * record only says the marker was made: the marker on the audit worker's host, written by
+ * `beforeCommit` before the record commits, is what verification applies. If the marker cannot be
+ * written, nothing is recorded.
+ *
+ * The transaction takes the marker's lock first, and holds it until it commits or rolls back:
+ * `beforeCommit` reads the marker as it is then, merges its entry, and replaces the file, all under
+ * the lock, so a marker update never starts from what another run is about to replace.
+ */
+export async function recordSecurityAuditSuspectKey(
+  pool: Pool,
+  input: {
+    readonly keyId: string;
+    /** *T*, at microsecond precision in UTC. */
+    readonly from: string;
+    readonly evidence: number;
+    readonly held: number;
+    readonly operator: SecurityAuditOperator;
+    readonly beforeCommit: (recordId: string) => Promise<void>;
+  },
+): Promise<string> {
+  if (
+    !/^[0-9a-f]{64}$/u.test(input.keyId) ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u.test(input.from)
+  ) {
+    throw new SecurityAuditError("SECURITY_AUDIT_RECORD_INVALID");
+  }
+  return inTransaction(pool, async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock($1::integer, $2::integer)", [
+      SECURITY_AUDIT_SUSPECT_KEY_LOCK_NAMESPACE,
+      SECURITY_AUDIT_SUSPECT_KEY_LOCK_KEY,
+    ]);
+    const recordId = await appendSecurityAuditRecordWith(client, {
+      action: "audit.signing-key.suspect",
+      actor: { kind: "operator" },
+      authority: "operator",
+      operatorLabel: { label: input.operator.label, systemUser: input.operator.systemUser },
+      correlationId: `cli-${randomUUID()}`,
+      metadata: {
+        keyId: input.keyId,
+        from: input.from,
+        evidence: input.evidence,
+        held: input.held,
+      },
+    });
+    try {
+      await input.beforeCommit(recordId);
+    } catch {
+      throw new SecurityAuditError("SECURITY_AUDIT_SUSPECT_KEY_UNRECORDED");
+    }
+    return recordId;
+  });
+}

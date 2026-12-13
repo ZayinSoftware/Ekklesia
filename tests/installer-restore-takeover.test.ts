@@ -51,6 +51,9 @@ function target(line: string = LIVE.fingerprint): string {
     'restore_restic() { local key="$1" repository="$2"; shift 2; printf "%s %s\\n" "$repository" "$*" >>"$WORK/restic-calls";',
     `  [[ "$key" == "${K}" ]] || return 12`,
     '  case "$1" in snapshots) cat "$WORK/keys-snapshots.json" ;; dump) cat "$WORK/keys/$2.pem" ;; esac; }',
+    // backup-runs.mjs itself, as restore_runs runs it in the pinned Node image: the keys listing read
+    // whole, as tests/installer-restore-keys.test.ts checks.
+    `restore_runs() { node ${JSON.stringify(path.join(repositoryRoot, "deploy/scripts/backup-runs.mjs"))} "$@"; }`,
   ].join("\n");
 }
 
@@ -65,7 +68,17 @@ async function keysRepository(installation: Installation, pem: string): Promise<
   await writeFile(path.join(installation.work, "keys", `${COPY}.pem`), pem);
   await writeFile(
     path.join(installation.work, "keys-snapshots.json"),
-    `${JSON.stringify([{ time: "2026-12-01T02:00:00.1+00:00", tags: ["signing-key"], id: COPY }])}\n`,
+    `${JSON.stringify([
+      {
+        time: "2026-12-01T02:00:00.1+00:00",
+        tree: "f0".repeat(32),
+        paths: ["/signing-key.pem"],
+        hostname: "church-server",
+        tags: ["signing-key"],
+        id: COPY,
+        short_id: COPY.slice(0, 8),
+      },
+    ])}\n`,
   );
 }
 
@@ -183,6 +196,12 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
       new RegExp(`^fingerprint=${LIVE.fingerprint}\\nsnapshot=${COPY}\\nat=\\S+Z\\n$`, "u"),
     );
     expect(result.output).not.toContain(LIVE.pem.split("\n")[1]);
+    // Verified again only against the line typed in the same run: a continued takeover with another
+    // line refuses the key it restored first.
+    const again = await installation.run(
+      [target(OTHER.fingerprint), "verify_restore_audit_key || echo UNVERIFIED"].join("\n"),
+    );
+    expect(again.output).toContain("UNVERIFIED");
   });
 
   it("keeps no part of a copy that is not the line's key, nor of one that is no key", async () => {

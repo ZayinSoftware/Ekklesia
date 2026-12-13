@@ -152,6 +152,11 @@ import {
 } from "./backup-storage-check.js";
 import { type BuildIdentity, describeBuildIdentity } from "./build-identity.js";
 import {
+  type CertificatesCheckId,
+  certificatesCheck,
+  unreadableCertificatesCheck,
+} from "./certificates-check.js";
+import {
   type DatabaseRoleCheckId,
   databaseRoleChecks,
   skippedDatabaseRoleChecks,
@@ -175,6 +180,8 @@ import {
   skippedPermissionReviewCheck,
   unreadablePermissionReviewCheck,
 } from "./permission-review-check.js";
+import { type ReleaseMigrationState, releaseMigrationState } from "./release-migrations.js";
+import { type RemoteProxyCheckId, remoteProxyCheck } from "./remote-proxy-check.js";
 import {
   moduleInventoryCheck,
   type SecurityAuditCheckId,
@@ -215,6 +222,8 @@ export type DoctorCheckId =
   | StorageEncryptionCheckId
   | BackupStorageCheckId
   | BackupRecentCheckId
+  | RemoteProxyCheckId
+  | CertificatesCheckId
   | SecurityAuditCheckId
   | EventLogCheckId
   | AccountIdentifierCheckId
@@ -1802,6 +1811,8 @@ export async function diagnoseEkklesia(
 
   let postgresConnectionCheck: DoctorCheck;
   let postgresPlanCheck: DoctorCheck;
+  // What the plan says about the database against this release, for the protection checks (#44).
+  let releaseMigrations: ReleaseMigrationState | undefined;
   const databaseUrl = options.databaseUrl;
   const databaseConfigured = typeof databaseUrl === "string" && databaseUrl.trim() !== "";
 
@@ -1827,6 +1838,7 @@ export async function diagnoseEkklesia(
         transport: doctorTransport,
       });
       const plan = await dependencies.planMigrations({ aggregate: migrations, database });
+      releaseMigrations = releaseMigrationState(plan);
       postgresConnectionCheck = freezeCheck(
         "postgresql.connection",
         "pass",
@@ -1873,7 +1885,8 @@ export async function diagnoseEkklesia(
   }
 
   // The installer's report (ADR 0102 §11, §14, §16; ADR 0103 §3), read once for every check that
-  // uses it: the audit's off-host anchors below, and the host's storage and backups further on.
+  // uses it: the audit's off-host anchors below, and the host's storage, backups, certificates and
+  // remote-proxy listener further on.
   let installationReport: InstallationReportReading | undefined;
   try {
     installationReport = await (dependencies.readInstallationReport ?? readInstallationReportFile)(
@@ -1903,6 +1916,7 @@ export async function diagnoseEkklesia(
           },
           options.auditEvidence,
         ),
+        releaseMigrations,
         securityAuditOffHostAnchors(installationReport),
       );
     } catch {
@@ -1974,6 +1988,7 @@ export async function diagnoseEkklesia(
             environment: options.databaseEnvironment ?? "production",
           }),
         }),
+        releaseMigrations,
       );
     } catch {
       eventChecks = unavailableEventLogChecks();
@@ -2308,20 +2323,28 @@ export async function diagnoseEkklesia(
     }
   }
 
-  // The installer's last recorded inspection of the host's storage (ADR 0102 §16) and of the backup
-  // destination (ADR 0103 §3) and its runs (ADR 0102 §11): read from its report (above), never
-  // measured here, since this process can't see the host's block devices or mounts.
+  // The installer's last recorded inspection of the host's storage (ADR 0102 §16), of the backup
+  // destination (ADR 0103 §3) and its runs (ADR 0102 §11), and of the installation's own certificates
+  // (ADR 0112 §8): read from its report (above), never measured here, since this process can't see the
+  // host's block devices, mounts or TLS directory. The listener for proxies on other machines (ADR 0114
+  // §3) comes from the same report: the installer's last comparison, never made here.
   let storageEncryption: DoctorCheck;
   let backupStorage: DoctorCheck;
   let backupRecent: DoctorCheck;
+  let remoteProxy: DoctorCheck;
+  let certificates: DoctorCheck;
   if (installationReport === undefined) {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
     backupRecent = unreadableBackupRecentCheck();
+    remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
+    certificates = unreadableCertificatesCheck();
   } else {
     storageEncryption = storageEncryptionCheck(installationReport);
     backupStorage = backupStorageCheck(installationReport);
     backupRecent = backupRecentCheck(installationReport, Date.now());
+    remoteProxy = remoteProxyCheck(installationReport);
+    certificates = certificatesCheck(installationReport);
   }
 
   return publishReport([
@@ -2352,6 +2375,8 @@ export async function diagnoseEkklesia(
     storageEncryption,
     backupStorage,
     backupRecent,
+    remoteProxy,
+    certificates,
     ...auditChecks,
     inventoryCheck,
     ...eventChecks,

@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -29,6 +30,13 @@ const GAP_ONE = "6f1c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d";
 const GAP_TWO = "7a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9";
 const ANCHORS = "/var/lib/ekklesia/restore-anchors";
 const FINGERPRINT = "c3".repeat(32);
+
+/** What the restic stub dumps as a copy's checkpoint file, and its digest as the inventory records it. */
+const copyContent = (id: string): string => `{"copy":"${id}"}\n`;
+const digest = (content: string): string =>
+  `sha256:${createHash("sha256").update(content).digest("hex")}`;
+const inventory = (ids: readonly string[]): string =>
+  ids.map((id) => `${id} ${digest(copyContent(id))}\n`).join("");
 
 /** The new instance, `restored`, its run chosen, R′ held. */
 const TARGET = [
@@ -106,8 +114,12 @@ describe("restore: the isolation overlay", () => {
 });
 
 describe("restore: no audit signing key (§15 step 4)", () => {
-  // The keys repository's copy, as tests/installer-restore-keys.test.ts reads and proves it.
-  const PROVED = `restore_prove_signing_key() { restore_key_snapshot=${"d4".repeat(32)}; restore_key_fingerprint=${FINGERPRINT}; }`;
+  // The keys repository's copy, as tests/installer-restore-keys.test.ts reads and proves it against
+  // the line typed in the same run.
+  const PROVED = [
+    `restore_line_fingerprint=${FINGERPRINT}`,
+    `restore_prove_signing_key() { restore_key_snapshot=${"d4".repeat(32)}; restore_key_fingerprint=${FINGERPRINT}; }`,
+  ].join("\n");
 
   it("keeps the key's directory empty, and stops on one that holds anything", async () => {
     const installation = await Installation.create();
@@ -140,6 +152,7 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
   const LISTING = JSON.stringify([
     {
       time: "2026-12-08T02:10:00.5Z",
+      tree: "c3".repeat(32),
       paths: ["/audit"],
       hostname: "church-server",
       tags: ["ekklesia-anchor"],
@@ -148,6 +161,7 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
     },
     {
       time: "2026-12-08T01:05:00.25Z",
+      tree: "d4".repeat(32),
       paths: ["/audit"],
       hostname: "church-server",
       tags: ["ekklesia-anchor"],
@@ -162,6 +176,9 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
     '  dump) [[ "$2" != "${FAILING-}" ]] || { printf "partial"; return 1; }; printf "{\\"copy\\":\\"%s\\"}\\n" "$2" ;;',
     "  esac",
     "}",
+    // backup-runs.mjs itself, as restore_runs runs it in the pinned Node image (whose command line
+    // installer-restore.test.ts checks): the listing read whole, or refused.
+    `restore_runs() { printf "%s\\n" "$*" >>"$WORK/runs-calls"; node ${JSON.stringify(path.join(repositoryRoot, "deploy/scripts/backup-runs.mjs"))} "$@"; }`,
   ].join("\n");
 
   async function anchorsRepository(installation: Installation): Promise<void> {
@@ -177,7 +194,7 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
   it("reads each copy once, oldest first, with R′ alone, into the instance's own directory", async () => {
     const installation = await Installation.create();
     await anchorsRepository(installation);
-    let result = await installation.run(
+    const result = await installation.run(
       [
         TARGET,
         RESTIC,
@@ -194,17 +211,123 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
       `${R_PRIME} church-server-anchors dump ${OLDER} /audit/checkpoints.json`,
       `${R_PRIME} church-server-anchors dump ${NEWER} /audit/checkpoints.json`,
     ]);
+    expect(await installation.lines("runs-calls")).toEqual(["anchors church-server"]);
     const directory = "new/state/restored/restore-anchors";
-    expect(await installation.lines(`${directory}/copies`)).toEqual([OLDER, NEWER]);
-    expect(await installation.read(`${directory}/${OLDER.slice(0, 12)}.json`)).toBe(
-      `{"copy":"${OLDER}"}\n`,
-    );
-    expect(await installation.mode(`${directory}/${NEWER.slice(0, 12)}.json`)).toBe("644");
+    // The inventory: each copy's whole id and the digest of the bytes kept, oldest first.
+    expect(await installation.read(`${directory}/copies`)).toBe(inventory([OLDER, NEWER]));
+    expect(await installation.read(`${directory}/${OLDER}.json`)).toBe(copyContent(OLDER));
+    expect(await installation.mode(`${directory}/${NEWER}.json`)).toBe("644");
+  });
 
-    // Continued: what was read is not read again.
+  it("continues an interrupted read without reading a copy twice", async () => {
+    const installation = await Installation.create();
+    await anchorsRepository(installation);
+    let result = await installation.run(
+      [TARGET, RESTIC, `FAILING=${NEWER}`, "act_restore_anchors"].join("\n"),
+    );
+    expect(result.code).toBe(1);
     result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
     expect(result.code, result.output).toBe(0);
-    expect(await installation.lines("restic-calls")).toHaveLength(4);
+    const dumps = (await installation.lines("restic-calls")).filter((call) =>
+      call.includes(" dump "),
+    );
+    expect(dumps).toEqual([
+      `${R_PRIME} church-server-anchors dump ${OLDER} /audit/checkpoints.json`,
+      `${R_PRIME} church-server-anchors dump ${NEWER} /audit/checkpoints.json`,
+      `${R_PRIME} church-server-anchors dump ${NEWER} /audit/checkpoints.json`,
+    ]);
+  });
+
+  it("recovers a step interrupted after its inventory was written, reading nothing again, unless the evidence changed", async () => {
+    const installation = await Installation.create();
+    await anchorsRepository(installation);
+    const STEP = [
+      TARGET,
+      RESTIC,
+      "write_record() { :; }",
+      'step_number=15; step_total=19; run_step restore-anchors "every copy" && echo STEP-DONE',
+    ].join("\n");
+    // Killed at the step's `after` fault point: the inventory is written, the step not recorded.
+    let result = await installation.run(
+      [
+        TARGET,
+        RESTIC,
+        "export EKKLESIA_INSTALL_FAULT=restore-anchors:after",
+        'step_number=15; step_total=19; run_step restore-anchors "every copy"',
+      ].join("\n"),
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("fault injected at restore-anchors:after");
+    const directory = path.join(installation.work, "new/state/restored/restore-anchors");
+    expect(await readFile(path.join(directory, "copies"), "utf8")).toBe(inventory([OLDER, NEWER]));
+    expect(await installation.lines("restic-calls")).toHaveLength(3);
+
+    // Continued: the inventory verifies, so the step is done with nothing listed or read again.
+    result = await installation.run(STEP);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("==> [16/19] restore-anchors: every copy");
+    expect(result.output).toContain(
+      "The 2 anchors copies read before the restore was interrupted still match their inventory: none is read again.",
+    );
+    expect(result.output).toContain("STEP-DONE");
+    expect(await installation.lines("restic-calls")).toHaveLength(3);
+    expect(await readFile(path.join(directory, "copies"), "utf8")).toBe(inventory([OLDER, NEWER]));
+    result = await installation.run(STEP);
+    expect(result.output).toContain("==> [16/19] restore-anchors: done, and verified again");
+  });
+
+  it("never reads over an inventory whose copies changed, or that a saved check was not made against", async () => {
+    for (const change of ["bytes", "check"] as const) {
+      const installation = await Installation.create();
+      await anchorsRepository(installation);
+      let result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
+      expect(result.code, result.output).toBe(0);
+      const directory = path.join(installation.work, "new/state/restored/restore-anchors");
+      if (change === "bytes") {
+        await writeFile(path.join(directory, `${NEWER}.json`), '{"copy":"changed"}\n');
+      } else {
+        await writeFile(
+          path.join(installation.work, "new/state/restored/restore-check"),
+          `result=verified\nanchors=1\ngaps=0\nevidence=${digest(inventory([NEWER]))}\nat=2026-12-08T03:10:00Z\n`,
+        );
+      }
+      result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
+      expect(result.code, change).toBe(1);
+      expect(result.output, change).toContain(
+        "no longer match the record of what was read from the share; the restore cannot be checked against them, and nothing of it was started.",
+      );
+      expect(await installation.lines("restic-calls"), change).toHaveLength(3);
+    }
+  });
+
+  it("verifies every copy's bytes against the inventory, and the run's own copy in it", async () => {
+    const installation = await Installation.create();
+    await anchorsRepository(installation);
+    let result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    const directory = path.join(installation.work, "new/state/restored/restore-anchors");
+    const verify = async (settings: string): Promise<string> =>
+      (
+        await installation.run(
+          [
+            TARGET,
+            settings,
+            "if verify_restore_anchors; then echo VERIFIED; else echo UNVERIFIED; fi",
+          ].join("\n"),
+        )
+      ).output.trim();
+    expect(await verify("")).toBe("VERIFIED");
+    expect(await verify(`restore_chosen[anchors-snapshot]=${OLDER}`)).toBe("VERIFIED");
+    // The run's own copy not among those read.
+    expect(await verify(`restore_chosen[anchors-snapshot]=${"e5".repeat(32)}`)).toBe("UNVERIFIED");
+    // A copy's bytes changed, or gone.
+    await writeFile(path.join(directory, `${NEWER}.json`), '{"copy":"changed"}\n');
+    expect(await verify("")).toBe("UNVERIFIED");
+    await rm(path.join(directory, `${NEWER}.json`));
+    expect(await verify("")).toBe("UNVERIFIED");
+    // An empty inventory is no evidence.
+    await writeFile(path.join(directory, "copies"), "");
+    expect(await verify("")).toBe("UNVERIFIED");
   });
 
   it("stops on a copy it cannot read, keeping no part of it, and on a key that does not open the repository", async () => {
@@ -218,7 +341,8 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
       `anchors copy ${NEWER.slice(0, 12)} could not be read from the share; nothing of the restore was started.`,
     );
     const directory = "new/state/restored/restore-anchors";
-    expect(await installation.exists(`${directory}/${NEWER.slice(0, 12)}.json`)).toBe(false);
+    expect(await installation.exists(`${directory}/${NEWER}.json`)).toBe(false);
+    expect(await installation.exists(`${directory}/.${NEWER}.json.part`)).toBe(false);
     expect(await installation.exists(`${directory}/copies`)).toBe(false);
     result = await installation.run(
       [TARGET, RESTIC, "verify_restore_anchors || echo UNVERIFIED"].join("\n"),
@@ -232,17 +356,75 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
     expect(result.output).toContain("R′ does not open the anchors repository on the share.");
   });
 
-  it("reads none where the share holds no anchors repository: the check then stops", async () => {
-    const installation = await Installation.create();
-    const result = await installation.run(
-      [TARGET, RESTIC, "act_restore_anchors && verify_restore_anchors && echo NONE-READ"].join(
-        "\n",
-      ),
+  it("never reads a listing it cannot read whole, or a copy that is not tagged as one", async () => {
+    const whole = JSON.parse(LISTING) as Record<string, unknown>[];
+    for (const [listing, why] of [
+      ["[", "truncated"],
+      ['{"time":"2026-12-08T02:10:00Z","id":"' + NEWER + '"}', "not an array"],
+      [JSON.stringify([{ ...whole[0], tree: undefined }, whole[1]]), "a copy without its tree"],
+      [JSON.stringify([whole[0], { ...whole[1], tags: ["ekklesia-run=x"] }]), "an untagged copy"],
+      [JSON.stringify([whole[0], whole[0]]), "a copy listed twice"],
+    ] as const) {
+      const installation = await Installation.create();
+      await anchorsRepository(installation);
+      await writeFile(path.join(installation.work, "listing"), listing);
+      const result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
+      expect(result.code, why).toBe(1);
+      expect(result.output, why).toContain(
+        "the anchors repository's copies could not be read whole; nothing of the restore was started.",
+      );
+      expect(await installation.lines("restic-calls"), why).toHaveLength(1);
+      expect(await installation.exists("new/state/restored/restore-anchors/copies"), why).toBe(
+        false,
+      );
+    }
+  });
+
+  it("stops before any check without evidence: no anchors repository, no copy, or not the run's own", async () => {
+    // No anchors repository on the share.
+    let installation = await Installation.create();
+    let result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `the share holds no anchors repository for church-server, so run ${RUN}'s audit history cannot be checked against any anchor (ADR 0102 §15); nothing of the restore was started.`,
+    );
+    expect(await installation.exists("restic-calls")).toBe(false);
+    expect(await installation.exists("new/state/restored/restore-anchors/copies")).toBe(false);
+
+    // A repository that holds no copy yet.
+    installation = await Installation.create();
+    await anchorsRepository(installation);
+    await writeFile(path.join(installation.work, "listing"), "[]");
+    result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `the anchors repository holds no copy yet, so run ${RUN}'s audit history cannot be checked against any anchor (ADR 0102 §15); nothing of the restore was started.`,
+    );
+    expect(await installation.lines("restic-calls")).toHaveLength(1);
+    expect(await installation.exists("new/state/restored/restore-anchors/copies")).toBe(false);
+
+    // Copies, but not the one the run's manifest names; with it, the restore goes on.
+    const own = "e5".repeat(32);
+    installation = await Installation.create();
+    await anchorsRepository(installation);
+    result = await installation.run(
+      [TARGET, RESTIC, `restore_chosen[anchors-snapshot]=${own}`, "act_restore_anchors"].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `the anchors copy run ${RUN}'s manifest names (e5e5e5e5) is not in the anchors repository, so its audit history cannot be checked against the anchor taken with it (ADR 0102 §15); nothing of the restore was started.`,
+    );
+    expect(await installation.lines("restic-calls")).toHaveLength(1);
+    result = await installation.run(
+      [
+        TARGET,
+        RESTIC,
+        `restore_chosen[anchors-snapshot]=${OLDER}`,
+        "act_restore_anchors && verify_restore_anchors && echo OWN-READ",
+      ].join("\n"),
     );
     expect(result.code, result.output).toBe(0);
-    expect(result.output).toContain("0 copies in the anchors repository");
-    expect(await installation.read("new/state/restored/restore-anchors/copies")).toBe("");
-    expect(await installation.exists("restic-calls")).toBe(false);
+    expect(result.output).toContain("OWN-READ");
   });
 });
 
@@ -267,7 +449,8 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
     const directory = path.join(installation.work, "new/state/restored/restore-anchors");
     await mkdir(directory, { recursive: true });
     const copies = options.copies ?? [OLDER, NEWER];
-    await writeFile(path.join(directory, "copies"), copies.map((id) => `${id}\n`).join(""));
+    for (const id of copies) await writeFile(path.join(directory, `${id}.json`), copyContent(id));
+    await writeFile(path.join(directory, "copies"), inventory(copies));
     await writeFile(path.join(installation.work, "verify-output"), `${verifyOutput.join("\n")}\n`);
     await writeFile(path.join(installation.work, "verify-status"), `${verifyStatus}\n`);
     if (options.acknowledged !== undefined) {
@@ -288,7 +471,7 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
     return { installation, ...result };
   }
 
-  const verifyArguments = `run --rm --no-deps -T --volume __WORK__/new/state/restored/restore-anchors:${ANCHORS}:ro migrate node core/dist/cli/audit-verify.js --restore-check --anchors ${ANCHORS}/${OLDER.slice(0, 12)}.json ${ANCHORS}/${NEWER.slice(0, 12)}.json`;
+  const verifyArguments = `run --rm --no-deps -T --volume __WORK__/new/state/restored/restore-anchors:${ANCHORS}:ro migrate node core/dist/cli/audit-verify.js --restore-check --anchors ${ANCHORS}/${OLDER}.json ${ANCHORS}/${NEWER}.json`;
 
   it("proceeds on a verified history, against every copy, with nothing to acknowledge", async () => {
     const { installation, code, output } = await checked(
@@ -308,7 +491,10 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
       verifyArguments.replace("__WORK__", installation.work),
     ]);
     expect(await installation.read("new/state/restored/restore-check")).toMatch(
-      /^result=verified\nanchors=2\ngaps=0\nat=\S+\n$/u,
+      new RegExp(
+        `^result=verified\\nanchors=2\\ngaps=0\\nevidence=${digest(inventory([OLDER, NEWER]))}\\nat=\\S+\\n$`,
+        "u",
+      ),
     );
     expect(await installation.read("new/state/restored/logs/restore-check.log")).toContain(
       "Restore check: verified",
@@ -350,12 +536,15 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
     );
     expect(acknowledge?.trimEnd()).toMatch(
       new RegExp(
-        ` sh ekklesia-install restore of run ${RUN} 2 ${GAP_ONE} ${GAP_TWO} --anchors ${ANCHORS}/${OLDER.slice(0, 12)}\\.json ${ANCHORS}/${NEWER.slice(0, 12)}\\.json$`,
+        ` sh ekklesia-install restore of run ${RUN} 2 ${GAP_ONE} ${GAP_TWO} --anchors ${ANCHORS}/${OLDER}\\.json ${ANCHORS}/${NEWER}\\.json$`,
         "u",
       ),
     );
     expect(await installation.read("new/state/restored/restore-check")).toMatch(
-      /^result=expected-truncation\nanchors=2\ngaps=2\nat=\S+\n$/u,
+      new RegExp(
+        `^result=expected-truncation\\nanchors=2\\ngaps=2\\nevidence=${digest(inventory([OLDER, NEWER]))}\\nat=\\S+\\n$`,
+        "u",
+      ),
     );
   });
 
@@ -458,19 +647,64 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
     expect(code).toBe(1);
     expect(output).toContain("the check found the expected truncation, but named no restore gap");
 
-    const none = await checked(
-      [
-        "  Restore classification: STOP. The restore must not proceed, and stays isolated:",
-        "    No anchor was given: a restore is checked against the anchors kept off the server.",
-        "Restore check: stop",
-      ],
-      1,
-      { copies: [] },
-    );
+    // No inventory to check against: refused before any check runs.
+    const none = await checked(["Restore check: verified"], 0, { copies: [] });
     expect(none.code).toBe(1);
-    expect(await none.installation.lines("compose-calls")).toEqual([
-      `run --rm --no-deps -T --volume ${none.installation.work}/new/state/restored/restore-anchors:${ANCHORS}:ro migrate node core/dist/cli/audit-verify.js --restore-check`,
-    ]);
+    expect(none.output).toContain("do not match the record of what was read from the share");
+    expect(await none.installation.exists("compose-calls")).toBe(false);
+  });
+
+  it("relies on a saved check only while the evidence is what it checked: interrupted before startup, changed evidence stops the restore", async () => {
+    const { installation, code, output } = await checked(
+      [
+        "  Restore classification: VERIFIED. The anchors given agree with every link.",
+        "Restore check: verified",
+      ],
+      0,
+    );
+    expect(code, output).toBe(0);
+    const directory = path.join(installation.work, "new/state/restored/restore-anchors");
+    // The check done and its step recorded, as a run interrupted before its services leaves it; the
+    // services are never started below.
+    const RESUME = [
+      TARGET,
+      COMPOSE,
+      "write_record() { :; }; act_services() { echo SERVICES-STARTED; }",
+      "inputs_services() { echo services; }; verify_services() { :; }",
+      'mark_step restore-check "$(inputs_restore_check)"',
+      'step_number=16; step_total=19; restore_isolated() { run_step restore-check "the check" && run_step services "the services"; }',
+      "restore_isolated",
+    ].join("\n");
+    const calls = (await installation.lines("compose-calls")).length;
+
+    // A copy's bytes changed since the check.
+    await writeFile(path.join(directory, `${NEWER}.json`), '{"copy":"changed"}\n');
+    let result = await installation.run(RESUME);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("==> [17/19] restore-check: the check");
+    expect(result.output).toContain(
+      "do not match the record of what was read from the share; nothing of the restore was started.",
+    );
+    expect(result.output).not.toContain("SERVICES-STARTED");
+    await writeFile(path.join(directory, `${NEWER}.json`), copyContent(NEWER));
+
+    // The inventory shortened since the check: every copy left still matches, but not what it checked.
+    await writeFile(path.join(directory, "copies"), inventory([NEWER]));
+    result = await installation.run(RESUME);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `run ${RUN}'s check was made against other anchors evidence than instance restored now keeps`,
+    );
+    expect(result.output).not.toContain("SERVICES-STARTED");
+    expect(await installation.lines("compose-calls")).toHaveLength(calls);
+
+    // The evidence as checked: the check is verified again, never run again, and the services start.
+    await writeFile(path.join(directory, "copies"), inventory([OLDER, NEWER]));
+    result = await installation.run(RESUME);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("==> [17/19] restore-check: done, and verified again");
+    expect(result.output).toContain("SERVICES-STARTED");
+    expect(await installation.lines("compose-calls")).toHaveLength(calls);
   });
 });
 
@@ -483,8 +717,9 @@ describe("restore: started isolated, once the share is unmounted (§15 steps 7 t
       `restore_key_line() { restore_line_fingerprint=${FINGERPRINT}; }`,
       "restore_choose_run() { :; }; restore_read_anchors() { :; }",
       'restore_now() { echo "NOW ${restore_r} ${restore_r_prime} ${restore_k} ${restore_line_fingerprint:0:4}"; }',
-      "restore_cleanup() { echo CLEANUP; }",
-      'restore_unmount() { echo "UNMOUNT [${restore_r}${restore_r_prime}${restore_k}]"; [[ -z "${UNMOUNT_FAILS-}" ]]; }',
+      'restore_cleanup() { echo CLEANUP; [[ -z "${CLEANUP_FAILS-}" ]]; }',
+      // Only the mount this restore made, as at its end.
+      'restore_release() { echo "UNMOUNT [${restore_r}${restore_r_prime}${restore_k}]"; [[ -z "${UNMOUNT_FAILS-}" ]]; }',
       'restore_isolated() { echo "ISOLATED [${restore_r}${restore_r_prime}${restore_k}]"; }',
     ].join("\n");
     let result = await installation.run([TARGET, STUBS, "restore_mounted"].join("\n"));
@@ -502,6 +737,16 @@ describe("restore: started isolated, once the share is unmounted (§15 steps 7 t
     expect(result.output).toContain(
       "the backup share could not be unmounted, so nothing of the restore was started.",
     );
+    expect(result.output).not.toContain("ISOLATED");
+    // What it staged (the run's files, the storage identity) not all removed: nothing starts either.
+    result = await installation.run(
+      [TARGET, STUBS, "CLEANUP_FAILS=1", "restore_mounted"].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "what the restore staged could not all be removed (above), so nothing of the restore was started.",
+    );
+    expect(result.output).not.toContain("UNMOUNT");
     expect(result.output).not.toContain("ISOLATED");
   });
 
