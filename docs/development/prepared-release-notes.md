@@ -5,6 +5,25 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Planning an upgrade with the installer (ADR 0102 §5, slice S9-1)
+
+**For operators:** `ekklesia-install upgrade --plan --instance <name> [--to <version>]` is new. Run
+with the installed release's own installer, it says, in plain words, what upgrading the installation
+would do, and changes nothing of it: the release installed and the one it would go to (the newest,
+or the one `--to` names), verified by the installation's kept verifier exactly as an install verifies
+a release; whether the installation is ready (its install finished, backups set up, and the installed
+release's Doctor passing with the audit's and the event log's protections), with what to do about
+anything that is not; and the upgrade's steps, when the Dashboard is unavailable, and what a rollback
+would mean. The upgrade itself comes with a later release; `upgrade` without `--plan` says so.
+
+Every install run that goes through its steps now keeps the answers it was given, without the
+one-run answers, in `<ETC_ROOT>/<instance>/answers` (root's, mode 600), and which installer ran it,
+in `<ETC_ROOT>/<instance>/installed-with`. An upgrade uses those answers, so its `--answers` needs
+only what changes. An installation installed before this release has none until its next install run
+(deploy/README.md, "Upgrading with the installer").
+
+No migration, and no API, permission, or module contract changes.
+
 ## Removing an old host's backup keys (ADR 0102 §15, slice S12-3b)
 
 **For operators:** `ekklesia-install maintenance keys` is new. After a takeover, it removes the old
