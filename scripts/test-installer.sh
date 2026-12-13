@@ -437,9 +437,12 @@ network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this inst
 network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
 pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed, private, unnamed, for another path or without its token file"
+installer rollback 64 rollback --answers "${stage}/answers/d.env"
+expect_output "rollback" "'rollback' is not in this release"
 installer upgrade 64 upgrade --answers "${stage}/answers/d.env"
-expect_output "upgrade" "'upgrade' is not in this release"
-pass "a command from a later slice says it is not in this release"
+expect_output "upgrade" "upgrading is not in this release of the installer"
+expect_output "upgrade" "upgrade --plan says what an upgrade would do, and changes nothing."
+pass "a command from a later slice says it is not in this release, and upgrading points to its plan"
 
 for version in v2.23.3 2.23.3 1.29.2; do
   output="$(host stub-docker "compose-version=${version}" clock=unreadable -- install \
@@ -2832,8 +2835,8 @@ expect_output "another installer" "Run it with that installer: sudo ${stage}/rel
 ! grep -qF "Verifying release" <<<"$output" || fail "another installer contacted GitHub for an upgrade."
 at_release "$r0"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 || fail "an upgrade plan changed the installation."
-hrun sh -c '[ -z "$(find "$1" -maxdepth 1 -name ".$2.release.*")" ]' x "$etc_root" "$r" ||
-  fail "an upgrade plan left its working directory behind."
+hrun sh -c '[ -z "$(find "$1" -maxdepth 1 -name ".$2.release.*")" ] && [ ! -e "$1/.builder..lock" ]' x "$etc_root" "$r" ||
+  fail "an upgrade plan left its working directory behind, or judged a builder with no name."
 pass "an upgrade plan, from the installed release's own installer and its kept answers, verifies the target with the kept verifier, builds its image beside the one running and checks the modules and the migration plan with it, says what blocks it, refuses a newest release that does not verify and any other installer, and changes nothing"
 harness_checkout="${stage}/src"
 

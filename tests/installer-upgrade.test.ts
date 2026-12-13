@@ -93,7 +93,7 @@ const SETUP = [
   "}",
   'verify_backup_service() { contacted "backup service ${answers[BACKUP_SHARE]}"; return "$(cat "$WORK/backup-status" 2>/dev/null || echo 0)"; }',
   "add_ingress_overlay() { :; }; add_backup_overlay() { :; }",
-  'preflight() { source_revision="$(cat "$WORK/running-installer" 2>/dev/null || echo "$INSTALLED")"; }',
+  'preflight() { echo "$builder_name" >"$WORK/preflight-builder"; source_revision="$(cat "$WORK/running-installer" 2>/dev/null || echo "$INSTALLED")"; }',
   "release 0.9.0",
   "release 0.9.2",
   "release 0.9.11",
@@ -189,6 +189,8 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
     expect(await target.read(`images/${TAG}`)).toBe(`${INSTALLATION} release 0.9.11 ${commit}\n`);
     expect(await target.read("after")).toBe(await target.read("before"));
     expect(await leftovers(target)).toEqual([]);
+    // Preflight judged the installation's builder, not a builder with no name.
+    expect(await target.read("preflight-builder")).toBe("ekklesia-install\n");
   });
 
   it("verifies the target with the installation's kept verifier and trust state, never fresh ones", async () => {

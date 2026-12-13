@@ -15996,7 +15996,6 @@ upgrade_image() {
     docker image rm "$tag" >/dev/null 2>&1 ||
       die "the image ${tag}, which an earlier plan built of another release, could not be removed; nothing was built."
   fi
-  resolve_builder_answers
   build_composition_image "$release_work/target" "$tag" "$release_work/context" "$state_directory/logs/upgrade-image.log"
   upgrade_image_is_target ||
     die "the image built for release ${release_version} is not labelled as that release's; it is not used."
@@ -16116,6 +16115,8 @@ command_upgrade() {
     esac
   fi
   upgrade_release_answers
+  # Preflight judges the installation's own builder, the one the target's image is built in.
+  resolve_builder_answers
   preflight
   refuse_other_installer
   # Step 1: the target, found and verified by the installed release's own verifier.
