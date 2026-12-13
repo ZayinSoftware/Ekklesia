@@ -44,6 +44,11 @@
 > production, protected levels become usable from the cutover **and** encryption's activation, not the
 > cutover alone (§2).
 
+> **Update — see [ADR 0119](0119-church-configured-safeguarding-rules.md).** §6: the structural
+> rules a module enforces (two adults, guardians, membership-based access) are the church's
+> settings, starting at those defaults. Lowering one takes two people. The module still enforces the
+> rule in force, and the rest of §6 is unchanged.
+
 ## Context
 
 Roadmap §6 requires protection tiers (public, normal internal, sensitive, highly
