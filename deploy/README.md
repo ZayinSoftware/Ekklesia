@@ -1696,7 +1696,8 @@ and checks the clone's files state that version.
 **The new release's image,** built from that clone in the installation's builder, is tagged beside
 the running one, as `<the running image's tag>-upgrade`, and kept for the upgrade; its build log is
 `<STATE_ROOT>/<instance>/logs/upgrade-image.log`. A later plan of the same release and commit uses it
-again; one of another release is replaced. An image under that tag that this installation did not
+again; one of another release is replaced. Nothing else removes it: when you no longer mean to
+upgrade, `docker image rm` it. An image under that tag that this installation did not
 build stops the plan, and is neither used nor removed. With the new image, changing nothing, the plan
 checks every installed module as the new release validates modules, and makes the new release's
 migration plan for the database, read-only: a module it refuses, a migration that needs approval, or
