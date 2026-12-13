@@ -13322,13 +13322,20 @@ restore_storage_import() {
   shift
   credentials="$(restore_credentials_file)"
   objects="$(restore_staged objects)"
-  rm -f -- "$credentials"
+  # write_file stages the identity as <file>.next, then renames it: a copy an interrupted run left under
+  # either name is removed first, and both names again whatever becomes of this one (restore_cleanup
+  # removes both too, at the restore's end).
+  restore_storage_identity_remove
   {
     env_get "$etc_directory/env/ekklesia.env" S3_ACCESS_KEY
     env_get "$etc_directory/env/ekklesia.env" S3_SECRET_KEY
   } | write_file "$credentials" 400 1000:1000
-  # The image's user reads what it imports, mounted read-only.
-  chown -R 1000:1000 -- "$objects"
+  # The image's user reads what it imports, mounted read-only. Where the file was not written, nothing runs
+  # (Docker would make a directory of a missing file to mount).
+  if [[ ! -f "$credentials" || -L "$credentials" ]] || ! chown -R 1000:1000 -- "$objects"; then
+    restore_storage_identity_remove
+    return 1
+  fi
   for setting in S3_ENDPOINT S3_REGION S3_FORCE_PATH_STYLE S3_BUCKET_PREFIX; do
     value="$(ekklesia_setting "$setting")"
     [[ -z "$value" ]] || settings+=(--env "${setting}=${value}")
@@ -13340,9 +13347,12 @@ restore_storage_import() {
     --volume "$etc_directory/tls/ca.crt:/run/ekklesia/tls/ca.crt:ro" \
     --volume "${credentials}:/run/ekklesia/restore/credentials:ro" --volume "${objects}:/import:ro" \
     --entrypoint node "$image_tag" core/dist/cli/storage-import.js --from /import "$@" >"$log" 2>&1 || status=$?
-  rm -f -- "$credentials"
+  restore_storage_identity_remove
   return "$status"
 }
+
+# restore_storage_identity_remove: the identity's file, and the copy write_file staged before renaming it.
+restore_storage_identity_remove() { rm -f -- "$(restore_credentials_file)" "$(restore_credentials_file).next"; }
 
 act_restore_objects() {
   local status=0 log="$state_directory/logs/restore-objects.log"
@@ -13427,11 +13437,13 @@ restore_now() {
 }
 
 # restore_cleanup: what the restore staged, removed whatever ended it: the run's files, and the storage
-# identity's file the import read. Returns 1, naming each, when any could not be removed.
+# identity's file the import read, with the copy write_file stages before it renames one (an interrupted
+# write leaves it). Returns 1, naming each, when any could not be removed.
 restore_cleanup() {
   local path status=0
   # Each one tried, whatever became of the others; any left is named, and the restore fails.
-  for path in "$(restore_files_directory)" "$(restore_files_directory).log" "$(restore_credentials_file)"; do
+  for path in "$(restore_files_directory)" "$(restore_files_directory).log" "$(restore_credentials_file)" \
+    "$(restore_credentials_file).next"; do
     [[ -e "$path" || -L "$path" ]] || continue
     rm -rf -- "$path" 2>/dev/null || true
     if [[ -e "$path" || -L "$path" ]]; then

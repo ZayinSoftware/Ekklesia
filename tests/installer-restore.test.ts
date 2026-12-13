@@ -911,12 +911,13 @@ describe("restore --plan: the mount", () => {
   });
 
   it("removes what a restore staged, and unmounts, whatever stops it", async () => {
-    // Steps 1 to 6 (S8-2b) stage the run's files and the import's identity under the mount's parent;
-    // whether they end, fail or are interrupted, both are gone and the share is unmounted.
+    // Steps 1 to 6 (S8-2b) stage the run's files and the import's identity (and write_file's copy of it,
+    // which an interrupted write leaves) under the mount's parent; whether they end, fail or are
+    // interrupted, all are gone and the share is unmounted.
     const staging = [
       "restore_plan=0; restore_host_answers() { :; }",
       'restore_now() { mkdir -p "$(restore_files_directory)/backup/configuration"; printf \'x\\n\' >"$(restore_files_directory).log";',
-      "  printf 'key\\n' >\"$(restore_credentials_file)\"; echo staged; ENDING; }",
+      "  printf 'key\\n' >\"$(restore_credentials_file)\"; printf 'key\\n' >\"$(restore_credentials_file).next\"; echo staged; ENDING; }",
     ].join("\n");
     for (const [ending, code] of [
       [":", 0],
@@ -936,6 +937,10 @@ describe("restore --plan: the mount", () => {
       );
       expect(
         await host.installation.exists("state-root/.restore/restored.storage-credentials"),
+        ending,
+      ).toBe(false);
+      expect(
+        await host.installation.exists("state-root/.restore/restored.storage-credentials.next"),
         ending,
       ).toBe(false);
       await unmounted(host.installation);

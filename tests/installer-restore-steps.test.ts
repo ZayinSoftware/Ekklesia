@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -718,6 +718,61 @@ describe("restore: the database and the objects (§15 steps 1 to 4)", () => {
       "import",
       "check",
     ]);
+  });
+
+  it("leaves no copy of the identity when its file is interrupted, or fails, before it is renamed into place", async () => {
+    const installation = await Installation.create();
+    await withEnvironment(installation);
+    const credentials = "state-root/.restore/restored.storage-credentials";
+    // Killed between write_file's staged copy and its rename: the copy is what is left.
+    let result = await installation.run(
+      [
+        TARGET,
+        IMPORT,
+        "current_step=restore-objects",
+        "export EKKLESIA_INSTALL_FAULT=restore-objects:mid",
+        "act_restore_objects",
+      ].join("\n"),
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("fault injected at restore-objects:mid");
+    expect(await installation.exists(`${credentials}.next`)).toBe(true);
+    expect(await installation.exists(credentials)).toBe(false);
+    expect(await installation.read("docker-calls")).toBeUndefined();
+    // The restore's cleanup, at its end however it ends, removes the copy.
+    result = await installation.run([TARGET, "restore_cleanup && echo CLEANED"].join("\n"));
+    expect(result.output).toContain("CLEANED");
+    expect(await installation.exists(`${credentials}.next`)).toBe(false);
+    // The next import removes whatever is under either name before it writes the identity: never
+    // writing through what an earlier run left there.
+    await writeFile(path.join(installation.work, "elsewhere"), "untouched\n");
+    await symlink(
+      path.join(installation.work, "elsewhere"),
+      path.join(installation.work, `${credentials}.next`),
+    );
+    result = await installation.run(
+      [TARGET, IMPORT, "act_restore_objects && echo IMPORTED"].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("IMPORTED");
+    expect(await installation.read("elsewhere")).toBe("untouched\n");
+    expect(await installation.read("credentials-seen")).toBe(
+      `Storage-Access-77\n${STORAGE_SECRET}\n`,
+    );
+    expect(await installation.exists(credentials)).toBe(false);
+    expect(await installation.exists(`${credentials}.next`)).toBe(false);
+    // A rename that fails: nothing runs, and neither name is left.
+    await rm(path.join(installation.work, "docker-calls"));
+    result = await installation.run(
+      [TARGET, IMPORT, "mv() { return 1; }", "act_restore_objects"].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `run ${RUN}'s objects could not be imported into the new object storage`,
+    );
+    expect(await installation.read("docker-calls")).toBeUndefined();
+    expect(await installation.exists(credentials)).toBe(false);
+    expect(await installation.exists(`${credentials}.next`)).toBe(false);
   });
 
   it("removes the identity's file and records nothing when the import fails", async () => {

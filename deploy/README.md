@@ -1242,9 +1242,10 @@ isolation. The answers file adds this host's own names to the share's: `HOSTNAME
 - **Interrupted?** Run the same command again: it continues from the same run, in the same mode,
   verifying again every step it had finished. Its record is `<STATE_ROOT>/<instance>/restore`. An
   instance that was restored is never restored again; discard it first.
-- **What it staged** (the run's files, and the storage identity's file) is removed however the
-  restore ends; any that could not be removed is named, with the command that removes it, and the
-  restore fails.
+- **What it staged** (the run's files, and the storage identity's file, with the copy written
+  before it is renamed into place) is removed however the restore ends; any that could not be
+  removed is named, with the command that removes it, and the restore fails. A restore killed
+  outright leaves them until it is run again, which removes them.
 
 ```sh
 sudo deploy/ekklesia-install restore --mode proof --answers restore.env
