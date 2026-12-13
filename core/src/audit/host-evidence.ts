@@ -15,6 +15,7 @@ import {
   type SecurityAuditRetainedFile,
 } from "./checkpoint-file.js";
 import { isSecurityAuditSigningKeyError, loadSecurityAuditPublicKey } from "./signing-key.js";
+import { readSecurityAuditSuspectKeys, type SecurityAuditSuspectKeysRead } from "./suspect-keys.js";
 
 /**
  * The evidence a host holds outside the database (ADR 0080 §6), as Doctor and `pnpm audit:verify`
@@ -24,6 +25,8 @@ import { isSecurityAuditSigningKeyError, loadSecurityAuditPublicKey } from "./si
  *   and every file the worker retained, are anchors **on this server only**.
  * - `EKKLESIA_AUDIT_PUBLIC_KEY_FILE`: the signing key's public half, created beside the private key.
  *   It is trusted because it came from the host, never from the database.
+ * - The audit directory's `suspect-keys.json`: the keys recorded as suspected exposed, applied to
+ *   every verification here (slice S12-2).
  *
  * Both come from `loadHostConfiguration` (`HostAuditEvidenceInput`); this module reads no environment.
  * The private key (`EKKLESIA_AUDIT_SIGNING_KEY_FILE`) is read only by the audit worker, never here.
@@ -55,6 +58,9 @@ export interface SecurityAuditHostEvidence {
   /** Classifications recorded on this host when acknowledgements were made (ADR 0102 §15): what
    * tells Doctor an acknowledgement was checked, and what it found. */
   readonly classifications: SecurityAuditGapClassificationsRead;
+  /** The suspect-key marker (`suspect-keys.json`, slice S12-2): which signing keys are suspected
+   * exposed, and their checkpoints that evidence from before then held. */
+  readonly suspectKeys: SecurityAuditSuspectKeysRead;
 }
 
 function configuredPath(value: string | undefined): string | undefined {
@@ -115,6 +121,7 @@ export async function readSecurityAuditHostEvidence(input: {
         truncated: false,
         unavailable: false,
       },
+      suspectKeys: Object.freeze({ status: "not-configured" }),
     });
   }
   const file = await readSecurityAuditAnchorFile(join(directory, SECURITY_AUDIT_CHECKPOINT_FILE));
@@ -145,6 +152,7 @@ export async function readSecurityAuditHostEvidence(input: {
     trustedKeys: Object.freeze(trustedKeys),
     acknowledged: await readSecurityAuditGapAcknowledgements(directory),
     classifications: await readSecurityAuditGapClassifications(directory),
+    suspectKeys: await readSecurityAuditSuspectKeys(directory),
   });
 }
 

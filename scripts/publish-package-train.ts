@@ -1074,9 +1074,13 @@ export async function stagePackageTrain(options: StageOptions): Promise<StagingE
           );
         }
         if (error.failure.code === "E409") {
+          // Named in restage, the submission npm still holds is this release's own: it was never
+          // rejected, so it may still be approved, and nothing is staged beside it.
           throw new PublicationError(
             "STAGE_CONFLICT",
-            `npm already holds a staged submission of ${name}@${version} that this release did not record. Inspect it (npm stage list), reject it, and run again naming ${name} in restage.`,
+            restage.has(name)
+              ? `npm still holds this release's submission of ${name}@${version} (${before?.stageId ?? "no stage ID recorded"}): only a rejected submission is staged again. Reject it on npm first, or run again without ${name} in restage to wait for its approval.`
+              : `npm already holds a staged submission of ${name}@${version} that this release did not record. Inspect it (npm stage list), reject it, and run again: a package the evidence does not record as staged is staged without naming it in restage.`,
           );
         }
         throw new PublicationError(
@@ -1574,6 +1578,16 @@ With --auth token, the stage-only token is read from ${STAGE_TOKEN_VARIABLE}, ne
 type ParsedValues = Partial<Record<(typeof VALUE_OPTIONS)[keyof typeof VALUE_OPTIONS], string>>;
 type ParsedFlags = Partial<Record<(typeof FLAG_OPTIONS)[keyof typeof FLAG_OPTIONS], true>>;
 
+/** The packages `--restage` names: comma-separated, as the release workflow's `restage` input is
+ * typed, so spaces around a name are ignored and an empty entry names nothing. Each name is then
+ * checked against the train and the earlier evidence by `stagePackageTrain`. */
+export function restageNames(value: string): string[] {
+  return value
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+}
+
 export function parsePublishArguments(argv: readonly string[]): {
   phase: Phase;
   values: ParsedValues;
@@ -1702,9 +1716,7 @@ async function main(argv: readonly string[]): Promise<number> {
           ...(values.base === undefined ? {} : { base: values.base }),
           ...(values.npmCli === undefined ? {} : { npmCli: values.npmCli }),
           ...(values.stagingTag === undefined ? {} : { stagingTag: values.stagingTag }),
-          ...(values.restage === undefined
-            ? {}
-            : { restage: values.restage.split(",").filter((name) => name !== "") }),
+          ...(values.restage === undefined ? {} : { restage: restageNames(values.restage) }),
           ...(values.evidence === undefined
             ? {}
             : { evidence: await readEvidence(values.evidenceSha256) }),

@@ -60,7 +60,8 @@ export type ModuleReleaseVerifier = (
   release: ReleaseObject,
 ) => Promise<ModuleReleaseVerification>;
 
-/** Until the pinned verifier is wired in (R3b), no GitHub release of a module can be verified. */
+/** A caller that names no verifier verifies nothing: every GitHub release of a module stops the
+ * gate. The release workflow passes the pinned verifier (`scripts/release-module-verifier.ts`). */
 export const noVerifier: ModuleReleaseVerifier = async () => ({
   reason: "no verifier for module release authorizations is configured yet",
   verified: false,

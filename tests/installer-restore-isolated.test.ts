@@ -132,6 +132,7 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
   const LISTING = JSON.stringify([
     {
       time: "2026-12-08T02:10:00.5Z",
+      tree: "c3".repeat(32),
       paths: ["/audit"],
       hostname: "church-server",
       tags: ["ekklesia-anchor"],
@@ -140,6 +141,7 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
     },
     {
       time: "2026-12-08T01:05:00.25Z",
+      tree: "d4".repeat(32),
       paths: ["/audit"],
       hostname: "church-server",
       tags: ["ekklesia-anchor"],
@@ -154,6 +156,9 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
     '  dump) [[ "$2" != "${FAILING-}" ]] || { printf "partial"; return 1; }; printf "{\\"copy\\":\\"%s\\"}\\n" "$2" ;;',
     "  esac",
     "}",
+    // backup-runs.mjs itself, as restore_runs runs it in the pinned Node image (whose command line
+    // installer-restore.test.ts checks): the listing read whole, or refused.
+    `restore_runs() { printf "%s\\n" "$*" >>"$WORK/runs-calls"; node ${JSON.stringify(path.join(repositoryRoot, "deploy/scripts/backup-runs.mjs"))} "$@"; }`,
   ].join("\n");
 
   async function anchorsRepository(installation: Installation): Promise<void> {
@@ -186,6 +191,7 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
       `${R_PRIME} church-server-anchors dump ${OLDER} /audit/checkpoints.json`,
       `${R_PRIME} church-server-anchors dump ${NEWER} /audit/checkpoints.json`,
     ]);
+    expect(await installation.lines("runs-calls")).toEqual(["anchors church-server"]);
     const directory = "new/state/restored/restore-anchors";
     expect(await installation.lines(`${directory}/copies`)).toEqual([OLDER, NEWER]);
     expect(await installation.read(`${directory}/${OLDER.slice(0, 12)}.json`)).toBe(
@@ -222,6 +228,30 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
     );
     expect(result.code).toBe(1);
     expect(result.output).toContain("R′ does not open the anchors repository on the share.");
+  });
+
+  it("never reads a listing it cannot read whole, or a copy that is not tagged as one", async () => {
+    const whole = JSON.parse(LISTING) as Record<string, unknown>[];
+    for (const [listing, why] of [
+      ["[", "truncated"],
+      ['{"time":"2026-12-08T02:10:00Z","id":"' + NEWER + '"}', "not an array"],
+      [JSON.stringify([{ ...whole[0], tree: undefined }, whole[1]]), "a copy without its tree"],
+      [JSON.stringify([whole[0], { ...whole[1], tags: ["ekklesia-run=x"] }]), "an untagged copy"],
+      [JSON.stringify([whole[0], whole[0]]), "a copy listed twice"],
+    ] as const) {
+      const installation = await Installation.create();
+      await anchorsRepository(installation);
+      await writeFile(path.join(installation.work, "listing"), listing);
+      const result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
+      expect(result.code, why).toBe(1);
+      expect(result.output, why).toContain(
+        "the anchors repository's copies could not be read whole; nothing of the restore was started.",
+      );
+      expect(await installation.lines("restic-calls"), why).toHaveLength(1);
+      expect(await installation.exists("new/state/restored/restore-anchors/copies"), why).toBe(
+        false,
+      );
+    }
   });
 
   it("reads none where the share holds no anchors repository: the check then stops", async () => {
@@ -474,8 +504,9 @@ describe("restore: started isolated, once the share is unmounted (§15 steps 7 t
       'restore_key() { restore_key_value="KEY-$1"; }',
       "restore_choose_run() { :; }; restore_read_anchors() { :; }",
       'restore_now() { echo "NOW ${restore_r} ${restore_r_prime}"; }',
-      "restore_cleanup() { echo CLEANUP; }",
-      'restore_unmount() { echo "UNMOUNT [${restore_r}${restore_r_prime}]"; [[ -z "${UNMOUNT_FAILS-}" ]]; }',
+      'restore_cleanup() { echo CLEANUP; [[ -z "${CLEANUP_FAILS-}" ]]; }',
+      // Only the mount this restore made, as at its end.
+      'restore_release() { echo "UNMOUNT [${restore_r}${restore_r_prime}]"; [[ -z "${UNMOUNT_FAILS-}" ]]; }',
       'restore_isolated() { echo "ISOLATED [${restore_r}${restore_r_prime}]"; }',
     ].join("\n");
     let result = await installation.run([TARGET, STUBS, "restore_mounted"].join("\n"));
@@ -493,6 +524,16 @@ describe("restore: started isolated, once the share is unmounted (§15 steps 7 t
     expect(result.output).toContain(
       "the backup share could not be unmounted, so nothing of the restore was started.",
     );
+    expect(result.output).not.toContain("ISOLATED");
+    // What it staged (the run's files, the storage identity) not all removed: nothing starts either.
+    result = await installation.run(
+      [TARGET, STUBS, "CLEANUP_FAILS=1", "restore_mounted"].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "what the restore staged could not all be removed (above), so nothing of the restore was started.",
+    );
+    expect(result.output).not.toContain("UNMOUNT");
     expect(result.output).not.toContain("ISOLATED");
   });
 

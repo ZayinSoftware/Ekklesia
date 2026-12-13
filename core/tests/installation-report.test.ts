@@ -99,6 +99,59 @@ describe("the installation report's format", () => {
     expect(reading).toEqual({ kind: "read", report: { version: 1 } });
   });
 
+  it("reads every section side by side, in the order the installer writes them", () => {
+    // deploy/ekklesia-install's report_content: storage encryption, backups, certificates, and the
+    // remote proxy's last. Each section's own rules are proved beside its Doctor check.
+    const certificates = {
+      inspectedAt: DETECTED_AT,
+      authority: {
+        state: "valid",
+        notBefore: "2026-12-01T00:00:00Z",
+        notAfter: "2036-11-29T00:00:00Z",
+        rotation: "none",
+      },
+      servers: [
+        {
+          id: "postgres",
+          state: "valid",
+          notBefore: DETECTED_AT,
+          notAfter: "2029-03-09T03:00:00Z",
+        },
+        {
+          id: "object-storage",
+          state: "valid",
+          notBefore: DETECTED_AT,
+          notAfter: "2029-03-09T03:00:00Z",
+        },
+      ],
+    };
+    const remoteProxy = {
+      verification: "unverified",
+      listener: "closed",
+      hold: null,
+      checkedAt: DETECTED_AT,
+      verifiedAt: null,
+    };
+    const reading = parseInstallationReport({
+      ...report(),
+      backups: { destination: "not-configured" },
+      certificates,
+      remoteProxy,
+    });
+    expect(reading.kind).toBe("read");
+    const read = (reading as Extract<InstallationReportReading, { kind: "read" }>).report;
+    expect(Object.keys(read)).toEqual([
+      "version",
+      "storageEncryption",
+      "backups",
+      "remoteProxy",
+      "certificates",
+    ]);
+    expect(read.backups).toEqual({ destination: "not-configured" });
+    expect(read.certificates).toEqual(certificates);
+    expect(read.remoteProxy).toEqual(remoteProxy);
+  });
+
   it("refuses another file, and a version it does not read", () => {
     expect(unreadable(parseInstallationReport([])).problem).toBe("wrong-format");
     expect(unreadable(parseInstallationReport({ version: 1 })).problem).toBe("wrong-format");
