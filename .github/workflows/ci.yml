@@ -11,10 +11,11 @@ name: CI
 # merge queue asks for checks on the commit it would put on `main` — current `main`, the pull requests
 # ahead in the queue, and this one (ADR 0110) — and merges only when every required check passes
 # there, so the queue's run is the run on the resulting commit that ADR 0106 rule 5 requires. One
-# thing decides by event, in `commit-under-test` only: a merge group whose commit has exactly the
-# files a pull request run of this workflow already passed on reuses that run (ADR 0120), and
-# otherwise runs exactly what a pull request runs. `push` to `main` always runs everything, for the
-# release's evidence, which counts main's own push run (ADR 0108 §3).
+# thing decides by event, in `queue-reuse` only: whether a merge group's commit has exactly the files
+# a pull request run of this workflow already passed on, as GitHub's own records show it (ADR 0120).
+# For now it only reports what it would reuse, and every job runs exactly what a pull request runs.
+# `push` to `main` always runs everything, for the release's evidence, which counts main's own push
+# run (ADR 0108 §3).
 on:
   pull_request:
   merge_group:
@@ -33,23 +34,23 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Every job but `commit-under-test` starts once it has finished, seconds after the run starts,
-# `verify` among them, each on a GitHub-hosted runner of its own: a fresh virtual machine with its own
-# CPUs, memory and Docker daemon, so no job slows another. `verify` used to run first and alone
-# (issue #180 of the previous tracker): there, every job shared one self-hosted machine, and while
+# Every job but `queue-reuse` starts once it has finished, seconds after the run starts, `verify`
+# among them, each on a GitHub-hosted runner of its own: a fresh virtual machine with its own CPUs,
+# memory and Docker daemon, so no job slows another. `verify` used to run first and alone (issue
+# #180 of the previous tracker): there, every job shared one self-hosted machine, and while
 # `verify`'s timing-sensitive unit suites ran beside the image builds and browser smokes its CPUs
 # saturated and correct tests timed out at random. Hosted runners share nothing, and waiting for
 # `verify` added its 7 to 12 minutes to every run, about a fifth of it. A run whose `verify` fails
 # still cannot merge; its other jobs finish, or are cancelled by a newer push.
 #
-# The only `needs:` are genuine: every job takes `commit-under-test`'s verdict, `package-publication`
+# The only `needs:` are genuine: every job takes `queue-reuse`'s verdict, `package-publication`
 # downloads `package-release`'s artifact, and `installer` judges the `installer-part` jobs. GitHub
 # runs a limited number of an account's jobs at once (20 on its Free plan) and a run starts fifteen
-# after `commit-under-test`, so beside another run some wait for a runner; the longest are listed
-# first. Every job reports its own result. Twelve are required checks: every job but
-# `commit-under-test` and the `installer-part` jobs, with the split smoke's two halves counted
-# individually, so neither needs an aggregate to block a merge, and `installer` standing for the
-# installer suite's parts, so the ruleset names one check however many parts the suite runs in.
+# after `queue-reuse`, so beside another run some wait for a runner; the longest are listed first.
+# Every job reports its own result. Twelve are required checks: every job but `queue-reuse` and the
+# `installer-part` jobs, with the split smoke's two halves counted individually, so neither needs an
+# aggregate to block a merge, and `installer` standing for the installer suite's parts, so the
+# ruleset names one check however many parts the suite runs in.
 #
 # Every job that uses Docker first points the runner's daemon at a Docker Hub mirror
 # (scripts/ci-docker-hub-mirror.sh, #117): Docker Hub limits anonymous pulls per source address, and
@@ -57,34 +58,36 @@ concurrency:
 # and the daemon falls back to Docker Hub when the mirror doesn't have an image.
 
 jobs:
-  # Every run states the commit it checks out, `GITHUB_SHA`: for a pull request that is GitHub's test
-  # merge, not the pull request's head, so the head alone cannot say what was tested. In a merge
-  # queue's run it then decides whether that run's commit has exactly the files a pull request run of
-  # this workflow already passed every job on (scripts/ci-already-passed.ts, ADR 0120). If so, every
-  # other job reports success without running again, naming that run; if not, or if anything cannot
-  # be read, every job runs in full. It never fails a run: a failure here only means everything runs.
+  # In a merge queue's run, decides whether its commit has exactly the files a pull request run of
+  # this workflow already passed every job on (scripts/ci-already-passed.ts, ADR 0120). It trusts only
+  # what GitHub itself records — the queue's commit, the pull request and its retargets, the times its
+  # head was pushed, main's history, and the run's jobs — never anything a run says about itself. In
+  # a pull request or push run it does nothing.
+  #
+  # `QUEUE_REUSE` says what the verdict does. `report`, for now: every job runs in full, and the run
+  # notes which passing run it would have reused, so that the verdict can be compared with real queue
+  # runs before it saves any (ADR 0120 §5). `reuse` would let every other job report success without
+  # running again, naming that run. Whatever the setting, a decision that fails, or anything it cannot
+  # read, runs everything: this job never fails a run.
   #
   # Every other job runs after it, and while the run is not cancelled, whether it passed or not
-  # (`!cancelled()`): a job that waited on a failed `commit-under-test` would be skipped, and a skipped
+  # (`!cancelled()`): a job that waited on a failed `queue-reuse` would be skipped, and a skipped
   # required check counts as passing. A run cancelled before its jobs start leaves them skipped too;
   # `installer` then fails, because its parts did not pass, so such a run never satisfies `main`.
-  commit-under-test:
+  queue-reuse:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # Only what the decision reads: the runs, their jobs' notices, commits, and main's rules.
+    # Only what the decision reads: the runs and their jobs, commits and main's history, the pull
+    # request and its events, and main's rules.
     permissions:
       contents: read
       actions: read
-      checks: read
+      pull-requests: read
     outputs:
       # `true` only from a decision step that ran and passed: a skipped or failed step runs everything.
-      already_passed: ${{ steps.decide.outcome == 'success' && steps.decide.outputs.already_passed == 'true' }}
+      reuse: ${{ steps.decide.outcome == 'success' && steps.decide.outputs.reuse == 'true' }}
       evidence: ${{ steps.decide.outputs.evidence }}
     steps:
-      # The notice a later queue run reads back, its message the commit and nothing else.
-      - name: State the commit this run tests
-        run: echo "::notice title=Commit under test::${GITHUB_SHA}"
-
       - name: Check out the decision
         if: github.event_name == 'merge_group'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -107,23 +110,24 @@ jobs:
         if: github.event_name == 'merge_group'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          QUEUE_REUSE: report
         run: node scripts/ci-already-passed.ts
 
   verify:
-    needs: commit-under-test
+    needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # `actions/checkout` defaults to leaving the job token in `.git/config`, where any later
@@ -132,23 +136,23 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
 
       - name: Activate pinned pnpm
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: |
           corepack enable
           corepack prepare pnpm@11.12.0 --activate
 
       - name: Install dependencies
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Verify repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: pnpm ci:verify
 
   # The split topology (ADR 0045) installs a test-only module into module storage, removes it, restores it
@@ -158,7 +162,7 @@ jobs:
   # re-enabling the module, then removing and reinstalling it. Together they are the steps one run of
   # `bash scripts/smoke-deploy.sh` does. It is a long job, so it is listed early.
   deploy-smoke-split:
-    needs: commit-under-test
+    needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -176,30 +180,30 @@ jobs:
       EKKLESIA_SMOKE_SCENARIO: ${{ matrix.scenario }}
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
       # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
       - name: Pull Docker Hub images through a mirror
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-docker-hub-mirror.sh
 
       - name: Smoke-test the reference deployment (split, ${{ matrix.scenario }})
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/smoke-deploy.sh
 
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
-        if: always() && needs.commit-under-test.outputs.already_passed != 'true'
+        if: always() && needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-sweep.sh --job
 
   # The installer, deploy/ekklesia-install (ADR 0102 slice S1), on this runner's Docker: refusals,
@@ -212,7 +216,7 @@ jobs:
   # long CI took, so it runs as five parts at once, each on its own runner, each making every
   # instance it uses. `installer`, below, is the required check that stands for all of them.
   installer-part:
-    needs: commit-under-test
+    needs: queue-reuse
     if: ${{ !cancelled() }}
     name: installer-part (${{ matrix.part }})
     runs-on: ubuntu-24.04
@@ -244,28 +248,28 @@ jobs:
       DOCKER_BUILDKIT: "1"
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
       # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
       - name: Pull Docker Hub images through a mirror
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-docker-hub-mirror.sh
 
       # The installer refuses to build with less than 8 GiB free in Docker's storage. Hosted runners
       # have had far more; on one with less than 20 GiB free, preinstalled toolchains this job never
       # uses are removed first, which changes nothing the suite proves.
       - name: Free disk space on the hosted runner, if it is short
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: |
           df -h / | tail -n 1
           if (($(df --output=avail -k / | tail -n 1) < 20 * 1024 * 1024)); then
@@ -276,12 +280,12 @@ jobs:
           fi
 
       - name: Install, interrupt, re-run, and discard disposable instances with the installer (${{ matrix.part }})
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/test-installer.sh
 
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
-        if: always() && needs.commit-under-test.outputs.already_passed != 'true'
+        if: always() && needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-sweep.sh --job
 
   # The installer suite's required check: it passes only when every part has. `always()`, not
@@ -307,7 +311,7 @@ jobs:
   # never a real credential: the accounts, repository, App, registry, and tokens are created and
   # discarded inside the job.
   release-automation:
-    needs: commit-under-test
+    needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -316,50 +320,50 @@ jobs:
       EKKLESIA_CI_JOB_KEY: release-automation
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
       # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
       - name: Pull Docker Hub images through a mirror
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-docker-hub-mirror.sh
 
       - name: Set up Node.js
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
 
       - name: Activate pinned pnpm
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: |
           corepack enable
           corepack prepare pnpm@11.12.0 --activate
 
       - name: Install dependencies
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Prove the release automation against a fake GitHub and npm
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/test-release-automation.sh
 
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
-        if: always() && needs.commit-under-test.outputs.already_passed != 'true'
+        if: always() && needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-sweep.sh --job
 
   migration-smoke:
-    needs: commit-under-test
+    needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     # Serially, the live suite alone took 13–14 minutes on this runner, and 15 left no room (issue
@@ -370,14 +374,14 @@ jobs:
       EKKLESIA_CI_JOB_KEY: migration-smoke
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # `actions/checkout` defaults to leaving the job token in `.git/config`, where any later
@@ -387,43 +391,43 @@ jobs:
 
       # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
       - name: Pull Docker Hub images through a mirror
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-docker-hub-mirror.sh
 
       - name: Set up Node.js
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
 
       - name: Activate pinned pnpm
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: |
           corepack enable
           corepack prepare pnpm@11.12.0 --activate
 
       - name: Install dependencies
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: pnpm install --frozen-lockfile
 
       # The suite runs on parallel workers, each with its own disposable PostgreSQL (issue #298).
       # Their lifecycle is proven first, against real Docker, with disposable fixture suites:
       # isolation, failure, startup failure, cancellation, single-worker and targeted runs, cleanup.
       - name: Prove the integration workers' lifecycle against real Docker
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/test-integration-workers.sh
 
       - name: Exercise transactional migrations against PostgreSQL
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: pnpm test:migrations:integration
 
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
-        if: always() && needs.commit-under-test.outputs.already_passed != 'true'
+        if: always() && needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-sweep.sh --job
 
   package-release:
-    needs: commit-under-test
+    needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -434,14 +438,14 @@ jobs:
       manifest_sha256: ${{ steps.release.outputs.manifest_sha256 }}
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # `actions/checkout` defaults to leaving the job token in `.git/config`, where any later
@@ -450,19 +454,19 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
 
       - name: Activate pinned pnpm
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: |
           corepack enable
           corepack prepare pnpm@11.12.0 --activate
 
       - name: Install dependencies
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: pnpm install --frozen-lockfile
 
       # ADR 0053's package release gate: build the public package train from this commit, build it
@@ -471,11 +475,11 @@ jobs:
       # packages, and verifies. Nothing is published and no credential exists here. A future publish
       # job must depend on this job and publish only the artifacts it proved.
       - name: Build, reproduce, and consume the public package train
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: pnpm test:package-release --keep package-train
 
       - name: Describe the proven release train
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         id: release
         run: |
           release="$(find package-train -mindepth 1 -maxdepth 1 -type d)"
@@ -491,7 +495,7 @@ jobs:
       # not start with a dot: the artifact actions leave hidden files out. A consumer checks the files,
       # not the wrapper.
       - name: Hand the release train on
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package-train
@@ -504,7 +508,7 @@ jobs:
   # (scripts/test-package-publication.sh). Never the real registry, and no credential: the
   # disposable registry's accounts and tokens are created and discarded inside the job.
   package-publication:
-    needs: [commit-under-test, package-release]
+    needs: [queue-reuse, package-release]
     if: ${{ !cancelled() && needs.package-release.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -513,48 +517,48 @@ jobs:
       EKKLESIA_CI_JOB_KEY: package-publication
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
       # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
       - name: Pull Docker Hub images through a mirror
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-docker-hub-mirror.sh
 
       - name: Set up Node.js
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
 
       - name: Activate pinned pnpm
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: |
           corepack enable
           corepack prepare pnpm@11.12.0 --activate
 
       - name: Install dependencies
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Receive the release train the gate proved
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package-train
           path: package-train/
 
       - name: Check it is exactly that train
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         env:
           EXPECTED_MANIFEST_SHA256: ${{ needs.package-release.outputs.manifest_sha256 }}
         run: |
@@ -570,20 +574,20 @@ jobs:
       # published integrity, against the staging shim and a disposable, offline Verdaccio. No
       # credential, and never the real registry.
       - name: Stage, approve, verify and promote it with the real npm against a disposable registry
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/test-package-publication.sh --release "$(find package-train -mindepth 1 -maxdepth 1 -type d)"
 
       - name: Stage, approve and move dist-tags with the real npm against a disposable registry
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/test-npm-staging.sh
 
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
-        if: always() && needs.commit-under-test.outputs.already_passed != 'true'
+        if: always() && needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-sweep.sh --job
 
   deploy-smoke:
-    needs: commit-under-test
+    needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -601,14 +605,14 @@ jobs:
       EKKLESIA_SMOKE_TOPOLOGY: ${{ matrix.topology }}
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # `actions/checkout` defaults to leaving the job token in `.git/config`, where any later
@@ -618,7 +622,7 @@ jobs:
 
       # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
       - name: Pull Docker Hub images through a mirror
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-docker-hub-mirror.sh
 
       # The reference deployment end to end (ADR 0044): the generic platform image, base + proxy with
@@ -627,7 +631,7 @@ jobs:
       # database TLS through the proxy. Every secret is generated for this run and discarded with
       # it; nothing is pushed, published, or logged in to.
       - name: Smoke-test the reference deployment (${{ matrix.topology }})
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/smoke-deploy.sh
 
       # The upgrade path (Stage 2 implementation plan, task 1), in this job rather than a new one: the
@@ -637,18 +641,18 @@ jobs:
       # with this commit's image, and proves sign-in, live sessions, grants, the owner's Settings,
       # Signage, and the paired display through the proxy. Its fixture's credentials are test-only.
       - name: Smoke-test the upgrade from 0.2.8 (${{ matrix.topology }})
-        if: matrix.topology == 'same-origin' && needs.commit-under-test.outputs.already_passed != 'true'
+        if: matrix.topology == 'same-origin' && needs.queue-reuse.outputs.reuse != 'true'
         env:
           EKKLESIA_SMOKE_SCENARIO: upgrade
         run: bash scripts/smoke-deploy.sh
 
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
-        if: always() && needs.commit-under-test.outputs.already_passed != 'true'
+        if: always() && needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-sweep.sh --job
 
   infrastructure-smoke:
-    needs: commit-under-test
+    needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -657,14 +661,14 @@ jobs:
       EKKLESIA_CI_JOB_KEY: infrastructure-smoke
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # `actions/checkout` defaults to leaving the job token in `.git/config`, where any later
@@ -674,31 +678,31 @@ jobs:
 
       # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
       - name: Pull Docker Hub images through a mirror
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-docker-hub-mirror.sh
 
       - name: Prove the sweep removes exactly what it should, against real Docker resources
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/test-ci-sweep.sh
 
       - name: Exercise PostgreSQL and S3 infrastructure
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/smoke-infrastructure.sh
 
       # A fresh volume's first start held at the moment its database does not exist yet: neither
       # Compose file's health check may call it ready, and the restore wait must not accept it
       # (issue #177). Real PostgreSQL, no timing luck.
       - name: Prove PostgreSQL readiness waits for the real server and database
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/test-postgres-readiness.sh
 
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
-        if: always() && needs.commit-under-test.outputs.already_passed != 'true'
+        if: always() && needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-sweep.sh --job
 
   image-build:
-    needs: commit-under-test
+    needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -710,14 +714,14 @@ jobs:
       DOCKER_BUILDKIT: "1"
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # `actions/checkout` defaults to leaving the job token in `.git/config`, where any later
@@ -727,7 +731,7 @@ jobs:
 
       # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
       - name: Pull Docker Hub images through a mirror
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-docker-hub-mirror.sh
 
       # The one generic platform image (ADR 0044, ADR 0048), proved rather than assumed: it contains no
@@ -737,12 +741,12 @@ jobs:
       # anywhere but this runner's local image store. Tagged per run and attempt, and labeled like
       # every CI stack, so this job's final step removes the images even if a build is killed.
       - name: Build the generic platform image and prove it holds no modules
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/check-image.sh
 
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
-        if: always() && needs.commit-under-test.outputs.already_passed != 'true'
+        if: always() && needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-sweep.sh --job
 
   # The storage-encryption check (ADR 0102 §16, slice S10a), proved on a real kernel: real dm-crypt,
@@ -761,39 +765,39 @@ jobs:
   # made it 9 to 10 minutes long (#208), and the restore adds a few more, so its limit is thirty: a
   # slow runner takes half as long again.
   storage-encryption:
-    needs: commit-under-test
+    needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Reuse the pull request run that passed on exactly these files
-        if: needs.commit-under-test.outputs.already_passed == 'true'
+        if: needs.queue-reuse.outputs.reuse == 'true'
         env:
-          EVIDENCE: ${{ needs.commit-under-test.outputs.evidence }}
+          EVIDENCE: ${{ needs.queue-reuse.outputs.evidence }}
         run: |
           echo "Not run again (ADR 0120): ${EVIDENCE} passed every job on exactly these files."
 
       - name: Check out repository
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
       # Before anything touches Docker: pulls ask a Docker Hub mirror first (#117).
       - name: Pull Docker Hub images through a mirror
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-docker-hub-mirror.sh
 
       - name: Install the tools that build the test storage
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs cifs-utils
 
       - name: Judge real encrypted, plain, layered and memory storage, swap, and Docker's storage
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: sudo bash scripts/test-storage-encryption-host.sh
 
       - name: Mount a real SMB 3 backup share only with encryption required, and read it back
-        if: needs.commit-under-test.outputs.already_passed != 'true'
+        if: needs.queue-reuse.outputs.reuse != 'true'
         run: sudo bash scripts/test-backup-share-host.sh

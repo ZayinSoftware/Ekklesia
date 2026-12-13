@@ -91,8 +91,8 @@ describe("the CI check names branch protection requires", () => {
 
   it("lists the long smoke jobs right after verify, ahead of the short jobs that would take their runner slots", async () => {
     const order = Object.keys(await workflow());
-    // `commit-under-test` runs alone first, and every other job waits for it (ADR 0120).
-    expect(order.slice(0, 3)).toEqual(["commit-under-test", "verify", "deploy-smoke-split"]);
+    // `queue-reuse` runs alone first, and every other job waits for it (ADR 0120).
+    expect(order.slice(0, 3)).toEqual(["queue-reuse", "verify", "deploy-smoke-split"]);
   });
 });
 
@@ -188,13 +188,12 @@ describe("the merge queue gets every check branch protection requires", () => {
     );
     expect(conditions.length).toBeGreaterThan(0);
     for (const [id, condition] of conditions) {
-      if (id === "commit-under-test" && condition === "github.event_name == 'merge_group'")
-        continue;
+      if (id === "queue-reuse" && condition === "github.event_name == 'merge_group'") continue;
       expect(condition, id).not.toMatch(
         /github\.(?:event|event_name|ref|ref_name|head_ref|base_ref)\b/u,
       );
     }
-    // Every job runs for a merge group, `commit-under-test` included: none is skipped by event.
+    // Every job runs for a merge group, `queue-reuse` included: none is skipped by event.
     for (const [id, job] of Object.entries(jobs)) {
       expect(job.if ?? "", id).not.toMatch(/github\./u);
     }

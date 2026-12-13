@@ -166,7 +166,7 @@ describe("CI scripts on a shared Docker daemon", () => {
       const own = job.steps.findIndex(
         (step) =>
           // Always, unless a queue run reused a passing run and so started nothing (ADR 0120).
-          step.if === "always() && needs.commit-under-test.outputs.already_passed != 'true'" &&
+          step.if === "always() && needs.queue-reuse.outputs.reuse != 'true'" &&
           (step.run ?? "").includes("bash scripts/ci-sweep.sh --job"),
       );
       // GitHub-hosted runners give every job a fresh machine: there is no shared daemon to sweep.

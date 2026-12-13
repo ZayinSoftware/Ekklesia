@@ -32,7 +32,7 @@ describe("the upgrade path in CI", () => {
     expect(fresh).toBeGreaterThanOrEqual(0);
     expect(upgrade).toBeGreaterThan(fresh);
     expect(job?.steps[upgrade ?? 0]?.if).toBe(
-      "matrix.topology == 'same-origin' && needs.commit-under-test.outputs.already_passed != 'true'",
+      "matrix.topology == 'same-origin' && needs.queue-reuse.outputs.reuse != 'true'",
     );
     // No job of its own: the runner runs about two jobs at once.
     expect(Object.keys(jobs).some((id) => id.includes("upgrade"))).toBe(false);

@@ -107,8 +107,7 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   overlaps with everything merged since the branch last took `main` and with every PR ahead of it in
   the queue; where they overlap, wait for the other to merge, bring `main` into the branch, and
   resolve and review them. The queue then runs the complete required CI suite on the resulting
-  commit, or reuses a pull request run that passed it on exactly the same files (ADR 0106 rule 5, as
-  ADR 0110 §3 and ADR 0120 meet it). How many tasks run at once follows CI, resource,
+  commit (ADR 0106 rule 5, as ADR 0110 §3 meets it). How many tasks run at once follows CI, resource,
   and review capacity. This governs scheduling only: it authorizes no work (Stage 2.6's module implementation
   still waits for Stage 2.5a to be complete and released), and every security, review,
   verification, and release requirement here still applies.

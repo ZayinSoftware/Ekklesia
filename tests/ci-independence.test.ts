@@ -5,8 +5,8 @@ import { parse } from "yaml";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
- * CI starts every job at once, `verify` among them, as soon as `commit-under-test` has stated the
- * commit under test, seconds after the run starts (ADR 0120). `verify` used to run first and alone
+ * CI starts every job at once, `verify` among them, as soon as `queue-reuse` has finished, seconds
+ * after the run starts (ADR 0120). `verify` used to run first and alone
  * (issue #180 of the previous tracker): every job then shared one self-hosted machine, and while
  * `verify`'s unit suites ran beside the image builds and browser smokes its CPUs saturated and correct
  * tests timed out. Each job now has a GitHub-hosted runner of its own, a fresh virtual machine, and
@@ -53,10 +53,10 @@ function ancestorsOf(
 }
 
 describe("CI starts every job at once", () => {
-  it("starts verify at once: it waits only for commit-under-test, which waits for nothing", async () => {
+  it("starts verify at once: it waits only for queue-reuse, which waits for nothing", async () => {
     const all = await jobs();
-    expect(needsOf(all.verify as Job)).toEqual(["commit-under-test"]);
-    expect(needsOf(all["commit-under-test"] as Job)).toEqual([]);
+    expect(needsOf(all.verify as Job)).toEqual(["queue-reuse"]);
+    expect(needsOf(all["queue-reuse"] as Job)).toEqual([]);
   });
 
   it("makes no job wait for verify, directly or through another job", async () => {
@@ -103,8 +103,8 @@ describe("CI starts every job at once", () => {
       "storage-encryption",
     ];
     expect(dependencies).toEqual({
-      ...Object.fromEntries(verdictOnly.map((id) => [id, ["commit-under-test"]])),
-      "package-publication": ["commit-under-test", "package-release"],
+      ...Object.fromEntries(verdictOnly.map((id) => [id, ["queue-reuse"]])),
+      "package-publication": ["queue-reuse", "package-release"],
       // It takes the verdict through the parts it judges.
       installer: ["installer-part"],
     });
