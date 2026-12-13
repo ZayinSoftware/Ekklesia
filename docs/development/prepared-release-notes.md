@@ -10,11 +10,14 @@ here is a version number: which release carries a change is decided when it is r
 **For operators:** `ekklesia-install fence --answers <file>` is new. It stops an installation on its
 old host for good, before a takeover makes another host the live installation: it records the fence,
 closes the tunnel's path, removes the backup and anchors timers, stops every container (removing
-none), and unmounts the backup share. From then on `install`, `configure`, `backup`, `maintenance`,
+none), and unmounts the backup share, each counted done only once systemd or the kernel's mount table
+confirms it. From then on `install`, `configure`, `backup`, `maintenance`,
 `tunnel-provision`, `ca-rotate` and `proxy-client` (all but `list`) refuse the instance, and `status`
 shows the fence. There is no undo: the instance
 comes back only by a restore. Change the share account's password on the share's server afterwards
-(deploy/README.md, "Fencing the old host").
+(deploy/README.md, "Fencing the old host"). `discard`, and an install run answering
+`BACKUP_SHARE=later`, now ask for the same confirmations when they remove those timers or the share's
+unit, and stop, to be run again, without them.
 
 No migration, and no API, permission, or module contract changes.
 

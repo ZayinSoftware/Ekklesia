@@ -43,7 +43,10 @@ const SYSTEMD = [
 ].join("; ");
 const RUNNER = "etc/backup/maintenance-runner";
 
-/** systemctl as these tests need it: calls logged, and `show` answering from the unit files. */
+/**
+ * systemctl as these tests need it: calls logged, and `show` answering from the unit files (a unit
+ * is loaded while its file is there, and its timer active while enabled).
+ */
 const SYSTEMCTL = [
   "#!/usr/bin/env bash",
   'printf "%s\\n" "$*" >>"$WORK/systemctl-calls"',
@@ -58,6 +61,8 @@ const SYSTEMCTL = [
   '  case "$2" in',
   '  --property=FragmentPath) if [[ -e "$WORK/fake/fragment" ]]; then cat "$WORK/fake/fragment"; elif [[ -f "$WORK/systemd/$unit" ]]; then printf "%s\\n" "$WORK/systemd/$unit"; else echo; fi ;;',
   '  --property=DropInPaths) cat "$WORK/fake/dropins" 2>/dev/null || echo ;;',
+  '  --property=LoadState) [[ -f "$WORK/systemd/$unit" ]] && echo loaded || echo not-found ;;',
+  '  --property=ActiveState) [[ -e "$WORK/timer-enabled" && -f "$WORK/systemd/$unit" ]] && echo active || echo inactive ;;',
   "  *) echo ;;",
   "  esac",
   "  ;;",
