@@ -45,7 +45,9 @@ function target(line: { fingerprint: string; publicKey?: string } = LIVE): strin
     'export K_EXPECTED="${K_EXPECTED-' + K + '}"',
     'restore_restic() { local key="$1" repository="$2"; shift 2; printf "%s %s\\n" "$repository" "$*" >>"$WORK/restic-calls";',
     '  [[ "$key" == "$K_EXPECTED" ]] || return 12',
-    '  case "$1" in snapshots) cat "$WORK/keys-snapshots.json" ;; dump) cat "$WORK/keys/$2.pem" ;; esac; }',
+    // With $WORK/dump-fails, a dump writes the whole key, then fails, as a read error after it would.
+    '  case "$1" in snapshots) cat "$WORK/keys-snapshots.json" ;;',
+    '  dump) cat "$WORK/keys/$2.pem"; [[ ! -e "$WORK/dump-fails" ]] || return 1 ;; esac; }',
     // backup-runs.mjs itself, as restore_runs runs it in the pinned Node image (whose command line
     // installer-restore.test.ts checks): the listing read whole, or refused.
     `restore_runs() { printf "%s\\n" "$*" >>"$WORK/runs-calls"; node ${JSON.stringify(path.join(repositoryRoot, "deploy/scripts/backup-runs.mjs"))} "$@"; }`,
@@ -339,6 +341,16 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
       expect(result.output, refusal).toContain(refusal);
       expect(await installation.read("new/state/restored/restore-key"), refusal).toBe(recorded);
     }
+    // The copy read whole, then restic failing: not verified, and the step, run again, stops.
+    await writeFile(path.join(installation.work, "dump-fails"), "");
+    result = await installation.run([target(), STEP].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).not.toContain("done, and verified again");
+    expect(result.output).toContain(
+      "the keys repository's copy b2b2b2b2 could not be read whole with K; nothing more was restored.",
+    );
+    expect(await installation.read("new/state/restored/restore-key")).toBe(recorded);
+    await rm(path.join(installation.work, "dump-fails"));
     // The recorded copy gone from the repository: not verified, so the step lists and reads again.
     await rm(path.join(installation.work, "keys", `${NEWER}.pem`));
     result = await installation.run([target(), STEP].join("\n"));
@@ -347,6 +359,19 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
     expect(result.output).toContain(
       "the keys repository's copy b2b2b2b2 could not be read as an Ed25519 signing key",
     );
+    await privateKeyNowhere(installation, result.output);
+  });
+
+  it("proves nothing from a copy restic did not read whole, even when the key came through", async () => {
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    await writeFile(path.join(installation.work, "dump-fails"), "");
+    const result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the keys repository's copy b2b2b2b2 could not be read whole with K; nothing more was restored.",
+    );
+    expect(await installation.exists("new/state/restored/restore-key")).toBe(false);
     await privateKeyNowhere(installation, result.output);
   });
 

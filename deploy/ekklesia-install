@@ -13541,7 +13541,7 @@ act_restore_migrations() {
 # snapshot, neither a secret.
 
 restore_key_file() { printf '%s/restore-key' "$state_directory"; }
-# What restore_signing_key_copy and restore_key_identity read: the snapshot, and the key's public half
+# What restore_signing_key_copy and restore_key_read read: the snapshot, and the key's public half
 # and fingerprint.
 restore_key_snapshot=""
 restore_key_public=""
@@ -13583,12 +13583,23 @@ restore_key_dump() {
   restore_restic "$restore_k" "$(restore_computer)-keys" dump "$restore_key_snapshot" /signing-key.pem 2>/dev/null
 }
 
-# restore_key_identity: a private key on standard input: its public half and fingerprint set, Ed25519
-# only, as create-audit-key.sh makes it. Fails, setting neither, on anything else.
-restore_key_identity() {
-  local spki
+# restore_key_read: the copy restore_key_snapshot names, from the keys repository read with K, through a
+# pipe to openssl: its public half and fingerprint set, Ed25519 only, as create-audit-key.sh makes it.
+# Both commands must succeed: it returns 2, setting neither, when restic did not read the copy whole (a
+# wrong K, a copy gone, a read error, even after bytes enough for a key), and 1 when what was read is no
+# Ed25519 key. The private key passes only through the pipe, never a file, an argument or the output.
+restore_key_read() {
+  local spki status=0
+  local -a statuses=()
   restore_key_public="" restore_key_fingerprint=""
-  spki="$(openssl pkey -pubout -outform DER 2>/dev/null | openssl base64 -A)" || spki=""
+  spki="$(
+    set +e
+    restore_key_dump | openssl pkey -pubout -outform DER 2>/dev/null | openssl base64 -A
+    statuses=("${PIPESTATUS[@]}")
+    ((statuses[0] == 0)) || exit 2
+    ((statuses[1] == 0 && statuses[2] == 0)) || exit 1
+  )" || status=$?
+  ((status == 0)) || return "$status"
   # An Ed25519 public key's DER: a fixed 12-byte header, then the 32-byte key.
   [[ "$spki" =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]] || return 1
   restore_key_public="$(printf '%s' "$spki" | openssl base64 -d -A | tail -c 32 | openssl base64 -A)"
@@ -13610,12 +13621,13 @@ restore_key_problem() {
 }
 
 # restore_prove_signing_key: the keys repository's newest copy against the line typed from the
-# operator's own. The copy goes from restic to openssl through a pipe, never a file, an argument or the
-# output.
+# operator's own.
 restore_prove_signing_key() {
-  local problem
+  local problem status=0
   restore_signing_key_copy
-  restore_key_identity < <(restore_key_dump) || true
+  restore_key_read || status=$?
+  ((status != 2)) ||
+    die "the keys repository's copy ${restore_key_snapshot:0:8} could not be read whole with K; nothing more was restored."
   problem="$(restore_key_problem)"
   [[ -z "$problem" ]] || die "${problem}; nothing more was restored."
 }
@@ -13652,7 +13664,7 @@ verify_restore_audit_key() {
   recorded="$(marker_get "$(restore_key_file)" fingerprint)" &&
     restore_key_snapshot="$(marker_get "$(restore_key_file)" snapshot)" || return 1
   [[ "$recorded" =~ ^[0-9a-f]{64}$ && "$restore_key_snapshot" =~ ^[0-9a-f]{64}$ ]] || return 1
-  restore_key_identity < <(restore_key_dump) || return 1
+  restore_key_read || return 1
   [[ -z "$(restore_key_problem)" && "$restore_key_fingerprint" == "$recorded" ]]
 }
 
