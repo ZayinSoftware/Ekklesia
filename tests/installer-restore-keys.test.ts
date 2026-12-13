@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { Installation, removeScratch, repositoryRoot } from "./backup-test-support.js";
@@ -165,8 +165,10 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
       expect(result.output).toContain(
         `The keys repository's copy b2b2b2b2 is the key of the line kept off the server (fingerprint ${LIVE.fingerprint.slice(0, 16)}…): proved, and never started.`,
       );
+      // Listed, read and proved; then read again by the verification, with the same K and line.
       expect(await installation.lines("restic-calls")).toEqual([
         "church-server-keys snapshots --json --host church-server --tag signing-key",
+        `church-server-keys dump ${NEWER} /signing-key.pem`,
         `church-server-keys dump ${NEWER} /signing-key.pem`,
       ]);
       expect(await installation.read("new/state/restored/restore-key")).toMatch(
@@ -290,6 +292,84 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
       ].join("\n"),
     );
     expect(result.output.trim().split("\n").at(-1)).toBe("UNVERIFIED");
+  });
+
+  it("proves a step done by an earlier run again with this run's K and line, and runs it again otherwise", async () => {
+    // The step as a restore runs it, and continues it: run_step verifies a recorded result before
+    // taking it as done.
+    const STEP =
+      'step_number=7; step_total=19; run_step restore-audit-key "the keys repository\'s copy" && echo STEP-DONE';
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    let result = await installation.run([target(), STEP].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("STEP-DONE");
+    const recorded = await installation.read("new/state/restored/restore-key");
+    // Continued with the same K and line: the recorded copy is read again with them, not listed again.
+    await writeFile(path.join(installation.work, "restic-calls"), "");
+    result = await installation.run([target(), STEP].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("restore-audit-key: done, and verified again");
+    expect(await installation.lines("restic-calls")).toEqual([
+      `church-server-keys dump ${NEWER} /signing-key.pem`,
+    ]);
+    for (const [settings, line, refusal] of [
+      // A mistyped K opens nothing: the step runs again, and says so.
+      [
+        "K_EXPECTED=another",
+        LIVE,
+        "K does not open the keys repository on the share. Check it against record 2",
+      ],
+      // The whole line, its fingerprint the recorded one and its public key another.
+      [
+        "",
+        { fingerprint: LIVE.fingerprint, publicKey: EARLIER.publicKey },
+        `the line typed names fingerprint ${LIVE.fingerprint} with another public key than the keys repository's copy holds`,
+      ],
+      // Another line altogether.
+      [
+        "",
+        { fingerprint: EARLIER.fingerprint },
+        `has fingerprint ${LIVE.fingerprint}, not ${EARLIER.fingerprint}, the one in the line typed.`,
+      ],
+    ] as const) {
+      result = await installation.run([settings, target(line), STEP].join("\n"));
+      expect(result.code, refusal).toBe(1);
+      expect(result.output, refusal).not.toContain("done, and verified again");
+      expect(result.output, refusal).toContain(refusal);
+      expect(await installation.read("new/state/restored/restore-key"), refusal).toBe(recorded);
+    }
+    // The recorded copy gone from the repository: not verified, so the step lists and reads again.
+    await rm(path.join(installation.work, "keys", `${NEWER}.pem`));
+    result = await installation.run([target(), STEP].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).not.toContain("done, and verified again");
+    expect(result.output).toContain(
+      "the keys repository's copy b2b2b2b2 could not be read as an Ed25519 signing key",
+    );
+    await privateKeyNowhere(installation, result.output);
+  });
+
+  it("never takes a key's directory it cannot list for an empty one", async () => {
+    // `ls` failing with nothing on its output, as an unreadable directory makes it, as root or not.
+    const UNLISTABLE = 'ls() { [[ "${*: -1}" == */audit-key ]] && return 2; command ls "$@"; }';
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    let result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    result = await installation.run(
+      [
+        target(),
+        UNLISTABLE,
+        "verify_restore_audit_key || echo UNVERIFIED",
+        "act_restore_audit_key",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("UNVERIFIED");
+    expect(result.output).toContain(
+      `${installation.work}/new/etc/restored/audit-key could not be listed, so whether it holds an audit signing key is not known: a proof restore never holds one. Nothing more was changed.`,
+    );
   });
 
   it("refuses a key's directory that holds anything, before the keys repository is read", async () => {

@@ -1,4 +1,4 @@
-import { chmod, mkdir, readdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { INSTALLATION, Installation, removeScratch, SHARE } from "./backup-test-support.js";
@@ -844,6 +844,16 @@ describe("restore --plan: the mount", () => {
     expect(result.code).toBe(1);
     expect(result.output).toContain(`${point} holds files while nothing is mounted there`);
     expect(await readdir(point)).toEqual(["left-behind"]);
+    // One that cannot be listed is never taken for empty: nothing is mounted over it.
+    await rm(path.join(point, "left-behind"));
+    result = await restore(host, {
+      settings: 'ls() { [[ "${*: -1}" == */.restore/restored ]] && return 2; command ls "$@"; }',
+    });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `${point} could not be listed, so whether it holds files is not known; nothing was mounted over it, and nothing was read.`,
+    );
+    expect(await host.installation.read("mountinfo")).toBe(before.replace(other, ""));
   });
 
   it("opens the terminal before it mounts: a terminal that cannot be opened stops it with nothing mounted", async () => {
