@@ -157,7 +157,15 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
 
   it("holds the builder's own lock from creating or replacing it to the end of the build (S2a)", async () => {
     const code = await installerCode();
-    const actImage = code.slice(code.indexOf("act_image() {"), code.indexOf("verify_image() {"));
+    // Every build, the install's and an upgrade plan's, is build_composition_image's.
+    expect(
+      code.slice(code.indexOf("act_image() {"), code.indexOf("build_composition_image() {")),
+    ).toContain('build_composition_image "$checkout" "$image_tag"');
+    expect(code.match(/docker buildx build /gu)).toHaveLength(1);
+    const actImage = code.slice(
+      code.indexOf("build_composition_image() {"),
+      code.indexOf("verify_image() {"),
+    );
     const locked = actImage.indexOf("take_builder_lock");
     expect(locked).toBeGreaterThan(0);
     expect(actImage.indexOf("ensure_builder")).toBeGreaterThan(locked);

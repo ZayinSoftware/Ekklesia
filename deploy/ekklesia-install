@@ -653,7 +653,11 @@ resolve_install_answers() {
     answer "$(limit_key "$service" cpus)" "" "$cpus"
     answer "$(limit_key "$service" memory)" "" "$memory"
   done
-  # The image build's own limits (owner decision B1): they constrain the builder that runs it.
+  resolve_builder_answers
+}
+
+# The image build's own limits (owner decision B1): they constrain the builder that runs it.
+resolve_builder_answers() {
   answer BUILDER "" ekklesia-install
   answer BUILD_CPUS "" 2
   answer BUILD_MEMORY "" 4G
@@ -6082,7 +6086,6 @@ builder_oom_kills() {
 }
 
 act_image() {
-  local context="$state_directory/build-context" oom_before oom_after version_args=()
   write_composition
   if docker image inspect "$image_tag" >/dev/null 2>&1; then
     [[ "$(image_label "$ID_LABEL")" == "$install_id" ]] ||
@@ -6090,18 +6093,26 @@ act_image() {
     verify_image && return 0
     die "the image ${image_tag} is not the one this composition builds."
   fi
+  build_composition_image "$checkout" "$image_tag" "$state_directory/build-context" "$state_directory/logs/image.log"
+}
+
+# build_composition_image <checkout> <tag> <context> <log>: the image of the composition resolved
+# (composition_kind, source_revision, and a release's version and repository), built in the limited
+# builder from an archive of exactly that commit of <checkout>, never its working tree, and labelled
+# with it and this installation. <context> is made for the build and removed after it.
+build_composition_image() {
+  local from="$1" tag="$2" context="$3" log="$4" oom_before oom_after version_args=()
   take_builder_lock
   ensure_builder
   if [[ "$composition_kind" == release ]]; then
     version_args=(--build-arg "VERSION=${release_version}" --build-arg "SOURCE=${release_repository}")
-    say "    Building release ${release_version} (commit ${source_revision}) in a builder limited to ${answers[BUILD_CPUS]} CPUs and ${answers[BUILD_MEMORY]} (log: ${state_directory}/logs/image.log)."
+    say "    Building release ${release_version} (commit ${source_revision}) in a builder limited to ${answers[BUILD_CPUS]} CPUs and ${answers[BUILD_MEMORY]} (log: ${log})."
   else
-    say "    Building a development image of ${source_revision} in a builder limited to ${answers[BUILD_CPUS]} CPUs and ${answers[BUILD_MEMORY]} (log: ${state_directory}/logs/image.log)."
+    say "    Building a development image of ${source_revision} in a builder limited to ${answers[BUILD_CPUS]} CPUs and ${answers[BUILD_MEMORY]} (log: ${log})."
   fi
-  # Exactly the commit: an archive of it, never the working tree.
   if [[ -e "$context" ]]; then rm -rf -- "$context"; fi
   install -d -m 700 -o root -g root -- "$context"
-  without_lock git -c safe.directory="$checkout" -C "$checkout" archive --format=tar "$source_revision" |
+  without_lock git -c safe.directory="$from" -C "$from" archive --format=tar "$source_revision" |
     tar -x -C "$context" || die "the commit could not be archived for the build."
   oom_before="$(builder_oom_kills)"
   if ! docker buildx build --builder "$builder_name" --load --progress plain \
@@ -6109,10 +6120,10 @@ act_image() {
     --label "org.ekklesia.build=${composition_kind}" \
     --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
     --label "${PROJECT_LABEL}=${project}" --label "${BUILT_LABEL}=$(date +%s)" \
-    --tag "$image_tag" "$context" >"$state_directory/logs/image.log" 2>&1; then
+    --tag "$tag" "$context" >"$log" 2>&1; then
     rm -rf -- "$context"
     oom_after="$(builder_oom_kills)"
-    tail -n 30 -- "$state_directory/logs/image.log" >&2
+    tail -n 30 -- "$log" >&2
     ((oom_after <= oom_before)) ||
       die "the build ran out of memory under BUILD_MEMORY=${answers[BUILD_MEMORY]}: raise it, then run the installer again."
     die "the image could not be built."
@@ -15747,8 +15758,10 @@ refuse_confirmation() {
 # target before any of the target's code runs (ADR 0108 §18). This slice plans one (`upgrade --plan`):
 # it checks that the installation can be upgraded, the installed release's Doctor first; finds the
 # target, the newest release or the one --to names; verifies it; clones its tag where nothing runs it,
-# removed when the run ends; and says, in plain words, what the upgrade will do. It changes nothing of
-# the installation. The upgrade itself is a later slice's.
+# removed when the run ends (step 1); builds its image beside the running one, kept for the upgrade
+# (step 2); checks every installed module and the database's migration plan with it (step 3); and says,
+# in plain words, what the upgrade will do. It changes nothing of the installation. The upgrade itself
+# is a later slice's.
 #
 # Every finished install run keeps what it was given, for the upgrade: <ETC_ROOT>/<instance>/answers
 # (an answers file, root's and mode 600, without the answers that hold for one run), and the installer
@@ -15955,6 +15968,79 @@ upgrade_readiness() {
   upgrade_blocked+=("The installed release's Doctor does not pass. An upgrade starts only from an installation whose checks pass, the audit's and the event log's protections included: its migrations replace protections, and with them the evidence of what they were. Follow Doctor's remediation first (ekklesia-install status shows its result):"$'\n'"${failures:-    (Doctor gave no result)}")
 }
 
+# upgrade_image_tag: the target's image, tagged beside the running one.
+upgrade_image_tag() { printf '%s-upgrade' "$image_tag"; }
+
+# upgrade_image_is_target: the upgrade's image is this installation's, of the release verified.
+upgrade_image_is_target() {
+  local labels
+  labels="$(docker image inspect --format "{{index .Config.Labels \"${ID_LABEL}\"}} {{index .Config.Labels \"org.ekklesia.build\"}} {{index .Config.Labels \"org.opencontainers.image.version\"}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}" \
+    "$(upgrade_image_tag)" 2>/dev/null)" || return 1
+  [[ "$labels" == "${install_id} release ${release_version} ${source_revision}" ]]
+}
+
+# upgrade_image (step 2): the target's image, built beside the running one from the verified clone,
+# or the one an earlier plan built of the same release and commit. One an earlier plan built of another
+# release is replaced; one this installation did not build stops the run, and is never used or removed.
+upgrade_image() {
+  local tag owner
+  tag="$(upgrade_image_tag)"
+  if docker image inspect "$tag" >/dev/null 2>&1; then
+    owner="$(docker image inspect --format "{{index .Config.Labels \"${ID_LABEL}\"}}" "$tag" 2>/dev/null)" || owner=""
+    [[ "$owner" == "$install_id" ]] ||
+      die "the image ${tag} was not built by this installation; nothing was built, and it was left as it is. Find out where it came from, remove it (docker image rm ${tag}), and plan again."
+    if upgrade_image_is_target; then
+      upgrade_image_words="built by an earlier plan, as ${tag}"
+      return 0
+    fi
+    docker image rm "$tag" >/dev/null 2>&1 ||
+      die "the image ${tag}, which an earlier plan built of another release, could not be removed; nothing was built."
+  fi
+  resolve_builder_answers
+  build_composition_image "$release_work/target" "$tag" "$release_work/context" "$state_directory/logs/upgrade-image.log"
+  upgrade_image_is_target ||
+    die "the image built for release ${release_version} is not labelled as that release's; it is not used."
+  upgrade_image_words="built, as ${tag}"
+}
+
+# upgrade_checks (step 3): with the target's image, changing nothing: every installed module, as the
+# target validates it, and the target's migration plan against the live database, read-only as the
+# owner role; and the backup service, which the restore point needs, running and reaching both
+# repositories. Each in plain words, as ready or blocked; a plan shows its summary and what it would
+# apply, never the migrations already applied.
+upgrade_checks() {
+  local output status=0 counts pending blocked shown
+  output="$(EKKLESIA_IMAGE="$(upgrade_image_tag)" compose run --rm --no-deps -T migrate \
+    node core/dist/cli/validate-modules.js 2>&1)" || status=$?
+  if ((status == 0)); then
+    upgrade_checked+=("Release ${release_version} accepts every installed module.")
+  else
+    upgrade_check_blocked+=("Release ${release_version} refuses an installed module, and would not start with it. An upgrade changes Core only: stay on release ${installed_version} until that module has a version release ${release_version} accepts. Its check said:"$'\n'"$(printf '%s\n' "$output" | tail -n 20 | sed 's/^/      /')")
+  fi
+  status=0
+  output="$(EKKLESIA_IMAGE="$(upgrade_image_tag)" compose run --rm --no-deps -T migrations 2>&1)" || status=$?
+  if ((status == 0)) && counts="$(printf '%s\n' "$output" | plan_counts)"; then
+    read -r pending blocked <<<"$counts"
+    shown="$(printf '%s\n' "$output" | awk '/^Migration plan \(|^- \[(pending|approval-blocked)\] / { print "      " $0 }')"
+    if ((blocked > 0)); then
+      upgrade_check_blocked+=("Release ${release_version}'s migration plan has ${blocked} migration(s) that need approval, which an upgrade never gives:"$'\n'"${shown}")
+    elif ((pending > 0)); then
+      upgrade_checked+=("Release ${release_version}'s migration plan for the database: ${pending} migration(s) to apply, once you confirm them during the upgrade:"$'\n'"${shown}")
+    else
+      upgrade_checked+=("Release ${release_version}'s migration plan for the database: nothing to apply.")
+    fi
+  else
+    upgrade_check_blocked+=("Release ${release_version}'s migration plan for the database could not be made, so what it would change is not known. It said:"$'\n'"$(printf '%s\n' "$output" | tail -n 20 | sed 's/^/      /')")
+  fi
+  backup_configured || return 0
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  if verify_backup_service; then
+    upgrade_checked+=("The backup service runs, and reaches both backup repositories.")
+  else
+    upgrade_check_blocked+=("The backup service is not running as installed, or does not reach the backup repositories, and the restore point needs it: ekklesia-install status says what is wrong.")
+  fi
+}
+
 # upgrade_plan_report <how>: the plan, in plain words.
 upgrade_plan_report() {
   local line
@@ -15970,10 +16056,14 @@ upgrade_plan_report() {
   for line in "${upgrade_ready[@]}"; do say "  ✓ ${line}"; done
   for line in "${upgrade_blocked[@]}"; do say "  ✗ ${line}"; done
   say ""
+  say "Release ${release_version}'s image: ${upgrade_image_words}. Checked with it, changing nothing:"
+  for line in "${upgrade_checked[@]}"; do say "  ✓ ${line}"; done
+  for line in "${upgrade_check_blocked[@]}"; do say "  ✗ ${line}"; done
+  say ""
   say "What the upgrade does, in order:"
   say "  1. It checks release ${release_version}'s tag out into ${state_directory}/releases/${release_version},"
-  say "     builds its image beside the one running, and checks every installed module and the"
-  say "     database's migration plan with it. Everything keeps running."
+  say "     and checks every installed module and the database's migration plan again, with the image"
+  say "     this plan built beside the one running. Everything keeps running."
   say "  2. It stops the Dashboard and its API, and takes a restore point: a backup of everything,"
   say "     checked. From here until step 3 ends, the Dashboard is unavailable, and displays show"
   say "     their offline state."
@@ -15985,13 +16075,14 @@ upgrade_plan_report() {
   say "the restore point, losing every change made since it was taken: you choose it, at a terminal,"
   say "and it never happens by itself."
   say ""
-  if ((${#upgrade_blocked[@]} > 0)); then
+  if ((${#upgrade_blocked[@]} + ${#upgrade_check_blocked[@]} > 0)); then
     say "Not ready to upgrade: do what is marked ✗ above first, then plan again."
   else
     say "Ready to upgrade."
   fi
   say "This release of the installer plans an upgrade only; the upgrade itself comes with a later one"
-  say "(ADR 0102 §5). Nothing of the installation was changed."
+  say "(ADR 0102 §5). Nothing of the installation was changed; release ${release_version}'s image is kept,"
+  say "as $(upgrade_image_tag), for the upgrade."
 }
 
 command_upgrade() {
@@ -16049,8 +16140,11 @@ command_upgrade() {
     die "release ${release_version}'s files state no version; nothing was changed."
   [[ "$version" == "$release_version" ]] ||
     die "release ${release_version}'s files state version ${version}; nothing was changed."
+  # Steps 2 and 3: the target's image beside the running one, and the checks with it.
+  upgrade_image
+  upgrade_checks
   upgrade_plan_report "$how"
-  ((${#upgrade_blocked[@]} == 0)) || exit 1
+  ((${#upgrade_blocked[@]} + ${#upgrade_check_blocked[@]} == 0)) || exit 1
 }
 
 upgrade_to=""
@@ -16061,6 +16155,9 @@ installed_version=""
 installed_revision=""
 upgrade_ready=()
 upgrade_blocked=()
+upgrade_image_words=""
+upgrade_checked=()
+upgrade_check_blocked=()
 
 # --- Main ----------------------------------------------------------------------------------------
 

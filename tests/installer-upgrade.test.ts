@@ -6,6 +6,7 @@ import {
   Installation,
   removeScratch,
   repositoryRoot,
+  SHARE,
 } from "./backup-test-support.js";
 
 /**
@@ -22,6 +23,8 @@ afterAll(removeScratch);
 const INSTALLED = "1".repeat(40);
 const BASE = "b".repeat(40);
 const REPOSITORY = "https://github.com/ZayinSoftware/Ekklesia";
+/** The target's image, beside the installed one's (ekklesia-main:release-<id>). */
+const TAG = `ekklesia-main:release-${INSTALLATION.slice(0, 8)}-upgrade`;
 
 /** The installation: release 0.9.0 recorded, every step done, its saved answers and installer. */
 const SETUP = [
@@ -63,8 +66,32 @@ const SETUP = [
   `  checked="$(printf "authorization=verified\\nversion=%s\\ncommit=%s\\nprerelease=%s\\nmanifest-sha256=%s\\nbase=${BASE}\\nrepository=ZayinSoftware/Ekklesia\\nrun=42" "$2" "$(tag_commit "$2")" "$(cat "$WORK/prerelease" 2>/dev/null || echo false)" "$(printf %064d 1)")"`,
   "}",
   'release_history() { contacted "history $3"; }',
-  // The installed release's Doctor: $WORK/doctor's report, exiting $WORK/doctor-status.
-  'compose() { contacted "compose $*"; cat "$WORK/doctor" 2>/dev/null || true; return "$(cat "$WORK/doctor-status" 2>/dev/null || echo 0)"; }',
+  // Compose, with the image it was given: the installed release's Doctor ($WORK/doctor's report,
+  // exiting $WORK/doctor-status), and the target's module check and migration plan ($WORK/modules
+  // and $WORK/migrations, exiting $WORK/<name>-status).
+  "compose() {",
+  '  contacted "compose ${EKKLESIA_IMAGE:+image=$EKKLESIA_IMAGE }$*"',
+  '  local name=doctor; case "$*" in *validate-modules.js) name=modules ;; *"-T migrations") name=migrations ;; esac',
+  '  cat "$WORK/$name" 2>/dev/null || true; return "$(cat "$WORK/$name-status" 2>/dev/null || echo 0)"',
+  "}",
+  'printf "Module validation passed (1 module installed).\\n" >"$WORK/modules"',
+  'printf "Migration plan (24 applied, 1 pending, 0 approval-blocked):\\n- [applied] core:0023-earlier sha256=aa\\n- [pending] core:0024-next sha256=bb\\nInformational only: this plan is read-only.\\n" >"$WORK/migrations"',
+  // Images by tag ($WORK/images/<tag>: their installation, build kind, version and commit labels),
+  // and the build, from the clone it is given, of the commit verified.
+  "docker() {",
+  '  local file="$WORK/images/${!#}"',
+  '  case "$1 $2" in',
+  '  "image inspect") [[ -f "$file" ]] || return 1; [[ "$*" == *org.ekklesia.build* ]] && cat "$file" || cut -d " " -f 1 "$file" ;;',
+  '  "image rm") contacted "image rm $3"; [[ ! -f "$WORK/image-rm-fails" ]] && rm -f "$file" ;;',
+  '  *) contacted "docker $*"; return 1 ;;',
+  "  esac",
+  "}",
+  "build_composition_image() {",
+  '  contacted "build ${1/#"$release_work"/WORK} $2 ${3/#"$release_work"/WORK} ${4#"$WORK/"} from $(git -C "$1" rev-parse HEAD) as $source_revision"',
+  '  [[ ! -f "$WORK/build-fails" ]] || die "the image could not be built."',
+  '  mkdir -p "$WORK/images"; echo "$install_id release ${WRONG_VERSION:-$release_version} $source_revision" >"$WORK/images/$2"',
+  "}",
+  'verify_backup_service() { contacted "backup service ${answers[BACKUP_SHARE]}"; return "$(cat "$WORK/backup-status" 2>/dev/null || echo 0)"; }',
   "add_ingress_overlay() { :; }; add_backup_overlay() { :; }",
   'preflight() { source_revision="$(cat "$WORK/running-installer" 2>/dev/null || echo "$INSTALLED")"; }',
   "release 0.9.0",
@@ -131,15 +158,22 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
       "  ✓ The installed release's Doctor passes, the audit's and the event log's protections included.",
       `  1. It checks release 0.9.11's tag out into ${target.work}/state/releases/0.9.11,`,
       "a rollback, to return to release 0.9.0. Until release 0.9.11 first changes",
+      `Release 0.9.11's image: built, as ${TAG}. Checked with it, changing nothing:`,
+      "  ✓ Release 0.9.11 accepts every installed module.",
+      "  ✓ Release 0.9.11's migration plan for the database: 1 migration(s) to apply, once you confirm them during the upgrade:\n      Migration plan (24 applied, 1 pending, 0 approval-blocked):\n      - [pending] core:0024-next sha256=bb\n",
+      "  ✓ The backup service runs, and reaches both backup repositories.",
       "Ready to upgrade.",
-      "Nothing of the installation was changed.",
+      `Nothing of the installation was changed; release 0.9.11's image is kept,\nas ${TAG}, for the upgrade.`,
     ]) {
       expect(result.output).toContain(line);
     }
     expect(result.output).not.toContain("✗");
+    // Only what the plan would apply: never the migrations applied already.
+    expect(result.output).not.toContain("0023-earlier");
     // The prerelease, the development line and the other tags are left out; nothing older counts.
     expect(result.output).not.toContain("0.10.0-rc.1");
-    // Doctor first, with the protections required; then the target, verified, then cloned.
+    // Doctor first, with the protections required; then the target, verified, then cloned; its image
+    // built from the clone, of the commit verified; then the checks with that image, and the backups.
     expect(await contacted(target)).toEqual([
       "git ls-remote",
       "compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker,audit.capture,events.log",
@@ -147,7 +181,12 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
       "check 0.9.11 verify_only=0 verify_target=1",
       `history ${commit}`,
       "git clone",
+      `build WORK/target ${TAG} WORK/context state/logs/upgrade-image.log from ${commit} as ${commit}`,
+      `compose image=${TAG} run --rm --no-deps -T migrate node core/dist/cli/validate-modules.js`,
+      `compose image=${TAG} run --rm --no-deps -T migrations`,
+      `backup service ${SHARE}`,
     ]);
+    expect(await target.read(`images/${TAG}`)).toBe(`${INSTALLATION} release 0.9.11 ${commit}\n`);
     expect(await target.read("after")).toBe(await target.read("before"));
     expect(await leftovers(target)).toEqual([]);
   });
@@ -245,6 +284,12 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
     expect(result.output).not.toContain("Not this one");
     expect(result.output).not.toContain("✓ Store");
     expect(result.output).not.toContain("Ready to upgrade.");
+    // The image and its checks still come, so that one plan says everything; with no backups set up,
+    // there is no backup service to check.
+    expect(result.output).toContain("  ✓ Release 0.9.11 accepts every installed module.");
+    const calls = await contacted(target);
+    expect(calls.some((call) => call.startsWith("build "))).toBe(true);
+    expect(calls.some((call) => call.startsWith("backup service"))).toBe(false);
   });
 
   it("is run by the installed release's own installer, and names it to any other", async () => {
@@ -380,6 +425,134 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
       expect(await target.read("after"), before).toBe(await target.read("before"));
       expect(await leftovers(target), before).toEqual([]);
     }
+  });
+});
+
+describe("an upgrade's plan builds the target's image and checks with it (ADR 0102 §5, slice S9-1)", () => {
+  it("uses the image an earlier plan built of the same release and commit, and builds nothing", async () => {
+    const target = await installation();
+    const result = await plan(
+      target,
+      `mkdir -p "$WORK/images"; echo "${INSTALLATION} release 0.9.11 $(tag_commit 0.9.11)" >"$WORK/images/${TAG}"`,
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `Release 0.9.11's image: built by an earlier plan, as ${TAG}. Checked with it, changing nothing:`,
+    );
+    const calls = await contacted(target);
+    expect(calls.filter((call) => /^(build|image rm)/u.test(call))).toEqual([]);
+    expect(calls).toContain(
+      `compose image=${TAG} run --rm --no-deps -T migrate node core/dist/cli/validate-modules.js`,
+    );
+  });
+
+  it("replaces the image an earlier plan built of another release, and never touches one not its own", async () => {
+    const stale = await installation();
+    const replaced = await plan(
+      stale,
+      `mkdir -p "$WORK/images"; echo "${INSTALLATION} release 0.9.2 $(tag_commit 0.9.2)" >"$WORK/images/${TAG}"`,
+    );
+    expect(replaced.code, replaced.output).toBe(0);
+    expect(replaced.output).toContain(`Release 0.9.11's image: built, as ${TAG}.`);
+    const calls = await contacted(stale);
+    expect(calls.indexOf(`image rm ${TAG}`)).toBeGreaterThan(-1);
+    expect(calls.indexOf(`image rm ${TAG}`)).toBeLessThan(
+      calls.findIndex((call) => call.startsWith("build ")),
+    );
+
+    for (const [before, text] of [
+      [
+        `mkdir -p "$WORK/images"; echo "another-installation release 0.9.11 $(tag_commit 0.9.11)" >"$WORK/images/${TAG}"`,
+        `the image ${TAG} was not built by this installation; nothing was built, and it was left as it is. Find out where it came from, remove it (docker image rm ${TAG}), and plan again.`,
+      ],
+      [
+        `mkdir -p "$WORK/images"; echo "${INSTALLATION} release 0.9.2 x" >"$WORK/images/${TAG}"; touch "$WORK/image-rm-fails"`,
+        `the image ${TAG}, which an earlier plan built of another release, could not be removed; nothing was built.`,
+      ],
+      ['touch "$WORK/build-fails"', "the image could not be built."],
+      [
+        "WRONG_VERSION=0.9.12",
+        "the image built for release 0.9.11 is not labelled as that release's; it is not used.",
+      ],
+    ] as const) {
+      const target = await installation();
+      const result = await plan(target, `${before}; snapshot >"$WORK/before"`);
+      expect(result.code, before).toBe(1);
+      expect(result.output, before).toContain(text);
+      expect(result.output, before).not.toContain("Upgrade plan for");
+      const calls = await contacted(target);
+      expect(
+        calls.filter((call) => call.startsWith("compose image=")),
+        before,
+      ).toEqual([]);
+      if (before.includes("another-installation")) {
+        expect(
+          calls.filter((call) => /^(build|image rm)/u.test(call)),
+          before,
+        ).toEqual([]);
+        expect(await target.read(`images/${TAG}`), before).toContain("another-installation");
+      }
+      await target.run(`${SNAPSHOT}\nsnapshot >"$WORK/after"`, { answers: {} });
+      expect(await target.read("after"), before).toBe(await target.read("before"));
+      expect(await leftovers(target), before).toEqual([]);
+    }
+  });
+
+  it("lists what the target's checks block, with what to do, and changes nothing", async () => {
+    const target = await installation();
+    const result = await plan(
+      target,
+      [
+        'printf "Module validation failed: example 0.1.0 needs a platform from 0.8.0 to 0.9.5\\n" >"$WORK/modules"',
+        'echo 1 >"$WORK/modules-status"',
+        'printf "Migration plan (24 applied, 1 pending, 1 approval-blocked):\\n- [applied] core:0023-earlier sha256=aa\\n- [pending] core:0024-next sha256=bb\\n- [approval-blocked] example:0002-drop sha256=cc\\n" >"$WORK/migrations"',
+        'echo 1 >"$WORK/backup-status"',
+        'snapshot >"$WORK/before"',
+      ].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    for (const line of [
+      "  ✗ Release 0.9.11 refuses an installed module, and would not start with it. An upgrade changes Core only: stay on release 0.9.0 until that module has a version release 0.9.11 accepts. Its check said:\n      Module validation failed: example 0.1.0 needs a platform from 0.8.0 to 0.9.5\n",
+      "  ✗ Release 0.9.11's migration plan has 1 migration(s) that need approval, which an upgrade never gives:\n      Migration plan (24 applied, 1 pending, 1 approval-blocked):\n      - [pending] core:0024-next sha256=bb\n      - [approval-blocked] example:0002-drop sha256=cc\n",
+      "  ✗ The backup service is not running as installed, or does not reach the backup repositories, and the restore point needs it: ekklesia-install status says what is wrong.",
+      "Not ready to upgrade: do what is marked ✗ above first, then plan again.",
+    ]) {
+      expect(result.output).toContain(line);
+    }
+    expect(result.output).not.toContain("0023-earlier");
+    expect(result.output).not.toContain("Ready to upgrade.");
+    await target.run(`${SNAPSHOT}\nsnapshot >"$WORK/after"`, { answers: {} });
+    expect(await target.read("after")).toBe(await target.read("before"));
+
+    // A plan that cannot be made, or read, is not a plan with nothing to apply.
+    for (const [before, said] of [
+      [
+        'echo "the database could not be reached" >"$WORK/migrations"; echo 1 >"$WORK/migrations-status"',
+        "the database could not be reached",
+      ],
+      ['echo "nothing like a plan" >"$WORK/migrations"', "nothing like a plan"],
+      // A summary from a run that failed is not trusted either.
+      [
+        'echo "Migration plan (25 applied, 0 pending, 0 approval-blocked):" >"$WORK/migrations"; echo 1 >"$WORK/migrations-status"',
+        "Migration plan (25 applied, 0 pending, 0 approval-blocked):",
+      ],
+    ] as const) {
+      const other = await installation();
+      const failed = await plan(other, before);
+      expect(failed.code, before).toBe(1);
+      expect(failed.output, before).toContain(
+        `  ✗ Release 0.9.11's migration plan for the database could not be made, so what it would change is not known. It said:\n      ${said}\n`,
+      );
+    }
+    const current = await installation();
+    const none = await plan(
+      current,
+      'printf "Migration plan (25 applied, 0 pending, 0 approval-blocked):\\n- [applied] core:0024-next sha256=bb\\n" >"$WORK/migrations"',
+    );
+    expect(none.code, none.output).toBe(0);
+    expect(none.output).toContain(
+      "  ✓ Release 0.9.11's migration plan for the database: nothing to apply.\n",
+    );
   });
 });
 

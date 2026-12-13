@@ -1652,8 +1652,9 @@ The image is built with the release's version and commit. Doctor reports `Releas
 #### Upgrading with the installer
 
 ADR 0102 §5. `upgrade --plan` says what upgrading the installation would do, and changes nothing of
-it. This release of the installer plans an upgrade only: the upgrade itself, its restore point and
-its rollback come with later slices.
+it: it builds the new release's image beside the running one, and keeps it for the upgrade. This
+release of the installer plans an upgrade only: the upgrade itself, its restore point and its
+rollback come with later slices.
 
 ```sh
 sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main             # the newest release
@@ -1690,12 +1691,24 @@ among its required checks: an upgrade's migrations replace protections, and with
 of what they were. It also needs the install finished (every step but publishing) and backups set
 up, since the upgrade starts from a restore point. Then it verifies the target exactly as an install
 verifies a release, clones its tag at the verified commit into a directory it removes when it ends,
-and checks the clone's files state that version. The plan says, in plain words:
+and checks the clone's files state that version.
+
+**The new release's image,** built from that clone in the installation's builder, is tagged beside
+the running one, as `<the running image's tag>-upgrade`, and kept for the upgrade; its build log is
+`<STATE_ROOT>/<instance>/logs/upgrade-image.log`. A later plan of the same release and commit uses it
+again; one of another release is replaced. An image under that tag that this installation did not
+build stops the plan, and is neither used nor removed. With the new image, changing nothing, the plan
+checks every installed module as the new release validates modules, and makes the new release's
+migration plan for the database, read-only: a module it refuses, a migration that needs approval, or
+a plan that cannot be made blocks the upgrade. It shows what the plan would apply, never what is
+applied already. With backups set up, it checks the backup service runs and reaches both
+repositories, since the restore point needs it. The plan says, in plain words:
 - the release installed and the one it would go to, verified, and which answers it would use;
-- each thing the upgrade needs, ✓ or ✗, and for each ✗ what to do;
+- each thing the upgrade needs, and each check made with the new image, ✓ or ✗, and for each ✗ what
+  to do;
 - what the upgrade does, in order: the new release checked out into
-  `<STATE_ROOT>/<instance>/releases/<version>`, its image built beside the running one and checked
-  with every installed module and the database's migration plan, all while the installation runs;
+  `<STATE_ROOT>/<instance>/releases/<version>`, and every installed module and the database's
+  migration plan checked again with the image the plan built, all while the installation runs;
   then the Dashboard and its API stopped and a restore point taken, from when the Dashboard is
   unavailable and displays show their offline state; then the new release started, its migrations
   applied once you confirm them, and Doctor run;
