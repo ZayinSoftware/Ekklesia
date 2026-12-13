@@ -3,6 +3,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  GITHUB_ACTIONS_ISSUER as AUTHORIZATION_ISSUER,
+  GITHUB_HOSTED,
+  RELEASE_REF,
+  RELEASE_TRIGGER,
+  RELEASE_WORKFLOW,
+  SIGNERS,
+} from "../deploy/scripts/release-authorization.mjs";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
 import { STAGING_EVIDENCE_FORMAT, type StagingRun } from "../scripts/publish-package-train.ts";
 import {
@@ -26,6 +34,7 @@ import {
   parseProvenanceArguments,
   pinnedSigstore,
   releaseFacts,
+  releaseIdentity,
   runInvocationUri,
   SLSA_PROVENANCE_V1,
   signerIdentity,
@@ -195,6 +204,26 @@ describe("the release's identity", () => {
       "https://github.com/ZayinSoftware/Ekklesia/actions/runs/26312671957/attempts/1",
     );
     expect(GITHUB_ACTIONS_ISSUER).toBe("https://token.actions.githubusercontent.com");
+  });
+
+  it("comes from the one definition the release authorization pins, so the two cannot disagree", () => {
+    const pinned = SIGNERS["ZayinSoftware/Ekklesia"];
+    expect(EKKLESIA_RELEASE_IDENTITY).toEqual({
+      ownerId: pinned.ownerId,
+      ref: RELEASE_REF,
+      repository: "ZayinSoftware/Ekklesia",
+      repositoryId: pinned.repositoryId,
+      runner: GITHUB_HOSTED,
+      server: "https://github.com",
+      trigger: RELEASE_TRIGGER,
+      workflowPath: RELEASE_WORKFLOW,
+    });
+    expect(GITHUB_ACTIONS_ISSUER).toBe(AUTHORIZATION_ISSUER);
+    // Each pinned repository has its own; one that is not pinned has none.
+    expect(releaseIdentity("ZayinSoftware/Signage")).toMatchObject({
+      repositoryId: SIGNERS["ZayinSoftware/Signage"].repositoryId,
+    });
+    expect(() => releaseIdentity("someone/Ekklesia")).toThrow(/REPOSITORY_NOT_TRUSTED/u);
   });
 
   it("names packages and digests as npm's attestations do", () => {

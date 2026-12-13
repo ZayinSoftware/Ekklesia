@@ -24,6 +24,8 @@ export function initBareRepository(gitDir: string, defaultBranch: string): void 
   execFileSync("git", ["init", "--quiet", "--bare", `--initial-branch=${defaultBranch}`, gitDir]);
   git(gitDir, ["config", "http.receivepack", "true"]);
   git(gitDir, ["config", "receive.denyNonFastForwards", "false"]);
+  // Partial clones, as GitHub serves them: a client may fetch commits without their trees.
+  git(gitDir, ["config", "uploadpack.allowFilter", "true"]);
   const hook = path.join(gitDir, "hooks", "pre-receive");
   writeFileSync(hook, '#!/bin/sh\nexec "$FAKE_GITHUB_NODE" "$FAKE_GITHUB_HOOK_SCRIPT"\n');
   chmodSync(hook, 0o755);

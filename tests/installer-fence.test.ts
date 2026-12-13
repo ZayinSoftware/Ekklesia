@@ -155,7 +155,7 @@ describe("a fenced instance", () => {
     }
   });
 
-  it("is refused by install, configure, backup, maintenance and tunnel-provision, with the lock held, before they act", async () => {
+  it("is refused by install, configure, backup, maintenance, tunnel-provision, ca-rotate and proxy-client, with the lock held, before they act", async () => {
     const source = await readFile(SOURCE, "utf8");
     const body = (name: string) => {
       const start = source.indexOf(`\n${name}() {`);
@@ -170,6 +170,11 @@ describe("a fenced instance", () => {
       ["command_maintenance_prune", "take_lock"],
       ["command_maintenance_anchors", 'flock -n "$anchors_lock_fd"'],
       ["command_tunnel_provision", "tunnel_command_setup"],
+      // Commands main gained after fence was written: each restarts services, or the listener for
+      // proxies on other machines, that the fence stopped.
+      ["command_ca_rotate", "take_lock"],
+      ["command_maintenance_certificates", "take_lock"],
+      ["remote_command_setup", "take_lock"],
     ];
     for (const [name, lock] of checks) {
       const text = body(name);
@@ -181,6 +186,9 @@ describe("a fenced instance", () => {
         "backup_configured",
         "preflight",
         "with_credential_file",
+        "resume_certificate_replacements",
+        'maintenance_certificates "$maintenance_reissue"',
+        "remote_cleanup",
       ]) {
         const acted = text.indexOf(act);
         if (acted > 0) {
@@ -188,6 +196,10 @@ describe("a fenced instance", () => {
         }
       }
     }
+    // proxy-client list only reads: it is the one proxy-client action a fenced instance still answers.
+    expect(body("remote_command_setup")).toContain(
+      '[[ "$proxy_client_action" == list ]] || refuse_fenced_instance',
+    );
     // Discard, status, restore and confirm are not refused: discard keeps ADR 0102 §5's own rules.
     for (const name of [
       "command_discard",

@@ -1,8 +1,8 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { Installation, removeScratch } from "./backup-test-support.js";
+import { Installation, removeScratch, repositoryRoot } from "./backup-test-support.js";
 
 /**
  * A restore's audit signing key (ADR 0102 §15 step 4; slice S8-4a), with restic stubbed and the real
@@ -17,6 +17,8 @@ afterAll(removeScratch);
 
 const RUN = "20261207T023005Z-3c3c3c3c";
 const K = "KKKKKLLLLLMMMMMNNNNNOOOOOPPPPPQQQQQRRRRR";
+/** The keys repository's restic identifier, as its config holds it. */
+const KEYS_ID = "e5".repeat(32);
 const OLDER = "a1".repeat(32);
 const NEWER = "b2".repeat(32);
 
@@ -45,7 +47,14 @@ function target(line: { fingerprint: string; publicKey?: string } = LIVE): strin
     'export K_EXPECTED="${K_EXPECTED-' + K + '}"',
     'restore_restic() { local key="$1" repository="$2"; shift 2; printf "%s %s\\n" "$repository" "$*" >>"$WORK/restic-calls";',
     '  [[ "$key" == "$K_EXPECTED" ]] || return 12',
-    '  case "$1" in snapshots) cat "$WORK/keys-snapshots.json" ;; dump) cat "$WORK/keys/$2.pem" ;; esac; }',
+    // With $WORK/dump-fails, a dump writes the whole key, then fails, as a read error after it would.
+    '  case "$1" in snapshots) cat "$WORK/keys-snapshots.json" ;;',
+    // The keys repository's config: its identifier, KEYS_ID unless $WORK/keys-id names another.
+    `  cat) printf '{\\n  "version": 2,\\n  "id": "%s",\\n  "chunker_polynomial": "3c657535c4d6f5"\\n}\\n' "$(cat "$WORK/keys-id" 2>/dev/null || echo ${KEYS_ID})" ;;`,
+    '  dump) cat "$WORK/keys/$2.pem"; [[ ! -e "$WORK/dump-fails" ]] || return 1 ;; esac; }',
+    // backup-runs.mjs itself, as restore_runs runs it in the pinned Node image (whose command line
+    // installer-restore.test.ts checks): the listing read whole, or refused.
+    `restore_runs() { printf "%s\\n" "$*" >>"$WORK/runs-calls"; node ${JSON.stringify(path.join(repositoryRoot, "deploy/scripts/backup-runs.mjs"))} "$@"; }`,
   ].join("\n");
 }
 
@@ -162,12 +171,20 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
       expect(result.output).toContain(
         `The keys repository's copy b2b2b2b2 is the key of the line kept off the server (fingerprint ${LIVE.fingerprint.slice(0, 16)}…): proved, and never started.`,
       );
+      // Listed, its repository's identifier read, the copy read and proved; then the identifier and the
+      // copy read again by the verification, with the same K and line.
       expect(await installation.lines("restic-calls")).toEqual([
         "church-server-keys snapshots --json --host church-server --tag signing-key",
+        "church-server-keys cat config",
+        `church-server-keys dump ${NEWER} /signing-key.pem`,
+        "church-server-keys cat config",
         `church-server-keys dump ${NEWER} /signing-key.pem`,
       ]);
       expect(await installation.read("new/state/restored/restore-key")).toMatch(
-        new RegExp(`^fingerprint=${LIVE.fingerprint}\\nsnapshot=${NEWER}\\nat=\\S+Z\\n$`, "u"),
+        new RegExp(
+          `^fingerprint=${LIVE.fingerprint}\\nsnapshot=${NEWER}\\nrepository=${KEYS_ID}\\nat=\\S+Z\\n$`,
+          "u",
+        ),
       );
       expect(await installation.mode("new/state/restored/restore-key")).toBe("600");
       expect(await readdir(path.join(installation.work, "new/etc/restored/audit-key"))).toEqual([]);
@@ -240,6 +257,168 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
     }
   });
 
+  it("never reads a keys listing it cannot read whole, or a snapshot that is not a copy of the key", async () => {
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    const whole = JSON.parse(
+      await readFile(path.join(installation.work, "keys-snapshots.json"), "utf8"),
+    ) as Record<string, unknown>[];
+    for (const [listing, why] of [
+      ["[", "truncated"],
+      [JSON.stringify([{ ...whole[0], tree: undefined }, whole[1]]), "a copy without its tree"],
+      [JSON.stringify([whole[0], { ...whole[1], tags: ["ekklesia-anchor"] }]), "not a key's copy"],
+      [JSON.stringify([whole[0], whole[0]]), "a copy listed twice"],
+    ] as const) {
+      await writeFile(path.join(installation.work, "keys-snapshots.json"), listing);
+      const result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+      expect(result.code, why).toBe(1);
+      expect(result.output, why).toContain(
+        "the keys repository's copies could not be read whole; nothing more was restored.",
+      );
+      expect(await installation.exists("new/state/restored/restore-key"), why).toBe(false);
+    }
+    expect(
+      (await installation.lines("restic-calls")).filter((call) => call.includes(" dump ")),
+    ).toEqual([]);
+    expect(await installation.lines("runs-calls")).toEqual(
+      Array.from({ length: 4 }, () => "keys church-server"),
+    );
+  });
+
+  it("verifies a proved copy again only against the line typed in the same run", async () => {
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    let result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    result = await installation.run(
+      [target(), "if verify_restore_audit_key; then echo VERIFIED; else echo UNVERIFIED; fi"].join(
+        "\n",
+      ),
+    );
+    expect(result.output.trim().split("\n").at(-1)).toBe("VERIFIED");
+    // Continued with another line typed: not verified, so the copy is proved again against it.
+    result = await installation.run(
+      [
+        target({ fingerprint: EARLIER.fingerprint }),
+        "if verify_restore_audit_key; then echo VERIFIED; else echo UNVERIFIED; fi",
+      ].join("\n"),
+    );
+    expect(result.output.trim().split("\n").at(-1)).toBe("UNVERIFIED");
+  });
+
+  it("proves a step done by an earlier run again with this run's K and line, and runs it again otherwise", async () => {
+    // The step as a restore runs it, and continues it: run_step verifies a recorded result before
+    // taking it as done.
+    const STEP =
+      'step_number=7; step_total=19; run_step restore-audit-key "the keys repository\'s copy" && echo STEP-DONE';
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    let result = await installation.run([target(), STEP].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("STEP-DONE");
+    const recorded = await installation.read("new/state/restored/restore-key");
+    // Continued with the same K and line: the recorded copy is read again with them, not listed again.
+    await writeFile(path.join(installation.work, "restic-calls"), "");
+    result = await installation.run([target(), STEP].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("restore-audit-key: done, and verified again");
+    expect(await installation.lines("restic-calls")).toEqual([
+      "church-server-keys cat config",
+      `church-server-keys dump ${NEWER} /signing-key.pem`,
+    ]);
+    for (const [settings, line, refusal] of [
+      // A mistyped K opens nothing: the step runs again, and says so.
+      [
+        "K_EXPECTED=another",
+        LIVE,
+        "K does not open the keys repository on the share. Check it against record 2",
+      ],
+      // The whole line, its fingerprint the recorded one and its public key another.
+      [
+        "",
+        { fingerprint: LIVE.fingerprint, publicKey: EARLIER.publicKey },
+        `the line typed names fingerprint ${LIVE.fingerprint} with another public key than the keys repository's copy holds`,
+      ],
+      // Another line altogether.
+      [
+        "",
+        { fingerprint: EARLIER.fingerprint },
+        `has fingerprint ${LIVE.fingerprint}, not ${EARLIER.fingerprint}, the one in the line typed.`,
+      ],
+    ] as const) {
+      result = await installation.run([settings, target(line), STEP].join("\n"));
+      expect(result.code, refusal).toBe(1);
+      expect(result.output, refusal).not.toContain("done, and verified again");
+      expect(result.output, refusal).toContain(refusal);
+      expect(await installation.read("new/state/restored/restore-key"), refusal).toBe(recorded);
+    }
+    // Another keys repository at the same path (another share's), which K opens and which holds the same
+    // copy: not verified, and the step, run again, refuses it rather than proving the key from it.
+    await writeFile(path.join(installation.work, "keys-id"), "f6".repeat(32));
+    result = await installation.run([target(), STEP].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).not.toContain("done, and verified again");
+    expect(result.output).toContain(
+      "the share's keys repository is not the one this restore first read the audit signing key from: its identifier differs. A restore continues only from the repositories it began with; check RESTORE_SHARE. Nothing more was changed.",
+    );
+    expect(await installation.read("new/state/restored/restore-key")).toBe(recorded);
+    await rm(path.join(installation.work, "keys-id"));
+    // The copy read whole, then restic failing: not verified, and the step, run again, stops.
+    await writeFile(path.join(installation.work, "dump-fails"), "");
+    result = await installation.run([target(), STEP].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).not.toContain("done, and verified again");
+    expect(result.output).toContain(
+      "the keys repository's copy b2b2b2b2 could not be read whole with K; nothing more was restored.",
+    );
+    expect(await installation.read("new/state/restored/restore-key")).toBe(recorded);
+    await rm(path.join(installation.work, "dump-fails"));
+    // The recorded copy gone from the repository: not verified, so the step lists and reads again.
+    await rm(path.join(installation.work, "keys", `${NEWER}.pem`));
+    result = await installation.run([target(), STEP].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).not.toContain("done, and verified again");
+    expect(result.output).toContain(
+      "the keys repository's copy b2b2b2b2 could not be read as an Ed25519 signing key",
+    );
+    await privateKeyNowhere(installation, result.output);
+  });
+
+  it("proves nothing from a copy restic did not read whole, even when the key came through", async () => {
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    await writeFile(path.join(installation.work, "dump-fails"), "");
+    const result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the keys repository's copy b2b2b2b2 could not be read whole with K; nothing more was restored.",
+    );
+    expect(await installation.exists("new/state/restored/restore-key")).toBe(false);
+    await privateKeyNowhere(installation, result.output);
+  });
+
+  it("never takes a key's directory it cannot list for an empty one", async () => {
+    // `ls` failing with nothing on its output, as an unreadable directory makes it, as root or not.
+    const UNLISTABLE = 'ls() { [[ "${*: -1}" == */audit-key ]] && return 2; command ls "$@"; }';
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    let result = await installation.run([target(), "act_restore_audit_key"].join("\n"));
+    expect(result.code, result.output).toBe(0);
+    result = await installation.run(
+      [
+        target(),
+        UNLISTABLE,
+        "verify_restore_audit_key || echo UNVERIFIED",
+        "act_restore_audit_key",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("UNVERIFIED");
+    expect(result.output).toContain(
+      `${installation.work}/new/etc/restored/audit-key could not be listed, so whether it holds an audit signing key is not known: a proof restore never holds one. Nothing more was changed.`,
+    );
+  });
+
   it("refuses a key's directory that holds anything, before the keys repository is read", async () => {
     const installation = await Installation.create();
     await keysRepository(installation, COPIES);
@@ -261,7 +440,7 @@ describe("restore: K and the line, asked only where a restore proves the key", (
     'restore_key() { echo "ASKED $1 record $3"; restore_key_value="KEY-$1"; }',
     'restore_key_line() { echo "ASKED the line"; }; restore_confirm_fenced() { echo "ASKED fencing"; }',
     "restore_choose_run() { :; }; restore_read_anchors() { :; }; restore_show_plan() { echo PLAN; }",
-    "restore_now() { :; }; restore_cleanup() { :; }; restore_unmount() { :; }; restore_isolated() { :; }",
+    "restore_now() { :; }; restore_cleanup() { :; }; restore_release() { :; }; restore_isolated() { :; }",
     'instance=restored; state_directory="$WORK/new/state/restored"',
   ].join("\n");
 

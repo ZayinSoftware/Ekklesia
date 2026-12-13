@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   appendFile,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
@@ -16,12 +17,27 @@ import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
+  AUTHORIZATION_PREDICATE_TYPE,
+  AuthorizationError,
+  acquireVerifier,
+  authorizationStatement,
+  parseReleaseManifest,
+  statementProblems,
+  verifyReleaseAuthorization,
+} from "../deploy/scripts/release-authorization.mjs";
+import {
   PACKAGE_TRAIN_MANIFEST,
   type PackageTrainManifest,
   PUBLIC_PACKAGES,
 } from "./package-release.ts";
-import { DEFAULT_STAGING_TAG, finalTag, tagsSettled } from "./publish-package-train.ts";
 import {
+  DEFAULT_STAGING_TAG,
+  finalTag,
+  isUnderRegistry,
+  tagsSettled,
+} from "./publish-package-train.ts";
+import {
+  anonymousBytes,
   api,
   apiTreeOf,
   assetBytes,
@@ -36,6 +52,8 @@ import {
   mainProtection,
   type ReleaseAsset,
   type ReleaseObject,
+  repositoryRoute,
+  request,
   rulesetVerdict,
   ServerError,
   uploadAsset,
@@ -48,6 +66,7 @@ import {
   type ModuleRangeContracts,
   moduleReleaseRecordsFromFile,
 } from "./release-module-ranges.ts";
+import { pinnedModuleVerifier } from "./release-module-verifier.ts";
 import {
   applyVersionBump,
   compareVersions,
@@ -75,11 +94,21 @@ import {
  *             classification and main's recorded protection and CI evidence (§18, §19).
  *   record    Privileged (the release App). Before any npm step: the complete DRAFT release, the
  *             branch `release/v<version>` and the tag `v<version>`, all at the release commit (§4).
+ *             An authorized version's draft keeps the release manifest its authorization signed.
  *   evidence  Privileged. Keeps the staging evidence in the draft, so a rerun resumes (§9).
+ *   authorization find
+ *             For `authorize`, with its own read token. One release authorization per version
+ *             (§19, §20): hands on the one already signed for exactly this release, refuses any
+ *             other, and otherwise writes the statement `actions/attest` signs. Once an earlier run
+ *             of the version was authorized and kept, this run's release is the kept copy's.
+ *   authorization keep
+ *             Privileged, `finalize`'s first step. Keeps the authorization and every file it covers
+ *             on `release-authorization/v<version>`, which only the App creates and nobody updates
+ *             or deletes, before anything moves (§20).
  *   finalize  Privileged. After the packages are published and `latest` or `next` moved forward:
- *             attaches the publication and promotion records, checks every asset, publishes the
- *             release and reads it back anonymously until GitHub reports it published and immutable
- *             (§10).
+ *             reads the kept copy, attaches exactly the files the authorization covers and its
+ *             bundle, checks every asset, publishes the release and reads it back anonymously until
+ *             GitHub reports it published and immutable (§10).
  *   abandon   Privileged. Once main's `.github/unfinished-releases.txt` records the version and
  *             agrees with npm, deletes its draft; the tag, branch and packages stay, so the version
  *             is spent (§20).
@@ -138,10 +167,71 @@ export interface ReleaseEnvironment extends GitHubEnvironment {
   readonly workdir: string;
   /** Where Git talks to instead of `<server>/<repository>.git`: the offline tests' bare repository. */
   readonly gitRemote?: string;
+  /**
+   * Stands in for the pinned verifier in the unit tests, which have no Sigstore. The command line
+   * never sets it: every run verifies with the pinned verifier (ADR 0108 §18, §20).
+   */
+  readonly authorizationVerifier?: AuthorizationVerifier;
+  /**
+   * The `release` environment's EKKLESIA_RELEASE_AUTHORIZATION_RULESETS: the rulesets that protect
+   * the kept copy, as a repository administrator verified them with `release.ts rulesets` (§20).
+   */
+  readonly authorizationRulesets?: string;
 }
+
+/** What the pinned verifier reports of a release authorization it verified. */
+export interface VerifiedAuthorization {
+  readonly manifestSha256: string;
+  readonly version: string;
+}
+
+/** Verifies a release authorization over a release manifest, as an installer does (§18). */
+export type AuthorizationVerifier = (input: {
+  readonly repository: string;
+  readonly version: string;
+  readonly manifest: Uint8Array;
+  readonly bundle: Uint8Array;
+}) => Promise<VerifiedAuthorization>;
+
+/**
+ * The pinned verifier, fetched at its pin, over the manifest alone: the checks that need a published
+ * release's other files are left out (ADR 0108 §20). It reaches only Sigstore's TUF origin (ADR 0115).
+ */
+export const pinnedAuthorizationVerifier: AuthorizationVerifier = async (input) => {
+  const work = await mkdtemp(path.join(tmpdir(), "ekklesia-recorded-authorization-"));
+  try {
+    const manifestPath = path.join(work, RELEASE_MANIFEST);
+    const bundlePath = path.join(work, AUTHORIZATION_BUNDLE);
+    await writeFile(manifestPath, input.manifest);
+    await writeFile(bundlePath, input.bundle);
+    const verifierArchive = path.join(work, "verifier.tar.gz");
+    await acquireVerifier(verifierArchive);
+    const verified = await verifyReleaseAuthorization({
+      assets: [],
+      bundlePath,
+      manifestPath,
+      repository: input.repository,
+      trustState: path.join(work, "trust"),
+      verifierArchive,
+      version: input.version,
+    });
+    return { manifestSha256: verified.manifestSha256, version: verified.version };
+  } finally {
+    await rm(work, { force: true, recursive: true });
+  }
+};
 
 export type { ReleaseObject };
 export { ServerError };
+
+/** A Git command that failed, with Git's exit status when it ran to one. */
+export class GitError extends Error {
+  readonly exitCode: number | undefined;
+  constructor(message: string, exitCode: number | undefined) {
+    super(message);
+    this.exitCode = exitCode;
+  }
+}
 
 /** `git`, with the credential in the environment and never in an argument or a file. */
 export async function git(
@@ -189,7 +279,11 @@ export async function git(
       .slice(0, 12)
       .join(" | ");
     for (const secret of secrets) if (secret) reason = reason.replaceAll(secret, "***");
-    throw new Error(`git ${args[0]} failed: ${reason.slice(0, 800) || "git failed"}`);
+    const status = (error as { code?: unknown }).code;
+    throw new GitError(
+      `git ${args[0]} failed: ${reason.slice(0, 800) || "git failed"}`,
+      typeof status === "number" ? status : undefined,
+    );
   }
 }
 
@@ -222,6 +316,8 @@ export interface RegistryFacts {
   readonly integrity: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** Each version's deprecation message, for the versions that have one. */
   readonly deprecated: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Where the registry serves each version's tarball, for the versions that name one. */
+  readonly tarballs: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
 
 /** The registry's view of the nine packages, read anonymously: the registry is public. */
@@ -230,6 +326,7 @@ export async function readRegistry(environment: ReleaseEnvironment): Promise<Reg
   const distTags: Record<string, Record<string, string>> = {};
   const integrity: Record<string, Record<string, string>> = {};
   const deprecated: Record<string, Record<string, string>> = {};
+  const tarballs: Record<string, Record<string, string>> = {};
   for (const entry of PUBLIC_PACKAGES) {
     const url = `${environment.registry}${entry.name.replace("/", "%2F")}`;
     let response: Response;
@@ -252,27 +349,56 @@ export async function readRegistry(environment: ReleaseEnvironment): Promise<Reg
         response.status,
       );
     }
-    const metadata = (await response.json()) as {
-      versions?: Record<string, { dist?: { integrity?: string }; deprecated?: unknown }>;
-      "dist-tags"?: Record<string, string>;
-    };
-    versions[entry.name] = Object.keys(metadata.versions ?? {});
-    distTags[entry.name] = metadata["dist-tags"] ?? {};
+    // Only a 404 says a package is absent. An answer that does not list the package's versions and
+    // dist-tags says nothing about what is on npm, so it is never read as an empty list (ADR 0118):
+    // a version that seems absent clears an `abandoned` record and finds no authorization by npm.
+    let metadata: unknown;
+    try {
+      metadata = await response.json();
+    } catch {
+      metadata = undefined;
+    }
+    const listed = isRecord(metadata) ? metadata.versions : undefined;
+    const tags = isRecord(metadata) ? metadata["dist-tags"] : undefined;
+    if (
+      !isRecord(listed) ||
+      !Object.values(listed).every(
+        (value) => isRecord(value) && (value.dist === undefined || isRecord(value.dist)),
+      ) ||
+      !isRecord(tags) ||
+      !Object.values(tags).every((tagged) => typeof tagged === "string")
+    ) {
+      throw new ServerError(
+        `The registry's answer for ${entry.name} does not list its versions and dist-tags, so what is on npm cannot be known.`,
+        0,
+      );
+    }
+    const metadataVersions = listed as Record<
+      string,
+      { dist?: { integrity?: unknown; tarball?: unknown }; deprecated?: unknown }
+    >;
+    versions[entry.name] = Object.keys(metadataVersions);
+    distTags[entry.name] = tags as Record<string, string>;
     integrity[entry.name] = Object.fromEntries(
-      Object.entries(metadata.versions ?? {}).map(([version, value]) => [
+      Object.entries(metadataVersions).map(([version, value]) => [
         version,
-        value.dist?.integrity ?? "",
+        typeof value.dist?.integrity === "string" ? value.dist.integrity : "",
       ]),
     );
     deprecated[entry.name] = Object.fromEntries(
-      Object.entries(metadata.versions ?? {}).flatMap(([version, value]) =>
+      Object.entries(metadataVersions).flatMap(([version, value]) =>
         typeof value.deprecated === "string" && value.deprecated !== ""
           ? [[version, value.deprecated]]
           : [],
       ),
     );
+    tarballs[entry.name] = Object.fromEntries(
+      Object.entries(metadataVersions).flatMap(([version, value]) =>
+        typeof value.dist?.tarball === "string" ? [[version, value.dist.tarball]] : [],
+      ),
+    );
   }
-  return { deprecated, distTags, integrity, versions };
+  return { deprecated, distTags, integrity, tarballs, versions };
 }
 
 /** What GitHub holds for one tag: its published release, and every draft naming it. */
@@ -315,20 +441,97 @@ export function earlierReleasesFromFile(text: string): { versions: string[]; pro
   return { problems, versions };
 }
 
-async function readListedFile(environment: ReleaseEnvironment, file: string): Promise<string> {
-  return readFile(path.join(environment.workdir, file), "utf8").catch(() => "");
+/**
+ * A record file's text, or a refusal when it is not UTF-8: a byte sequence it cannot decode is
+ * never read as something else (ADR 0108 §20).
+ */
+function recordText(bytes: Uint8Array, where: string): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new ReleaseRefusal([`${where} is not UTF-8 text, so this run cannot read it.`]);
+  }
 }
 
 /**
- * A file as `main` holds it at `commit`, or empty when it has none. A missing record lists nothing,
- * which only leaves more versions unresolved: it can never let a release through.
+ * A file's exact bytes as the checkout holds it, or undefined only when it has none. A file that is
+ * there but cannot be read, or is not a regular file, refuses: it is never taken for a missing one.
  */
+async function workdirFileBytes(
+  environment: ReleaseEnvironment,
+  file: string,
+): Promise<Uint8Array | undefined> {
+  const where = path.join(environment.workdir, file);
+  let regular: boolean;
+  try {
+    regular = (await lstat(where)).isFile();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new ReleaseRefusal([`${file} could not be read from the checkout.`]);
+  }
+  if (!regular) {
+    throw new ReleaseRefusal([`${file} in the checkout is not a regular file.`]);
+  }
+  return readFile(where).catch(() => {
+    throw new ReleaseRefusal([`${file} could not be read from the checkout.`]);
+  });
+}
+
+/** A listed file's text as the checkout holds it, or empty only when it has none. */
+async function readListedFile(environment: ReleaseEnvironment, file: string): Promise<string> {
+  const bytes = await workdirFileBytes(environment, file);
+  return bytes === undefined ? "" : recordText(bytes, `${file} in the checkout`);
+}
+
+/**
+ * A file's exact bytes as `main` holds it at `commit`, or undefined only when `main` has nothing at
+ * that path. A file that cannot be read, or that is not a regular file, refuses: the record is
+ * authenticated by `main`'s protection, and evidence that cannot be read never counts as a missing
+ * record, which could leave a version the maintainer resolved looking unrecorded (ADR 0108 §20).
+ */
+async function mainFileBytes(
+  environment: ReleaseEnvironment,
+  commit: string,
+  file: string,
+): Promise<Uint8Array | undefined> {
+  const where = `${file} on main at ${commit.slice(0, 8)}`;
+  const unreadable = () => new ReleaseRefusal([`${where} could not be read.`]);
+  let listed: string;
+  try {
+    listed = await git(environment, ["ls-tree", "-z", commit, "--", file]);
+  } catch {
+    throw unreadable();
+  }
+  const entries = listed.split("\0").filter((entry) => entry !== "");
+  if (entries.length === 0) return undefined;
+  // "<mode> <type> <object>\t<path>": only a regular file's blob, at exactly this path, is read.
+  const match = /^(\d+) (\w+) ([0-9a-f]+)\t(.*)$/su.exec(entries[0] as string);
+  if (entries.length !== 1 || match === null || match[4] !== file) throw unreadable();
+  const [, mode, type, object] = match;
+  if (type !== "blob" || (mode !== "100644" && mode !== "100755")) {
+    throw new ReleaseRefusal([`${where} is not a regular file.`]);
+  }
+  return execFileAsync("git", ["cat-file", "blob", object as string], {
+    cwd: environment.workdir,
+    encoding: "buffer",
+    env: { ...(process.env as Record<string, string>), GIT_TERMINAL_PROMPT: "0" },
+    maxBuffer: 16 * 1024 * 1024,
+  }).then(
+    ({ stdout }) => stdout,
+    () => {
+      throw unreadable();
+    },
+  );
+}
+
+/** A file's text as `main` holds it at `commit`, or empty only when it has none (see `mainFileBytes`). */
 async function mainFile(
   environment: ReleaseEnvironment,
   commit: string,
   file: string,
 ): Promise<string> {
-  return git(environment, ["show", `${commit}:${file}`]).catch(() => "");
+  const bytes = await mainFileBytes(environment, commit, file);
+  return bytes === undefined ? "" : recordText(bytes, `${file} on main at ${commit.slice(0, 8)}`);
 }
 
 /**
@@ -357,7 +560,7 @@ export async function actorProblems(
   return problems;
 }
 
-export type Resolution = "abandoned" | "withdrawn";
+export type Resolution = "abandoned" | "withdrawn" | "unavailable";
 
 /** One line of the maintainer's record: a version resolved without being finished (§20). */
 export interface UnfinishedRelease {
@@ -365,12 +568,36 @@ export interface UnfinishedRelease {
   readonly resolution: Resolution;
   readonly date: string;
   readonly reason: string;
+  /** For an `unavailable` version: the release manifest its authorization signed. */
+  readonly manifestSha256?: string;
+  /**
+   * For an `unavailable` version that a writer published before `finalize` (ADR 0118): the GitHub
+   * ID of that published release, which the maintainer looked at.
+   */
+  readonly releaseId?: number;
 }
 
+/** Where `main` keeps an `unavailable` version's authorization bundle, for good (§20). */
+export const recordedAuthorizationPath = (version: string) =>
+  `.github/release-authorizations/v${version}.sigstore.json`;
+
+/** Where `main` keeps the release manifest an `unavailable` version's authorization covers (ADR 0116). */
+export const recordedManifestPath = (version: string) =>
+  `.github/release-authorizations/v${version}.manifest.json`;
+
+/** `YYYY-MM-DD` naming a day that exists, such as 2026-12-05 and never 2026-13-40. */
+const isCalendarDate = (text: string) => {
+  const day = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === text;
+};
+
 /**
- * The maintainer's record, `<version> abandoned|withdrawn <YYYY-MM-DD> <reason>` per line, or why it
- * is not usable. Only a reviewed pull request to `main` changes it, so `main`'s protection is what
- * authenticates it (ADR 0108 §20).
+ * The maintainer's record, `<version> abandoned|withdrawn <YYYY-MM-DD> <reason>` or `<version>
+ * unavailable <YYYY-MM-DD> sha256:<release manifest digest> [release:<id>] <reason>` per line, or
+ * why it is not usable. `release:<id>` names the published release of an `unavailable` version
+ * that a writer published before `finalize` (ADR 0118). Only a reviewed pull request to `main`
+ * changes it, so `main`'s protection is what authenticates it (ADR 0108 §20). An `unavailable`
+ * record is checked against its authorization by `unavailableProblems`.
  */
 export function unfinishedReleasesFromFile(text: string): {
   records: UnfinishedRelease[];
@@ -379,30 +606,49 @@ export function unfinishedReleasesFromFile(text: string): {
   const records: UnfinishedRelease[] = [];
   const problems: string[] = [];
   for (const line of listFromFile(text)) {
-    // An authorized version whose release is gone (§20) keeps its authorization, which only the
-    // pinned verifier can check. This tooling has none yet (R6), so the record fails closed.
-    const unavailable = line.match(/^(\S+)\s+unavailable(?:\s|$)/u);
-    if (unavailable !== null) {
-      problems.push(
-        `${UNFINISHED_RELEASES_FILE} records ${unavailable[1]} as unavailable. That record keeps an authorized version's authorization, and it is checked with the release authorization verifier, which this release tooling does not have yet (ADR 0108 §20), so it is refused.`,
-      );
-      continue;
-    }
-    const match = line.match(/^(\S+)\s+(abandoned|withdrawn)\s+(\d{4}-\d{2}-\d{2})\s+(\S.*)$/u);
+    // An authorized version whose release is gone (§20) names the release manifest its
+    // authorization signed, which `unavailableProblems` verifies with the pinned verifier.
+    const unavailable = /^\S+\s+unavailable(?:\s|$)/u.test(line);
+    const match = unavailable
+      ? line.match(
+          /^(\S+)\s+(unavailable)\s+(\d{4}-\d{2}-\d{2})\s+sha256:([0-9a-f]{64})(?:\s+release:([1-9][0-9]{0,14}))?\s+(\S.*)$/u,
+        )
+      : line.match(/^(\S+)\s+(abandoned|withdrawn)\s+(\d{4}-\d{2}-\d{2})\s+()()(\S.*)$/u);
     if (match === null || parseVersion(match[1] as string) === undefined) {
       problems.push(
-        `${UNFINISHED_RELEASES_FILE} has "${line}", which is not "<version> abandoned|withdrawn <YYYY-MM-DD> <reason>".`,
+        unavailable
+          ? `${UNFINISHED_RELEASES_FILE} has "${line}", which is not "<version> unavailable <YYYY-MM-DD> sha256:<release manifest digest> [release:<id>] <reason>".`
+          : `${UNFINISHED_RELEASES_FILE} has "${line}", which is not "<version> abandoned|withdrawn <YYYY-MM-DD> <reason>".`,
       );
       continue;
     }
     const version = match[1] as string;
+    const date = match[3] as string;
+    // A reason never starts with what reads as a release ID, so a mistyped one is never taken
+    // for part of the reason (ADR 0118).
+    if (/^release:/u.test(match[6] as string)) {
+      problems.push(
+        unavailable
+          ? `${UNFINISHED_RELEASES_FILE} has "${line}", whose release:<id> is not a GitHub release ID.`
+          : `${UNFINISHED_RELEASES_FILE} has "${line}", which names a release: only an "unavailable" record names one (ADR 0118).`,
+      );
+      continue;
+    }
+    if (!isCalendarDate(date)) {
+      problems.push(
+        `${UNFINISHED_RELEASES_FILE} has "${line}", whose date ${date} is not a calendar date.`,
+      );
+      continue;
+    }
     if (records.some((record) => record.version === version)) {
       problems.push(`${UNFINISHED_RELEASES_FILE} lists ${version} twice.`);
       continue;
     }
     records.push({
-      date: match[3] as string,
-      reason: (match[4] as string).trim(),
+      date,
+      ...(unavailable ? { manifestSha256: match[4] as string } : {}),
+      ...(match[5] === undefined || match[5] === "" ? {} : { releaseId: Number(match[5]) }),
+      reason: (match[6] as string).trim(),
       resolution: match[2] as Resolution,
       version,
     });
@@ -423,19 +669,32 @@ export interface DurableFacts {
   readonly earlier: readonly string[];
   /** `.github/unfinished-releases.txt` on `main`. */
   readonly records: readonly UnfinishedRelease[];
+  /**
+   * Whether each published release that was checked finishes its version (`checkFinished`), by
+   * version. A published release that was not checked finishes nothing.
+   */
+  readonly finishing: ReadonlyMap<string, Finishing>;
+}
+
+/** Whether a published release finishes its version (ADR 0108 §20), as `checkFinished` found. */
+export interface Finishing {
+  /** Why an installer would refuse it: none when it finishes its version. */
+  readonly problems: readonly string[];
+  /** Something could not be read, so whether it finishes its version is not known. */
+  readonly undecided: boolean;
 }
 
 /**
  * Which versions are unresolved, and what is wrong with the maintainer's record (ADR 0108 §20).
  *
  * A version is unresolved from the moment its tag or release branch exists, or any of its packages
- * is on npm, until it is finished (its GitHub release published and immutable) or the maintainer's
- * record lists it. A draft decides nothing: deleting or editing one resolves no version. The record
- * is checked against npm on every run: an `abandoned` version has no public package, a `withdrawn`
- * one has every public package deprecated and no dist-tag but the staging one, and no version is both
- * finished and recorded.
- *
- * The release authorization a finished release carries (§18) is verified from R6, which adds it.
+ * is on npm, until it is finished or the maintainer's record lists it. Finished is what an installer
+ * accepts: the GitHub release is published and immutable, and `checkFinished` found nothing wrong
+ * with it (`facts.finishing`). A draft decides nothing: deleting or editing one resolves no version.
+ * The record is checked against npm on every run: an `abandoned` version has no public package, a
+ * `withdrawn` one has every public package deprecated and no dist-tag but the staging one, and no
+ * version is both finished and recorded. Whether a recorded version's published release finishes it
+ * must be known: a record is not trusted while that could not be checked.
  */
 export function releaseStates(facts: DurableFacts): {
   unresolved: string[];
@@ -447,13 +706,19 @@ export function releaseStates(facts: DurableFacts): {
     PUBLIC_PACKAGES.filter((entry) =>
       (facts.registry.versions[entry.name] ?? []).includes(version),
     ).map((entry) => entry.name);
-  const finished = new Set(
+  const published = new Set(
     facts.releases
       .filter(
         (release) =>
           !release.draft && release.immutable === true && release.tag_name.startsWith("v"),
       )
       .map((release) => release.tag_name.slice(1)),
+  );
+  const finished = new Set(
+    [...published].filter((version) => {
+      const finishing = facts.finishing.get(version);
+      return finishing !== undefined && !finishing.undecided && finishing.problems.length === 0;
+    }),
   );
   const recorded = new Map(facts.records.map((record) => [record.version, record]));
   const traced = new Set(
@@ -475,10 +740,45 @@ export function releaseStates(facts: DurableFacts): {
     const { version, resolution } = record;
     const where = `${UNFINISHED_RELEASES_FILE} records ${version} as ${resolution}`;
     if (finished.has(version)) {
-      problems.push(`${where}, but its release is finished. A finished release is never recorded.`);
+      problems.push(
+        `${where}, but its release is finished: an installer accepts it. A finished release is never recorded.`,
+      );
+    } else if (published.has(version)) {
+      // Evidence that cannot be read refuses (§20): the record stands only once it is known that its
+      // published release does not finish it.
+      const finishing = facts.finishing.get(version);
+      if (finishing === undefined || finishing.undecided) {
+        problems.push(
+          `${where}, but whether its published release finishes it could not be checked${finishing === undefined ? "" : `: ${finishing.problems.join("; ")}`}. Run again once it can be.`,
+        );
+      }
     }
     if (facts.earlier.includes(version)) {
       problems.push(`${where}, but ${EARLIER_RELEASES_FILE} lists it as released.`);
+    }
+    // No run publishes an unavailable version. One that Write published is looked at first (§17):
+    // when it finishes the version, the record is removed (above). When it does not, as when a
+    // writer published the draft before `finalize` attached the authorization, the record names it
+    // by its ID, which is how the maintainer says it was looked at (ADR 0118).
+    if (resolution === "unavailable" && !finished.has(version)) {
+      const named = facts.releases.filter(
+        (release) => !release.draft && release.tag_name === `v${version}`,
+      );
+      for (const release of named) {
+        if (release.id !== record.releaseId) {
+          problems.push(
+            `${where}, but a published release names v${version} (release ${release.id}), and the record does not name it. No release run made it: look at it before running again. Remove the record if the release carries exactly the authorized files; otherwise name it in the record as release:${release.id} (ADR 0108 §17, §20; ADR 0118).`,
+          );
+        }
+      }
+      if (
+        record.releaseId !== undefined &&
+        !named.some((release) => release.id === record.releaseId)
+      ) {
+        problems.push(
+          `${where} and names release ${record.releaseId}, but no published release of v${version} has that ID (ADR 0118).`,
+        );
+      }
     }
     const public_ = onRegistry(version);
     if (resolution === "abandoned" && public_.length > 0) {
@@ -504,6 +804,338 @@ export function releaseStates(facts: DurableFacts): {
     problems,
     unresolved,
   };
+}
+
+/**
+ * The pinned verifier's refusals that say what the release is. Any other failure says only that the
+ * verifier could not decide, for example that it could not be downloaded or reach Sigstore.
+ */
+const VERDICTS = new Set([
+  "AUTHORIZATION_INCONSISTENT",
+  "AUTHORIZATION_MISMATCH",
+  "AUTHORIZATION_REFUSED",
+  "MANIFEST_MALFORMED",
+  "MANIFEST_MISMATCH",
+  "MANIFEST_UNPROTECTED",
+  "REPOSITORY_NOT_TRUSTED",
+  "TOO_LARGE",
+]);
+
+/**
+ * A release asset as anyone downloads it, only at the SHA-256 GitHub's release lists for it, as an
+ * installer reads it. Otherwise why not, and whether that was because it could not be read.
+ */
+async function downloadedAsListed(
+  environment: ReleaseEnvironment,
+  asset: ReleaseAsset,
+): Promise<Uint8Array | Finishing> {
+  let bytes: Uint8Array;
+  try {
+    bytes = await anonymousBytes(environment, asset.browser_download_url);
+  } catch {
+    return {
+      problems: [`its ${asset.name} could not be downloaded as anyone downloads it`],
+      undecided: true,
+    };
+  }
+  return asset.digest === `sha256:${sha256(bytes)}`
+    ? bytes
+    : { problems: [`its ${asset.name} is not the file GitHub's release lists`], undecided: false };
+}
+
+/**
+ * Whether a published release finishes its version (ADR 0108 §20). Finished is what an installer
+ * accepts, checked as `deploy/ekklesia-install` checks it:
+ *
+ * - the release is published and immutable;
+ * - its release manifest and its authorization bundle, downloaded as anyone downloads them, are the
+ *   files GitHub's release lists;
+ * - the bundle verifies over the manifest with the pinned verifier;
+ * - the tag and the release branch both name the release commit the manifest names (`refs` are the
+ *   server's, as `remoteRefs` reads them);
+ * - that commit's only parent is the manifest's base, and the base is in main's history.
+ *
+ * Anything that cannot be read leaves it undecided, and an undecided release finishes nothing.
+ */
+export async function checkFinished(
+  environment: ReleaseEnvironment,
+  release: ReleaseObject,
+  refs: ReadonlyMap<string, string>,
+  mainCommit: string,
+): Promise<Finishing> {
+  const refused = (problem: string): Finishing => ({ problems: [problem], undecided: false });
+  const unread = (problem: string): Finishing => ({ problems: [problem], undecided: true });
+  const tag = release.tag_name;
+  const version = tag.slice(1);
+  if (release.draft || release.immutable !== true)
+    return refused("it is not published and immutable");
+  const named = (name: string) => release.assets.filter((asset) => asset.name === name);
+  const [manifestAsset, ...moreManifests] = named(RELEASE_MANIFEST);
+  const [bundleAsset, ...moreBundles] = named(AUTHORIZATION_BUNDLE);
+  if (
+    manifestAsset === undefined ||
+    bundleAsset === undefined ||
+    moreManifests.length > 0 ||
+    moreBundles.length > 0
+  ) {
+    return refused(`it does not carry one ${RELEASE_MANIFEST} and one ${AUTHORIZATION_BUNDLE}`);
+  }
+  const manifestBytes = await downloadedAsListed(environment, manifestAsset);
+  if (!(manifestBytes instanceof Uint8Array)) return manifestBytes;
+  const bundleBytes = await downloadedAsListed(environment, bundleAsset);
+  if (!(bundleBytes instanceof Uint8Array)) return bundleBytes;
+  let manifest: ReturnType<typeof parseReleaseManifest>;
+  try {
+    manifest = parseReleaseManifest(manifestBytes);
+  } catch {
+    return refused(`its ${RELEASE_MANIFEST} is not a release manifest the verifier reads`);
+  }
+  const verify = environment.authorizationVerifier ?? pinnedAuthorizationVerifier;
+  try {
+    const verified = await verify({
+      bundle: bundleBytes,
+      manifest: manifestBytes,
+      repository: environment.repository,
+      version,
+    });
+    if (verified.manifestSha256 !== sha256(manifestBytes) || verified.version !== version) {
+      return refused(`its ${AUTHORIZATION_BUNDLE} authorizes another release manifest`);
+    }
+  } catch (error) {
+    const code = error instanceof AuthorizationError ? error.code : "VERIFIER_FAILED";
+    const problem = `its ${AUTHORIZATION_BUNDLE} does not verify over its ${RELEASE_MANIFEST} with the pinned verifier (${code})`;
+    return VERDICTS.has(code) ? refused(problem) : unread(problem);
+  }
+  // What the installer checks of Git, against the commits the verified manifest names.
+  const { base, commit } = manifest;
+  for (const ref of [`refs/tags/${tag}`, `refs/heads/release/${tag}`]) {
+    const at = refs.get(ref);
+    if (at === undefined) {
+      return refused(
+        `${ref} does not exist, and an installer needs it at the release commit ${commit.slice(0, 8)} its authorization names`,
+      );
+    }
+    if (at !== commit) {
+      return refused(
+        `${ref} is at ${at.slice(0, 8)}, not the release commit ${commit.slice(0, 8)} its authorization names`,
+      );
+    }
+  }
+  let parents: string[];
+  try {
+    await fetchCommit(environment, remoteUrl(environment), `refs/heads/release/${tag}`, {
+      authenticated: true,
+    });
+    parents = (await git(environment, ["rev-list", "--parents", "-n", "1", commit])).split(" ");
+  } catch {
+    return unread(`the history of its release commit ${commit.slice(0, 8)} could not be read`);
+  }
+  if (parents.length !== 2 || parents[0] !== commit || parents[1] !== base) {
+    return refused(
+      `its release commit ${commit.slice(0, 8)} does not have the base ${base.slice(0, 8)} its authorization names as its only parent`,
+    );
+  }
+  // Git answers 1 only when the base is not an ancestor; any other failure decides nothing.
+  const inMain = await git(environment, ["merge-base", "--is-ancestor", base, mainCommit]).then(
+    () => true,
+    (error: unknown) => (error instanceof GitError && error.exitCode === 1 ? false : undefined),
+  );
+  if (inMain === undefined) {
+    return unread(`whether its base ${base.slice(0, 8)} is in main's history could not be read`);
+  }
+  if (!inMain) return refused(`its base ${base.slice(0, 8)} is not in main's history`);
+  return { problems: [], undecided: false };
+}
+
+/**
+ * `DurableFacts.finishing`: whether each published, immutable release of a version `check` names
+ * finishes it. Main is fetched only when there is one to check.
+ */
+export async function finishingFacts(
+  environment: ReleaseEnvironment,
+  releases: readonly ReleaseObject[],
+  refs: ReadonlyMap<string, string>,
+  options: { readonly check: (version: string) => boolean; readonly mainCommit?: string },
+): Promise<Map<string, Finishing>> {
+  const checked = releases.filter(
+    (release) =>
+      !release.draft &&
+      release.immutable === true &&
+      release.tag_name.startsWith("v") &&
+      options.check(release.tag_name.slice(1)),
+  );
+  const finishing = new Map<string, Finishing>();
+  if (checked.length === 0) return finishing;
+  const mainCommit = options.mainCommit ?? (await fetchMain(environment));
+  for (const release of checked) {
+    finishing.set(
+      release.tag_name.slice(1),
+      await checkFinished(environment, release, refs, mainCommit),
+    );
+  }
+  return finishing;
+}
+
+/**
+ * The versions whose published release must be checked when `version` is planned or recorded: every
+ * one that only finishing can resolve, and every recorded one, since no version is both finished and
+ * recorded. Never one released before the move to GitHub, and `version` itself only when recorded.
+ */
+function finishingToCheck(
+  version: string,
+  earlier: readonly string[],
+  records: readonly UnfinishedRelease[],
+): (candidate: string) => boolean {
+  const recorded = new Set(records.map((record) => record.version));
+  return (candidate) =>
+    !earlier.includes(candidate) && (candidate !== version || recorded.has(candidate));
+}
+
+/** Why each of `versions` that has a published release is not finished by it. */
+function notFinishedProblems(
+  versions: readonly string[],
+  finishing: ReadonlyMap<string, Finishing>,
+): string[] {
+  return versions.flatMap((version) => {
+    const checked = finishing.get(version);
+    if (checked === undefined || checked.problems.length === 0) return [];
+    const why = checked.problems.join("; ");
+    return checked.undecided
+      ? [`Whether v${version}'s published release finishes it could not be checked: ${why}.`]
+      : [
+          `v${version}'s published release does not finish it, as an installer would refuse it: ${why}.`,
+        ];
+  });
+}
+
+/**
+ * Every `unavailable` record checked against the evidence (ADR 0108 §20), on every run that reads
+ * the record:
+ *
+ * - `main` holds the version's authorization bundle and the release manifest it authorized, whose
+ *   SHA-256 is the record's, and the bundle verifies with the pinned verifier over that manifest
+ *   (ADR 0116). Both are read from `main` only, never from a draft or a branch Write can delete, so
+ *   removing a draft (§20 step 3) changes nothing about the record;
+ * - the manifest's packages are the recorded version, and each one on npm has the sha512 it names.
+ *
+ * Anything it cannot read or verify is a problem: the record then resolves nothing.
+ */
+export async function unavailableProblems(
+  environment: ReleaseEnvironment,
+  records: readonly UnfinishedRelease[],
+  registry: RegistryFacts,
+  readMain: (file: string) => Promise<Uint8Array | undefined>,
+): Promise<string[]> {
+  const problems: string[] = [];
+  const verify = environment.authorizationVerifier ?? pinnedAuthorizationVerifier;
+  for (const record of records) {
+    if (record.resolution !== "unavailable") continue;
+    const { version } = record;
+    const digest = record.manifestSha256 as string;
+    const where = `${UNFINISHED_RELEASES_FILE} records ${version} as unavailable`;
+    const bundlePath = recordedAuthorizationPath(version);
+    const bundle = await readMain(bundlePath);
+    if (bundle === undefined || bundle.length === 0) {
+      problems.push(
+        `${where}, but main has no ${bundlePath}: add a copy of its authorization bundle there in the same pull request (ADR 0108 §20).`,
+      );
+      continue;
+    }
+    // The manifest it signed, kept on main beside the bundle (ADR 0116), and only that copy.
+    const manifestPath = recordedManifestPath(version);
+    const manifest = await readMain(manifestPath);
+    if (manifest === undefined || manifest.length === 0) {
+      problems.push(
+        `${where}, but main has no ${manifestPath}: add the ${RELEASE_MANIFEST} its authorization covers there in the same pull request (ADR 0116).`,
+      );
+      continue;
+    }
+    if (sha256(manifest) !== digest) {
+      problems.push(
+        `${where}, but ${manifestPath} on main is not the release manifest it names (sha256:${digest}), so it resolves nothing.`,
+      );
+      continue;
+    }
+    let verified: VerifiedAuthorization;
+    try {
+      verified = await verify({
+        bundle: Buffer.from(bundle),
+        manifest,
+        repository: environment.repository,
+        version,
+      });
+    } catch (error) {
+      const code = error instanceof AuthorizationError ? error.code : "VERIFIER_FAILED";
+      problems.push(
+        `${where}, but ${bundlePath} does not verify with the pinned verifier (${code}), so it resolves nothing.`,
+      );
+      continue;
+    }
+    if (verified.manifestSha256 !== digest || verified.version !== version) {
+      problems.push(`${where}, but ${bundlePath} authorizes another release manifest.`);
+      continue;
+    }
+    // The authorization was signed only once the whole train was on npm: each package it names
+    // must be there still, with exactly the sha512 it names. One that is missing, or whose sha512
+    // the registry does not state, resolves nothing (§20; reviewer rules §4.8).
+    let packages: readonly { name?: unknown; version?: unknown; integrity?: unknown }[];
+    try {
+      const parsed = JSON.parse(Buffer.from(manifest).toString("utf8")) as { packages?: unknown };
+      if (!Array.isArray(parsed.packages)) throw new Error("no packages");
+      packages = parsed.packages as { name?: unknown; version?: unknown; integrity?: unknown }[];
+    } catch {
+      problems.push(`${where}, but its release manifest's packages cannot be read.`);
+      continue;
+    }
+    for (const entry of packages) {
+      const name = String(entry.name);
+      if (entry.version !== version) {
+        problems.push(`${where}, but its release manifest names ${name}@${String(entry.version)}.`);
+        continue;
+      }
+      if (!(registry.versions[name] ?? []).includes(version)) {
+        problems.push(
+          `${where}, but ${name}@${version}, which its authorization names, is not on npm, so it resolves nothing.`,
+        );
+        continue;
+      }
+      const published = registry.integrity[name]?.[version];
+      if (published === undefined || published === "" || published !== entry.integrity) {
+        problems.push(
+          `${where}, but ${name}@${version} on npm is not the package its authorization names.`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * A version `main`'s record resolves is spent (§20): no run records, authorizes or publishes it,
+ * so none makes another composition of it.
+ */
+export async function spentProblems(
+  environment: ReleaseEnvironment,
+  version: string,
+): Promise<string[]> {
+  const mainCommit = await fetchMain(environment);
+  const unfinished = unfinishedReleasesFromFile(
+    await mainFile(environment, mainCommit, UNFINISHED_RELEASES_FILE),
+  );
+  // A record this run cannot read could hide this version's line, so it decides nothing: the run
+  // refuses until a reviewed pull request corrects it.
+  if (unfinished.problems.length > 0) {
+    return [
+      `${UNFINISHED_RELEASES_FILE} on main is not a record this run can read, so whether ${version} is spent cannot be told: nothing is authorized or published until a reviewed pull request corrects it (ADR 0108 §20).`,
+      ...unfinished.problems,
+    ];
+  }
+  const record = unfinished.records.find((entry) => entry.version === version);
+  return record === undefined
+    ? []
+    : [
+        `${UNFINISHED_RELEASES_FILE} on main records ${version} as ${record.resolution}: it is spent, and no run authorizes or publishes it (ADR 0108 §20).`,
+      ];
 }
 
 const unresolvedProblem = (versions: readonly string[]) =>
@@ -543,7 +1175,7 @@ export function classifyRelease(
   if (recorded !== undefined) {
     return {
       problems: [
-        `Version ${version} was ${recorded} (${UNFINISHED_RELEASES_FILE}). The version is spent; release the next one.`,
+        `Version ${version} ${recorded === "unavailable" ? "is recorded unavailable" : `was ${recorded}`} (${UNFINISHED_RELEASES_FILE}). The version is spent; release the next one.`,
       ],
     };
   }
@@ -747,17 +1379,37 @@ export async function planRelease(
     await readListedFile(environment, UNFINISHED_RELEASES_FILE),
   );
   problems.push(...unfinished.problems);
+  // Another version's published release finishes it only as an installer would accept it.
+  const finishing = await finishingFacts(environment, releases, refs, {
+    check: finishingToCheck(version, earlier.versions, unfinished.records),
+  });
   const states = releaseStates({
     branches: [...branches].map((ref) => ref.slice("refs/heads/release/v".length)),
     earlier: earlier.versions,
+    finishing,
     records: unfinished.records,
     registry,
     releases,
     tags,
   });
   problems.push(...states.problems);
+  problems.push(
+    ...(await unavailableProblems(environment, unfinished.records, registry, (file) =>
+      workdirFileBytes(environment, file),
+    )),
+  );
+  // An authorized version is never abandoned or withdrawn, whichever job reads the record (ADR 0118).
+  problems.push(
+    ...(await authorizedRecordProblems(environment, unfinished.records, releases, {
+      earlier: earlier.versions,
+      readMain: (file) => workdirFileBytes(environment, file),
+      registry,
+    })),
+  );
   const blocking = states.unresolved.filter((entry) => entry !== version);
-  if (blocking.length > 0) problems.push(unresolvedProblem(blocking));
+  if (blocking.length > 0) {
+    problems.push(unresolvedProblem(blocking), ...notFinishedProblems(blocking, finishing));
+  }
 
   // 4. What state this version is in.
   const state = classifyRelease({
@@ -915,27 +1567,55 @@ const RELEASE_AUTHOR = {
   GIT_COMMITTER_NAME: "Ekklesia release workflow",
 };
 
-/** The tree `base` would have with the version edit applied, built in a scratch worktree that is
+/**
+ * Checks `commit`'s files out into a scratch directory with an index of its own, hands them to
+ * `use`, and removes both again. `inTree` runs Git on that tree and index.
+ *
+ * Not `git worktree add`: every worktree is registered under the repository's shared
+ * `.git/worktrees`, and the `worktree remove` that empties it deletes it, so two runs sharing a
+ * checkout could fail each other's `worktree add` (#155). Nothing here is shared but the object
+ * store, which Git writes safely from many processes at once.
+ */
+async function withScratchTree<T>(
+  environment: ReleaseEnvironment,
+  commit: string,
+  prefix: string,
+  use: (tree: string, inTree: (args: readonly string[]) => Promise<string>) => Promise<T>,
+): Promise<T> {
+  const scratch = await mkdtemp(path.join(tmpdir(), prefix));
+  try {
+    const tree = path.join(scratch, "tree");
+    await mkdir(tree);
+    const gitDir = await git(environment, ["rev-parse", "--absolute-git-dir"]);
+    const env = {
+      GIT_DIR: gitDir,
+      GIT_INDEX_FILE: path.join(scratch, "index"),
+      GIT_WORK_TREE: tree,
+    };
+    const inTree = (args: readonly string[]) => git(environment, args, { cwd: tree, env });
+    await inTree(["read-tree", commit]);
+    await inTree(["checkout-index", "--all", "--index"]);
+    return await use(tree, inTree);
+  } finally {
+    await rm(scratch, { force: true, recursive: true });
+  }
+}
+
+/** The tree `base` would have with the version edit applied, built in a scratch tree that is
  * removed again. This is what a release commit's tree must equal, whoever made the commit. */
 export async function versionTree(
   environment: ReleaseEnvironment,
   base: string,
   version: string,
 ): Promise<{ tree: string; changed: readonly string[] }> {
-  const scratch = await mkdtemp(path.join(tmpdir(), "ekklesia-release-tree-"));
-  try {
-    await git(environment, ["worktree", "add", "--quiet", "--detach", scratch, base]);
+  return withScratchTree(environment, base, "ekklesia-release-tree-", async (scratch, inTree) => {
     // A tree the edit cannot be made on (a package off main's development version) is a refusal.
     const { changed } = await applyVersionBump(scratch, version).catch((error: unknown) => {
       throw error instanceof VersionEditError ? new ReleaseRefusal(error.problems) : error;
     });
-    await git(environment, ["add", "--all"], { cwd: scratch });
-    const tree = await git(environment, ["write-tree"], { cwd: scratch });
-    return { changed, tree };
-  } finally {
-    await git(environment, ["worktree", "remove", "--force", scratch]).catch(() => undefined);
-    await rm(scratch, { force: true, recursive: true });
-  }
+    await inTree(["add", "--all"]);
+    return { changed, tree: await inTree(["write-tree"]) };
+  });
 }
 
 /**
@@ -1005,23 +1685,18 @@ export async function releaseCommitProblems(
       `Release commit ${commit.slice(0, 8)} is not exactly its parent with the version edit applied: its tree differs from the expected one.`,
     );
   }
-  problems.push(...(await worktreeVersionProblems(environment, commit, version)));
+  problems.push(...(await checkedOutVersionProblems(environment, commit, version)));
   return problems;
 }
 
-async function worktreeVersionProblems(
+async function checkedOutVersionProblems(
   environment: ReleaseEnvironment,
   commit: string,
   version: string,
 ): Promise<string[]> {
-  const scratch = await mkdtemp(path.join(tmpdir(), "ekklesia-release-check-"));
-  try {
-    await git(environment, ["worktree", "add", "--quiet", "--detach", scratch, commit]);
-    return await versionedTreeProblems(scratch, version);
-  } finally {
-    await git(environment, ["worktree", "remove", "--force", scratch]).catch(() => undefined);
-    await rm(scratch, { force: true, recursive: true });
-  }
+  return withScratchTree(environment, commit, "ekklesia-release-check-", (scratch) =>
+    versionedTreeProblems(scratch, version),
+  );
 }
 
 /** That a commit is a release commit (its parent, in main's history, with the version edit applied
@@ -1541,11 +2216,12 @@ async function ensureRef(
   ref: string,
   commit: string,
   onServer: string | undefined,
+  what = "the release commit",
 ): Promise<"created" | "found"> {
   if (onServer !== undefined) {
     if (onServer !== commit) {
       throw new ReleaseRefusal([
-        `${ref} is at ${onServer.slice(0, 8)}, not the release commit ${commit.slice(0, 8)}. It is not moved.`,
+        `${ref} is at ${onServer.slice(0, 8)}, not ${what} ${commit.slice(0, 8)}. It is not moved.`,
       ]);
     }
     return "found";
@@ -1560,7 +2236,7 @@ async function ensureRef(
   const after = (await remoteRefs(environment, [ref])).get(ref);
   if (after !== commit) {
     throw new ReleaseRefusal([
-      `${ref} is ${after === undefined ? "absent" : after.slice(0, 8)} after the push, not the release commit ${commit.slice(0, 8)}.`,
+      `${ref} is ${after === undefined ? "absent" : after.slice(0, 8)} after the push, not ${what} ${commit.slice(0, 8)}.`,
     ]);
   }
   return "created";
@@ -1685,22 +2361,45 @@ export async function recordRelease(
     await mainFile(environment, mainCommit, UNFINISHED_RELEASES_FILE),
   );
   problems.push(...unfinished.problems);
+  const registry = await readRegistry(environment);
+  const earlier = earlierReleasesFromFile(
+    await mainFile(environment, mainCommit, EARLIER_RELEASES_FILE),
+  ).versions;
+  const finishing = await finishingFacts(environment, releases, refs, {
+    check: finishingToCheck(state.version, earlier, unfinished.records),
+    mainCommit,
+  });
   const states = releaseStates({
     branches: [...refs.keys()]
       .filter((ref) => ref.startsWith("refs/heads/release/v"))
       .map((ref) => ref.slice("refs/heads/release/v".length)),
-    earlier: earlierReleasesFromFile(await mainFile(environment, mainCommit, EARLIER_RELEASES_FILE))
-      .versions,
+    earlier,
+    finishing,
     records: unfinished.records,
-    registry: await readRegistry(environment),
+    registry,
     releases,
     tags: [...refs.keys()]
       .filter((ref) => ref.startsWith("refs/tags/v"))
       .map((ref) => ref.slice("refs/tags/v".length)),
   });
   problems.push(...states.problems);
+  problems.push(
+    ...(await unavailableProblems(environment, unfinished.records, registry, (file) =>
+      mainFileBytes(environment, mainCommit, file),
+    )),
+  );
+  // An authorized version is never abandoned or withdrawn, whichever job reads the record (ADR 0118).
+  problems.push(
+    ...(await authorizedRecordProblems(environment, unfinished.records, releases, {
+      earlier,
+      readMain: (file) => mainFileBytes(environment, mainCommit, file),
+      registry,
+    })),
+  );
   const blocking = states.unresolved.filter((entry) => entry !== state.version);
-  if (blocking.length > 0) problems.push(unresolvedProblem(blocking));
+  if (blocking.length > 0) {
+    problems.push(unresolvedProblem(blocking), ...notFinishedProblems(blocking, finishing));
+  }
   const forTag = releasesForTag(releases, state.tag);
   const classified = classifyRelease({
     branchCommit: refs.get(branchRef),
@@ -1739,8 +2438,11 @@ export async function recordRelease(
   await api(environment, "PATCH", `/releases/${draft.id}`, {
     json: { target_commitish: state.commit },
   });
-  await replaceEarlierManifest(environment, draft.id, state, outDirectory);
-  await ensureAssets(environment, draft.id, artifactFiles(state, outDirectory));
+  const manifest = await draftManifest(environment, draft.id, state, outDirectory);
+  await ensureAssets(environment, draft.id, [
+    ...artifactFiles(state, outDirectory).filter((file) => file.name !== RELEASE_MANIFEST),
+    manifest,
+  ]);
   return { branch, draftId: draft.id, published: false, tag };
 }
 
@@ -1752,43 +2454,87 @@ function compositionOf(manifest: ReleaseManifest): Omit<ReleaseManifest, "workfl
 }
 
 /**
- * A new run of a recorded release seals its own release manifest, naming its own run. While the
- * release is a draft nothing has signed or published the earlier run's manifest, so when the two
- * describe exactly the same composition (version, commits, classification, assets, packages and
- * images), this run's replaces it. Any other difference is refused: the release is finished as it
- * was recorded, or abandoned.
+ * The release manifest the draft must carry. A new run of a recorded release seals its own release
+ * manifest, naming its own run. While nothing has authorized the earlier run's, and the two describe
+ * exactly the same composition (version, commits, classification, assets, packages and images), this
+ * run's replaces it. Any other difference is refused: the release is finished as it was recorded, or
+ * abandoned.
+ *
+ * Once the version's authorization is kept, the release carries the manifest it signed, whichever
+ * run finishes it (§20): this run's must describe the same composition, and the kept manifest
+ * replaces any other on the draft. An authorized manifest is never replaced. One that only GitHub's
+ * attestation store shows authorized is refused, because the files it was signed with are kept
+ * nowhere this run can read: the run that signed it finishes the version.
  */
-async function replaceEarlierManifest(
+async function draftManifest(
   environment: ReleaseEnvironment,
   draftId: number,
   state: ReleaseState,
   outDirectory: string,
-): Promise<void> {
+): Promise<LocalFile> {
+  const own: LocalFile = {
+    ...state.releaseManifest,
+    path: path.join(outDirectory, RELEASE_MANIFEST),
+  };
+  const ours = JSON.parse(await readFile(own.path, "utf8")) as ReleaseManifest;
+  const sameRelease = (bytes: Uint8Array | undefined) => {
+    try {
+      const theirs = JSON.parse(Buffer.from(bytes ?? []).toString("utf8")) as ReleaseManifest;
+      return JSON.stringify(compositionOf(theirs)) === JSON.stringify(compositionOf(ours));
+    } catch {
+      return false;
+    }
+  };
   const draft = await releaseById(environment, draftId);
   const assets = (draft?.assets ?? []).filter((asset) => asset.name === RELEASE_MANIFEST);
-  if (draft?.draft !== true || assets.length !== 1) return;
+  const kept = await readKeptCopy(environment, state.version);
+  const keptBytes = kept?.files.get(RELEASE_MANIFEST);
+  if (kept !== undefined) {
+    if (!sameRelease(keptBytes)) {
+      throw new ReleaseRefusal([
+        `${authorizationRef(state.version)} keeps the authorization of another release of ${state.tag} (its version, commit, classification, files or packages differ). It is never changed, and nothing else is published for ${state.tag}: see docs/development/releases.md, "One authorization per version".`,
+      ]);
+    }
+    const keptSha256 = sha256(keptBytes as Uint8Array);
+    for (const asset of assets) {
+      if ((await assetSha256(environment, asset)) !== keptSha256) {
+        await api(environment, "DELETE", `/releases/assets/${asset.id}`);
+      }
+    }
+    if (keptSha256 === own.sha256) return own;
+    const directory = await mkdtemp(path.join(tmpdir(), "ekklesia-release-kept-"));
+    const keptPath = path.join(directory, RELEASE_MANIFEST);
+    await writeFile(keptPath, keptBytes as Uint8Array);
+    return {
+      name: RELEASE_MANIFEST,
+      path: keptPath,
+      sha256: keptSha256,
+      size: (keptBytes as Uint8Array).length,
+    };
+  }
+  if (draft?.draft !== true || assets.length !== 1) return own;
   const asset = assets[0] as ReleaseAsset;
-  if ((await assetSha256(environment, asset)) === state.releaseManifest.sha256) return;
-  const ours = JSON.parse(
-    await readFile(path.join(outDirectory, RELEASE_MANIFEST), "utf8"),
-  ) as ReleaseManifest;
-  let earlier: ReleaseManifest | undefined;
+  const earlierSha256 = await assetSha256(environment, asset);
+  if (earlierSha256 === own.sha256) return own;
+  let earlier: Uint8Array | undefined;
   try {
-    earlier = JSON.parse(
-      Buffer.from(await assetBytes(environment, asset.id)).toString("utf8"),
-    ) as ReleaseManifest;
+    earlier = await assetBytes(environment, asset.id);
   } catch {
     earlier = undefined;
   }
-  if (
-    earlier === undefined ||
-    JSON.stringify(compositionOf(earlier)) !== JSON.stringify(compositionOf(ours))
-  ) {
+  if (!sameRelease(earlier)) {
     throw new ReleaseRefusal([
       `The draft release of ${state.tag} holds a ${RELEASE_MANIFEST} that describes another release (its version, commit, classification, files or packages differ). It is not replaced: finish the release as it was recorded, or abandon it.`,
     ]);
   }
+  // Signed, but kept nowhere: the files it was signed with are only the signing run's (§20).
+  if (await storeAuthorizes(environment, state.version, [earlierSha256])) {
+    throw new ReleaseRefusal([
+      `The draft release of ${state.tag} holds the ${RELEASE_MANIFEST} that ${state.tag}'s release authorization signed, and the files it signed are not kept, so a new run cannot finish ${state.tag}: re-run the failed jobs of the run that authorized it, or record it "unavailable" if it can no longer run (see docs/development/releases.md, "One authorization per version").`,
+    ]);
+  }
   await api(environment, "DELETE", `/releases/assets/${asset.id}`);
+  return own;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1863,9 +2609,15 @@ export function provenanceProblems(data: Uint8Array, state: ReleaseState, where:
 
 /** A file one job hands to a later one (ADR 0108 §2, §8): its SHA-256 is the earlier job's output. */
 export interface HandedOnFile {
-  readonly kind: "staging-evidence" | "publication-record" | "provenance-record";
+  readonly kind: "staging-evidence" | "publication-record" | "provenance-record" | "authorization";
   readonly path: string;
   readonly sha256: string | undefined;
+  /**
+   * For the authorization: the release manifest it signed, as `authorize` reported it. That is this
+   * run's own, or the kept one of an earlier run of the version, which `finalize` checks against the
+   * kept copy before relying on it (§20). Undefined means this run's own.
+   */
+  readonly manifestSha256?: string | undefined;
 }
 
 /**
@@ -1896,6 +2648,19 @@ export async function handedOnProblems(
     }
     if (sha256(data) !== file.sha256) {
       problems.push(`${name} is not the file the job that wrote it reported.`);
+      continue;
+    }
+    if (file.kind === "authorization") {
+      // Its signature was verified by `authorize`; here, that it authorizes the release manifest
+      // `authorize` reported, by default this run's sealed one.
+      const manifest = file.manifestSha256 || state.releaseManifest.sha256;
+      if (claimOf(data, state.version)?.manifestSha256 !== manifest) {
+        problems.push(
+          manifest === state.releaseManifest.sha256
+            ? `${name} does not authorize ${state.tag}'s sealed ${RELEASE_MANIFEST}.`
+            : `${name} does not authorize the ${RELEASE_MANIFEST} authorize reported.`,
+        );
+      }
       continue;
     }
     problems.push(
@@ -1951,6 +2716,24 @@ export async function pullEvidence(
     throw new ReleaseRefusal([
       "The staging evidence's SHA-256 must be the 64 lowercase hexadecimal characters the earlier run's summary states.",
     ]);
+  }
+  // Once the version's authorization is kept, its evidence is the kept copy's, which Write cannot
+  // change (§20): it is taken from there, and any other evidence named for it is refused.
+  const authorized = (await readKeptCopy(environment, state.version))?.files.get(STAGING_EVIDENCE);
+  if (authorized !== undefined) {
+    if (trustedSha256 !== undefined && trustedSha256 !== sha256(authorized)) {
+      throw new ReleaseRefusal([
+        `The staging evidence named for ${state.tag} is not the evidence its release authorization covers, which ${authorizationRef(state.version)} keeps. Nothing was staged.`,
+      ]);
+    }
+    const problems = belongsProblems(
+      authorized,
+      state,
+      `The kept ${STAGING_EVIDENCE}`,
+      EVIDENCE_FORMAT,
+    );
+    if (problems.length > 0) throw new ReleaseRefusal(problems);
+    return authorized;
   }
   const { draft, published } = await theDraft(environment, state);
   const release = draft ?? published;
@@ -2019,10 +2802,32 @@ export async function pushEvidence(
         : `${state.tag} is already published; its evidence is final.`,
     ]);
   }
+  // Evidence an authorization covers is never replaced (§20). Once the version's authorization is
+  // kept, the draft carries the kept evidence and no other.
+  const authorized = await readKeptCopy(environment, state.version);
+  const keptEvidence = authorized?.files.get(STAGING_EVIDENCE);
+  if (
+    authorized !== undefined &&
+    (keptEvidence === undefined || sha256(keptEvidence) !== sha256(data))
+  ) {
+    throw new ReleaseRefusal([
+      `This run's staging evidence is not the evidence ${state.tag}'s release authorization covers, which ${authorizationRef(state.version)} keeps. Nothing was replaced.`,
+    ]);
+  }
   const existing = draft.assets.find((entry) => entry.name === STAGING_EVIDENCE);
   if (existing !== undefined) {
     const stored = await assetBytes(environment, existing.id);
     if (sha256(stored) === sha256(data)) return "unchanged";
+    const manifests = draft.assets.filter((entry) => entry.name === RELEASE_MANIFEST);
+    if (authorized === undefined && manifests.length > 0) {
+      const digests: string[] = [];
+      for (const manifest of manifests) digests.push(await assetSha256(environment, manifest));
+      if (await storeAuthorizes(environment, state.version, digests)) {
+        throw new ReleaseRefusal([
+          `The draft release of ${state.tag} holds the staging evidence its release authorization covers. It is never replaced.`,
+        ]);
+      }
+    }
     const storedProblems = belongsProblems(
       stored,
       state,
@@ -2049,6 +2854,1053 @@ export async function pushEvidence(
     throw new ReleaseRefusal([`${STAGING_EVIDENCE} on the draft is not this run's evidence.`]);
   }
   return existing === undefined ? "attached" : "replaced";
+}
+
+// ---------------------------------------------------------------------------------------------
+// authorize: one release authorization per version, and its copy beyond Write's reach (§19, §20)
+// ---------------------------------------------------------------------------------------------
+
+/** The release authorization's Sigstore bundle, as the release carries it (§18). */
+export const AUTHORIZATION_BUNDLE = "ekklesia-release-authorization.sigstore.json";
+
+/**
+ * Where `finalize` keeps each version's authorization before it changes anything (§20): a branch
+ * that only the release App may create and nobody may update or delete, holding the bundle and every
+ * file it authorizes. GitHub lets a repository's attestations be deleted with the attestations
+ * permission and documents no role that alone may, so its attestation store is not that copy.
+ */
+export const authorizationRef = (version: string) => `refs/heads/release-authorization/v${version}`;
+
+/** What Ekklesia's `verify` job proves, each recorded as a pass; the verifier requires all three. */
+export const VERIFY_CHECKS = ["published-bytes", "npm-provenance", "npm-audit-signatures"] as const;
+
+/** A file an authorization covers, with the bytes that were read, once. */
+export interface HeldFile extends LocalFile {
+  readonly bytes: Uint8Array;
+}
+
+/** Where this job holds the evidence files the authorization covers beside the sealed release. */
+export interface EvidencePaths {
+  readonly stagingEvidence: string;
+  readonly publicationRecord: string;
+  readonly provenanceRecord: string;
+}
+
+/** Everything one authorization covers: the release manifest, and every other asset by name. */
+export interface AuthorizedFiles {
+  readonly manifest: HeldFile;
+  readonly assets: readonly HeldFile[];
+}
+
+export async function heldFile(name: string, filePath: string): Promise<HeldFile> {
+  const bytes = await readFile(filePath).catch(() => undefined);
+  if (bytes === undefined) throw new ReleaseRefusal([`${name} is missing.`]);
+  return { bytes, name, path: filePath, sha256: sha256(bytes), size: bytes.length };
+}
+
+/**
+ * The files a release authorization covers, each read once: the sealed release, checked against the
+ * seal, and the staging evidence and both verification records, each checked to belong to it. The
+ * evidence files carry their release names whatever their local paths.
+ */
+export async function authorizedFiles(
+  state: ReleaseState,
+  outDirectory: string,
+  evidence: EvidencePaths,
+): Promise<AuthorizedFiles> {
+  const problems: string[] = [];
+  const sealed: HeldFile[] = [];
+  for (const file of artifactFiles(state, outDirectory)) {
+    const held = await heldFile(file.name, file.path);
+    if (held.sha256 !== file.sha256) problems.push(`${file.name} is not the sealed file.`);
+    sealed.push(held);
+  }
+  const staging = await heldFile(STAGING_EVIDENCE, evidence.stagingEvidence);
+  const publication = await heldFile(PUBLICATION_RECORD, evidence.publicationRecord);
+  const provenance = await heldFile(PROVENANCE_RECORD, evidence.provenanceRecord);
+  problems.push(
+    ...belongsProblems(staging.bytes, state, STAGING_EVIDENCE, EVIDENCE_FORMAT),
+    ...belongsProblems(publication.bytes, state, PUBLICATION_RECORD, PUBLICATION_FORMAT),
+    ...provenanceProblems(provenance.bytes, state, PROVENANCE_RECORD),
+  );
+  if (problems.length > 0) throw new ReleaseRefusal(problems);
+  const manifest = sealed.find((file) => file.name === RELEASE_MANIFEST) as HeldFile;
+  return {
+    assets: [...sealed.filter((file) => file !== manifest), staging, publication, provenance],
+    manifest,
+  };
+}
+
+/** The workflow run that signs, as GitHub names it to every step. */
+export interface SigningRun {
+  readonly id: string;
+  readonly attempt: string;
+}
+
+type AuthorizationStatement = ReturnType<typeof authorizationStatement>;
+
+/**
+ * The release authorization `authorize` signs (§19, requirement 4), built by its one definition in
+ * `deploy/scripts/release-authorization.mjs`, which refuses evidence that disagrees with the
+ * manifest. Each package's provenance comes from the provenance record. `verify` wrote its records
+ * only once every check passed, and they were just checked to be its records of this release, so
+ * every result is a pass; a release whose `verify` failed never reaches `authorize`.
+ */
+export function releaseAuthorizationStatement(
+  environment: Pick<ReleaseEnvironment, "repository">,
+  state: ReleaseState,
+  files: AuthorizedFiles,
+  run: SigningRun,
+): AuthorizationStatement {
+  const manifest = JSON.parse(
+    Buffer.from(files.manifest.bytes).toString("utf8"),
+  ) as ReleaseManifest;
+  if (manifest.repository !== environment.repository) {
+    throw new ReleaseRefusal([
+      `${RELEASE_MANIFEST} is not ${environment.repository}'s: nothing is signed.`,
+    ]);
+  }
+  const provenance = files.assets.find((file) => file.name === PROVENANCE_RECORD) as HeldFile;
+  const record = JSON.parse(Buffer.from(provenance.bytes).toString("utf8")) as {
+    packages?: unknown;
+  };
+  const verified = Array.isArray(record.packages) ? record.packages.filter(isRecord) : [];
+  const packages = manifest.packages.map((entry) => {
+    const found = verified.find((candidate) => candidate.name === entry.name);
+    const evidence = isRecord(found?.provenance) ? found.provenance : {};
+    return {
+      integrity: String(found?.integrity ?? ""),
+      name: entry.name,
+      provenance: {
+        bundleSha256: String(evidence.bundleSha256 ?? ""),
+        transparencyLogIndex: String(evidence.transparencyLogIndex ?? ""),
+      },
+      version: String(found?.version ?? ""),
+    };
+  });
+  try {
+    return authorizationStatement({
+      assets: files.assets.map((file) => ({ name: file.name, sha256: file.sha256 })),
+      manifestBytes: files.manifest.bytes,
+      manifestName: RELEASE_MANIFEST,
+      packages,
+      run,
+      verification: VERIFY_CHECKS.map((check) => ({ check, result: "pass" })),
+    });
+  } catch (error) {
+    if (error instanceof AuthorizationError) {
+      throw new ReleaseRefusal([
+        `The release authorization of ${state.tag} would not agree with its evidence (${error.code}), so nothing is signed.`,
+        ...error.problems.map((problem) => `  ${problem}.`),
+      ]);
+    }
+    throw error;
+  }
+}
+
+/** `actions/attest`'s subject checksums: `<sha256>  <name>`, one line for each subject. */
+export function subjectChecksums(statement: AuthorizationStatement): string {
+  const subjects = statement.subject as readonly {
+    name: string;
+    digest: { sha256: string };
+  }[];
+  return subjects.map((subject) => `${subject.digest.sha256}  ${subject.name}\n`).join("");
+}
+
+/**
+ * The statement a Sigstore bundle carries, read without verifying it. It decides only what to reuse
+ * or refuse: whatever is reused, the pinned verifier checks before anything relies on it.
+ */
+export function bundleStatement(bundle: unknown): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown =
+      bundle instanceof Uint8Array ? JSON.parse(Buffer.from(bundle).toString("utf8")) : bundle;
+    const envelope = isRecord(parsed) ? parsed.dsseEnvelope : undefined;
+    const payload = isRecord(envelope) ? envelope.payload : undefined;
+    if (typeof payload !== "string") return undefined;
+    const statement: unknown = JSON.parse(Buffer.from(payload, "base64").toString("utf8"));
+    return isRecord(statement) ? statement : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a bundle says it authorizes. */
+export interface AuthorizationClaim {
+  /** The release manifest, by SHA-256; undefined when the statement names none. */
+  readonly manifestSha256: string | undefined;
+  /** Every other asset, by name. */
+  readonly assets: ReadonlyMap<string, string>;
+}
+
+/**
+ * What a bundle claims to authorize of `version`, or undefined when it is not a release authorization
+ * of that version (a verifier would refuse it for the version, so it authorizes nothing of it).
+ */
+export function claimOf(bundle: unknown, version: string): AuthorizationClaim | undefined {
+  const statement = bundleStatement(bundle);
+  if (statement?.predicateType !== AUTHORIZATION_PREDICATE_TYPE) return undefined;
+  const predicate = isRecord(statement.predicate) ? statement.predicate : {};
+  if (predicate.version !== version) return undefined;
+  const manifest = isRecord(predicate.manifest) ? predicate.manifest : {};
+  const assets = new Map<string, string>();
+  for (const asset of Array.isArray(predicate.assets) ? predicate.assets : []) {
+    if (isRecord(asset) && typeof asset.name === "string" && typeof asset.sha256 === "string") {
+      assets.set(asset.name, asset.sha256);
+    }
+  }
+  return {
+    assets,
+    manifestSha256: typeof manifest.sha256 === "string" ? manifest.sha256 : undefined,
+  };
+}
+
+/**
+ * The bundle authorizes exactly these files: its statement, read without its signature, agrees with
+ * the release manifest and lists exactly these assets at these SHA-256s. `authorize` verified the
+ * signature with the pinned verifier before handing the bundle on at the SHA-256 the later job
+ * checked.
+ */
+export function authorizationProblems(
+  repository: string,
+  bundle: Uint8Array,
+  files: AuthorizedFiles,
+): string[] {
+  const statement = bundleStatement(bundle);
+  if (statement === undefined) return [`${AUTHORIZATION_BUNDLE} carries no statement.`];
+  let manifest: ReturnType<typeof parseReleaseManifest>;
+  try {
+    manifest = parseReleaseManifest(files.manifest.bytes);
+  } catch {
+    return [`${RELEASE_MANIFEST} is not a release manifest the verifier reads.`];
+  }
+  const used = files.assets.map((file) => ({ name: file.name, sha256: file.sha256 }));
+  const problems = statementProblems(statement, {
+    assets: used,
+    manifest,
+    manifestName: RELEASE_MANIFEST,
+    manifestSha256: files.manifest.sha256,
+    repository,
+  });
+  const claim = claimOf(bundle, manifest.version);
+  if (claim !== undefined && claim.assets.size !== used.length) {
+    problems.push("the authorization lists other assets than these");
+  }
+  return problems.map((problem) => `${AUTHORIZATION_BUNDLE}: ${problem}.`);
+}
+
+/** A version's copy beyond Write's reach, as the server holds it. */
+export interface KeptCopy {
+  readonly commit: string;
+  readonly files: ReadonlyMap<string, Uint8Array>;
+}
+
+async function blobBytes(environment: ReleaseEnvironment, object: string): Promise<Uint8Array> {
+  const { stdout } = await execFileAsync("git", ["cat-file", "blob", object], {
+    cwd: environment.workdir,
+    encoding: "buffer",
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  return stdout;
+}
+
+/**
+ * The version's kept copy, read from the server, or undefined when none was kept. The tool keeps it
+ * as one commit of its own, with no parent and only plain files (§20): anything else at the ref is
+ * not a copy it kept, and refuses.
+ */
+export async function readKeptCopy(
+  environment: ReleaseEnvironment,
+  version: string,
+): Promise<KeptCopy | undefined> {
+  const ref = authorizationRef(version);
+  if (!(await remoteRefs(environment, [ref])).has(ref)) return undefined;
+  const commit = await fetchCommit(environment, remoteUrl(environment), ref, {
+    authenticated: true,
+  });
+  if ((await git(environment, ["rev-list", "--parents", "-n", "1", commit])) !== commit) {
+    throw new ReleaseRefusal([
+      `${ref} is a commit with history, so it is not a copy this tool kept. It is never changed; see docs/development/releases.md, "One authorization per version".`,
+    ]);
+  }
+  const files = new Map<string, Uint8Array>();
+  for (const entry of (await git(environment, ["ls-tree", "-z", commit]))
+    .split("\0")
+    .filter(Boolean)) {
+    const match = /^100644 blob ([0-9a-f]{40,64})\t(.+)$/su.exec(entry);
+    if (match === null) {
+      throw new ReleaseRefusal([
+        `${ref} holds something other than plain files, so it is not a copy this tool kept. It is never changed; see docs/development/releases.md, "One authorization per version".`,
+      ]);
+    }
+    files.set(match[2] as string, await blobBytes(environment, match[1] as string));
+  }
+  return { commit, files };
+}
+
+/** A release authorization of this version found before signing. */
+export interface EarlierAuthorization extends AuthorizationClaim {
+  readonly where: "kept copy" | "attestation store";
+  readonly bundle: Uint8Array;
+}
+
+/**
+ * Attestations read per subject: GitHub's largest page. The store pages only by cursor, so a full
+ * page is a refusal, never a listing silently cut short.
+ */
+const STORE_PAGE = 100;
+
+/**
+ * Refuses unless the repository is public as anyone reads it, without a credential. GitHub answers
+ * a repository it does not show with 404, which in the attestation store would read as "none
+ * signed": so a 404 read there without a credential counts as none only once this says the
+ * repository is public.
+ */
+async function requirePublic(environment: ReleaseEnvironment): Promise<void> {
+  const repository = await api<{ private?: unknown; visibility?: unknown }>(
+    environment,
+    "GET",
+    "",
+    {
+      accept404: true,
+      anonymous: true,
+    },
+  );
+  if (repository?.private !== false || repository.visibility !== "public") {
+    throw new ReleaseRefusal([
+      `${environment.repository} is not public, so this step cannot read GitHub's attestation store without a credential, and the release App's token may not read it. Nothing was changed.`,
+    ]);
+  }
+}
+
+/**
+ * The first page of GitHub's attestation store for one subject, or undefined for GitHub's 404.
+ * `authorize` reads it with the job's token, which may read attestations; every other step without
+ * a credential (`anonymous`), since the release App's token holds Contents only and GitHub asks for
+ * Attestations: read (#181). Only a listing whose `attestations` is an array, or a 404, is read: any
+ * other answer refuses, so an unreadable store is never an empty one.
+ */
+async function storeListing(
+  environment: ReleaseEnvironment,
+  digest: string,
+  options: { readonly anonymous?: boolean } = {},
+): Promise<unknown[] | undefined> {
+  const unreadable = () =>
+    new ReleaseRefusal([
+      `GitHub's attestation store gave an answer this run cannot read, so whether a release authorization covers one of the version's files cannot be told. Nothing was changed.`,
+    ]);
+  const response = await request(
+    environment,
+    "GET",
+    `${environment.apiUrl}${repositoryRoute(environment.repository, `/attestations/sha256:${digest}?per_page=${STORE_PAGE}`)}`,
+    { accept404: true, anonymous: options.anonymous === true },
+  );
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(await response.text());
+  } catch {
+    throw unreadable();
+  }
+  if (response.status !== 200 || !isRecord(body) || !Array.isArray(body.attestations)) {
+    throw unreadable();
+  }
+  return body.attestations;
+}
+
+/**
+ * Every authorization of this version signed so far (§20): the kept copy first, then GitHub's
+ * attestation store, looked up by the SHA-256 of the release manifest and of every sealed file. Every
+ * authorization of the version covers the nine packages' bytes, which npm never changes once one is
+ * public, so whichever run signed it, the store finds it by those.
+ */
+export async function earlierAuthorizations(
+  environment: ReleaseEnvironment,
+  state: ReleaseState,
+  kept: KeptCopy | undefined,
+): Promise<EarlierAuthorization[]> {
+  const found: EarlierAuthorization[] = [];
+  if (kept !== undefined) {
+    const bundle = kept.files.get(AUTHORIZATION_BUNDLE);
+    const claim = bundle === undefined ? undefined : claimOf(bundle, state.version);
+    if (bundle === undefined || claim === undefined) {
+      throw new ReleaseRefusal([
+        `${authorizationRef(state.version)} holds no release authorization of ${state.tag}. It is never changed: see docs/development/releases.md, "One authorization per version".`,
+      ]);
+    }
+    found.push({ ...claim, bundle, where: "kept copy" });
+  }
+  const seen = new Set<string>();
+  const digests = new Set([state.releaseManifest.sha256, ...state.artifacts.map((a) => a.sha256)]);
+  for (const digest of digests) {
+    // The job's own token sees its repository, so GitHub's 404 here is "none".
+    const listed = (await storeListing(environment, digest)) ?? [];
+    if (listed.length >= STORE_PAGE) {
+      throw new ReleaseRefusal([
+        `GitHub's attestation store holds more attestations of one of ${state.tag}'s files than one page shows.`,
+      ]);
+    }
+    for (const entry of listed) {
+      const bundle = isRecord(entry) ? entry.bundle : undefined;
+      const claim = claimOf(bundle, state.version);
+      if (claim === undefined) continue;
+      const bytes = Buffer.from(`${JSON.stringify(bundle)}\n`);
+      if (seen.has(sha256(bytes))) continue;
+      seen.add(sha256(bytes));
+      found.push({ ...claim, bundle: bytes, where: "attestation store" });
+    }
+  }
+  return found;
+}
+
+export type AuthorizationDecision =
+  | { readonly kind: "sign" }
+  | { readonly kind: "reuse"; readonly from: EarlierAuthorization };
+
+/**
+ * One authorization per version (§20). With none signed, `authorize` signs. With one that covers
+ * exactly these files, it hands that one on, the kept copy's first, and signs nothing. Any other is
+ * refused, so a version is never authorized for a second composition. The bundles are read without
+ * their signatures here: one that would not verify can only stop a release, never let one through.
+ */
+export function authorizationDecision(
+  state: ReleaseState,
+  files: AuthorizedFiles,
+  earlier: readonly EarlierAuthorization[],
+): AuthorizationDecision {
+  if (earlier.length === 0) return { kind: "sign" };
+  const problems: string[] = [];
+  let reuse: EarlierAuthorization | undefined;
+  for (const entry of earlier) {
+    if (entry.manifestSha256 !== files.manifest.sha256) {
+      problems.push(
+        `${state.tag} is already authorized (in the ${entry.where}) for another release manifest. A version is authorized once, so this run's release is not signed.`,
+      );
+    } else if (
+      entry.assets.size !== files.assets.length ||
+      files.assets.some((file) => entry.assets.get(file.name) !== file.sha256)
+    ) {
+      problems.push(
+        `${state.tag} is already authorized (in the ${entry.where}) for this release manifest with other files than this run holds. A version is authorized once, so nothing new is signed.`,
+      );
+    } else {
+      reuse ??= entry;
+    }
+  }
+  if (problems.length > 0 || reuse === undefined) {
+    throw new ReleaseRefusal([
+      ...problems,
+      'See docs/development/releases.md, "One authorization per version".',
+    ]);
+  }
+  return { from: reuse, kind: "reuse" };
+}
+
+/** The `release` environment's variable that holds the record `release.ts rulesets` prints. */
+export const VERIFIED_RULESETS_SETTING = "EKKLESIA_RELEASE_AUTHORIZATION_RULESETS";
+
+const VERIFY_RULESETS = `A repository administrator verifies them with \`node scripts/release.ts rulesets\` and sets the release environment's variable ${VERIFIED_RULESETS_SETTING} to what it prints: see docs/development/releases.md, "Verifying the rulesets".`;
+
+/** The rules that keep the copy, and what each stops. */
+const KEPT_COPY_RULES = [
+  ["creation", "creating"],
+  ["update", "moving"],
+  ["deletion", "deleting"],
+] as const;
+
+type KeptCopyRule = (typeof KEPT_COPY_RULES)[number][0];
+
+const KEPT_COPY_RULE_TYPES: ReadonlySet<string> = new Set(KEPT_COPY_RULES.map(([type]) => type));
+
+const isKeptCopyRule = (value: unknown): value is KeptCopyRule =>
+  typeof value === "string" && KEPT_COPY_RULE_TYPES.has(value);
+
+/** A ruleset as a repository administrator verified it: the rules it holds, and its last change. */
+export interface VerifiedRuleset {
+  readonly id: number;
+  /** GitHub's `updated_at` when it was verified. Any change to the ruleset moves it on. */
+  readonly updatedAt: string;
+  readonly holds: readonly KeptCopyRule[];
+}
+
+/** A ruleset as GitHub shows it to this credential: `bypass_actors` only to an administrator. */
+interface RulesetView {
+  readonly name?: unknown;
+  readonly bypass_actors?: unknown;
+  readonly current_user_can_bypass?: unknown;
+  readonly updated_at?: unknown;
+}
+
+/** The rules GitHub applies to a branch, each naming its ruleset; undefined when unreadable. */
+async function branchRules(
+  environment: GitHubEnvironment,
+  ref: string,
+): Promise<{ readonly type?: unknown; readonly ruleset_id?: unknown }[] | undefined> {
+  try {
+    const rules = await api<unknown>(
+      environment,
+      "GET",
+      `/rules/branches/${ref.slice("refs/heads/".length)}`,
+    );
+    if (rules === undefined) return [];
+    return Array.isArray(rules) ? rules.filter(isRecord) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function rulesetView(
+  environment: GitHubEnvironment,
+  id: number,
+): Promise<RulesetView | undefined> {
+  const ruleset = await api<unknown>(environment, "GET", `/rulesets/${id}`).catch(() => undefined);
+  return isRecord(ruleset) ? ruleset : undefined;
+}
+
+const rulesetName = (id: number, ruleset: RulesetView) =>
+  typeof ruleset.name === "string" && ruleset.name !== ""
+    ? `Ruleset ${id} ("${ruleset.name}")`
+    : `Ruleset ${id}`;
+
+/**
+ * `release.ts rulesets`, run by a repository administrator: only a credential that may edit a
+ * ruleset is shown who may bypass it, and the release App's is not (issue #179). Reads the rulesets
+ * that protect `release-authorization/v*` and returns the record `authorization keep` trusts: each
+ * ruleset whose creation rule only the release App may bypass, or whose update and deletion rules
+ * nobody may bypass, with the time GitHub last changed it. Problems instead when they do not protect
+ * the kept copy as §20 needs.
+ */
+export async function verifyAuthorizationRulesets(
+  environment: GitHubEnvironment,
+  appId: number | undefined,
+): Promise<{ readonly record: VerifiedRuleset[]; readonly problems: string[] }> {
+  if (appId === undefined) {
+    return { problems: ["RELEASE_APP_ID must be the release App's numeric ID."], record: [] };
+  }
+  const pattern = authorizationRef("*");
+  const rules = await branchRules(environment, authorizationRef("0.0.0"));
+  if (rules === undefined) {
+    return { problems: [`The rules that protect ${pattern} could not be read.`], record: [] };
+  }
+  const record: VerifiedRuleset[] = [];
+  const problems: string[] = [];
+  for (const id of new Set(rules.map((rule) => rule.ruleset_id))) {
+    if (typeof id !== "number" || !Number.isSafeInteger(id)) continue;
+    const restricts = KEPT_COPY_RULES.map(([type]) => type).filter((type) =>
+      rules.some((rule) => rule.ruleset_id === id && rule.type === type),
+    );
+    if (restricts.length === 0) continue;
+    const ruleset = await rulesetView(environment, id);
+    if (ruleset === undefined) {
+      problems.push(`Ruleset ${id}, which protects ${pattern}, could not be read.`);
+      continue;
+    }
+    const bypass = ruleset.bypass_actors;
+    if (!Array.isArray(bypass)) {
+      problems.push(
+        `This credential is not shown who may bypass ${rulesetName(id, ruleset)}: run this with a repository administrator's.`,
+      );
+      continue;
+    }
+    if (typeof ruleset.updated_at !== "string" || ruleset.updated_at === "") {
+      problems.push(`GitHub does not say when ${rulesetName(id, ruleset)} last changed.`);
+      continue;
+    }
+    const onlyTheApp =
+      bypass.length === 1 &&
+      isRecord(bypass[0]) &&
+      bypass[0].actor_type === "Integration" &&
+      bypass[0].actor_id === appId;
+    const holds = restricts.filter((type) =>
+      type === "creation" ? onlyTheApp : bypass.length === 0,
+    );
+    if (holds.length > 0) record.push({ holds, id, updatedAt: ruleset.updated_at });
+  }
+  const held = new Set(record.flatMap((entry) => entry.holds));
+  if (!held.has("creation")) {
+    problems.push(
+      `No ruleset stops anyone but the release App creating ${pattern}: one restricting creation, with the release App as its only bypass actor, is needed.`,
+    );
+  }
+  for (const [type, what] of KEPT_COPY_RULES.slice(1)) {
+    if (!held.has(type)) {
+      problems.push(`No ruleset that nobody may bypass stops anyone ${what} ${pattern}.`);
+    }
+  }
+  return { problems, record };
+}
+
+/**
+ * The record `release.ts rulesets` printed, as the release environment holds it: undefined unless
+ * it is exactly that, a list of rulesets each with its ID, its last change and the rules it holds.
+ */
+export function verifiedRulesetsFrom(
+  text: string,
+): ReadonlyMap<number, VerifiedRuleset> | undefined {
+  let listed: unknown;
+  try {
+    listed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(listed) || listed.length === 0) return undefined;
+  const record = new Map<number, VerifiedRuleset>();
+  for (const entry of listed) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.id !== "number" ||
+      !Number.isSafeInteger(entry.id) ||
+      entry.id <= 0 ||
+      record.has(entry.id) ||
+      typeof entry.updatedAt !== "string" ||
+      entry.updatedAt === "" ||
+      !Array.isArray(entry.holds) ||
+      entry.holds.length === 0 ||
+      !entry.holds.every(isKeptCopyRule)
+    ) {
+      return undefined;
+    }
+    record.set(entry.id, { holds: entry.holds, id: entry.id, updatedAt: entry.updatedAt });
+  }
+  return record;
+}
+
+/**
+ * Whether the version's kept copy is protected as §20 requires, before anything is kept: rulesets a
+ * repository administrator verified stop anyone but the release App creating it and stop anyone
+ * moving or deleting it, and none of them has changed since. Only an administrator is shown who may
+ * bypass a ruleset, so this trusts what the administrator verified for as long as GitHub says the
+ * ruleset has not changed; the release App's own credential is also shown that it cannot bypass the
+ * rules that stop the copy moving or being deleted. Whatever cannot be read is a refusal.
+ */
+export async function keptCopyRuleProblems(
+  environment: ReleaseEnvironment,
+  version: string,
+): Promise<string[]> {
+  const ref = authorizationRef(version);
+  const setting = environment.authorizationRulesets?.trim() ?? "";
+  if (setting === "") {
+    return [
+      `No repository administrator has verified the rulesets that protect ${ref}. ${VERIFY_RULESETS}`,
+    ];
+  }
+  const record = verifiedRulesetsFrom(setting);
+  if (record === undefined) {
+    return [
+      `The release environment's variable ${VERIFIED_RULESETS_SETTING} is not the record \`release.ts rulesets\` prints. ${VERIFY_RULESETS}`,
+    ];
+  }
+  const rules = await branchRules(environment, ref);
+  if (rules === undefined) return [`The rules that protect ${ref} could not be read.`];
+  const views = new Map<number, RulesetView | undefined>();
+  const unreadable = new Set<string>();
+  const changed = new Set<string>();
+  const held = new Set<KeptCopyRule>();
+  for (const rule of rules) {
+    const entry = typeof rule.ruleset_id === "number" ? record.get(rule.ruleset_id) : undefined;
+    if (entry === undefined || !isKeptCopyRule(rule.type) || !entry.holds.includes(rule.type)) {
+      continue;
+    }
+    if (!views.has(entry.id)) views.set(entry.id, await rulesetView(environment, entry.id));
+    const ruleset = views.get(entry.id);
+    if (ruleset === undefined) {
+      unreadable.add(`Ruleset ${entry.id}, which protects ${ref}, could not be read.`);
+      continue;
+    }
+    if (ruleset.updated_at !== entry.updatedAt) {
+      changed.add(
+        `${rulesetName(entry.id, ruleset)} changed after a repository administrator verified it.`,
+      );
+      continue;
+    }
+    if (rule.type !== "creation" && ruleset.current_user_can_bypass !== "never") continue;
+    held.add(rule.type);
+  }
+  const problems = [...unreadable, ...changed];
+  if (!held.has("creation")) {
+    problems.push(
+      `No verified ruleset stops anyone but the release App creating ${ref} (ADR 0108 §20).`,
+    );
+  }
+  for (const [type, what] of KEPT_COPY_RULES.slice(1)) {
+    if (!held.has(type)) {
+      problems.push(
+        `No verified ruleset that nobody, the release App included, may bypass stops anyone ${what} ${ref} (ADR 0108 §20).`,
+      );
+    }
+  }
+  return problems.length === 0 ? [] : [...problems, VERIFY_RULESETS];
+}
+
+/** Every file the kept copy holds: the bundle, and each file it authorizes. */
+function keptFiles(files: AuthorizedFiles, bundle: HeldFile): Map<string, Uint8Array> {
+  return new Map<string, Uint8Array>([
+    [AUTHORIZATION_BUNDLE, bundle.bytes],
+    [files.manifest.name, files.manifest.bytes],
+    ...files.assets.map((file) => [file.name, file.bytes] as const),
+  ]);
+}
+
+/** The kept copy holds exactly these files, byte for byte. */
+export function keptCopyProblems(
+  version: string,
+  kept: KeptCopy,
+  files: AuthorizedFiles,
+  bundle: HeldFile,
+): string[] {
+  const wanted = keptFiles(files, bundle);
+  const same =
+    kept.files.size === wanted.size &&
+    [...wanted].every(([name, bytes]) => {
+      const held = kept.files.get(name);
+      return held !== undefined && sha256(held) === sha256(bytes);
+    });
+  return same
+    ? []
+    : [
+        `${authorizationRef(version)} keeps another authorization, or other files, than this run's. It is never changed, and nothing else is published for v${version}: see docs/development/releases.md, "One authorization per version".`,
+      ];
+}
+
+/** Where the files a release publishes came from. */
+export type ReleaseFiles = AuthorizedFiles & { readonly from: "this run" | "kept copy" };
+
+/**
+ * The files this run's release carries (§20). Once a version's authorization is kept, they are the
+ * kept copy's, whichever run finishes the version: a later run's own release manifest names its own
+ * run and its records were written at another time, so neither is ever published. The kept copy is
+ * taken only when it describes exactly this run's release: a release manifest of the same
+ * composition, the same sealed files byte for byte, and evidence that belongs to this release.
+ * Anything else is refused. With nothing kept, or a kept copy of this run's own release manifest,
+ * they are this run's own, which the kept copy must then hold. Kept files are written to
+ * `directory` under their release names, so that they can be read and attached like this run's.
+ */
+export async function releaseFiles(
+  state: ReleaseState,
+  outDirectory: string,
+  evidence: EvidencePaths,
+  kept: KeptCopy | undefined,
+  directory: string,
+): Promise<ReleaseFiles> {
+  const own = await authorizedFiles(state, outDirectory, evidence);
+  const keptManifest = kept?.files.get(RELEASE_MANIFEST);
+  if (
+    kept === undefined ||
+    (keptManifest !== undefined && sha256(keptManifest) === own.manifest.sha256)
+  ) {
+    return { ...own, from: "this run" };
+  }
+  const ref = authorizationRef(state.version);
+  const refused = (problem: string) =>
+    new ReleaseRefusal([
+      `${ref} ${problem}. It is never changed, and nothing else is published for ${state.tag}: see docs/development/releases.md, "One authorization per version".`,
+    ]);
+  if (keptManifest === undefined) throw refused(`holds no ${RELEASE_MANIFEST}`);
+  let theirs: ReleaseManifest | undefined;
+  try {
+    theirs = JSON.parse(Buffer.from(keptManifest).toString("utf8")) as ReleaseManifest;
+  } catch {
+    theirs = undefined;
+  }
+  const ours = JSON.parse(Buffer.from(own.manifest.bytes).toString("utf8")) as ReleaseManifest;
+  if (
+    theirs === undefined ||
+    JSON.stringify(compositionOf(theirs)) !== JSON.stringify(compositionOf(ours))
+  ) {
+    throw refused(
+      "keeps another release (its version, commit, classification, files or packages differ)",
+    );
+  }
+  const names = new Set([
+    AUTHORIZATION_BUNDLE,
+    RELEASE_MANIFEST,
+    ...own.assets.map((file) => file.name),
+  ]);
+  if (kept.files.size !== names.size || [...kept.files.keys()].some((name) => !names.has(name))) {
+    throw refused("holds other files than this release carries");
+  }
+  for (const artifact of state.artifacts) {
+    const bytes = kept.files.get(artifact.name) as Uint8Array;
+    if (sha256(bytes) !== artifact.sha256) {
+      throw refused(`keeps another ${artifact.name} than the one this run sealed`);
+    }
+  }
+  const problems = [
+    ...belongsProblems(
+      kept.files.get(STAGING_EVIDENCE) as Uint8Array,
+      state,
+      `The kept ${STAGING_EVIDENCE}`,
+      EVIDENCE_FORMAT,
+    ),
+    ...belongsProblems(
+      kept.files.get(PUBLICATION_RECORD) as Uint8Array,
+      state,
+      `The kept ${PUBLICATION_RECORD}`,
+      PUBLICATION_FORMAT,
+    ),
+    // verify named the release manifest of the run it verified: the kept one.
+    ...provenanceProblems(
+      kept.files.get(PROVENANCE_RECORD) as Uint8Array,
+      { ...state, releaseManifest: { ...state.releaseManifest, sha256: sha256(keptManifest) } },
+      `The kept ${PROVENANCE_RECORD}`,
+    ),
+  ];
+  if (problems.length > 0) throw new ReleaseRefusal(problems);
+  await mkdir(directory, { recursive: true });
+  const write = async (name: string): Promise<HeldFile> => {
+    const bytes = kept.files.get(name) as Uint8Array;
+    const filePath = path.join(directory, name);
+    await writeFile(filePath, bytes);
+    return { bytes, name, path: filePath, sha256: sha256(bytes), size: bytes.length };
+  };
+  const assets: HeldFile[] = [];
+  for (const file of own.assets) assets.push(await write(file.name));
+  return { assets, from: "kept copy", manifest: await write(RELEASE_MANIFEST) };
+}
+
+/** The kept copy's commit: no parent, the files at its root, and the same commit for the same files. */
+async function keptCopyCommit(
+  environment: ReleaseEnvironment,
+  state: ReleaseState,
+  files: ReadonlyMap<string, Uint8Array>,
+): Promise<string> {
+  const scratch = await mkdtemp(path.join(tmpdir(), "ekklesia-release-authorization-"));
+  try {
+    const env = {
+      ...RELEASE_AUTHOR,
+      GIT_AUTHOR_DATE: "1970-01-01T00:00:00Z",
+      GIT_COMMITTER_DATE: "1970-01-01T00:00:00Z",
+      GIT_INDEX_FILE: path.join(scratch, "index"),
+    };
+    const names = [...files.keys()].sort();
+    for (const [index, name] of names.entries()) {
+      const file = path.join(scratch, `file-${index}`);
+      await writeFile(file, files.get(name) as Uint8Array);
+      const blob = await git(environment, ["hash-object", "-w", "--no-filters", file]);
+      await git(environment, ["update-index", "--add", "--cacheinfo", `100644,${blob},${name}`], {
+        env,
+      });
+    }
+    const tree = await git(environment, ["write-tree"], { env });
+    const message = [
+      `Release authorization of ${state.tag}`,
+      "",
+      `The release authorization of ${state.tag} and every file it authorizes, kept where only the`,
+      "release App creates it and nobody updates or deletes it (ADR 0108 §20).",
+      "",
+    ].join("\n");
+    return await git(environment, ["commit-tree", tree, "-m", message], { env });
+  } finally {
+    await rm(scratch, { force: true, recursive: true });
+  }
+}
+
+/**
+ * `finalize`'s first step (§20): before it changes anything, the authorization and every file it
+ * authorizes go where Write cannot delete them. Refused unless the rules protect that ref. A copy
+ * that is already there must be this one.
+ */
+export async function keepAuthorization(
+  environment: ReleaseEnvironment,
+  state: ReleaseState,
+  files: AuthorizedFiles,
+  bundle: HeldFile,
+  actors: Actors,
+): Promise<"created" | "found"> {
+  if (environment.token === undefined)
+    throw new ReleaseRefusal(["Keeping the release authorization needs a credential."]);
+  const problems = [
+    ...(await actorProblems(environment, actors)),
+    ...authorizationProblems(environment.repository, bundle.bytes, files),
+    ...(await keptCopyRuleProblems(environment, state.version)),
+  ];
+  if (problems.length > 0) throw new ReleaseRefusal([...problems, "Nothing was kept or changed."]);
+  const kept = await readKeptCopy(environment, state.version);
+  if (kept !== undefined) {
+    const differs = keptCopyProblems(state.version, kept, files, bundle);
+    if (differs.length > 0) throw new ReleaseRefusal(differs);
+    return "found";
+  }
+  const commit = await keptCopyCommit(environment, state, keptFiles(files, bundle));
+  return ensureRef(
+    environment,
+    authorizationRef(state.version),
+    commit,
+    undefined,
+    "the kept copy",
+  );
+}
+
+/**
+ * Whether GitHub's attestation store holds an authorization of the version for any of these subjects.
+ * `record`, `push-evidence` and `abandon` ask it holding the release App's token, so the store is read
+ * without a credential (#181). A full page is more than one page can show: counted as one, never as
+ * none. GitHub's 404 is its "none", but also its answer for a repository it does not show: so when
+ * any subject read none, the repository is asked again after the last listing, before the answer is
+ * used, and must still be public. Asking once per call rather than once per 404 keeps a step within
+ * the 60 requests an hour GitHub allows without a credential. Anything unreadable refuses.
+ */
+async function storeAuthorizes(
+  environment: ReleaseEnvironment,
+  version: string,
+  digests: Iterable<string>,
+): Promise<boolean> {
+  let none = false;
+  for (const digest of new Set(digests)) {
+    const listed = await storeListing(environment, digest, { anonymous: true });
+    if (listed === undefined) {
+      none = true;
+      continue;
+    }
+    if (listed.length >= STORE_PAGE) return true;
+    if (listed.some((entry) => isRecord(entry) && claimOf(entry.bundle, version) !== undefined)) {
+      return true;
+    }
+  }
+  if (none) await requirePublic(environment);
+  return false;
+}
+
+/**
+ * The SHA-256 of one of the version's packages as npm serves it, read anonymously and checked
+ * against npm's integrity: what GitHub's attestation store is looked up by (ADR 0118). `authorize`
+ * signs only once `verify` found all nine packages public with the sealed bytes, every authorization
+ * names those tarballs as subjects, and npm never changes them, so one package finds any
+ * authorization of the version. None when no package of the version is on npm: then `authorize`
+ * never ran for it. A package that cannot be read, or whose bytes are not the ones npm's integrity
+ * names, refuses: a subject that could not be read never counts as no authorization.
+ */
+export async function npmSubject(
+  environment: ReleaseEnvironment,
+  registry: RegistryFacts,
+  version: string,
+): Promise<{ readonly name: string; readonly sha256: string } | undefined> {
+  const entry = PUBLIC_PACKAGES.find((candidate) =>
+    (registry.versions[candidate.name] ?? []).includes(version),
+  );
+  if (entry === undefined) return undefined;
+  const where = `${entry.name}@${version}`;
+  const unchecked = `so whether v${version} has a release authorization cannot be checked`;
+  const url = registry.tarballs[entry.name]?.[version];
+  if (url === undefined || !isUnderRegistry(url, environment.registry)) {
+    throw new ReleaseRefusal([`npm names no tarball of ${where} on its registry, ${unchecked}.`]);
+  }
+  let bytes: Buffer;
+  try {
+    const response = await environment.fetch(url, {
+      headers: { Accept: "application/octet-stream" },
+      redirect: "error",
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error("not downloaded");
+    }
+    bytes = Buffer.from(await response.arrayBuffer());
+  } catch {
+    throw new ReleaseRefusal([`${where} could not be downloaded from npm, ${unchecked}.`]);
+  }
+  const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+  if (integrity !== registry.integrity[entry.name]?.[version]) {
+    throw new ReleaseRefusal([
+      `${where} as npm serves it is not the package npm's integrity names, ${unchecked}.`,
+    ]);
+  }
+  return { name: entry.name, sha256: sha256(bytes) };
+}
+
+/**
+ * Where an authorization of the version is held (ADR 0108 §20, ADR 0118): the copy kept beyond
+ * Write's reach, a bundle on `main`, a bundle on any release of the tag, draft or published, or
+ * GitHub's attestation store. The store is looked up by a package of the version as npm serves it
+ * (`npmSubject`), never by a release listing alone, since a writer can delete a draft (§17). A
+ * draft's files are looked up as well, but finding nothing there proves nothing. Each place that
+ * holds one is named. None means each place was read and held none: anything that cannot be read
+ * refuses.
+ */
+export async function heldAuthorizations(
+  environment: ReleaseEnvironment,
+  version: string,
+  releases: readonly ReleaseObject[],
+  evidence: {
+    readonly registry: RegistryFacts;
+    readonly readMain: (file: string) => Promise<Uint8Array | undefined>;
+  },
+): Promise<string[]> {
+  const tag = `v${version}`;
+  const named = releases.filter((release) => release.tag_name === tag);
+  const held = new Set<string>();
+  const ref = authorizationRef(version);
+  if ((await remoteRefs(environment, [ref])).has(ref)) held.add(`${ref} keeps one.`);
+  const onMain = recordedAuthorizationPath(version);
+  if ((await evidence.readMain(onMain)) !== undefined) held.add(`main holds ${onMain}.`);
+  for (const release of named) {
+    if (release.assets.some((asset) => asset.name === AUTHORIZATION_BUNDLE)) {
+      held.add(
+        `The ${release.draft ? "draft" : "published"} release of ${tag} carries ${AUTHORIZATION_BUNDLE}.`,
+      );
+    }
+  }
+  const subject = await npmSubject(environment, evidence.registry, version);
+  if (subject !== undefined && (await storeAuthorizes(environment, version, [subject.sha256]))) {
+    held.add(
+      `GitHub's attestation store holds one for ${subject.name}@${version} as npm serves it.`,
+    );
+  }
+  const digests = new Set<string>();
+  for (const draft of named.filter((release) => release.draft)) {
+    for (const asset of draft.assets) digests.add(await assetSha256(environment, asset));
+  }
+  if (await storeAuthorizes(environment, version, digests)) {
+    held.add(`GitHub's attestation store holds one for a file on the draft release of ${tag}.`);
+  }
+  return [...held];
+}
+
+/**
+ * Every `abandoned` or `withdrawn` record of a version that has a release authorization: such a
+ * version is never abandoned or withdrawn (ADR 0108 §20), and `plan`, `record` and `abandon` each
+ * refuse the record, not only `abandon` (ADR 0118). A version released before the move to GitHub,
+ * and `except`, are left out. Evidence that cannot be read refuses the record.
+ */
+export async function authorizedRecordProblems(
+  environment: ReleaseEnvironment,
+  records: readonly UnfinishedRelease[],
+  releases: readonly ReleaseObject[],
+  evidence: {
+    readonly earlier: readonly string[];
+    readonly except?: string;
+    readonly registry: RegistryFacts;
+    readonly readMain: (file: string) => Promise<Uint8Array | undefined>;
+  },
+): Promise<string[]> {
+  const problems: string[] = [];
+  for (const { resolution, version } of records) {
+    if (resolution === "unavailable") continue;
+    if (evidence.earlier.includes(version) || version === evidence.except) continue;
+    const where = `${UNFINISHED_RELEASES_FILE} records ${version} as ${resolution}`;
+    let held: string[];
+    try {
+      held = await heldAuthorizations(environment, version, releases, evidence);
+    } catch (error) {
+      if (!(error instanceof ReleaseRefusal)) throw error;
+      problems.push(
+        `${where}, but whether v${version} has a release authorization could not be checked, so the record resolves nothing:`,
+        ...error.problems,
+      );
+      continue;
+    }
+    if (held.length > 0) {
+      problems.push(
+        `${where}, but v${version} has a release authorization, so it is never abandoned or withdrawn. Record it "unavailable" instead (ADR 0108 §20, ADR 0118):`,
+        ...held,
+      );
+    }
+  }
+  return problems;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2133,31 +3985,14 @@ export interface ReleaseReport {
  * first record on the release is kept, once it is checked to belong to this release; only if there
  * is none is this run's attached.
  */
-async function keepOrAttach(
-  environment: ReleaseEnvironment,
-  release: ReleaseObject,
-  name: string,
-  localPath: string,
-  check: (data: Uint8Array, where: string) => string[],
-): Promise<LocalFile> {
-  const existing = release.assets.find((asset) => asset.name === name);
-  if (existing === undefined) {
-    const data = await readFile(localPath).catch(() => undefined);
-    if (data === undefined) throw new ReleaseRefusal([`${name} is missing.`]);
-    const problems = check(data, `This run's ${name}`);
-    if (problems.length > 0) throw new ReleaseRefusal(problems);
-    return { name, path: localPath, sha256: sha256(data), size: data.length };
-  }
-  const stored = await assetBytes(environment, existing.id);
-  const problems = check(stored, `${name} on the release`);
-  if (problems.length > 0) throw new ReleaseRefusal(problems);
-  return { name, path: localPath, sha256: sha256(stored), size: stored.length };
-}
-
 export interface FinalizeOptions {
   readonly actors: Actors;
+  /** The staging evidence `publish` handed on: the one the release authorization covers. */
+  readonly stagingEvidence: string;
   readonly publicationRecord: string;
   readonly provenanceRecord: string;
+  /** The release authorization's bundle, which `authorize` verified and handed on (§19). */
+  readonly authorization: string;
   /** Checked against the manifest's classification, and kept in the run's report, never attached:
    * it is written after the release authorization is signed, which covers every asset. */
   readonly promotionRecord: string;
@@ -2183,8 +4018,38 @@ export async function finalizeRelease(
   const problems = [
     ...(await actorProblems(environment, options.actors)),
     ...(await artifactProblems(state, outDirectory, options.expectedManifestSha256)),
+    ...(await spentProblems(environment, state.version)),
   ];
   if (problems.length > 0) throw new ReleaseRefusal(problems);
+
+  // 0. The release authorization, and first the copy of it beyond Write's reach, which this job
+  //    kept before anything moved (§20). Only the files it authorizes are published: the kept
+  //    copy's, when an earlier run of the version was authorized.
+  //    This run's own files are checked first, whichever are published.
+  const kept = await readKeptCopy(environment, state.version);
+  const authorized = await releaseFiles(
+    state,
+    outDirectory,
+    {
+      provenanceRecord: options.provenanceRecord,
+      publicationRecord: options.publicationRecord,
+      stagingEvidence: options.stagingEvidence,
+    },
+    kept,
+    path.join(outDirectory, "kept-authorization"),
+  );
+  const bundle = await heldFile(AUTHORIZATION_BUNDLE, options.authorization);
+  if (kept === undefined) {
+    throw new ReleaseRefusal([
+      `${state.tag}'s release authorization is not kept on ${authorizationRef(state.version)}: keep it first (ADR 0108 §20).`,
+    ]);
+  }
+  const authorizationIssues = [
+    ...keptCopyProblems(state.version, kept, authorized, bundle),
+    ...authorizationProblems(environment.repository, bundle.bytes, authorized),
+  ];
+  if (authorizationIssues.length > 0) throw new ReleaseRefusal(authorizationIssues);
+
   const trainDirectory = path.join(outDirectory, state.trainDirectory);
   const manifest = JSON.parse(
     await readFile(path.join(trainDirectory, PACKAGE_TRAIN_MANIFEST), "utf8"),
@@ -2229,54 +4094,14 @@ export async function finalizeRelease(
     }
   }
 
-  // 3. Every asset, the evidence and the verification records are on the release, unchanged.
+  // 3. The release carries exactly the files the authorization covers, and its bundle (§19, §20).
   const { draft, published } = await theDraft(environment, state);
   const release = published ?? draft;
   if (release === undefined)
     throw new ReleaseRefusal([`There is no release prepared for ${state.tag}.`]);
-  const evidence = release.assets.find((asset) => asset.name === STAGING_EVIDENCE);
-  if (evidence === undefined) {
-    throw new ReleaseRefusal([
-      `The release holds no ${STAGING_EVIDENCE}: keep the staging evidence first.`,
-    ]);
-  }
-  const evidenceBytes = await assetBytes(environment, evidence.id);
-  const evidenceProblems = belongsProblems(
-    evidenceBytes,
-    state,
-    `${STAGING_EVIDENCE} on the release`,
-    EVIDENCE_FORMAT,
-  );
-  if (evidenceProblems.length > 0) throw new ReleaseRefusal(evidenceProblems);
-  const files: LocalFile[] = [
-    ...artifactFiles(state, outDirectory),
-    await keepOrAttach(
-      environment,
-      release,
-      PUBLICATION_RECORD,
-      options.publicationRecord,
-      (data, where) => belongsProblems(data, state, where, PUBLICATION_FORMAT),
-    ),
-    await keepOrAttach(
-      environment,
-      release,
-      PROVENANCE_RECORD,
-      options.provenanceRecord,
-      (data, where) => provenanceProblems(data, state, where),
-    ),
-  ];
+  const files: LocalFile[] = [authorized.manifest, ...authorized.assets, bundle];
   const ready = await ensureAssets(environment, release.id, files);
-  const expected = new Map(
-    [
-      ...files,
-      {
-        name: STAGING_EVIDENCE,
-        path: "",
-        sha256: sha256(evidenceBytes),
-        size: evidenceBytes.length,
-      },
-    ].map((file) => [file.name, file.sha256]),
-  );
+  const expected = new Map(files.map((file) => [file.name, file.sha256]));
 
   // 4. Publish it, moving GitHub's latest release forward only.
   if (ready.draft) {
@@ -2343,6 +4168,9 @@ export async function finalizeRelease(
 // abandon: removes the draft of a version the maintainer resolved (§20)
 // ---------------------------------------------------------------------------------------------
 
+const ABANDON_DRY_RUN =
+  "Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run.";
+
 export interface AbandonResult {
   readonly version: string;
   readonly resolution: Resolution;
@@ -2356,12 +4184,17 @@ export interface AbandonResult {
  * every record agrees with npm, and the release is not finished. Then it deletes the version's
  * drafts and names the submissions an earlier run staged. The tag, the branch and every package
  * stay: the version is spent. Deleting the draft resolves nothing by itself; the record does.
+ *
+ * A dry run changes nothing, and abandoning deletes, so a dry run is refused before anything is
+ * read (#183).
  */
 export async function abandonRelease(
   environment: ReleaseEnvironment,
   version: string,
   actors: Actors,
+  options: { readonly dryRun?: boolean } = {},
 ): Promise<AbandonResult> {
+  if (options.dryRun === true) throw new ReleaseRefusal([ABANDON_DRY_RUN]);
   if (environment.token === undefined)
     throw new ReleaseRefusal(["Abandoning a release needs a credential."]);
   const problems = await actorProblems(environment, actors);
@@ -2376,33 +4209,73 @@ export async function abandonRelease(
   const record = unfinished.records.find((entry) => entry.version === version);
   if (record === undefined) {
     problems.push(
-      `${version} is not recorded in ${UNFINISHED_RELEASES_FILE} on main. Record it there first, through a reviewed pull request: "abandoned" when none of its packages is public, "withdrawn" once each public one is deprecated (ADR 0108 §20).`,
+      `${version} is not recorded in ${UNFINISHED_RELEASES_FILE} on main. Record it there first, through a reviewed pull request: "abandoned" when none of its packages is public, "withdrawn" once each public one is deprecated, or "unavailable" with its authorization bundle when it was authorized (ADR 0108 §20).`,
     );
   }
   const releases = await listReleases(environment);
   const refs = await remoteRefs(environment, ["refs/tags/v*", "refs/heads/release/v*"]);
+  const registry = await readRegistry(environment);
+  const earlier = earlierReleasesFromFile(
+    await mainFile(environment, mainCommit, EARLIER_RELEASES_FILE),
+  ).versions;
+  const recorded = new Set(unfinished.records.map((entry) => entry.version));
   const states = releaseStates({
     branches: [...refs.keys()]
       .filter((ref) => ref.startsWith("refs/heads/release/v"))
       .map((ref) => ref.slice("refs/heads/release/v".length)),
-    earlier: earlierReleasesFromFile(await mainFile(environment, mainCommit, EARLIER_RELEASES_FILE))
-      .versions,
+    earlier,
+    // Only the record's problems are read here, never which versions are unresolved: abandoning one
+    // version does not wait for any other. A recorded version's published release is checked, since
+    // no version is both finished and recorded.
+    finishing: await finishingFacts(environment, releases, refs, {
+      check: (version) => recorded.has(version) && !earlier.includes(version),
+      mainCommit,
+    }),
     records: unfinished.records,
-    registry: await readRegistry(environment),
+    registry,
     releases,
     tags: [...refs.keys()]
       .filter((ref) => ref.startsWith("refs/tags/v"))
       .map((ref) => ref.slice("refs/tags/v".length)),
   });
-  // Every record must agree with npm, not only this one: a record that does not is fixed first.
+  // Every record must agree with npm, not only this one: a record that does not is fixed first. An
+  // `unavailable` one must also verify with the pinned verifier.
   problems.push(...states.problems);
+  problems.push(
+    ...(await unavailableProblems(environment, unfinished.records, registry, (file) =>
+      mainFileBytes(environment, mainCommit, file),
+    )),
+  );
   const forTag = releasesForTag(releases, tag);
   if (forTag.published !== undefined) {
     problems.push(`${tag} is published; a published release is never abandoned or withdrawn.`);
   }
+  // A version whose release authorization was signed is never abandoned or withdrawn (§20), this one
+  // or any other recorded so (ADR 0118). One recorded `unavailable` keeps it: only its leftover
+  // draft is deleted.
+  const readMain = (file: string) => mainFileBytes(environment, mainCommit, file);
+  problems.push(
+    ...(await authorizedRecordProblems(environment, unfinished.records, releases, {
+      earlier,
+      except: version,
+      readMain,
+      registry,
+    })),
+  );
+  const held =
+    record?.resolution === "unavailable"
+      ? []
+      : await heldAuthorizations(environment, version, releases, { readMain, registry });
+  if (held.length > 0) {
+    problems.push(
+      `${tag} has a release authorization, so it is never abandoned or withdrawn: finish it by re-running the failed jobs of the run that authorized it, or record it "unavailable" (see docs/development/releases.md, "An authorized release that is gone").`,
+      ...held,
+    );
+  }
   if (problems.length > 0) throw new ReleaseRefusal(problems);
   const stagedSubmissions: { name: string; stageId: string }[] = [];
-  for (const draft of forTag.drafts) {
+  // An unavailable version's packages are the authorized ones: nothing on npm is named to reject.
+  for (const draft of record?.resolution === "unavailable" ? [] : forTag.drafts) {
     const evidence = draft.assets.find((asset) => asset.name === STAGING_EVIDENCE);
     if (evidence === undefined) continue;
     try {
@@ -2438,7 +4311,8 @@ function flagEnabled(value: string | undefined, fallback: boolean): boolean {
 
 const variable = (name: string) => process.env[name]?.trim() || undefined;
 
-export function environmentFromProcess(): ReleaseEnvironment {
+/** GitHub as a step reaches it: the repository, its hosts, and the step's token. */
+function gitHubFromProcess(): GitHubEnvironment | undefined {
   const repository = variable("GITHUB_REPOSITORY");
   const serverUrl = variable("GITHUB_SERVER_URL")?.replace(/\/$/u, "");
   const apiUrl =
@@ -2447,28 +4321,39 @@ export function environmentFromProcess(): ReleaseEnvironment {
   const uploadsUrl =
     variable("RELEASE_UPLOADS_URL")?.replace(/\/$/u, "") ??
     (apiUrl === "https://api.github.com" ? "https://uploads.github.com" : undefined);
-  const registry = variable("EKKLESIA_PACKAGES_REGISTRY");
   if (
     repository === undefined ||
     serverUrl === undefined ||
     apiUrl === undefined ||
-    uploadsUrl === undefined ||
-    registry === undefined
+    uploadsUrl === undefined
   ) {
-    throw new ReleaseRefusal([
-      "GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_API_URL (or github.com), and EKKLESIA_PACKAGES_REGISTRY must be set.",
-    ]);
+    return undefined;
   }
   return {
     apiUrl,
     // Fixed: no variable adds a download origin.
     downloadOrigins: GITHUB_DOWNLOAD_ORIGINS,
     fetch,
-    registry: registry.endsWith("/") ? registry : `${registry}/`,
     repository,
     serverUrl,
     token: variable("RELEASE_TOKEN"),
     uploadsUrl,
+  };
+}
+
+export function environmentFromProcess(): ReleaseEnvironment {
+  const github = gitHubFromProcess();
+  const registry = variable("EKKLESIA_PACKAGES_REGISTRY");
+  if (github === undefined || registry === undefined) {
+    throw new ReleaseRefusal([
+      "GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_API_URL (or github.com), and EKKLESIA_PACKAGES_REGISTRY must be set.",
+    ]);
+  }
+  const authorizationRulesets = variable("RELEASE_AUTHORIZATION_RULESETS");
+  return {
+    ...github,
+    ...(authorizationRulesets === undefined ? {} : { authorizationRulesets }),
+    registry: registry.endsWith("/") ? registry : `${registry}/`,
     workdir: process.cwd(),
   };
 }
@@ -2483,6 +4368,18 @@ function actorsFromProcess(): Actors {
 function appIdFromProcess(): number | undefined {
   const value = variable("RELEASE_APP_ID");
   return value !== undefined && /^[1-9][0-9]*$/u.test(value) ? Number(value) : undefined;
+}
+
+/** The run and attempt that sign, as GitHub sets them for every step. */
+function signingRunFromProcess(): SigningRun {
+  const id = variable("GITHUB_RUN_ID") ?? "";
+  const attempt = variable("GITHUB_RUN_ATTEMPT") ?? "";
+  if (!/^[1-9][0-9]{0,19}$/u.test(id) || !/^[1-9][0-9]{0,19}$/u.test(attempt)) {
+    throw new ReleaseRefusal([
+      "GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT must name the run that signs.",
+    ]);
+  }
+  return { attempt, id };
 }
 
 function settleFromProcess(): FinalizeOptions["settle"] {
@@ -2526,10 +4423,44 @@ async function ignoreOutputDirectory(environment: ReleaseEnvironment): Promise<v
 }
 
 const USAGE =
-  "usage: node scripts/release.ts <actors|plan|commit|module-ranges|seal|record|evidence pull --out <file> (RUN_KEPT_EVIDENCE, EARLIER_EVIDENCE_SHA256)|evidence push --file <file>|artifacts [--staging-evidence <file>] [--publication-record <file>] [--provenance-record <file>]|finalize --publication-record <file> --provenance-record <file> --promotion-record <file>|abandon> (other inputs come from the environment)";
+  "usage: node scripts/release.ts <actors|plan|commit|module-ranges|seal|record|evidence pull --out <file> (RUN_KEPT_EVIDENCE, EARLIER_EVIDENCE_SHA256)|evidence push --file <file>|artifacts [--staging-evidence <file>] [--publication-record <file>] [--provenance-record <file>] [--authorization <file> (AUTHORIZED_MANIFEST_SHA256)]|authorization find <evidence> --bundle <file> --predicate <file> --subjects <file> --files <dir>|authorization keep <evidence> --authorization <file>|finalize <evidence> --authorization <file> --promotion-record <file>|abandon|rulesets (a repository administrator's token)> where <evidence> is --staging-evidence <file> --publication-record <file> --provenance-record <file> (other inputs come from the environment)";
+
+/**
+ * `release.ts rulesets`: a repository administrator's step, never the workflow's. It needs only
+ * GitHub and the administrator's token, and only the record goes to stdout, to be set as the
+ * `release` environment's variable (§20, issue #179).
+ */
+async function printVerifiedRulesets(): Promise<void> {
+  const github = gitHubFromProcess();
+  if (github === undefined) {
+    throw new ReleaseRefusal([
+      "GITHUB_REPOSITORY and GITHUB_SERVER_URL (with GITHUB_API_URL and RELEASE_UPLOADS_URL, unless it is github.com) must be set.",
+    ]);
+  }
+  if (github.token === undefined) {
+    throw new ReleaseRefusal([
+      "RELEASE_TOKEN must be a repository administrator's token: only that is shown who may bypass a ruleset.",
+    ]);
+  }
+  const { problems, record } = await verifyAuthorizationRulesets(github, appIdFromProcess());
+  if (problems.length > 0) throw new ReleaseRefusal([...problems, "Nothing to set was printed."]);
+  for (const entry of record) {
+    process.stderr.write(
+      `Ruleset ${entry.id} stops ${entry.holds.join(", ")} of ${authorizationRef("*")} as ADR 0108 §20 needs (last changed ${entry.updatedAt}).\n`,
+    );
+  }
+  process.stderr.write(
+    `Set the release environment's variable ${VERIFIED_RULESETS_SETTING} to the line below.\n`,
+  );
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+}
 
 async function main(argv: readonly string[]): Promise<void> {
   const command = argv[0];
+  if (command === "rulesets") {
+    await printVerifiedRulesets();
+    return;
+  }
   const environment = environmentFromProcess();
   const out = path.resolve(environment.workdir, OUTPUT_DIRECTORY);
   const flag = (name: string) => {
@@ -2634,16 +4565,17 @@ async function main(argv: readonly string[]): Promise<void> {
         const trusted = trustedEvidenceSha256(kept, process.env.EARLIER_EVIDENCE_SHA256);
         const data = await pullEvidence(environment, state, trusted);
         if (data !== undefined) await writeFile(target, data);
-        const source =
-          kept === undefined ? "the earlier run's, as given" : "the copy this run kept earlier";
+        const source = (await readKeptCopy(environment, state.version))
+          ? `the authorized evidence ${authorizationRef(state.version)} keeps`
+          : `the draft at ${kept === undefined ? "the earlier run's, as given" : "the copy this run kept earlier"}`;
         process.stdout.write(
           data === undefined
             ? `No staging evidence is kept for ${state.tag} yet.\n`
-            : `Staging evidence for ${state.tag} restored from the draft at ${source}.\n`,
+            : `Staging evidence for ${state.tag} restored from ${source}.\n`,
         );
         if (data !== undefined) {
           await writeSummary([
-            `Resumed from the staging evidence of ${state.tag} at ${source}: SHA-256 \`${sha256(data)}\``,
+            `Resumed from the staging evidence of ${state.tag} in ${source}: SHA-256 \`${sha256(data)}\``,
           ]);
         }
         await writeOutputs({
@@ -2672,9 +4604,16 @@ async function main(argv: readonly string[]): Promise<void> {
         ["--staging-evidence", "staging-evidence", "STAGING_EVIDENCE_SHA256"],
         ["--publication-record", "publication-record", "PUBLICATION_RECORD_SHA256"],
         ["--provenance-record", "provenance-record", "PROVENANCE_RECORD_SHA256"],
+        ["--authorization", "authorization", "AUTHORIZATION_SHA256"],
       ] as const) {
         if (flag(option) !== undefined) {
-          files.push({ kind, path: required(option), sha256: variable(digest) });
+          files.push({
+            kind,
+            manifestSha256:
+              kind === "authorization" ? variable("AUTHORIZED_MANIFEST_SHA256") : undefined,
+            path: required(option),
+            sha256: variable(digest),
+          });
         }
       }
       const problems = await handedOnProblems(
@@ -2689,15 +4628,104 @@ async function main(argv: readonly string[]): Promise<void> {
       );
       break;
     }
+    case "authorization": {
+      const state = await readState(out);
+      // A version main's record resolves is never authorized or kept again (§20).
+      const spent = await spentProblems(environment, state.version);
+      if (spent.length > 0) throw new ReleaseRefusal(spent);
+      // The files the release carries: the kept copy's once an earlier run was authorized (§20).
+      const kept = await readKeptCopy(environment, state.version);
+      const files = await releaseFiles(
+        state,
+        out,
+        {
+          provenanceRecord: required("--provenance-record"),
+          publicationRecord: required("--publication-record"),
+          stagingEvidence: required("--staging-evidence"),
+        },
+        kept,
+        path.join(out, "kept-authorization"),
+      );
+      if (argv[1] === "find") {
+        // authorize, with its own read token: one authorization per version (§20).
+        const decision = authorizationDecision(
+          state,
+          files,
+          await earlierAuthorizations(environment, state, kept),
+        );
+        if (decision.kind === "reuse") {
+          const target = required("--bundle");
+          await mkdir(path.dirname(target), { recursive: true });
+          await writeFile(target, decision.from.bundle);
+          process.stdout.write(
+            `${state.tag} is already authorized for exactly this release (found in the ${decision.from.where}): that authorization is handed on, and nothing new is signed.\n`,
+          );
+          await writeSummary([
+            `Release authorization of ${state.tag}: the one already signed, from the ${decision.from.where}, for release manifest SHA-256 \`${files.manifest.sha256}\``,
+          ]);
+        } else {
+          const statement = releaseAuthorizationStatement(
+            environment,
+            state,
+            files,
+            signingRunFromProcess(),
+          );
+          await writeFile(
+            required("--predicate"),
+            `${JSON.stringify(statement.predicate, null, 2)}\n`,
+          );
+          await writeFile(required("--subjects"), subjectChecksums(statement));
+          process.stdout.write(
+            `${state.tag} has no release authorization yet: its statement covers the release manifest and ${files.assets.length} other files.\n`,
+          );
+        }
+        // Every file the release will carry, by its release name, for the verifier to check them all.
+        const target = required("--files");
+        await mkdir(target, { recursive: true });
+        for (const file of [files.manifest, ...files.assets]) {
+          await writeFile(path.join(target, file.name), file.bytes);
+        }
+        if (files.from === "kept copy") {
+          process.stdout.write(
+            `${state.tag} was authorized in an earlier run: this run publishes the release manifest and files ${authorizationRef(state.version)} keeps, not its own.\n`,
+          );
+        }
+        await writeOutputs({
+          found: String(decision.kind === "reuse"),
+          manifest_sha256: files.manifest.sha256,
+        });
+      } else if (argv[1] === "keep") {
+        const bundle = await heldFile(AUTHORIZATION_BUNDLE, required("--authorization"));
+        const outcome = await keepAuthorization(
+          environment,
+          state,
+          files,
+          bundle,
+          actorsFromProcess(),
+        );
+        const ref = authorizationRef(state.version);
+        process.stdout.write(
+          `Release authorization of ${state.tag} kept on ${ref} with the ${files.assets.length + 1} files it authorizes: ${outcome}.\n`,
+        );
+        await writeSummary([
+          `Release authorization of ${state.tag} kept beyond Write's reach on \`${ref}\`: SHA-256 \`${bundle.sha256}\``,
+        ]);
+      } else {
+        throw new ReleaseRefusal([USAGE]);
+      }
+      break;
+    }
     case "finalize": {
       const state = await readState(out);
       const report = await finalizeRelease(environment, state, out, {
         actors: actorsFromProcess(),
+        authorization: required("--authorization"),
         expectedManifestSha256: variable("RELEASE_MANIFEST_SHA256"),
         promotionRecord: required("--promotion-record"),
         provenanceRecord: required("--provenance-record"),
         publicationRecord: required("--publication-record"),
         settle: settleFromProcess(),
+        stagingEvidence: required("--staging-evidence"),
       });
       await writeFile(
         path.join(out, "release-report.json"),
@@ -2714,10 +4742,16 @@ async function main(argv: readonly string[]): Promise<void> {
       break;
     }
     case "abandon": {
+      // Anything but a plain "no" is a dry run here: abandoning deletes, so a value this cannot
+      // read never lets it through.
+      const dryRun = !["", "false", "0", "no"].includes(
+        (process.env.RELEASE_DRY_RUN ?? "").trim().toLowerCase(),
+      );
       const result = await abandonRelease(
         environment,
         (process.env.RELEASE_VERSION ?? "").trim(),
         actorsFromProcess(),
+        { dryRun },
       );
       process.stdout.write(
         [
@@ -2748,9 +4782,15 @@ async function main(argv: readonly string[]): Promise<void> {
           : moduleReleaseRecordsFromFile(recordText);
       if (records.problems.length > 0) throw new ReleaseRefusal(records.problems);
       const version = (process.env.RELEASE_VERSION ?? "").trim();
+      // The pinned verifier and Sigstore's trust state, in a private directory of this run's own,
+      // fetched only if a module has a GitHub release to verify.
+      const verification = await mkdtemp(
+        path.join(process.env.RUNNER_TEMP || tmpdir(), "ekklesia-module-verification-"),
+      );
       const verdict = await firstPartyModuleRangeVerdict(environment, version, modules, contracts, {
         records: records.records,
-      });
+        verify: pinnedModuleVerifier({ directory: verification }),
+      }).finally(() => rm(verification, { force: true, recursive: true }));
       for (const line of verdict.basis) process.stdout.write(`${line}\n`);
       if (verdict.problems.length > 0) throw new ReleaseRefusal(verdict.problems);
       const listed = modules.length === 0 ? "none listed" : modules.join(", ");
