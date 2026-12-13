@@ -150,6 +150,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install install [--answers FILE] [--instance NAME]
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
+       ekklesia-install fence   [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install configure [--answers FILE] [--instance NAME] --password-breach-check VALUE
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID
                         --by NAME --how TEXT [--replace]
@@ -2936,6 +2937,8 @@ remote_command_setup() {
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
+  # Every action but list regenerates the listener and starts it again: never on a fenced instance.
+  [[ "$proxy_client_action" == list ]] || refuse_fenced_instance
   [[ "$(recorded_network proxy)" == other && -n "$(recorded_network proxy-listen)" ]] ||
     die "instance ${instance} has no listener for proxies on other machines (PROXY=other with PROXY_LISTEN); nothing was changed."
   answers[PROXY]=other
@@ -4475,6 +4478,7 @@ command_tunnel_remove() {
 command_tunnel_provision() {
   local given generation output binding
   tunnel_command_setup
+  refuse_fenced_instance
   [[ -n "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]] ||
     die "tunnel-provision needs ${TUNNEL_TOKEN_ANSWER} in the answers: the file holding the token to connect. Nothing was changed."
   answer "$TUNNEL_TOKEN_ANSWER" ""
@@ -7619,6 +7623,7 @@ command_ca_rotate() {
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
     die "no installation named ${instance} under ${etc_root}."
+  refuse_fenced_instance
   [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
   add_ingress_overlay
   tls_acted=1
@@ -7747,6 +7752,7 @@ command_maintenance_certificates() {
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
     die "no installation named ${instance} under ${etc_root}."
+  refuse_fenced_instance
   [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
   maintenance_certificates "$maintenance_reissue"
   ((certificate_problems == 0)) || exit 1
@@ -8742,14 +8748,17 @@ backup_unit_content() {
 }
 
 # backup_mount_line: what is mounted at the mount point now, as the kernel reports it (the last mount
-# there is the one in use): `<fstype> <source> <options>`, or nothing.
-backup_mount_line() {
+# there is the one in use): `<fstype> <source> <options>`, or nothing. backup_mount_read is the same,
+# but fails when the kernel's mount table cannot be read, for a check that must never take an
+# unreadable table for nothing mounted (issue #205 lists the checks that still use the first).
+backup_mount_line() { backup_mount_read || true; }
+backup_mount_read() {
   POINT="$(backup_mount_point)" awk '
     $5 == ENVIRON["POINT"] {
       for (i = 7; i <= NF; i++) if ($i == "-") break
       line = $(i + 1) " " $(i + 2) " " $(i + 3)
     }
-    END { print line }' "$mountinfo_file" 2>/dev/null || true
+    END { print line }' "$mountinfo_file" 2>/dev/null
 }
 
 # backup_transport: what is mounted at the mount point now: `encrypted` (the share, over SMB 3 with
@@ -8907,9 +8916,10 @@ discard_backup_unit() {
 
 # remove_backup_mount <unit>: stops and removes this installation's unit, and the empty mount point.
 # Nothing on the share is touched: it is unmounted first, and the mount point is only ever removed
-# empty. A unit that is not this installation's is never stopped or removed.
+# empty. A unit that is not this installation's is never stopped or removed. The claim goes only once
+# the kernel's mount table, read whole, shows nothing at the mount point: unread is never unmounted.
 remove_backup_mount() {
-  local unit="$1"
+  local unit="$1" found
   case "$(backup_unit_state "$unit")" in
   ours)
     check_owned_backup_mount "$unit"
@@ -8926,7 +8936,9 @@ remove_backup_mount() {
     refuse_backup_destination "${unit} is not a unit this installation wrote; it was left as it is, and nothing more was removed."
     ;;
   esac
-  [[ -z "$(backup_mount_line)" ]] ||
+  found="$(backup_mount_read)" ||
+    refuse_backup_destination "the kernel's mount table could not be read, so whether something is still mounted at $(backup_mount_point) is not known; nothing more was removed. Check it (findmnt $(backup_mount_point)), and run this again."
+  [[ -z "$found" ]] ||
     refuse_backup_destination "something is still mounted at $(backup_mount_point); nothing more was removed."
   rm -f -- "$(backup_unit_claim_file)"
   if [[ -d "$(backup_mount_point)" && ! -L "$(backup_mount_point)" ]]; then
@@ -10392,20 +10404,52 @@ remove_maintenance_units() {
   rm -rf -- "$(maintenance_runner_directory)" "$(maintenance_runner_directory).next" "$(maintenance_runner_directory).previous"
 }
 
-# remove_units <base> <claim file>
+# remove_units <base> <claim file>: the timer stopped and disabled, then both files, then the claim,
+# and the claim only once systemd itself answers that the timer is stopped and that it no longer has
+# it. A timer that would not stop, or that systemd still has or does not answer for, keeps the claim,
+# so a second run still finds the pair this installation's and finishes it. A removal interrupted
+# after the files went is reloaded first, so systemd no longer serves files that are gone.
 remove_units() {
-  local base="$1"
-  case "$(units_state "$base" "$2")" in
+  local base="$1" claim="$2" suffix
+  if [[ -e "$claim" ]]; then
+    for suffix in service timer; do
+      [[ -e "${systemd_directory:?}/${base}.${suffix}" ]] && continue
+      systemctl daemon-reload ||
+        die "systemd could not reload its units, so whether ${base}.timer is gone is not known; this installation's claim on it stays, and nothing more was removed."
+      break
+    done
+  fi
+  case "$(units_state "$base" "$claim")" in
   ours)
-    systemctl disable --now --quiet "${base}.timer" 2>/dev/null || true
+    systemctl disable --now --quiet "${base}.timer" ||
+      die "${base}.timer could not be stopped and disabled; it, its service and this installation's claim on them stay, so running this again removes them. Nothing more was removed."
+    unit_stopped "${base}.timer" ||
+      die "systemd does not answer that ${base}.timer is stopped; it, its service and this installation's claim on them stay. Nothing more was removed."
     rm -f -- "${systemd_directory:?}/${base}.timer" "${systemd_directory:?}/${base}.service"
-    systemctl daemon-reload
+    systemctl daemon-reload ||
+      die "systemd could not reload its units once ${base}.timer and .service were removed; this installation's claim on them stays, so running this again finishes. Nothing more was removed."
     ;;
   foreign)
     die "${base}.timer or .service is not a unit this installation wrote; it was left as it is, and nothing more was removed."
     ;;
   esac
-  rm -f -- "$2"
+  [[ "$(unit_property "${base}.timer" LoadState)" == not-found ]] && unit_stopped "${base}.timer" ||
+    die "systemd does not answer that ${base}.timer is gone; this installation's claim on it stays. Nothing more was removed."
+  rm -f -- "$claim"
+}
+
+# unit_property <unit> <property>: systemd's own answer, which fails when systemd gives none.
+# unit_stopped <unit>: systemd answers that the unit is not running (inactive, or failed and stopped).
+unit_property() {
+  local value
+  value="$(systemctl show --property="$2" --value -- "$1" 2>/dev/null)" && [[ -n "$value" ]] || return 1
+  printf '%s' "$value"
+}
+unit_stopped() {
+  case "$(unit_property "$1" ActiveState)" in
+  inactive | failed) return 0 ;;
+  *) return 1 ;;
+  esac
 }
 
 inputs_backup_schedule() {
@@ -10533,6 +10577,7 @@ maintenance_due() {
     say "Instance ${instance} is busy (another run of the installer holds its lock); the next tick tries again."
     return 0
   fi
+  refuse_fenced_instance
   backup_configured && [[ -f "$(backup_schedule_file)" ]] || return 0
   # Each called plainly: inside an `if` or `||`, bash would ignore errexit for all they call.
   resume_interrupted
@@ -11790,6 +11835,7 @@ command_backup() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   take_lock
+  refuse_fenced_instance
   # Called plainly: a quiesced run that was interrupted left the writers it stopped for this run.
   resume_interrupted
   ((resume_failed == 0)) || die "what the interrupted quiesced backup stopped did not start again; nothing else was done."
@@ -12384,6 +12430,7 @@ command_maintenance_prune() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   take_lock
+  refuse_fenced_instance
   backup_configured && backups_set_up ||
     die "backups are not set up for instance ${instance}, so there is nothing to prune."
   answers[BACKUP_SHARE]="$(recorded_backup share)"
@@ -12738,6 +12785,7 @@ command_maintenance_anchors() {
     say "The off-host anchors are being copied by another run; the next tick tries again."
     return 0
   fi
+  refuse_fenced_instance
   # Nothing to do until the anchors repository is made (the backup-repositories step).
   backup_configured && [[ -f "$(backup_repositories_file)" && -f "$(backup_credentials anchors)/key" ]] || return 0
   set +e
@@ -14775,6 +14823,7 @@ command_install() {
   take_lock
   set_installation_id "$(installation_id)"
   refuse_restored_instance install
+  refuse_fenced_instance
   preflight
   # The composition is resolved and verified, and compared with the recorded one, before anything is
   # made: a refusal here leaves no directory, volume, network, image or builder behind.
@@ -14943,6 +14992,10 @@ command_status() {
   say "Steps done:   ${done_steps:- none}"
   say "Steps to do:  ${pending_steps:- none}"
   [[ ! -f "$(restore_record_file)" ]] || restore_status
+  case "$(recorded_fence state)" in
+  fenced) say "Fenced:        since $(recorded_fence at): nothing of it runs, ticks or holds the backup share here; only a restore brings it back" ;;
+  fencing) say "Fenced:        INTERRUPTED at $(recorded_fence at): run ekklesia-install fence again to finish it" ;;
+  esac
   say "Breach check:  $(recorded_first_use password-breach-check || true) (change it with: ekklesia-install configure --password-breach-check <value>)"
   say "Compose:       docker compose ${compose_args[*]}"
   [[ "$(recorded_network proxy)" != tunnel ]] || say "Tunnel:        $(tunnel_status_words)"
@@ -15183,6 +15236,107 @@ command_discard() {
   ((discarded_tunnel == 0)) || say_cloudflare_untouched
 }
 
+# --- Command: fence (ADR 0102 §15; slice S12) -------------------------------------------------------
+# The old host's side of a planned migration, a disaster recovery whose old host is reachable, and a
+# compromise recovery: once another host is, or is about to become, the live installation, nothing of
+# this one may run, tick, or hold the backup share. In order:
+#   1. the record (`<STATE_ROOT>/<instance>/fenced`, state=fencing), first: from then on install,
+#      configure, backup, maintenance and tunnel-provision refuse the instance, so nothing starts again
+#      what the steps below stop, and an interrupted fence still holds;
+#   2. the tunnel's path closed, when it has one (close_tunnel): every connection through it ends;
+#   3. the nightly maintenance's and the anchors' timers removed: no tick starts a backup or a copy;
+#   4. every container of the installation's project, and of its backup service's, stopped. None is
+#      removed: their volumes, configuration and logs stay, for an investigation, and for discard;
+#   5. the backup share unmounted, and its unit removed. Nothing on the share is touched;
+#   6. the record completed (state=fenced).
+# It holds the instance's lock and the anchors' lock throughout, so a backup or a copy under way ends
+# first. Run again, it does every step again: it finishes an interrupted fence, and confirms a finished
+# one. It has no undo (S12's reading): the instance comes back only by a restore, and discard removes it
+# under ADR 0102 §5's rules. It never contacts Cloudflare or the share's server. The share account's
+# password is changed there by the maintainer (§15), which is what keeps a copy of the old one out.
+
+fenced_file() { printf '%s/fenced' "$state_directory"; }
+recorded_fence() { marker_get "$(fenced_file)" "$1"; }
+
+# refuse_fenced_instance: what would start, change or back up a fenced instance refuses it, before
+# anything is done. Called with the instance's lock (or the anchors' lock) held, so a fence under way is
+# seen.
+refuse_fenced_instance() {
+  [[ -f "$(fenced_file)" ]] || return 0
+  die "instance ${instance} is fenced (since $(recorded_fence at)): another host is, or is becoming, the live installation, so nothing of it runs, ticks or holds the backup share here (ADR 0102 §15). This command would start or change it; nothing was changed. It comes back only by a restore; discard removes it."
+}
+
+# fence_stop_project <project> <what>: every running container of a Compose project, stopped, never
+# removed. Docker keeps a stopped container stopped across its own restart (`unless-stopped`).
+fence_stop_project() {
+  local ids id
+  ids="$(docker ps --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=$1")" ||
+    die "Docker could not list ${2}'s containers. The fence is recorded; run ekklesia-install fence again to finish it."
+  for id in $ids; do
+    docker stop --time 60 "$id" >/dev/null ||
+      die "a container of ${2} (${id:0:12}) could not be stopped. The fence is recorded; run ekklesia-install fence again to finish it."
+  done
+  ids="$(docker ps --quiet --filter "label=${COMPOSE_PROJECT_LABEL}=$1")" ||
+    die "Docker could not list ${2}'s containers. The fence is recorded; run ekklesia-install fence again to finish it."
+  [[ -z "$ids" ]] ||
+    die "${2} still runs a container. The fence is recorded; run ekklesia-install fence again to finish it."
+}
+
+command_fence() {
+  local at
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  add_ingress_overlay
+  add_backup_overlay
+  add_isolation_overlay
+  refuse_foreign_resources
+  case "$(recorded_fence state)" in
+  fenced) say "Instance ${instance} was fenced at $(recorded_fence at). Fencing it again, to confirm nothing of it runs:" ;;
+  fencing) say "Instance ${instance}'s fence, begun at $(recorded_fence at), was interrupted. Finishing it:" ;;
+  *)
+    confirm_instance "This stops instance ${instance} on this host for good: its services, its tunnel, its timers and its backup share, because another host is, or is about to become, the live installation. Only a restore brings it back"
+    printf 'state=fencing\nat=%s\n' "$(now_moment)" | write_file "$(fenced_file)" 600 root:root
+    say "Fencing instance ${instance} (installation ${install_id}):"
+    ;;
+  esac
+  at="$(recorded_fence at)"
+  fault_point fence recorded
+  # A copy of the anchors under way ends first; none starts while the fence runs, and none after it.
+  take_anchors_lock
+  if [[ "$(recorded_network proxy)" == tunnel ]]; then
+    answers[TUNNEL]="$(recorded_network tunnel)"
+    close_tunnel
+  fi
+  fault_point fence tunnel
+  if command -v systemctl >/dev/null 2>&1; then
+    remove_maintenance_units
+    say "    The nightly maintenance's and the anchors' timers are stopped and removed; systemd no longer has them."
+  fi
+  fault_point fence timers
+  compose stop --timeout 60 >/dev/null 2>&1 || true
+  fence_stop_project "$project" "the installation"
+  fence_stop_project "$(backup_project)" "the backup service"
+  say "    Every service is stopped, the backup service's too. Their data, configuration and logs stay."
+  fault_point fence services
+  if [[ -n "$(recorded_backup unit)" ]]; then
+    remove_backup_mount "$(recorded_backup unit)"
+    say "    The backup share is unmounted, and its unit removed. Nothing on the share was changed."
+  fi
+  fault_point fence share
+  printf 'state=fenced\nat=%s\ncompleted=%s\n' "$at" "$(now_moment)" | write_file "$(fenced_file)" 600 root:root
+  release_anchors_lock
+  say "Fenced: nothing of instance ${instance} runs, ticks or holds the backup share on this host."
+  say "Next, on the share's server: change the share account's password, and end the connections the old"
+  say "one opened (ADR 0102 §15). The new host mounts the share with the new password."
+  if [[ "$(recorded_network proxy)" == tunnel ]]; then
+    say "The tunnel's token stays stored on this host, unused. Rotate it in Cloudflare if this host is not"
+    say "trusted (deploy/README.md, \"An existing Cloudflare Tunnel\")."
+  fi
+}
+
 # confirm storage-encryption: records, replaces or revokes the operator's independent verification of
 # one location's encryption (ADR 0102 §16, ADR 0103 §3; deploy/README.md, "Storage encryption"), such
 # as encryption at rest a hypervisor or a self-encrypting drive provides, which the host cannot see.
@@ -15383,6 +15537,7 @@ command_configure() {
   [[ -n "$install_id" && -f "$(first_use_file)" ]] ||
     die "instance ${instance} has no installation under ${etc_root} to configure."
   refuse_restored_instance
+  refuse_fenced_instance
   add_ingress_overlay
   add_backup_overlay
   # The installer's own safeguards, before anything is changed: both directories this installation's,
@@ -15459,7 +15614,8 @@ main() {
     subject="$1"
     shift
     ;;
-  upgrade | rollback | fence | rotate | keys)
+  fence) ;;
+  upgrade | rollback | rotate | keys)
     printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
     exit 64
     ;;
@@ -15507,8 +15663,8 @@ main() {
       shift
       ;;
     --confirm)
-      [[ "$command" == discard || "$command" == tunnel-remove || "$command" == tunnel-provision || "$command" == ca-rotate ||
-        "$proxy_client_action" == revoke || "$proxy_client_action" == confirm ]] && [[ $# -ge 2 ]] || usage
+      [[ "$command" == discard || "$command" == fence || "$command" == tunnel-remove || "$command" == tunnel-provision ||
+        "$command" == ca-rotate || "$proxy_client_action" == revoke || "$proxy_client_action" == confirm ]] && [[ $# -ge 2 ]] || usage
       confirm_name="$2"
       rotate_confirm="$2"
       shift
@@ -15625,6 +15781,7 @@ main() {
   install) command_install ;;
   status) command_status ;;
   discard) command_discard ;;
+  fence) command_fence ;;
   configure) command_configure ;;
   confirm) command_confirm ;;
   backup) command_backup ;;
