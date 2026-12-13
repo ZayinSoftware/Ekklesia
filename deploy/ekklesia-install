@@ -13524,14 +13524,21 @@ restore_anchor_file() { printf '%s/%s.json' "$(restore_anchors_directory)" "$1";
 inputs_restore_anchors() { printf 'anchors %s' "${restore_chosen[run]}" | digest_of; }
 
 act_restore_anchors() {
-  local directory repository listing lines status=0 word id at total count=0 own=missing own_snapshot="${restore_chosen[anchors-snapshot]-}"
+  local directory repository listing lines status=0 word id at total count=0 own=missing own_snapshot="${restore_chosen[anchors-snapshot]-}" evidence
   local -a ids=()
   directory="$(restore_anchors_directory)"
   repository="$(restore_computer)-anchors"
-  # An inventory made already, which its step no longer verifies: what the check was, or would be,
-  # bound to has changed since it was read. It is never read again over it.
-  [[ ! -e "$directory/copies" ]] ||
-    die "the anchors copies kept with instance ${instance} (${directory}) no longer match the record of what was read from the share; the restore cannot be checked against them, and nothing of it was started. Discard it (ekklesia-install discard --instance ${instance}), then restore again."
+  # An inventory made already: a run interrupted after writing it, before its step was recorded, left it.
+  # It is the step's result when every copy still verifies against it, and agrees with any check made
+  # against it: nothing is read or replaced. Otherwise the evidence changed since it was read, and is
+  # never read again over it.
+  if [[ -e "$directory/copies" || -L "$directory/copies" ]]; then
+    evidence="$(restore_check_evidence)" &&
+      [[ ! -e "$(restore_check_file)" || "$(marker_get "$(restore_check_file)" evidence)" == "$evidence" ]] ||
+      die "the anchors copies kept with instance ${instance} (${directory}) no longer match the record of what was read from the share; the restore cannot be checked against them, and nothing of it was started. Discard it (ekklesia-install discard --instance ${instance}), then restore again."
+    say "    The $(wc -l <"$directory/copies") anchors copies read before the restore was interrupted still match their inventory: none is read again."
+    return 0
+  fi
   [[ -f "$(restore_repository_directory "$repository")/config" ]] ||
     die "the share holds no anchors repository for $(restore_computer), so run ${restore_chosen[run]}'s audit history cannot be checked against any anchor (ADR 0102 §15); nothing of the restore was started."
   ensure_directory 755 root:root "$directory"

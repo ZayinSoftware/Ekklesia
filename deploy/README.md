@@ -1249,7 +1249,8 @@ command says so. The answers file adds this host's own names to the share's: `HO
   `<STATE_ROOT>/<instance>/restore-anchors` (each read whole before it is kept), and kept there as the
   evidence the check used, with an inventory, `copies`, of each copy's whole snapshot id and the
   digest of its bytes. The repository's listing is read whole, as the plan reads it, or the restore
-  stops. Without evidence there is no check: a share with no anchors repository for the computer, a
+  stops. A restore interrupted once the inventory is written continues from it, reading nothing
+  again, while every copy still matches it. Without evidence there is no check: a share with no anchors repository for the computer, a
   repository with no copy, or one without the copy the run's manifest names stops the restore here,
   as its plan says, before anything starts. Then the share is unmounted.
 - **The check, before anything starts.** `audit-verify.js --restore-check`, with every copy, compares

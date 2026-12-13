@@ -207,7 +207,7 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
     expect(await installation.mode(`${directory}/${NEWER}.json`)).toBe("644");
   });
 
-  it("continues an interrupted read without reading a copy twice, and never reads over its inventory", async () => {
+  it("continues an interrupted read without reading a copy twice", async () => {
     const installation = await Installation.create();
     await anchorsRepository(installation);
     let result = await installation.run(
@@ -224,13 +224,68 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
       `${R_PRIME} church-server-anchors dump ${NEWER} /audit/checkpoints.json`,
       `${R_PRIME} church-server-anchors dump ${NEWER} /audit/checkpoints.json`,
     ]);
-    // Run again over a whole inventory (its step no longer verified): refused, nothing read.
-    result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
-    expect(result.code).toBe(1);
-    expect(result.output).toContain(
-      "no longer match the record of what was read from the share; the restore cannot be checked against them, and nothing of it was started.",
+  });
+
+  it("recovers a step interrupted after its inventory was written, reading nothing again, unless the evidence changed", async () => {
+    const installation = await Installation.create();
+    await anchorsRepository(installation);
+    const STEP = [
+      TARGET,
+      RESTIC,
+      "write_record() { :; }",
+      'step_number=15; step_total=19; run_step restore-anchors "every copy" && echo STEP-DONE',
+    ].join("\n");
+    // Killed at the step's `after` fault point: the inventory is written, the step not recorded.
+    let result = await installation.run(
+      [
+        TARGET,
+        RESTIC,
+        "export EKKLESIA_INSTALL_FAULT=restore-anchors:after",
+        'step_number=15; step_total=19; run_step restore-anchors "every copy"',
+      ].join("\n"),
     );
-    expect(await installation.lines("restic-calls")).toHaveLength(5);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("fault injected at restore-anchors:after");
+    const directory = path.join(installation.work, "new/state/restored/restore-anchors");
+    expect(await readFile(path.join(directory, "copies"), "utf8")).toBe(inventory([OLDER, NEWER]));
+    expect(await installation.lines("restic-calls")).toHaveLength(3);
+
+    // Continued: the inventory verifies, so the step is done with nothing listed or read again.
+    result = await installation.run(STEP);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("==> [16/19] restore-anchors: every copy");
+    expect(result.output).toContain(
+      "The 2 anchors copies read before the restore was interrupted still match their inventory: none is read again.",
+    );
+    expect(result.output).toContain("STEP-DONE");
+    expect(await installation.lines("restic-calls")).toHaveLength(3);
+    expect(await readFile(path.join(directory, "copies"), "utf8")).toBe(inventory([OLDER, NEWER]));
+    result = await installation.run(STEP);
+    expect(result.output).toContain("==> [16/19] restore-anchors: done, and verified again");
+  });
+
+  it("never reads over an inventory whose copies changed, or that a saved check was not made against", async () => {
+    for (const change of ["bytes", "check"] as const) {
+      const installation = await Installation.create();
+      await anchorsRepository(installation);
+      let result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
+      expect(result.code, result.output).toBe(0);
+      const directory = path.join(installation.work, "new/state/restored/restore-anchors");
+      if (change === "bytes") {
+        await writeFile(path.join(directory, `${NEWER}.json`), '{"copy":"changed"}\n');
+      } else {
+        await writeFile(
+          path.join(installation.work, "new/state/restored/restore-check"),
+          `result=verified\nanchors=1\ngaps=0\nevidence=${digest(inventory([NEWER]))}\nat=2026-12-08T03:10:00Z\n`,
+        );
+      }
+      result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
+      expect(result.code, change).toBe(1);
+      expect(result.output, change).toContain(
+        "no longer match the record of what was read from the share; the restore cannot be checked against them, and nothing of it was started.",
+      );
+      expect(await installation.lines("restic-calls"), change).toHaveLength(3);
+    }
   });
 
   it("verifies every copy's bytes against the inventory, and the run's own copy in it", async () => {
