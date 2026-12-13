@@ -1398,12 +1398,16 @@ sudo deploy/ekklesia-install maintenance keys --instance main
    with no network at all. The keys repository is never given to it: K is its only key.
 4. **Every other key is shown,** each with when it was added, and **nothing is removed until you type
    the instance's name.** Remove them only once the host that holds them is fenced or gone: a running
-   host whose key is removed can no longer back up.
-5. **Both repositories' keys are read back:** what was removed is gone, and R, R′ and this host's own
-   keys are still there.
+   host whose key is removed can no longer back up. Each repository's list of keys is read whole, as
+   restic writes it: a list that is torn, or holds anything restic would not list, stops it.
+5. **Both repositories' keys are read back,** whole again: what was removed is gone, and R, R′ and
+   this host's own keys are still there.
 
 It takes the instance's lock and the anchors' lock, so no backup, check, prune or anchors copy runs
-meanwhile, and removes any lock an interrupted run left in a repository first. The result goes to
+meanwhile. Locks restic finds stale in a repository (one a stopped run left, 30 minutes after its last
+refresh) are removed first; a live one never is, since another computer may be restoring from the
+repository or checking it. While one remains in either repository, nothing is removed: run it again
+once that restic has finished. The result goes to
 `<STATE_ROOT>/<instance>/backup-keys-status`, and `status` shows the last removal. With nothing to
 remove, it says so and asks nothing more.
 

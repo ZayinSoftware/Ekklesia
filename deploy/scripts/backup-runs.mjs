@@ -1,6 +1,7 @@
 // Which backup runs are complete, for the attended prune (ADR 0102 §11 "Retention and pruning"), the
-// weekly restore check (§11, decision B4) and the restore's step 0 (§15). It runs with no network, in
-// the installation's own image from `ekklesia-install maintenance prune` and `backup --check`, in the
+// weekly restore check (§11, decision B4) and the restore's step 0 (§15), and which keys a repository
+// has, for `maintenance keys` (§15). It runs with no network, in the installation's own image from
+// `ekklesia-install maintenance prune`, `maintenance keys` and `backup --check`, in the
 // Node image deploy/Dockerfile pins from `ekklesia-install restore` (where no installation's image may
 // be built yet), and reads only what it is given on standard input: it never touches a repository.
 //
@@ -42,6 +43,12 @@
 // --host <computer> --tag signing-key`), read as `anchors` reads its listing, each copy tagged
 // signing-key.
 //
+// `key-list` (no argument): a repository's `key list --json`, as the listing line, read whole for
+// `maintenance keys`, before it removes a key and when it reads the repository back: one JSON array of
+// keys, each with exactly the fields restic writes (current, id, userName, hostName, created), its
+// whole identifier once, and exactly one of them current (the key restic was opened with). As
+// `<id>\tcurrent` first, then `<id>\t<created>` for each other key, in restic's order.
+//
 // `files <snapshot>`: restic's `ls --json <snapshot>` itself (not base64), read whole, line by line: the
 // snapshot first, then its nodes. Its output is how many of the nodes are files, which the backup
 // counted as it staged them ("files staged and backed up").
@@ -50,7 +57,8 @@
 // prune removes nothing, the check passes nothing and the restore plans nothing: input that does not
 // decode, a listing that is not one JSON array of whole snapshots of this computer, a snapshot whose
 // run tags are not as a backup writes them, a manifest missing, given twice, or given for a run that is
-// not read, or a file listing that is not restic's for that snapshot.
+// not read, a key list that is not restic's whole list of a repository's keys, or a file listing that
+// is not restic's for that snapshot.
 
 import { pathToFileURL } from "node:url";
 
@@ -485,6 +493,44 @@ function copyLines(input, computer, tag, what) {
   );
 }
 
+const KEY_FIELDS = Object.freeze(["created", "current", "hostName", "id", "userName"]);
+const KEY_CREATED = /^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$/u;
+
+/** `key-list`: the lines described above. */
+export function keyListLines(input) {
+  const { listing, manifests } = readInput(input);
+  if (manifests.size > 0) fail("the key list alone is read");
+  let keys;
+  try {
+    keys = JSON.parse(listing);
+  } catch {
+    fail("the key list is not JSON");
+  }
+  if (!Array.isArray(keys) || keys.length === 0) fail("the key list is not a list of keys");
+  const seen = new Set();
+  const current = [];
+  const others = [];
+  keys.forEach((key, index) => {
+    if (!isObject(key) || !sameStrings(Object.keys(key).sort(), KEY_FIELDS)) {
+      fail(`entry ${index} is not a key as restic lists one`);
+    }
+    const { id, current: isCurrent, userName, hostName, created } = key;
+    if (typeof id !== "string" || !SNAPSHOT_ID.test(id))
+      fail(`entry ${index} has no whole identifier`);
+    if (seen.has(id)) fail(`key ${id} is listed twice`);
+    seen.add(id);
+    if (typeof isCurrent !== "boolean") fail(`key ${id} is neither current nor not`);
+    if (typeof userName !== "string" || typeof hostName !== "string") {
+      fail(`key ${id} has no user or host`);
+    }
+    if (typeof created !== "string" || !KEY_CREATED.test(created)) fail(`key ${id} has no time`);
+    if (isCurrent) current.push(`${id}\tcurrent`);
+    else others.push(`${id}\t${created}`);
+  });
+  if (current.length !== 1) fail("the key list does not name exactly one current key");
+  return [...current, ...others];
+}
+
 /** `files`: the line described above. */
 export function filesLines(input, snapshot) {
   if (!SNAPSHOT_ID.test(snapshot)) fail("the snapshot is not a whole identifier");
@@ -530,14 +576,19 @@ const MODES = Object.freeze({
   anchors: anchorsLines,
   keys: keysLines,
   files: filesLines,
+  "key-list": keyListLines,
 });
+/** The modes that take no argument. */
+const ALONE = Object.freeze(["key-list"]);
 
 async function main(argv) {
   const [mode, argument] = argv;
-  if (argv.length !== 2 || !Object.hasOwn(MODES, mode) || !argument) {
+  const alone = ALONE.includes(mode);
+  if (!Object.hasOwn(MODES, mode) || argv.length !== (alone ? 1 : 2) || (!alone && !argument)) {
     process.stderr.write(
       "Usage: backup-runs.mjs <snapshots|judge|newest|describe|anchors|keys> <computer>\n" +
-        "       backup-runs.mjs files <snapshot>\n",
+        "       backup-runs.mjs files <snapshot>\n" +
+        "       backup-runs.mjs key-list\n",
     );
     return 64;
   }

@@ -33,11 +33,15 @@ const WORK_DIRECTORY = "$WORK/state/backup-keys/work";
 /**
  * restic, stubbed at Compose: given one repository on the share and the work directory alone, with
  * the password on standard input. `$WORK/keys-<repository>` holds its keys as `<id> <password>`
- * lines (`-` for a key no one types); the line whose password was given is the current key. Each call
- * also records whether the anchors' lock was free.
+ * lines (`-` for a key no one types); the line whose password was given is the current key, and each
+ * was added on the day its first hex digit names (plus one). `$WORK/listing-<repository>` and
+ * `$WORK/listing-after-<repository>`, when there, are what `key list --json` prints in its place,
+ * before a key is removed and after; `$WORK/locks-<repository>` is what `list locks` prints. Each call
+ * also records whether the anchors' lock was free. backup-runs.mjs runs as itself, without a container.
  */
 const STUBS = [
   "backups_set_up() { :; }; check_backup_transport() { printf encrypted; }",
+  'backup_runs() { node "$checkout/deploy/scripts/backup-runs.mjs" "$@" 2>/dev/null; }',
   `repository_unattended_key() { case "$1" in data) printf ${KEYS.data.own} ;; anchors) printf ${KEYS.anchors.own} ;; esac; }`,
   "backup_compose() {",
   "  local password args command repository keys id line current",
@@ -59,16 +63,20 @@ const STUBS = [
   '  [[ -z "${FAIL-}" || "$repository $command" != "$FAIL"* ]] || return 1',
   '  case "$command" in',
   '  "key list --json")',
+  '    if [[ -e "$WORK/removed" && -e "$WORK/listing-after-$repository" ]]; then cat "$WORK/listing-after-$repository"; return; fi',
+  '    if [[ ! -e "$WORK/removed" && -e "$WORK/listing-$repository" ]]; then cat "$WORK/listing-$repository"; return; fi',
   "    printf '['",
   '    line=""',
   "    while read -r id _; do",
-  `      line+="$(printf '{"current":%s,"id":"%s","userName":"root","hostName":"4f2a9c1d0e3b","created":"2026-12-0%s 10:00:00"}' "$([[ "$id" == "$current" ]] && echo true || echo false)" "$id" "\${id:0:1}" | tr -d '\\n'),"`,
+  `      line+="$(printf '{"current":%s,"id":"%s","userName":"root","hostName":"4f2a9c1d0e3b","created":"2026-12-%s 10:00:00"}' "$([[ "$id" == "$current" ]] && echo true || echo false)" "$id" "$(printf %02d $((16#\${id:0:1} + 1)))" | tr -d '\\n'),"`,
   '    done <"$keys"',
   "    printf '%s]' \"${line%,}\"",
   "    ;;",
-  '  "unlock --remove-all") ;;',
+  "  unlock) ;;",
+  '  "list locks") cat "$WORK/locks-$repository" 2>/dev/null || true ;;',
   '  "key remove "*)',
   '    id="${command#key remove }"',
+  '    : >"$WORK/removed"',
   '    [[ "$id" != "$current" ]] || { echo "refusing to remove key currently used" >&2; return 1; }',
   '    [[ "${KEEP-}" == "$id" ]] || sed -i "/^$id /d" "$keys"',
   "    ;;",
@@ -147,10 +155,13 @@ describe("maintenance keys", () => {
     expect(await installation.lines("restic")).toEqual([
       "data key list --json",
       "anchors key list --json",
-      "data unlock --remove-all",
+      // Stale locks only, in both repositories, before a key is removed from either.
+      "data unlock",
+      "data list locks",
+      "anchors unlock",
+      "anchors list locks",
       `data key remove ${KEYS.data.old}`,
       `data key remove ${HEX("a")}`,
-      "anchors unlock --remove-all",
       `anchors key remove ${KEYS.anchors.old}`,
       "data key list --json",
       "anchors key list --json",
@@ -160,10 +171,10 @@ describe("maintenance keys", () => {
     // Each shown, by its short identifier and when it was added, before the name is asked.
     expect(result.output).toContain("  data    2 key(s)");
     expect(result.output).toContain(
-      `            ${KEYS.data.old.slice(0, 8)}, added 2026-12-01 10:00:00`,
+      `            ${KEYS.data.old.slice(0, 8)}, added 2026-12-02 10:00:00`,
     );
     expect(result.output).toContain(
-      `            ${HEX("a").slice(0, 8)}, added 2026-12-0a 10:00:00`,
+      `            ${HEX("a").slice(0, 8)}, added 2026-12-11 10:00:00`,
     );
     expect(result.output).toContain("  anchors 1 key(s)");
     expect(result.output).toContain(
@@ -180,8 +191,10 @@ describe("maintenance keys", () => {
       R_PRIME,
       R,
       R,
-      R,
       R_PRIME,
+      R_PRIME,
+      R,
+      R,
       R_PRIME,
       R,
       R_PRIME,
@@ -313,6 +326,102 @@ describe("maintenance keys", () => {
     }
   });
 
+  it("removes only stale locks, and a live lock in either repository removes no key from either (review of #173)", async () => {
+    const listed = ["data key list --json", "anchors key list --json"];
+    const data = ["data unlock", "data list locks"];
+    const anchors = ["anchors unlock", "anchors list locks"];
+    const cases: [string, string, string, string[]][] = [
+      [
+        "locks-data",
+        "",
+        "the data repository is locked by another restic (a restore or a check, perhaps from another computer), or by one stopped less than 30 minutes ago; nothing was removed.",
+        [...listed, ...data],
+      ],
+      [
+        "locks-anchors",
+        "",
+        "the anchors repository is locked by another restic (a restore or a check, perhaps from another computer), or by one stopped less than 30 minutes ago; nothing was removed.",
+        [...listed, ...data, ...anchors],
+      ],
+      [
+        "",
+        "FAIL='data unlock'",
+        "restic could not clear the data repository's stale locks; nothing was removed.",
+        [...listed, "data unlock"],
+      ],
+      [
+        "",
+        "FAIL='anchors list locks'",
+        "the anchors repository's locks could not be listed; nothing was removed.",
+        [...listed, ...data, ...anchors],
+      ],
+    ];
+    for (const [locked, settings, message, calls] of cases) {
+      const installation = await configured();
+      if (locked !== "") await writeFile(path.join(installation.work, locked), `${HEX("4")}\n`);
+      const result = await removeKeys(installation, [R, R_PRIME, "main"], settings);
+      expect(result.code, message).toBe(1);
+      expect(result.output, message).toContain(message);
+      // `unlock` without --remove-all, which would take a live lock too, and no key removed.
+      expect(await installation.lines("restic"), message).toEqual(calls);
+      expect(await left(installation, "data"), message).toHaveLength(4);
+      expect(await left(installation, "anchors"), message).toHaveLength(3);
+      expect(await installation.exists("state/backup-keys-status"), message).toBe(false);
+      expect(await installation.exists("state/backup-keys/work"), message).toBe(false);
+    }
+  });
+
+  it("reads each list of keys whole, before it removes any and when it reads them back (review of #173)", async () => {
+    const key = (id: string, current = false, extra: Record<string, unknown> = {}) => ({
+      current,
+      id,
+      userName: "root",
+      hostName: "4f2a9c1d0e3b",
+      created: "2026-12-02 10:00:00",
+      ...extra,
+    });
+    // Each still holds R's key (current) and this host's own, so only reading it whole tells.
+    const kept = [key(KEYS.data.recovery, true), key(KEYS.data.own)];
+    const whole = JSON.stringify([...kept, key(KEYS.data.old)]);
+    const torn: [string, string][] = [
+      ["cut short", whole.slice(0, -40)],
+      ["an entry restic would not list", JSON.stringify([...kept, { current: false, id: "abc" }])],
+      [
+        "a field restic does not write",
+        JSON.stringify([...kept, key(KEYS.data.old, false, { note: "x" })]),
+      ],
+      ["two current keys", JSON.stringify([...kept, key(KEYS.data.old, true)])],
+      ["a key twice", JSON.stringify([...kept, key(KEYS.data.own)])],
+      ["no time", JSON.stringify([...kept, key(KEYS.data.old, false, { created: "soon" })])],
+      ["not a list", JSON.stringify({ keys: kept })],
+    ];
+    for (const [what, listing] of torn) {
+      const before = await configured();
+      await writeFile(path.join(before.work, "listing-data"), listing);
+      let result = await removeKeys(before, [R, R_PRIME, "main"]);
+      expect(result.code, what).toBe(1);
+      expect(result.output, what).toContain(
+        "the data repository's keys, as restic listed them, could not be read whole; nothing was removed.",
+      );
+      expect(await before.lines("restic"), what).toEqual(["data key list --json"]);
+      expect(await left(before, "data"), what).toHaveLength(4);
+      expect(await before.exists("state/backup-keys-status"), what).toBe(false);
+
+      // Read back after the removal: the old keys are gone from the repository, but a list that is not
+      // whole never shows it, and nothing is recorded as removed.
+      const after = await configured();
+      await writeFile(path.join(after.work, "listing-after-data"), listing);
+      result = await removeKeys(after, [R, R_PRIME, "main"]);
+      expect(result.code, what).toBe(1);
+      expect(result.output, what).toContain(
+        "the data repository's keys, as restic listed them after the removal, could not be read whole; run maintenance keys again.",
+      );
+      expect(await after.lines("restic"), what).toContain(`data key remove ${KEYS.data.old}`);
+      expect(await after.exists("state/backup-keys-status"), what).toBe(false);
+      expect(result.output, what).not.toContain("Removed ");
+    }
+  });
+
   it("is attended: it never asks for R without an operator at a terminal, or with shell tracing on", async () => {
     let installation = await configured();
     let result = await removeKeys(installation, undefined);
@@ -396,35 +505,39 @@ describe("maintenance keys", () => {
   });
 });
 
-describe("key_lines", () => {
-  it("reads restic's key list: the current key first, then the others with when each was added", async () => {
+describe("key_list_lines", () => {
+  it("reads restic's key list whole: the current key first, then the others with when each was added", async () => {
     const installation = await Installation.create();
-    const listing = JSON.stringify([
-      {
-        current: false,
-        id: HEX("1"),
-        userName: "root",
-        hostName: 'odd"{host',
-        created: "2026-12-06 00:00:00",
-      },
-      {
-        current: true,
-        id: HEX("2"),
-        userName: "root",
-        hostName: "x",
-        created: "2026-12-05 00:00:00",
-      },
-      { current: false, id: "abc", userName: "root" },
-      { current: false, id: HEX("3"), userName: "root", hostName: "x", created: "<b>" },
-    ]);
-    await writeFile(path.join(installation.work, "listing"), listing);
-    const result = await installation.run('key_lines <"$WORK/listing"');
+    const key = (id: string, current: boolean, hostName: string, created: string) => ({
+      current,
+      id,
+      userName: "root",
+      hostName,
+      created,
+    });
+    const keys = [
+      key(HEX("1"), false, 'odd"{host', "2026-12-06 00:00:00"),
+      key(HEX("2"), true, "x", "2026-12-05 00:00:00"),
+      key(HEX("3"), false, "x", "2026-12-07 00:00:00"),
+    ];
+    await writeFile(path.join(installation.work, "listing"), `${JSON.stringify(keys)}\n`);
+    const stub =
+      'backup_runs() { node "$checkout/deploy/scripts/backup-runs.mjs" "$@" 2>/dev/null; }';
+    const result = await installation.run(`${stub}\nkey_list_lines <"$WORK/listing"`);
     expect(result.code, result.output).toBe(0);
     expect(result.output.split("\n")).toEqual([
       `${HEX("2")}\tcurrent`,
       `${HEX("1")}\t2026-12-06 00:00:00`,
-      `${HEX("3")}\t?b?`,
+      `${HEX("3")}\t2026-12-07 00:00:00`,
       "",
     ]);
+    // An entry it can't read fails the whole list, with nothing on the output.
+    await writeFile(
+      path.join(installation.work, "listing"),
+      JSON.stringify([...keys, { current: false, id: "abc", userName: "root" }]),
+    );
+    const torn = await installation.run(`${stub}\nkey_list_lines <"$WORK/listing"`);
+    expect(torn.code).not.toBe(0);
+    expect(torn.output).toBe("");
   });
 });

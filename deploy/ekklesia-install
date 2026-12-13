@@ -12607,8 +12607,11 @@ prune_now() {
 #   - R, then R′, typed from record 1: each must open its repository and be the key this installation
 #     recorded. Neither leaves the subshell's variables, except on restic's standard input.
 #   - Every other key in the two repositories is shown, with when it was added, and removed only once
-#     the instance's name is typed. Then both repositories' keys are read back. It is meant for a host
-#     that is fenced or gone: a running host whose key is removed can no longer back up.
+#     the instance's name is typed. Then both repositories' keys are read back. Each list of keys is
+#     read whole by backup-runs.mjs, never matched as text. It is meant for a host that is fenced or
+#     gone: a running host whose key is removed can no longer back up.
+#   - Stale restic locks only are removed, as the prune's: a live one (a restore or a check from another
+#     computer) in either repository stops it before any key is removed from either.
 #   - The keys repository is never given to it: K is its only key.
 #   - The result goes to `<STATE_ROOT>/<instance>/backup-keys-status`, and status shows it.
 
@@ -12624,19 +12627,15 @@ keys_restic() {
   share_restic "$(backup_keys_root)/work" "$value" "$(share_repository_directory "$repository")" "$@"
 }
 
-# key_lines: restic's `key list --json`, on standard input, as `<id> <added>` lines (tab-separated),
-# `-` when restic gives no time; the current key is first, marked `<id> current`. Only the identifier,
-# the current flag and the time are read.
-key_lines() {
-  sed 's/{"current":/\n{"current":/g' | awk '
-    match($0, /"id":"[0-9a-f]+"/) && RLENGTH == 71 {
-      id = substr($0, RSTART + 6, 64); added = "-"
-      if (match($0, /"created":"[^"]*"/)) added = substr($0, RSTART + 11, RLENGTH - 12)
-      gsub(/[^0-9A-Za-z :.+-]/, "?", added)
-      if ($0 ~ /"current":true/) current = current id "\tcurrent\n"
-      else other = other id "\t" added "\n"
-    }
-    END { printf "%s%s", current, other }'
+# key_list_lines: restic's `key list --json`, on standard input, read whole by backup-runs.mjs
+# (`key-list`): `<id>\tcurrent` first, then `<id>\t<added>` for each other key (tab-separated). It
+# fails, with nothing on its output, on anything but one JSON array of the repository's keys as
+# restic lists them, exactly one of them current (review of #173): a torn or partial listing is never
+# taken for a repository's keys.
+key_list_lines() {
+  local listing
+  listing="$(base64 -w 0)" || return 1
+  printf 'listing %s\n' "$listing" | backup_runs key-list
 }
 
 command_maintenance_keys() {
@@ -12696,7 +12695,7 @@ command_maintenance_keys() {
 
 # keys_now: inside command_maintenance_keys's subshell, errexit on. own_keys is its caller's.
 keys_now() {
-  local repository name value listed current id added answer left total=0
+  local repository name value listed current id added answer left locks total=0
   local -A values=() remove=() shown=() names=([data]=R [anchors]=R′)
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     name="${names[$repository]}"
@@ -12704,7 +12703,8 @@ keys_now() {
     recovery_clear
     listed="$(keys_restic "$value" "$repository" key list --json 2>/dev/null)" ||
       die "${name} does not open the ${repository} repository on the share; nothing was removed. Check it against record 1."
-    listed="$(printf '%s' "$listed" | key_lines)"
+    listed="$(printf '%s' "$listed" | key_list_lines)" ||
+      die "the ${repository} repository's keys, as restic listed them, could not be read whole; nothing was removed."
     current="$(sed -n 's/^\([0-9a-f]\{64\}\)\tcurrent$/\1/p' <<<"$listed")"
     [[ -n "$current" && "$current" == "$(recorded_recovery "${repository}-key")" ]] ||
       die "the key typed opens the ${repository} repository, but it is not ${name} as this installation recorded it; nothing was removed."
@@ -12735,11 +12735,21 @@ keys_now() {
   say "Kept: R, R′ and this host's own keys. Remove the others only once the host that holds them is fenced or gone: a running host whose key is removed can no longer back up."
   answer="$(recovery_ask "To remove them, type the instance's name (${instance}); anything else stops: ")"
   [[ "$answer" == "$instance" ]] || die "not confirmed; nothing was removed."
+  # Stale locks only, never a live one (as the prune's, review of #146; review of #173): this host's
+  # locks cover this host alone, and another computer may be restoring from, or checking, either
+  # repository. Both are checked before a key is removed from either: while a lock remains in one,
+  # nothing is removed, and one taken after this, restic's own exclusive lock for `key remove` refuses.
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     [[ -n "${remove[$repository]-}" ]] || continue
-    # Every lock left in the repository is stale: both locks are held, and nothing else writes it once
-    # the old host is fenced. restic removes a key only under an exclusive lock.
-    keys_restic "${values[$repository]}" "$repository" unlock --remove-all >/dev/null 2>&1 || true
+    keys_restic "${values[$repository]}" "$repository" unlock >/dev/null 2>&1 ||
+      die "restic could not clear the ${repository} repository's stale locks; nothing was removed."
+    locks="$(keys_restic "${values[$repository]}" "$repository" list locks 2>/dev/null)" ||
+      die "the ${repository} repository's locks could not be listed; nothing was removed."
+    [[ -z "$locks" ]] ||
+      die "the ${repository} repository is locked by another restic (a restore or a check, perhaps from another computer), or by one stopped less than 30 minutes ago; nothing was removed. Run maintenance keys again once it has finished."
+  done
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    [[ -n "${remove[$repository]-}" ]] || continue
     for id in ${remove[$repository]}; do
       keys_restic "${values[$repository]}" "$repository" key remove "$id" >/dev/null 2>&1 ||
         die "restic could not remove key ${id:0:8} from the ${repository} repository; run maintenance keys again."
@@ -12749,7 +12759,9 @@ keys_now() {
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     listed="$(keys_restic "${values[$repository]}" "$repository" key list --json 2>/dev/null)" ||
       die "the ${repository} repository's keys could not be read back after the removal; run maintenance keys again."
-    listed="$(printf '%s' "$listed" | key_lines | cut -f 1)"
+    listed="$(printf '%s' "$listed" | key_list_lines)" ||
+      die "the ${repository} repository's keys, as restic listed them after the removal, could not be read whole; run maintenance keys again."
+    listed="$(cut -f 1 <<<"$listed")"
     for id in ${remove[$repository]-}; do
       ! grep -qx -- "$id" <<<"$listed" ||
         die "key ${id:0:8} is still in the ${repository} repository after its removal; run maintenance keys again."

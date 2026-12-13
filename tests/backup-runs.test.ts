@@ -9,6 +9,7 @@ import {
   filesLines,
   judgeLines,
   judgeManifest,
+  keyListLines,
   newestLines,
   readListing,
   snapshotLines,
@@ -431,6 +432,50 @@ describe("backup-runs.mjs", () => {
       "listing",
     ]) {
       expect(() => keysLines(damaged, "church-server"), damaged).toThrow(BackupRunsError);
+    }
+  });
+
+  it("reads a repository's key list whole, the current key first, and refuses any list restic would not write (review of #173)", () => {
+    const key = (id: string, current = false, extra: Record<string, unknown> = {}) => ({
+      current,
+      id,
+      userName: "root",
+      hostName: 'odd"{host',
+      created: "2026-12-06 10:00:00",
+      ...extra,
+    });
+    const keys = [
+      key(HEX("1")),
+      key(HEX("2"), true),
+      key(HEX("3"), false, { created: "2026-12-07 09:30:00" }),
+    ];
+    expect(keyListLines(input(keys))).toEqual([
+      `${HEX("2")}\tcurrent`,
+      `${HEX("1")}\t2026-12-06 10:00:00`,
+      `${HEX("3")}\t2026-12-07 09:30:00`,
+    ]);
+    const { userName: _, ...noUser } = key(HEX("4"));
+    const text = JSON.stringify(keys);
+    for (const damaged of [
+      `listing ${encode(text.slice(0, -30))}`,
+      `listing ${encode(`${text}x`)}`,
+      input([]),
+      input({ keys }),
+      input([...keys, "key"]),
+      input([...keys, noUser]),
+      input([...keys, key(HEX("4"), false, { shortId: "44444444" })]),
+      input([...keys, key("abc")]),
+      input([...keys, key(HEX("f").toUpperCase())]),
+      input([...keys, key(HEX("1"))]),
+      input([...keys, key(HEX("4"), true)]),
+      input(keys.map((entry) => ({ ...entry, current: false }))),
+      input([...keys, key(HEX("4"), false, { current: "false" })]),
+      input([...keys, key(HEX("4"), false, { hostName: null })]),
+      input([...keys, key(HEX("4"), false, { created: "2026-12-07T09:30:00Z" })]),
+      input(keys, { [RUN]: onlineManifest() }),
+      "listing",
+    ]) {
+      expect(() => keyListLines(damaged), damaged).toThrow(BackupRunsError);
     }
   });
 

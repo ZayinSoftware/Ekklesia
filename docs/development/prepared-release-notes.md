@@ -12,7 +12,9 @@ host's keys from the data and anchors repositories, which the append-only backup
 at a terminal, with R and then R′ typed from record 1, directly on the share, in a container with no
 network. It never removes this host's own keys or a recovery key; it shows every other key with when
 it was added, and removes them only once you type the instance's name, then reads both repositories
-back. Run it once the old host is fenced or gone. `status` now points each key the record does not
+back. A key list it cannot read whole, or a live restic lock in either repository (a restore or a
+check from another computer, say), stops it with nothing removed. Run it once the old host is fenced
+or gone. `status` now points each key the record does not
 name at this command, and shows the last removal (deploy/README.md, "Removing an old host's keys").
 
 No migration, and no API, permission, or module contract changes.

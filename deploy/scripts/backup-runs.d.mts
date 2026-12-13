@@ -39,4 +39,5 @@ export declare function newestLines(input: string, computer: string): string[];
 export declare function describeLines(input: string, computer: string): string[];
 export declare function anchorsLines(input: string, computer: string): string[];
 export declare function keysLines(input: string, computer: string): string[];
+export declare function keyListLines(input: string): string[];
 export declare function filesLines(input: string, snapshot: string): string[];
