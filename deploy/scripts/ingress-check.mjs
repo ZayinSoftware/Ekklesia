@@ -21,6 +21,10 @@
 // on that socket names its client, so CHECK_FORWARDED_FOR (an IP address) is sent as X-Forwarded-For,
 // as such a proxy would send it.
 //
+// CHECK_CLIENT_CERT and CHECK_CLIENT_KEY, when set, are files holding a client certificate and its key,
+// presented on every connection: the verification container of a proxy on another machine requires one
+// (ADR 0104 §13, "Readiness"). Neither is ever printed.
+//
 // One line per check; exit 0 when all pass. Nothing printed carries a response body, a header value,
 // or an address beyond the ones it was given.
 import { readFileSync } from "node:fs";
@@ -35,6 +39,15 @@ const caFile = optional("CHECK_CA_FILE");
 const socketPath = optional("CHECK_SOCKET");
 const forwardedFor = optional("CHECK_FORWARDED_FOR");
 const port = optional("CHECK_PORT");
+const clientCertFile = optional("CHECK_CLIENT_CERT");
+const clientKeyFile = optional("CHECK_CLIENT_KEY");
+if ((clientCertFile === undefined) !== (clientKeyFile === undefined)) {
+  console.log("failed: CHECK_CLIENT_CERT and CHECK_CLIENT_KEY go together");
+  process.exit(2);
+}
+const client = clientCertFile
+  ? { cert: readFileSync(clientCertFile), key: readFileSync(clientKeyFile) }
+  : undefined;
 if (port !== undefined && !/^[1-9][0-9]{0,4}$/u.test(port)) {
   console.log("failed: CHECK_PORT must be a port number");
   process.exit(2);
@@ -78,6 +91,7 @@ function get(url) {
       },
       timeout: timeoutMs,
       ...(ca ? { ca } : {}),
+      ...(client ?? {}),
       ...(socketPath ? { socketPath } : {}),
       ...(address
         ? {

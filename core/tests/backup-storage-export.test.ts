@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { ListBucketsCommand, ListObjectsV2Command, type S3Client } from "@aws-sdk/client-s3";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   exportStorage,
   StorageExportError,
   type StorageReader,
+  s3StorageReader,
 } from "../src/backup/storage-export.js";
 import { CREDENTIALS_FILE_VARIABLE, main } from "../src/cli/storage-export.js";
 
@@ -154,6 +156,43 @@ describe("exportStorage", () => {
       StorageExportError,
     );
     expect(reader.calls).toEqual([]);
+  });
+
+  it("refuses a truncated listing without a usable continuation token, never reading it as the last page", async () => {
+    const pages: Record<string, unknown>[] = [
+      { IsTruncated: true, Contents: [{ Key: "one" }] },
+      { IsTruncated: true, Contents: [{ Key: "one" }], NextContinuationToken: "" },
+    ];
+    for (const page of pages) {
+      const client = {
+        send: vi.fn(async (command: unknown) => {
+          if (command instanceof ListBucketsCommand) {
+            return { Buckets: [{ Name: "ekklesia-a--b-000000000000" }] };
+          }
+          if (command instanceof ListObjectsV2Command) {
+            return page;
+          }
+          return { Body: (async function* () {})() };
+        }),
+      } as unknown as S3Client;
+      const directory = await emptyDirectory();
+      await expect(
+        exportStorage(s3StorageReader(client), "ekklesia", directory),
+        JSON.stringify(page),
+      ).rejects.toThrow("listing continues, without saying where; the export is incomplete");
+      expect(await readdir(directory)).toEqual(["objects"]);
+    }
+    // A token that repeats the one it was asked with.
+    const directory = await emptyDirectory();
+    const reader = fakeReader({ "ekklesia-a--b-000000000000": { one: { body: "x" } } });
+    reader.listObjects = async (_bucket, continuation) => ({
+      objects: [],
+      next: continuation ?? "same",
+    });
+    await expect(exportStorage(reader, "ekklesia", directory)).rejects.toThrow(
+      "the export is incomplete",
+    );
+    expect(await readdir(directory)).toEqual(["objects"]);
   });
 
   it("stops on a failed read, leaving the staging directory to its caller", async () => {

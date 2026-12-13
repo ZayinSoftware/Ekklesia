@@ -8,7 +8,8 @@ export type SecurityAuditErrorCode =
   | "SECURITY_AUDIT_CLAIM_LOST"
   | "SECURITY_AUDIT_GAP_NOT_FOUND"
   | "SECURITY_AUDIT_GAP_DISAGREES"
-  | "SECURITY_AUDIT_GAP_CLASSIFICATION_UNRECORDED";
+  | "SECURITY_AUDIT_GAP_CLASSIFICATION_UNRECORDED"
+  | "SECURITY_AUDIT_SUSPECT_KEY_UNRECORDED";
 
 const messages: Readonly<Record<SecurityAuditErrorCode, string>> = Object.freeze({
   SECURITY_AUDIT_RECORD_INVALID: "The security audit record does not match its action's schema.",
@@ -23,6 +24,8 @@ const messages: Readonly<Record<SecurityAuditErrorCode, string>> = Object.freeze
     "The audit worker no longer holds its claim; another worker took over.",
   SECURITY_AUDIT_GAP_NOT_FOUND:
     "No audit.restore.detected record with that identifier exists to acknowledge.",
+  SECURITY_AUDIT_SUSPECT_KEY_UNRECORDED:
+    "The suspect-key marker could not be written in the audit directory, so nothing was recorded. Run this command in the audit service, where the directory is writable.",
   SECURITY_AUDIT_GAP_CLASSIFICATION_UNRECORDED:
     "The gap's classification could not be recorded in the audit directory, so nothing was recorded. Run this command again in the audit service, where the directory is writable.",
   SECURITY_AUDIT_GAP_DISAGREES:

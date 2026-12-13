@@ -24,6 +24,7 @@ import {
   passwordPolicyEmailAndPasswordOptions,
 } from "./password-enforcement.js";
 import { ekklesiaCoreSession, ekklesiaCoreUser, identityAdapterSchema } from "./schema.js";
+import { RESET_PASSWORD_TOKEN_TTL_SECONDS } from "./reset-token.js";
 import { normalizeSignInEmail } from "./sign-in-email.js";
 
 export type IdentityRuntimeErrorCode =
@@ -50,14 +51,14 @@ const identityDatabaseProbeTimeoutMs = 3_000;
 const sanitizedBetterAuthLogMessage = "[identity] Better Auth reported an error.";
 
 /**
- * One hour for both, matching the pinned release's own defaults but stated rather than inherited.
+ * One hour, as the reset token's (`reset-token.ts`), matching the pinned release's own defaults but
+ * stated rather than inherited.
  *
  * Short enough that a link sitting in a forwarded or archived mailbox stops working, long enough
  * that someone who reads their mail after lunch is not sent back to the start. The message bodies
  * state the same hour, so the two can be checked against each other.
  */
 const EMAIL_VERIFICATION_TOKEN_TTL_SECONDS = 3600;
-const RESET_PASSWORD_TOKEN_TTL_SECONDS = 3600;
 
 /**
  * Explicitly replaces Better Auth's default logger so its own message text and arguments — which

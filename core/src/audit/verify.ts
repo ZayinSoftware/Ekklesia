@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import type { SecurityAuditSuspectKeysFile } from "./suspect-keys.js";
 import {
   type SecurityAuditAnchor,
   type SecurityAuditAssurance,
@@ -117,6 +118,12 @@ export interface SecurityAuditVerification extends SecurityAuditChainReport {
   };
   /** Restores recorded in the audit, newest first, with their acknowledgements. */
   readonly restoreGaps: readonly SecurityAuditRestoreGap[];
+  /**
+   * `audit.signing-key.suspect` records, newest first (at most `SECURITY_AUDIT_SUSPECT_RECORDS_READ`):
+   * what the database says was marked. Only the host's marker is applied; a record the marker does not
+   * name is reported, and counts for nothing (slice S12-2).
+   */
+  readonly suspectRecords: readonly { readonly recordId: string; readonly keyId: string | null }[];
   readonly installationId: string;
 }
 
@@ -125,7 +132,12 @@ export interface SecurityAuditVerificationEvidence {
   readonly anchors?: readonly SecurityAuditAnchor[];
   readonly trustedKeys?: readonly SecurityAuditTrustedKey[];
   readonly trustedFingerprints?: readonly { readonly keyId: string; readonly label: string }[];
+  /** The host's suspect-key marker (`suspect-keys.json`), never anything the database holds. */
+  readonly suspectKeyMarker?: SecurityAuditSuspectKeysFile;
 }
+
+/** The most `audit.signing-key.suspect` records a verification reads. */
+export const SECURITY_AUDIT_SUSPECT_RECORDS_READ = 64;
 
 export { SECURITY_AUDIT_FINDINGS_LISTED } from "./assurance.js";
 
@@ -206,6 +218,7 @@ async function verifyIn(
     trustedKeys: evidence.trustedKeys ?? [],
     trustedFingerprints: evidence.trustedFingerprints ?? [],
     candidateKeys,
+    ...(evidence.suspectKeyMarker === undefined ? {} : { suspectKeys: evidence.suspectKeyMarker }),
   });
 
   let after = "0";
@@ -385,6 +398,13 @@ async function verifyIn(
         b?.recorded_digest === b?.digest;
   const gaps = await readSecurityAuditRestoreGaps(client);
   const integrity = await checkSecurityAuditIntegrity(client);
+  const suspect = await client.query<{ id: string; key_id: string | null }>(
+    `SELECT a.id::text AS id, a.metadata ->> 'keyId' AS key_id
+       FROM "ekklesia_core_security_audit" AS a
+      WHERE a.action = 'audit.signing-key.suspect' AND a.outcome = 'succeeded' AND a.source = 'core'
+      ORDER BY a.occurred_at DESC, a.id LIMIT $1`,
+    [SECURITY_AUDIT_SUSPECT_RECORDS_READ],
+  );
   return Object.freeze({
     ...report,
     installationId,
@@ -411,6 +431,14 @@ async function verifyIn(
       moduleDecisions: Number(b?.decisions ?? "0"),
     }),
     restoreGaps: gaps,
+    suspectRecords: Object.freeze(
+      suspect.rows.map((row) =>
+        Object.freeze({
+          recordId: row.id,
+          keyId: row.key_id !== null && /^[0-9a-f]{64}$/u.test(row.key_id) ? row.key_id : null,
+        }),
+      ),
+    ),
   });
 }
 
