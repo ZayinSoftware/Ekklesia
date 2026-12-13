@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "pg";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { formatSecurityAuditAssurance } from "../src/audit/assurance-report.js";
 import { SECURITY_AUDIT_CHECKPOINT_FILE } from "../src/audit/checkpoint-file.js";
 import { readSecurityAuditHostEvidence } from "../src/audit/host-evidence.js";
@@ -27,6 +27,7 @@ import {
   loadSecurityAuditSigningKey,
 } from "../src/audit/signing-key.js";
 import { loadSuppliedEvidence } from "../src/audit/supplied-evidence.js";
+import { main as auditVerify } from "../src/cli/audit-verify.js";
 import {
   createDatabaseProvisioningSql,
   createPrivilegeReconciliationSql,
@@ -621,6 +622,60 @@ describe.sequential("audit restores onto real clusters (ADR 0080 slice 3, plan t
           truncatedThrough: newerSeq,
           reasons: [],
         });
+
+        // The command itself names the gap by its record, for a restore to acknowledge (slice S8-3):
+        // the newer copy's checkpoint is the one the worker recorded above, so it is the same record.
+        const printed: string[] = [];
+        const log = vi.spyOn(console, "log").mockImplementation((line?: unknown) => {
+          printed.push(String(line));
+        });
+        const saved = {
+          url: process.env.DATABASE_URL,
+          directory: process.env.EKKLESIA_AUDIT_DIR,
+          publicKey: process.env.EKKLESIA_AUDIT_PUBLIC_KEY_FILE,
+          environment: process.env.NODE_ENV,
+          exitCode: process.exitCode,
+        };
+        process.env.DATABASE_URL = url;
+        // This harness's disposable cluster has no TLS: the development transport, as every other
+        // command the integration suite runs against it.
+        process.env.NODE_ENV = "development";
+        delete process.env.EKKLESIA_AUDIT_DIR;
+        delete process.env.EKKLESIA_AUDIT_PUBLIC_KEY_FILE;
+        let exitCode: typeof process.exitCode;
+        try {
+          await auditVerify([
+            "--restore-check",
+            "--anchors",
+            restoredWithTheDatabase,
+            newerCopy,
+            "--public-key",
+            `${keyPath}.pub`,
+          ]);
+          exitCode = process.exitCode;
+        } finally {
+          log.mockRestore();
+          for (const [name, value] of [
+            ["DATABASE_URL", saved.url],
+            ["EKKLESIA_AUDIT_DIR", saved.directory],
+            ["EKKLESIA_AUDIT_PUBLIC_KEY_FILE", saved.publicKey],
+            ["NODE_ENV", saved.environment],
+          ] as const) {
+            if (value === undefined) {
+              delete process.env[name];
+            } else {
+              process.env[name] = value;
+            }
+          }
+          process.exitCode = saved.exitCode;
+        }
+        expect(exitCode).toBe(0);
+        const recordId = gap.status === "restore-gap" ? gap.recordId : "";
+        expect(printed).toContain(
+          `  Restore gap recorded: audit.restore.detected ${recordId}, for newer-copy.json.`,
+        );
+        expect(printed.filter((line) => line.includes("Restore gap recorded"))).toHaveLength(1);
+        expect(printed.at(-1)).toBe("Restore check: expected-truncation");
       } finally {
         await closeRestored();
       }

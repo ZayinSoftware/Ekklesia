@@ -644,7 +644,9 @@ describe("restore --plan: the share, read-only, without the backup service", () 
     });
     result = await restore(host);
     expect(result.code, result.output).toBe(0);
-    expect(result.output).toContain("; the run's own copy (dddddddd) is missing");
+    expect(result.output).toContain(
+      "; the run's own copy (dddddddd) is missing: a restore would stop at its anchors step",
+    );
   });
 });
 
@@ -915,7 +917,8 @@ describe("restore --plan: the mount", () => {
     // which an interrupted write leaves) under the mount's parent; whether they end, fail or are
     // interrupted, all are gone and the share is unmounted.
     const staging = [
-      "restore_plan=0; restore_host_answers() { :; }",
+      // Steps 7 to 9 (S8-3) are tested in installer-restore-isolated.test.ts.
+      "restore_plan=0; restore_host_answers() { :; }; restore_isolated() { :; }",
       'restore_now() { mkdir -p "$(restore_files_directory)/backup/configuration"; printf \'x\\n\' >"$(restore_files_directory).log";',
       "  printf 'key\\n' >\"$(restore_credentials_file)\"; printf 'key\\n' >\"$(restore_credentials_file).next\"; echo staged; ENDING; }",
     ].join("\n");
