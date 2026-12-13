@@ -788,11 +788,19 @@ jobs:
         if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/ci-docker-hub-mirror.sh
 
+      # From Ubuntu's own archive alone, which holds all four. The runner image also configures
+      # third-party sources (packages.microsoft.com among them); when one of those refuses, a plain
+      # `apt-get update` exits 100 and fails this job before any test runs (#204).
       - name: Install the tools that build the test storage
         if: needs.queue-reuse.outputs.reuse != 'true'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs cifs-utils
+          ubuntu_only="$(mktemp -d)"
+          test -f /etc/apt/sources.list.d/ubuntu.sources ||
+            { echo "::error::The runner has no /etc/apt/sources.list.d/ubuntu.sources to install from."; exit 1; }
+          cp /etc/apt/sources.list.d/ubuntu.sources "$ubuntu_only/"
+          apt_sources=(-o "Dir::Etc::sourcelist=/dev/null" -o "Dir::Etc::sourceparts=${ubuntu_only}")
+          sudo apt-get "${apt_sources[@]}" update -qq
+          sudo apt-get "${apt_sources[@]}" install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs cifs-utils
 
       - name: Judge real encrypted, plain, layered and memory storage, swap, and Docker's storage
         if: needs.queue-reuse.outputs.reuse != 'true'
