@@ -1735,10 +1735,12 @@ in_place_on_taken() {
     [[ ! -f "$(isolation_file)" ]] || add_isolation_overlay
     eval "$5"' bash "$work/installer.sh" "$work" "$repository_root" "$installation" "$1"
 }
-# in_place_sql <SQL>: on C's database, as its owner role.
+# in_place_sql <SQL>: on C's database, as its owner role. A value reaches the sourced installer only
+# inside its script: the installer keeps nothing of the caller's environment but its allowlist.
 in_place_sql() {
-  SQL="$1" in_place_on_taken 'read -r owner name <<<"$(owner_role_and_database)"
-    compose exec -T postgres psql --no-psqlrc --tuples-only --no-align --quiet --username "$owner" --dbname "$name" --command "$SQL"'
+  in_place_on_taken "sql=$(printf '%q' "$1")"'
+    read -r owner name <<<"$(owner_role_and_database)"
+    compose exec -T postgres psql --no-psqlrc --tuples-only --no-align --quiet --username "$owner" --dbname "$name" --command "$sql"'
 }
 # in_place_marker: whether C's database holds the row written after the run (1) or not (0).
 in_place_marker() { in_place_sql "SELECT count(*) FROM ekklesia_core_verification WHERE id = 'in-place-marker'"; }
@@ -1748,7 +1750,8 @@ in_place_write_marker() {
 }
 # in_place_databases <id>: set-aside-database.sh's state for the name the database replaced under <id> is kept as.
 in_place_databases() {
-  KEPT="ekklesia_replaced_$1" in_place_on_taken 'bash "$scripts_directory/set-aside-database.sh" state "$KEPT" "${compose_args[@]}"'
+  in_place_on_taken "kept=ekklesia_replaced_$(printf '%q' "$1")"'
+    bash "$scripts_directory/set-aside-database.sh" state "$kept" "${compose_args[@]}"'
 }
 # in_place_healthy: C runs every service, healthy, outside isolation.
 in_place_healthy() {
