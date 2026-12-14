@@ -622,6 +622,28 @@ describe("restore in place: --put-back", () => {
     expect(outcome.output).toContain(`Put back: run ${RUN}`);
   });
 
+  it("starts the installation with the Compose files it is set up with: its proxy's overlay again, never the isolation it removed", async () => {
+    // Found by the backup host test: the install run named the removed isolation, and Compose refused it.
+    const installation = await Installation.create();
+    await setAside(installation, "verified");
+    const outcome = await installation.run(
+      [
+        SETUP,
+        'compose_args+=(--file "$(overlay_file existing)" --file "$(isolation_file)")',
+        'files() { local i; for ((i = 0; i < ${#compose_args[@]}; i++)); do [[ "${compose_args[i]}" != --file ]] || printf " %s" "${compose_args[i + 1]##*/}"; done; }',
+        'compose() { call "COMPOSE$(files) -- $*"; }',
+        'install_run() { call "INSTALL-RUN$(files)"; }',
+        "confirm_name=main; composition_description() { echo 'release 0.9.30'; }",
+        "in_place_put_back",
+      ].join("\n"),
+    );
+    expect(outcome.code, outcome.output).toBe(0);
+    const calls = await installation.lines("calls");
+    expect(calls[0]).toBe("COMPOSE compose.yaml isolation.yaml -- down --remove-orphans");
+    expect(calls.at(-1)).toBe("INSTALL-RUN compose.yaml ingress.yaml");
+    expect(await installation.exists("etc/isolation.yaml")).toBe(false);
+  });
+
   it("needs the instance's name typed, and changes nothing without it", async () => {
     const installation = await Installation.create();
     await setAside(installation, "stopped");
