@@ -231,15 +231,17 @@ destination, an encrypted share ([The backup destination](#the-backup-destinatio
 service and its repositories there ([The backup service](#the-backup-service)), makes a backup
 on demand ([The backup job](#the-backup-job)), runs one every night
 ([The nightly backup](#the-nightly-backup)), and checks each week that the newest restores
-([The weekly restore check](#the-weekly-restore-check)). An upgrade so far shows its plan alone
-([Upgrading with the installer](#upgrading-with-the-installer)); the upgrade itself comes with a later
-slice, and so do its other commands (`rollback`, and so on), which say so.
+([The weekly restore check](#the-weekly-restore-check)). It upgrades the installation to a newer
+release, from a restore point, once you have read its plan and confirmed it
+([Upgrading with the installer](#upgrading-with-the-installer)); rolling an upgrade back comes with a
+later slice, and so do its other commands (`rollback`, and so on), which say so.
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
 printf '%s' "$PASSWORD" | sudo deploy/ekklesia-install install --answers answers.env  # unattended
 sudo deploy/ekklesia-install status --instance main
 sudo deploy/ekklesia-install upgrade --plan --instance main   # what an upgrade would do; changes nothing
+sudo deploy/ekklesia-install upgrade --instance main          # the plan, your confirmation, then the upgrade
 sudo deploy/ekklesia-install configure --instance main --password-breach-check off
 sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
   --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
@@ -537,6 +539,11 @@ use, with
   report/installation-report.json    what Doctor reads, root, 644; mounted read-only into migrate
   steps/  logs/               what is done, and each step's output
   modules/  audit/            module storage, and the audit directory
+  history                     each install and upgrade, and when, root, 600
+  releases/<version>/         the checkout of the release it was upgraded to: its installer from then
+                              on, root, 700 (Upgrading with the installer)
+  upgrade  upgrade.answers    only while an upgrade is under way: its journal, and the answers file
+                              it was given, root, 600
 ```
 
 `status` prints the Compose command for running anything by hand: always pass all of its arguments.
@@ -901,8 +908,9 @@ stops every writer first, has every part from one state
 `ekklesia-install backup --quiesced` stops everything that writes to the installation, takes the
 run, and starts them again (ADR 0102 §5 step 4, §11). Every part comes from one state, at the cost of
 a short outage, during which displays show their offline state (ADR 0043). Each upgrade's restore
-point will be taken this way (a later slice). Once the run is ready (the share mounted with
-encryption, the backup service up), in this order:
+point is taken this way, except that what it stops stays stopped for the upgrade
+([Upgrading with the installer](#upgrading-with-the-installer)). Once the run is ready (the share
+mounted with encryption, the backup service up), in this order:
 
 1. **The API stops,** and every module with it: nothing writes the database or object storage.
 2. **The audit worker stops,** after its orderly-shutdown checkpoint. First the run waits, up to 60
@@ -1663,14 +1671,18 @@ The image is built with the release's version and commit. Doctor reports `Releas
 
 #### Upgrading with the installer
 
-ADR 0102 §5. `upgrade --plan` says what upgrading the installation would do, and changes nothing of
-it: it builds the new release's image beside the running one, and keeps it for the upgrade. This
-release of the installer plans an upgrade only: the upgrade itself, its restore point and its
-rollback come with later slices.
+ADR 0102 §5. `upgrade` upgrades the installation to a newer release. It plans the upgrade and shows
+the plan; once you confirm it, it takes a restore point, starts the new release, applies its
+migrations and checks the installation with Doctor. `upgrade --plan` shows the plan alone, and
+changes nothing of the installation: it builds the new release's image beside the running one, and
+keeps it for the upgrade. Rolling an upgrade back comes with a later slice: until then, an upgrade
+that stopped goes on only forward, when it is run again
+([An upgrade that stopped](#an-upgrade-that-stopped)).
 
 ```sh
-sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main             # the newest release
-sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main --to 0.3.1  # that release
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main      # the plan alone
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --instance main             # the newest release
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --instance main --to 0.3.1  # that release
 ```
 
 **Run it with the installed release's own installer,** the checkout it was installed from. That
@@ -1719,8 +1731,14 @@ checks every installed module as the new release validates modules, and makes th
 migration plan for the database, read-only: a module it refuses, a migration that needs approval, or
 a plan that cannot be made blocks the upgrade. It shows what the plan would apply, never what is
 applied already. With backups set up, it checks what the restore point needs: the backup service
-running, and both repositories there, opening with this host's keys, as the ones the installation
-recorded. The plan says, in plain words:
+running, both repositories there, opening with this host's keys, as the ones the installation
+recorded, and room for it on this host. A backup run first copies the objects, module storage and the
+configuration into its staging directory under `<STATE_ROOT>/<instance>` (the database's dump is
+streamed, and needs none), so that much must be free there, with 1 GiB to spare: object storage's
+volume is measured through a container, read-only and without a network. The backup share's own
+room is yours to keep (its `capacity` protection, [The backup destination](#the-backup-destination)),
+and is never probed: a restore point the share has no room for fails, and the upgrade stops before it
+changes anything. The plan says, in plain words:
 - the release installed and the one it would go to, verified, and which answers it would use;
 - each thing the upgrade needs, and each check made with the new image, ✓ or ✗, and for each ✗ what
   to do;
@@ -1734,8 +1752,84 @@ recorded. The plan says, in plain words:
   changes the database, a rollback only starts the old release again; after that, it restores the
   restore point, losing what changed since, and only when you choose it at a terminal.
 
-It exits 0 when the upgrade could go ahead, or when there is nothing to upgrade to, and 1 when
-something blocks it or the target is refused.
+With `--plan`, it exits 0 when the upgrade could go ahead, or when there is nothing to upgrade to,
+and 1 when something blocks it or the target is refused. It ends by naming the command that upgrades.
+
+**Confirming it.** `upgrade` without `--plan` makes the same plan, and goes on only when nothing
+blocks it. It says that the Dashboard and its API stop until the upgrade ends, and how many
+migrations it applies, then asks you to type the instance's name; `--confirm <instance>` confirms it
+without a terminal, once you have read the plan. Nothing is changed before that. **One confirmation
+covers the migrations the plan showed, and only those:** the upgrade records how many there were and
+their digest, and the new release applies them, without asking again, only if its own migration plan,
+made just before, shows exactly those; otherwise it applies none and stops. `CONFIRM_MIGRATIONS=no`
+refuses an upgrade that has migrations to apply.
+
+**What it does then, in order** (ADR 0102 §5 steps 4 to 8):
+1. **Its journal,** `<STATE_ROOT>/<instance>/upgrade`, root's, mode `600`: the release it upgrades
+   from and the one it upgrades to, with their commits, the migrations confirmed, when it began, the
+   restore point's run, and the step it is at. While the journal is there, the upgrade is under way.
+2. **The new release's checkout is kept,** in `<STATE_ROOT>/<instance>/releases/<version>`, root's,
+   mode `700`: the clone the plan verified. An `--answers` file given is kept beside the journal, as
+   `upgrade.answers`, for every run that goes on with the upgrade.
+3. **The restore point:** a backup run of its own kind, `upgrade`, taken as a quiesced run is, with
+   everything that writes stopped first ([A quiesced backup](#a-quiesced-backup)), complete and
+   checked. Unlike `backup --quiesced`, it leaves them stopped for the upgrade: from here on, the
+   Dashboard is unavailable and displays show their offline state. **No restore point, no upgrade:**
+   when the run fails, what it stopped starts again, the journal and the kept checkout are removed,
+   and the upgrade ends there, with the installed release running as before; the error says why and
+   what to run once it is fixed.
+4. **The hand-over.** The installed release's installer lets go of everything (its lock, its working
+   directory) and runs the new release's installer, from the kept checkout, in its place: `upgrade
+   --instance <instance>`, with the kept answers file and your terminal. No code of the new release
+   runs before this, and none runs that the installed release's verifier did not check first.
+5. **The new release's install run,** with the answers the installation was last installed with
+   (and the kept answers file over them), runs every step whose inputs changed: among them the image,
+   provisioning, migrations, services, Doctor and the backup schedule. Its composition must be exactly
+   the one the upgrade began with, and the installation's record must name the release it upgrades
+   from or the one it upgrades to: anything else is refused before anything changes. Then, before the
+   first step, the installation is switched to the new release: the image the plan built becomes the
+   installation's image, the installed release's is kept as `<the image's tag>-previous`, and the
+   composition record names the new release. The first step that can write to PostgreSQL (cluster
+   isolation when it runs again, else provisioning) is recorded in the journal before it runs: that
+   is the rollback boundary, from which going back means the restore point. The migrations are
+   shown, and applied under your confirmation. Doctor must pass with the audit's and the event log's
+   protections among its required checks, as it did before the upgrade.
+6. **The end.** The installation's history (`<STATE_ROOT>/<instance>/history`, and the record's)
+   gets one `upgrade` entry: when, from which release, to which, and the restore point's run. The
+   new release's answers and installer are saved: `installed-with` names the kept checkout's
+   installer, the one to run from then on, and `status` says so. The previous image, any other kept
+   checkout and the journal are removed. The restore point is kept as any upgrade's is
+   (`BACKUP_KEEP_UPGRADE_DAYS`, [Pruning](#pruning)).
+
+It exits 0 once the upgrade has ended, and 1 when it stopped. A run that leaves the owner step or the
+backups' recovery step pending (both need a terminal) has not ended the upgrade: run it again at a
+terminal.
+
+##### An upgrade that stopped
+
+An upgrade that stopped, for whatever reason (an error, a lost connection, a restart of the host),
+is still under way, and its journal says where: `ekklesia-install status` shows it (`Upgrade: UNDER
+WAY`, the step, and the command that goes on with it), and every error names that command. It is
+the upgrade again, with the installation's installer:
+
+```sh
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --instance main
+```
+
+- **Run again, it goes on where it stopped,** to the release it began with (`--to` may name only
+  that one), with the answers it began with (a later `--answers` file is read only for the instance
+  and its roots), and asks for nothing again.
+- **Stopped while it took its restore point:** what the restore point stopped starts again, and the
+  upgrade begins again with its plan, which you confirm again.
+- **From the hand-over on,** the installed release's installer hands over again. When the kept
+  checkout is gone or changed, it verifies and clones the release again, and goes on only if GitHub's
+  release still names the commit the upgrade began with. The new release's installer, run itself,
+  goes on too. No other installer goes on with it, and each says which ones do.
+- **Until it ends, nothing else starts or changes the installation.** An install run, `configure`,
+  `backup`, the maintenance commands (their timers fail, and say why, until it ends), `ca-rotate`,
+  `tunnel-provision` and `remote` are refused, each naming the command that goes on with the upgrade.
+  `status`, `fence` and `discard` are not; `discard` names the upgrade's images it leaves behind. A
+  plan (`--plan`) is made only before an upgrade begins.
 
 #### Development builds
 

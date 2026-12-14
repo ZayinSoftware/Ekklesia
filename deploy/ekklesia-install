@@ -13,6 +13,7 @@
 #   sudo deploy/ekklesia-install ca-rotate [--instance NAME] [--confirm NAME] [--finish]
 #   sudo deploy/ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
+#   sudo deploy/ekklesia-install upgrade [--plan] [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]
 #
 # It installs one of two compositions (ADR 0102 §4), chosen by COMPOSITION:
 #   - release: a published release, from a clean checkout of its commit. Before anything is made, its
@@ -25,8 +26,9 @@
 #     `org.ekklesia.build=development`; Doctor reports it as such. A release commit is refused here.
 # Either image is built locally from exactly the commit (`git archive`), in a buildx builder whose
 # container carries BUILD_CPUS and BUILD_MEMORY, with no swap. Backups begin with their destination
-# (BACKUP_SHARE, slice S6a): an SMB 3 share mounted with encryption required; making and restoring
-# them, and upgrades, come with later slices, and their commands say so.
+# (BACKUP_SHARE, slice S6a): an SMB 3 share mounted with encryption required. An upgrade to a newer
+# release begins with the installed release's installer, and ends with the new release's (ADR 0102
+# §5, "Upgrade" below); its rollback comes with a later slice.
 #
 # It is a host-side orchestrator and adds no mechanism of its own. Every action is one of:
 #   - the reference deployment's scripts: init-tls.sh, gen-secrets.sh, create-audit-key.sh,
@@ -166,6 +168,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install maintenance keys [--answers FILE] [--instance NAME]
        ekklesia-install restore --answers FILE --mode proof|takeover|in-place [--run RUN] [--plan]
        ekklesia-install upgrade --plan [--answers FILE] [--instance NAME] [--to VERSION]
+       ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --confirm NAME
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --finish --confirm NAME
@@ -2954,6 +2957,7 @@ remote_command_setup() {
     die "no installation named ${instance} under ${etc_root}."
   # Every action but list regenerates the listener and starts it again: never on a fenced instance.
   [[ "$proxy_client_action" == list ]] || refuse_fenced_instance
+  [[ "$proxy_client_action" == list ]] || refuse_upgrading_instance
   [[ "$(recorded_network proxy)" == other && -n "$(recorded_network proxy-listen)" ]] ||
     die "instance ${instance} has no listener for proxies on other machines (PROXY=other with PROXY_LISTEN); nothing was changed."
   answers[PROXY]=other
@@ -4494,6 +4498,7 @@ command_tunnel_provision() {
   local given generation output binding
   tunnel_command_setup
   refuse_fenced_instance
+  refuse_upgrading_instance
   [[ -n "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]] ||
     die "tunnel-provision needs ${TUNNEL_TOKEN_ANSWER} in the answers: the file holding the token to connect. Nothing was changed."
   answer "$TUNNEL_TOKEN_ANSWER" ""
@@ -5064,6 +5069,7 @@ write_record() {
 # back; it works from its step markers and its labels. It holds no secret.
 record_content() {
   local step state inputs first=1 entry service cpus memory image_id dependency history_line storage_section
+  local history_from history_to history_run
   image_id="$(docker image inspect --format '{{.Id}}' "$image_tag" 2>/dev/null || true)"
   {
     printf '{\n  "format": %s,\n' "$RECORD_FORMAT"
@@ -5127,9 +5133,15 @@ record_content() {
     printf '\n  ],\n  "history": ['
     first=1
     if [[ -f "$state_directory/history" ]]; then
-      while read -r entry history_line; do
+      # `install <at>`, or `upgrade <at> <from> <to> <restore point run>`.
+      while read -r entry history_line history_from history_to history_run; do
         ((first)) || printf ','
-        printf '\n    { "action": %s, "at": %s }' "$(json_string "$entry")" "$(json_string "$history_line")"
+        printf '\n    { "action": %s, "at": %s' "$(json_string "$entry")" "$(json_string "$history_line")"
+        if [[ "$entry" == upgrade ]]; then
+          printf ', "from": %s, "to": %s, "restorePoint": %s' "$(json_string "$history_from")" \
+            "$(json_string "$history_to")" "$(json_string "$history_run")"
+        fi
+        printf ' }'
         first=0
       done <"$state_directory/history"
     fi
@@ -5153,6 +5165,11 @@ run_step() {
     return 0
   fi
   say "==> [${step_number}/${total}] ${step}: ${description}"
+  # An upgrade's journal marks the first step that can write to PostgreSQL before it runs: from there,
+  # a rollback restores the restore point (ADR 0102 §5).
+  if ((upgrading)) && [[ " ${UPGRADE_DATABASE_STEPS[*]} " == *" ${step} "* && "$(recorded_upgrade step)" != database ]]; then
+    upgrade_journal_set step database
+  fi
   fault_point "$step" before
   "$act"
   if { [[ "$step" == owner ]] && ((owner_pending)); } ||
@@ -5520,8 +5537,11 @@ helper_directory() {
 }
 
 remove_run_files() {
+  local status=$?
   if [[ -n "$release_work" && -d "$release_work" ]]; then rm -rf -- "$release_work"; fi
   if [[ -n "$verify_incoming" && -d "$verify_incoming" ]]; then rm -rf -- "$verify_incoming"; fi
+  # An upgrade's target installer that stopped says what goes on with it, whatever stopped it.
+  if ((upgrading && status != 0)); then upgrade_stopped_note; fi
 }
 
 # The Node image deploy/Dockerfile pins by digest (its first stage's); status 1 unless it names one.
@@ -5838,7 +5858,13 @@ verified_summary() {
 # from GitHub over verified HTTPS into <directory>, a new one. Its files are checked out only once the
 # clone's commit is the one verified (source_revision).
 clone_verified_release() {
-  local into="$1" head
+  local into="$1" head mask
+  # Readable by every user, as any clone of the public repository is, whatever this run's own umask:
+  # an installer run from the checkout (verify-release's, or an upgrade's kept target) has its release
+  # helpers and checks read its scripts through bind mounts, as other users than root. umask 077 would
+  # leave every file root's alone, and the first of them would fail. Only the clone is made so.
+  mask="$(umask)"
+  umask 022
   release_git "$release_ca_file" clone --quiet --no-checkout --single-branch --branch "v${release_version}" \
     "${release_repository}.git" "$into" >/dev/null 2>&1 ||
     die "release v${release_version} could not be cloned from GitHub over verified HTTPS; nothing was checked out."
@@ -5850,6 +5876,7 @@ clone_verified_release() {
   without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$into" \
     -c core.hooksPath=/dev/null -C "$into" checkout --quiet --detach "$source_revision" >/dev/null 2>&1 ||
     die "release v${release_version}'s commit could not be checked out; nothing was checked out."
+  umask "$mask"
 }
 
 command_verify_release() {
@@ -5921,13 +5948,17 @@ refuse_unintended_upgrade() {
 
 write_composition() {
   [[ -z "$(recorded_composition kind)" ]] || return 0
-  {
-    printf 'kind=%s\nrevision=%s\n' "$composition_kind" "$source_revision"
-    if [[ "$composition_kind" == release ]]; then
-      printf 'version=%s\nmanifest-sha256=%s\nrepository=%s\ninstalled-as-prerelease=%s\n' "$release_version" \
-        "$release_manifest_sha256" "$release_repository" "${release_prerelease:-false}"
-    fi
-  } | write_file "$(composition_file)" 600 root:root
+  composition_content | write_file "$(composition_file)" 600 root:root
+}
+
+# composition_content: the composition record of this run's composition. Only an upgrade
+# (upgrade_switch) ever writes it over one recorded already.
+composition_content() {
+  printf 'kind=%s\nrevision=%s\n' "$composition_kind" "$source_revision"
+  if [[ "$composition_kind" == release ]]; then
+    printf 'version=%s\nmanifest-sha256=%s\nrepository=%s\ninstalled-as-prerelease=%s\n' "$release_version" \
+      "$release_manifest_sha256" "$release_repository" "${release_prerelease:-false}"
+  fi
 }
 
 # --- Step: image ---------------------------------------------------------------------------------
@@ -6038,6 +6069,14 @@ builder_limits_hold() {
     "$(builder_container)" 2>/dev/null)" == "$(builder_memory_bytes) $(builder_memory_bytes) $(builder_cpu_quota) 100000" ]]
 }
 
+# builder_effective_limits_match: the kernel applies to the running builder exactly what
+# builder_effective_limits_hold requires; says nothing.
+builder_effective_limits_match() {
+  local effective
+  effective="$(docker exec "$(builder_container)" sh -c "$BUILDER_LIMITS_PROBE" probe /sys/fs/cgroup 2>/dev/null)" || return 1
+  [[ "$effective" == "$(builder_memory_bytes) 0 $(builder_cpu_quota) 100000" ]]
+}
+
 # builder_effective_limits_hold: what the kernel applies to the running builder, read from its own
 # cgroup, not what Docker recorded (#68). Stops, saying what it found, unless the builder has exactly
 # BUILD_MEMORY, no swap at all, and BUILD_CPUS.
@@ -6091,6 +6130,16 @@ ensure_builder() {
     die "the builder's container does not carry the limits it was given; nothing was built."
   # Started if it is not running (after a restart of the host, say), so its cgroup can be read.
   docker buildx inspect --bootstrap "$builder_name" >/dev/null 2>&1 || die "the builder could not be started; nothing was built."
+  # While it runs, what the kernel applies can part from Docker's record, which holds (above): on a
+  # host whose Docker uses systemd's cgroups, a reload of systemd after the builder started (the
+  # installer's own units reload it, its backup share's among them) can leave it without its swap
+  # limit. Restarted, the builder gets Docker's record again; if the kernel still does not hold it,
+  # nothing is built.
+  if ! builder_effective_limits_match; then
+    say "    The kernel no longer holds the builder to its limits: restarting it, so that they apply again."
+    docker restart "$(builder_container)" >/dev/null 2>&1 || die "the builder could not be restarted; nothing was built."
+    docker buildx inspect --bootstrap "$builder_name" >/dev/null 2>&1 || die "the builder could not be started; nothing was built."
+  fi
   builder_effective_limits_hold
 }
 
@@ -7675,6 +7724,7 @@ command_ca_rotate() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   refuse_fenced_instance
+  refuse_upgrading_instance
   [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
   add_ingress_overlay
   tls_acted=1
@@ -7804,6 +7854,7 @@ command_maintenance_certificates() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   refuse_fenced_instance
+  refuse_upgrading_instance
   [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
   maintenance_certificates "$maintenance_reissue"
   ((certificate_problems == 0)) || exit 1
@@ -8226,7 +8277,10 @@ act_migrations() {
   printf '%s\n' "$plan" | sed 's/^/    /'
   ((blocked == 0)) || die "${blocked} migration(s) need approval; a new installation should have none."
   ((pending > 0)) || return 0
-  if [[ -n "${answers[CONFIRM_MIGRATIONS]+set}" ]]; then
+  if ((upgrading)); then
+    # The upgrade's confirmation covers exactly the migrations its plan showed.
+    upgrade_migrations_confirmed "$plan"
+  elif [[ -n "${answers[CONFIRM_MIGRATIONS]+set}" ]]; then
     [[ "${answers[CONFIRM_MIGRATIONS]}" == yes ]] ||
       die "CONFIRM_MIGRATIONS is no: the plan above was not applied."
   elif [[ -t "$operator_input" ]]; then
@@ -10666,6 +10720,7 @@ maintenance_due() {
     return 0
   fi
   refuse_fenced_instance
+  refuse_upgrading_instance
   backup_configured && [[ -f "$(backup_schedule_file)" ]] || return 0
   # Each called plainly: inside an `if` or `||`, bash would ignore errexit for all they call.
   resume_interrupted
@@ -11784,8 +11839,8 @@ summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag 
 snapshot="$(printf "%s" "$summary" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
 [ -n "$snapshot" ]
 entries="$(restic dump --no-cache "$snapshot" /database.dump | pg_restore --list | grep -c "^[0-9]")"
-# A quiesced run: the audit as the dump has it.
-[ "$EKKLESIA_BACKUP_KIND" != quiesced ] || printf "audit %s\n" "$(audit_state)"
+# A quiesced run (and an upgrade restore point, which is one): the audit as the dump has it.
+[ "$EKKLESIA_BACKUP_KIND" = online ] || printf "audit %s\n" "$(audit_state)"
 printf "database %s %s\n" "$snapshot" "$entries"'
 
 # The files part, in the job's container: what was staged, and module storage, all read-only.
@@ -11854,11 +11909,11 @@ stage_configuration() {
 }
 
 # backup_manifest <run> <started> <database snapshot> <entries> <files snapshot> <files> <mail>: the
-# run's kind is backup_kind's; a quiesced run's also names the audit checkpoint file it was taken at,
-# and the anchors' copy of it (slice S7).
+# run's kind is backup_kind's; a quiesced run's (an upgrade's restore point is one) also names the audit
+# checkpoint file it was taken at, and the anchors' copy of it (slice S7).
 backup_manifest() {
   printf '{"format":1,"run":"%s","kind":"%s","installation":"%s","instance":"%s",' "$1" "$backup_kind" "$install_id" "$instance"
-  if [[ "$backup_kind" == quiesced ]]; then
+  if [[ "$backup_kind" != online ]]; then
     if [[ "$quiesced_checkpoints" == sha256:* ]]; then
       printf '"auditCheckpoints":"%s",' "$quiesced_checkpoints"
     else
@@ -11892,7 +11947,7 @@ backup_run() {
   read -r database entries <<<"$(printf '%s\n' "$output" | sed -n 's/^database //p' | tail -n 1)"
   [[ "$database" =~ ^[0-9a-f]{64}$ && "$entries" =~ ^[1-9][0-9]*$ ]] ||
     die "the database's snapshot could not be read back (run ${run})."
-  [[ "$backup_kind" != quiesced ]] ||
+  [[ "$backup_kind" == online ]] ||
     quiesced_audit_covered "$run" "$(printf '%s\n' "$output" | sed -n 's/^audit //p' | tail -n 1)"
   say "Backup run ${run}: object storage, configuration and module storage."
   ensure_directory 700 1000:1000 "$staging/objects"
@@ -11912,7 +11967,7 @@ backup_run() {
   backup_job data 'restic check --no-cache --no-lock' >/dev/null 2>&1 ||
     die "restic check found the data repository damaged after run ${run}; no manifest was written, so the run is incomplete."
   # A quiesced run's manifest says every writer stayed stopped: the fence's watch must show it.
-  [[ "$backup_kind" != quiesced ]] || end_quiesce_watch "$run"
+  [[ "$backup_kind" == online ]] || end_quiesce_watch "$run"
   manifest="$(backup_manifest "$run" "$started" "$database" "$entries" "$files" "$count" "$staged_mail" |
     backup_job data "${names[@]}" "$BACKUP_MANIFEST_SCRIPT" | tail -n 1)" ||
     die "the run's manifest could not be written (run ${run}); the run is incomplete."
@@ -11927,6 +11982,7 @@ command_backup() {
     die "no installation named ${instance} under ${etc_root}."
   take_lock
   refuse_fenced_instance
+  refuse_upgrading_instance
   # Called plainly: a quiesced run that was interrupted left the writers it stopped for this run.
   resume_interrupted
   ((resume_failed == 0)) || die "what the interrupted quiesced backup stopped did not start again; nothing else was done."
@@ -12136,6 +12192,7 @@ quiesce_writers() {
     compose stop --timeout "$QUIESCE_STOP_SECONDS" "$service" >/dev/null 2>&1 ||
       die "$(writer_title "$service") could not be stopped; nothing was backed up, and what was stopped is started again."
   done
+  fault_point backup quiesced
   # From here until the manifest, any container of the installation that starts fails the run.
   start_quiesce_watch "$2/.starts"
   # And whatever started before the watch did, and still runs, is seen here.
@@ -12312,12 +12369,15 @@ resume_interrupted() {
   resume_writers
 }
 
-# backup_now [online|quiesced]: one run, the instance's lock already held; online unless named.
+# backup_now [online|quiesced|upgrade]: one run, the instance's lock already held; online unless named.
 # Whatever happens after backups are found configured, the run's result goes to the status file, with
 # the last successful run carried forward, and backup_failed says whether it failed. A quiesced run
 # starts what it stopped again as soon as its parts are written, before anything else, and
-# resume_failed says whether that failed. Call it plainly, never in an `if`, `&&` or `||`: there bash
-# ignores errexit for everything it calls, the run's own subshell included.
+# resume_failed says whether that failed. An upgrade's restore point (ADR 0102 §5 steps 4 and 5) is a
+# quiesced run that, once it has succeeded, leaves what it stopped stopped, and its record of them in
+# place, for the upgrade; one that failed starts them again as any quiesced run does. Call it plainly,
+# never in an `if`, `&&` or `||`: there bash ignores errexit for everything it calls, the run's own
+# subshell included.
 backup_failed=0
 backup_kind=online
 backup_now() {
@@ -12360,18 +12420,20 @@ backup_now() {
     ensure_directory 700 root:root "${staging_root}/${run}"
     # The fence's watch, if the run started one, ends with the run, whatever becomes of it.
     trap stop_quiesce_watch EXIT
-    [[ "$backup_kind" != quiesced ]] || quiesce_writers "$run" "${staging_root}/${run}"
+    [[ "$backup_kind" == online ]] || quiesce_writers "$run" "${staging_root}/${run}"
     backup_run "$run" "$started" "${staging_root}/${run}" "$result"
   )
   status=$?
   set -e
+  [[ ! -f "$result" ]] || read -r manifest database files <"$result" || true
+  [[ "$manifest" =~ ^[0-9a-f]{64}$ ]] || ((status != 0)) || status=1
   # Called plainly; it does nothing unless this run recorded what it stopped.
-  resume_writers
+  if [[ "$backup_kind" != upgrade ]] || ((status != 0)); then
+    resume_writers
+  fi
   rm -rf -- "${staging_root:?}/${run:?}"
   completed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  [[ ! -f "$result" ]] || read -r manifest database files <"$result" || true
   [[ ! -f "${result}.leftover" ]] || leftover="$(cat -- "${result}.leftover")"
-  [[ "$manifest" =~ ^[0-9a-f]{64}$ ]] || ((status != 0)) || status=1
   ((status != 0)) || last_success="${run} ${completed}"
   {
     printf 'run=%s\nkind=%s\nstarted=%s\ncompleted=%s\n' "$run" "$backup_kind" "$started" "$completed"
@@ -12396,6 +12458,8 @@ backup_now() {
   fi
   if [[ "$backup_kind" == quiesced ]]; then
     say "Backed up: run ${run}, quiesced (every writer stopped), complete and checked (manifest ${manifest:0:8})."
+  elif [[ "$backup_kind" == upgrade ]]; then
+    say "Restore point: run ${run}, taken with every writer stopped, complete and checked (manifest ${manifest:0:8})."
   else
     say "Backed up: run ${run}, complete and checked (manifest ${manifest:0:8})."
   fi
@@ -12531,6 +12595,7 @@ command_maintenance_prune() {
     die "no installation named ${instance} under ${etc_root}."
   take_lock
   refuse_fenced_instance
+  refuse_upgrading_instance
   backup_configured && backups_set_up ||
     die "backups are not set up for instance ${instance}, so there is nothing to prune."
   answers[BACKUP_SHARE]="$(recorded_backup share)"
@@ -12733,6 +12798,7 @@ command_maintenance_keys() {
     die "no installation named ${instance} under ${etc_root}."
   take_lock
   refuse_fenced_instance
+  refuse_upgrading_instance
   backup_configured && backups_set_up ||
     die "backups are not set up for instance ${instance}, so its repositories have no keys to remove."
   [[ "$(recorded_recovery anchors-key)" =~ ^[0-9a-f]{64}$ ]] ||
@@ -13069,6 +13135,7 @@ command_maintenance_anchors() {
     return 0
   fi
   refuse_fenced_instance
+  refuse_upgrading_instance
   # Nothing to do until the anchors repository is made (the backup-repositories step).
   backup_configured && [[ -f "$(backup_repositories_file)" && -f "$(backup_credentials anchors)/key" ]] || return 0
   set +e
@@ -14954,15 +15021,17 @@ inputs_doctor() { inputs_services; }
 doctor_refusal_note=""
 
 act_doctor() {
-  local waited=0 output status=0
+  local waited=0 output status=0 gate="$DOCTOR_GATE"
+  # An upgrade ends only with the audit's and the event log's protections as the new release has them.
+  ((!upgrading)) || gate+=",audit.capture,events.log"
   # The worker writes its first checkpoint shortly after it starts; Doctor's audit checks read it.
   while [[ ! -f "$state_directory/audit/checkpoints.json" ]] && ((waited < 120)); do
     without_lock sleep 5
     waited=$((waited + 5))
   done
-  output="$(compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require "$DOCTOR_GATE" 2>&1)" || status=$?
+  output="$(compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require "$gate" 2>&1)" || status=$?
   printf '%s\n' "$output" | sed 's/^/    /'
-  ((status == 0)) || die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE})${doctor_refusal_note}."
+  ((status == 0)) || die "Doctor did not pass the checks an installation needs (${gate})${doctor_refusal_note}."
 }
 
 verify_doctor() { return 0; }
@@ -15107,6 +15176,16 @@ command_install() {
   set_installation_id "$(installation_id)"
   refuse_restored_instance install
   refuse_fenced_instance
+  refuse_upgrading_instance
+  install_run
+  install_finish
+}
+
+# install_run: an install run's checks and steps, the instance's lock held and its answers resolved.
+# An upgrade's target installer runs them too (upgrading=1, ADR 0102 §5 steps 6 to 8): its composition
+# is checked against the upgrade's journal instead of the record alone, and the installation is
+# switched to the target's image and record only once every check has passed.
+install_run() {
   preflight
   # The composition is resolved and verified, and compared with the recorded one, before anything is
   # made: a refusal here leaves no directory, volume, network, image or builder behind.
@@ -15117,7 +15196,11 @@ command_install() {
   add_backup_overlay
   refuse_used_hostnames
   verify_composition
-  refuse_unintended_upgrade
+  if ((upgrading)); then
+    upgrade_composition_check
+  else
+    refuse_unintended_upgrade
+  fi
   resolve_modules
   fetch_modules
   refuse_foreign_directories
@@ -15149,8 +15232,10 @@ command_install() {
     write_network "${claimed_subnets[@]}"
     restore_leave_isolation
   fi
+  ((!upgrading)) || upgrade_switch
   step_number=0
-  local step first_install=0 storage_summary
+  local step storage_summary
+  first_install=0
   [[ -n "$(step_recorded_inputs doctor 2>/dev/null || true)" ]] || first_install=1
   for step in "${STEPS[@]}"; do
     case "$step" in
@@ -15217,6 +15302,11 @@ command_install() {
     esac
   done
   current_step=""
+}
+
+# install_finish: what an install run does once its steps are done, and what it says.
+first_install=0
+install_finish() {
   restore_taken_over
   write_saved_answers
   if ((first_install)) && [[ ! -f "$state_directory/history" ]]; then
@@ -15280,6 +15370,7 @@ command_status() {
   fenced) say "Fenced:        since $(recorded_fence at): nothing of it runs, ticks or holds the backup share here; only a restore brings it back" ;;
   fencing) say "Fenced:        INTERRUPTED at $(recorded_fence at): run ekklesia-install fence again to finish it" ;;
   esac
+  ! upgrade_under_way || say "Upgrade:       UNDER WAY, $(upgrade_status_words)"
   say "Breach check:  $(recorded_first_use password-breach-check || true) (change it with: ekklesia-install configure --password-breach-check <value>)"
   say "Compose:       docker compose ${compose_args[*]}"
   [[ "$(recorded_network proxy)" != tunnel ]] || say "Tunnel:        $(tunnel_status_words)"
@@ -15517,6 +15608,12 @@ command_discard() {
   # The lock file stays: removing it while holding its lock would let a run that opened it before the
   # removal and one that creates it again afterwards both believe they hold the instance's lock.
   say "Discarded. The image ${image_tag} is kept; remove it with \`docker image rm ${image_tag}\` when nothing uses it."
+  # An upgrade's images, beside it, are kept too.
+  local upgrade_tag
+  for upgrade_tag in "$(upgrade_image_tag)" "$(previous_image_tag)"; do
+    ! docker image inspect "$upgrade_tag" >/dev/null 2>&1 ||
+      say "So is ${upgrade_tag}, an upgrade's: remove it with \`docker image rm ${upgrade_tag}\` when nothing uses it."
+  done
   ((discarded_tunnel == 0)) || say_cloudflare_untouched
 }
 
@@ -15805,16 +15902,16 @@ refuse_confirmation() {
   die "$1; nothing was recorded."
 }
 
-# --- Upgrade (ADR 0102 §5, slice S9-1) -----------------------------------------------------------
-# An upgrade moves an installation from its recorded release to a newer one. It is run by the
+# --- Upgrade (ADR 0102 §5, slices S9-1 and S9-2) -------------------------------------------------
+# An upgrade moves an installation from its recorded release to a newer one. It is begun by the
 # installer of the release installed, never the target's: that installer's kept verifier checks the
-# target before any of the target's code runs (ADR 0108 §18). This slice plans one (`upgrade --plan`):
-# it checks that the installation can be upgraded, the installed release's Doctor first; finds the
-# target, the newest release or the one --to names; verifies it; clones its tag where nothing runs it,
-# removed when the run ends (step 1); builds its image beside the running one, kept for the upgrade
-# (step 2); checks every installed module and the database's migration plan with it (step 3); and says,
-# in plain words, what the upgrade will do. It changes nothing of the installation. The upgrade itself
-# is a later slice's.
+# target before any of the target's code runs (ADR 0108 §18). Every upgrade is planned first, changing
+# nothing of the installation: it checks that the installation can be upgraded, the installed release's
+# Doctor first; finds the target, the newest release or the one --to names; verifies it; clones its tag
+# where nothing runs it (step 1); builds its image beside the running one, kept for the upgrade (step
+# 2); checks every installed module and the database's migration plan with it (step 3); and says, in
+# plain words, what the upgrade will do. `upgrade --plan` stops there; `upgrade` goes on once the
+# operator confirms it (S9-2, below: "The upgrade itself").
 #
 # Every finished install run keeps what it was given, for the upgrade: <ETC_ROOT>/<instance>/answers
 # (an answers file, root's and mode 600, without the answers that hold for one run), and the installer
@@ -16087,11 +16184,12 @@ upgrade_checks() {
   output="$(EKKLESIA_IMAGE="$(upgrade_image_tag)" compose run --rm --no-deps -T migrations 2>&1)" || status=$?
   if ((status == 0)) && counts="$(printf '%s\n' "$output" | plan_counts)"; then
     read -r pending blocked <<<"$counts"
+    upgrade_migrations="$(printf '%s\n' "$output" | upgrade_migrations_of)"
     shown="$(printf '%s\n' "$output" | awk '/^Migration plan \(|^- \[(pending|approval-blocked)\] / { print "      " $0 }')"
     if ((blocked > 0)); then
       upgrade_check_blocked+=("Release ${release_version}'s migration plan has ${blocked} migration(s) that need approval, which an upgrade never gives:"$'\n'"${shown}")
     elif ((pending > 0)); then
-      upgrade_checked+=("Release ${release_version}'s migration plan for the database: ${pending} migration(s) to apply, once you confirm them during the upgrade:"$'\n'"${shown}")
+      upgrade_checked+=("Release ${release_version}'s migration plan for the database: ${pending} migration(s) to apply, which you confirm with the upgrade:"$'\n'"${shown}")
     else
       upgrade_checked+=("Release ${release_version}'s migration plan for the database: nothing to apply.")
     fi
@@ -16106,6 +16204,45 @@ upgrade_checks() {
     upgrade_check_blocked+=("A backup repository is missing, does not open with this host's key, or is not the one this installation recorded, so the upgrade could not take its restore point: ekklesia-install status shows each repository, and deploy/README.md (The backup service) says what to do.")
   else
     upgrade_checked+=("The backup service runs, and both backup repositories open with this host's keys, as the ones this installation recorded.")
+  fi
+  upgrade_backup_room
+}
+
+# size_words <KiB>: a size in plain words, in GiB to a tenth from 1 GiB on, in MiB below that.
+size_words() {
+  KIB="$1" awk 'BEGIN {
+    kib = ENVIRON["KIB"] + 0
+    if (kib >= 1048576) printf "%.1f GiB", kib / 1048576; else printf "%d MiB", int((kib + 1023) / 1024)
+  }'
+}
+
+# upgrade_backup_room: room on this host for the restore point (ADR 0102 §5 step 3). A backup run
+# copies the objects, module storage and the configuration into its staging directory, under
+# <STATE_ROOT>/<instance>, before restic reads them (the database's dump is streamed, and needs no room
+# there): that much must be free there now, with 1 GiB to spare. Object storage's volume is measured
+# through a container, read-only and without a network, wherever the daemon keeps it; what it holds on
+# disk is at least what a run exports from it. The backup share's own room is the operator's
+# protection (ADR 0103 §1), never probed: a restore point it has no room for fails, and the upgrade
+# stops before it changes anything.
+upgrade_backup_room() {
+  local image objects held free need spare=1048576
+  if ! image="$(pinned_postgres_image)" ||
+    ! objects="$(docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH \
+      --security-opt no-new-privileges \
+      --mount "type=volume,source=${project}_object-storage-data,target=/volume,readonly,volume-nocopy" \
+      --entrypoint du "$image" -sk /volume 2>/dev/null | awk 'NR == 1 { print $1 }')" ||
+    [[ ! "$objects" =~ ^[0-9]+$ ]] ||
+    ! held="$(du -sk -- "$state_directory/modules" "$etc_directory" 2>/dev/null | awk '{ kib += $1 } END { print kib + 0 }')" ||
+    ! free="$(df -Pk -- "$state_directory" 2>/dev/null | awk 'NR == 2 { print $4 }')" ||
+    [[ ! "$free" =~ ^[0-9]+$ ]]; then
+    upgrade_check_blocked+=("How much room the restore point needs under ${state_directory}, or has there, could not be measured (object storage's volume, module storage and the configuration, against what is free there), so whether it fits is not known. Check that the Docker daemon runs and that ${state_directory} can be read, then plan again.")
+    return 0
+  fi
+  need=$((objects + held))
+  if ((free >= need + spare)); then
+    upgrade_checked+=("This host has room for the restore point: $(size_words "$free") free under ${state_directory}, where a backup run first copies the objects, module storage and the configuration ($(size_words "$need"), with 1 GiB to spare). The backup share's own room is yours to keep (its capacity protection): a restore point it has no room for stops the upgrade before it changes anything.")
+  else
+    upgrade_check_blocked+=("This host has $(size_words "$free") free under ${state_directory}, and a backup run first copies the objects, module storage and the configuration there: $(size_words "$need"), with 1 GiB to spare. Free $(size_words $((need + spare - free))) there, then plan again.")
   fi
 }
 
@@ -16135,8 +16272,9 @@ upgrade_plan_report() {
   say "  2. It stops the Dashboard and its API, and takes a restore point: a backup of everything,"
   say "     checked. From here until step 3 ends, the Dashboard is unavailable, and displays show"
   say "     their offline state."
-  say "  3. It starts release ${release_version}, applies its database migrations once you confirm"
-  say "     them, and checks the installation with Doctor."
+  say "  3. It starts release ${release_version}, applies its database migrations (which you confirm with"
+  say "     the upgrade), and checks the installation with Doctor. From then on, the installation's"
+  say "     installer is the one checked out in step 1."
   say "If a step fails, the upgrade stops, and says what to run next: the upgrade again, to go on, or"
   say "a rollback, to return to release ${installed_version}. Until release ${release_version} first changes"
   say "the database, a rollback only starts release ${installed_version} again. After that, it restores"
@@ -16145,12 +16283,21 @@ upgrade_plan_report() {
   say ""
   if ((${#upgrade_blocked[@]} + ${#upgrade_check_blocked[@]} > 0)); then
     say "Not ready to upgrade: do what is marked ✗ above first, then plan again."
+    say "Nothing of the installation was changed; release ${release_version}'s image is kept, as $(upgrade_image_tag)."
+  elif ((upgrade_plan)); then
+    say "Ready to upgrade. To upgrade, once you have read this plan:"
+    say "  $(upgrade_command_words)"
+    say "Nothing of the installation was changed; release ${release_version}'s image is kept, as $(upgrade_image_tag), for the upgrade."
   else
     say "Ready to upgrade."
   fi
-  say "This release of the installer plans an upgrade only; the upgrade itself comes with a later one"
-  say "(ADR 0102 §5). Nothing of the installation was changed; release ${release_version}'s image is kept,"
-  say "as $(upgrade_image_tag), for the upgrade."
+}
+
+# upgrade_command_words: this run's upgrade, without --plan, as it was given.
+upgrade_command_words() {
+  printf 'sudo %s/ekklesia-install upgrade --instance %s' "$self_directory" "$instance"
+  [[ -z "$upgrade_to" ]] || printf ' --to %s' "$upgrade_to"
+  [[ -z "$upgrade_answers_file" ]] || printf ' --answers %s' "$upgrade_answers_file"
 }
 
 command_upgrade() {
@@ -16169,6 +16316,13 @@ command_upgrade() {
   [[ "$installed_kind" == release ]] ||
     die "instance ${instance} is a development installation: upgrading one, to a newer commit of its repository, comes with a later slice of ADR 0102 §5. Nothing was changed."
   composition_kind=release
+  # An upgrade under way goes on, wherever it stopped; only one whose restore point was interrupted
+  # starts over, here, with its plan.
+  if upgrade_under_way; then
+    ((upgrade_plan == 0)) ||
+      die "instance ${instance} is being upgraded, from release $(recorded_upgrade from) to release $(recorded_upgrade to): a plan is made only before an upgrade begins. Run the upgrade again to go on: $(upgrade_next_command). Nothing was changed."
+    upgrade_resume
+  fi
   installed_version="$(recorded_composition version)"
   installed_revision="$(recorded_composition revision)"
   [[ "$installed_revision" =~ ^[0-9a-f]{40}$ ]] && valid_answer RELEASE "$installed_version" >/dev/null ||
@@ -16197,6 +16351,7 @@ command_upgrade() {
   if [[ -n "$upgrade_to" ]]; then
     release_version="$upgrade_to"
     how="as --to names"
+    ((!upgrade_begun_again)) || how="the release the interrupted upgrade went to"
   else
     release_version="$(newest_release "$installed_version")"
     if [[ -z "$release_version" ]]; then
@@ -16220,6 +16375,431 @@ command_upgrade() {
   upgrade_checks
   upgrade_plan_report "$how"
   ((${#upgrade_blocked[@]} + ${#upgrade_check_blocked[@]} == 0)) || exit 1
+  ((upgrade_plan == 0)) || return 0
+  upgrade_confirm
+  upgrade_begin
+}
+
+# --- The upgrade itself (ADR 0102 §5 steps 4 to 8, slice S9-2) ------------------------------------
+# Once the plan is ready and the operator confirms it (the instance's name, typed at a terminal or
+# given with --confirm), the installed release's installer:
+#   - writes the upgrade's journal, <STATE_ROOT>/<instance>/upgrade, before it changes anything. From
+#     then until the upgrade ends, every other command that would start or change the instance
+#     refuses (refuse_upgrading_instance), and status says where the upgrade stands;
+#   - keeps the target's verified checkout as <STATE_ROOT>/<instance>/releases/<version>, root's: it
+#     goes on with the upgrade, and is the installation's installer from then on;
+#   - takes the restore point (steps 4 and 5): a quiesced backup of kind `upgrade`, every writer
+#     stopped, complete and checked. One that fails starts the writers again and ends the upgrade, the
+#     journal removed and nothing changed. One that succeeds leaves the writers stopped;
+#   - hands the upgrade over to the target's installer, run in its own place (upgrade_exec).
+# The target's installer goes on with an install run of the target's composition (steps 6 to 8), with
+# the answers the upgrade began with. Only once that run's checks have passed does it change anything:
+# it keeps the installed release's image as <image>-previous and puts the target's (the plan built it
+# as <image>-upgrade) in its place, and records the target's composition (upgrade_switch). The journal
+# marks the first step that can write to PostgreSQL before it runs (UPGRADE_DATABASE_STEPS: cluster
+# isolation, when it runs again, or else provisioning): that is where a rollback stops being a restart
+# of the installed release. Migrations are applied only if they are exactly the
+# ones shown when the upgrade was confirmed, and Doctor must pass with the audit's and the event log's
+# protections. Then the upgrade is recorded in the instance's history, its answers and installer
+# kept, and the previous image, what only the upgrade needed and, last, the journal removed.
+# Interrupted anywhere, `upgrade` again goes on: while the restore point was being taken, it starts the
+# writers again and begins again, with its plan and the operator's confirmation; from the hand-over on,
+# it hands over again (verifying and cloning the target again if its kept checkout is gone or
+# changed), and the target's install run redoes only what is not done.
+
+upgrading=0
+# The install steps that can write to PostgreSQL, in the order they run: the first of them that an
+# upgrade's install run runs is its rollback boundary. Cluster isolation revokes connections on the
+# live cluster; provisioning changes roles and grants; the services' start lets the target's API and
+# audit worker write; the others write by their nature.
+readonly UPGRADE_DATABASE_STEPS=(cluster-isolation provision migrations superuser-password services owner)
+upgrade_migrations="0 none"
+upgrade_begun_again=0
+
+upgrade_journal_file() { printf '%s/upgrade' "$state_directory"; }
+recorded_upgrade() { marker_get "$(upgrade_journal_file)" "$1"; }
+upgrade_under_way() { [[ -e "$(upgrade_journal_file)" || -L "$(upgrade_journal_file)" ]]; }
+# The answers file given to the upgrade, kept for it: every run that goes on with it uses the same.
+upgrade_answers_copy() { printf '%s/upgrade.answers' "$state_directory"; }
+kept_release_directory() { printf '%s/releases/%s' "$state_directory" "$1"; }
+previous_image_tag() { printf '%s-previous' "$image_tag"; }
+
+# upgrade_journal_set <key> <value> [<key> <value>...]: those fields written in place of the old ones
+# (or added), in one write.
+upgrade_journal_set() {
+  local file content
+  file="$(upgrade_journal_file)"
+  content="$(cat -- "$file")"
+  while (($# >= 2)); do
+    content="$(printf '%s\n' "$content" | KEY="$1" VALUE="$2" awk -F= '
+      $1 == ENVIRON["KEY"] { if (!done) print ENVIRON["KEY"] "=" ENVIRON["VALUE"]; done = 1; next }
+      { print } END { if (!done) print ENVIRON["KEY"] "=" ENVIRON["VALUE"] }')"
+    shift 2
+  done
+  printf '%s\n' "$content" | write_file "$file" 600 root:root
+}
+
+# upgrade_next_command: the command that goes on with the upgrade under way: the installed release's
+# installer, as the last install run recorded it, which hands over to the target's when that is next.
+upgrade_next_command() {
+  local installer
+  installer="$(marker_get "$(installed_with_file)" installer)"
+  printf 'sudo %s upgrade --instance %s' "${installer:-<the installed release\'s deploy/ekklesia-install>}" "$instance"
+  [[ "$etc_root" == /etc/ekklesia && "$state_root" == /var/lib/ekklesia ]] || printf ' --answers %s' "$(saved_answers_file)"
+}
+
+# refuse_upgrading_instance: nothing but the upgrade itself (and fence, and discard) starts or changes
+# an instance being upgraded.
+refuse_upgrading_instance() {
+  upgrade_under_way || return 0
+  die "instance ${instance} is being upgraded, from release $(recorded_upgrade from) to release $(recorded_upgrade to), and nothing else starts or changes it until the upgrade ends: this command was refused, and nothing was changed. Run the upgrade again to go on: $(upgrade_next_command)."
+}
+
+# upgrade_status_words: where the upgrade under way stands, for status.
+upgrade_status_words() {
+  local to
+  to="$(recorded_upgrade to)"
+  printf 'from release %s to release %s, begun %s; ' "$(recorded_upgrade from)" "$to" "$(recorded_upgrade started)"
+  case "$(recorded_upgrade step)" in
+  restore-point) printf 'it was taking its restore point, and may have the Dashboard and its API stopped' ;;
+  install) printf 'release %s'"'"'s installer is starting it, from restore point run %s; the database is not changed yet' "$to" "$(recorded_upgrade run)" ;;
+  database) printf 'release %s'"'"'s installer is changing the database, from restore point run %s' "$to" "$(recorded_upgrade run)" ;;
+  *) printf 'its journal (%s) is damaged' "$(upgrade_journal_file)" ;;
+  esac
+  printf '. To go on: %s' "$(upgrade_next_command)"
+}
+
+# upgrade_migrations_of: from a migration plan, `<count> <digest>` of the migrations it would apply,
+# as it names them.
+upgrade_migrations_of() {
+  local pending count=0
+  pending="$(awk '/^- \[pending\] / { print }')"
+  [[ -z "$pending" ]] || count="$(printf '%s\n' "$pending" | wc -l)"
+  if ((count == 0)); then
+    printf '0 none'
+  else
+    printf '%s %s' "$count" "$(printf '%s\n' "$pending" | digest_of)"
+  fi
+}
+
+# upgrade_confirm: the operator's confirmation of the plan just shown: the instance's name, typed at a
+# terminal or given with --confirm. It covers the migrations the plan showed, and only those.
+upgrade_confirm() {
+  local typed="${confirm_name:-}" count="${upgrade_migrations%% *}" applying=""
+  if ((count > 0)); then
+    [[ "${answers[CONFIRM_MIGRATIONS]-}" != no ]] ||
+      die "CONFIRM_MIGRATIONS is no, and release ${release_version} runs only once its ${count} migration(s) are applied; nothing was changed."
+    applying=", and applies release ${release_version}'s ${count} migration(s) shown above"
+  fi
+  say ""
+  say "The upgrade stops the Dashboard and its API until it ends${applying}."
+  if [[ -z "$typed" ]]; then
+    [[ -t "$operator_input" ]] ||
+      die "upgrading needs your confirmation, once you have read the plan above: run it at a terminal, or give --confirm ${instance}. Nothing was changed."
+    read -r -u "$operator_input" -p "To upgrade instance ${instance} to release ${release_version}, type the instance's name: " typed
+  fi
+  [[ "$typed" == "$instance" ]] || die "the name typed does not match; nothing was changed."
+}
+
+# kept_release_intact <directory> <commit>: a checkout of exactly that commit, with nothing changed.
+# Git must say so: a status it cannot read (a damaged index, say) is never taken for a clean one.
+kept_release_intact() {
+  local head changes
+  [[ -d "$1" && ! -L "$1" && -f "$1/deploy/ekklesia-install" ]] || return 1
+  head="$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$1" -C "$1" \
+    rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || return 1
+  [[ "$head" == "$2" ]] || return 1
+  changes="$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$1" -C "$1" \
+    status --porcelain --untracked-files=all 2>/dev/null)" || return 1
+  [[ -z "$changes" ]]
+}
+
+# upgrade_keep_target: the verified clone ($release_work/target) kept as the release's checkout, in
+# place of whatever an earlier attempt left there, under the state directory's releases, root's alone.
+upgrade_keep_target() {
+  local kept incoming leftover
+  kept="$(kept_release_directory "$release_version")"
+  incoming="${state_directory}/releases/.${release_version}.incoming"
+  ensure_directory 700 root:root "$state_directory/releases"
+  for leftover in "$incoming" "$kept"; do
+    if [[ -e "$leftover" || -L "$leftover" ]]; then rm -rf -- "$leftover"; fi
+  done
+  mv -T -- "$release_work/target" "$incoming"
+  mv -T -- "$incoming" "$kept"
+  sync -- "$state_directory/releases"
+  kept_release_intact "$kept" "$source_revision" ||
+    die "release ${release_version}'s checkout could not be kept, as ${kept}."
+}
+
+# upgrade_begin: the upgrade, once confirmed, from its journal to the hand-over (ADR 0102 §5 steps 4
+# and 5).
+upgrade_begin() {
+  local reason next
+  {
+    printf 'from=%s\nfrom-revision=%s\nfrom-manifest-sha256=%s\nfrom-installed-as-prerelease=%s\n' \
+      "$installed_version" "$installed_revision" "$(recorded_composition manifest-sha256)" \
+      "$(recorded_composition installed-as-prerelease)"
+    printf 'to=%s\nto-revision=%s\nto-prerelease=%s\nmigrations=%s\n' "$release_version" "$source_revision" \
+      "${release_prerelease:-false}" "$upgrade_migrations"
+    printf 'started=%s\nstep=restore-point\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  } | write_file "$(upgrade_journal_file)" 600 root:root
+  [[ -z "$upgrade_answers_file" ]] || write_file "$(upgrade_answers_copy)" 600 root:root <"$upgrade_answers_file"
+  upgrade_keep_target
+  say ""
+  say "==> Upgrading instance ${instance} to release ${release_version}: the restore point. The Dashboard and its API stop now."
+  backup_now upgrade
+  if ((backup_failed)); then
+    reason="$(marker_get "$(backup_status_file)" reason)"
+    next="$(upgrade_next_command)"
+    rm -rf -- "$(kept_release_directory "$release_version")"
+    rm -f -- "$(upgrade_answers_copy)" "$(upgrade_journal_file)"
+    sync -- "$state_directory"
+    ((resume_failed == 0)) ||
+      die "the restore point could not be taken (${reason:-the run stopped before it completed}), so the upgrade stopped before it changed anything, but what it stopped did not start again: ekklesia-install status says what is wrong, and the next backup starts it again. Then run the upgrade again: ${next}."
+    die "the restore point could not be taken (${reason:-the run stopped before it completed}), so the upgrade stopped before it changed anything: release ${installed_version} runs as before. Once that is fixed, run the upgrade again: ${next}."
+  fi
+  upgrade_journal_set run "$(marker_get "$(backup_status_file)" run)" step install
+  fault_point upgrade restore-point
+  upgrade_hand_off
+}
+
+# upgrade_resume: `upgrade` with an upgrade under way. The journal says how far it got, and this
+# installer's commit whose installer this is: the installed release's, which goes on with the restore
+# point and hands over, or the target's, which goes on from there. Returns only when an interrupted
+# restore point has been undone, for the upgrade to begin again.
+upgrade_resume() {
+  local step from to from_revision to_revision
+  step="$(recorded_upgrade step)"
+  from="$(recorded_upgrade from)" to="$(recorded_upgrade to)"
+  from_revision="$(recorded_upgrade from-revision)" to_revision="$(recorded_upgrade to-revision)"
+  [[ "$step" =~ ^(restore-point|install|database)$ && "$from_revision" =~ ^[0-9a-f]{40}$ &&
+    "$to_revision" =~ ^[0-9a-f]{40}$ && "$from_revision" != "$to_revision" ]] &&
+    valid_answer RELEASE "$from" >/dev/null && valid_answer RELEASE "$to" >/dev/null &&
+    [[ "$step" == restore-point || "$(recorded_upgrade run)" =~ $RESTORE_RUN_PATTERN ]] ||
+    die "instance ${instance}'s upgrade journal ($(upgrade_journal_file)) is damaged, so where its upgrade stands is not known; nothing was changed."
+  [[ -z "$upgrade_to" || "$upgrade_to" == "$to" ]] ||
+    die "instance ${instance} is being upgraded to release ${to}: --to may name only that release. Nothing was changed."
+  source_revision="$(installer_revision)" || exit 1
+  if [[ "$source_revision" == "$to_revision" ]]; then
+    [[ "$step" != restore-point ]] ||
+      die "the upgrade of instance ${instance} to release ${to} stopped while it took its restore point, and release ${from}'s installer goes on from there: $(upgrade_next_command). Nothing was changed."
+    upgrade_target_run
+    exit 0
+  fi
+  [[ "$source_revision" == "$from_revision" ]] ||
+    die "this installer is commit ${source_revision}, and instance ${instance} is being upgraded from release ${from} (commit ${from_revision}) to release ${to} (commit ${to_revision}): only their installers go on with it. Run: $(upgrade_next_command). Nothing was changed."
+  if [[ "$step" != restore-point ]]; then
+    upgrade_hand_off
+  fi
+  # The restore point did not end: what it stopped runs again, and the upgrade begins again.
+  note "the upgrade to release ${to} stopped while it took its restore point; starting what it stopped again, then planning it again."
+  resume_interrupted
+  ((resume_failed == 0)) ||
+    die "what the interrupted restore point stopped did not start again; nothing else was done. ekklesia-install status says what is wrong."
+  rm -rf -- "$(kept_release_directory "$to")"
+  rm -f -- "$(upgrade_answers_copy)" "$(upgrade_journal_file)"
+  sync -- "$state_directory"
+  if [[ -z "$upgrade_to" ]]; then
+    upgrade_to="$to"
+    upgrade_begun_again=1
+  fi
+}
+
+# upgrade_resume_answers: the answers an upgrade goes on with, the same in every run of it: those it
+# began with (the answers file it was given, kept, over the saved ones), whatever this run was given
+# but the instance's name and roots; and the target's release, and the consent to it if it is a
+# prerelease.
+upgrade_resume_answers() {
+  local key
+  local -A kept=()
+  for key in "${!answers[@]}"; do
+    case "$key" in INSTANCE | ETC_ROOT | STATE_ROOT) ;; *) unset 'answers[$key]' ;; esac
+  done
+  upgrade_answers_file=""
+  if [[ -f "$(upgrade_answers_copy)" ]]; then
+    load_answers "$(upgrade_answers_copy)" kept
+    for key in "${!kept[@]}"; do
+      case "$key" in INSTANCE | ETC_ROOT | STATE_ROOT) ;; *) answers["$key"]="${kept[$key]}" ;; esac
+    done
+    upgrade_answers_file="$(upgrade_answers_copy)"
+  fi
+  load_saved_answers
+  answers[RELEASE]="$(recorded_upgrade to)"
+  [[ "$(recorded_upgrade to-prerelease)" != true ]] || answers[PRERELEASE]=yes
+}
+
+# upgrade_hand_off: from the restore point on, the target's installer goes on with the upgrade. Its
+# kept checkout must be exactly its commit: one that is gone or changed is verified and cloned again
+# first, with the installed release's verifier, and must still be that commit.
+upgrade_hand_off() {
+  local to to_revision kept
+  to="$(recorded_upgrade to)" to_revision="$(recorded_upgrade to-revision)"
+  kept="$(kept_release_directory "$to")"
+  if ! kept_release_intact "$kept" "$to_revision"; then
+    say "Release ${to}'s checkout, kept for the upgrade (${kept}), is gone or changed: verifying it and cloning it again."
+    upgrade_resume_answers
+    installed_version="$(recorded_upgrade from)"
+    upgrade_to="$to"
+    upgrade_release_answers
+    release_version="$to"
+    verify_target=1
+    source_revision=""
+    verify_release_on_github
+    [[ "$source_revision" == "$to_revision" ]] ||
+      die "GitHub's release ${to} now names commit ${source_revision}, not ${to_revision}, the commit this upgrade verified and began with; nothing more was changed. ekklesia-install status says where the upgrade stands."
+    ensure_release_work
+    clone_verified_release "$release_work/target"
+    upgrade_keep_target
+  fi
+  upgrade_exec "$kept"
+}
+
+# upgrade_exec <checkout>: the target's installer, run in this one's place, for the instance and with
+# the upgrade's answers file when it was given one. This run's files are removed, and the instance's
+# lock let go, first: the target's installer takes it again.
+upgrade_exec() {
+  local -a options=(--instance "$instance")
+  [[ ! -f "$(upgrade_answers_copy)" ]] || options+=(--answers "$(upgrade_answers_copy)")
+  say "==> Release $(recorded_upgrade to)'s installer goes on with the upgrade: ${1}/deploy/ekklesia-install"
+  remove_run_files
+  release_work=""
+  if [[ -n "$lock_fd" ]]; then
+    exec {lock_fd}>&-
+    lock_fd=""
+  fi
+  exec <&"$operator_input" {operator_input}<&-
+  exec bash "${1}/deploy/ekklesia-install" upgrade "${options[@]}"
+}
+
+# upgrade_target_run: this installer is the target's (ADR 0102 §5 steps 6 to 8): an install run of its
+# own composition, with the upgrade's answers, then the upgrade's end.
+upgrade_target_run() {
+  local key
+  upgrading=1
+  trap remove_run_files EXIT
+  upgrade_resume_answers
+  # What the upgrade began with is what its install run keeps, as an install run keeps what it is given.
+  for key in "${!answers[@]}"; do given_answers["$key"]=1; done
+  composition_kind=release
+  answers[COMPOSITION]=release
+  say "Instance ${instance}: release $(recorded_upgrade to)'s installer goes on with its upgrade from release $(recorded_upgrade from)."
+  resolve_install_answers
+  install_run
+  if ((owner_pending || backup_recovery_pending)); then
+    die "release $(recorded_upgrade to) runs, but its install run left a step that needs a terminal pending ($( ((owner_pending)) && printf 'the initial owner' || printf "the backups' recovery keys")), so the upgrade has not ended: run it again at a terminal: $(upgrade_next_command)."
+  fi
+  upgrade_finish
+}
+
+# upgrade_stopped_note: after a refusal or a failure of the target's install run.
+upgrade_stopped_note() {
+  printf 'ekklesia-install: the upgrade of instance %s to release %s has not ended (ekklesia-install status says where it stands). Once what is said above is put right, run it again to go on: %s\n' \
+    "$instance" "$(recorded_upgrade to)" "$(upgrade_next_command)" >&2
+}
+
+# upgrade_composition_check: in place of refuse_unintended_upgrade, for the target's install run: the
+# run's composition is the journal's target, and the recorded one is the installed release's, as the
+# journal names it, or (switched already) the target's.
+upgrade_composition_check() {
+  local recorded
+  [[ "$release_version $source_revision" == "$(recorded_upgrade to) $(recorded_upgrade to-revision)" ]] ||
+    die "this run's composition, release ${release_version} (commit ${source_revision}), is not the one the upgrade under way goes to; nothing more was changed."
+  recorded="$(recorded_composition kind) $(recorded_composition version) $(recorded_composition revision)"
+  [[ "$recorded" == "release $(recorded_upgrade from) $(recorded_upgrade from-revision)" ||
+    "$recorded $(recorded_composition manifest-sha256)" == "release ${release_version} ${source_revision} ${release_manifest_sha256}" ]] ||
+    die "instance ${instance}'s composition record names ${recorded#release }, neither the release it is upgraded from nor release ${release_version}, the one it is upgraded to; nothing more was changed. ekklesia-install status says where the upgrade stands."
+}
+
+# image_is <tag> <version> <commit>: the image under <tag> is this installation's, of that release.
+image_is() {
+  local labels
+  labels="$(docker image inspect --format "{{index .Config.Labels \"${ID_LABEL}\"}} {{index .Config.Labels \"org.ekklesia.build\"}} {{index .Config.Labels \"org.opencontainers.image.version\"}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}" \
+    "$1" 2>/dev/null)" || return 1
+  [[ "$labels" == "${install_id} release ${2} ${3}" ]]
+}
+
+image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null; }
+
+# upgrade_switch: the target's install run, once its checks have passed, before its first step: the
+# installed release's image kept as <image>-previous, the target's (built by the plan as
+# <image>-upgrade) in its place, and the target's composition recorded; then the -upgrade tag alone is
+# removed. What it needs is checked before anything is changed, and each part is done only if it is
+# not yet, so a run that goes on finishes a switch that was interrupted.
+upgrade_switch() {
+  local from from_revision to_tag current switched=0
+  from="$(recorded_upgrade from)" from_revision="$(recorded_upgrade from-revision)"
+  to_tag="$(upgrade_image_tag)"
+  if [[ "$(recorded_composition revision)" != "$source_revision" ]]; then
+    if image_is "$image_tag" "$release_version" "$source_revision"; then
+      switched=1
+      image_is "$(previous_image_tag)" "$from" "$from_revision" ||
+        die "release ${from}'s image is not kept as $(previous_image_tag), so it could not be started again; nothing more was changed. ekklesia-install status says where the upgrade stands."
+    elif image_is "$image_tag" "$from" "$from_revision"; then
+      image_is "$to_tag" "$release_version" "$source_revision" ||
+        die "release ${release_version}'s image, which the upgrade's plan built as ${to_tag}, is gone or not that release's; nothing more was changed. ekklesia-install status says where the upgrade stands."
+    else
+      die "the image ${image_tag} is neither release ${from}'s nor release ${release_version}'s; nothing more was changed. ekklesia-install status says where the upgrade stands."
+    fi
+    if ((!switched)); then
+      docker tag "$image_tag" "$(previous_image_tag)" >/dev/null &&
+        image_is "$(previous_image_tag)" "$from" "$from_revision" ||
+        die "release ${from}'s image could not be kept as $(previous_image_tag); nothing more was changed."
+      fault_point upgrade-switch previous
+      docker tag "$to_tag" "$image_tag" >/dev/null ||
+        die "release ${release_version}'s image could not be tagged as ${image_tag}; nothing more was changed."
+      fault_point upgrade-switch tagged
+    fi
+    composition_content | write_file "$(composition_file)" 600 root:root
+    say "    Release ${release_version}'s image is now ${image_tag}; release ${from}'s is kept as $(previous_image_tag) until the upgrade ends."
+  fi
+  current="$(image_id "$to_tag")" || return 0
+  # The tag alone: the same image is the installation's own.
+  [[ "$current" == "$(image_id "$image_tag")" ]] ||
+    die "the image ${to_tag} is not the one ${image_tag} names; it was left as it is. Nothing more was changed."
+  docker image rm "$to_tag" >/dev/null || die "the tag ${to_tag} could not be removed; nothing more was changed."
+}
+
+# upgrade_migrations_confirmed <plan>: the migrations the plan would apply are exactly the ones shown
+# when the upgrade was confirmed.
+upgrade_migrations_confirmed() {
+  local now confirmed
+  now="$(printf '%s\n' "$1" | upgrade_migrations_of)"
+  confirmed="$(recorded_upgrade migrations)"
+  [[ "$now" == "$confirmed" ]] ||
+    die "the migrations release ${release_version} would apply now are not the ones shown when the upgrade was confirmed (${confirmed%% *} then, ${now%% *} now), so none was applied, and the upgrade stops here. ekklesia-install status says where it stands."
+}
+
+# upgrade_finish: the upgrade's end, once the target's install run is done.
+upgrade_finish() {
+  local history="$state_directory/history" from to run kept content=""
+  from="$(recorded_upgrade from)" to="$(recorded_upgrade to)" run="$(recorded_upgrade run)"
+  if ! FROM="$from" TO="$to" RUN="$run" awk '$1 == "upgrade" && $3 == ENVIRON["FROM"] && $4 == ENVIRON["TO"] &&
+    $5 == ENVIRON["RUN"] { found = 1 } END { exit !found }' "$history" 2>/dev/null; then
+    [[ ! -f "$history" ]] || content="$(cat -- "$history")"$'\n'
+    printf '%supgrade %s %s %s %s\n' "$content" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$from" "$to" "$run" |
+      write_file "$history" 600 root:root
+  fi
+  fault_point upgrade history
+  write_saved_answers
+  write_record
+  if docker image inspect "$(previous_image_tag)" >/dev/null 2>&1; then
+    docker image rm "$(previous_image_tag)" >/dev/null 2>&1 ||
+      note "release ${from}'s image could not be removed; once nothing uses it, remove it with: docker image rm $(previous_image_tag)"
+  fi
+  rm -f -- "$(quiesced_file)" "$(upgrade_answers_copy)"
+  for kept in "$state_directory/releases/"* "$state_directory/releases/".*.incoming; do
+    [[ -e "$kept" && "$kept" != "$(kept_release_directory "$to")" ]] || continue
+    rm -rf -- "$kept"
+  done
+  fault_point upgrade finished
+  rm -f -- "$(upgrade_journal_file)"
+  sync -- "$state_directory"
+  say ""
+  say "Instance ${instance} is upgraded to release ${to}: $(composition_description)."
+  say "Its restore point, backup run ${run}, is kept as long as BACKUP_KEEP_UPGRADE_DAYS says."
+  say "Its installer is now release ${to}'s, checked out at $(kept_release_directory "$to"):"
+  say "  sudo $(kept_release_directory "$to")/deploy/ekklesia-install status --instance ${instance}"
+  report_readiness
 }
 
 upgrade_to=""
@@ -16251,6 +16831,7 @@ command_configure() {
     die "instance ${instance} has no installation under ${etc_root} to configure."
   refuse_restored_instance
   refuse_fenced_instance
+  refuse_upgrading_instance
   add_ingress_overlay
   add_backup_overlay
   # The installer's own safeguards, before anything is changed: both directories this installation's,
@@ -16377,7 +16958,8 @@ main() {
       ;;
     --confirm)
       [[ "$command" == discard || "$command" == fence || "$command" == tunnel-remove || "$command" == tunnel-provision ||
-        "$command" == ca-rotate || "$proxy_client_action" == revoke || "$proxy_client_action" == confirm ]] && [[ $# -ge 2 ]] || usage
+        "$command" == ca-rotate || "$command" == upgrade || "$proxy_client_action" == revoke ||
+        "$proxy_client_action" == confirm ]] && [[ $# -ge 2 ]] || usage
       confirm_name="$2"
       rotate_confirm="$2"
       shift
@@ -16481,10 +17063,8 @@ main() {
     fi
   fi
   if [[ "$command" == upgrade ]]; then
-    if ((!upgrade_plan)); then
-      printf "ekklesia-install: upgrading is not in this release of the installer; it comes with a later slice of ADR 0102 §5. upgrade --plan says what an upgrade would do, and changes nothing.\n" >&2
-      exit 64
-    fi
+    # A plan changes nothing, so there is nothing to confirm.
+    ((upgrade_plan == 0)) || [[ -z "$confirm_name" ]] || usage
     [[ -z "$upgrade_to" ]] || valid_answer RELEASE "$upgrade_to" >/dev/null ||
       die "--to must name a release version, such as 0.3.0 or 0.3.0-rc.1."
     upgrade_answers_file="$answers_file"
