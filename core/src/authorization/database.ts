@@ -1,5 +1,6 @@
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool, type PoolConfig } from "pg";
+import { guardPostgresPoolErrors } from "../database/pool.js";
 import {
   type DatabaseTransportPolicy,
   databaseTlsConnectionOptions,
@@ -107,10 +108,8 @@ export function createAuthorizationDrizzleDatabase(
   };
 
   const pool = new Pool(poolConfig);
-  // Same rationale as core/src/identity/database.ts: pg's own documentation requires an error
-  // listener on the pool, or a server-initiated termination of an idle client becomes an
-  // unhandled Node.js error and can crash the process.
-  pool.on("error", () => undefined);
+  // A connection the server ends, idle or inside a transaction, must not crash the process (#229).
+  guardPostgresPoolErrors(pool);
   const db = drizzle(pool, { schema: authorizationSchema });
 
   return Object.freeze({

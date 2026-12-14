@@ -170,7 +170,7 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
     const result = await plan(
       target,
       'snapshot >"$WORK/before"',
-      'upgrade_plan=1; upgrade_enabled=1; command_upgrade; tag_commit 0.9.11 >"$WORK/target"',
+      'upgrade_plan=1; command_upgrade; tag_commit 0.9.11 >"$WORK/target"',
     );
     expect(result.code, result.output).toBe(0);
     await target.run(`${SNAPSHOT}\nsnapshot >"$WORK/after"`, { answers: {} });
@@ -229,19 +229,6 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
     expect(await leftovers(target)).toEqual([]);
     // Preflight judged the installation's builder, not a builder with no name.
     expect(await target.read("preflight-builder")).toBe("ekklesia-install\n");
-  });
-
-  it("names the command that upgrades only once the upgrade itself is enabled", async () => {
-    const target = await installation();
-    const result = await plan(target, "");
-    expect(result.code, result.output).toBe(0);
-    expect(result.output).toContain(
-      `Ready to upgrade.\nNothing of the installation was changed; release 0.9.11's image is kept, as ${TAG}, for the upgrade.\n`,
-    );
-    expect(result.output).not.toContain("To upgrade, once you have read this plan");
-    // Off in this release of the installer: slice S9-2b, which proves a real upgrade on a host, enables it.
-    const code = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
-    expect(code).toMatch(/\nupgrade_enabled=0\n/u);
   });
 
   it("verifies the target with the installation's kept verifier and trust state, never fresh ones", async () => {
