@@ -62,9 +62,11 @@ import { verifySecurityAuditExport } from "../src/audit/export-verify.js";
 import {
   classifySecurityAuditRestore,
   formatSecurityAuditRestoreCheck,
+  securityAuditAbandonedBranches,
 } from "../src/audit/restore-check.js";
 import {
   classifySecurityAuditGap,
+  type SecurityAuditRecordedRestore,
   securityAuditFindingIsExpectedTruncation,
   securityAuditGapDisagreements,
 } from "../src/audit/restore-classification.js";
@@ -73,6 +75,7 @@ import {
   loadSecurityAuditPublicKey,
   loadSecurityAuditSigningKey,
 } from "../src/audit/signing-key.js";
+import type { SecurityAuditSuspectKeysFile } from "../src/audit/suspect-keys.js";
 import { securityAuditChecks } from "../src/diagnostics/security-audit-checks.js";
 import {
   CLEAN_SECURITY_AUDIT_VERIFICATION,
@@ -211,10 +214,12 @@ function verify(
     trustedKeys?: readonly SecurityAuditTrustedKey[];
     candidateKeys?: readonly Key[];
     fingerprints?: readonly string[];
+    suspectKeys?: SecurityAuditSuspectKeysFile;
   } = {},
 ) {
   const verifier = new SecurityAuditChainVerifier({
     installationId,
+    ...(options.suspectKeys === undefined ? {} : { suspectKeys: options.suspectKeys }),
     checkpoints: options.checkpoints ?? [],
     anchors: options.anchors ?? [],
     trustedKeys: options.trustedKeys ?? [],
@@ -2153,5 +2158,433 @@ describe("a restored database, checked against the anchors kept off the server (
     });
     expect(result.result).toBe("stop");
     expect(result.reasons.join(" ")).toContain("own checkpoints disagree with its chain");
+  });
+});
+
+describe("a later restore check, over history an earlier acknowledged restore abandoned (ADR 0122)", () => {
+  const key = newKey();
+  // The old host: a backup at head 6, then links 7 to 11 and checkpoints at 8 and 10 the restore lost.
+  const old = chain(records(11));
+  // The new host, restored at head 6: its own links 7 to 14 reuse those numbers. The restore's own
+  // records (detected at 7, acknowledged at 8) are among them.
+  const taken = chain([
+    ...records(6),
+    ...Array.from({ length: 8 }, (_, index) =>
+      record(index + 7, { action: "grant.revoke", actor: { kind: "account", id: "new-host" } }),
+    ),
+  ]);
+  const signed = (links: readonly Link[], seq: number) => checkpointAt(links, seq, key);
+  // The anchors repository: the old host's copies at 4, 8 and 10, then the new host's own.
+  const oldCopies = [
+    anchor([signed(old, 4)], "checkpoint-file-copy", [], "anchors/1.json"),
+    anchor([signed(old, 4), signed(old, 8)], "checkpoint-file-copy", [], "anchors/2.json"),
+    anchor(
+      [signed(old, 4), signed(old, 8), signed(old, 10)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/3.json",
+    ),
+  ];
+  const newCopy = anchor(
+    [signed(taken, 4), signed(taken, 12), signed(taken, 14)],
+    "checkpoint-file-copy",
+    [],
+    "anchors/4.json",
+  );
+  // The takeover's gap: head 6, its anchor the old host's newest checkpoint, detected at 7 and
+  // acknowledged at 8.
+  const gap: SecurityAuditRecordedRestore = {
+    detectedSeq: 7,
+    databaseHead: 6,
+    anchorSeq: 10,
+    anchorAt: signed(old, 10).at,
+    anchorLink: signed(old, 10).linkHash.slice(0, 16),
+    acknowledgedSeq: 8,
+  };
+  const sound = { integrityOk: true, legacyNotImported: 0, unusableEvidence: 0 };
+  const check = (
+    anchors: readonly SecurityAuditAnchor[],
+    gaps: readonly SecurityAuditRecordedRestore[] = [gap],
+    links: readonly Link[] = taken,
+  ) => {
+    const report = verify(links, { anchors, trustedKeys: [trusted(key)] });
+    return classifySecurityAuditRestore(report, {
+      ...sound,
+      abandonedBranches: securityAuditAbandonedBranches(anchors, report, gaps, {
+        publicKeys: [trusted(key)],
+      }),
+    });
+  };
+  const disagreement = (result: ReturnType<typeof check>) =>
+    result.reasons.filter((reason) => reason.includes("disagree with the restored database"));
+
+  it("compares the old host's copies of the lost history only through the earlier restore's head", () => {
+    const result = check([...oldCopies, newCopy]);
+    expect(result).toMatchObject({
+      result: "verified",
+      head: "14",
+      verifiedThrough: "14",
+      reasons: [],
+      abandoned: [
+        { label: "anchors/2.json", through: "6" },
+        { label: "anchors/3.json", through: "6" },
+      ],
+    });
+    const text = formatSecurityAuditRestoreCheck(result).join("\n");
+    expect(text).toContain(
+      "anchors/3.json holds history an earlier restore lost and acknowledged: it is compared through sequence 6, that restore's head (ADR 0122).",
+    );
+    expect(text.split("\n").at(-1)).toBe("Restore check: verified");
+    // Without the acknowledged gap, the same evidence stops, as it always did.
+    const without = check([...oldCopies, newCopy], []);
+    expect(without.result).toBe("stop");
+    expect(disagreement(without)).toHaveLength(2);
+    expect(without.abandoned).toEqual([]);
+  });
+
+  it("exempts a lost history that still reaches past the later check's head", () => {
+    // The new host is backed up at head 9, before its history passes the old host's checkpoint at 10.
+    const early = chain(taken.slice(0, 9).map((link) => link.record as Record<string, unknown>));
+    const copy = anchor(
+      [signed(early, 4), signed(early, 8)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/4.json",
+    );
+    const result = check([...oldCopies, copy], [gap], early);
+    expect(result).toMatchObject({
+      result: "unanchored-tail",
+      head: "9",
+      verifiedThrough: "8",
+      truncatedThrough: null,
+      abandoned: [
+        { label: "anchors/2.json", through: "6" },
+        { label: "anchors/3.json", through: "6" },
+      ],
+    });
+    expect(check([...oldCopies, copy], [], early).result).toBe("stop");
+  });
+
+  it("exempts each copy a restore recorded, one record per copy ahead of it, all at its head", () => {
+    // The takeover's check recorded a gap for each copy ahead of head 6: the one ending at 8 (detected
+    // at 7) and the one ending at 10 (detected at 8), each acknowledged in turn.
+    const atEight: SecurityAuditRecordedRestore = {
+      detectedSeq: 7,
+      databaseHead: 6,
+      anchorSeq: 8,
+      anchorAt: signed(old, 8).at,
+      anchorLink: signed(old, 8).linkHash.slice(0, 16),
+      acknowledgedSeq: 9,
+    };
+    const atTen: SecurityAuditRecordedRestore = { ...gap, detectedSeq: 8, acknowledgedSeq: 10 };
+    const result = check([...oldCopies, newCopy], [atEight, atTen]);
+    expect(result).toMatchObject({
+      result: "verified",
+      abandoned: [
+        { label: "anchors/2.json", through: "6" },
+        { label: "anchors/3.json", through: "6" },
+      ],
+    });
+    // Either record alone exempts the copies its own anchor holds.
+    expect(check([...oldCopies, newCopy], [atEight]).abandoned).toEqual([
+      { label: "anchors/2.json", through: "6" },
+    ]);
+  });
+
+  it("exempts nothing when the gap's own anchor is not among the copies read", () => {
+    const result = check(
+      [oldCopies[0], oldCopies[1], newCopy].filter((copy) => copy !== undefined),
+    );
+    expect(result.result).toBe("stop");
+    expect(disagreement(result)).toEqual([
+      expect.stringContaining("anchors/2.json disagree with the restored database"),
+    ]);
+  });
+
+  it("never exempts a copy that reuses the anchor's sequence with another link, or goes past it", () => {
+    const forged = anchor(
+      [signed(old, 4), checkpointAt(taken, 10, key, signed(old, 10).at)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/forged.json",
+    );
+    // Same sequence and time, another link: not the gap's branch. It agrees with the new host, so
+    // what stops is that it is not what the acknowledged anchor holds only if it disagrees: here it
+    // is the new host's own link, so it is compared whole and agrees.
+    expect(check([...oldCopies, newCopy, forged]).result).toBe("verified");
+    const forgedOld = anchor(
+      [signed(old, 4), checkpointAt(old, 9, key, signed(old, 10).at)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/other-branch.json",
+    );
+    const other = check([...oldCopies, newCopy, forgedOld]);
+    expect(other.result).toBe("stop");
+    expect(disagreement(other)).toEqual([
+      expect.stringContaining("anchors/other-branch.json disagree"),
+    ]);
+    const past = anchor(
+      [signed(old, 4), signed(old, 8), signed(old, 10), signed(old, 11)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/past.json",
+    );
+    const beyond = check([...oldCopies, newCopy, past]);
+    expect(beyond.result).toBe("stop");
+    expect(disagreement(beyond)).toEqual([expect.stringContaining("anchors/past.json disagree")]);
+  });
+
+  it("never exempts a copy that mixes the abandoned history with another", () => {
+    const mixed = anchor(
+      [signed(old, 4), signed(old, 8), signed(taken, 12)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/mixed.json",
+    );
+    const result = check([...oldCopies, newCopy, mixed]);
+    expect(result.result).toBe("stop");
+    expect(disagreement(result)).toEqual([expect.stringContaining("anchors/mixed.json disagree")]);
+  });
+
+  it("still stops where a copy in the abandoned branch disagrees at or before the earlier head", () => {
+    const early = anchor(
+      [checkpointAt(old, 5, key, signed(old, 4).at), signed(old, 8), signed(old, 10)].map(
+        (checkpoint, index) =>
+          index === 0 ? { ...signed(taken, 5), linkHash: "00".repeat(32) } : checkpoint,
+      ),
+      "checkpoint-file-copy",
+      [],
+      "anchors/early.json",
+    );
+    const result = check([...oldCopies, newCopy, early]);
+    expect(result.result).toBe("stop");
+    expect(result.reasons.join(" ")).toContain("anchors/early.json");
+  });
+
+  it("exempts nothing that no copy outside the branch attests: the gap's records past every anchor", () => {
+    const unattested = check([...oldCopies, newCopy], [{ ...gap, acknowledgedSeq: 15 }]);
+    expect(unattested.result).toBe("stop");
+    expect(disagreement(unattested)).toHaveLength(2);
+    // The old host's copies alone attest nothing past head 6.
+    const alone = check(oldCopies);
+    expect(alone.result).toBe("stop");
+  });
+
+  it("exempts nothing for a copy whose signatures do not hold under a trusted key", () => {
+    const unsigned = anchor(
+      [signed(old, 4), checkpointAt(old, 8, null), checkpointAt(old, 10, null)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/unsigned.json",
+    );
+    const result = check([...oldCopies, newCopy, unsigned]);
+    expect(result.result).toBe("stop");
+    expect(result.reasons.join(" ")).toContain("anchors/unsigned.json");
+    expect(result.abandoned.map((entry) => entry.label)).not.toContain("anchors/unsigned.json");
+  });
+
+  it("trusts the keys the verification trusted, a copy's own signing keys among them", () => {
+    const own = (copy: SecurityAuditAnchor) => ({
+      ...copy,
+      file: { ...copy.file, signingKeys: [{ keyId: key.keyId, publicKey: key.publicKey }] },
+    });
+    const anchors = [...oldCopies, newCopy].map(own);
+    const report = verify(taken, { anchors });
+    expect(report.trustedKeys.map((entry) => entry.keyId)).toEqual([key.keyId]);
+    const branches = securityAuditAbandonedBranches(anchors, report, [gap]);
+    expect([...branches]).toEqual([
+      [1, 6n],
+      [2, 6n],
+    ]);
+    // A key the verification did not trust is not trusted here, whatever bytes are offered: the new
+    // host's own key attests the gap, the old host's is offered but was never trusted.
+    const fresh = newKey();
+    const renewed = anchor(
+      [
+        checkpointAt(taken, 4, fresh),
+        checkpointAt(taken, 12, fresh),
+        checkpointAt(taken, 14, fresh),
+      ],
+      "checkpoint-file-copy",
+      [],
+      "anchors/4.json",
+    );
+    const untrusted = verify(taken, {
+      anchors: [...oldCopies, renewed],
+      trustedKeys: [trusted(fresh)],
+    });
+    expect(
+      securityAuditAbandonedBranches([...oldCopies, renewed], untrusted, [gap], {
+        publicKeys: [trusted(key), trusted(fresh)],
+      }).size,
+    ).toBe(0);
+    expect(
+      securityAuditAbandonedBranches(
+        [...oldCopies, renewed],
+        verify(taken, {
+          anchors: [...oldCopies, renewed],
+          trustedKeys: [trusted(fresh), trusted(key)],
+        }),
+        [gap],
+        { publicKeys: [trusted(key), trusted(fresh)] },
+      ).size,
+    ).toBe(2);
+  });
+
+  it("exempts nothing for a restore recorded after another whose head is past its own", () => {
+    // The takeover found its gap at head 6 and was acknowledged only as investigated. A record
+    // appended later claims a restore at head 5, named at the old host's copy ending at 8: no restore
+    // could have recorded it, since one at head 5 would have lost the record at 7.
+    const investigated = { ...gap, acknowledgedSeq: null };
+    const claimed: SecurityAuditRecordedRestore = {
+      detectedSeq: 13,
+      databaseHead: 5,
+      anchorSeq: 8,
+      anchorAt: signed(old, 8).at,
+      anchorLink: signed(old, 8).linkHash.slice(0, 16),
+      acknowledgedSeq: 14,
+    };
+    const report = verify(taken, { anchors: [...oldCopies, newCopy], trustedKeys: [trusted(key)] });
+    const branches = (restores: readonly SecurityAuditRecordedRestore[]) =>
+      securityAuditAbandonedBranches([...oldCopies, newCopy], report, restores, {
+        publicKeys: [trusted(key)],
+      });
+    expect([...branches([claimed])]).toEqual([[1, 5n]]);
+    expect(branches([investigated, claimed]).size).toBe(0);
+    // An unacknowledged restore exempts nothing of its own.
+    expect(branches([investigated]).size).toBe(0);
+  });
+
+  it("exempts nothing for a gap whose head is not before its own records", () => {
+    const report = verify(taken, { anchors: [...oldCopies, newCopy], trustedKeys: [trusted(key)] });
+    const branches = (claimed: SecurityAuditRecordedRestore) =>
+      securityAuditAbandonedBranches([...oldCopies, newCopy], report, [claimed], {
+        publicKeys: [trusted(key)],
+      });
+    expect(branches({ ...gap, databaseHead: 7, detectedSeq: 8 }).size).toBe(2);
+    expect(branches({ ...gap, databaseHead: 7 }).size).toBe(0);
+    expect(branches({ ...gap, databaseHead: 8 }).size).toBe(0);
+  });
+
+  it("exempts nothing when the copies that end at the gap's anchor differ after its head", () => {
+    // A copy ending at the old host's anchor, with the new host's checkpoint at 9 before it: it
+    // would make the new host's own copies look like lost history.
+    const spliced = anchor(
+      [signed(old, 4), signed(taken, 9), signed(old, 10)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/spliced.json",
+    );
+    const newer = anchor(
+      [signed(taken, 4), signed(taken, 9)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/9.json",
+    );
+    const result = check([...oldCopies, newCopy, newer, spliced]);
+    expect(result.result).toBe("stop");
+    expect(result.abandoned).toEqual([]);
+    // Alone, without the copy the restore read, it still holds a checkpoint the restored chain has:
+    // lost history never does.
+    const alone = check(
+      [oldCopies[0], oldCopies[1], newCopy, newer, spliced].flatMap((copy) =>
+        copy === undefined ? [] : [copy],
+      ),
+    );
+    expect(alone.result).toBe("stop");
+    expect(alone.abandoned).toEqual([]);
+  });
+
+  it("holds a suspect key's checkpoint only where the suspect-key marker holds it", () => {
+    const fresh = newKey();
+    const renewed = anchor(
+      [
+        checkpointAt(taken, 4, fresh),
+        checkpointAt(taken, 12, fresh),
+        checkpointAt(taken, 14, fresh),
+      ],
+      "checkpoint-file-copy",
+      [],
+      "anchors/4.json",
+    );
+    const anchors = [...oldCopies, renewed];
+    const marker = (held: readonly SecurityAuditCheckpoint[]): SecurityAuditSuspectKeysFile => ({
+      installationId,
+      keys: [
+        {
+          keyId: key.keyId,
+          from: "2026-11-16T10:09:00.000000Z",
+          recordId: "11111111-2222-4333-8444-555555555555",
+          markedAt: "2026-11-16T11:00:00.000000Z",
+          evidence: [],
+          held,
+        },
+      ],
+    });
+    const classify = (suspectKeys: SecurityAuditSuspectKeysFile) => {
+      const trustedKeys = [trusted(key), trusted(fresh)];
+      const report = verify(taken, { anchors, trustedKeys, suspectKeys });
+      return classifySecurityAuditRestore(report, {
+        ...sound,
+        abandonedBranches: securityAuditAbandonedBranches(anchors, report, [gap], {
+          publicKeys: trustedKeys,
+          suspectKeys,
+        }),
+      });
+    };
+    const all = [signed(old, 4), signed(old, 8), signed(old, 10)];
+    expect(classify(marker(all))).toMatchObject({
+      result: "verified",
+      abandoned: [
+        { label: "anchors/2.json", through: "6" },
+        { label: "anchors/3.json", through: "6" },
+      ],
+    });
+    // The marker does not hold the anchor's own checkpoint: nothing is exempt.
+    const without = classify(marker(all.slice(0, 2)));
+    expect(without.result).toBe("stop");
+    expect(without.abandoned).toEqual([]);
+  });
+
+  it("gives each copy to one gap at most, the one whose branch it matches whole", () => {
+    // A second takeover, restored at head 12 of the new host, lost its 14: a later host again.
+    const later = chain([
+      ...taken.slice(0, 12).map((link) => link.record as Record<string, unknown>),
+      ...Array.from({ length: 6 }, (_, index) =>
+        record(index + 13, { action: "grant.create", actor: { kind: "account", id: "later" } }),
+      ),
+    ]);
+    const second = {
+      databaseHead: 12,
+      anchorSeq: 14,
+      anchorAt: signed(taken, 14).at,
+      anchorLink: signed(taken, 14).linkHash.slice(0, 16),
+      detectedSeq: 13,
+      acknowledgedSeq: 14,
+    };
+    const latest = anchor(
+      [signed(later, 4), signed(later, 12), signed(later, 16), signed(later, 18)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/5.json",
+    );
+    const result = check([...oldCopies, newCopy, latest], [second, gap], later);
+    expect(result).toMatchObject({
+      result: "verified",
+      head: "18",
+      abandoned: [
+        { label: "anchors/2.json", through: "6" },
+        { label: "anchors/3.json", through: "6" },
+        { label: "anchors/4.json", through: "12" },
+      ],
+    });
+    // A copy that holds both lost histories past 6 is neither's branch.
+    const both = anchor(
+      [signed(old, 4), signed(old, 8), signed(taken, 14)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/both.json",
+    );
+    expect(check([...oldCopies, newCopy, latest, both], [second, gap], later).result).toBe("stop");
   });
 });
