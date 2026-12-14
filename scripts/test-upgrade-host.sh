@@ -303,18 +303,15 @@ pass "release ${older} is installed from its checkout, verified on the test's Gi
 # --- 3. The plan ------------------------------------------------------------------------------------
 
 step "The plan: release ${newer}, its image built beside the running one, and its migration"
-# Since the install built with it, its own systemd units were reloaded. Said, not judged: on a host
-# whose Docker uses systemd's cgroups, that can leave the builder without its swap limit, which the
-# plan's build then restores, or refuses to build without.
-echo "    Docker's cgroup driver: $(docker info --format '{{.CgroupDriver}}'); the builder's swap limit as the kernel holds it now: $(docker exec "buildx_buildkit_${builder}0" cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || echo unreadable)"
-# DIAGNOSIS (temporary): a container's swap limit, before and after a reload of systemd.
-probe="$(docker run -d --rm "${label[@]}" --memory 64m --memory-swap 64m --entrypoint sleep "$github_image" 300)"
-swap_before="$(docker exec "$probe" cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || echo unreadable)"
+# On a host whose Docker uses systemd's cgroups, a reload of systemd leaves a running container without
+# its swap limit: here, the builder the install started. The install's own units reloaded it already;
+# this reload makes sure of it. The plan's build must then restart the builder, and build within its
+# limits again.
 systemctl daemon-reload
-swap_after="$(docker exec "$probe" cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || echo unreadable)"
-docker rm -f "$probe" >/dev/null 2>&1 || true
-echo "    DIAGNOSIS: a container's memory.swap.max with --memory-swap equal to --memory: ${swap_before} before systemctl daemon-reload, ${swap_after} after."
+cgroup_driver="$(docker info --format '{{.CgroupDriver}}')"
 run_installer plan 0 "$installed_with" upgrade --plan --instance "$instance" --answers "$saved"
+[[ "$cgroup_driver" != systemd ]] ||
+  expect_output plan "The kernel no longer holds the builder to its limits: restarting it, so that they apply again."
 for expected in "Verifying release ${newer} from https://github.com/ZayinSoftware/Ekklesia" \
   "1 migration(s) to apply, which you confirm with the upgrade" "[pending] core:${migration}" \
   "Release ${newer} accepts every installed module." "Ready to upgrade. To upgrade, once you have read this plan:"; do
@@ -327,7 +324,7 @@ image_version() { docker image inspect --format '{{index .Config.Labels "org.ope
 [[ "$(image_version "$image_tag")" == "$older" && "$(image_version "${image_tag}-upgrade")" == "$newer" ]] ||
   fail "the plan did not build release ${newer}'s image beside release ${older}'s."
 [[ ! -e "$state_directory/upgrade" ]] || fail "the plan began an upgrade."
-pass "the plan, with release ${older}'s installer, verifies release ${newer}, builds its image beside the running one as ${image_tag}-upgrade, shows its one migration, and is ready"
+pass "the plan, with release ${older}'s installer, restarts the builder a reload of systemd left without its swap limit, verifies release ${newer}, builds its image beside the running one as ${image_tag}-upgrade, shows its one migration, and is ready"
 
 # --- 4. The upgrade, interrupted at each stage -------------------------------------------------------
 
