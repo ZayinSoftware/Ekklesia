@@ -42,6 +42,7 @@ const suites: Readonly<Record<string, Classification>> = {
   },
   "core/tests/database-roles.integration.ts": runtime,
   "core/tests/database-conversion.integration.ts": runtime,
+  "core/tests/database-pool.integration.ts": runtime,
   "core/tests/database-tls.integration.ts": {
     kind: "single-role",
     reason:
