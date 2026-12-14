@@ -15218,6 +15218,21 @@ in_place_isolated_arguments() {
   add_isolation_overlay
 }
 
+# without_compose_file <file>: <file> leaves every later Compose command of this run, with the `--file`
+# before it.
+without_compose_file() {
+  local index
+  local -a kept=()
+  for ((index = 0; index < ${#compose_args[@]}; index++)); do
+    if [[ "${compose_args[index]}" == --file && "${compose_args[index + 1]:-}" == "$1" ]]; then
+      index=$((index + 1))
+      continue
+    fi
+    kept+=("${compose_args[index]}")
+  done
+  compose_args=("${kept[@]}")
+}
+
 # in_place_room: `<KiB held> <KiB free>`: object storage's volume, measured through a container,
 # read-only and without a network, and what is free on the filesystem Docker keeps it on.
 in_place_room() {
@@ -15454,8 +15469,8 @@ in_place_now() {
 # existing network's isolation; the overlay is removed. The run's own steps then start it as any
 # installation, under their normal authorization.
 in_place_leave_isolation() {
-  local index overlay
-  local -a kept=() every=()
+  local overlay
+  local -a every=()
   overlay="$(isolation_file)"
   restore_mode=in-place
   restore_chosen[run]="$(recorded_in_place run)"
@@ -15473,14 +15488,7 @@ in_place_leave_isolation() {
     compose_args=("${every[@]}")
     rm -f -- "$overlay"
   fi
-  for ((index = 0; index < ${#compose_args[@]}; index++)); do
-    if [[ "${compose_args[index]}" == --file && "${compose_args[index + 1]:-}" == "$overlay" ]]; then
-      index=$((index + 1))
-      continue
-    fi
-    kept+=("${compose_args[index]}")
-  done
-  compose_args=("${kept[@]}")
+  without_compose_file "$overlay"
   restore_isolating=0
 }
 
@@ -15510,7 +15518,8 @@ in_place_return() {
 # worker's state as they were (the restore's own kept in in-place/audit.after); then an install run
 # starts the installation as it was. Each part once, its progress recorded.
 in_place_put_back() {
-  local result volume live="${project}_object-storage-data"
+  local result volume live="${project}_object-storage-data" overlay
+  local -a every=()
   result="$(recorded_in_place result)"
   [[ -f "$(in_place_record_file)" && "$result" =~ ^(in-progress|stopped|verified|returning|putting-back)$ ]] || {
     in_place_holding &&
@@ -15525,6 +15534,7 @@ in_place_put_back() {
   fi
   say "Putting back instance ${instance}'s data, as it was before its in-place restore of run ${restore_chosen[run]}:"
   in_place_release_staging
+  every=("${compose_args[@]}")
   in_place_isolated_arguments
   compose down --remove-orphans >/dev/null 2>&1 ||
     die "instance ${instance}'s services could not be stopped; nothing was put back yet. Run it again: $(in_place_next_command --put-back)."
@@ -15572,8 +15582,12 @@ in_place_put_back() {
     in_place_progress audit back
     say "    The audit worker's state: as it was when the services stopped (the restore's kept in $(in_place_audit_after))."
   fi
-  rm -f -- "$(isolation_file)"
-  in_place_isolated_arguments
+  # The install run starts it with the Compose files it is set up with: its proxy's overlay again, and
+  # never the isolation it no longer has (Compose refuses a file that is not there).
+  overlay="$(isolation_file)"
+  rm -f -- "$overlay"
+  compose_args=("${every[@]}")
+  without_compose_file "$overlay"
   restore_isolating=0
   install_run
   ((!owner_pending && !backup_recovery_pending)) ||
