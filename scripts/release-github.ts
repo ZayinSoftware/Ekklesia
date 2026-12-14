@@ -643,9 +643,10 @@ export type RunIntoMain =
 
 /**
  * The newest pull request run of `ci.yml` on `head` for pull request `number`, created before
- * `before`, when GitHub's own records show that every pull request run on `head` merged it into a
- * `main` that `main` has only moved forward from since (ADR 0120 conditions 3 to 5, and the run of
- * condition 6).
+ * `before`, when GitHub's own records show that every pull request run on `head` since GitHub first
+ * recorded `head` on its branch merged it into a `main` that `main` has only moved forward from since
+ * (ADR 0120 conditions 3 to 5, and the run of condition 6). Those records say nothing about a run
+ * created before that first record, so when the newest run is one, nothing counts (#207).
  *
  * A pull request run tests GitHub's test merge of the head into the pull request's base as it stood
  * when the run started, never the head itself, and GitHub never reports which commit that was. Nothing
@@ -761,6 +762,15 @@ export async function pullRequestRunIntoMain(
         timeOf(candidate.created_at) < input.before,
     )
     .sort((a, b) => b.id - a.id)[0];
+  // Everything above holds from when GitHub first records the head on the branch, and only from
+  // then: a run created earlier, which an incomplete record of the branch leaves possible, may have
+  // been another pull request's or merged the head into another base. Older runs started earlier
+  // still, so none of them counts either.
+  if (newest !== undefined && !(timeOf(newest.created_at) >= firstReached)) {
+    return {
+      reason: `Run ${newest.id} on ${short} started before GitHub's first record of ${short} reaching ${branch}, so nothing shows what it merged.`,
+    };
+  }
   // GitHub lists a run's pull requests only while they are open; any it lists must be this one.
   if (newest !== undefined && (newest.pull_requests ?? []).some((l) => l.number !== number)) {
     return { reason: `Run ${newest.id} belongs to another pull request.` };
@@ -778,7 +788,8 @@ export async function pullRequestRunIntoMain(
  * - every pull request run on the head merged it into `main`, which only moved forward since
  *   ({@link pullRequestRunIntoMain});
  * - the run counted is the newest of them created before `main` reached `released`, so the `main` it
- *   merged with is the head's or an older one, which the head contains too.
+ *   merged with is the head's or an older one, which the head contains too, and created after GitHub
+ *   first records the head on its branch, from when the records above hold.
  */
 async function releasedFilesRun(
   environment: GitHubEnvironment,

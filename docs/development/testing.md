@@ -354,7 +354,8 @@ run starts with `queue-reuse`. In a merge queue run it runs `scripts/ci-already-
 decides from GitHub's own records alone whether the newest pull request run of `ci.yml` on the pull
 request's head tested exactly the queue commit's files: the head contains the queue's base, no other
 pull request from the branch and no retarget came after the head arrived, `main` was not rewritten
-since, and every job of that run passed, every required check among them. Nothing a run says about
+since, the run started after GitHub's first record of the head arriving, and every job of that run
+passed, every required check among them. Nothing a run says about
 itself counts. A release's pull request evidence (ADR 0071, #207) reads the same records through the
 same function, `pullRequestRunIntoMain` in `scripts/release-github.ts`. Its `QUEUE_REUSE` setting is
 `report` for now: every job runs in full, and the job's notice says which run it would have reused,

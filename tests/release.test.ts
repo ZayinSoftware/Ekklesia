@@ -766,6 +766,32 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
       );
     });
 
+    it("not a run older than GitHub's first record of the head on its branch: the records show nothing about it", async () => {
+      const { merged } = await mergePullRequest({
+        beforeMerge: (head) => {
+          pullRun(head);
+          // GitHub's record of the branch no longer reaches back to the push the run came from: it
+          // first shows the head there just after the run started.
+          const state = bench.github.repositoryState(REPOSITORY);
+          const started = Math.max(
+            ...state.workflowRuns
+              .filter((run) => run.head_sha === head)
+              .map((run) => Date.parse(run.created_at)),
+          );
+          state.activity.forEach((entry, index) => {
+            if (entry.ref === "refs/heads/pr" && entry.after === head) {
+              state.activity[index] = { ...entry, timestamp: new Date(started + 1).toISOString() };
+            }
+          });
+        },
+      });
+      const message = await refusal(planAt(merged));
+      expect(message).toMatch(/"verify" has no push run/u);
+      expect(message).toMatch(
+        /Pull request #9's run does not count: Run [0-9]+ on [0-9a-f]{8} started before GitHub's first record of [0-9a-f]{8} reaching pr, so nothing shows what it merged\./u,
+      );
+    });
+
     it("not when GitHub has no record of main moving to the released commit", async () => {
       const { merged } = await mergePullRequest();
       bench.github.repositoryState(REPOSITORY).activity.length = 0;

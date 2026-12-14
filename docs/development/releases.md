@@ -70,7 +70,8 @@ the released commit from a commit the head contains; the pull request is from a 
 repository into `main`, nothing else was opened from that branch and it was not retargeted after the
 head arrived, and `main` was never rewritten since (the same records the merge queue's check reads,
 ADR 0120); and the run counted is the newest pull request run on the head started before `main` moved,
-judged on its own. When any of that cannot be shown, the plan says why and the push run is required.
+judged on its own, and started after GitHub's first record of the head on its branch, since the
+records show nothing about earlier runs. When any of that cannot be shown, the plan says why and the push run is required.
 A run that is refused or fails before **Record** leaves nothing behind, so fix the cause and run it
 again with the same version.
 
