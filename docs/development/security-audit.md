@@ -861,9 +861,12 @@ forward: the restored chain is internally consistent, so no transaction-id check
   host, every anchor gap the database holds acknowledged with no acknowledgement of it marked here,
   one after another, each exactly as `--record` would: checked against its anchor among the files
   given, and refused, recording nothing, unless it is an expected truncation. Only
-  `restored-from-backup` is accepted with it. A gap the database never acknowledged stays open, and
-  a gap already marked here is left as it is, so on the host that made the acknowledgements it
-  records nothing. The installer's restore runs it in the audit service right after its check, with
+  `restored-from-backup` is accepted with it, and only a gap every earlier acknowledgement of which
+  was `restored-from-backup` is made again: one an operator acknowledged as `investigated` or `other`
+  records a decision the command does not make for them, so it is named ("Left for an operator"),
+  with nothing recorded or marked, and Doctor reports it until an operator acknowledges it here. A
+  gap the database never acknowledged stays open, and a gap already marked here is left as it is,
+  so on the host that made the acknowledgements it records nothing. The installer's restore runs it in the audit service right after its check, with
   the same anchors copies, whatever the result; a gap it cannot check stops the restore before
   anything starts.
 - **One limit of the position rule:** links written between the restore and the worker's first pass

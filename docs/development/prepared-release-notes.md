@@ -16,8 +16,11 @@ where the earlier restore had also marked its acknowledgement, so the new host h
 
 The restore now makes each such acknowledgement again on its own host, in the audit service, right
 after its check against the anchors. Each is checked against its anchor among the same copies, as
-the restore's own are, and one that cannot be checked stops the restore before anything starts. An
-in-place restore on the same host keeps its marks and makes none again. The same step is available
+the restore's own are, and one that cannot be checked stops the restore before anything starts.
+Only an acknowledgement made as `restored-from-backup` is made again: a gap someone acknowledged as
+`investigated` or `other` is named in the restore's output and left for you to acknowledge in the
+new instance's audit service, and the restore stays isolated until you do. An in-place restore on
+the same host keeps its marks and makes none again. The same step is available
 by hand: `audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-from-backup --operator
 "<name>" --anchors <files>`, in the audit service.
 
