@@ -47,8 +47,8 @@ import {
   GITHUB_ACTIONS_APP_ID,
   type GitHubEnvironment,
   mainProtection,
-  pages,
   type PullRequestRunJson,
+  pages,
   pullRequestRunIntoMain,
 } from "./release-github.ts";
 
