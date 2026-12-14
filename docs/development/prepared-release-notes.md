@@ -43,6 +43,28 @@ No migration, and no API, permission, or module contract changes.
 
 No migration, and no API, permission, or module contract changes.
 
+## Upgrading with the installer (ADR 0102 §5, slices S9-2 and S9-2b)
+
+*Not to be published yet: `upgrade` without `--plan` is enabled by slice S9-2b, which removes this
+line. Until then, it says it is not in this release.*
+
+**For operators:** `ekklesia-install upgrade --instance <name> [--to <version>]` upgrades the
+installation to a newer release. Run with the installed release's own installer, it makes the plan
+(below), and once you have read it and typed the instance's name (or given `--confirm <name>`), it
+takes a restore point with everything that writes stopped, hands over to the new release's installer,
+which the installed release's verifier checked first, and that installer starts the new release:
+provisioning, the migrations the plan showed (that one confirmation covers exactly those, and no
+others), the services, then Doctor, with the audit's and the event log's protections among its
+required checks. The Dashboard and its API are unavailable from the restore point until the upgrade
+ends, and displays show their offline state. No restore point, no upgrade: if it cannot be taken,
+everything starts again as it was. An upgrade that stops is still under way: `status` says where it
+stands, every error names the one command that goes on with it (the upgrade again), and until it ends
+nothing else starts or changes the installation. When it ends, the installation's installer is the
+new release's, kept at `<STATE_ROOT>/<instance>/releases/<version>`. Rolling an upgrade back comes
+with a later release (deploy/README.md, "Upgrading with the installer").
+
+No migration, and no API, permission, or module contract changes.
+
 ## Planning an upgrade with the installer (ADR 0102 §5, slice S9-1)
 
 **For operators:** `ekklesia-install upgrade --plan --instance <name> [--to <version>]` is new. Run
@@ -54,8 +76,9 @@ release's Doctor passing with the audit's and the event log's protections), with
 anything that is not; the new release's image, which it builds beside the running one and keeps for
 the upgrade, and what that image says of every installed module and of the database's migration plan,
 read-only, with the backup service and both backup repositories checked too; and the upgrade's steps, when the Dashboard is
-unavailable, and what a rollback would mean. The upgrade itself comes with a later release; `upgrade`
-without `--plan` says so.
+unavailable, and what a rollback would mean. With backups set up, it also checks that this host has
+room for the restore point's staged copy (the objects, module storage and the configuration, with
+1 GiB to spare). The upgrade itself comes with a later release; `upgrade` without `--plan` says so.
 
 Every install run that goes through its steps now keeps the answers it was given, without the
 one-run answers, in `<ETC_ROOT>/<instance>/answers` (root's, mode 600), and which installer ran it,

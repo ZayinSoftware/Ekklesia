@@ -442,7 +442,9 @@ expect_output "rollback" "'rollback' is not in this release"
 installer upgrade 64 upgrade --answers "${stage}/answers/d.env"
 expect_output "upgrade" "upgrading is not in this release of the installer"
 expect_output "upgrade" "upgrade --plan says what an upgrade would do, and changes nothing."
-pass "a command from a later slice says it is not in this release, and upgrading points to its plan"
+installer upgrade-plan-confirmed 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
+expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]"
+pass "a command from a later slice says it is not in this release, upgrading points to its plan, and a plan takes no confirmation"
 
 for version in v2.23.3 2.23.3 1.29.2; do
   output="$(host stub-docker "compose-version=${version}" clock=unreadable -- install \
