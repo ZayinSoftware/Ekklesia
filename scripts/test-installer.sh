@@ -437,11 +437,13 @@ network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this inst
 network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
 pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed, private, unnamed, for another path or without its token file"
-installer rollback 64 rollback --answers "${stage}/answers/d.env"
-expect_output "rollback" "'rollback' is not in this release"
+installer rotate 64 rotate --answers "${stage}/answers/d.env"
+expect_output "rotate" "'rotate' is not in this release"
 installer upgrade 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
 expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]"
-pass "a command from a later slice says it is not in this release, and an upgrade's plan takes no confirmation"
+installer rollback 1 rollback --answers "${stage}/answers/d.env"
+expect_output "rollback" "there is nothing to roll back"
+pass "a command from a later slice says it is not in this release, an upgrade's plan takes no confirmation, and a rollback needs an upgrade under way"
 
 for version in v2.23.3 2.23.3 1.29.2; do
   output="$(host stub-docker "compose-version=${version}" clock=unreadable -- install \
