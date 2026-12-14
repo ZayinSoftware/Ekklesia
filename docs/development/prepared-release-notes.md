@@ -10,14 +10,19 @@ here is a version number: which release carries a change is decided when it is r
 **For operators:** `ekklesia-install rotate --instance <name>` is new. It replaces, together and on the
 live installation, every credential the installer generated and keeps on the host: the identity secret
 (everyone signs in again), the four database roles' passwords, object storage's keys and the backup's
-storage identity, and the backup service's two REST passwords. Given `BACKUP_SHARE_CREDENTIALS` in an
-answers file of its own, it also mounts the backup share again with the share account's new password,
-changed on the share's server first. The services are down for a minute or two while they start again
-with the new credentials, and Doctor runs at the end. It asks for the instance's name, changes nothing
-until every check passes, and an interrupted run is finished by running it again; until then the other
-commands refuse the instance. It lists what it does not change, and where each is changed: the share
-account's password (unless given), the mail relay's password, module secrets, the tunnel's token, a DNS
-provider's token, and the recovery keys. See deploy/README.md, "Replacing credentials".
+storage identity, the backup service's two REST passwords, and the certificate authorities with every
+certificate they issued: the installation CA (with `ca-rotate`'s mechanism and no overlap, so the old
+CA is trusted only until every server certificate is issued again from the new one), the backup
+service's CA, and the client CA of a listener for proxies on other machines (every proxy's certificate
+is revoked; pair each again with `proxy-client issue`). Given `BACKUP_SHARE_CREDENTIALS` in an answers
+file of its own, it also mounts the backup share again with the share account's new password, changed
+on the share's server first. The services are down or restarting for a few minutes, and Doctor runs at
+the end. It asks for the instance's name, changes nothing until every check passes, and an interrupted
+run is finished by running it again; until then the other commands refuse the instance. It lists what
+it does not change, and where each is changed: the share account's password (unless given), the mail
+relay's password, module secrets, the tunnel's token, a DNS provider's token, and the recovery keys;
+and every verifier outside the installation that must take the new installation CA at once, such as
+your proxy. See deploy/README.md, "Replacing credentials".
 
 No migration, and no API, permission, or module contract changes.
 

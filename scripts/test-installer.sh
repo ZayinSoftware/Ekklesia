@@ -2250,8 +2250,42 @@ served="$(remote_served)" || fail "after the renewal, the listed stand-in was no
 hrun sh -c 'ls "$1" | grep -e "\.previous$" -e "\.renewal$" -e "\.unverified$"' list "$h_routing" &&
   fail "the renewal left its journal, previous pair or pending mark behind."
 host_refused || fail "this host was not refused at the handshake after the renewal."
-docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
 pass "a renewal of the routing service's certificate restarts routing-remote onto it, and a proxy on another machine is served it, verified by name and chain, before it counts as done"
+
+# Rotation on H (ADR 0102 §15; S12-4b): the installation CA and the client CA are replaced, every
+# proxy's certificate is revoked and the listener closed until one is paired again; paired again from a
+# new request, edge2 connects with its new certificate, and its old one is refused.
+printf 'INSTANCE=%s\nETC_ROOT=%s\nSTATE_ROOT=%s\n' "$h" "$etc_root" "$short_state_root" | put "${stage}/answers/h-rotate.env"
+hrun cp "$h_ca" "${stage}/h-ca-before-rotation.crt"
+hrun cp "${h_routing}/client-ca/ca.crt" "${stage}/h-client-ca-before-rotation.crt"
+installer h-rotate 0 rotate --answers "${stage}/answers/h-rotate.env" --confirm "$h"
+expect_output "rotate on H" "The installation CA is new, every server certificate is issued by it, and only it is trusted."
+expect_output "rotate on H" "every certificate its client CA issued is revoked, and a new client CA takes its place."
+expect_output "rotate on H" "each proxy on another machine, which verifies ${listen_ip}:${remote_port} against the copy of"
+expect_output "rotate on H" "paired again: for each, ekklesia-install proxy-client issue --name <name> --csr"
+[[ "$(hrun cat "${h_routing}/gate/state")" == closed ]] || fail "H's gate is not closed after the rotation."
+[[ -z "$(hrun awk '$6 != "revoked"' "${h_routing}/clients.pins")" ]] || fail "a proxy's certificate is still pinned after the rotation."
+! hrun cmp -s "${stage}/h-client-ca-before-rotation.crt" "${h_routing}/client-ca/ca.crt" || fail "H's client CA is the one from before."
+! hrun cmp -s "${stage}/h-ca-before-rotation.crt" "$h_ca" || fail "H's installation CA is the one from before."
+hrun cmp -s "$h_ca" "$(endpoint_of "$h")/ca.crt" || fail "the routing endpoint's copy of the CA is not the new one."
+remote_routes || fail "the route back to the stand-ins could not be added again after the rotation."
+! remote_listening || fail "the listener accepts after the rotation, before any proxy is paired again."
+pass "rotate on H replaces the installation CA and the client CA, revokes every proxy's certificate, and keeps the listener closed"
+hrun sh -c 'cd "$1" && openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -subj "/CN=edge2" \
+  -keyout edge2-paired.key -out edge2-paired.csr 2>/dev/null && chmod 600 edge2-paired.key' csr "$stage" ||
+  fail "edge2's new TEST-ONLY request could not be made."
+installer h-pair-edge2-again 0 proxy-client issue --answers "${stage}/answers/h-remote.env" --name edge2 --csr "${stage}/edge2-paired.csr"
+expect_output "edge2 paired again" "The listener is open on ${listen_ip}:${remote_port}"
+paired_serial="$(hrun awk '$1 == "edge2" && $6 == "active" { print $2 }' "${h_routing}/clients.pins")"
+[[ "$paired_serial" =~ ^[0-9a-f]+$ && "$paired_serial" != "$edge2_serial" ]] || fail "edge2's new certificate was not pinned."
+for _ in $(seq 1 20); do remote_listening && break; sleep 0.5; done
+[[ "$(remote_handshake listed "${h_routing}/clients/edge2/${paired_serial}.crt" "${stage}/edge2-paired.key")" == accepted ]] ||
+  fail "edge2's new certificate was refused after it was paired again."
+[[ "$(remote_handshake listed "${h_routing}/clients/edge2/${edge2_serial}.crt" "${stage}/edge2.key")" == refused ]] ||
+  fail "edge2's certificate from before the rotation was accepted."
+host_refused || fail "this host was not refused at the handshake after the rotation."
+docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
+pass "paired again from a new request, edge2 connects with its new certificate, verifying the new installation CA; its old certificate is refused"
 
 fi # remote
 if runs_part lifecycle; then
@@ -2332,11 +2366,12 @@ pass "the record is valid JSON: a development composition, every step done but t
 host secrets-absent "${etc_root}/${a}" "${stage}/superuser-a" "${stage}/runs" "${stage}/answers" \
   "${state_root}/${a}" "${etc_root}/${a}/compose.env" "${etc_root}/${a}/resources.yaml"
 
-step "Rotation on instance A: every generated credential replaced together, the old ones refused (S12-4)"
+step "Rotation on instance A: every generated credential and the CA replaced together, the old ones refused (S12-4)"
 # rotate's answers file names the instance and its roots alone: it takes no install answer.
 printf 'INSTANCE=%s\nETC_ROOT=%s\nSTATE_ROOT=%s\n' "$a" "$etc_root" "$state_root" | put "${stage}/answers/a-rotate.env"
 hrun mkdir -m 700 "${stage}/a-before-rotation"
 hrun cp -a "${etc_root}/${a}/env" "${stage}/a-before-rotation/env"
+hrun cp "${etc_root}/${a}/tls/ca.crt" "${stage}/a-before-rotation/ca.crt"
 installer a-rotate-unconfirmed 1 rotate --answers "${stage}/answers/a-rotate.env"
 expect_output "no name typed" "needs the instance's name typed"
 installer a-rotate-install-answers 1 rotate --answers "${stage}/answers/a.env" --confirm "$a"
@@ -2350,12 +2385,17 @@ installer a-rotate-killed 137 rotate --answers "${stage}/answers/a-rotate.env" -
 fault=""
 installer a-install-mid-rotation 1 install --answers "${stage}/answers/a.env"
 expect_output "an install during a rotation" "credentials are being replaced (since"
+# Killed again once the new CA signs and before any server certificate is reissued from it: the old CA
+# and the new are both trusted then, and the next rotate takes the same CA on from there.
+fault=ca-rotate:signer
+installer a-rotate-killed-signing 137 rotate --answers "${stage}/answers/a-rotate.env"
+fault=""
 installer a-rotate-finished 0 rotate --answers "${stage}/answers/a-rotate.env"
 expect_output "the rotation finished" "did not finish. Finishing it:"
-expect_output "the rotation finished" "Rotated: instance ${a}'s credentials are new, its services run with them, and Doctor passed."
+expect_output "the rotation finished" "Rotated: instance ${a}'s credentials and certificate authorities are new, its services run with them, and Doctor passed."
 hrun test ! -e "${state_root}/${a}/rotate" -a ! -e "${etc_root}/${a}/rotate" || fail "the rotation left its journal or its staging."
-pass "a rotation killed after it provisioned the roles refuses an install, and the next rotate finishes it: Doctor passes"
-host rotated "${etc_root}/${a}" "$a" "${stage}/a-before-rotation/env"
+pass "a rotation killed after it provisioned the roles, then once its new CA signed, refuses an install, and the next rotate finishes it: Doctor passes"
+host rotated "${etc_root}/${a}" "$a" "${stage}/a-before-rotation/env" "${stage}/a-before-rotation/ca.crt"
 host superuser-password "${etc_root}/${a}" "$a"
 installer a-after-rotation 3 install --answers "${stage}/answers/a.env"
 pass "an install run after the rotation verifies every step with the new credentials, and generates none"

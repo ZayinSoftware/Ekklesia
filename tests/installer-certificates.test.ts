@@ -1347,3 +1347,177 @@ trust_holds() {
     );
   });
 });
+
+describe("rotate: the installation CA replaced with ca-rotate's mechanism and no overlap (S12-4b)", () => {
+  /** Every server certificate verifies against tls/ca.crt and every service's settings hold it. */
+  const TRUST = `${PLANT}
+trust_holds() {
+  local name failed="" env count
+  for env in ekklesia audit migrations; do
+    [[ "$(env_get "$etc_directory/env/$env.env" EKKLESIA_DATABASE_CA | sed 's/^"//; s/"$//; s/\\\\n/\\n/g')" == "$(cat "$(tls_directory)/ca.crt")" ]] ||
+      failed+=" $env.env"
+  done
+  for name in $(internal_leaves); do
+    leaf_spec "$name"
+    openssl verify -CAfile "$(tls_directory)/ca.crt" -verify_hostname "\${leaf_names[0]}" "$leaf_directory/$name.crt" >/dev/null 2>&1 ||
+      failed+=" $name"
+  done
+  count=$(grep -c 'BEGIN CERTIFICATE' "$(tls_directory)/ca.crt")
+  echo "trust=$count \${failed:-ok}"
+}
+staged_alone() {
+  cmp -s "$(tls_directory)/ca.crt" "$(rotate_staging)/trust/installation/ca.crt" &&
+    cmp -s "$(tls_directory)/ca.key" "$(rotate_staging)/trust/installation/ca.key" && echo staged-alone
+}`;
+
+  /** The staged set's new CA, and the journal that commits it, as command_rotate leaves them. */
+  const STAGED = `mkdir -p "$(rotate_staging)/trust"
+    sh "$scripts_directory/server-certificate.sh" new-authority "$(rotate_staging)/trust/installation" "Ekklesia installation CA staged" >/dev/null
+    printf 'started=2026-12-14T17:00:00Z\\nstaged=sha256:x\\n' >"$state_directory/rotate"`;
+
+  const command = (args: string) => `
+    require_root() { :; }; take_lock() { :; }; owned_directory() { :; }
+    installation_id() { printf '%s' "$install_id"; }; set_installation_id() { :; }
+    step_recorded_inputs() { printf 'recorded'; }; add_ingress_overlay() { :; }
+    write_certificates_report() { :; }
+    rotate_confirm=""; rotate_finish=0; rotate_ca=installation
+    ${args}
+    command_ca_rotate`;
+
+  async function inUse(): Promise<Installation> {
+    const installation = await Installation.create("other");
+    await installation.ok(`mkdir -p "$(routing_directory)" "$(routing_endpoint_directory)"
+      renew_due_certificates >/dev/null
+      cp "$(tls_directory)/ca.crt" "$(routing_endpoint_directory)/ca.crt"
+      cp "$(tls_directory)/ca.crt" "$WORK/old-ca.crt"
+      write_certificates_report() { :; }
+      ${STAGED}`);
+    await installation.calls();
+    return installation;
+  }
+
+  const ROTATE = "write_certificates_report() { :; }\nrotate_installation_ca";
+
+  it("trusts the staged CA beside the old, reissues every server certificate from it, and leaves it alone trusted, in one run", async () => {
+    const installation = await inUse();
+    const output = await installation.ok(`${TRUST}\n${ROTATE}\ntrust_holds\nstaged_alone
+      echo "phase=$(rotation_phase installation)"
+      cmp -s "$(tls_directory)/ca.crt" "$(routing_endpoint_directory)/ca.crt" && echo endpoint-copy-current
+      for name in $(internal_leaves); do
+        leaf_spec "$name"
+        openssl verify -CAfile "$WORK/old-ca.crt" "$leaf_directory/$name.crt" >/dev/null 2>&1 || echo "$name=refused-by-old"
+      done
+      archive=$(ls -d "$(tls_directory)"/archive/*/)
+      cmp -s "$archive/previous.crt" "$WORK/old-ca.crt" && echo old-archived
+      [[ -f "$archive/previous.key" && ! -e "$archive/ca.key" ]] && echo key-archived
+      stat -c '%a' "$archive"`);
+    expect(output).toContain("The new installation CA is in place beside the one in use.");
+    expect(output).toContain("The new CA now signs.");
+    expect(output).toMatch(
+      /trust=1 ok\nstaged-alone\nphase=none\nendpoint-copy-current\npostgres=refused-by-old\nobject-storage=refused-by-old\nrouting=refused-by-old\nold-archived\nkey-archived\n700\n$/u,
+    );
+    // ca-rotate's phases, one after the other: the bundle given to every verifier the installation
+    // controls; every server certificate reissued, then verified against the new CA alone; then the new
+    // CA alone given to them.
+    expect(await installation.calls()).toEqual([
+      "recreate --no-deps --force-recreate api audit routing",
+      "verify postgres against tls/ca.crt",
+      "verify object-storage against tls/ca.crt",
+      "verify routing against tls/ca.crt",
+      "restart postgres",
+      "verify postgres against tls/ca.crt",
+      "restart object-storage",
+      "verify object-storage against tls/ca.crt",
+      "restart routing",
+      "verify routing against tls/ca.crt",
+      "verify postgres against rotation/ca.crt",
+      "verify object-storage against rotation/ca.crt",
+      "verify routing against rotation/ca.crt",
+      "recreate --no-deps --force-recreate api audit routing",
+      "verify postgres against tls/ca.crt",
+      "verify object-storage against tls/ca.crt",
+      "verify routing against tls/ca.crt",
+    ]);
+    // Done: run again, it changes nothing and restarts nothing.
+    expect(await installation.ok(`${TRUST}\n${ROTATE}\ntrust_holds\nstaged_alone`)).toBe(
+      "trust=1 ok\nstaged-alone\n",
+    );
+    expect(await installation.calls()).toEqual([]);
+  });
+
+  it.each([
+    "ca-rotate:published",
+    "ca-rotate:signer",
+    "certificates:between",
+    "ca-rotate:narrowed",
+  ])("interrupted at %s, finishes with the same staged CA when run again", async (fault) => {
+    const installation = await inUse();
+    const interrupted = await installation.run(ROTATE, fault);
+    expect(interrupted.signal, `${interrupted.stdout}\n${interrupted.stderr}`).toBe("SIGKILL");
+    const held = await installation.ok(`${TRUST}
+      trust_holds
+      for name in $(internal_leaves); do leaf_spec "$name"; certificate_script resume "$leaf_directory" "$name" >/dev/null; done
+      ${LEAVES}`);
+    expect(held).toMatch(/trust=[12] ok\n/u);
+    expect(held).not.toContain("MIXED");
+    const finished = await installation.ok(
+      `${TRUST}\n${ROTATE}\ntrust_holds\nstaged_alone\necho "phase=$(rotation_phase installation)"`,
+    );
+    expect(finished).toMatch(/trust=1 ok\nstaged-alone\nphase=none\n$/u);
+  });
+
+  it.each([
+    ["begun", ""],
+    ["reissued", "rotate_confirm=main"],
+  ])("sets a ca-rotate %s aside, archived, since its new CA was on this host too", async (phase, confirm) => {
+    const installation = await inUse();
+    // A ca-rotate under way, begun before the rotation was staged.
+    await installation.ok(`rm -f "$state_directory/rotate"\n${command("")}`);
+    if (confirm) await installation.ok(command(confirm));
+    const superseded = await installation.ok(
+      `ca_spec installation; rotation_get next; cp "$(rotation_directory)/ca.crt" "$WORK/superseded.crt"
+      printf 'started=2026-12-14T17:00:00Z\\nstaged=sha256:x\\n' >"$state_directory/rotate"
+      echo "phase=$(rotation_phase installation)"`,
+    );
+    expect(superseded).toContain(`phase=${phase}`);
+    await installation.calls();
+    const output = await installation.ok(`${TRUST}\n${ROTATE}\ntrust_holds\nstaged_alone
+      echo "phase=$(rotation_phase installation)"
+      for name in $(internal_leaves); do
+        leaf_spec "$name"
+        openssl verify -CAfile "$WORK/superseded.crt" "$leaf_directory/$name.crt" >/dev/null 2>&1 || echo "$name=refused-by-superseded"
+      done
+      ls "$(tls_directory)/archive"`);
+    expect(output).toContain(
+      "The rotation of the installation CA that was under way is set aside, archived root-only in",
+    );
+    expect(output).toMatch(
+      /trust=1 ok\nstaged-alone\nphase=none\npostgres=refused-by-superseded\nobject-storage=refused-by-superseded\nrouting=refused-by-superseded\n/u,
+    );
+    expect(output).toMatch(/\d{8}T\d{6}Z-superseded\n/u);
+  });
+
+  it("waits for a pending renewal, and says rotate, not ca-rotate, takes it on once it can be verified", async () => {
+    const installation = await inUse();
+    await installation.fake("unverifiable-postgres");
+    await installation.ok("renew_leaf postgres || true");
+    const refused = await installation.run(`${TRUST}\n${ROTATE}`);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      "the renewal of postgres is not verified yet (see above): the rotation waits until it is. Once its service is running and healthy, run ekklesia-install rotate --instance main again, which verifies it first.",
+    );
+    expect(refused.stderr).not.toContain("ca-rotate");
+    // The old CA still signs, beside the new one in the trust.
+    expect(
+      await installation.ok(`${TRUST}\ntrust_holds\necho "phase=$(rotation_phase installation)"`),
+    ).toBe("trust=2 ok\nphase=begun\n");
+    // What the status says of it points to rotate as well.
+    expect(await installation.ok('rotation_words "$(rotation_phase installation)"')).toContain(
+      "run ekklesia-install rotate --instance <instance> again to finish it",
+    );
+    await installation.unfake("unverifiable-postgres");
+    const finished = await installation.ok(`${TRUST}\n${ROTATE}\ntrust_holds\nstaged_alone`);
+    expect(finished).toContain("postgres: its renewal is verified now");
+    expect(finished).toMatch(/trust=1 ok\nstaged-alone\n$/u);
+  });
+});

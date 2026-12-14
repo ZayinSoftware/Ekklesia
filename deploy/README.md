@@ -1452,23 +1452,37 @@ It replaces:
   on the share's server first, then put `BACKUP_SHARE_CREDENTIALS=<file>` (a file like the one the
   install took) in an answers file of its own, which may also name `INSTANCE`, `ETC_ROOT` and
   `STATE_ROOT` and nothing else. The share is mounted again with it. The same password as before is
-  refused.
+  refused;
+- **the certificate authorities, and every certificate they issued** (ADR 0112 §8, "Compromise"):
+  - **the installation CA**, with `ca-rotate`'s mechanism and none of its overlap: the new CA is
+    trusted beside the old everywhere the installation controls, every server certificate is issued
+    again from it and verified against it alone, then the old CA leaves every bundle and is archived,
+    root-only, in `tls/archive/`. All in one run, with no confirmation between. A `ca-rotate` under
+    way is set aside and archived the same way, since the CA it was bringing in was on this host too;
+  - with backups, **the backup service's own CA** and its server's certificate;
+  - with a listener for proxies on other machines, **its client CA**: the listener is closed, every
+    proxy's certificate is revoked (and any key made here deleted), and the old CA is archived in
+    `routing/client-ca.archive/`. The listener stays closed until a proxy is paired again with
+    `proxy-client issue`, from a request made on that machine; it then opens as it does today, the
+    address check still holding.
 
 What else the env files hold stays as it is: settings, the mail relay's password, module secrets.
 
 - **It checks first, and changes nothing if anything is wrong:** the install finished (Doctor passed),
-  the instance is not fenced or being restored, its services are running and healthy, and its
-  credentials have the shape this installer writes.
+  the instance is not fenced or being restored, its services are running and healthy, its
+  credentials have the shape this installer writes, and its certificates are whole with no renewal
+  waiting to be verified (`maintenance certificates` says what to do otherwise).
 - **It stages the new set first,** in `<ETC_ROOT>/<instance>/rotate`, root's alone, and commits it in a
   journal, `<STATE_ROOT>/<instance>/rotate`. Until then nothing in service has changed. From then on,
   `install`, `configure`, `backup`, `maintenance`, `tunnel-provision`, `ca-rotate`, `proxy-client`
   (all but `list`) and `upgrade` refuse the instance until the rotation ends. `fence` and `discard`
   don't.
 - **Then, in order,** it stops api and audit, writes the new files, provisions the roles, starts
-  PostgreSQL and object storage again, then api and audit, starts the backup service again with its
-  new passwords (mounting the share again first when you gave its new password), and runs Doctor.
-  The services are down for a minute or two. It holds the anchors' lock, so no anchors copy runs
-  meanwhile.
+  PostgreSQL and object storage again, then api and audit, rotates the installation CA (restarting
+  each service as its certificate is issued again) and replaces the client CA, starts the backup
+  service again with its new CA, certificate and passwords (mounting the share again first when you
+  gave its new password), and runs Doctor. The services are down or restarting for a few minutes. It
+  holds the anchors' lock, so no anchors copy runs meanwhile.
 - **Interrupted, run it again.** It finishes the same set without asking again: every act repeats
   safely. If the staged set is gone or changed, it stages a new one and applies that whole. If the
   share refused its new password, run it again with the right file. `status` shows a rotation that
@@ -1483,7 +1497,12 @@ Email**, or `EKKLESIA_SMTP_PASSWORD`), module secrets, the tunnel's token (in Cl
 `tunnel-provision`), and a DNS provider's token. Nor the recovery keys R, R′ and K, or each
 repository's unattended key: every key of a restic repository opens its one master key, so a new key
 keeps out nothing that a copied old key opens with the repository's data. Only new repositories do
-that, after a compromise. Nor the internal certificate authorities: those come with a later slice.
+that, after a compromise.
+
+**Then give the new installation CA to whatever outside the installation trusts it,** at once: until
+it has it, it cannot verify the installation. The run lists each: your proxy (`PROXY=existing` reads
+the copy in the routes directory, and `PROXY=other` the routing endpoint's; reload it), and each proxy
+on another machine, which also needs pairing again.
 
 #### Internal certificates
 
