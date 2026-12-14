@@ -15,6 +15,18 @@ Such a run stopped before it acted on the verification, and running it again wen
 
 No migration, and no API, permission, or module contract changes.
 
+## Restoring an installation that was taken over before (ADR 0122, #230)
+
+**For operators:** after a takeover restore, the new host's later restores and restore checks no
+longer stop on the old host's anchors copies. Those copies hold the history the takeover lost and
+acknowledged, at sequence numbers the new host has since used again, so once the new host's history
+passed them every later check stopped with "checkpoint(s) … disagree with the restored database".
+Such a copy is now compared only through the takeover's head, and the check's report names it. A
+copy that holds anything else after that head, and any disagreement at or before it, still stops the
+check, as before. Nothing to do.
+
+No migration, and no API, permission, or module contract changes.
+
 ## A database restart no longer crashes a service in the middle of a transaction (#229)
 
 **For operators:** if PostgreSQL restarted, or a database session was ended, while the API or the
