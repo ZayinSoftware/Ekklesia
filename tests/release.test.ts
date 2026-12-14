@@ -554,10 +554,21 @@ describe("CI on the commit being released, checked by identity (ADR 0108 §3)", 
 });
 
 describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
-  /** A pull request merged the way GitHub merges one, pushed to main. `behind` means main moved after
-   * the pull request was branched, so the merge is not what the pull request tested. */
+  /**
+   * A pull request opened, run and merged the way GitHub does it, in that order: its branch is
+   * pushed, the pull request opened into `base`, `beforeMerge` runs (by default one green pull request
+   * run on its head), and then it is merged and main pushed. `behind` means main moved after the pull
+   * request was branched, so the merge is not what the pull request tested; `mainFirst` pushes a
+   * commit to main on its own just before the merge.
+   */
   async function mergePullRequest(
-    options: { behind?: boolean; how?: "merge" | "ff" | "squash" } = {},
+    options: {
+      behind?: boolean;
+      how?: "merge" | "ff" | "squash";
+      base?: string;
+      beforeMerge?: (head: string) => void;
+      mainFirst?: { file: string; content: string };
+    } = {},
   ) {
     const cwd = repository.checkout;
     await runGit(cwd, ["checkout", "--quiet", "-b", "pr", "main"]);
@@ -566,7 +577,21 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
     await runGit(cwd, ["commit", "--quiet", "-m", "A pull request"]);
     const head = await runGit(cwd, ["rev-parse", "HEAD"]);
     await runGit(cwd, ["push", "--quiet", "origin", "pr"]);
+    bench.github.addPullRequest(REPOSITORY, {
+      baseRef: options.base ?? "main",
+      headRef: "pr",
+      headSha: head,
+      number: 9,
+      title: "A pull request",
+    });
+    (options.beforeMerge ?? ((sha: string) => pullRun(sha)))(head);
     await runGit(cwd, ["checkout", "--quiet", "main"]);
+    if (options.mainFirst !== undefined) {
+      await writeFile(path.join(cwd, options.mainFirst.file), options.mainFirst.content);
+      await runGit(cwd, ["add", options.mainFirst.file]);
+      await runGit(cwd, ["commit", "--quiet", "-m", "Another (#7)"]);
+      await runGit(cwd, ["push", "--quiet", "origin", "main"]);
+    }
     if (options.behind) {
       await writeFile(path.join(cwd, "other.txt"), "other\n");
       await runGit(cwd, ["add", "other.txt"]);
@@ -600,14 +625,7 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
     }
     await runGit(cwd, ["push", "--quiet", "origin", "main"]);
     const merged = await runGit(cwd, ["rev-parse", "HEAD"]);
-    bench.github.addPullRequest(REPOSITORY, {
-      headRef: "pr",
-      headSha: head,
-      merged: true,
-      mergeCommitSha: merged,
-      number: 9,
-      title: "A pull request",
-    });
+    bench.github.closePullRequest(REPOSITORY, 9, merged);
     return { head, merged };
   }
   const pullRun = (sha: string, options: Parameters<typeof ci>[2] = {}) =>
@@ -616,7 +634,6 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
 
   it("accepts the merged pull request's own green run when the merge is byte-identical", async () => {
     const { head, merged } = await mergePullRequest();
-    pullRun(head);
     const plan = await planAt(merged);
     expect(plan.ciDescription).toMatch(
       /pull request #9's own run on [0-9a-f]{8}, whose files are exactly [0-9a-f]{8}'s/u,
@@ -631,52 +648,52 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
 
   it("accepts a squash merge whose files are the pull request's, and a fast-forward", async () => {
     const squash = await mergePullRequest({ how: "squash" });
-    pullRun(squash.head);
     expect((await planAt(squash.merged)).ci?.kind).toBe("pull_request");
   });
 
   it("accepts a fast-forwarded main whose own commit carries the pull request's results", async () => {
     const { head, merged } = await mergePullRequest({ how: "ff" });
     expect(merged).toBe(head);
-    pullRun(head);
     expect((await planAt(merged)).ci?.kind).toBe("pull_request");
   });
 
   it("also accepts it while the push run is still going", async () => {
-    const { head, merged } = await mergePullRequest();
-    pullRun(head);
+    const { merged } = await mergePullRequest();
     ci(bench, merged, { conclusions: { "image-build": null } });
     expect((await planAt(merged)).ci?.kind).toBe("pull_request");
   });
 
   it("never overrides a push run that FAILED on the same files: that contradiction needs a person", async () => {
-    const { head, merged } = await mergePullRequest();
-    pullRun(head);
+    const { merged } = await mergePullRequest();
     ci(bench, merged, { conclusions: { "deploy-smoke-split (lifecycle)": "failure" } });
     expect(await refusal(planAt(merged))).toMatch(/"deploy-smoke-split \(lifecycle\)" is failure/u);
   });
 
   it("requires the push run when the merge is NOT what the pull request tested (it was behind main)", async () => {
-    const { head, merged } = await mergePullRequest({ behind: true });
-    pullRun(head);
+    const { merged } = await mergePullRequest({ behind: true });
     expect(await refusal(planAt(merged))).toMatch(/"verify" has no push run/u);
   });
 
-  it("requires every one of main's checks to have passed on the pull request, with the right identity", async () => {
-    const { head, merged } = await mergePullRequest();
-    // A push-event run on the pull request's head is not the pull request's run.
-    ci(bench, head, { branch: "pr" });
-    expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
-    pullRun(head, { omit: ["image-build"] });
-    expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
-    // The newest run of each check decides, as GitHub's required checks do.
-    pullRun(head, { conclusions: { "package-publication": "failure" } });
+  it.each([
+    ["a push-event run on the head, which is not the pull request's", "push"],
+    ["a run without one of main's checks", "omit"],
+    ["a newer run that failed one, as GitHub's required checks go by the newest", "newer"],
+  ] as const)("requires every one of main's checks to have passed on the pull request, with the right identity: refuses %s", async (_what, kind) => {
+    const { merged } = await mergePullRequest({
+      beforeMerge: (head) => {
+        if (kind === "push") ci(bench, head, { branch: "pr" });
+        if (kind === "omit") pullRun(head, { omit: ["image-build"] });
+        if (kind === "newer") {
+          pullRun(head);
+          pullRun(head, { conclusions: { "package-publication": "failure" } });
+        }
+      },
+    });
     expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
   });
 
   it("does not take another commit's green run for this one's", async () => {
-    const { merged } = await mergePullRequest();
-    pullRun(repository.main);
+    const { merged } = await mergePullRequest({ beforeMerge: () => pullRun(repository.main) });
     expect(await refusal(planAt(merged))).toMatch(/CI has not passed on/u);
   });
 
@@ -689,6 +706,85 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
         .events()
         .some((event) => event.kind === "request" && event.path.endsWith("/pulls")),
     ).toBe(false);
+  });
+
+  // A pull request run tests GitHub's merge of the head into its base as the base then stood, not
+  // the head, and GitHub never says which commit that was. Only GitHub's records can show that it
+  // was the head's files (#207); when they can't, main's push run decides.
+  describe("counts a pull request run only when GitHub's records show it tested exactly these files (#207)", () => {
+    it("not when the pull request was retargeted after its head arrived: its run may have merged another branch's commits", async () => {
+      const { merged } = await mergePullRequest({
+        base: "parent",
+        beforeMerge: (head) => {
+          pullRun(head);
+          bench.github.retargetPullRequest(REPOSITORY, 9, "main");
+        },
+      });
+      const message = await refusal(planAt(merged));
+      expect(message).toMatch(/"verify" has no push run/u);
+      expect(message).toMatch(
+        /Pull request #9's run does not count: #9 was retargeted after [0-9a-f]{8} reached pr, so a run on [0-9a-f]{8} may have merged it into another branch\./u,
+      );
+    });
+
+    it("not when another pull request from the same branch was open: the newest run on the head may be its", async () => {
+      const { merged } = await mergePullRequest({
+        beforeMerge: (head) => {
+          bench.github.addPullRequest(REPOSITORY, {
+            baseRef: "other",
+            headRef: "pr",
+            headSha: head,
+            number: 10,
+            title: "The same branch into another",
+          });
+          pullRun(head);
+        },
+      });
+      expect(await refusal(planAt(merged))).toMatch(
+        /Pull request #9's run does not count: #10, from the same branch, was open when or after [0-9a-f]{8} reached it/u,
+      );
+    });
+
+    it("not when the head did not contain main as it stood just before the merge, even with the same files", async () => {
+      // main gets the very same change first, so the merge's files are still the head's.
+      const { head, merged } = await mergePullRequest({
+        mainFirst: { content: "pr\n", file: "pr.txt" },
+      });
+      expect(await runGit(repository.checkout, ["rev-parse", `${merged}^{tree}`])).toBe(
+        await runGit(repository.checkout, ["rev-parse", `${head}^{tree}`]),
+      );
+      expect(await refusal(planAt(merged))).toMatch(
+        /Pull request #9's run does not count: its head [0-9a-f]{8} does not contain [0-9a-f]{8}, main just before [0-9a-f]{8}, so its run may have tested other files\./u,
+      );
+    });
+
+    it("not a run that started after main reached the released commit", async () => {
+      const { head, merged } = await mergePullRequest({ beforeMerge: () => {} });
+      pullRun(head);
+      expect(await refusal(planAt(merged))).toMatch(
+        /Pull request #9's run does not count: no pull request run of \.github\/workflows\/ci\.yml on [0-9a-f]{8} started before main reached [0-9a-f]{8}\./u,
+      );
+    });
+
+    it("not when GitHub has no record of main moving to the released commit", async () => {
+      const { merged } = await mergePullRequest();
+      bench.github.repositoryState(REPOSITORY).activity.length = 0;
+      expect(await refusal(planAt(merged))).toMatch(
+        /Pull request #9's run does not count: GitHub has no record of main moving to [0-9a-f]{8} from an earlier commit\./u,
+      );
+    });
+
+    it("judges the newest run on its own: an older run's checks do not fill in one the newest lacks", async () => {
+      const { merged } = await mergePullRequest({
+        beforeMerge: (sha) => {
+          pullRun(sha);
+          pullRun(sha, { omit: ["verify"] });
+        },
+      });
+      expect(await refusal(planAt(merged))).toMatch(
+        /Pull request #9's run [0-9]+ does not count: "verify" has no pull_request run of \.github\/workflows\/ci\.yml\./u,
+      );
+    });
   });
 });
 

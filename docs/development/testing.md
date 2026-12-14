@@ -355,14 +355,16 @@ decides from GitHub's own records alone whether the newest pull request run of `
 request's head tested exactly the queue commit's files: the head contains the queue's base, no other
 pull request from the branch and no retarget came after the head arrived, `main` was not rewritten
 since, and every job of that run passed, every required check among them. Nothing a run says about
-itself counts. Its `QUEUE_REUSE` setting is `report` for now: every job runs in full, and the job's
-notice says which run it would have reused, or why it would run everything. With `reuse`, every other
-job would run one step that names that run and report success under its own name; switching is a
-reviewed change carrying the comparison of the noted verdicts with real queue runs (ADR 0120 §5). A
-pull request's run and `main`'s push run always run everything. `tests/ci-already-passed.test.ts`
-holds the workflow to that wiring (every step guarded, no job skipped, `installer` still `always()`,
-`report` pinned) and proves the decision against a stubbed GitHub, every way it must decline
-included. To see what a queue run decided, open its `queue-reuse` job.
+itself counts. A release's pull request evidence (ADR 0071, #207) reads the same records through the
+same function, `pullRequestRunIntoMain` in `scripts/release-github.ts`. Its `QUEUE_REUSE` setting is
+`report` for now: every job runs in full, and the job's notice says which run it would have reused,
+or why it would run everything. With `reuse`, every other job would run one step that names that run
+and report success under its own name; switching is a reviewed change carrying the comparison of the
+noted verdicts with real queue runs (ADR 0120 §5). A pull request's run and `main`'s push run always
+run everything. `tests/ci-already-passed.test.ts` holds the workflow to that wiring (every step
+guarded, no job skipped, `installer` still `always()`, `report` pinned) and proves the decision
+against a stubbed GitHub, every way it must decline included. To see what a queue run decided, open
+its `queue-reuse` job.
 
 **Database roles (ADR 0084, phase P1a).** Each scenario's database is provisioned exactly as an
 installation is, with the SQL `pnpm database:provision` emits: migrations run as its owner role and

@@ -43,10 +43,13 @@ import { pathToFileURL } from "node:url";
 import {
   api,
   CI_WORKFLOW,
+  containsCommit,
   GITHUB_ACTIONS_APP_ID,
   type GitHubEnvironment,
   mainProtection,
   pages,
+  type PullRequestRunJson,
+  pullRequestRunIntoMain,
 } from "./release-github.ts";
 
 /** The job that decides, in a queue run, whether to reuse a pull request run. */
@@ -61,8 +64,6 @@ export const modeOf = (value: string | undefined): Mode => (value === "reuse" ? 
 
 const SHA = /^[0-9a-f]{40}$/u;
 const QUEUE_BRANCH = /^gh-readonly-queue\/main\/pr-([1-9][0-9]{0,9})-([0-9a-f]{40})$/u;
-/** The activity that sets a branch to a commit. */
-const SETS_BRANCH: ReadonlySet<string> = new Set(["push", "force_push", "branch_creation"]);
 
 /** What this run is, as GitHub describes it to the job. */
 export interface ThisRun {
@@ -94,20 +95,7 @@ export interface Verdict {
   readonly reason: string;
 }
 
-interface RunJson {
-  readonly id: number;
-  readonly workflow_id: number;
-  readonly path: string;
-  readonly event: string;
-  readonly status: string;
-  readonly conclusion: string | null;
-  readonly head_sha: string;
-  readonly head_branch: string | null;
-  readonly created_at: string;
-  readonly repository?: { readonly full_name?: string } | null;
-  readonly head_repository?: { readonly full_name?: string } | null;
-  readonly pull_requests?: readonly { readonly number?: number }[] | null;
-}
+type RunJson = PullRequestRunJson;
 
 interface JobJson {
   readonly name: string;
@@ -121,34 +109,6 @@ interface CommitJson {
   readonly parents?: readonly { readonly sha?: string }[];
 }
 
-interface PullJson {
-  readonly number: number;
-  readonly closed_at: string | null;
-  readonly head: {
-    readonly ref: string;
-    readonly sha: string;
-    readonly repo: { readonly full_name?: string } | null;
-  };
-  readonly base: { readonly ref: string; readonly repo: { readonly full_name?: string } | null };
-}
-
-interface ActivityJson {
-  readonly activity_type: string;
-  readonly after: string;
-  readonly ref: string;
-  readonly timestamp: string;
-}
-
-interface EventJson {
-  readonly event: string;
-  readonly created_at: string;
-}
-
-interface CompareJson {
-  readonly status?: string;
-  readonly behind_by?: number;
-}
-
 const no = (reason: string): Verdict => ({ alreadyPassed: false, reason });
 
 /** A workflow command's message, escaped as GitHub reads it: a line break can never start a command. */
@@ -157,10 +117,6 @@ export const commandMessage = (text: string) =>
 const workflowPath = (run: RunJson) => run.path.replace(/@.*$/u, "");
 /** A GitHub time as milliseconds, or NaN, which every comparison refuses. */
 const at = (time: string | null | undefined) => (typeof time === "string" ? Date.parse(time) : NaN);
-const ours = (
-  environment: GitHubEnvironment,
-  repo: { readonly full_name?: string } | null | undefined,
-) => repo?.full_name === environment.repository;
 
 async function commitOf(environment: GitHubEnvironment, sha: string) {
   const found = await api<CommitJson>(environment, "GET", `/git/commits/${sha}`, {
@@ -177,13 +133,6 @@ async function commitOf(environment: GitHubEnvironment, sha: string) {
     return undefined;
   }
   return { parents, tree };
-}
-
-/** The repository's activity on one branch, newest first, as GitHub recorded it. */
-function activityOn(environment: GitHubEnvironment, branch: string, type?: string) {
-  const ref = encodeURIComponent(`refs/heads/${branch}`);
-  const filter = type === undefined ? "" : `&activity_type=${type}`;
-  return pages<ActivityJson>(environment, `/activity?ref=${ref}${filter}`);
 }
 
 /**
@@ -228,16 +177,7 @@ export async function alreadyPassed(
   const short = head.slice(0, 8);
 
   // 2. The head already contains the base, so merging adds nothing: the head's files are the queue's.
-  const comparison = await api<CompareJson>(
-    environment,
-    "GET",
-    `/compare/${base}...${head}?per_page=1`,
-    { accept404: true },
-  );
-  if (
-    (comparison?.status !== "ahead" && comparison?.status !== "identical") ||
-    comparison.behind_by !== 0
-  ) {
+  if (!(await containsCommit(environment, head, base))) {
     return no(
       `#${number}'s head ${short} does not contain the queue's base ${base.slice(0, 8)}: main has moved since, so everything runs.`,
     );
@@ -247,68 +187,17 @@ export async function alreadyPassed(
     return no(`${short}'s files are not exactly ${run.commit.slice(0, 8)}'s.`);
   }
 
-  // 3. The pull request, its branch, and nothing else ever opened from that branch around this head.
-  const pull = await api<PullJson>(environment, "GET", `/pulls/${number}`, { accept404: true });
-  if (
-    pull === undefined ||
-    pull.number !== number ||
-    pull.base.ref !== "main" ||
-    !ours(environment, pull.base.repo) ||
-    !ours(environment, pull.head.repo) ||
-    pull.head.sha !== head ||
-    pull.head.ref === ""
-  ) {
-    return no(
-      `#${number} is not a pull request from a branch of this repository into main at ${short}.`,
-    );
-  }
-  const branch = pull.head.ref;
-  const reached = (await activityOn(environment, branch))
-    .filter(
-      (entry) =>
-        entry.ref === `refs/heads/${branch}` &&
-        entry.after === head &&
-        SETS_BRANCH.has(entry.activity_type),
-    )
-    .map((entry) => at(entry.timestamp));
-  if (reached.length === 0 || reached.some(Number.isNaN)) {
-    return no(`GitHub has no record of when ${short} reached ${branch}.`);
-  }
-  const firstReached = Math.min(...reached);
-  const owner = environment.repository.split("/")[0] as string;
-  const fromBranch = await pages<PullJson>(
-    environment,
-    `/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=all`,
-  );
-  if (!fromBranch.some((other) => other.number === number)) {
-    return no(`GitHub does not list #${number} among the pull requests from ${branch}.`);
-  }
-  const other = fromBranch.find(
-    (candidate) => candidate.number !== number && !(at(candidate.closed_at) < firstReached),
-  );
-  if (other !== undefined) {
-    return no(
-      `#${other.number}, from the same branch, was open when or after ${short} reached it, so a run on ${short} may be its.`,
-    );
-  }
-
-  // 4. Every run on this head merged it into main: the last retarget came before the head did.
-  const retargeted = (await pages<EventJson>(environment, `/issues/${number}/events`))
-    .filter((event) => event.event === "base_ref_changed")
-    .map((event) => at(event.created_at));
-  if (retargeted.some((time) => !(time < firstReached))) {
-    return no(
-      `#${number} was retargeted after ${short} reached ${branch}, so a run on ${short} may have merged it into another branch.`,
-    );
-  }
-
-  // 5. main only moved forward since, so every main those runs merged with is inside the base.
-  for (const type of ["force_push", "branch_deletion"]) {
-    const rewrites = await activityOn(environment, "main", type);
-    if (rewrites.some((entry) => !(at(entry.timestamp) < firstReached))) {
-      return no(`main was rewritten (${type}) after ${short} reached ${branch}.`);
-    }
-  }
+  // 3-5. The pull request, its branch, nothing else opened from it around this head, no retarget
+  // since, and a main that only moved forward: every run on this head merged it into main.
+  const into = await pullRequestRunIntoMain(environment, {
+    before: at(own.created_at),
+    exclude: own.id,
+    head,
+    number,
+    workflow: own.workflow_id,
+  });
+  if (into.reason !== undefined) return no(into.reason);
+  const { branch, newest } = into;
 
   // 6. The newest pull request run on this head, from that branch, passed every required check.
   const required = (await mainProtection(environment)).requiredChecks;
@@ -322,35 +211,10 @@ export async function alreadyPassed(
       `main requires "${otherApp.context}" from another app, which this workflow cannot vouch for.`,
     );
   }
-  const candidates = (
-    await pages<RunJson>(
-      environment,
-      `/actions/workflows/${own.workflow_id}/runs?event=pull_request&head_sha=${head}`,
-      { key: "workflow_runs" },
-    )
-  )
-    .filter(
-      (candidate) =>
-        candidate.id !== own.id &&
-        candidate.workflow_id === own.workflow_id &&
-        workflowPath(candidate) === CI_WORKFLOW &&
-        candidate.event === "pull_request" &&
-        candidate.head_sha === head &&
-        candidate.head_branch === branch &&
-        ours(environment, candidate.repository) &&
-        ours(environment, candidate.head_repository) &&
-        at(candidate.created_at) < at(own.created_at),
-    )
-    .sort((a, b) => b.id - a.id);
-  const newest = candidates[0];
   if (newest === undefined) {
     return no(
       `No pull request run of ${CI_WORKFLOW} from ${branch} ran on ${short} before this one.`,
     );
-  }
-  // GitHub lists a run's pull requests only while they are open; any it lists must be this one.
-  if ((newest.pull_requests ?? []).some((listed) => listed.number !== number)) {
-    return no(`Run ${newest.id} belongs to another pull request.`);
   }
   // The newest run decides, as it does for the pull request's own required checks.
   if (newest.status !== "completed" || newest.conclusion !== "success") {
