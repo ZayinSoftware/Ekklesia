@@ -578,7 +578,9 @@ It exists because mocking would have hidden a real divergence: probing the pinne
 directly showed that `CreateBucket` on an existing bucket reports `BucketAlreadyExists`, **not** AWS's
 `BucketAlreadyOwnedByYou`. A provider treating only the AWS spelling as success would have failed on
 every second boot against this repository's own development storage, and no unit test would have
-caught it. The suite pins that idempotency, plus a real round trip with content type and unquoted
+caught it. (SeaweedFS 4.53, pinned since #45, answers with the AWS spelling;
+`core/tests/module-storage.test.ts` now holds the 4.28 spelling, through the real SDK reading a real
+409.) The suite pins that idempotency, plus a real round trip with content type and unquoted
 ETag preserved, streaming a body without buffering, a Web stream going straight into a `Response`,
 prefix listing and real pagination, a missing object mapping to a structured not-found error carrying
 no endpoint or XML, two modules declaring the same logical bucket staying genuinely isolated on one

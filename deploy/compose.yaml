@@ -297,7 +297,10 @@ services:
       start_period: 20s
 
   object-storage:
-    image: chrislusf/seaweedfs:4.28@sha256:d071979843142451d41566bc09f6adaa36902c112683d900a417247c82e9c3c1
+    # 4.53 or later (#45). Before 4.45 one failed maintenance scan left SeaweedFS scanning once a
+    # second for as long as it ran, a CPU core busy on an idle server; before 4.53, after every
+    # restart its master checked raft quorum every millisecond, about 6% of a core, until stopped.
+    image: chrislusf/seaweedfs:4.53@sha256:ccad23e18639c8b98cee17e7100b95830a06077b56d8e5b006d6dcf8ec5e94a0
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -314,6 +317,10 @@ services:
       # volume size leaves modest hosts with room for only a few collections; after that, writes
       # stall instead of failing. This changes allocation granularity, not object or total capacity.
       - -master.volumeSizeLimitMB=32
+      # From 4.45 SeaweedFS reports cluster statistics to its project unless told not to. An
+      # installation sends nothing anywhere it was not asked to (and the storage network has no
+      # route out anyway).
+      - -master.telemetry=false
       - -s3.port.https=8443
       - -s3.cert.file=/run/ekklesia/tls/object-storage.crt
       - -s3.key.file=/run/ekklesia/tls/object-storage.key

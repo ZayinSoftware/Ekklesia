@@ -6,6 +6,7 @@ import { parse } from "yaml";
 import { MAX_INTEGRATION_WORKERS } from "../scripts/integration-workers.ts";
 
 interface ComposeService {
+  command?: string[];
   environment?: Record<string, string>;
   healthcheck?: unknown;
   image?: string;
@@ -54,7 +55,9 @@ describe("development infrastructure", () => {
     const objectStorage = compose.services?.["object-storage"];
 
     expect(postgres?.image).toBe("postgres:18.4-alpine3.24");
-    expect(objectStorage?.image).toBe("chrislusf/seaweedfs:4.28");
+    // 4.53 or later (#45), and never reporting to SeaweedFS's project (on by default from 4.45).
+    expect(objectStorage?.image).toBe("chrislusf/seaweedfs:4.53");
+    expect(objectStorage?.command).toContain("-master.telemetry=false");
     expect(postgres?.healthcheck).toBeDefined();
     expect(objectStorage?.healthcheck).toBeDefined();
     expect(postgres?.environment?.POSTGRES_INITDB_ARGS).toContain("--auth-host=scram-sha-256");
