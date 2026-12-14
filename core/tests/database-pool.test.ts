@@ -103,7 +103,7 @@ describe("createValidatedPostgresPool", () => {
     expect(poolConstructor).not.toHaveBeenCalled();
   });
 
-  it("registers a pool-level error listener so an idle client failure never becomes an uncaught exception", () => {
+  it("listens for errors on the pool and on every client it hands out, so a connection the server ends never becomes an uncaught exception (#229)", () => {
     const on = vi.fn();
     poolConstructor.mockImplementation(function fakePool() {
       return { end: async () => undefined, on };
@@ -118,5 +118,17 @@ describe("createValidatedPostgresPool", () => {
     expect(() =>
       handler?.(new Error("terminating connection due to administrator command")),
     ).not.toThrow();
+
+    // The pool listens only on its idle clients: a client held by a caller, inside a transaction
+    // when the database restarts, needs a listener of its own from when it connects.
+    const connected = on.mock.calls.find((call) => call[0] === "connect")?.[1] as
+      | ((client: { on: (event: string, listener: (error: unknown) => void) => void }) => void)
+      | undefined;
+    expect(connected).toBeTypeOf("function");
+    const clientOn = vi.fn();
+    connected?.({ on: clientOn });
+    expect(clientOn).toHaveBeenCalledWith("error", expect.any(Function));
+    const clientHandler = clientOn.mock.calls[0]?.[1] as ((error: unknown) => void) | undefined;
+    expect(() => clientHandler?.(new Error("Connection terminated unexpectedly"))).not.toThrow();
   });
 });

@@ -23,6 +23,16 @@ by hand: `audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-fr
 
 No migration, and no API, permission, or module contract changes.
 
+## A database restart no longer crashes a service in the middle of a transaction (#229)
+
+**For operators:** if PostgreSQL restarted, or a database session was ended, while the API or the
+audit worker was in the middle of a database transaction, that process could crash instead of just
+failing that one request or pass. Docker started it again, but requests in progress were lost and
+Doctor could report the audit worker as not running until it was back. Now only that transaction
+fails, as any database error does, and the process keeps running and connects again. Nothing to do.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Object storage no longer keeps the CPU busy on an idle server (#45)
 
 **For operators:** object storage is now SeaweedFS 4.53 (it was 4.28). 4.28 could keep the CPU busy on an idle server, with nothing in its health check to show it, in two ways. If one of its background maintenance scans failed, it went on scanning once a second for as long as it ran, a whole CPU core. And after every restart of the object storage service, its master checked its own state every millisecond until it was stopped, about 6% of a core. 4.53 fixes both: an idle server uses well under 1% of a core, also after a restart. Existing objects are kept and read as before: the upgrade starts the new image on the same data. The new image takes more disk space: about 1.07 GB unpacked, where 4.28 took 356 MB.
