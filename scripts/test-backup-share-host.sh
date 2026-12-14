@@ -1783,11 +1783,16 @@ for expected in "A compromise recovery restores a backup from before ${compromis
   "suspect-key: the compromised host's signing key recorded as suspect from ${compromised_from}" \
   "Ended 1 session of 1 account and removed " \
   "Replaced the passwords of 1 account with ones nobody knows" "is recorded as suspect from" "Result: READY" \
+  "Acknowledged again in the audit service: 1 restore gap(s) an earlier restore acknowledged" \
   "Run ${compromised_run}, from before ${compromised_from}, is restored whole as instance recovered, isolated" \
   "Verified: run ${compromised_run}"; do
   [[ "$output$terminal" == *"$expected"* ]] || fail "the compromise recovery did not say: ${expected}: ${output}"
 done
 [[ "$terminal" != *"Type K"* ]] || fail "the compromise recovery asked for K."
+# C's takeover acknowledged its gap on C's host; D's database carries that acknowledgement and D's
+# audit directory did not, until the restore made it again there, checked against its anchor (#240).
+[[ "$(find "$recovered_state/audit/acknowledged" -type f -name '*.json' | wc -l)" -ge 2 ]] ||
+  fail "D's audit directory holds no acknowledgement of C's takeover gap: $(ls -l "$recovered_state/audit/acknowledged" 2>&1)"
 grep -qx "compromised-from=${compromised_from}" "$recovered_state/restore" && grep -qx 'result=verified' "$recovered_state/restore" &&
   grep -qx "run=${compromised_run}" "$recovered_state/restore" && grep -qx "suspect=${old_fingerprint}" "$recovered_state/restore" &&
   ! grep -q '^keys-repository=' "$recovered_state/restore" ||
