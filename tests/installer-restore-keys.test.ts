@@ -440,7 +440,7 @@ describe("restore: K and the line, asked only where a restore proves the key", (
     'restore_key() { echo "ASKED $1 record $3"; restore_key_value="KEY-$1"; }',
     'restore_key_line() { echo "ASKED the line"; }; restore_confirm_fenced() { echo "ASKED fencing"; }',
     "restore_choose_run() { :; }; restore_read_anchors() { :; }; restore_show_plan() { echo PLAN; }",
-    "restore_now() { :; }; restore_cleanup() { :; }; restore_release() { :; }; restore_isolated() { :; }",
+    "restore_now() { :; }; in_place_now() { :; }; restore_cleanup() { :; }; restore_release() { :; }; restore_isolated() { :; }",
     'instance=restored; state_directory="$WORK/new/state/restored"',
   ].join("\n");
 

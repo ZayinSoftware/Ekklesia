@@ -42,8 +42,11 @@ import { readSecurityAuditHostEvidence } from "../src/audit/host-evidence.js";
 import {
   acknowledgeSecurityAuditGap,
   appendSecurityAuditRecordWith,
+  classifySecurityAuditRestore,
+  readSecurityAuditRecordedRestores,
   registerSecurityAuditSigningKey,
   type SecurityAuditCheckpointer,
+  securityAuditAbandonedBranches,
   startSecurityAuditCheckpointer,
   verifySecurityAudit,
 } from "../src/audit/index.js";
@@ -883,6 +886,55 @@ describe("what a database attacker cannot hide (ADR 0080 slice 3)", () => {
       ).find((check) => check.id === "audit.checkpoints");
       expect(grownDoctor?.status).toBe("warning");
       expect(grownDoctor?.details.join(" ")).toContain("the expected truncation");
+
+      // A later restore check over the same anchors (ADR 0122): the database's own records name the
+      // acknowledged gap (the forged "investigated" row is not one), and the retained anchor's lost
+      // checkpoints are compared only through its head. Without them, the check stops.
+      const restores = await readSecurityAuditRecordedRestores(audit.pool);
+      const seqOf = async (id: string) => {
+        const [link] = await rows<{ seq: string }>(
+          audit.admin,
+          "SELECT seq::text AS seq FROM ekklesia_core_security_audit_link WHERE record_id = $1",
+          [id],
+        );
+        return Number(link?.seq);
+      };
+      expect(restores).toEqual([
+        {
+          detectedSeq: await seqOf(recordId),
+          databaseHead: 5,
+          anchorSeq: 8,
+          anchorAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/u),
+          anchorLink: expect.stringMatching(/^[0-9a-f]{16}$/u),
+          acknowledgedSeq: expect.any(Number),
+        },
+      ]);
+      // The forged acknowledgement came first, with another reason: the operator's is the one read.
+      expect(restores[0]?.acknowledgedSeq).toBe(await seqOf(acknowledgement.acknowledgementId));
+      const laterEvidence = await hostEvidence(audit, `${keyPath}.pub`);
+      const laterReport = await verifySecurityAudit(audit.pool, laterEvidence);
+      const restoreCheck = (abandonedBranches?: ReadonlyMap<number, bigint>) =>
+        classifySecurityAuditRestore(laterReport, {
+          integrityOk: laterReport.integrity.ok,
+          legacyNotImported: laterReport.legacyNotImported,
+          unusableEvidence: 0,
+          ...(abandonedBranches === undefined ? {} : { abandonedBranches }),
+        });
+      expect(restoreCheck().result).toBe("stop");
+      const branches = securityAuditAbandonedBranches(
+        laterEvidence.anchors,
+        laterReport,
+        restores,
+        {
+          publicKeys: laterEvidence.trustedKeys,
+        },
+      );
+      expect(
+        [...branches].map(([index, through]) => [laterEvidence.anchors[index]?.label, through]),
+      ).toEqual([[expect.stringMatching(/^retained\//u), 5n]]);
+      const later = restoreCheck(branches);
+      expect(later.reasons).toEqual([]);
+      expect(later.result).not.toBe("stop");
 
       // Unavailable verification never downgrades it on its own: this acknowledgement recorded no
       // checked classification on the host (only the marker), so with the chain not verified here,

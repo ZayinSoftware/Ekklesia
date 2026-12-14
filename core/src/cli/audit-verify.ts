@@ -6,8 +6,10 @@ import {
   classifySecurityAuditRestore,
   formatSecurityAuditRestoreCheck,
   isSecurityAuditError,
+  readSecurityAuditRecordedRestores,
   recordSecurityAuditVerificationFailure,
   type SecurityAuditVerification,
+  securityAuditAbandonedBranches,
   verifySecurityAudit,
 } from "../audit/index.js";
 import { loadSuppliedEvidence } from "../audit/supplied-evidence.js";
@@ -197,10 +199,22 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
           `  ${gaps.failed} restore gap(s) could not be recorded, so they could not be acknowledged: run the check again.`,
         );
       }
+      // The history an earlier, acknowledged restore abandoned, which this restore's anchors may
+      // still hold (ADR 0122): compared only through that restore's head.
+      const abandonedBranches = securityAuditAbandonedBranches(
+        supplied.anchors,
+        result,
+        await readSecurityAuditRecordedRestores(pool),
+        {
+          publicKeys: [...host.trustedKeys, ...supplied.trustedKeys],
+          ...(host.suspectKeys.status === "ok" ? { suspectKeys: host.suspectKeys.file } : {}),
+        },
+      );
       const check = classifySecurityAuditRestore(result, {
         integrityOk: result.integrity.ok,
         legacyNotImported: result.legacyNotImported,
         unusableEvidence: supplied.problems.length,
+        abandonedBranches,
       });
       for (const line of formatSecurityAuditRestoreCheck(check)) {
         console.log(line);

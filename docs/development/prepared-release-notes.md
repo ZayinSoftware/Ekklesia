@@ -5,6 +5,18 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Restoring an installation that was taken over before (ADR 0122, #230)
+
+**For operators:** after a takeover restore, the new host's later restores and restore checks no
+longer stop on the old host's anchors copies. Those copies hold the history the takeover lost and
+acknowledged, at sequence numbers the new host has since used again, so once the new host's history
+passed them every later check stopped with "checkpoint(s) … disagree with the restored database".
+Such a copy is now compared only through the takeover's head, and the check's report names it. A
+copy that holds anything else after that head, and any disagreement at or before it, still stops the
+check, as before. Nothing to do.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Object storage no longer keeps the CPU busy on an idle server (#45)
 
 **For operators:** object storage is now SeaweedFS 4.53 (it was 4.28). 4.28 could keep the CPU busy on an idle server, with nothing in its health check to show it, in two ways. If one of its background maintenance scans failed, it went on scanning once a second for as long as it ran, a whole CPU core. And after every restart of the object storage service, its master checked its own state every millisecond until it was stopped, about 6% of a core. 4.53 fixes both: an idle server uses well under 1% of a core, also after a restart. Existing objects are kept and read as before: the upgrade starts the new image on the same data. The new image takes more disk space: about 1.07 GB unpacked, where 4.28 took 356 MB.
@@ -26,6 +38,26 @@ No migration, and no API, permission, or module contract changes.
 ## The backup share's checks fail closed (#205, #210)
 
 **For operators:** the installer no longer treats a mount table it cannot read as "nothing mounted", or a mount point it cannot list as "empty". This applies to mounting the backup share, stopping its unit and discarding. When the kernel's mount table cannot be read, or the backup mount point cannot be listed, the run now stops and changes nothing. It says what could not be read and suggests `findmnt` on the mount point. Before this, it could mount the share over files it never saw, or go on with a discard without knowing what was still mounted.
+
+No migration, and no API, permission, or module contract changes.
+
+## Restoring an installation in place (ADR 0102 §15, slice S8-5)
+
+**For operators:** `ekklesia-install restore --mode in-place --instance <name> [--run <run>]` puts a
+complete run of the installation's own, from its own backup share, in the place of its data: its
+database, its objects and its module storage. It is what rolling an upgrade back will go back with.
+Its configuration, credentials, signing key, backups, proxy and tunnel stay as they are, so the run
+must have been made by the release and modules the installation has now. At a terminal, it asks for R
+and R′ from recovery record 1 (never K), says what is lost (everything recorded since the run), and
+asks you to type the instance's name. Every service stops, and what it replaces is kept aside, never
+deleted: the database under another name that accepts no connection, the objects copied whole into
+another volume (the restore checks there is room for that copy, with 1 GiB to spare, before it sets
+anything aside), and module storage moved. The run is restored isolated, its audit history checked
+against every anchors copy and against the server's own checkpoint file, then the same command starts
+the installation again as it is set up, and it is recorded `restored`. Until then nothing else starts,
+changes or backs it up, `status` says where it stands, and every error names the one command that goes
+on. `--put-back` puts the replaced data back until the restore has finished, and `--remove-replaced`
+removes it once you are satisfied (deploy/README.md, "Restoring in place").
 
 No migration, and no API, permission, or module contract changes.
 
@@ -128,8 +160,7 @@ again: the same R, R′ and K, with the share's new password and a new keys REST
 down twice and type them back as at enrollment, then destroy the old copies. The old host's keys stay
 in the repositories, and `status` lists them as keys the record does not name: `maintenance keys`
 removes them (above). A takeover is attended: without a terminal, the install run
-changes nothing. An in-place restore still takes `--plan` alone. No migration, permission, or contract
-changes.
+changes nothing. No migration, permission, or contract changes.
 
 ## A restore proves the audit signing key's copy by its fingerprint (ADR 0102 §15, slice S8-4a)
 
@@ -161,8 +192,7 @@ acknowledged as `restored-from-backup` in the audit service, checked against its
 stops the restore for good (recorded `stopped`, never started, never continued). The instance then
 starts isolated, Doctor must report READY, and it is recorded `proved`; `status` shows it. A proof
 restore never leaves isolation: `install` and `configure` refuse it, and `discard` removes it, its
-Accounts included, once the proof is accepted. `--mode takeover` without `--plan` now says it is not in
-this release (it comes with slice S8-4), like `in-place`.
+Accounts included, once the proof is accepted.
 
 `audit-verify.js --restore-check` now prints each restore gap it records
 (`Restore gap recorded: audit.restore.detected <id>, for <anchor file>.`) and exits 1 when a gap
@@ -391,8 +421,8 @@ recovery record 1, mounts the share named by `RESTORE_SHARE` itself, read-only w
 required, and reads it without the backup service or the host that made the backups. It chooses the
 newest complete run of `RESTORE_COMPUTER` (or the one `--run` names), passes over newer runs that are
 not complete and says why, and reports the anchors repository's copies. The share is unmounted when
-it ends. Without `--plan`, a proof restore goes on to rebuild the run (slices S8-2b and S8-3,
-above); a takeover or in-place restore is not in this release, and the command says so.
+it ends. Without `--plan`, a restore goes on to rebuild the run (slices S8-2b, S8-3, S8-4 and S8-5,
+above).
 
 No migration, permission, or contract changes.
 

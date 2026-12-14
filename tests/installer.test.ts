@@ -89,6 +89,7 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
         "remove-superuser-password.sh",
         "restore-database.sh",
         "server-certificate.sh",
+        "set-aside-database.sh",
         "storage-encryption-report.sh",
         "storage-encryption.sh",
       ].sort(),
@@ -489,30 +490,53 @@ describe("the installer refuses before it needs root", () => {
     }
   });
 
-  it("takes a restore with its mode and answers, and says an in-place restore is not in this release", async () => {
-    const result = await run(["restore", "--mode", "in-place", "--answers", "/nonexistent"]);
-    expect(result.code).toBe(64);
-    expect(result.output).toContain("an in-place restore is not in this release of the installer");
-    expect(result.output).toContain("--plan shows what one would take, and changes nothing");
-    // Its plan is: it goes on to read its answers.
-    const plan = await run([
-      "restore",
-      "--mode",
-      "in-place",
-      "--plan",
-      "--answers",
-      "/nonexistent",
-    ]);
-    expect(plan.code).not.toBe(64);
-    expect(plan.output).not.toContain("is not in this release of the installer");
-    // Proof and takeover restores are in this release (slices S8-3, S8-4): each goes on to read its
-    // answers.
-    for (const mode of ["proof", "takeover"]) {
-      const restore = await run(["restore", "--mode", mode, "--answers", "/nonexistent"]);
-      expect(restore.code, mode).not.toBe(64);
-      expect(restore.output, mode).not.toContain("is not in this release of the installer");
+  it("takes a restore with its mode and answers, an in-place one with its instance alone", async () => {
+    // Every mode is in this release (slices S8-3, S8-4, S8-5): each goes on to read its answers, an
+    // in-place restore its instance's.
+    for (const args of [
+      ["restore", "--mode", "proof", "--answers", "/nonexistent"],
+      ["restore", "--mode", "takeover", "--answers", "/nonexistent"],
+      ["restore", "--mode", "in-place", "--answers", "/nonexistent"],
+      ["restore", "--mode", "in-place", "--plan", "--answers", "/nonexistent"],
+      ["restore", "--mode", "in-place", "--instance", "main"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back", "--confirm", "main"],
+      [
+        "restore",
+        "--mode",
+        "in-place",
+        "--instance",
+        "main",
+        "--remove-replaced",
+        "--confirm",
+        "main",
+      ],
+    ]) {
+      const restore = await run(args);
+      expect(restore.code, args.join(" ")).not.toBe(64);
+      expect(restore.output, args.join(" ")).not.toContain(
+        "is not in this release of the installer",
+      );
     }
     for (const args of [
+      ["restore", "--mode", "in-place"],
+      ["restore", "--mode", "proof", "--instance", "main"],
+      ["restore", "--mode", "proof", "--answers", "/nonexistent", "--put-back"],
+      ["restore", "--mode", "takeover", "--answers", "/nonexistent", "--confirm", "main"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--confirm", "main"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back", "--remove-replaced"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back", "--plan"],
+      [
+        "restore",
+        "--mode",
+        "in-place",
+        "--instance",
+        "main",
+        "--remove-replaced",
+        "--run",
+        "20261201T020000Z-0a1b2c3d",
+      ],
+      ["status", "--put-back"],
       ["restore", "--plan", "--answers", "/nonexistent"],
       ["restore", "--mode", "proof", "--plan"],
       ["restore", "--mode", "elsewhere", "--plan", "--answers", "/nonexistent"],
