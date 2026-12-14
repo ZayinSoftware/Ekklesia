@@ -455,14 +455,15 @@ interface ChecksOutcome {
 
 /**
  * The required checks on `sha`, counted only when the GitHub Actions app ran them for a workflow
- * run of `ci.yml` of the expected event on this very commit (and, for a push, on main). A check of
- * the same name from anything else is not counted.
+ * run of `ci.yml` of the expected event on this very commit (and, for a push, on main; and, when
+ * `run` is given, in that workflow run only). A check of the same name from anything else is not
+ * counted.
  */
 async function checksOn(
   environment: GitHubEnvironment,
   sha: string,
   required: readonly RequiredCheck[],
-  expected: { event: "push" | "pull_request"; branch?: string },
+  expected: { event: "push" | "pull_request"; branch?: string; run?: number },
   runs: Map<number, WorkflowRunJson | undefined>,
 ): Promise<ChecksOutcome> {
   const all = await pages<CheckRunJson>(environment, `/commits/${sha}/check-runs?filter=all`, {
@@ -500,7 +501,8 @@ async function checksOn(
         workflow.path.replace(/@.*$/u, "") !== CI_WORKFLOW ||
         workflow.event !== expected.event ||
         workflow.head_sha !== sha ||
-        (expected.branch !== undefined && workflow.head_branch !== expected.branch)
+        (expected.branch !== undefined && workflow.head_branch !== expected.branch) ||
+        (expected.run !== undefined && workflow.id !== expected.run)
       ) {
         continue;
       }
@@ -540,13 +542,308 @@ interface PullJson {
   readonly base: { readonly ref: string };
 }
 
+// ---------------------------------------------------------------------------------------------
+// Which files did a pull request run test? (ADR 0071, ADR 0120, #207)
+// ---------------------------------------------------------------------------------------------
+
+/** A workflow run as GitHub lists it, with what says whose run it is. */
+export interface PullRequestRunJson {
+  readonly id: number;
+  readonly workflow_id: number;
+  readonly path: string;
+  readonly event: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly head_sha: string;
+  readonly head_branch: string | null;
+  readonly created_at: string;
+  readonly repository?: { readonly full_name?: string } | null;
+  readonly head_repository?: { readonly full_name?: string } | null;
+  readonly pull_requests?: readonly { readonly number?: number }[] | null;
+}
+
+interface BranchPullJson {
+  readonly number: number;
+  readonly closed_at: string | null;
+  readonly head: {
+    readonly ref: string;
+    readonly sha: string;
+    readonly repo: { readonly full_name?: string } | null;
+  };
+  readonly base: { readonly ref: string; readonly repo: { readonly full_name?: string } | null };
+}
+
+interface ActivityJson {
+  readonly activity_type: string;
+  readonly before?: string;
+  readonly after: string;
+  readonly ref: string;
+  readonly timestamp: string;
+}
+
+interface IssueEventJson {
+  readonly event: string;
+  readonly created_at: string;
+}
+
+interface CompareJson {
+  readonly status?: string;
+  readonly behind_by?: number;
+}
+
+const SHA = /^[0-9a-f]{40}$/u;
+/** The activity that sets a branch to a commit. */
+const SETS_BRANCH: ReadonlySet<string> = new Set(["push", "force_push", "branch_creation"]);
+/** ...and, for main, a merge GitHub made itself. */
+const SETS_MAIN: ReadonlySet<string> = new Set([...SETS_BRANCH, "pr_merge", "merge_queue_merge"]);
+
+const workflowPathOf = (run: { readonly path: string }) => run.path.replace(/@.*$/u, "");
+/** A GitHub time as milliseconds, or NaN, which every comparison refuses. */
+const timeOf = (time: string | null | undefined) =>
+  typeof time === "string" ? Date.parse(time) : NaN;
+const ours = (
+  environment: GitHubEnvironment,
+  repo: { readonly full_name?: string } | null | undefined,
+) => repo?.full_name === environment.repository;
+
+/** The repository's activity on one branch, newest first, as GitHub recorded it. */
+function activityOn(environment: GitHubEnvironment, branch: string, type?: string) {
+  const ref = encodeURIComponent(`refs/heads/${branch}`);
+  const filter = type === undefined ? "" : `&activity_type=${type}`;
+  return pages<ActivityJson>(environment, `/activity?ref=${ref}${filter}`);
+}
+
+/** Does `head` contain `base` (GitHub's comparison: the head is not behind it)? */
+export async function containsCommit(
+  environment: GitHubEnvironment,
+  head: string,
+  base: string,
+): Promise<boolean> {
+  const comparison = await api<CompareJson>(
+    environment,
+    "GET",
+    `/compare/${base}...${head}?per_page=1`,
+    { accept404: true },
+  );
+  return (
+    (comparison?.status === "ahead" || comparison?.status === "identical") &&
+    comparison.behind_by === 0
+  );
+}
+
+export type RunIntoMain =
+  | {
+      readonly reason?: undefined;
+      /** The pull request's branch. */
+      readonly branch: string;
+      /** The newest of those runs created before `before`, if any. */
+      readonly newest: PullRequestRunJson | undefined;
+    }
+  | { readonly reason: string };
+
+/**
+ * The newest pull request run of `ci.yml` on `head` for pull request `number`, created before
+ * `before`, when GitHub's own records show that every pull request run on `head` since GitHub first
+ * recorded `head` on its branch merged it into a `main` that `main` has only moved forward from since
+ * (ADR 0120 conditions 3 to 5, and the run of condition 6). Those records say nothing about a run
+ * created before that first record, so when the newest run is one, nothing counts (#207).
+ *
+ * A pull request run tests GitHub's test merge of the head into the pull request's base as it stood
+ * when the run started, never the head itself, and GitHub never reports which commit that was. Nothing
+ * a run says about itself is evidence (its output is written by the code it is judging), so every
+ * fact here is one GitHub records:
+ *
+ * - `number` is a pull request from a branch of this repository into `main`, at `head`; every other
+ *   pull request ever opened from that branch was closed before GitHub first received `head` on it;
+ * - it was last retargeted before then, so every run on `head` merged it into `main`;
+ * - `main` was neither force-pushed nor deleted since then, so every `main` such a run merged with is
+ *   one that later `main`s contain.
+ *
+ * The caller still shows that `head` contains every `main` the run can have merged with, and judges
+ * the run. Throws only when GitHub cannot be read.
+ */
+export async function pullRequestRunIntoMain(
+  environment: GitHubEnvironment,
+  input: {
+    readonly number: number;
+    readonly head: string;
+    /** Only runs created before this time, in milliseconds. */
+    readonly before: number;
+    /** The workflow's id, when the caller knows it; otherwise `ci.yml` by name. */
+    readonly workflow?: number;
+    /** A run never to count (the caller's own). */
+    readonly exclude?: number;
+  },
+): Promise<RunIntoMain> {
+  const { head, number } = input;
+  const short = head.slice(0, 8);
+  const pull = await api<BranchPullJson>(environment, "GET", `/pulls/${number}`, {
+    accept404: true,
+  });
+  if (
+    pull === undefined ||
+    pull.number !== number ||
+    pull.base.ref !== "main" ||
+    !ours(environment, pull.base.repo) ||
+    !ours(environment, pull.head.repo) ||
+    pull.head.sha !== head ||
+    pull.head.ref === ""
+  ) {
+    return {
+      reason: `#${number} is not a pull request from a branch of this repository into main at ${short}.`,
+    };
+  }
+  const branch = pull.head.ref;
+  const reached = (await activityOn(environment, branch))
+    .filter(
+      (entry) =>
+        entry.ref === `refs/heads/${branch}` &&
+        entry.after === head &&
+        SETS_BRANCH.has(entry.activity_type),
+    )
+    .map((entry) => timeOf(entry.timestamp));
+  if (reached.length === 0 || reached.some(Number.isNaN)) {
+    return { reason: `GitHub has no record of when ${short} reached ${branch}.` };
+  }
+  const firstReached = Math.min(...reached);
+  const owner = environment.repository.split("/")[0] as string;
+  const fromBranch = await pages<BranchPullJson>(
+    environment,
+    `/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=all`,
+  );
+  if (!fromBranch.some((other) => other.number === number)) {
+    return { reason: `GitHub does not list #${number} among the pull requests from ${branch}.` };
+  }
+  const other = fromBranch.find(
+    (candidate) => candidate.number !== number && !(timeOf(candidate.closed_at) < firstReached),
+  );
+  if (other !== undefined) {
+    return {
+      reason: `#${other.number}, from the same branch, was open when or after ${short} reached it, so a run on ${short} may be its.`,
+    };
+  }
+
+  // Every run on this head merged it into main: the last retarget came before the head did.
+  const retargeted = (await pages<IssueEventJson>(environment, `/issues/${number}/events`))
+    .filter((event) => event.event === "base_ref_changed")
+    .map((event) => timeOf(event.created_at));
+  if (retargeted.some((time) => !(time < firstReached))) {
+    return {
+      reason: `#${number} was retargeted after ${short} reached ${branch}, so a run on ${short} may have merged it into another branch.`,
+    };
+  }
+
+  // main only moved forward since, so every main those runs merged with is in every later main.
+  for (const type of ["force_push", "branch_deletion"]) {
+    const rewrites = await activityOn(environment, "main", type);
+    if (rewrites.some((entry) => !(timeOf(entry.timestamp) < firstReached))) {
+      return { reason: `main was rewritten (${type}) after ${short} reached ${branch}.` };
+    }
+  }
+
+  const workflow = input.workflow ?? CI_WORKFLOW.split("/").pop();
+  const newest = (
+    await pages<PullRequestRunJson>(
+      environment,
+      `/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head}`,
+      { key: "workflow_runs" },
+    )
+  )
+    .filter(
+      (candidate) =>
+        candidate.id !== input.exclude &&
+        (input.workflow === undefined || candidate.workflow_id === input.workflow) &&
+        workflowPathOf(candidate) === CI_WORKFLOW &&
+        candidate.event === "pull_request" &&
+        candidate.head_sha === head &&
+        candidate.head_branch === branch &&
+        ours(environment, candidate.repository) &&
+        ours(environment, candidate.head_repository) &&
+        timeOf(candidate.created_at) < input.before,
+    )
+    .sort((a, b) => b.id - a.id)[0];
+  // Everything above holds from when GitHub first records the head on the branch, and only from
+  // then: a run created earlier, which an incomplete record of the branch leaves possible, may have
+  // been another pull request's or merged the head into another base. Older runs started earlier
+  // still, so none of them counts either.
+  if (newest !== undefined && !(timeOf(newest.created_at) >= firstReached)) {
+    return {
+      reason: `Run ${newest.id} on ${short} started before GitHub's first record of ${short} reaching ${branch}, so nothing shows what it merged.`,
+    };
+  }
+  // GitHub lists a run's pull requests only while they are open; any it lists must be this one.
+  if (newest !== undefined && (newest.pull_requests ?? []).some((l) => l.number !== number)) {
+    return { reason: `Run ${newest.id} belongs to another pull request.` };
+  }
+  return { branch, newest };
+}
+
+/**
+ * The run of merged pull request `pull` that tested exactly the files of `released`, when GitHub's
+ * records show which files it tested (#207). The pull request's run tested its head merged into a
+ * `main` the head may not contain; its files are the head's only when the head contains that `main`.
+ * The records that show it:
+ *
+ * - `main` reached `released` from a commit the head contains (the repository's activity on main);
+ * - every pull request run on the head merged it into `main`, which only moved forward since
+ *   ({@link pullRequestRunIntoMain});
+ * - the run counted is the newest of them created before `main` reached `released`, so the `main` it
+ *   merged with is the head's or an older one, which the head contains too, and created after GitHub
+ *   first records the head on its branch, from when the records above hold.
+ */
+async function releasedFilesRun(
+  environment: GitHubEnvironment,
+  released: string,
+  pull: PullJson,
+): Promise<{ run: PullRequestRunJson; branch: string } | { reason: string }> {
+  const short = released.slice(0, 8);
+  const head = pull.head.sha;
+  const reachedMain = (await activityOn(environment, "main"))
+    .filter(
+      (entry) =>
+        entry.ref === "refs/heads/main" &&
+        entry.after === released &&
+        SETS_MAIN.has(entry.activity_type),
+    )
+    .sort((a, b) => timeOf(a.timestamp) - timeOf(b.timestamp));
+  const first = reachedMain[0];
+  const before = first?.before;
+  if (
+    first === undefined ||
+    reachedMain.some((entry) => Number.isNaN(timeOf(entry.timestamp))) ||
+    before === undefined ||
+    !SHA.test(before) ||
+    /^0+$/u.test(before)
+  ) {
+    return { reason: `GitHub has no record of main moving to ${short} from an earlier commit.` };
+  }
+  if (!(await containsCommit(environment, head, before))) {
+    return {
+      reason: `its head ${head.slice(0, 8)} does not contain ${before.slice(0, 8)}, main just before ${short}, so its run may have tested other files.`,
+    };
+  }
+  const into = await pullRequestRunIntoMain(environment, {
+    before: timeOf(first.timestamp),
+    head,
+    number: pull.number,
+  });
+  if (into.reason !== undefined) return { reason: into.reason };
+  if (into.newest === undefined) {
+    return {
+      reason: `no pull request run of ${CI_WORKFLOW} on ${head.slice(0, 8)} started before main reached ${short}.`,
+    };
+  }
+  return { branch: into.branch, run: into.newest };
+}
+
 /**
  * Has CI passed on `sha`, the commit being released (ADR 0108 §3, ADR 0071)?
  *
  * Normally main's push run on that commit says so. A commit whose tree is byte-identical to the
- * head of the pull request merged as it is exactly what that pull request's run tested, so that run
- * counts too, under the same identity rule, as long as the push run has not failed: a failed push
- * run on identical files is a contradiction to investigate, never something to override.
+ * files a merged pull request's run tested is exactly what that run tested, so that run counts too,
+ * under the same identity rule, as long as the push run has not failed: a failed push run on
+ * identical files is a contradiction to investigate, never something to override. Which files a
+ * pull request run tested is read from GitHub's records, never assumed to be its head's (#207).
  */
 export async function ciVerdict(
   environment: GitHubEnvironment,
@@ -579,16 +876,22 @@ export async function ciVerdict(
 
   const tree = await treeOf(sha);
   const pulls = await pages<PullJson>(environment, `/commits/${sha}/pulls`);
+  const declined: string[] = [];
   for (const pull of pulls) {
     const merged = pull.merged === true || typeof pull.merged_at === "string";
     if (!merged || pull.base.ref !== "main") continue;
     if (pull.merge_commit_sha !== sha && pull.head.sha !== sha) continue;
     if (tree === undefined || (await treeOf(pull.head.sha)) !== tree) continue;
+    const tested = await releasedFilesRun(environment, sha, pull);
+    if ("reason" in tested) {
+      declined.push(`Pull request #${pull.number}'s run does not count: ${tested.reason}`);
+      continue;
+    }
     const theirs = await checksOn(
       environment,
       pull.head.sha,
       required,
-      { event: "pull_request" },
+      { branch: tested.branch, event: "pull_request", run: tested.run.id },
       runs,
     );
     if (theirs.missing.length === 0) {
@@ -604,8 +907,11 @@ export async function ciVerdict(
         problems: [],
       };
     }
+    declined.push(
+      `Pull request #${pull.number}'s run ${tested.run.id} does not count: ${theirs.missing.join("; ")}.`,
+    );
   }
-  return { description: undefined, evidence: undefined, problems: pushProblems };
+  return { description: undefined, evidence: undefined, problems: [...pushProblems, ...declined] };
 }
 
 /** A commit's tree, through the API: a pull request's head need not be in this checkout. */

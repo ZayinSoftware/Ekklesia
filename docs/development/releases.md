@@ -61,9 +61,19 @@ workflow is never counted. "Passed" means that commit's own push run, **or**, fo
 are byte-identical to the pull request that was merged, that pull request's own run, so you can
 release right after merging without waiting for the second run
 ([ADR 0071](../architecture/decisions/0071-release-accepts-the-merged-pull-requests-ci.md)). A failed
-push run is never overridden, and a pull request that was behind `main` needs the push run. A run that
-is refused or fails before **Record** leaves nothing behind, so fix the cause and run it again with
-the same version.
+push run is never overridden, and a pull request that was behind `main` needs the push run.
+
+A pull request's run tests GitHub's merge of its head into `main` as `main` stood when the run
+started, not the head itself, and GitHub never says which commit that was (#207). So the pull
+request's run counts only when GitHub's own records show its files were the head's: `main` moved to
+the released commit from a commit the head contains; the pull request is from a branch of this
+repository into `main`, nothing else was opened from that branch and it was not retargeted after the
+head arrived, and `main` was never rewritten since (the same records the merge queue's check reads,
+ADR 0120); and the run counted is the newest pull request run on the head started before `main` moved,
+judged on its own, and started after GitHub's first record of the head on its branch, since the
+records show nothing about earlier runs. When any of that cannot be shown, the plan says why and the push run is required.
+A run that is refused or fails before **Record** leaves nothing behind, so fix the cause and run it
+again with the same version.
 
 Releases happen one at a time. A version is **unresolved** from the moment its tag or release branch
 exists, or any of its packages is on npm, until it is finished or you resolve it in
