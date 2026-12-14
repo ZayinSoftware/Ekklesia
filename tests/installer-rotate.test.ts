@@ -1,0 +1,651 @@
+import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  Installation,
+  REPOSITORIES,
+  removeScratch,
+  repositoryRoot,
+  SERVICE,
+} from "./backup-test-support.js";
+
+/**
+ * `ekklesia-install rotate` (ADR 0102 §15; slice S12-4): every credential the installer generated and
+ * keeps on this host, replaced together, on the live installation. The backup service is the fake one
+ * of tests/fixtures/backup-service (its restic checks each REST password against the server's password
+ * file, as rest-server does); the installation's own Compose, provisioning and Doctor stand in for
+ * themselves and log that they ran, so the order is what is tested. The real roles, object storage and
+ * backup service refusing the old credentials are proved by scripts/test-installer.sh and
+ * scripts/test-backup-share-host.sh.
+ */
+
+afterAll(removeScratch);
+
+const SOURCE = path.join(repositoryRoot, "deploy", "ekklesia-install");
+
+/** The credentials gen-secrets.sh generates, by file and key (GENERATED_CREDENTIALS). */
+const GENERATED: Array<[string, string]> = [
+  ["ekklesia", "DATABASE_URL"],
+  ["ekklesia", "EKKLESIA_IDENTITY_SECRET"],
+  ["ekklesia", "S3_ACCESS_KEY"],
+  ["ekklesia", "S3_SECRET_KEY"],
+  ["audit", "EKKLESIA_SEALER_DATABASE_URL"],
+  ["backup", "EKKLESIA_BACKUP_DATABASE_URL"],
+  ["migrations", "EKKLESIA_MIGRATION_DATABASE_URL"],
+  ["object-storage", "AWS_ACCESS_KEY_ID"],
+  ["object-storage", "AWS_SECRET_ACCESS_KEY"],
+];
+const ENV_FILES = ["ekklesia", "audit", "backup", "migrations", "postgres", "object-storage"];
+
+/** Env files as an install leaves them, with what rotate must keep beside the generated values. */
+const ENV_SET = [
+  'scripts_directory="$checkout/deploy/scripts"',
+  'mkdir -p "$WORK/etc/env"',
+  'secrets="$(sh "$scripts_directory/gen-secrets.sh")"',
+  'for file in "${ENV_FILES[@]}"; do printf "# %s.env, as the install wrote it\\n" "$file" >"$WORK/etc/env/$file.env"; done',
+  'while read -r file key name; do printf "%s=%s\\n" "$key" "$(generated_secret "$secrets" "$name")" >>"$WORK/etc/env/$file.env"; done < <(printf "%s\\n" "${GENERATED_CREDENTIALS[@]}")',
+  'printf "EKKLESIA_SMTP_PASSWORD=mail-relay-kept\\nEKKLESIA_MODULE_SECRET__EXAMPLE=module-kept\\nS3_ENDPOINT=http://object-storage:8333\\n" >>"$WORK/etc/env/ekklesia.env"',
+  'printf "POSTGRES_USER=postgres\\nPOSTGRES_DB=ekklesia\\n" >>"$WORK/etc/env/postgres.env"',
+  'chmod 600 "$WORK"/etc/env/*.env',
+].join("\n");
+
+/** The backup job's files, as its step writes them: the storage identity, its file, the overlay. */
+const BACKUP_JOB =
+  'ensure_backup_storage_identity && ensure_backup_identities && write_if_changed "$(backup_overlay_file)" 600 root:root "$(backup_overlay_content)"';
+
+/** What rotate calls, each logging that it ran; the backup service is the fake one. */
+const STUBS = [
+  'scripts_directory="$checkout/deploy/scripts"',
+  'calls() { printf "%s\\n" "$*" >>"$WORK/calls"; }',
+  "add_ingress_overlay() { :; }; add_backup_overlay() { :; }; refuse_foreign_resources() { :; }",
+  "take_anchors_lock() { calls anchors-lock; }; release_anchors_lock() { calls anchors-unlock; }",
+  'healthy() { [[ ! -e "$WORK/unhealthy" ]]; }',
+  'compose() { calls "compose $*"; }',
+  'compose_up() { calls "up $*"; }',
+  // Provisioned from the env files in place when it runs: the digest shows which set that was.
+  'act_provision() { calls "provision $(env_set_digest "$etc_directory/env")"; }',
+  "act_doctor() { calls doctor; }",
+  // The backup service's own Compose, but for `stop`, which the fake Docker does not answer.
+  'eval "fake_backup_compose() $(declare -f backup_compose | sed 1d)"',
+  'backup_compose() { if [[ "$1" == stop ]]; then calls "backup-service stop"; rm -f "$WORK/fake/running-label"; else fake_backup_compose "$@"; fi; }',
+].join("\n");
+const ROTATE = `${STUBS}\nconfirm_name=main\ncommand_rotate`;
+const RESUME = `${STUBS}\ncommand_rotate`;
+/** rotate is given no install answers: an answers file holds only the share's new credentials. */
+const NONE = { answers: {} };
+
+async function rotatable(backups = true): Promise<Installation> {
+  const installation = await Installation.create();
+  const etc = path.join(installation.work, "etc");
+  await mkdir(path.join(etc, "compose"), { recursive: true });
+  await copyFile(
+    path.join(repositoryRoot, "deploy", "compose.yaml"),
+    path.join(etc, "compose", "compose.yaml"),
+  );
+  await mkdir(path.join(installation.work, "state", "steps"), { recursive: true });
+  await writeFile(path.join(installation.work, "state", "steps", "doctor"), "inputs=sha256:x\n");
+  const made = await installation.run(ENV_SET);
+  expect(made.code, made.output).toBe(0);
+  if (backups) {
+    await installation.recordDestination();
+    const service = await installation.run(`${SERVICE}\n${REPOSITORIES}\n${BACKUP_JOB}`);
+    expect(service.code, service.output).toBe(0);
+  }
+  return installation;
+}
+
+/** env_get, for the tests. */
+function value(content: string | undefined, key: string): string {
+  const line = (content ?? "").split("\n").find((entry) => entry.startsWith(`${key}=`));
+  return line === undefined ? "" : line.slice(key.length + 1);
+}
+
+/** A database URL with its password taken out. */
+function shape(url: string): string {
+  return url.replace(/^(postgresql:\/\/[^:/@]+:)[^@]*(@.*)$/u, "$1<password>$2");
+}
+
+async function envFiles(installation: Installation): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  for (const file of ENV_FILES)
+    files[file] = (await installation.read(`etc/env/${file}.env`)) ?? "";
+  return files;
+}
+
+/** Every secret value in the env files and the backup's credential files. */
+async function secretValues(installation: Installation): Promise<string[]> {
+  const found: string[] = [];
+  const env = await envFiles(installation);
+  for (const [file, key] of GENERATED) {
+    const current = value(env[file], key);
+    found.push(key.endsWith("_URL") ? (current.match(/:([0-9a-f]+)@/u)?.[1] ?? "") : current);
+  }
+  for (const line of await installation.lines("etc/backup/credentials/storage/credentials")) {
+    found.push(line);
+  }
+  for (const repository of ["data", "anchors"]) {
+    const url = (await installation.read(`etc/backup/credentials/${repository}/repository`)) ?? "";
+    found.push(url.match(/:([0-9a-f]{64})@/u)?.[1] ?? "");
+  }
+  return found.filter((secret) => secret.length >= 20);
+}
+
+/** What a run showed or passed on: the output, and every argument Docker, restic or a stand-in got. */
+async function shown(installation: Installation, output: string): Promise<string> {
+  const logs = await Promise.all(
+    ["docker-calls", "restic-calls", "calls"].map(
+      async (file) => (await installation.read(file)) ?? "",
+    ),
+  );
+  return [output, ...logs].join("\n");
+}
+
+describe("rotate: every generated credential, replaced together", () => {
+  it("replaces the identity secret, the roles' passwords, the storage keys and the backup's passwords, and keeps everything else", async () => {
+    const installation = await rotatable();
+    const before = await envFiles(installation);
+    const oldSecrets = await secretValues(installation);
+    const oldStorage = await installation.lines("etc/backup/credentials/storage/credentials");
+    const oldOverlay = await installation.read("etc/backup-storage.yaml");
+    const oldEntries = await installation.lines("etc/backup/service/htpasswd");
+    const oldKeys = await Promise.all(
+      ["data", "anchors"].map((repository) =>
+        installation.read(`etc/backup/credentials/${repository}/key`),
+      ),
+    );
+    await installation.run(
+      'mkdir -p "$WORK/old" && cp -r "$WORK/etc/backup/credentials/data" "$WORK/old/data"',
+    );
+    const starts = (await installation.lines("starts")).length;
+
+    const result = await installation.run(ROTATE, NONE);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "Rotated: instance main's credentials are new, its services run with them, and Doctor passed.",
+    );
+
+    const after = await envFiles(installation);
+    for (const [file, key] of GENERATED) {
+      const old = value(before[file], key);
+      const now = value(after[file], key);
+      expect(now, `${file} ${key}`).not.toBe("");
+      expect(now, `${file} ${key}`).not.toBe(old);
+      if (key.endsWith("_URL")) expect(shape(now), key).toBe(shape(old));
+    }
+    // The storage keys are one pair, in two files.
+    expect(value(after.ekklesia, "S3_ACCESS_KEY")).toBe(
+      value(after["object-storage"], "AWS_ACCESS_KEY_ID"),
+    );
+    expect(value(after.ekklesia, "S3_SECRET_KEY")).toBe(
+      value(after["object-storage"], "AWS_SECRET_ACCESS_KEY"),
+    );
+    // Everything else in the env files is as it was: comments, settings, the mail relay's password and
+    // module secrets (held elsewhere, and only listed), postgres.env whole.
+    const generatedKeys = new Set(GENERATED.map(([, key]) => key));
+    const rest = (content: string) =>
+      content.split("\n").filter((line) => !generatedKeys.has(line.split("=")[0] ?? ""));
+    for (const file of ENV_FILES) {
+      expect(rest(after[file] ?? ""), file).toEqual(rest(before[file] ?? ""));
+      expect(await installation.mode(`etc/env/${file}.env`), file).toBe("600");
+    }
+    expect(after.postgres).toBe(before.postgres);
+
+    // The backup storage identity is new, object storage's identities file names it and no other, and
+    // the overlay's label changes with it, so Compose starts object storage again to read it.
+    const storage = await installation.lines("etc/backup/credentials/storage/credentials");
+    expect(storage).toHaveLength(2);
+    expect(storage[0]).not.toBe(oldStorage[0]);
+    expect(storage[1]).not.toBe(oldStorage[1]);
+    expect(await installation.mode("etc/backup/credentials/storage/credentials")).toBe("400");
+    const identities = (await installation.read("etc/backup/storage/identities.json")) ?? "";
+    expect(identities).toContain(`"accessKey":"${storage[0]}","secretKey":"${storage[1]}"`);
+    expect(identities).not.toContain(oldStorage[0]);
+    expect(await installation.read("etc/backup-storage.yaml")).not.toBe(oldOverlay);
+    const overlay = await installation.run(
+      'cmp -s "$(backup_overlay_file)" <(backup_overlay_content) && echo OVERLAY-CURRENT',
+    );
+    expect(overlay.output).toContain("OVERLAY-CURRENT");
+
+    // The REST passwords are new, the server's entries made again (the keys user's would be kept), the
+    // server started again; the unattended keys are as they were.
+    const entries = await installation.lines("etc/backup/service/htpasswd");
+    expect(entries).toHaveLength(2);
+    for (const entry of entries) expect(oldEntries).not.toContain(entry);
+    expect((await installation.lines("starts")).length).toBe(starts + 1);
+    expect(
+      await Promise.all(
+        ["data", "anchors"].map((repository) =>
+          installation.read(`etc/backup/credentials/${repository}/key`),
+        ),
+      ),
+    ).toEqual(oldKeys);
+    // The old REST password is refused by the server; the new one opens the repository.
+    const old = await installation.run(
+      'RESTIC_REPOSITORY_FILE="$WORK/old/data/repository" RESTIC_PASSWORD_FILE="$WORK/old/data/key" "$WORK/bin/restic" cat config',
+    );
+    expect(old.code).toBe(1);
+    expect(old.output).toContain("401 Unauthorized");
+    const reaches = await installation.run(
+      "restic_reaches data && restic_reaches anchors && echo REACHES",
+    );
+    expect(reaches.output).toContain("REACHES");
+
+    // In order: the anchors' lock; api and audit stopped; the files; the roles provisioned from the new
+    // set; postgres and object storage started again, then api and audit; Doctor.
+    const final = await installation.run('env_set_digest "$etc_directory/env"');
+    expect(await installation.lines("calls")).toEqual([
+      "anchors-lock",
+      "compose stop --timeout 60 api audit",
+      "up rotate --no-deps postgres",
+      `provision ${final.output.trim()}`,
+      "up rotate --no-deps --force-recreate postgres object-storage",
+      "up rotate --no-deps --force-recreate api audit",
+      "doctor",
+      "anchors-unlock",
+    ]);
+
+    // Recorded in the history; the journal and the staging are gone.
+    expect((await installation.lines("state/history")).at(-1)).toMatch(
+      /^rotate \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u,
+    );
+    expect(await installation.exists("state/rotate")).toBe(false);
+    expect(await installation.exists("etc/rotate")).toBe(false);
+    // What it did not change, and where each is changed.
+    for (const held of [
+      "The backup share account's password",
+      "The recovery keys R, R′ and K",
+      "The mail relay's password",
+      "Module secrets",
+      "A DNS provider token",
+    ]) {
+      expect(result.output).toContain(held);
+    }
+
+    // No secret, old or new, was shown or made an argument.
+    const seen = await shown(installation, result.output);
+    for (const secret of [...oldSecrets, ...(await secretValues(installation))]) {
+      expect(seen).not.toContain(secret);
+    }
+  });
+
+  it("without backups, replaces the installation's own credentials and touches nothing of a backup", async () => {
+    const installation = await rotatable(false);
+    const before = await envFiles(installation);
+    const result = await installation.run(ROTATE, NONE);
+    expect(result.code, result.output).toBe(0);
+    const after = await envFiles(installation);
+    expect(value(after.ekklesia, "EKKLESIA_IDENTITY_SECRET")).not.toBe(
+      value(before.ekklesia, "EKKLESIA_IDENTITY_SECRET"),
+    );
+    const calls = await installation.lines("calls");
+    expect(calls).not.toContain("anchors-lock");
+    expect(calls.at(-1)).toBe("doctor");
+    expect(await installation.exists("etc/backup")).toBe(false);
+    expect(result.output).not.toContain("backup share");
+  });
+
+  it("asks for the instance's name, and changes nothing without it", async () => {
+    const installation = await rotatable();
+    const before = await envFiles(installation);
+    for (const script of [`${STUBS}\nconfirm_name=other\ncommand_rotate`, RESUME]) {
+      const result = await installation.run(script, NONE);
+      expect(result.code).not.toBe(0);
+      expect(result.output).toMatch(/does not match|needs the instance's name typed/u);
+      expect(await installation.exists("state/rotate")).toBe(false);
+      expect(await installation.exists("etc/rotate")).toBe(false);
+      expect(await installation.exists("calls")).toBe(false);
+    }
+    expect(await envFiles(installation)).toEqual(before);
+  });
+});
+
+describe("rotate: refused before anything is staged", () => {
+  const cases: Array<[string, string, string]> = [
+    [
+      "fenced",
+      "printf 'state=fenced\\nat=2026-12-14T05:00:00Z\\n' >\"$WORK/state/fenced\"",
+      "instance main is fenced",
+    ],
+    ["unfinished", 'rm "$WORK/state/steps/doctor"', "install has not finished"],
+    ["unhealthy", ': >"$WORK/unhealthy"', "services are not all running and healthy"],
+    [
+      "superuser",
+      'echo POSTGRES_PASSWORD=x >>"$WORK/etc/env/postgres.env"',
+      "still holds the bootstrap superuser's password",
+    ],
+    [
+      "another database",
+      'sed -i "s|@postgres:5432/ekklesia$|@postgres:5432/other|" "$WORK/etc/env/audit.env"',
+      "audit.env's EKKLESIA_SEALER_DATABASE_URL names another role, host or database",
+    ],
+    [
+      "unpaired keys",
+      'sed -i "s|^AWS_SECRET_ACCESS_KEY=.*|AWS_SECRET_ACCESS_KEY=other|" "$WORK/etc/env/object-storage.env"',
+      "hold different storage keys",
+    ],
+    [
+      "another installer",
+      'echo "# changed" >>"$WORK/etc/compose/compose.yaml"',
+      "rotate is run by the installer of the release installed",
+    ],
+    [
+      "share not mounted",
+      ': >"$WORK/mountinfo"',
+      "the backup share is not mounted with encryption required",
+    ],
+  ];
+  for (const [name, setup, message] of cases) {
+    it(`when ${name}`, async () => {
+      const installation = await rotatable();
+      await installation.run(setup);
+      const before = await envFiles(installation);
+      const result = await installation.run(ROTATE, NONE);
+      expect(result.code).not.toBe(0);
+      expect(result.output).toContain(message);
+      expect(await installation.exists("state/rotate")).toBe(false);
+      expect(await installation.exists("etc/rotate")).toBe(false);
+      expect(await installation.exists("calls")).toBe(false);
+      expect(await envFiles(installation)).toEqual(before);
+    });
+  }
+
+  it("when its answers file holds anything but the share's credentials", async () => {
+    const installation = await rotatable();
+    const result = await installation.run(ROTATE, {
+      answers: { HOSTNAME: "ekklesia.example.org" },
+    });
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(
+      "rotate reads only BACKUP_SHARE_CREDENTIALS from an answers file",
+    );
+    expect(await installation.exists("etc/rotate")).toBe(false);
+  });
+});
+
+describe("rotate: interrupted, and finished by the next run", () => {
+  it("changes nothing in service before the commit, and the next rotation stages a new set", async () => {
+    const installation = await rotatable();
+    const before = await envFiles(installation);
+    const first = await installation.run(
+      `${STUBS}\nconfirm_name=main\nEKKLESIA_INSTALL_FAULT=rotate:staged command_rotate`,
+      NONE,
+    );
+    expect(first.code).not.toBe(0);
+    expect(await installation.exists("state/rotate")).toBe(false);
+    expect(await envFiles(installation)).toEqual(before);
+    const staged = await installation.read("etc/rotate/env/ekklesia.env");
+    // Not committed: nothing else is refused, and a new rotation asks again.
+    const goesOn = await installation.run("refuse_rotating_instance && echo GOES-ON");
+    expect(goesOn.output).toContain("GOES-ON");
+    expect((await installation.run(RESUME, NONE)).code).not.toBe(0);
+    const second = await installation.run(ROTATE, NONE);
+    expect(second.code, second.output).toBe(0);
+    const after = await installation.read("etc/env/ekklesia.env");
+    expect(after).not.toBe(staged);
+    expect(after).not.toBe(before.ekklesia);
+  });
+
+  it("from the commit on, refuses every other command, and applies the committed set whatever point it stopped at", async () => {
+    for (const point of [
+      "committed",
+      "stopped",
+      "files",
+      "provisioned",
+      "services",
+      "backup",
+      "recorded",
+    ]) {
+      const installation = await rotatable();
+      const first = await installation.run(
+        `${STUBS}\nconfirm_name=main\nEKKLESIA_INSTALL_FAULT=rotate:${point} command_rotate`,
+        NONE,
+      );
+      expect(first.code, point).not.toBe(0);
+      expect(await installation.exists("state/rotate"), point).toBe(true);
+      const staged = await installation.read("etc/rotate/env/ekklesia.env");
+      const refused = await installation.run("refuse_rotating_instance && echo GOES-ON");
+      expect(refused.code, point).not.toBe(0);
+      expect(refused.output, point).toContain(
+        "instance main's credentials are being replaced (since ",
+      );
+      expect(refused.output, point).toContain("ekklesia-install rotate --instance main again");
+      expect(refused.output, point).not.toContain("GOES-ON");
+      // No name this time: the operator confirmed it once, and the rotation is committed.
+      const second = await installation.run(RESUME, NONE);
+      expect(second.code, `${point}: ${second.output}`).toBe(0);
+      expect(second.output, point).toContain("did not finish. Finishing it:");
+      expect(await installation.read("etc/env/ekklesia.env"), point).toBe(staged);
+      expect(await installation.exists("state/rotate"), point).toBe(false);
+      expect(await installation.exists("etc/rotate"), point).toBe(false);
+      expect(
+        (await installation.lines("state/history")).filter((line) => line.startsWith("rotate ")),
+        point,
+      ).toHaveLength(1);
+      expect(
+        (await installation.run("restic_reaches data && restic_reaches anchors && echo REACHES"))
+          .output,
+        point,
+      ).toContain("REACHES");
+    }
+  });
+
+  it("ended with only its staging left, it is finished: the next rotation is a new one", async () => {
+    const installation = await rotatable();
+    const first = await installation.run(
+      `${STUBS}\nconfirm_name=main\nEKKLESIA_INSTALL_FAULT=rotate:ended command_rotate`,
+      NONE,
+    );
+    expect(first.code).not.toBe(0);
+    expect(await installation.exists("state/rotate")).toBe(false);
+    expect(await installation.read("etc/env/ekklesia.env")).toBe(
+      await installation.read("etc/rotate/env/ekklesia.env"),
+    );
+    expect((await installation.run(RESUME, NONE)).code).not.toBe(0);
+    const again = await installation.run(ROTATE, NONE);
+    expect(again.code, again.output).toBe(0);
+    expect(await installation.exists("etc/rotate")).toBe(false);
+    expect(
+      (await installation.lines("state/history")).filter((line) => line.startsWith("rotate ")),
+    ).toHaveLength(2);
+  });
+
+  it("stages a whole new set when the committed one is gone or changed, and applies it whole", async () => {
+    for (const damage of [
+      'rm -rf "$WORK/etc/rotate"',
+      'echo X=1 >>"$WORK/etc/rotate/env/audit.env"',
+    ]) {
+      const installation = await rotatable();
+      const before = await envFiles(installation);
+      const first = await installation.run(
+        `${STUBS}\nconfirm_name=main\nEKKLESIA_INSTALL_FAULT=rotate:files command_rotate`,
+        NONE,
+      );
+      expect(first.code, damage).not.toBe(0);
+      await installation.run(damage);
+      const second = await installation.run(RESUME, NONE);
+      expect(second.code, `${damage}: ${second.output}`).toBe(0);
+      expect(second.output, damage).toContain(
+        "Its staged credentials are gone or changed; a new set takes their place, and is applied whole.",
+      );
+      const after = await envFiles(installation);
+      for (const [file, key] of GENERATED) {
+        expect(value(after[file], key), `${damage}: ${key}`).not.toBe(value(before[file], key));
+      }
+      expect(after.audit, damage).not.toContain("X=1");
+      expect(value(after.ekklesia, "S3_SECRET_KEY")).toBe(
+        value(after["object-storage"], "AWS_SECRET_ACCESS_KEY"),
+      );
+      expect(
+        (await installation.run("restic_reaches data && restic_reaches anchors && echo REACHES"))
+          .output,
+        damage,
+      ).toContain("REACHES");
+    }
+  });
+});
+
+describe("rotate: the backup share account's new credentials", () => {
+  const SYSTEMCTL =
+    '#!/bin/sh\nprintf "%s\\n" "$*" >>"$WORK/systemctl-calls"\n[ ! -e "$WORK/mount-fails" ]\n';
+
+  async function withShareCredentials(
+    installation: Installation,
+    name: string,
+    password: string,
+  ): Promise<string> {
+    const file = path.join(installation.work, name);
+    await writeFile(file, `username=backup\npassword=${password}\n`);
+    await chmod(file, 0o600);
+    await writeFile(path.join(installation.work, "bin", "systemctl"), SYSTEMCTL);
+    await chmod(path.join(installation.work, "bin", "systemctl"), 0o755);
+    return file;
+  }
+
+  it("are staged with the set, and the share mounted again with them, the backup service stopped first", async () => {
+    const installation = await rotatable();
+    const file = await withShareCredentials(
+      installation,
+      "new-share.credentials",
+      "New-Passw0rd-1",
+    );
+    const result = await installation.run(ROTATE, {
+      answers: { BACKUP_SHARE_CREDENTIALS: file },
+    });
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.read("etc/backup/share.credentials")).toBe(
+      "username=backup\npassword=New-Passw0rd-1\n",
+    );
+    expect(await installation.mode("etc/backup/share.credentials")).toBe("600");
+    expect(await installation.lines("systemctl-calls")).toEqual([
+      "restart state\\x2droot-.backup-main.mount",
+    ]);
+    const calls = await installation.lines("calls");
+    expect(calls.indexOf("backup-service stop")).toBeGreaterThan(
+      calls.indexOf("up rotate --no-deps --force-recreate api audit"),
+    );
+    expect(result.output).toContain(
+      "The backup share is mounted again, with the share account's new credentials.",
+    );
+    expect(result.output).not.toContain("The backup share account's password: change it");
+    expect(await shown(installation, result.output)).not.toContain("New-Passw0rd-1");
+  });
+
+  it("refuses the credentials already in use, and refuses them without a backup share", async () => {
+    const installation = await rotatable();
+    const file = await withShareCredentials(installation, "same.credentials", "Share-Passw0rd-x9");
+    const same = await installation.run(ROTATE, { answers: { BACKUP_SHARE_CREDENTIALS: file } });
+    expect(same.code).not.toBe(0);
+    expect(same.output).toContain("holds the share account's credentials already in use");
+    expect(await installation.exists("etc/rotate")).toBe(false);
+
+    const none = await rotatable(false);
+    const given = await withShareCredentials(none, "new.credentials", "New-Passw0rd-1");
+    const refused = await none.run(ROTATE, { answers: { BACKUP_SHARE_CREDENTIALS: given } });
+    expect(refused.code).not.toBe(0);
+    expect(refused.output).toContain("but instance main has no backup share");
+  });
+
+  it("refused by the share, are given again to the next run, which takes them in place of the staged ones", async () => {
+    const installation = await rotatable();
+    const wrong = await withShareCredentials(installation, "wrong.credentials", "Wrong-Passw0rd-1");
+    await installation.run(': >"$WORK/mount-fails"');
+    const first = await installation.run(ROTATE, { answers: { BACKUP_SHARE_CREDENTIALS: wrong } });
+    expect(first.code).not.toBe(0);
+    expect(first.output).toContain(
+      "the backup share could not be mounted with the new credentials",
+    );
+    expect(await installation.exists("state/rotate")).toBe(true);
+    const staged = await installation.read("etc/rotate/env/ekklesia.env");
+
+    const right = await withShareCredentials(installation, "right.credentials", "Right-Passw0rd-2");
+    await installation.run('rm -f "$WORK/mount-fails"');
+    const second = await installation.run(RESUME, { answers: { BACKUP_SHARE_CREDENTIALS: right } });
+    expect(second.code, second.output).toBe(0);
+    expect(second.output).toContain(
+      "The share account's credentials given take the place of the ones staged.",
+    );
+    expect(await installation.read("etc/backup/share.credentials")).toBe(
+      "username=backup\npassword=Right-Passw0rd-2\n",
+    );
+    // The rest of the committed set is the one applied.
+    expect(await installation.read("etc/env/ekklesia.env")).toBe(staged);
+  });
+});
+
+describe("a rotation under way", () => {
+  it("is refused by every command that refuses a fenced instance, right after that refusal", async () => {
+    const whole = await readFile(SOURCE, "utf8");
+    // rotate itself refuses a fenced instance, and finishes its own rotation.
+    const own = whole.indexOf("\ncommand_rotate() {");
+    const source = whole.slice(0, own) + whole.slice(whole.indexOf("\n}\n", own));
+    const fenced = source.match(/^\s+(?:\[\[[^\n]*\]\] \|\| )?refuse_fenced_instance$/gmu) ?? [];
+    const paired =
+      source.match(
+        /^(\s+)((?:\[\[[^\n]*\]\] \|\| )?)refuse_fenced_instance\n\1\2refuse_rotating_instance$/gmu,
+      ) ?? [];
+    // Every call: install, configure, backup, maintenance, tunnel-provision, ca-rotate, certificates,
+    // proxy-client (but list) and the upgrade.
+    expect(fenced.length).toBeGreaterThanOrEqual(12);
+    expect(paired).toHaveLength(fenced.length);
+    const body = (name: string) => {
+      const start = whole.indexOf(`\n${name}() {`);
+      expect(start, name).toBeGreaterThan(0);
+      return whole.slice(start, whole.indexOf("\n}\n", start));
+    };
+    // Fence and discard go on (a compromise does not wait for a rotation); status reads it.
+    for (const name of ["command_fence", "command_discard", "command_status", "command_rotate"]) {
+      expect(body(name), name).not.toContain("refuse_rotating_instance");
+    }
+    expect(body("command_status")).toContain(
+      'say "Credentials:   being replaced since $(recorded_rotation started), INTERRUPTED: run ekklesia-install rotate again to finish it',
+    );
+  });
+
+  it("refuses with where it stands", async () => {
+    const installation = await Installation.create();
+    expect((await installation.run("refuse_rotating_instance && echo GOES-ON")).output).toContain(
+      "GOES-ON",
+    );
+    await installation.run(
+      "printf 'started=2026-12-14T17:00:00Z\\nstaged=sha256:x\\n' >\"$WORK/state/rotate\"",
+    );
+    const result = await installation.run("refuse_rotating_instance && echo GOES-ON");
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(
+      "instance main's credentials are being replaced (since 2026-12-14T17:00:00Z), and that rotation has not finished",
+    );
+  });
+});
+
+describe("the rotate command", () => {
+  it("takes rotate as a command, with --confirm, and lists it in the usage", async () => {
+    const installation = await Installation.create();
+    const usage = await installation.run("main rotate --bogus");
+    expect(usage.code).toBe(64);
+    expect(usage.output).toContain(
+      "ekklesia-install rotate  [--answers FILE] [--instance NAME] [--confirm NAME]",
+    );
+    const source = await readFile(SOURCE, "utf8");
+    expect(source).toContain("  rotate) command_rotate ;;");
+    expect(source).toMatch(/"\$command" == rotate \|\|/u);
+  });
+
+  it("generates the set from the one list the install's secrets step also writes and checks", async () => {
+    const source = await readFile(SOURCE, "utf8");
+    const body = (name: string) => {
+      const start = source.indexOf(`\n${name}() {`);
+      return source.slice(start, source.indexOf("\n}\n", start));
+    };
+    for (const name of ["act_secrets", "verify_secrets", "rotate_stage", "rotate_ready"]) {
+      expect(body(name), name).toContain('"${GENERATED_CREDENTIALS[@]}"');
+    }
+    const installation = await Installation.create();
+    const listed = await installation.run('printf "%s\\n" "${GENERATED_CREDENTIALS[@]}"');
+    expect(
+      listed.output
+        .trim()
+        .split("\n")
+        .map((line) => line.split(" ").slice(0, 2)),
+    ).toEqual(GENERATED);
+  });
+});

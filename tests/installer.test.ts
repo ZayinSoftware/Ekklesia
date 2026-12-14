@@ -410,9 +410,9 @@ describe("the account fence (deploy/scripts/account-fence.sh)", () => {
 describe("the installer refuses before it needs root", () => {
   it("says a later slice's command is not in this release", async () => {
     // `fence` and `maintenance keys` are S12-3's (tests/installer-fence.test.ts,
-    // tests/installer-backup-keys.test.ts); `keys` alone is no command. `upgrade --plan` is S9-1's
-    // (tests/installer-upgrade.test.ts), below.
-    for (const command of ["rollback", "rotate"]) {
+    // tests/installer-backup-keys.test.ts), and `rotate` S12-4's (tests/installer-rotate.test.ts);
+    // `keys` alone is no command. `upgrade --plan` is S9-1's (tests/installer-upgrade.test.ts), below.
+    for (const command of ["rollback"]) {
       const result = await run([command]);
       expect(result.code, command).toBe(64);
       expect(result.output).toContain(`'${command}' is not in this release of the installer`);

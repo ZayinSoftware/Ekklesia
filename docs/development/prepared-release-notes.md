@@ -5,6 +5,22 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Replacing an installation's credentials (ADR 0102 §15, slice S12-4)
+
+**For operators:** `ekklesia-install rotate --instance <name>` is new. It replaces, together and on the
+live installation, every credential the installer generated and keeps on the host: the identity secret
+(everyone signs in again), the four database roles' passwords, object storage's keys and the backup's
+storage identity, and the backup service's two REST passwords. Given `BACKUP_SHARE_CREDENTIALS` in an
+answers file of its own, it also mounts the backup share again with the share account's new password,
+changed on the share's server first. The services are down for a minute or two while they start again
+with the new credentials, and Doctor runs at the end. It asks for the instance's name, changes nothing
+until every check passes, and an interrupted run is finished by running it again; until then the other
+commands refuse the instance. It lists what it does not change, and where each is changed: the share
+account's password (unless given), the mail relay's password, module secrets, the tunnel's token, a DNS
+provider's token, and the recovery keys. See deploy/README.md, "Replacing credentials".
+
+No migration, and no API, permission, or module contract changes.
+
 ## The audit worker takes its claims back after a database restart (#154)
 
 **For operators:** after the database restarts (a certificate renewal, a restore, an upgrade, or
