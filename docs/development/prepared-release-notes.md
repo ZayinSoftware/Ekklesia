@@ -13,8 +13,11 @@ would do, and changes nothing of it: the release installed and the one it would 
 or the one `--to` names), verified by the installation's kept verifier exactly as an install verifies
 a release; whether the installation is ready (its install finished, backups set up, and the installed
 release's Doctor passing with the audit's and the event log's protections), with what to do about
-anything that is not; and the upgrade's steps, when the Dashboard is unavailable, and what a rollback
-would mean. The upgrade itself comes with a later release; `upgrade` without `--plan` says so.
+anything that is not; the new release's image, which it builds beside the running one and keeps for
+the upgrade, and what that image says of every installed module and of the database's migration plan,
+read-only, with the backup service and both backup repositories checked too; and the upgrade's steps, when the Dashboard is
+unavailable, and what a rollback would mean. The upgrade itself comes with a later release; `upgrade`
+without `--plan` says so.
 
 Every install run that goes through its steps now keeps the answers it was given, without the
 one-run answers, in `<ETC_ROOT>/<instance>/answers` (root's, mode 600), and which installer ran it,

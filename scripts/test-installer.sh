@@ -2812,8 +2812,15 @@ expect_output "an upgrade plan" "  Answers:     the ones instance ${r} was last 
 expect_output "an upgrade plan" "  ✓ The installed release's Doctor passes, the audit's and the event log's protections included."
 expect_output "an upgrade plan" "  ✗ Its install is not finished: owner still to do."
 expect_output "an upgrade plan" "  ✗ Its backups are not set up (BACKUP_SHARE=later)"
+# Release 0.9.11's image, built from the verified clone beside R's own, and the checks made with it.
+expect_output "an upgrade plan" "Release 0.9.11's image: built, as ${r_image}-upgrade. Checked with it, changing nothing:"
+expect_output "an upgrade plan" "  ✓ Release 0.9.11 accepts every installed module."
+expect_output "an upgrade plan" "  ✓ Release 0.9.11's migration plan for the database: nothing to apply."
 expect_output "an upgrade plan" "Not ready to upgrade: do what is marked ✗ above first, then plan again."
-expect_output "an upgrade plan" "Nothing of the installation was changed."
+expect_output "an upgrade plan" "Nothing of the installation was changed; release 0.9.11's image is kept,"
+[[ "$(docker image inspect --format '{{index .Config.Labels "org.ekklesia.install.id"}} {{index .Config.Labels "org.ekklesia.build"}} {{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "${r_image}-upgrade")" == \
+  "$(docker image inspect --format '{{index .Config.Labels "org.ekklesia.install.id"}}' "$r_image") release 0.9.11 ${release_commit[0.9.11]}" ]] ||
+  fail "the upgrade plan's image is not R's, labelled release 0.9.11 at its commit."
 # Without --to, the newest release: here 0.9.25, whose partial train is refused. An older one is never
 # taken in its place.
 installer r-upgrade-newest 1 upgrade --plan --answers "${stage}/answers/r-roots.env"
@@ -2830,7 +2837,7 @@ at_release "$r0"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 || fail "an upgrade plan changed the installation."
 hrun sh -c '[ -z "$(find "$1" -maxdepth 1 -name ".$2.release.*")" ] && [ ! -e "$1/.builder..lock" ]' x "$etc_root" "$r" ||
   fail "an upgrade plan left its working directory behind, or judged a builder with no name."
-pass "an upgrade plan, from the installed release's own installer and its kept answers, verifies the target with the kept verifier, says what blocks it, refuses a newest release that does not verify and any other installer, and changes nothing"
+pass "an upgrade plan, from the installed release's own installer and its kept answers, verifies the target with the kept verifier, builds its image beside the one running and checks the modules and the migration plan with it, says what blocks it, refuses a newest release that does not verify and any other installer, and changes nothing"
 harness_checkout="${stage}/src"
 
 # --- First modules (S2b; ADR 0108 §18) ------------------------------------------------------------
