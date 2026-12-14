@@ -885,10 +885,11 @@ describe("a rotation under way", () => {
     const fenced = source.match(/^\s+(?:\[\[[^\n]*\]\] \|\| )?refuse_fenced_instance$/gmu) ?? [];
     const paired =
       source.match(
-        /^(\s+)((?:\[\[[^\n]*\]\] \|\| )?)refuse_fenced_instance\n\1\2refuse_rotating_instance$/gmu,
+        /^(\s+)((?:\[\[[^\n]*\]\] \|\| )?)refuse_fenced_instance\n(?:\1\2refuse_upgrading_instance\n)?\1\2refuse_rotating_instance$/gmu,
       ) ?? [];
     // Every call: install, configure, backup, maintenance, tunnel-provision, ca-rotate, certificates,
-    // proxy-client (but list) and the upgrade.
+    // proxy-client (but list) and the upgrade, after the refusal of an upgrade under way where there
+    // is one.
     expect(fenced.length).toBeGreaterThanOrEqual(12);
     expect(paired).toHaveLength(fenced.length);
     const body = (name: string) => {
@@ -896,6 +897,13 @@ describe("a rotation under way", () => {
       expect(start, name).toBeGreaterThan(0);
       return whole.slice(start, whole.indexOf("\n}\n", start));
     };
+    // Rotate refuses an upgrade under way, as the upgrade refuses a rotation under way.
+    expect(body("command_rotate")).toContain(
+      "refuse_fenced_instance\n  refuse_upgrading_instance\n",
+    );
+    expect(body("command_upgrade")).toContain(
+      "refuse_fenced_instance\n  refuse_rotating_instance\n",
+    );
     // Fence and discard go on (a compromise does not wait for a rotation); status reads it.
     for (const name of ["command_fence", "command_discard", "command_status", "command_rotate"]) {
       expect(body(name), name).not.toContain("refuse_rotating_instance");

@@ -411,7 +411,8 @@ describe("the installer refuses before it needs root", () => {
   it("says a later slice's command is not in this release", async () => {
     // `fence` and `maintenance keys` are S12-3's (tests/installer-fence.test.ts,
     // tests/installer-backup-keys.test.ts), and `rotate` S12-4's (tests/installer-rotate.test.ts);
-    // `keys` alone is no command. `upgrade --plan` is S9-1's (tests/installer-upgrade.test.ts), below.
+    // `keys` alone is no command. `upgrade` is S9-1's and S9-2's (tests/installer-upgrade.test.ts),
+    // below.
     for (const command of ["rollback"]) {
       const result = await run([command]);
       expect(result.code, command).toBe(64);
@@ -425,12 +426,39 @@ describe("the installer refuses before it needs root", () => {
     expect(keys.output).not.toContain("is not in this release");
   });
 
-  it("plans an upgrade, and says upgrading itself is not in this release", async () => {
-    for (const args of [["upgrade"], ["upgrade", "--instance", "main", "--to", "0.3.0"]]) {
+  it("plans an upgrade, takes no confirmation for a plan, and does not upgrade until the upgrade is enabled", async () => {
+    // The upgrade itself (slice S9-2) is enabled once its host proof lands (S9-2b): until then, only
+    // its plan runs, before anything is read.
+    for (const args of [
+      ["upgrade", "--answers", "/nonexistent"],
+      [
+        "upgrade",
+        "--answers",
+        "/nonexistent",
+        "--instance",
+        "main",
+        "--to",
+        "0.3.0",
+        "--confirm",
+        "main",
+      ],
+    ]) {
       const result = await run(args);
       expect(result.code, args.join(" ")).toBe(64);
-      expect(result.output).toContain(
+      expect(result.output, args.join(" ")).toContain(
         "upgrading is not in this release of the installer; it comes with a later slice of ADR 0102 §5. upgrade --plan says what an upgrade would do, and changes nothing.",
+      );
+      expect(result.output).not.toContain("the answers file cannot be read.");
+    }
+    // A plan changes nothing, so it takes no confirmation.
+    for (const args of [
+      ["upgrade", "--plan", "--confirm", "main"],
+      ["upgrade", "--confirm"],
+    ]) {
+      const refused = await run(args);
+      expect(refused.code, args.join(" ")).toBe(64);
+      expect(refused.output, args.join(" ")).toContain(
+        "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]",
       );
     }
     // Its plan is: it goes on to read its answers.
@@ -794,11 +822,18 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     for (const line of wrapper.split("\n").filter((candidate) => candidate.includes('"$@"'))) {
       expect(line).toContain("{operator_input}<&-");
     }
-    // Exactly one child reads it: the initial-owner command, with no password in its arguments.
+    // Exactly one child reads it: the initial-owner command, with no password in its arguments. An
+    // upgrade hands it on only to the new release's installer, which runs in the installer's place
+    // and keeps it on its own descriptor in turn (slice S9-2).
     const readers = code.split("\n").filter((line) => line.includes('<&"$operator_input"'));
     expect(readers.map((line) => line.trim())).toEqual([
       '<&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?',
+      'exec <&"$operator_input" {operator_input}<&-',
     ]);
+    const handOver = code.slice(code.indexOf('exec <&"$operator_input" {operator_input}<&-'));
+    expect(handOver.split("\n")[1]?.trim()).toBe(
+      'exec bash "${1}/deploy/ekklesia-install" upgrade "${options[@]}"',
+    );
     const ownerStart = code.indexOf("act_owner() {");
     const owner = code.slice(ownerStart, code.indexOf("\n}\n", ownerStart));
     expect(code.slice(code.indexOf("act_owner() {"))).toContain(
@@ -845,8 +880,11 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(steps.at(-1)).toBe("publish");
     // Doctor's step stops the run when a required check fails, so the owner step is never reached.
     expect(code).toContain(
-      'die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE})${doctor_refusal_note}.',
+      'die "Doctor did not pass the checks an installation needs (${gate})${doctor_refusal_note}.',
     );
+    // Its gate is the installation's, and an upgrade's adds the audit's and the event log's protections.
+    expect(code).toContain('local waited=0 output status=0 gate="$DOCTOR_GATE"');
+    expect(code).toContain('((!upgrading)) || gate+=",audit.capture,events.log"');
     // Pins and packages are judged before anything is made, after the composition is verified.
     const install = code.slice(code.indexOf("command_install() {"));
     expect(install.indexOf("fetch_modules")).toBeGreaterThan(install.indexOf("verify_composition"));
