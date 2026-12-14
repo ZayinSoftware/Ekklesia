@@ -5,6 +5,24 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Restoring an installation that was restored before, onto another host (#240)
+
+**For operators:** a restore of a backup taken by an installation that was itself restored before
+could not finish when it ran on another host or as another instance: its Doctor step failed with
+"audit.restore.detected … is acknowledged in the database only", and the restore stayed isolated.
+That covered a proof restore after a takeover, moving to a new host a second time, and a
+compromise recovery after a takeover. A backup carries the database but not the audit directory,
+where the earlier restore had also marked its acknowledgement, so the new host had no mark of it.
+
+The restore now makes each such acknowledgement again on its own host, in the audit service, right
+after its check against the anchors. Each is checked against its anchor among the same copies, as
+the restore's own are, and one that cannot be checked stops the restore before anything starts. An
+in-place restore on the same host keeps its marks and makes none again. The same step is available
+by hand: `audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-from-backup --operator
+"<name>" --anchors <files>`, in the audit service.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Object storage no longer keeps the CPU busy on an idle server (#45)
 
 **For operators:** object storage is now SeaweedFS 4.53 (it was 4.28). 4.28 could keep the CPU busy on an idle server, with nothing in its health check to show it, in two ways. If one of its background maintenance scans failed, it went on scanning once a second for as long as it ran, a whole CPU core. And after every restart of the object storage service, its master checked its own state every millisecond until it was stopped, about 6% of a core. 4.53 fixes both: an idle server uses well under 1% of a core, also after a restart. Existing objects are kept and read as before: the upgrade starts the new image on the same data. The new image takes more disk space: about 1.07 GB unpacked, where 4.28 took 356 MB.
