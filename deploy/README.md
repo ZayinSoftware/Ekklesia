@@ -1706,8 +1706,9 @@ build stops the plan, and is neither used nor removed. With the new image, chang
 checks every installed module as the new release validates modules, and makes the new release's
 migration plan for the database, read-only: a module it refuses, a migration that needs approval, or
 a plan that cannot be made blocks the upgrade. It shows what the plan would apply, never what is
-applied already. With backups set up, it checks the backup service runs and reaches both
-repositories, since the restore point needs it. The plan says, in plain words:
+applied already. With backups set up, it checks what the restore point needs: the backup service
+running, and both repositories there, opening with this host's keys, as the ones the installation
+recorded. The plan says, in plain words:
 - the release installed and the one it would go to, verified, and which answers it would use;
 - each thing the upgrade needs, and each check made with the new image, ✓ or ✗, and for each ✗ what
   to do;

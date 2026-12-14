@@ -16033,9 +16033,11 @@ upgrade_image() {
 
 # upgrade_checks (step 3): with the target's image, changing nothing: every installed module, as the
 # target validates it, and the target's migration plan against the live database, read-only as the
-# owner role; and the backup service, which the restore point needs, running and reaching both
-# repositories. Each in plain words, as ready or blocked; a plan shows its summary and what it would
-# apply, never the migrations already applied.
+# owner role; and what the restore point needs: the backup service running, and both repositories
+# there, opening with this host's keys, as the ones this installation recorded (the service's own
+# check also passes a repository that is missing or that this host's key doesn't open, which only the
+# repositories' check refuses). Each in plain words, as ready or blocked; a plan shows its summary and
+# what it would apply, never the migrations already applied.
 upgrade_checks() {
   local output status=0 counts pending blocked shown
   output="$(EKKLESIA_IMAGE="$(upgrade_image_tag)" compose run --rm --no-deps -T migrate \
@@ -16062,10 +16064,12 @@ upgrade_checks() {
   fi
   backup_configured || return 0
   answers[BACKUP_SHARE]="$(recorded_backup share)"
-  if verify_backup_service; then
-    upgrade_checked+=("The backup service runs, and reaches both backup repositories.")
-  else
+  if ! verify_backup_service; then
     upgrade_check_blocked+=("The backup service is not running as installed, or does not reach the backup repositories, and the restore point needs it: ekklesia-install status says what is wrong.")
+  elif ! verify_backup_repositories; then
+    upgrade_check_blocked+=("A backup repository is missing, does not open with this host's key, or is not the one this installation recorded, so the upgrade could not take its restore point: ekklesia-install status shows each repository, and deploy/README.md (The backup service) says what to do.")
+  else
+    upgrade_checked+=("The backup service runs, and both backup repositories open with this host's keys, as the ones this installation recorded.")
   fi
 }
 

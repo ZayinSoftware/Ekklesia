@@ -92,6 +92,19 @@ const SETUP = [
   '  mkdir -p "$WORK/images"; echo "$install_id release ${WRONG_VERSION:-$release_version} $source_revision" >"$WORK/images/$2"',
   "}",
   'verify_backup_service() { contacted "backup service ${answers[BACKUP_SHARE]}"; return "$(cat "$WORK/backup-status" 2>/dev/null || echo 0)"; }',
+  // restic in the backup service's client, for verify_backup_repositories (which is real): each
+  // repository opens as recorded, unless $WORK/repository-<name> says it is missing (restic's 10),
+  // that this host's key doesn't open it (12), or that it is another one.
+  "restic_run() {",
+  '  [[ "$1" != --within ]] || shift 2',
+  '  contacted "restic $*"',
+  '  case "$(cat "$WORK/repository-$1" 2>/dev/null || echo recorded)" in',
+  '  recorded) printf \'{\\n  "version": 2,\\n  "id": "%s",\\n  "chunker_polynomial": "3dea92648f6e83"\\n}\\n\' "$(recorded_repository "$1")" ;;',
+  '  another) printf \'{\\n  "version": 2,\\n  "id": "%s",\\n  "chunker_polynomial": "3dea92648f6e83"\\n}\\n\' "$(printf %064d 7)" ;;',
+  "  missing) return 10 ;;",
+  "  other-key) return 12 ;;",
+  "  esac",
+  "}",
   "add_ingress_overlay() { :; }; add_backup_overlay() { :; }",
   // The installer's own functions these replace, kept for the tests that run them.
   'for real in preflight release_check installer_revision; do eval "installer_$(declare -f "$real")"; done',
@@ -113,6 +126,11 @@ const SNAPSHOT =
 async function installation(): Promise<Installation> {
   const created = await Installation.create();
   await created.recordDestination();
+  // Its repositories, made and recorded by their identifiers.
+  await writeFile(
+    path.join(created.work, "etc", "backup", "repositories"),
+    `computer=church-server\ndata=${"d1".repeat(32)}\nanchors=${"a2".repeat(32)}\n`,
+  );
   return created;
 }
 
@@ -165,7 +183,7 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
       `Release 0.9.11's image: built, as ${TAG}. Checked with it, changing nothing:`,
       "  ✓ Release 0.9.11 accepts every installed module.",
       "  ✓ Release 0.9.11's migration plan for the database: 1 migration(s) to apply, once you confirm them during the upgrade:\n      Migration plan (24 applied, 1 pending, 0 approval-blocked):\n      - [pending] core:0024-next sha256=bb\n",
-      "  ✓ The backup service runs, and reaches both backup repositories.",
+      "  ✓ The backup service runs, and both backup repositories open with this host's keys, as the ones this installation recorded.",
       "Ready to upgrade.",
       `Nothing of the installation was changed; release 0.9.11's image is kept,\nas ${TAG}, for the upgrade.`,
     ]) {
@@ -189,6 +207,8 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
       `compose image=${TAG} run --rm --no-deps -T migrate node core/dist/cli/validate-modules.js`,
       `compose image=${TAG} run --rm --no-deps -T migrations`,
       `backup service ${SHARE}`,
+      "restic data cat config",
+      "restic anchors cat config",
     ]);
     expect(await target.read(`images/${TAG}`)).toBe(`${INSTALLATION} release 0.9.11 ${commit}\n`);
     expect(await target.read("after")).toBe(await target.read("before"));
@@ -627,6 +647,32 @@ describe("an upgrade's plan builds the target's image and checks with it (ADR 01
       await target.run(`${SNAPSHOT}\nsnapshot >"$WORK/after"`, { answers: {} });
       expect(await target.read("after"), before).toBe(await target.read("before"));
       expect(await leftovers(target), before).toEqual([]);
+    }
+  });
+
+  it("blocks on a backup repository that is missing, that this host's key doesn't open, or that is another, though the service runs", async () => {
+    for (const before of [
+      'echo missing >"$WORK/repository-data"',
+      'echo missing >"$WORK/repository-anchors"',
+      'echo other-key >"$WORK/repository-data"',
+      'echo other-key >"$WORK/repository-anchors"',
+      'echo another >"$WORK/repository-anchors"',
+      'rm "$WORK/etc/backup/repositories"',
+    ]) {
+      const target = await installation();
+      const result = await plan(target, `${before}; snapshot >"$WORK/before"`);
+      expect(result.code, before).toBe(1);
+      expect(result.output, before).toContain(
+        "  ✗ A backup repository is missing, does not open with this host's key, or is not the one this installation recorded, so the upgrade could not take its restore point: ekklesia-install status shows each repository, and deploy/README.md (The backup service) says what to do.",
+      );
+      expect(result.output, before).toContain(
+        "Not ready to upgrade: do what is marked ✗ above first, then plan again.",
+      );
+      expect(result.output, before).not.toContain("The backup service runs");
+      // The service's own check passed them: only the repositories' check refuses them.
+      expect(await contacted(target), before).toContain(`backup service ${SHARE}`);
+      await target.run(`${SNAPSHOT}\nsnapshot >"$WORK/after"`, { answers: {} });
+      expect(await target.read("after"), before).toBe(await target.read("before"));
     }
   });
 
