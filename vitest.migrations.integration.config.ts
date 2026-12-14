@@ -10,6 +10,7 @@ export default defineConfig({
       "core/tests/database-roles.integration.ts",
       "core/tests/database-conversion.integration.ts",
       "core/tests/database-tls.integration.ts",
+      "core/tests/database-pool.integration.ts",
       "core/tests/authorization-store.integration.ts",
       "core/tests/authorization-bootstrap.integration.ts",
       "core/tests/security-audit.integration.ts",
