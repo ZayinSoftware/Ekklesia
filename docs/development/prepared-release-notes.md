@@ -31,9 +31,6 @@ No migration, and no API, permission, or module contract changes.
 
 ## Upgrading with the installer (ADR 0102 §5, slices S9-2 and S9-2b)
 
-*Not to be published yet: `upgrade` without `--plan` is enabled by slice S9-2b, which removes this
-line. Until then, it says it is not in this release.*
-
 **For operators:** `ekklesia-install upgrade --instance <name> [--to <version>]` upgrades the
 installation to a newer release. Run with the installed release's own installer, it makes the plan
 (below), and once you have read it and typed the instance's name (or given `--confirm <name>`), it
@@ -64,7 +61,7 @@ the upgrade, and what that image says of every installed module and of the datab
 read-only, with the backup service and both backup repositories checked too; and the upgrade's steps, when the Dashboard is
 unavailable, and what a rollback would mean. With backups set up, it also checks that this host has
 room for the restore point's staged copy (the objects, module storage and the configuration, with
-1 GiB to spare). The upgrade itself comes with a later release; `upgrade` without `--plan` says so.
+1 GiB to spare). `upgrade` without `--plan` upgrades (below).
 
 Every install run that goes through its steps now keeps the answers it was given, without the
 one-run answers, in `<ETC_ROOT>/<instance>/answers` (root's, mode 600), and which installer ran it,
