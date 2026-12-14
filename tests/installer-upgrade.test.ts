@@ -2153,6 +2153,28 @@ describe("rolling an upgrade back (ADR 0102 §5, slice S9-3)", () => {
     }
   });
 
+  it("puts the image step's record back too, so the installed release's own install run accepts it", async () => {
+    // As the target's install run leaves it once past its image step: that step recorded for release
+    // 0.9.11's composition (SETUP's `x`), or (killed before it) not recorded at all.
+    const accepted = [
+      "rollback_switch_back",
+      `composition_kind=release release_version=0.9.0 source_revision="$INSTALLED" release_manifest_sha256="$(printf %064d 0)" release_repository=${REPOSITORY}`,
+      "refuse_unintended_upgrade",
+      'if [[ -e "$WORK/state/steps/image" ]]; then [[ "$(step_recorded_inputs image)" == "$(inputs_image)" ]] && echo "IMAGE STEP: 0.9.0"; else echo "IMAGE STEP: none"; fi',
+    ].join("\n");
+    for (const [before, expected] of [
+      ["journal database; kept; switched", "IMAGE STEP: 0.9.0"],
+      ['journal install; kept; switched; rm "$WORK/state/steps/image"', "IMAGE STEP: none"],
+      // Switched back already, its record not: a rollback run again finishes it.
+      ["journal database; kept; image 0.9.0; image 0.9.11 -upgrade", "IMAGE STEP: 0.9.0"],
+    ] as const) {
+      const target = await installation();
+      const result = await rollback(target, before, accepted);
+      expect(result.code, `${before}\n${result.output}`).toBe(0);
+      expect(result.output, before).toContain(`${expected}\n`);
+    }
+  });
+
   it("is offered wherever the upgrade says what goes on, until the upgrade is recorded as done", async () => {
     const target = await installation();
     const result = await rollback(

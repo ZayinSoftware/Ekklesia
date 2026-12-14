@@ -17715,10 +17715,11 @@ rollback_answers() {
 }
 
 # rollback_switch_back: the installed release's image under the installation's tag again, and its
-# composition recorded, each only if the target's install run had switched it (upgrade_switch). The
-# target's image is kept as <image>-upgrade.
+# composition recorded, each only if the target's install run had switched it (upgrade_switch), and the
+# image step's record its composition's, if that run had recorded its own. The target's image is kept
+# as <image>-upgrade.
 rollback_switch_back() {
-  local from from_revision to to_revision repository
+  local from from_revision to to_revision repository inputs recorded
   from="$(recorded_upgrade from)" from_revision="$(recorded_upgrade from-revision)"
   to="$(recorded_upgrade to)" to_revision="$(recorded_upgrade to-revision)"
   if image_is "$image_tag" "$to" "$to_revision"; then
@@ -17733,9 +17734,19 @@ rollback_switch_back() {
   elif ! image_is "$image_tag" "$from" "$from_revision"; then
     die "the image ${image_tag} is neither release ${from}'s nor release ${to}'s; nothing more was changed. ekklesia-install status says where the rollback stands."
   fi
-  [[ "$(recorded_composition revision)" != "$from_revision" ]] || return 0
   repository="$(recorded_composition repository)"
   [[ -n "$repository" ]] || die "instance ${instance}'s composition record names no release repository; nothing more was changed."
+  # The image step's record too, once the target's install run recorded its own: the image under the
+  # installation's tag is the installed release's again, and that release's own install run refuses an
+  # image step recorded for another composition (refuse_unintended_upgrade).
+  inputs="$(
+    composition_kind=release source_revision="$from_revision" release_version="$from"
+    release_manifest_sha256="$(recorded_upgrade from-manifest-sha256)" release_repository="$repository"
+    inputs_image
+  )"
+  recorded="$(step_recorded_inputs image 2>/dev/null || true)"
+  [[ -z "$recorded" || "$recorded" == "$inputs" ]] || mark_step image "$inputs"
+  [[ "$(recorded_composition revision)" != "$from_revision" ]] || return 0
   {
     composition_kind=release source_revision="$from_revision" release_version="$from"
     release_manifest_sha256="$(recorded_upgrade from-manifest-sha256)" release_repository="$repository"
