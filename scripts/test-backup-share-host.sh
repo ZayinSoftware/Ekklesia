@@ -104,6 +104,15 @@
 #      host's keys. The real `maintenance keys` on the new host, with R, R′ and the instance's name
 #      typed (S12-3b), removes them: they then open neither repository, R, R′ and the new host's own
 #      keys still do, status names none, and its backups and anchors go on.
+#  18. an in-place restore (ADR 0102 §15, slice S8-5) of the new host's live installation onto itself,
+#      from its newest complete run, by the real `restore --mode in-place` with R, R′ and the instance's
+#      name typed: every service stopped, its database, objects and module storage set aside and kept,
+#      the run restored isolated and checked against every anchors copy and the host's own checkpoint
+#      file, which holds what was checkpointed after the run (acknowledged, the worker keeping the file
+#      as evidence), then out of isolation by an install run: a row written after the run is gone, its
+#      backups and anchors go on, and `--remove-replaced` removes what was kept aside. A second one,
+#      stopped by a fault once it has set the data aside, refuses backups until `--put-back` puts every
+#      part back: the row is there again, nothing is left aside, and backups go on.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -1699,3 +1708,158 @@ output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)
 output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
   fail "C's anchors tick failed after the old keys' removal: ${output}"
 pass "maintenance keys on C, with R, R′ and the instance's name, removes the old host's keys: they open nothing, and C's backups and anchors go on ($(($(date +%s) - keys_started)) s)"
+
+# 18. An in-place restore (ADR 0102 §15; slice S8-5) of C, the live installation, onto itself, from its
+# newest complete run, by the real `restore --mode in-place`: R and R′ typed, then the instance's name;
+# never K. Something is written after the run: a row in C's database, and an audit export, which the
+# audit worker checkpoints. Every service stops; C's database, objects and module storage are set aside
+# and kept, the audit worker's state copied; the run is restored in their place, isolated, and checked
+# against every anchors copy and C's own checkpoint file as it was when the services stopped, which
+# holds what was checkpointed after the run: the expected truncation, acknowledged, so the worker keeps
+# the file as evidence and goes on from the restored head. The same command then leaves isolation by an
+# install run with C's own answers: the row is gone, its backups and anchors go on, and what was set aside
+# stays until `--remove-replaced` removes it. A second in-place restore, stopped by a fault just after it
+# set C's data aside, is put back by `--put-back`: the row is there again, and nothing is left aside.
+printf 'INSTANCE=taken\nETC_ROOT=%s\nSTATE_ROOT=%s\n' "$taken_root/etc" "$taken_root/state" >"$work/in-place.answers"
+# in_place_on_taken <script>: the installer's own functions, on C's roots and Compose files, isolated
+# while C is.
+in_place_on_taken() {
+  bash -c '
+    source "$1"; work="$2"; instance=taken; project=ekklesia-taken
+    install_id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b
+    etc_root="$work/new-host/etc"; state_root="$work/new-host/state"
+    etc_directory="$etc_root/$instance"; state_directory="$state_root/$instance"; lock_file="$etc_root/.$instance.lock"
+    checkout="$3"; scripts_directory="$3/deploy/scripts"
+    exec {operator_input}</dev/null
+    eval "$4"
+    [[ ! -f "$(isolation_file)" ]] || add_isolation_overlay
+    eval "$5"' bash "$work/installer.sh" "$work" "$repository_root" "$installation" "$1"
+}
+# in_place_sql <SQL>: on C's database, as its owner role.
+in_place_sql() {
+  SQL="$1" in_place_on_taken 'read -r owner name <<<"$(owner_role_and_database)"
+    compose exec -T postgres psql --no-psqlrc --tuples-only --no-align --quiet --username "$owner" --dbname "$name" --command "$SQL"'
+}
+# in_place_marker: whether C's database holds the row written after the run (1) or not (0).
+in_place_marker() { in_place_sql "SELECT count(*) FROM ekklesia_core_verification WHERE id = 'in-place-marker'"; }
+in_place_write_marker() {
+  in_place_sql "INSERT INTO ekklesia_core_verification (id, identifier, value, expires_at, created_at, updated_at)
+    VALUES ('in-place-marker', 'email-verification:in-place', 'in-place', now() + interval '1 day', now(), now())" >/dev/null
+}
+# in_place_databases <id>: set-aside-database.sh's state for the name the database replaced under <id> is kept as.
+in_place_databases() {
+  KEPT="ekklesia_replaced_$1" in_place_on_taken 'bash "$scripts_directory/set-aside-database.sh" state "$KEPT" "${compose_args[@]}"'
+}
+# in_place_healthy: C runs every service, healthy, outside isolation.
+in_place_healthy() {
+  [[ "$(docker ps --filter label=com.docker.compose.project=ekklesia-taken --filter health=healthy --format '{{.Label "com.docker.compose.service"}}' | sort | tr '\n' ' ')" == "api audit object-storage postgres " ]] ||
+    return 1
+  [[ ! -e "$taken_etc/isolation.yaml" ]] || return 1
+  for network in $(docker network ls --quiet --filter label=com.docker.compose.project=ekklesia-taken); do
+    [[ "$(docker network inspect --format '{{.Name}} {{.Internal}}' "$network")" != "ekklesia-taken_egress true" ]] || return 1
+  done
+}
+
+output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup before the in-place restore failed: ${output}"
+in_place_run="$(sed -n 's/^run=//p' "$taken_state/backup-status")"
+[[ "$output" == *"Backed up: run ${in_place_run}, complete and checked"* ]] || fail "C's backup before the in-place restore did not complete: ${output}"
+in_place_write_marker || fail "a row could not be written to C's database after its run."
+[[ "$(in_place_marker)" == 1 ]] || fail "C's database does not hold the row written after its run."
+taken_checkpoints="$taken_state/audit/checkpoints.json"
+checkpoints_digest="$(sha256sum <"$taken_checkpoints")"
+in_place_on_taken 'compose run --rm --no-deps -T migrate node core/dist/cli/audit-export.js --out - --operator host-test >/dev/null' \
+  >/dev/null 2>&1 || fail "an audit export could not be made on C after its run."
+taken_audit() { docker ps --quiet --filter label=com.docker.compose.project=ekklesia-taken --filter label=com.docker.compose.service=audit; }
+for attempt in $(seq 1 12); do
+  sleep 5
+  ((attempt % 3 != 0)) || docker restart "$(taken_audit)" >/dev/null
+  [[ "$(sha256sum <"$taken_checkpoints")" != "$checkpoints_digest" ]] && break
+done
+[[ "$(sha256sum <"$taken_checkpoints")" != "$checkpoints_digest" ]] || fail "C's audit worker checkpointed nothing written after its run."
+retained_before=0
+[[ ! -d "$taken_state/audit/retained" ]] ||
+  retained_before="$(find "$taken_state/audit/retained" -name 'checkpoints-restore-gap-*.json' | wc -l)"
+
+printf '%s\n' "${values[0]}" "${values[1]}" taken >"$work/taken-typed"
+: >"$work/taken-terminal"
+in_place_started="$(date +%s)"
+output="$(on_new_host restore --mode in-place --answers "$work/in-place.answers")" || fail "the in-place restore failed: ${output}"
+for expected in "An in-place restore replaces instance taken's data with run ${in_place_run}'s" \
+  "in-place-set-aside: every service stopped; the database, the objects, module storage and the audit worker's state kept aside" \
+  "The database: kept as ekklesia_replaced_" "The objects: copied whole into the volume ekklesia-taken_object-storage-data-replaced-" \
+  "restore-anchors: every copy in the anchors repository, read with R′, and this host's own checkpoint file" \
+  "and this host's own checkpoint file, as it was when the services stopped" "EXPECTED TRUNCATION. An anchor holds links " \
+  "Result: READY" "Run ${in_place_run} is restored in place as instance taken, isolated" \
+  "Leaving isolation: instance taken, restored in place from run ${in_place_run} and verified isolated, starts again as it is set up." \
+  "Restored: run ${in_place_run}"; do
+  [[ "$output$(cat "$work/taken-terminal")" == *"$expected"* ]] || fail "the in-place restore did not say: ${expected}: ${output}"
+done
+for value in "${values[0]}" "${values[1]}"; do
+  [[ "$output" != *"$value"* ]] || fail "R or R′ reached the in-place restore's output."
+  ! grep -rqF --exclude-dir=.backup -- "$value" "$taken_root" || fail "R or R′ was written to C's files."
+done
+in_place_record="$taken_state/in-place/record"
+grep -qx 'result=restored' "$in_place_record" && grep -qx "run=${in_place_run}" "$in_place_record" &&
+  grep -qx 'mode=in-place' "$in_place_record" || fail "the in-place restore is not recorded as restored: $(cat "$in_place_record")"
+grep -qx 'result=taken-over' "$taken_state/restore" || fail "the in-place restore changed the record of the takeover that made C."
+replaced="$(sed -n 's/^replaced=//p' "$in_place_record")"
+in_place_healthy || fail "C does not run every service, healthy, outside isolation, after the in-place restore."
+[[ "$(in_place_marker)" == 0 ]] || fail "C's database still holds the row written after the run it was restored from."
+[[ "$(in_place_databases "$replaced")" == "database=1 kept=1" ]] ||
+  fail "the database the restore replaced is not kept aside, accepting no connection: $(in_place_databases "$replaced")"
+[[ "$(docker volume inspect --format '{{index .Labels "org.ekklesia.install.instance"}}' "ekklesia-taken_object-storage-data-replaced-${replaced}")" == taken ]] ||
+  fail "the objects the restore replaced are not kept aside in a volume of C's."
+[[ -d "$taken_state/modules.replaced-${replaced}" && -d "$taken_state/in-place/audit.before" ]] ||
+  fail "module storage or the audit worker's state, as they were, are not kept aside."
+(($(find "$taken_state/audit/retained" -name 'checkpoints-restore-gap-*.json' | wc -l) > retained_before)) ||
+  fail "the audit worker did not keep its checkpoint file, ahead of the restored head, as an acknowledged restore gap's evidence."
+output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
+[[ "$output" == *"In place:      restore of run ${in_place_run}, restored "* &&
+  "$output" == *"What it replaced is kept aside (database ekklesia_replaced_${replaced}, "* ]] ||
+  fail "status does not say C was restored in place, and what is kept aside: ${output}"
+output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup after the in-place restore failed: ${output}"
+[[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup after the in-place restore did not complete: ${output}"
+output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
+  fail "C's anchors tick after the in-place restore failed: ${output}"
+pass "an in-place restore sets C's data aside, restores its run isolated, checks it against every anchors copy and C's own checkpoint file, acknowledges what was lost, and leaves isolation by an install run: the row written after the run is gone, and C's backups and anchors go on ($(($(date +%s) - in_place_started)) s)"
+
+output="$(on_new_host restore --mode in-place --answers "$work/in-place.answers" --remove-replaced --confirm taken)" ||
+  fail "--remove-replaced failed: ${output}"
+[[ "$output" == *"Removed what instance taken's in-place restore of run ${in_place_run} replaced. The restored installation is unchanged."* ]] ||
+  fail "--remove-replaced did not say it removed what was kept aside: ${output}"
+[[ "$(in_place_databases "$replaced")" == "database=1 kept=0" ]] || fail "the database kept aside was not removed."
+! docker volume inspect "ekklesia-taken_object-storage-data-replaced-${replaced}" >/dev/null 2>&1 || fail "the volume kept aside was not removed."
+[[ ! -e "$taken_state/modules.replaced-${replaced}" ]] || fail "module storage kept aside was not removed."
+grep -q '^replaced-removed=' "$in_place_record" || fail "the removal is not recorded: $(cat "$in_place_record")"
+in_place_healthy || fail "C does not run every service, healthy, after --remove-replaced."
+pass "--remove-replaced, with the instance's name, removes what the in-place restore kept aside, and leaves C as it is"
+
+in_place_write_marker || fail "a row could not be written to C's database again."
+printf '%s\n' "${values[0]}" "${values[1]}" taken >"$work/taken-typed"
+output="$(EKKLESIA_INSTALL_FAULT=in-place-set-aside:after on_new_host restore --mode in-place --answers "$work/in-place.answers")" &&
+  fail "the in-place restore stopped by a fault did not stop: ${output}"
+grep -qx 'result=in-progress' "$in_place_record" || fail "the stopped in-place restore is not recorded in progress: $(cat "$in_place_record")"
+[[ -d "$taken_state/in-place.${replaced}" ]] || fail "the first in-place restore's evidence was not kept under its own id."
+replaced="$(sed -n 's/^replaced=//p' "$in_place_record")"
+[[ "$(in_place_databases "$replaced")" == "database=1 kept=1" ]] || fail "the stopped restore did not set the database aside."
+output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" && fail "a backup ran while C was being restored in place."
+[[ "$output" == *"instance taken is being restored in place, of run ${in_place_run}, begun "* ]] ||
+  fail "backup did not refuse C while it is being restored in place: ${output}"
+output="$(on_new_host restore --mode in-place --answers "$work/in-place.answers" --put-back --confirm taken)" || fail "--put-back failed: ${output}"
+for expected in "Putting back instance taken's data, as it was before its in-place restore of run ${in_place_run}:" \
+  "The database: as it was before the restore; the run's removed." "The objects: back where they were." \
+  "Module storage: back where it was." "Put back: run ${in_place_run}"; do
+  [[ "$output" == *"$expected"* ]] || fail "--put-back did not say: ${expected}: ${output}"
+done
+grep -qx 'result=put-back' "$in_place_record" || fail "putting back is not recorded: $(cat "$in_place_record")"
+[[ "$(in_place_marker)" == 1 ]] || fail "the row written before the stopped restore is not back in C's database."
+[[ "$(in_place_databases "$replaced")" == "database=1 kept=0" ]] || fail "the database put back is still kept aside."
+! docker volume inspect "ekklesia-taken_object-storage-data-replaced-${replaced}" >/dev/null 2>&1 ||
+  fail "the copy of the objects was not removed once they were back."
+[[ ! -e "$taken_state/modules.replaced-${replaced}" && ! -e "$taken_root/state/.restore" ]] ||
+  fail "--put-back left module storage aside, or the interrupted restore's staging or mount."
+[[ -z "$(findmnt -rn -o TARGET | grep -F -- "$taken_root/state/.restore" || true)" ]] || fail "the interrupted restore's mount of the share is still there."
+in_place_healthy || fail "C does not run every service, healthy, outside isolation, once put back."
+output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup once put back failed: ${output}"
+[[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup once put back did not complete: ${output}"
+pass "an in-place restore stopped after setting C's data aside refuses backups until --put-back puts every part back: the row written before it is there again, nothing is left aside, and C's backups go on"
