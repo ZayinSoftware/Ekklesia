@@ -398,8 +398,8 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
   });
 
   it("never takes a key's directory it cannot list for an empty one", async () => {
-    // `ls` failing with nothing on its output, as an unreadable directory makes it, as root or not.
-    const UNLISTABLE = 'ls() { [[ "${*: -1}" == */audit-key ]] && return 2; command ls "$@"; }';
+    // The listing failing with nothing on its output, as an unreadable directory makes it, as root or not.
+    const UNLISTABLE = 'find() { [[ "$1" == */audit-key ]] && return 1; command find "$@"; }';
     const installation = await Installation.create();
     await keysRepository(installation, COPIES);
     let result = await installation.run([target(), "act_restore_audit_key"].join("\n"));

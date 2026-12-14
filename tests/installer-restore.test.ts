@@ -874,15 +874,20 @@ describe("restore --plan: the mount", () => {
     expect(await host.installation.read("mountinfo")).toBe(before);
     expect(await host.installation.lines("umount-calls")).toHaveLength(2);
     await writeFile(path.join(work, "mountinfo"), before.replace(other, ""));
-    await writeFile(path.join(point, "left-behind"), "x\n");
-    result = await restore(host);
-    expect(result.code).toBe(1);
-    expect(result.output).toContain(`${point} holds files while nothing is mounted there`);
-    expect(await readdir(point)).toEqual(["left-behind"]);
+    // Whatever an entry's name, even line breaks alone, which a captured `ls` listing loses.
+    for (const name of ["left-behind", "\n", "\n\n", " "]) {
+      await writeFile(path.join(point, name), "x\n");
+      result = await restore(host);
+      expect(result.code, JSON.stringify(name)).toBe(1);
+      expect(result.output, JSON.stringify(name)).toContain(
+        `${point} holds files while nothing is mounted there`,
+      );
+      expect(await readdir(point), JSON.stringify(name)).toEqual([name]);
+      await rm(path.join(point, name));
+    }
     // One that cannot be listed is never taken for empty: nothing is mounted over it.
-    await rm(path.join(point, "left-behind"));
     result = await restore(host, {
-      settings: 'ls() { [[ "${*: -1}" == */.restore/restored ]] && return 2; command ls "$@"; }',
+      settings: 'find() { [[ "$1" == */.restore/restored ]] && return 1; command find "$@"; }',
     });
     expect(result.code).toBe(1);
     expect(result.output).toContain(

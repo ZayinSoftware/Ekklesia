@@ -4,6 +4,7 @@ import {
   copyFile,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   stat,
@@ -979,7 +980,9 @@ describe("what is mounted, and what the mount point holds, are never taken for n
   /** The kernel's mount table, unreadable: a file that is not there. */
   const UNREADABLE = 'mountinfo_file="$WORK/no-mountinfo"';
   /** The mount point that cannot be listed, as an LSM policy or an I/O error would leave it. */
-  const UNLISTABLE = 'ls() { [[ "${*: -1}" == */.backup/main ]] && return 2; command ls "$@"; }';
+  const UNLISTABLE = 'find() { [[ "$1" == */.backup/main ]] && return 1; command find "$@"; }';
+  /** Names a captured `ls` listing loses or mangles: line breaks alone, blanks, an option's look. */
+  const UNUSUAL = ["\n", "\n\n", " ", "\t", "-n", "*", "\\"];
 
   it("never mounts the share while the mount table cannot be read, or the mount point cannot be listed", async () => {
     for (const [before, text] of [
@@ -1042,6 +1045,38 @@ describe("what is mounted, and what the mount point holds, are never taken for n
     }
   });
 
+  it("takes a mount point holding anything, whatever its name, for one that holds files", async () => {
+    for (const name of UNUSUAL) {
+      const installation = await Installation.create();
+      const point = path.join(installation.work, "state-root", ".backup", "main");
+      await mkdir(point, { recursive: true });
+      await writeFile(path.join(point, name), "");
+      const mount = await installation.run(STEP);
+      expect(mount.code, JSON.stringify(name)).not.toBe(0);
+      expect(mount.output, JSON.stringify(name)).toContain(
+        "holds files while nothing is mounted there; they are not the backup share's, so nothing was mounted over them. Nothing was changed.",
+      );
+      expect(await installation.changes(), JSON.stringify(name)).toEqual([]);
+      const removable = await installation.run(
+        'check_backup_mount_removable "$(backup_mount_unit)" "nothing was removed."',
+      );
+      expect(removable.code, JSON.stringify(name)).not.toBe(0);
+      expect(removable.output, JSON.stringify(name)).toContain(
+        "holds files while nothing is mounted there; it was left as it is, and nothing was removed.",
+      );
+      expect(await readdir(point), JSON.stringify(name)).toEqual([name]);
+    }
+    // Read whole: one `/` for each entry, whatever its name; nothing for an empty one.
+    const installation = await Installation.create();
+    const point = path.join(installation.work, "listed");
+    await mkdir(point);
+    expect((await installation.run('directory_entries "$WORK/listed"')).output).toBe("");
+    for (const name of UNUSUAL) await writeFile(path.join(point, name), "");
+    const listed = await installation.run('directory_entries "$WORK/listed"');
+    expect(listed.code).toBe(0);
+    expect(listed.output.split("/").slice(0, -1).sort()).toEqual([...UNUSUAL].sort());
+  });
+
   it("reads the mount table only through the checks that refuse an unreadable one", async () => {
     const source = await readFile(installerFile, "utf8");
     // backup_transport alone reads it leniently, and says not-mounted, which its callers refuse.
@@ -1053,7 +1088,7 @@ describe("what is mounted, and what the mount point holds, are never taken for n
     expect(
       source.slice(source.indexOf("backup_transport() {")).indexOf("$(backup_mount_line)"),
     ).toBeLessThan(source.slice(source.indexOf("backup_transport() {")).indexOf("\n}\n"));
-    // No mount point is judged empty from a listing whose failure was not checked.
-    expect(source).not.toMatch(/-z "\$\(ls -A/u);
+    // No directory is judged empty from a captured `ls`, which loses names and hides a failure.
+    expect(source).not.toMatch(/\bls -A/u);
   });
 });
