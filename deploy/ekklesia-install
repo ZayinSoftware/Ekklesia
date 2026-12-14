@@ -8644,6 +8644,7 @@ readonly BACKUP_MOUNT_SECONDS=120
 # Where systemd reads the units this installer writes, and where the kernel reports this host's mounts.
 systemd_directory=/etc/systemd/system
 mountinfo_file=/proc/self/mountinfo
+backup_mount_found=""
 
 backup_directory() { printf '%s/backup' "$etc_directory"; }
 backup_destination_file() { printf '%s/destination' "$(backup_directory)"; }
@@ -8750,8 +8751,10 @@ backup_unit_content() {
 
 # backup_mount_line: what is mounted at the mount point now, as the kernel reports it (the last mount
 # there is the one in use): `<fstype> <source> <options>`, or nothing. backup_mount_read is the same,
-# but fails when the kernel's mount table cannot be read, for a check that must never take an
-# unreadable table for nothing mounted (issue #205 lists the checks that still use the first).
+# but fails when the kernel's mount table cannot be read. Only backup_transport reads the first, which
+# then says `not-mounted`, which its callers refuse; every check that decides whether something is
+# mounted reads the second, through read_backup_mount, and never takes an unreadable table for nothing
+# mounted (#205).
 backup_mount_line() { backup_mount_read || true; }
 backup_mount_read() {
   POINT="$(backup_mount_point)" awk '
@@ -8760,6 +8763,24 @@ backup_mount_read() {
       line = $(i + 1) " " $(i + 2) " " $(i + 3)
     }
     END { print line }' "$mountinfo_file" 2>/dev/null
+}
+
+# read_backup_mount <consequence>: backup_mount_found set to what is mounted at the mount point now, or
+# nothing when nothing is; a mount table that cannot be read is refused, ending with <consequence>.
+read_backup_mount() {
+  backup_mount_found="$(backup_mount_read)" ||
+    refuse_backup_destination "the kernel's mount table could not be read, so what is mounted at $(backup_mount_point) is not known; $1 Check it (findmnt $(backup_mount_point)), and run this again."
+}
+
+# backup_mount_point_held <consequence>: the names in the mount point, which exists and is no link,
+# or nothing when it is empty; one that cannot be listed is refused, ending with <consequence>, never
+# taken for an empty one (#210).
+backup_mount_point_held() {
+  local point held
+  point="$(backup_mount_point)"
+  held="$(ls -A -- "$point")" ||
+    refuse_backup_destination "${point} could not be listed, so whether it holds files is not known; $1"
+  printf '%s' "$held"
 }
 
 # backup_transport: what is mounted at the mount point now: `encrypted` (the share, over SMB 3 with
@@ -8833,7 +8854,7 @@ backup_unit_loaded() {
 # directory; with nothing mounted there, an empty one, so nothing written there could pass for the
 # share's.
 check_backup_mount_point() {
-  local point path
+  local point path held
   point="$(backup_mount_point)"
   [[ "$(realpath -m -- "$point")" == "$point" ]] ||
     refuse_backup_destination "${point}: its path goes through a symbolic link or is not normalized; the backup share is mounted only where the installer names it directly. Nothing was changed."
@@ -8841,7 +8862,10 @@ check_backup_mount_point() {
     [[ ! -e "$path" || -d "$path" ]] ||
       refuse_backup_destination "${path} is not a directory; the backup share is never mounted there. Nothing was changed."
   done
-  [[ -n "$(backup_mount_line)" || ! -d "$point" || -z "$(ls -A -- "$point")" ]] ||
+  read_backup_mount "nothing was changed."
+  [[ -z "$backup_mount_found" && -d "$point" ]] || return 0
+  held="$(backup_mount_point_held "nothing was mounted over it. Nothing was changed.")" || exit 1
+  [[ -z "$held" ]] ||
     refuse_backup_destination "${point} holds files while nothing is mounted there; they are not the backup share's, so nothing was mounted over them. Nothing was changed."
 }
 
@@ -8872,7 +8896,7 @@ check_owned_backup_mount() {
   backup_unit_loaded "$unit" ||
     refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; it was not stopped, and nothing more was removed. Remove the other unit or its drop-ins, then try again."
   check_backup_mount_point
-  found="$(backup_mount_line)"
+  found="$backup_mount_found"
   [[ -n "$found" ]] || return 0
   read -r fstype source _ <<<"$found"
   what="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
@@ -8887,7 +8911,7 @@ check_owned_backup_mount() {
 # discard runs it before it removes anything, so a refusal leaves the database and every Docker
 # resource as they were; remove_backup_mount checks again just before it unmounts.
 check_backup_mount_removable() {
-  local unit="$1" consequence="$2" point
+  local unit="$1" consequence="$2" point held
   point="$(backup_mount_point)"
   case "$(backup_unit_state "$unit")" in
   ours)
@@ -8898,9 +8922,12 @@ check_backup_mount_removable() {
     refuse_backup_destination "${unit} is not a unit this installation wrote; it was left as it is, and ${consequence}"
     ;;
   esac
-  [[ -z "$(backup_mount_line)" ]] ||
+  read_backup_mount "$consequence"
+  [[ -z "$backup_mount_found" ]] ||
     refuse_backup_destination "something is mounted at ${point} that this installation's unit did not mount; it was left mounted, and ${consequence}"
-  [[ ! -d "$point" || -L "$point" || -z "$(ls -A -- "$point")" ]] ||
+  [[ -d "$point" && ! -L "$point" ]] || return 0
+  held="$(backup_mount_point_held "it was left as it is, and ${consequence}")" || exit 1
+  [[ -z "$held" ]] ||
     refuse_backup_destination "${point} holds files while nothing is mounted there; it was left as it is, and ${consequence}"
 }
 
@@ -8979,7 +9006,7 @@ act_backup_destination() {
   [[ "$state" != foreign ]] ||
     refuse_backup_destination "a unit named ${unit} exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere, such as an fstab line); it was left as it is. Remove it, then run the installer again."
   check_backup_mount_point
-  found="$(backup_mount_line)"
+  found="$backup_mount_found"
   if [[ -n "$found" ]]; then
     read -r _ found _ <<<"$found"
     previous="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
