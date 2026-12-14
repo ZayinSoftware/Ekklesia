@@ -692,6 +692,36 @@ describe("a first install's checkout: verify-release, from main (ADR 0108 §18)"
   });
 });
 
+describe("a verified release's checkout is readable, as any clone is", () => {
+  it("is made with umask 022 under the installer's own umask 077, which it then keeps", async () => {
+    const { code, output } = await withInstaller(
+      [
+        "set -Eeuo pipefail",
+        "exec {operator_input}</dev/null",
+        'printf "BEFORE %s\\n" "$(umask)"',
+        'git init -q "$WORK/source" && mkdir -p "$WORK/source/deploy/scripts"',
+        'printf "x\\n" >"$WORK/source/deploy/scripts/check.mjs"',
+        'git -C "$WORK/source" add . && git -C "$WORK/source" -c user.name=t -c user.email=t@t commit -qm t',
+        'git -C "$WORK/source" tag v1.2.3 && git clone -q --bare "$WORK/source" "$WORK/origin.git"',
+        'release_version=1.2.3 release_repository="$WORK/origin" release_ca_file=""',
+        'source_revision="$(git -C "$WORK/source" rev-parse HEAD)"',
+        // Git itself, without the HTTPS-only settings that refuse this local origin.
+        'release_git() { shift; git -c protocol.file.allow=always "$@"; }',
+        'clone_verified_release "$WORK/checkout"',
+        'stat -c "MODE %a %n" "$WORK/checkout" "$WORK/checkout/deploy/scripts" "$WORK/checkout/deploy/scripts/check.mjs"',
+        'printf "AFTER %s\\n" "$(umask)"',
+      ].join("\n"),
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain("BEFORE 0077");
+    expect(output).toMatch(/^MODE 755 .*\/checkout$/mu);
+    expect(output).toMatch(/^MODE 755 .*\/checkout\/deploy\/scripts$/mu);
+    expect(output).toMatch(/^MODE 644 .*\/checkout\/deploy\/scripts\/check\.mjs$/mu);
+    // Only the clone: the rest of the run keeps its own umask.
+    expect(output).toContain("AFTER 0077");
+  });
+});
+
 describe("what a verified release is said to be", () => {
   it("says it for a full release and a prerelease alike, under the installer's own errexit", async () => {
     for (const [prerelease, verifyOnly, expected] of [

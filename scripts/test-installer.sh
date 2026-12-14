@@ -2687,6 +2687,11 @@ expect_output "verify-release" "/verified/0.9.0, at commit ${r0}. Install it wit
 [[ "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.0" rev-parse HEAD)" == "$r0" &&
   -z "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.0" status --porcelain)" ]] ||
   fail "verify-release did not check the verified commit out, clean."
+# Readable by other users than root, whatever the installer's own umask: the installer run from it
+# has its release helpers and checks read its scripts through bind mounts, as other users.
+[[ "$(hrun stat -c '%a' "${stage}/verified/0.9.0" "${stage}/verified/0.9.0/deploy/scripts" \
+  "${stage}/verified/0.9.0/deploy/scripts/release-authorization.mjs" | tr '\n' ' ')" == "755 755 644 " ]] ||
+  fail "verify-release's checkout is root's alone, so the release helpers its installer runs cannot read its scripts."
 hrun sh -c '[ -z "$(find "$1" -mindepth 1 -maxdepth 1 -name ".*.verifying.*")" ] &&
   [ -z "$(find "$2" -maxdepth 1 -name ".verify_release.release.*")" ] && ! test -e "$2/$4" && ! test -e "$3/$4"' \
   x "${stage}/verified" "$etc_root" "$state_root" "$r" || fail "verify-release left a working directory, or made an installation's."
