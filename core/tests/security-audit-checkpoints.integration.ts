@@ -15,7 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client, type Pool, type QueryResultRow } from "pg";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { SECURITY_AUDIT_FINDINGS_LISTED } from "../src/audit/assurance.js";
 import {
   STORED_SECURITY_AUDIT_RECORD_COLUMNS,
@@ -62,6 +62,7 @@ import {
   loadSecurityAuditSigningKey,
   type SecurityAuditSigningKey,
 } from "../src/audit/signing-key.js";
+import { main as auditVerify } from "../src/cli/audit-verify.js";
 import {
   createValidatedPostgresClient,
   createValidatedPostgresPool,
@@ -967,6 +968,136 @@ describe("what a database attacker cannot hide (ADR 0080 slice 3)", () => {
       const recheck = await unverified();
       expect(recheck?.status).toBe("warning");
       expect(recheck?.details.join(" ")).toContain("no matching history was verified");
+    } finally {
+      await audit.close();
+    }
+  });
+
+  it("records no gap for an earlier, acknowledged restore's lost history still ahead of a later restore, and still records this restore's own (ADR 0122)", async () => {
+    const audit = await installation("later-restore");
+    const { key, path: keyPath } = await newKey();
+    const clock = new Clock();
+    const copies = await temporaryDirectory("anchors-copies");
+    const copy = async (name: string) => {
+      const target = path.join(copies, name);
+      await copyFile(path.join(audit.directory, SECURITY_AUDIT_CHECKPOINT_FILE), target);
+      return target;
+    };
+    const restoreTo = async (seq: number) =>
+      tamper(audit, async () => {
+        await audit.admin.query(
+          `DELETE FROM ekklesia_core_security_audit WHERE id IN
+             (SELECT record_id FROM ekklesia_core_security_audit_link WHERE seq > $1)`,
+          [seq],
+        );
+        await audit.admin.query("DELETE FROM ekklesia_core_security_audit_link WHERE seq > $1", [
+          seq,
+        ]);
+        await audit.admin.query("DELETE FROM ekklesia_core_security_audit_checkpoint");
+      });
+    try {
+      // The old host: 12 links, a checkpoint at 12, copied off the host. Then a takeover restores
+      // a backup at head 5.
+      await appendRecords(audit, 12, 1);
+      await sealAll(audit);
+      const worker = checkpointer(audit, { key, clock });
+      expect(await worker.passNow()).toMatchObject({ status: "checkpointed" });
+      const oldHost = await copy("old-host.json");
+      await restoreTo(5);
+      const gap = await worker.passNow();
+      expect(gap).toMatchObject({ status: "restore-gap", anchorSeq: "12", databaseHead: "5" });
+      const recordId = gap.status === "restore-gap" ? gap.recordId : "";
+      const acknowledgement = await acknowledgeSecurityAuditGap(audit.sealerPool, {
+        recordId,
+        reason: "restored-from-backup",
+        operator: { label: "ops", systemUser: "root" },
+        evidence: await hostEvidence(audit, `${keyPath}.pub`),
+      });
+      await writeSecurityAuditGapAcknowledgement(audit.directory, recordId, {
+        reason: "restored-from-backup",
+        acknowledgementId: acknowledgement.acknowledgementId,
+      });
+      // The new host goes on at the same sequence numbers, its copies taken at 8 and at 10.
+      await sealAll(audit);
+      clock.advance(1);
+      expect(await worker.passNow()).toMatchObject({ status: "checkpointed" });
+      await appendRecords(audit, 1, 100);
+      await sealAll(audit);
+      clock.advance(16);
+      expect(await worker.passNow()).toMatchObject({ status: "checkpointed" });
+      expect(await head(audit)).toBe(8);
+      const newHost = await copy("new-host.json");
+      await appendRecords(audit, 2, 200);
+      await sealAll(audit);
+      clock.advance(16);
+      expect(await worker.passNow()).toMatchObject({ status: "checkpointed" });
+      const newerHost = await copy("newer-host.json");
+      await worker.stop();
+
+      // A later restore of the new host's backup at head 8: the old host's copy is still ahead of it.
+      await restoreTo(8);
+      const restoreCheck = async (files: readonly string[]) => {
+        const printed: string[] = [];
+        const log = vi.spyOn(console, "log").mockImplementation((line?: unknown) => {
+          printed.push(String(line));
+        });
+        const saved = {
+          url: process.env.DATABASE_URL,
+          directory: process.env.EKKLESIA_AUDIT_DIR,
+          publicKey: process.env.EKKLESIA_AUDIT_PUBLIC_KEY_FILE,
+          environment: process.env.NODE_ENV,
+          exitCode: process.exitCode,
+        };
+        process.env.DATABASE_URL = audit.url;
+        process.env.NODE_ENV = "development";
+        delete process.env.EKKLESIA_AUDIT_DIR;
+        delete process.env.EKKLESIA_AUDIT_PUBLIC_KEY_FILE;
+        let exitCode: typeof process.exitCode;
+        try {
+          await auditVerify([
+            "--restore-check",
+            "--anchors",
+            ...files,
+            "--public-key",
+            `${keyPath}.pub`,
+          ]);
+          exitCode = process.exitCode;
+        } finally {
+          log.mockRestore();
+          for (const [name, value] of [
+            ["DATABASE_URL", saved.url],
+            ["EKKLESIA_AUDIT_DIR", saved.directory],
+            ["EKKLESIA_AUDIT_PUBLIC_KEY_FILE", saved.publicKey],
+            ["NODE_ENV", saved.environment],
+          ] as const) {
+            if (value === undefined) {
+              delete process.env[name];
+            } else {
+              process.env[name] = value;
+            }
+          }
+          process.exitCode = saved.exitCode;
+        }
+        return { exitCode, printed };
+      };
+      const lost =
+        "  old-host.json holds history an earlier restore lost and acknowledged: it is compared through sequence 5, that restore's head (ADR 0122).";
+      // With the copy taken at its head: verified, and no gap, though the old host's copy is ahead.
+      const verified = await restoreCheck([oldHost, newHost]);
+      expect(verified.exitCode).toBe(0);
+      expect(verified.printed).toContain(lost);
+      expect(verified.printed.filter((line) => line.includes("Restore gap recorded"))).toEqual([]);
+      expect(verified.printed.at(-1)).toBe("Restore check: verified");
+      // With the newer copy too: this restore's own gap, and only it, recorded and named.
+      const truncated = await restoreCheck([oldHost, newHost, newerHost]);
+      expect(truncated.exitCode).toBe(0);
+      expect(truncated.printed).toContain(lost);
+      expect(truncated.printed.filter((line) => line.includes("Restore gap recorded"))).toEqual([
+        expect.stringMatching(
+          /^ {2}Restore gap recorded: audit\.restore\.detected [0-9a-f-]{36}, for newer-host\.json\.$/u,
+        ),
+      ]);
+      expect(truncated.printed.at(-1)).toBe("Restore check: expected-truncation");
     } finally {
       await audit.close();
     }
