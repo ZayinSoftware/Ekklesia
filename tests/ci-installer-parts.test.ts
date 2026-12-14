@@ -32,6 +32,8 @@ const workflow = async () =>
 const script = () => read("scripts/test-installer.sh");
 
 const PARTS = ["lifecycle", "builder", "tunnel", "remote", "releases"];
+/** The leg that runs scripts/test-upgrade-host.sh as root on its runner, not a part of the suite. */
+const UPGRADE = "upgrade";
 
 /** Each `step` title of the script, with the part whose block it is in (undefined: in none). */
 function stepsByPart(text: string): { title: string; part: string | undefined }[] {
@@ -129,17 +131,44 @@ describe("the installer suite's parts", () => {
   it("are the parts the workflow runs, one leg each, every leg to completion", async () => {
     const job = (await workflow())["installer-part"] as Job;
     const legs = job.strategy?.matrix?.include ?? [];
-    expect(legs.map((leg) => leg.part).sort()).toEqual([...PARTS].sort());
+    expect(legs.map((leg) => leg.part).sort()).toEqual([...PARTS, UPGRADE].sort());
     expect(job.strategy?.["fail-fast"]).toBe(false);
     expect(job.name).toBe("installer-part (${{ matrix.part }})");
     expect(job.env?.EKKLESIA_INSTALLER_PART).toBe("${{ matrix.part }}");
     expect(job.steps.some((step) => step.run === "bash scripts/test-installer.sh")).toBe(true);
   });
 
+  it("run the suite on every leg but the upgrade's, and the upgrade's host proof on that leg alone", async () => {
+    const job = (await workflow())["installer-part"] as Job;
+    const running = (script: string) => job.steps.filter((step) => step.run?.includes(script));
+    const [suite] = running("scripts/test-installer.sh");
+    expect(running("scripts/test-installer.sh")).toHaveLength(1);
+    expect(suite?.if).toBe(
+      `matrix.part != '${UPGRADE}' && needs.queue-reuse.outputs.reuse != 'true'`,
+    );
+    const [host] = running("scripts/test-upgrade-host.sh");
+    expect(running("scripts/test-upgrade-host.sh")).toHaveLength(1);
+    expect(host?.if).toBe(
+      `matrix.part == '${UPGRADE}' && needs.queue-reuse.outputs.reuse != 'true'`,
+    );
+    // As root, with what names its stacks as this job's, so the job's own sweep finds them.
+    expect(host?.run).toBe(
+      "sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,EKKLESIA_CI_JOB_KEY,EKKLESIA_TEST_REGISTRY_MIRROR bash scripts/test-upgrade-host.sh",
+    );
+    // The share's client, before it.
+    const client = job.steps.findIndex((step) => step.run?.includes("cifs-utils"));
+    expect(client).toBeGreaterThan(-1);
+    expect(job.steps[client]?.if).toBe(host?.if);
+    expect(client).toBeLessThan(job.steps.indexOf(host as Step));
+    // Every leg still ends with the sweep of its own stacks.
+    expect(job.steps.at(-1)?.run).toBe("bash scripts/ci-sweep.sh --job");
+    expect(await read("scripts/test-upgrade-host.sh")).toContain('project="$(ci_project_name up)"');
+  });
+
   it("give each leg its own short stack name, so its builder names stay within 63 characters", async () => {
     const job = (await workflow())["installer-part"] as Job;
     const keys = (job.strategy?.matrix?.include ?? []).map((leg) => leg.key as string);
-    expect(new Set(keys).size).toBe(PARTS.length);
+    expect(new Set(keys).size).toBe(PARTS.length + 1);
     // No longer than `installer`, the key the single job used.
     for (const key of keys) expect(key.length, key).toBeLessThanOrEqual("installer".length);
     expect(job.env?.EKKLESIA_CI_JOB_KEY).toBe("${{ matrix.key }}");

@@ -425,9 +425,8 @@ describe("the installer refuses before it needs root", () => {
     expect(keys.output).not.toContain("is not in this release");
   });
 
-  it("plans an upgrade, takes no confirmation for a plan, and does not upgrade until the upgrade is enabled", async () => {
-    // The upgrade itself (slice S9-2) is enabled once its host proof lands (S9-2b): until then, only
-    // its plan runs, before anything is read.
+  it("plans an upgrade, and upgrades, and takes a confirmation only for the upgrade itself", async () => {
+    // The upgrade itself (slice S9-2) goes on to read its answers, as its plan does.
     for (const args of [
       ["upgrade", "--answers", "/nonexistent"],
       [
@@ -443,11 +442,9 @@ describe("the installer refuses before it needs root", () => {
       ],
     ]) {
       const result = await run(args);
-      expect(result.code, args.join(" ")).toBe(64);
-      expect(result.output, args.join(" ")).toContain(
-        "upgrading is not in this release of the installer; it comes with a later slice of ADR 0102 §5. upgrade --plan says what an upgrade would do, and changes nothing.",
-      );
-      expect(result.output).not.toContain("the answers file cannot be read.");
+      expect(result.code, args.join(" ")).toBe(1);
+      expect(result.output, args.join(" ")).toContain("the answers file cannot be read.");
+      expect(result.output).not.toContain("is not in this release of the installer");
     }
     // A plan changes nothing, so it takes no confirmation.
     for (const args of [

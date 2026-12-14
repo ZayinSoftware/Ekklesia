@@ -214,7 +214,10 @@ jobs:
   # The whole acceptance suite runs on every pull request, the migration-lock refusal and the
   # uninterrupted comparison install included. As one job it took 23 to 37 minutes and alone set how
   # long CI took, so it runs as five parts at once, each on its own runner, each making every
-  # instance it uses. `installer`, below, is the required check that stands for all of them.
+  # instance it uses. A sixth leg, `upgrade`, is the upgrade proved on its runner itself, as root
+  # (scripts/test-upgrade-host.sh, slice S9-2b): it needs real systemd and a real backup share, which
+  # the suite's harness container has neither of. `installer`, below, is the required check that
+  # stands for all of them.
   installer-part:
     needs: queue-reuse
     if: ${{ !cancelled() }}
@@ -240,6 +243,8 @@ jobs:
             key: inst-l
           - part: remote
             key: inst-p
+          - part: upgrade
+            key: inst-u
     env:
       # Names this leg's stacks, so its final step removes exactly these (scripts/lib/ci-project.sh).
       # Kept short: the suite's builder names contain it and may be at most 63 characters.
@@ -280,8 +285,26 @@ jobs:
           fi
 
       - name: Install, interrupt, re-run, and discard disposable instances with the installer (${{ matrix.part }})
-        if: needs.queue-reuse.outputs.reuse != 'true'
+        if: matrix.part != 'upgrade' && needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/test-installer.sh
+
+      # From Ubuntu's own archive alone, as `storage-encryption` installs it (#204).
+      - name: Install the backup share's client (upgrade)
+        if: matrix.part == 'upgrade' && needs.queue-reuse.outputs.reuse != 'true'
+        run: |
+          ubuntu_only="$(mktemp -d)"
+          test -f /etc/apt/sources.list.d/ubuntu.sources ||
+            { echo "::error::The runner has no /etc/apt/sources.list.d/ubuntu.sources to install from."; exit 1; }
+          cp /etc/apt/sources.list.d/ubuntu.sources "$ubuntu_only/"
+          apt_sources=(-o "Dir::Etc::sourcelist=/dev/null" -o "Dir::Etc::sourceparts=${ubuntu_only}")
+          sudo apt-get "${apt_sources[@]}" update -qq
+          sudo apt-get "${apt_sources[@]}" install -y -qq --no-install-recommends cifs-utils
+
+      # As root on this disposable runner: it writes systemd units and mounts a share. Its stacks are
+      # named as this job's (scripts/lib/ci-project.sh), so the sweep below finds them too.
+      - name: Upgrade a release installation with backups, interrupted at each stage and resumed (upgrade)
+        if: matrix.part == 'upgrade' && needs.queue-reuse.outputs.reuse != 'true'
+        run: sudo --preserve-env=GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,EKKLESIA_CI_JOB_KEY,EKKLESIA_TEST_REGISTRY_MIRROR bash scripts/test-upgrade-host.sh
 
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks

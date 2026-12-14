@@ -2067,9 +2067,22 @@ These need Docker and build images locally; nothing is pushed or published.
   protection names one check. `EKKLESIA_INSTALLER_PART=builder pnpm test:installer` runs one part;
   without it, every part runs in one go, as CI ran it before the split. Each part prints its
   duration and its number of installer runs, and the parts' runs add up to one full run's, but for
-  H's install, which `tunnel` and `remote` each make again when they run without `builder`.
+  H's install, which `tunnel` and `remote` each make again when they run without `builder`. A sixth
+  leg, `upgrade`, runs `scripts/test-upgrade-host.sh` (below) instead of a part of the suite.
 
   It prints the services' memory peaks under their limits.
+- `sudo bash scripts/test-upgrade-host.sh` (CI `installer-part (upgrade)`, a leg of the
+  `installer-part` job, so the required check `installer` covers it) proves the upgrade (ADR 0102
+  §5, slices S9-2 and S9-2b) on a real host: real systemd, a real SMB 3 backup share, and two real
+  releases of the commit under test on a disposable GitHub under GitHub's names (the installer reaches
+  it through a hosts file in a mount namespace of its own, never the host's), the newer one carrying
+  one real Core migration. It installs the older release with backups and recovery keys, plans the
+  upgrade, then kills the upgrade at each stage (while the restore point has the writers stopped,
+  before the hand-over, in the image switch, before provisioning, after the migration, after the
+  history line, and just before the end) and runs it again each time with the command `status`
+  names, until it ends: the newer release runs with its migration applied, Doctor passes, and the
+  upgrade leaves nothing behind. It runs as root and changes the machine's systemd units, mounts and
+  Docker, so it runs only on a disposable machine.
 - `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-encryption`, a required check:
   `CI / storage-encryption (pull_request)` in `main`'s branch protection) proves the
   storage-encryption check, `deploy/scripts/storage-encryption.sh` (ADR 0102 §16, slice S10), on a
