@@ -677,7 +677,7 @@ describe("CI evidence from the pull request that was merged (ADR 0071)", () => {
   it.each([
     ["a push-event run on the head, which is not the pull request's", "push"],
     ["a run without one of main's checks", "omit"],
-    ["a newer run that failed one, as GitHub's required checks go by the newest", "newer"],
+    ["a newer run where one did not pass, as GitHub's required checks go by the newest", "newer"],
   ] as const)("requires every one of main's checks to have passed on the pull request, with the right identity: refuses %s", async (_what, kind) => {
     const { merged } = await mergePullRequest({
       beforeMerge: (head) => {
