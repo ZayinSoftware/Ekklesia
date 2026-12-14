@@ -666,7 +666,8 @@ target ([ADR 0004](docs/architecture/decisions/0004-replace-unmaintained-minio.m
 the development Compose stack — but it is a deployment choice, never an API name. Probing it directly
 found a real divergence worth having caught: `CreateBucket` on an existing bucket reports
 `BucketAlreadyExists`, **not** AWS's `BucketAlreadyOwnedByYou`, so treating only the AWS spelling as
-success would have failed on every second boot. A live test against the real server pins it.
+success would have failed on every second boot. A live test against the real server pins it. SeaweedFS
+4.53, pinned since #45, answers with the AWS spelling; a unit test holds the older one.
 
 **Logical → physical mapping is deterministic and collision-safe.**
 `ekklesia-announcements--announcement-assets-3f0c1d9a6b21`: an installation prefix (so several

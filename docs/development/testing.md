@@ -354,15 +354,18 @@ run starts with `queue-reuse`. In a merge queue run it runs `scripts/ci-already-
 decides from GitHub's own records alone whether the newest pull request run of `ci.yml` on the pull
 request's head tested exactly the queue commit's files: the head contains the queue's base, no other
 pull request from the branch and no retarget came after the head arrived, `main` was not rewritten
-since, and every job of that run passed, every required check among them. Nothing a run says about
-itself counts. Its `QUEUE_REUSE` setting is `report` for now: every job runs in full, and the job's
-notice says which run it would have reused, or why it would run everything. With `reuse`, every other
-job would run one step that names that run and report success under its own name; switching is a
-reviewed change carrying the comparison of the noted verdicts with real queue runs (ADR 0120 §5). A
-pull request's run and `main`'s push run always run everything. `tests/ci-already-passed.test.ts`
-holds the workflow to that wiring (every step guarded, no job skipped, `installer` still `always()`,
-`report` pinned) and proves the decision against a stubbed GitHub, every way it must decline
-included. To see what a queue run decided, open its `queue-reuse` job.
+since, the run started after GitHub's first record of the head arriving, and every job of that run
+passed, every required check among them. Nothing a run says about
+itself counts. A release's pull request evidence (ADR 0071, #207) reads the same records through the
+same function, `pullRequestRunIntoMain` in `scripts/release-github.ts`. Its `QUEUE_REUSE` setting is
+`report` for now: every job runs in full, and the job's notice says which run it would have reused,
+or why it would run everything. With `reuse`, every other job would run one step that names that run
+and report success under its own name; switching is a reviewed change carrying the comparison of the
+noted verdicts with real queue runs (ADR 0120 §5). A pull request's run and `main`'s push run always
+run everything. `tests/ci-already-passed.test.ts` holds the workflow to that wiring (every step
+guarded, no job skipped, `installer` still `always()`, `report` pinned) and proves the decision
+against a stubbed GitHub, every way it must decline included. To see what a queue run decided, open
+its `queue-reuse` job.
 
 **Database roles (ADR 0084, phase P1a).** Each scenario's database is provisioned exactly as an
 installation is, with the SQL `pnpm database:provision` emits: migrations run as its owner role and
@@ -575,7 +578,9 @@ It exists because mocking would have hidden a real divergence: probing the pinne
 directly showed that `CreateBucket` on an existing bucket reports `BucketAlreadyExists`, **not** AWS's
 `BucketAlreadyOwnedByYou`. A provider treating only the AWS spelling as success would have failed on
 every second boot against this repository's own development storage, and no unit test would have
-caught it. The suite pins that idempotency, plus a real round trip with content type and unquoted
+caught it. (SeaweedFS 4.53, pinned since #45, answers with the AWS spelling;
+`core/tests/module-storage.test.ts` now holds the 4.28 spelling, through the real SDK reading a real
+409.) The suite pins that idempotency, plus a real round trip with content type and unquoted
 ETag preserved, streaming a body without buffering, a Web stream going straight into a `Response`,
 prefix listing and real pagination, a missing object mapping to a structured not-found error carrying
 no endpoint or XML, two modules declaring the same logical bucket staying genuinely isolated on one

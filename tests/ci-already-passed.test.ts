@@ -736,6 +736,19 @@ describe("anything GitHub's records do not show runs everything", () => {
         fake.runs = [run({ created_at: "2026-12-10T12:30:00Z" })];
       },
     ],
+    // GitHub's record of the branch must cover the run: from when it first shows the head there.
+    [
+      "the newest run started before GitHub first records the head on the branch",
+      (fake) => {
+        fake.runs = [run({ created_at: "2026-12-10T09:59:59Z" })];
+      },
+    ],
+    [
+      "the branch's record is incomplete: it shows the head arriving only after the run started",
+      (fake) => {
+        fake.branchActivity = [activity("force_push", HEAD, "2026-12-10T11:30:00Z")];
+      },
+    ],
     [
       "the only run belongs to another pull request",
       (fake) => {
@@ -815,6 +828,16 @@ describe("anything GitHub's records do not show runs everything", () => {
       expect(verdict.reason.length).toBeGreaterThan(0);
     });
   }
+
+  it("names the incomplete record when the branch's history starts after the run (#207)", async () => {
+    const { verdict } = await decide((fake) => {
+      fake.branchActivity = [activity("force_push", HEAD, "2026-12-10T11:30:00Z")];
+    });
+    expect(verdict.alreadyPassed).toBe(false);
+    expect(verdict.reason).toMatch(
+      /^Run 800 on [0-9a-f]{8} started before GitHub's first record of [0-9a-f]{8} reaching /u,
+    );
+  });
 
   it("reports a failing read without its body, header or token", async () => {
     const fake = passingFake();
