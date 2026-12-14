@@ -239,6 +239,50 @@ async function expectSealedOnce(url: string, records: number): Promise<void> {
   }
 }
 
+async function checkpointerGeneration(url: string): Promise<number> {
+  const [row] = await rows<{ generation: number }>(
+    url,
+    "SELECT generation::int FROM ekklesia_core_security_audit_checkpointer",
+  );
+  return row?.generation ?? -1;
+}
+
+/**
+ * What a PostgreSQL restart does to an installation's clients (#154): every session ends, and its
+ * advisory locks with it, as the server's shutdown ends it (SQLSTATE 57P01, the code
+ * `pg_terminate_backend` gives too), and connecting fails until the database is back. The integration
+ * cluster is shared by every test, so this database refuses connections for `downMs` instead of the
+ * whole server restarting.
+ */
+async function restartDatabase(name: string, downMs: number): Promise<void> {
+  const admin = new Client({ connectionString: adminDatabaseUrl() });
+  admin.on("error", () => undefined);
+  await admin.connect();
+  const database = `"${name.replaceAll('"', '""')}"`;
+  try {
+    await admin.query(`ALTER DATABASE ${database} ALLOW_CONNECTIONS false`);
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const sessions = await admin.query<{ n: number }>(
+        `SELECT count(pg_terminate_backend(pid))::int AS n FROM pg_stat_activity
+          WHERE datname = $1 AND pid <> pg_backend_pid()`,
+        [name],
+      );
+      if (sessions.rows[0]?.n === 0) {
+        break;
+      }
+      if (Date.now() > deadline) {
+        throw new Error("The database's sessions did not end.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await new Promise((resolve) => setTimeout(resolve, downMs));
+  } finally {
+    await admin.query(`ALTER DATABASE ${database} ALLOW_CONNECTIONS true`);
+    await admin.end();
+  }
+}
+
 async function heldClaims(url: string): Promise<{ namespace: string; role: string }[]> {
   return rows(
     url,
@@ -544,6 +588,106 @@ describe("the audit worker process, as the sealer role (ADR 0084 P4)", () => {
     waiting.child.kill("SIGTERM");
     expect(await waiting.exited).toBe(0);
     expect(waiting.output()).not.toContain("not-the-sealer-password");
+    await dropRestrictedDatabase(database.name);
+    tracked.delete(database.name);
+  }, 60_000);
+
+  it("takes both claims back within seconds of a database restart, so Doctor's audit.worker passes again (#154)", async () => {
+    const database = await installation("restart");
+    const running = await workerFor(database, "restart");
+    await until(
+      "the worker holds both claims",
+      async () => (await heldClaims(database.runtimeUrl)).length === 2,
+      [running],
+    );
+    const before = await checkpointerGeneration(database.runtimeUrl);
+    await restartDatabase(database.name, 3_000);
+    // The worker checkpoints once a minute, its default. Only taking the claim back as soon as its
+    // connection ended can hold both claims again this soon after the database is back.
+    await until(
+      "both claims are held again, within 15 s of the database's return",
+      async () => (await heldClaims(database.runtimeUrl)).length === 2,
+      [running],
+      15_000,
+    );
+    // Still one holder of each, the sealer role, under a new claim.
+    expect(await heldClaims(database.runtimeUrl)).toEqual([
+      { namespace: "1500000012", role: database.roles.sealer },
+      { namespace: "1500000013", role: database.roles.sealer },
+    ]);
+    expect(await checkpointerGeneration(database.runtimeUrl)).toBeGreaterThan(before);
+    const pool = createValidatedPostgresPool(database.runtimeUrl);
+    try {
+      const check = securityAuditChecks(await readSecurityAuditDiagnosis(pool.pool)).find(
+        (entry) => entry.id === "audit.worker",
+      );
+      expect(check?.status).toBe("pass");
+    } finally {
+      await pool.close();
+    }
+    // The same process throughout: it recovered, it was not restarted.
+    expect(running.child.exitCode).toBeNull();
+    running.child.kill("SIGTERM");
+    expect(await running.exited).toBe(0);
+    await dropRestrictedDatabase(database.name);
+    tracked.delete(database.name);
+  }, 120_000);
+
+  it("keeps the checkpointer's claim exclusive through a restart: its holder takes it back, a waiting worker still waits (#154)", async () => {
+    const database = await installation("restart-two");
+    const sealerPool = createValidatedPostgresPool(database.sealerUrl);
+    const connect = async () => {
+      const client = createValidatedPostgresClient(database.sealerUrl);
+      await client.connect();
+      return client;
+    };
+    const outcomes: string[] = [];
+    const checkpointer = (name: string, firstPassDelayMs: number) =>
+      startSecurityAuditCheckpointer({
+        pool: sealerPool.pool,
+        connect,
+        signingKey: null,
+        directory: null,
+        firstPassDelayMs,
+        passIntervalMs: 3_600_000,
+        reclaimMs: 200,
+        reclaimMaxMs: 1_000,
+        log: () => undefined,
+        onPass: (outcome) => outcomes.push(`${name}:${outcome}`),
+      });
+    const holders = async () =>
+      (await heldClaims(database.runtimeUrl)).filter((claim) => claim.namespace === "1500000013");
+    const holding = checkpointer("holding", 0);
+    const waiting = checkpointer("waiting", 3_600_000);
+    try {
+      await until("one checkpointer holds the claim", async () => (await holders()).length === 1);
+      expect(await waiting.passNow()).toEqual({ status: "not-held" });
+      const before = await checkpointerGeneration(database.runtimeUrl);
+      await restartDatabase(database.name, 2_000);
+      await until(
+        "the claim is held again, within 5 s of the database's return",
+        async () => (await holders()).length === 1,
+        [],
+        5_000,
+      );
+      // While the database was away, the holder tried again and backed off; it did not wait an hour.
+      expect(outcomes).toContain("holding:error:SECURITY_AUDIT_STORE_UNAVAILABLE");
+      // The lock still decides: one holder, under a new claim, and the waiting one still waits.
+      expect(await holders()).toEqual([{ namespace: "1500000013", role: database.roles.sealer }]);
+      expect(await checkpointerGeneration(database.runtimeUrl)).toBeGreaterThan(before);
+      expect(await waiting.passNow()).toEqual({ status: "not-held" });
+      expect(outcomes.filter((outcome) => outcome.startsWith("waiting:"))).toEqual([
+        "waiting:not-held",
+        "waiting:not-held",
+      ]);
+      expect(await holding.passNow()).not.toEqual({ status: "not-held" });
+    } finally {
+      await waiting.stop();
+      await holding.stop();
+      await sealerPool.close();
+    }
+    // Both stopped: the claim was let go, and letting it go asked for no retry.
+    expect(await holders()).toEqual([]);
     await dropRestrictedDatabase(database.name);
     tracked.delete(database.name);
   }, 60_000);

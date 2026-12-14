@@ -64,6 +64,12 @@ import { appendSecurityAuditRecordWith } from "./writer.js";
  * plus a generation the claim function increments: a worker that lost its claim cannot record a
  * checkpoint, and checks that it still holds the claim before replacing the file, which it never
  * replaces with an older one.
+ *
+ * **Taking the claim back (#154).** When the claim's connection ends or fails (a database restart
+ * ends every session, and its advisory locks with them), the worker does not wait for its next
+ * minute's pass: it tries again after 1 s, then 2, 4 and 8, and every 10 s while the database stays
+ * unreachable, so the claim is held again within seconds of the database's return. The lock still
+ * decides who holds it: a worker that finds another holding it waits for its usual pass.
  */
 
 export const SECURITY_AUDIT_CHECKPOINTER_LOCK_NAMESPACE = 1_500_000_013;
@@ -71,6 +77,10 @@ export const SECURITY_AUDIT_CHECKPOINTER_LOCK_KEY = 1;
 export const SECURITY_AUDIT_CHECKPOINT_INTERVAL_MS = 15 * 60_000;
 export const SECURITY_AUDIT_CHECKPOINT_DAILY_MS = 24 * 60 * 60_000;
 export const SECURITY_AUDIT_CHECKPOINT_PASS_MS = 60_000;
+/** After the claim is lost, the first try to take it back; each further try waits twice as long. */
+export const SECURITY_AUDIT_CHECKPOINT_RECLAIM_MS = 1_000;
+/** The longest wait between tries to take back a lost claim (never more than the pass interval). */
+export const SECURITY_AUDIT_CHECKPOINT_RECLAIM_MAX_MS = 10_000;
 /** The newest checkpoints the file keeps: older ones stay in the database and in retained files. */
 export const SECURITY_AUDIT_CHECKPOINT_FILE_KEEP = 256;
 
@@ -110,6 +120,10 @@ export interface SecurityAuditCheckpointerOptions {
   readonly checkpointIntervalMs?: number;
   readonly dailyIntervalMs?: number;
   readonly passIntervalMs?: number;
+  /** The first wait before taking back a lost claim (default 1 s); it doubles up to `reclaimMaxMs`. */
+  readonly reclaimMs?: number;
+  /** The longest wait between tries to take back a lost claim (default 10 s). */
+  readonly reclaimMaxMs?: number;
   /** Delay before the first pass (default 0: checkpoint any newer links at start). */
   readonly firstPassDelayMs?: number;
   /** One sanitized line per change of state. Defaults to `console.error`. */
@@ -129,18 +143,32 @@ interface Claim {
   readonly client: Client;
   readonly generation: string;
   lost: boolean;
+  /** Set once the claim is taken, and cleared before this worker lets it go itself. */
+  held: boolean;
 }
 
-async function claimCheckpointer(connect: () => Promise<Client>): Promise<Claim | undefined> {
+/**
+ * Takes the claim on a connection of its own, or returns undefined when another worker holds it.
+ * `onLost` is called once if that connection ends or fails while the claim is held, but not when this
+ * worker lets the claim go itself.
+ */
+async function claimCheckpointer(
+  connect: () => Promise<Client>,
+  onLost: () => void,
+): Promise<Claim | undefined> {
   let client: Client;
   try {
     client = await connect();
   } catch {
     throw new SecurityAuditError("SECURITY_AUDIT_STORE_UNAVAILABLE");
   }
-  const claim = { client, generation: "", lost: false };
+  const claim: Claim = { client, generation: "", lost: false, held: false };
   const lost = () => {
+    const wasHeld = claim.held && !claim.lost;
     claim.lost = true;
+    if (wasHeld) {
+      onLost();
+    }
   };
   client.on("error", lost);
   client.on("end", lost);
@@ -160,7 +188,7 @@ async function claimCheckpointer(connect: () => Promise<Client>): Promise<Claim 
     if (typeof generation !== "string") {
       throw new SecurityAuditError("SECURITY_AUDIT_STORE_UNAVAILABLE");
     }
-    return Object.assign(claim, { generation });
+    return Object.assign(claim, { generation, held: true });
   } catch (error) {
     await client.end().catch(() => undefined);
     if (error instanceof SecurityAuditError) {
@@ -435,6 +463,14 @@ export function startSecurityAuditCheckpointer(
   const interval = options.checkpointIntervalMs ?? SECURITY_AUDIT_CHECKPOINT_INTERVAL_MS;
   const daily = options.dailyIntervalMs ?? SECURITY_AUDIT_CHECKPOINT_DAILY_MS;
   const passEvery = options.passIntervalMs ?? SECURITY_AUDIT_CHECKPOINT_PASS_MS;
+  const reclaimFirst = Math.min(
+    options.reclaimMs ?? SECURITY_AUDIT_CHECKPOINT_RECLAIM_MS,
+    passEvery,
+  );
+  const reclaimMax = Math.min(
+    Math.max(options.reclaimMaxMs ?? SECURITY_AUDIT_CHECKPOINT_RECLAIM_MAX_MS, reclaimFirst),
+    passEvery,
+  );
   const log = options.log ?? ((line: string) => console.error(line));
   const key = options.signingKey;
   const directory = options.directory;
@@ -446,6 +482,8 @@ export function startSecurityAuditCheckpointer(
   let lastState = "";
   /** What this process has itself verified, under its current claim. */
   let verified: { seq: bigint; linkHash: string } | null = null;
+  /** Tries since the claim was lost, or the database could not be reached; 0 when neither (#154). */
+  let reclaiming = 0;
 
   const report = (state: string, line: string) => {
     if (state !== lastState) {
@@ -459,6 +497,8 @@ export function startSecurityAuditCheckpointer(
     claim = undefined;
     verified = null;
     if (held !== undefined) {
+      // Let go on purpose: its connection's end is not a loss to recover from.
+      held.held = false;
       await held.client.end().catch(() => undefined);
     }
   };
@@ -554,7 +594,7 @@ export function startSecurityAuditCheckpointer(
     }
     if (claim === undefined || claim.lost) {
       await release();
-      claim = await claimCheckpointer(options.connect);
+      claim = await claimCheckpointer(options.connect, () => lostClaim());
       if (claim === undefined) {
         return Object.freeze({ status: "not-held" });
       }
@@ -816,32 +856,60 @@ export function startSecurityAuditCheckpointer(
               : `Audit checkpoints are running, signed by key ${key.keyId}.`,
           );
       }
+      // Holding the claim again, or another worker holds it, or there is nothing to claim yet: the
+      // usual pass interval from here.
+      reclaiming = 0;
       options.onPass?.(result.status);
       return result;
     } catch (error) {
       await release().catch(() => undefined);
       const code =
         error instanceof SecurityAuditError ? error.code : "SECURITY_AUDIT_CHECKPOINT_FAILED";
+      // The database went away, or the claim with it: try again soon, backing off while it stays away.
+      if (code === "SECURITY_AUDIT_STORE_UNAVAILABLE" || code === "SECURITY_AUDIT_CLAIM_LOST") {
+        reclaiming += 1;
+      }
       report(`error:${code}`, `Audit checkpoints failed and will retry (${code}).`);
       options.onPass?.(`error:${code}`);
       throw error;
     }
   };
 
-  // Every pass, scheduled or asked for, runs after the one before it: never two at once.
+  /** The wait before the next scheduled pass: the pass interval, or sooner while taking a claim back. */
+  const nextDelay = () =>
+    reclaiming === 0 ? passEvery : Math.min(reclaimMax, reclaimFirst * 2 ** (reclaiming - 1));
+
+  // Every pass, scheduled or asked for, runs after the one before it: never two at once. Only one
+  // timer is ever pending: scheduling again replaces it.
   const schedule = (delay: number) => {
     if (stopped) {
       return;
     }
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
     timer = setTimeout(() => {
+      timer = undefined;
       const next = running.then(
         () => guarded(),
         () => guarded(),
       );
-      running = next.catch(() => undefined).finally(() => schedule(passEvery));
+      running = next.catch(() => undefined).finally(() => schedule(nextDelay()));
     }, delay);
     timer.unref?.();
   };
+
+  // The claim's connection ended or failed while held, as every connection does when the database
+  // restarts: take it back soon instead of at the next minute's pass (#154). A pass in progress
+  // schedules the next one itself when it ends, from the same state.
+  function lostClaim() {
+    if (stopped) {
+      return;
+    }
+    reclaiming = Math.max(reclaiming, 1);
+    schedule(nextDelay());
+  }
+
   schedule(options.firstPassDelayMs ?? 0);
 
   return Object.freeze({

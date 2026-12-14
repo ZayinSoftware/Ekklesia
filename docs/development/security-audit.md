@@ -584,6 +584,13 @@ superseded generation, a link that is not sealed with that hash, and a checkpoin
 one by sequence number and time, or more than ten minutes ahead of the database's clock. The runtime
 role can neither insert a checkpoint nor change the claim directly.
 
+**Taking the claim back (#154).** A database restart ends every session, and the claim's lock with
+it. The worker does not wait for its next minute's pass to take it back: once the claim's connection
+ends or fails, it tries after 1 s, then 2, 4 and 8 s, and every 10 s while the database stays away. So
+the claim is held again within seconds of the database's return, and Doctor's `audit.worker` passes
+without the worker being restarted. The lock still decides who holds it: a worker that finds another
+holding it keeps its usual pass. The sealer's claim needs nothing more, since it passes every 5 s.
+
 ## Anchors, and what each proves
 
 | Evidence | What it proves | What it cannot prove |
