@@ -303,6 +303,17 @@ pass "release ${older} is installed from its checkout, verified on the test's Gi
 # --- 3. The plan ------------------------------------------------------------------------------------
 
 step "The plan: release ${newer}, its image built beside the running one, and its migration"
+# Since the install built with it, its own systemd units were reloaded. Said, not judged: on a host
+# whose Docker uses systemd's cgroups, that can leave the builder without its swap limit, which the
+# plan's build then restores, or refuses to build without.
+echo "    Docker's cgroup driver: $(docker info --format '{{.CgroupDriver}}'); the builder's swap limit as the kernel holds it now: $(docker exec "buildx_buildkit_${builder}0" cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || echo unreadable)"
+# DIAGNOSIS (temporary): a container's swap limit, before and after a reload of systemd.
+probe="$(docker run -d --rm "${label[@]}" --memory 64m --memory-swap 64m --entrypoint sleep "$github_image" 300)"
+swap_before="$(docker exec "$probe" cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || echo unreadable)"
+systemctl daemon-reload
+swap_after="$(docker exec "$probe" cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || echo unreadable)"
+docker rm -f "$probe" >/dev/null 2>&1 || true
+echo "    DIAGNOSIS: a container's memory.swap.max with --memory-swap equal to --memory: ${swap_before} before systemctl daemon-reload, ${swap_after} after."
 run_installer plan 0 "$installed_with" upgrade --plan --instance "$instance" --answers "$saved"
 for expected in "Verifying release ${newer} from https://github.com/ZayinSoftware/Ekklesia" \
   "1 migration(s) to apply, which you confirm with the upgrade" "[pending] core:${migration}" \

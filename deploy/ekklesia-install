@@ -6062,6 +6062,14 @@ builder_limits_hold() {
     "$(builder_container)" 2>/dev/null)" == "$(builder_memory_bytes) $(builder_memory_bytes) $(builder_cpu_quota) 100000" ]]
 }
 
+# builder_effective_limits_match: the kernel applies to the running builder exactly what
+# builder_effective_limits_hold requires; says nothing.
+builder_effective_limits_match() {
+  local effective
+  effective="$(docker exec "$(builder_container)" sh -c "$BUILDER_LIMITS_PROBE" probe /sys/fs/cgroup 2>/dev/null)" || return 1
+  [[ "$effective" == "$(builder_memory_bytes) 0 $(builder_cpu_quota) 100000" ]]
+}
+
 # builder_effective_limits_hold: what the kernel applies to the running builder, read from its own
 # cgroup, not what Docker recorded (#68). Stops, saying what it found, unless the builder has exactly
 # BUILD_MEMORY, no swap at all, and BUILD_CPUS.
@@ -6115,6 +6123,16 @@ ensure_builder() {
     die "the builder's container does not carry the limits it was given; nothing was built."
   # Started if it is not running (after a restart of the host, say), so its cgroup can be read.
   docker buildx inspect --bootstrap "$builder_name" >/dev/null 2>&1 || die "the builder could not be started; nothing was built."
+  # While it runs, what the kernel applies can part from Docker's record, which holds (above): on a
+  # host whose Docker uses systemd's cgroups, a reload of systemd after the builder started (the
+  # installer's own units reload it, its backup share's among them) can leave it without its swap
+  # limit. Restarted, the builder gets Docker's record again; if the kernel still does not hold it,
+  # nothing is built.
+  if ! builder_effective_limits_match; then
+    say "    The kernel no longer holds the builder to its limits: restarting it, so that they apply again."
+    docker restart "$(builder_container)" >/dev/null 2>&1 || die "the builder could not be restarted; nothing was built."
+    docker buildx inspect --bootstrap "$builder_name" >/dev/null 2>&1 || die "the builder could not be started; nothing was built."
+  fi
   builder_effective_limits_hold
 }
 
