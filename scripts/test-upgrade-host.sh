@@ -265,10 +265,10 @@ git -c safe.directory="$release_src" -C "$release_src" checkout -q "$older_commi
     "$work/share.credentials" "$(date -d '+12 hours' +%H:%M)"
 } >"$work/install.answers"
 # The owner's password on standard input, as an unattended operator gives it (ADR 0102 §8); the
-# recovery keys need a terminal, so that step stays pending.
+# recovery keys need a terminal, so that step stays pending, and the run says so (exit status 3).
 (umask 077 && openssl rand -hex 16 | tr -d '\n' >"$work/owner-password")
 input="$work/owner-password"
-run_installer install 0 bash "$release_src/deploy/ekklesia-install" install --answers "$work/install.answers"
+run_installer install 3 bash "$release_src/deploy/ekklesia-install" install --answers "$work/install.answers"
 input=/dev/null
 expect_output "the install" "release ${older} (commit ${older_commit})."
 expect_output "the install" "The recovery keys and records need an operator at a terminal: this step stays pending"
