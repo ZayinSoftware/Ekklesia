@@ -231,16 +231,17 @@ destination, an encrypted share ([The backup destination](#the-backup-destinatio
 service and its repositories there ([The backup service](#the-backup-service)), makes a backup
 on demand ([The backup job](#the-backup-job)), runs one every night
 ([The nightly backup](#the-nightly-backup)), and checks each week that the newest restores
-([The weekly restore check](#the-weekly-restore-check)). It plans an upgrade to a newer release; the
-upgrade itself, from a restore point once you have confirmed the plan, is enabled once it is proved
-on a host ([Upgrading with the installer](#upgrading-with-the-installer)). Rolling an upgrade back
-comes with a later slice, and so do its other commands (`rollback`, and so on), which say so.
+([The weekly restore check](#the-weekly-restore-check)). It upgrades the installation to a newer
+release, from a restore point, once you have read its plan and confirmed it
+([Upgrading with the installer](#upgrading-with-the-installer)); rolling an upgrade back comes with a
+later slice, and so do its other commands (`rollback`, and so on), which say so.
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
 printf '%s' "$PASSWORD" | sudo deploy/ekklesia-install install --answers answers.env  # unattended
 sudo deploy/ekklesia-install status --instance main
 sudo deploy/ekklesia-install upgrade --plan --instance main   # what an upgrade would do; changes nothing
+sudo deploy/ekklesia-install upgrade --instance main          # the plan, your confirmation, then the upgrade
 sudo deploy/ekklesia-install configure --instance main --password-breach-check off
 sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
   --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
@@ -1755,10 +1756,7 @@ The image is built with the release's version and commit. Doctor reports `Releas
 
 ADR 0102 §5. `upgrade` upgrades the installation to a newer release. It plans the upgrade and shows
 the plan; once you confirm it, it takes a restore point, starts the new release, applies its
-migrations and checks the installation with Doctor. **In this release of the installer, `upgrade`
-without `--plan` is not enabled yet:** it says so and changes nothing, until a real upgrade,
-interrupted at each step and resumed, is proved on a host in CI. What follows describes it as it
-will run. `upgrade --plan` shows the plan alone, and
+migrations and checks the installation with Doctor. `upgrade --plan` shows the plan alone, and
 changes nothing of the installation: it builds the new release's image beside the running one, and
 keeps it for the upgrade. Rolling an upgrade back comes with a later slice: until then, an upgrade
 that stopped goes on only forward, when it is run again

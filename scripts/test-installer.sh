@@ -439,12 +439,9 @@ network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, bu
 pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed, private, unnamed, for another path or without its token file"
 installer rollback 64 rollback --answers "${stage}/answers/d.env"
 expect_output "rollback" "'rollback' is not in this release"
-installer upgrade 64 upgrade --answers "${stage}/answers/d.env"
-expect_output "upgrade" "upgrading is not in this release of the installer"
-expect_output "upgrade" "upgrade --plan says what an upgrade would do, and changes nothing."
-installer upgrade-plan-confirmed 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
+installer upgrade 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
 expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]"
-pass "a command from a later slice says it is not in this release, upgrading points to its plan, and a plan takes no confirmation"
+pass "a command from a later slice says it is not in this release, and an upgrade's plan takes no confirmation"
 
 for version in v2.23.3 2.23.3 1.29.2; do
   output="$(host stub-docker "compose-version=${version}" clock=unreadable -- install \
@@ -2761,6 +2758,11 @@ expect_output "verify-release" "/verified/0.9.0, at commit ${r0}. Install it wit
 [[ "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.0" rev-parse HEAD)" == "$r0" &&
   -z "$(hrun git -c safe.directory='*' -C "${stage}/verified/0.9.0" status --porcelain)" ]] ||
   fail "verify-release did not check the verified commit out, clean."
+# Readable by other users than root, whatever the installer's own umask: the installer run from it
+# has its release helpers and checks read its scripts through bind mounts, as other users.
+[[ "$(hrun stat -c '%a' "${stage}/verified/0.9.0" "${stage}/verified/0.9.0/deploy/scripts" \
+  "${stage}/verified/0.9.0/deploy/scripts/release-authorization.mjs" | tr '\n' ' ')" == "755 755 644 " ]] ||
+  fail "verify-release's checkout is root's alone, so the release helpers its installer runs cannot read its scripts."
 hrun sh -c '[ -z "$(find "$1" -mindepth 1 -maxdepth 1 -name ".*.verifying.*")" ] &&
   [ -z "$(find "$2" -maxdepth 1 -name ".verify_release.release.*")" ] && ! test -e "$2/$4" && ! test -e "$3/$4"' \
   x "${stage}/verified" "$etc_root" "$state_root" "$r" || fail "verify-release left a working directory, or made an installation's."

@@ -5877,7 +5877,13 @@ verified_summary() {
 # from GitHub over verified HTTPS into <directory>, a new one. Its files are checked out only once the
 # clone's commit is the one verified (source_revision).
 clone_verified_release() {
-  local into="$1" head
+  local into="$1" head mask
+  # Readable by every user, as any clone of the public repository is, whatever this run's own umask:
+  # an installer run from the checkout (verify-release's, or an upgrade's kept target) has its release
+  # helpers and checks read its scripts through bind mounts, as other users than root. umask 077 would
+  # leave every file root's alone, and the first of them would fail. Only the clone is made so.
+  mask="$(umask)"
+  umask 022
   release_git "$release_ca_file" clone --quiet --no-checkout --single-branch --branch "v${release_version}" \
     "${release_repository}.git" "$into" >/dev/null 2>&1 ||
     die "release v${release_version} could not be cloned from GitHub over verified HTTPS; nothing was checked out."
@@ -5889,6 +5895,7 @@ clone_verified_release() {
   without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$into" \
     -c core.hooksPath=/dev/null -C "$into" checkout --quiet --detach "$source_revision" >/dev/null 2>&1 ||
     die "release v${release_version}'s commit could not be checked out; nothing was checked out."
+  umask "$mask"
 }
 
 command_verify_release() {
@@ -6081,6 +6088,14 @@ builder_limits_hold() {
     "$(builder_container)" 2>/dev/null)" == "$(builder_memory_bytes) $(builder_memory_bytes) $(builder_cpu_quota) 100000" ]]
 }
 
+# builder_effective_limits_match: the kernel applies to the running builder exactly what
+# builder_effective_limits_hold requires; says nothing.
+builder_effective_limits_match() {
+  local effective
+  effective="$(docker exec "$(builder_container)" sh -c "$BUILDER_LIMITS_PROBE" probe /sys/fs/cgroup 2>/dev/null)" || return 1
+  [[ "$effective" == "$(builder_memory_bytes) 0 $(builder_cpu_quota) 100000" ]]
+}
+
 # builder_effective_limits_hold: what the kernel applies to the running builder, read from its own
 # cgroup, not what Docker recorded (#68). Stops, saying what it found, unless the builder has exactly
 # BUILD_MEMORY, no swap at all, and BUILD_CPUS.
@@ -6134,6 +6149,16 @@ ensure_builder() {
     die "the builder's container does not carry the limits it was given; nothing was built."
   # Started if it is not running (after a restart of the host, say), so its cgroup can be read.
   docker buildx inspect --bootstrap "$builder_name" >/dev/null 2>&1 || die "the builder could not be started; nothing was built."
+  # While it runs, what the kernel applies can part from Docker's record, which holds (above): on a
+  # host whose Docker uses systemd's cgroups, a reload of systemd after the builder started (the
+  # installer's own units reload it, its backup share's among them) can leave it without its swap
+  # limit. Restarted, the builder gets Docker's record again; if the kernel still does not hold it,
+  # nothing is built.
+  if ! builder_effective_limits_match; then
+    say "    The kernel no longer holds the builder to its limits: restarting it, so that they apply again."
+    docker restart "$(builder_container)" >/dev/null 2>&1 || die "the builder could not be restarted; nothing was built."
+    docker buildx inspect --bootstrap "$builder_name" >/dev/null 2>&1 || die "the builder could not be started; nothing was built."
+  fi
   builder_effective_limits_hold
 }
 
@@ -12242,6 +12267,7 @@ quiesce_writers() {
     compose stop --timeout "$QUIESCE_STOP_SECONDS" "$service" >/dev/null 2>&1 ||
       die "$(writer_title "$service") could not be stopped; nothing was backed up, and what was stopped is started again."
   done
+  fault_point backup quiesced
   # From here until the manifest, any container of the installation that starts fails the run.
   start_quiesce_watch "$2/.starts"
   # And whatever started before the watch did, and still runs, is seen here.
@@ -16932,12 +16958,8 @@ upgrade_plan_report() {
     say "Not ready to upgrade: do what is marked ✗ above first, then plan again."
     say "Nothing of the installation was changed; release ${release_version}'s image is kept, as $(upgrade_image_tag)."
   elif ((upgrade_plan)); then
-    if ((upgrade_enabled)); then
-      say "Ready to upgrade. To upgrade, once you have read this plan:"
-      say "  $(upgrade_command_words)"
-    else
-      say "Ready to upgrade."
-    fi
+    say "Ready to upgrade. To upgrade, once you have read this plan:"
+    say "  $(upgrade_command_words)"
     say "Nothing of the installation was changed; release ${release_version}'s image is kept, as $(upgrade_image_tag), for the upgrade."
   else
     say "Ready to upgrade."
@@ -17060,10 +17082,6 @@ command_upgrade() {
 # changed), and the target's install run redoes only what is not done.
 
 upgrading=0
-# Whether `upgrade` without --plan runs. The upgrade itself is built (slice S9-2) and enabled once a
-# real upgrade, interrupted at each step and resumed, is proved on a host (slice S9-2b); until then
-# `upgrade` plans only, and says so.
-upgrade_enabled=0
 # The install steps that can write to PostgreSQL, in the order they run: the first of them that an
 # upgrade's install run runs is its rollback boundary. Cluster isolation revokes connections on the
 # live cluster; provisioning changes roles and grants; the services' start lets the target's API and
@@ -17215,6 +17233,7 @@ upgrade_begin() {
     die "the restore point could not be taken (${reason:-the run stopped before it completed}), so the upgrade stopped before it changed anything: release ${installed_version} runs as before. Once that is fixed, run the upgrade again: ${next}."
   fi
   upgrade_journal_set run "$(marker_get "$(backup_status_file)" run)" step install
+  fault_point upgrade restore-point
   upgrade_hand_off
 }
 
@@ -17399,8 +17418,10 @@ upgrade_switch() {
       docker tag "$image_tag" "$(previous_image_tag)" >/dev/null &&
         image_is "$(previous_image_tag)" "$from" "$from_revision" ||
         die "release ${from}'s image could not be kept as $(previous_image_tag); nothing more was changed."
+      fault_point upgrade-switch previous
       docker tag "$to_tag" "$image_tag" >/dev/null ||
         die "release ${release_version}'s image could not be tagged as ${image_tag}; nothing more was changed."
+      fault_point upgrade-switch tagged
     fi
     composition_content | write_file "$(composition_file)" 600 root:root
     say "    Release ${release_version}'s image is now ${image_tag}; release ${from}'s is kept as $(previous_image_tag) until the upgrade ends."
@@ -17432,6 +17453,7 @@ upgrade_finish() {
     printf '%supgrade %s %s %s %s\n' "$content" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$from" "$to" "$run" |
       write_file "$history" 600 root:root
   fi
+  fault_point upgrade history
   write_saved_answers
   write_record
   if docker image inspect "$(previous_image_tag)" >/dev/null 2>&1; then
@@ -17443,6 +17465,7 @@ upgrade_finish() {
     [[ -e "$kept" && "$kept" != "$(kept_release_directory "$to")" ]] || continue
     rm -rf -- "$kept"
   done
+  fault_point upgrade finished
   rm -f -- "$(upgrade_journal_file)"
   sync -- "$state_directory"
   say ""
@@ -17717,10 +17740,6 @@ main() {
   if [[ "$command" == upgrade ]]; then
     # A plan changes nothing, so there is nothing to confirm.
     ((upgrade_plan == 0)) || [[ -z "$confirm_name" ]] || usage
-    if ((!upgrade_plan && !upgrade_enabled)); then
-      printf "ekklesia-install: upgrading is not in this release of the installer; it comes with a later slice of ADR 0102 §5. upgrade --plan says what an upgrade would do, and changes nothing.\n" >&2
-      exit 64
-    fi
     [[ -z "$upgrade_to" ]] || valid_answer RELEASE "$upgrade_to" >/dev/null ||
       die "--to must name a release version, such as 0.3.0 or 0.3.0-rc.1."
     upgrade_answers_file="$answers_file"

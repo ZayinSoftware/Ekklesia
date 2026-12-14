@@ -71,6 +71,28 @@ function validateTimeout(value: unknown): number | undefined {
 }
 
 /**
+ * Keeps a connection the server ends from becoming an unhandled Node.js error, on every client of
+ * `pool`, whether it is idle or held by a caller.
+ *
+ * pg's own documentation requires an error listener on the pool: an idle client can be terminated by
+ * the server (a database restart, a killed backend, a dropped network) after being returned to the
+ * pool, and the pool reports that as an 'error' event on itself. The pool listens only on its idle
+ * clients, though: while a caller holds one, from `pool.connect()` to `release()`, the client has no
+ * listener at all, and pg reports the end of its connection as an 'error' event on that client,
+ * whether it was between two queries or had just failed one (#229). Without a listener of its own,
+ * one database restart during a transaction would crash the process.
+ *
+ * Nothing is hidden from the caller: the query in flight, and every later query on that client,
+ * rejects, and the pool discards the client when it is released.
+ */
+export function guardPostgresPoolErrors(pool: Pool): void {
+  pool.on("error", () => undefined);
+  pool.on("connect", (client) => {
+    client.on("error", () => undefined);
+  });
+}
+
+/**
  * Ekklesia's one shared, validated `pg.Pool` constructor for a single physical database
  * connection meant to back more than one typed Drizzle view (for example Core's identity and
  * authorization schemas sharing one pool in `apps/api`) — one pool, one mandatory error listener,
@@ -88,10 +110,7 @@ export function createValidatedPostgresPool(
   options: PostgresPoolOptions = {},
 ): PostgresPoolHandle {
   const pool = new Pool(validatedPostgresConfig(connectionString, options));
-  // Same rationale as core/src/identity/database.ts: pg's own documentation requires an error
-  // listener on the pool, or a server-initiated termination of an idle client becomes an
-  // unhandled Node.js error and can crash the process.
-  pool.on("error", () => undefined);
+  guardPostgresPoolErrors(pool);
 
   return Object.freeze({
     close: () => pool.end(),

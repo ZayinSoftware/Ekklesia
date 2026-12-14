@@ -24,6 +24,18 @@ relay's password, module secrets, the tunnel's token, a DNS provider's token, an
 and every verifier outside the installation that must take the new installation CA at once, such as
 your proxy. See deploy/README.md, "Replacing credentials".
 
+No migration, and no API, permission, or module contract changes.
+
+## A database restart no longer crashes a service in the middle of a transaction (#229)
+
+**For operators:** if PostgreSQL restarted, or a database session was ended, while the API or the
+audit worker was in the middle of a database transaction, that process could crash instead of just
+failing that one request or pass. Docker started it again, but requests in progress were lost and
+Doctor could report the audit worker as not running until it was back. Now only that transaction
+fails, as any database error does, and the process keeps running and connects again. Nothing to do.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Object storage no longer keeps the CPU busy on an idle server (#45)
 
 **For operators:** object storage is now SeaweedFS 4.53 (it was 4.28). 4.28 could keep the CPU busy on an idle server, with nothing in its health check to show it, in two ways. If one of its background maintenance scans failed, it went on scanning once a second for as long as it ran, a whole CPU core. And after every restart of the object storage service, its master checked its own state every millisecond until it was stopped, about 6% of a core. 4.53 fixes both: an idle server uses well under 1% of a core, also after a restart. Existing objects are kept and read as before: the upgrade starts the new image on the same data. The new image takes more disk space: about 1.07 GB unpacked, where 4.28 took 356 MB.
@@ -49,9 +61,6 @@ No migration, and no API, permission, or module contract changes.
 No migration, and no API, permission, or module contract changes.
 
 ## Upgrading with the installer (ADR 0102 §5, slices S9-2 and S9-2b)
-
-*Not to be published yet: `upgrade` without `--plan` is enabled by slice S9-2b, which removes this
-line. Until then, it says it is not in this release.*
 
 **For operators:** `ekklesia-install upgrade --instance <name> [--to <version>]` upgrades the
 installation to a newer release. Run with the installed release's own installer, it makes the plan
@@ -83,7 +92,7 @@ the upgrade, and what that image says of every installed module and of the datab
 read-only, with the backup service and both backup repositories checked too; and the upgrade's steps, when the Dashboard is
 unavailable, and what a rollback would mean. With backups set up, it also checks that this host has
 room for the restore point's staged copy (the objects, module storage and the configuration, with
-1 GiB to spare). The upgrade itself comes with a later release; `upgrade` without `--plan` says so.
+1 GiB to spare). `upgrade` without `--plan` upgrades (below).
 
 Every install run that goes through its steps now keeps the answers it was given, without the
 one-run answers, in `<ETC_ROOT>/<instance>/answers` (root's, mode 600), and which installer ran it,
