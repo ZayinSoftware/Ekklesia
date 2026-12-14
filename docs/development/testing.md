@@ -528,6 +528,14 @@ key material is ever committed to this repository** — and the disposable conta
 `afterAll` even when an assertion fails. See
 [ADR 0018](../architecture/decisions/0018-identity-session-resolution-and-database-transport.md).
 
+`core/tests/database-pool.integration.ts` (in the same run) holds Core's three connection pools
+(`createValidatedPostgresPool`, the identity database, the authorization database) to what a
+database restart does to a connection a caller holds for a transaction (#229). pg's pool listens
+for errors only on its idle clients, so a checked-out client whose connection ends emits an `error`
+nothing hears, an uncaught exception. For each pool it ends the session from outside, once between
+two statements of a transaction and once during a statement that the caller then rolls back, and
+requires the transaction to fail, no uncaught exception, and the pool to serve the next query.
+
 A fifth dedicated suite (`core/tests/module-lifecycle-store.integration.ts`, included in the same
 `pnpm test:migrations:integration` run) proves the module enablement store against real PostgreSQL:
 that migration `0004` really creates `ekklesia_core_module_state` with exactly the four columns and

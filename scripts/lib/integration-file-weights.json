@@ -36,6 +36,7 @@
   "core/tests/cross-module-scope-types.integration.ts": 3.3,
   "core/tests/dashboard-store.integration.ts": 1.9,
   "core/tests/database-conversion.integration.ts": 10.4,
+  "core/tests/database-pool.integration.ts": 3.0,
   "core/tests/database-roles.integration.ts": 27.5,
   "core/tests/database-tls.integration.ts": 4.6,
   "core/tests/device-module-capture.integration.ts": 12.0,
