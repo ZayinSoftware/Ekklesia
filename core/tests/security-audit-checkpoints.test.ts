@@ -2242,6 +2242,55 @@ describe("a later restore check, over history an earlier acknowledged restore ab
     expect(without.abandoned).toEqual([]);
   });
 
+  it("exempts a lost history that still reaches past the later check's head", () => {
+    // The new host is backed up at head 9, before its history passes the old host's checkpoint at 10.
+    const early = chain(taken.slice(0, 9).map((link) => link.record as Record<string, unknown>));
+    const copy = anchor(
+      [signed(early, 4), signed(early, 8)],
+      "checkpoint-file-copy",
+      [],
+      "anchors/4.json",
+    );
+    const result = check([...oldCopies, copy], [gap], early);
+    expect(result).toMatchObject({
+      result: "unanchored-tail",
+      head: "9",
+      verifiedThrough: "8",
+      truncatedThrough: null,
+      abandoned: [
+        { label: "anchors/2.json", through: "6" },
+        { label: "anchors/3.json", through: "6" },
+      ],
+    });
+    expect(check([...oldCopies, copy], [], early).result).toBe("stop");
+  });
+
+  it("exempts each copy a restore recorded, one record per copy ahead of it, all at its head", () => {
+    // The takeover's check recorded a gap for each copy ahead of head 6: the one ending at 8 (detected
+    // at 7) and the one ending at 10 (detected at 8), each acknowledged in turn.
+    const atEight: SecurityAuditRecordedRestore = {
+      detectedSeq: 7,
+      databaseHead: 6,
+      anchorSeq: 8,
+      anchorAt: signed(old, 8).at,
+      anchorLink: signed(old, 8).linkHash.slice(0, 16),
+      acknowledgedSeq: 9,
+    };
+    const atTen: SecurityAuditRecordedRestore = { ...gap, detectedSeq: 8, acknowledgedSeq: 10 };
+    const result = check([...oldCopies, newCopy], [atEight, atTen]);
+    expect(result).toMatchObject({
+      result: "verified",
+      abandoned: [
+        { label: "anchors/2.json", through: "6" },
+        { label: "anchors/3.json", through: "6" },
+      ],
+    });
+    // Either record alone exempts the copies its own anchor holds.
+    expect(check([...oldCopies, newCopy], [atEight]).abandoned).toEqual([
+      { label: "anchors/2.json", through: "6" },
+    ]);
+  });
+
   it("exempts nothing when the gap's own anchor is not among the copies read", () => {
     const result = check(
       [oldCopies[0], oldCopies[1], newCopy].filter((copy) => copy !== undefined),
