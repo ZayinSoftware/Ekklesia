@@ -170,7 +170,7 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
     const result = await plan(
       target,
       'snapshot >"$WORK/before"',
-      'upgrade_plan=1; command_upgrade; tag_commit 0.9.11 >"$WORK/target"',
+      'upgrade_plan=1; upgrade_enabled=1; command_upgrade; tag_commit 0.9.11 >"$WORK/target"',
     );
     expect(result.code, result.output).toBe(0);
     await target.run(`${SNAPSHOT}\nsnapshot >"$WORK/after"`, { answers: {} });
@@ -229,6 +229,19 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
     expect(await leftovers(target)).toEqual([]);
     // Preflight judged the installation's builder, not a builder with no name.
     expect(await target.read("preflight-builder")).toBe("ekklesia-install\n");
+  });
+
+  it("names the command that upgrades only once the upgrade itself is enabled", async () => {
+    const target = await installation();
+    const result = await plan(target, "");
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      `Ready to upgrade.\nNothing of the installation was changed; release 0.9.11's image is kept, as ${TAG}, for the upgrade.\n`,
+    );
+    expect(result.output).not.toContain("To upgrade, once you have read this plan");
+    // Off in this release of the installer: slice S9-2b, which proves a real upgrade on a host, enables it.
+    const code = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
+    expect(code).toMatch(/\nupgrade_enabled=0\n/u);
   });
 
   it("verifies the target with the installation's kept verifier and trust state, never fresh ones", async () => {
@@ -1095,7 +1108,7 @@ describe("an upgrade, once confirmed (ADR 0102 §5 steps 4 and 5, slice S9-2)", 
 
 describe("an upgrade that stopped goes on (ADR 0102 §5, slice S9-2)", () => {
   it("hands over again from the restore point on, planning and contacting nothing", async () => {
-    for (const step of ["install", "provision"]) {
+    for (const step of ["install", "database"]) {
       const target = await installation();
       const result = await upgrade(target, `journal ${step}; kept`);
       expect(result.code, result.output).toBe(0);
@@ -1110,6 +1123,9 @@ describe("an upgrade that stopped goes on (ADR 0102 §5, slice S9-2)", () => {
       "journal install",
       'journal install; kept; echo changed >>"$WORK/state/releases/0.9.11/package.json"',
       'journal install; kept; git -C "$WORK/state/releases/0.9.11" checkout -q --detach "$(tag_commit 0.9.2)"',
+      'journal install; kept; echo added >"$WORK/state/releases/0.9.11/deploy/added"',
+      // Its status cannot be read: never taken for a clean checkout.
+      'journal install; kept; git -C "$WORK/state/releases/0.9.11" rev-parse HEAD >/dev/null; printf "not an index" >"$WORK/state/releases/0.9.11/.git/index"; if git -C "$WORK/state/releases/0.9.11" status --porcelain >/dev/null 2>&1; then exit 9; fi',
     ]) {
       const target = await installation();
       const result = await upgrade(target, before);
@@ -1295,7 +1311,7 @@ describe("an upgrade that stopped goes on (ADR 0102 §5, slice S9-2)", () => {
       target,
       "",
       [
-        "for step in restore-point install provision; do journal $step; upgrade_status_words; echo; done",
+        "for step in restore-point install database; do journal $step; upgrade_status_words; echo; done",
         'sed -i "s/^step=.*/step=bogus/" "$WORK/state/upgrade"; upgrade_status_words; echo',
       ].join("\n"),
     );
@@ -1665,7 +1681,7 @@ describe("the target's installer ends the upgrade (ADR 0102 §5 steps 6 to 8, sl
         [
           SETUP,
           JOURNAL,
-          "journal provision",
+          "journal database",
           `printf "${plan}" >"$WORK/migrations"`,
           'mkdir -p "$WORK/state/logs"; release_version=0.9.11; upgrading=1',
           "act_migrations && echo APPLIED",
@@ -1683,32 +1699,94 @@ describe("the target's installer ends the upgrade (ADR 0102 §5 steps 6 to 8, sl
     }
   });
 
-  it("marks the first step that changes the database in the journal before it runs", async () => {
+  it("marks the first step that can write to PostgreSQL in the journal before it runs, and only that", async () => {
+    // Each step, run as run_step runs it: its inputs changed, its act saying what the journal held.
+    const stub = (step: string) => {
+      const name = step.replaceAll("-", "_");
+      return `inputs_${name}() { echo new; }; act_${name}() { contacted "${step} step=$(recorded_upgrade step)"; }; verify_${name}() { :; }`;
+    };
     const steps = [
-      'inputs_provision() { echo new; }; act_provision() { contacted "provision step=$(recorded_upgrade step)"; }; verify_provision() { :; }',
-      'inputs_services() { echo new; }; act_services() { contacted "services step=$(recorded_upgrade step)"; }; verify_services() { :; }',
+      ...["compose", "data-services", "cluster-isolation", "provision", "services", "ingress"].map(
+        stub,
+      ),
       "step_recorded_inputs() { echo old; }; mark_step() { :; }; write_record() { :; }",
     ].join("\n");
-    const target = await installation();
-    const result = await target.run(
+    const run = async (script: string) => {
+      const target = await installation();
+      const result = await target.run([SETUP, JOURNAL, steps, script].join("\n"), { answers: {} });
+      return { target, result };
+    };
+    // Cluster isolation, run again, is the first: it revokes connections on the live cluster.
+    const isolated = await run(
       [
-        SETUP,
-        JOURNAL,
-        steps,
         "journal install; upgrading=1; step_number=0",
-        'run_step services "every service"; run_step provision "the roles"; run_step provision "the roles"',
-        // An install run that is no upgrade's leaves an upgrade's journal as it is.
-        'journal install; upgrading=0; run_step provision "the roles"',
+        'for step in compose data-services cluster-isolation provision services ingress; do run_step "$step" "it"; done',
       ].join("\n"),
-      { answers: {} },
     );
-    expect(result.code, result.output).toBe(0);
-    expect(await contacted(target)).toEqual([
-      "services step=install",
-      "provision step=provision",
-      "provision step=provision",
-      "provision step=install",
+    expect(isolated.result.code, isolated.result.output).toBe(0);
+    expect(await contacted(isolated.target)).toEqual([
+      "compose step=install",
+      "data-services step=install",
+      "cluster-isolation step=database",
+      "provision step=database",
+      "services step=database",
+      "ingress step=database",
     ]);
+    // Cluster isolation done already, and verified: provisioning is the first.
+    const provisioned = await run(
+      [
+        "journal install; upgrading=1; step_number=0",
+        'step_recorded_inputs() { [[ "$1" == cluster-isolation ]] && echo new || echo old; }',
+        'for step in data-services cluster-isolation provision; do run_step "$step" "it"; done',
+      ].join("\n"),
+    );
+    expect(provisioned.result.code, provisioned.result.output).toBe(0);
+    expect(await contacted(provisioned.target)).toEqual([
+      "data-services step=install",
+      "provision step=database",
+    ]);
+    // Interrupted after cluster isolation, before provisioning: the journal and status say the
+    // database may have changed, never that it has not.
+    const interrupted = await run(
+      [
+        "journal install; upgrading=1; step_number=0",
+        "export EKKLESIA_INSTALL_FAULT=provision:before",
+        'for step in cluster-isolation provision; do run_step "$step" "it"; done',
+      ].join("\n"),
+    );
+    expect(interrupted.result.code).not.toBe(0);
+    expect(interrupted.result.output).toContain("fault injected at provision:before");
+    expect(await contacted(interrupted.target)).toEqual(["cluster-isolation step=database"]);
+    expect(await interrupted.target.lines("state/upgrade")).toContain("step=database");
+    const status = await interrupted.target.run([SETUP, "upgrade_status_words"].join("\n"), {
+      answers: {},
+    });
+    expect(status.output).toContain(
+      `release 0.9.11's installer is changing the database, from restore point run ${RUN}`,
+    );
+    // An install run that is no upgrade's leaves an upgrade's journal as it is.
+    const other = await run(
+      ["journal install; upgrading=0; step_number=0", 'run_step provision "it"'].join("\n"),
+    );
+    expect(other.result.code, other.result.output).toBe(0);
+    expect(await contacted(other.target)).toEqual(["provision step=install"]);
+    // Every step the list names is an install step, in the order install runs them.
+    const code = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
+    const listed = /readonly UPGRADE_DATABASE_STEPS=\(([^)]*)\)/u.exec(code)?.[1]?.split(" ") ?? [];
+    const order =
+      /\nreadonly STEPS=\(([^)]*)\)/u.exec(code)?.[1]?.split(/\s+/u).filter(Boolean) ?? [];
+    expect(listed).toEqual([
+      "cluster-isolation",
+      "provision",
+      "migrations",
+      "superuser-password",
+      "services",
+      "owner",
+    ]);
+    expect(listed.map((step) => order.indexOf(step))).toEqual(
+      [...listed.map((step) => order.indexOf(step))].sort((a, b) => a - b),
+    );
+    expect(listed.every((step) => order.includes(step))).toBe(true);
   });
 
   it("ends only with Doctor passing the audit's and the event log's protections too", async () => {

@@ -5165,10 +5165,10 @@ run_step() {
     return 0
   fi
   say "==> [${step_number}/${total}] ${step}: ${description}"
-  # An upgrade's journal marks the first step that changes the database before it runs: from there, a
-  # rollback restores the restore point (ADR 0102 §5).
-  if ((upgrading)) && [[ "$step" == provision && "$(recorded_upgrade step)" != provision ]]; then
-    upgrade_journal_set step provision
+  # An upgrade's journal marks the first step that can write to PostgreSQL before it runs: from there,
+  # a rollback restores the restore point (ADR 0102 §5).
+  if ((upgrading)) && [[ " ${UPGRADE_DATABASE_STEPS[*]} " == *" ${step} "* && "$(recorded_upgrade step)" != database ]]; then
+    upgrade_journal_set step database
   fi
   fault_point "$step" before
   "$act"
@@ -16259,8 +16259,12 @@ upgrade_plan_report() {
     say "Not ready to upgrade: do what is marked ✗ above first, then plan again."
     say "Nothing of the installation was changed; release ${release_version}'s image is kept, as $(upgrade_image_tag)."
   elif ((upgrade_plan)); then
-    say "Ready to upgrade. To upgrade, once you have read this plan:"
-    say "  $(upgrade_command_words)"
+    if ((upgrade_enabled)); then
+      say "Ready to upgrade. To upgrade, once you have read this plan:"
+      say "  $(upgrade_command_words)"
+    else
+      say "Ready to upgrade."
+    fi
     say "Nothing of the installation was changed; release ${release_version}'s image is kept, as $(upgrade_image_tag), for the upgrade."
   else
     say "Ready to upgrade."
@@ -16370,8 +16374,9 @@ command_upgrade() {
 # the answers the upgrade began with. Only once that run's checks have passed does it change anything:
 # it keeps the installed release's image as <image>-previous and puts the target's (the plan built it
 # as <image>-upgrade) in its place, and records the target's composition (upgrade_switch). The journal
-# marks the first step that changes the database, provision, before it runs: that is where a rollback
-# stops being a restart of the installed release. Migrations are applied only if they are exactly the
+# marks the first step that can write to PostgreSQL before it runs (UPGRADE_DATABASE_STEPS: cluster
+# isolation, when it runs again, or else provisioning): that is where a rollback stops being a restart
+# of the installed release. Migrations are applied only if they are exactly the
 # ones shown when the upgrade was confirmed, and Doctor must pass with the audit's and the event log's
 # protections. Then the upgrade is recorded in the instance's history, its answers and installer
 # kept, and the previous image, what only the upgrade needed and, last, the journal removed.
@@ -16381,6 +16386,15 @@ command_upgrade() {
 # changed), and the target's install run redoes only what is not done.
 
 upgrading=0
+# Whether `upgrade` without --plan runs. The upgrade itself is built (slice S9-2) and enabled once a
+# real upgrade, interrupted at each step and resumed, is proved on a host (slice S9-2b); until then
+# `upgrade` plans only, and says so.
+upgrade_enabled=0
+# The install steps that can write to PostgreSQL, in the order they run: the first of them that an
+# upgrade's install run runs is its rollback boundary. Cluster isolation revokes connections on the
+# live cluster; provisioning changes roles and grants; the services' start lets the target's API and
+# audit worker write; the others write by their nature.
+readonly UPGRADE_DATABASE_STEPS=(cluster-isolation provision migrations superuser-password services owner)
 upgrade_migrations="0 none"
 upgrade_begun_again=0
 
@@ -16431,7 +16445,7 @@ upgrade_status_words() {
   case "$(recorded_upgrade step)" in
   restore-point) printf 'it was taking its restore point, and may have the Dashboard and its API stopped' ;;
   install) printf 'release %s'"'"'s installer is starting it, from restore point run %s; the database is not changed yet' "$to" "$(recorded_upgrade run)" ;;
-  provision) printf 'release %s'"'"'s installer is changing the database, from restore point run %s' "$to" "$(recorded_upgrade run)" ;;
+  database) printf 'release %s'"'"'s installer is changing the database, from restore point run %s' "$to" "$(recorded_upgrade run)" ;;
   *) printf 'its journal (%s) is damaged' "$(upgrade_journal_file)" ;;
   esac
   printf '. To go on: %s' "$(upgrade_next_command)"
@@ -16470,14 +16484,16 @@ upgrade_confirm() {
 }
 
 # kept_release_intact <directory> <commit>: a checkout of exactly that commit, with nothing changed.
+# Git must say so: a status it cannot read (a damaged index, say) is never taken for a clean one.
 kept_release_intact() {
-  local head
+  local head changes
   [[ -d "$1" && ! -L "$1" && -f "$1/deploy/ekklesia-install" ]] || return 1
   head="$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$1" -C "$1" \
     rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || return 1
-  [[ "$head" == "$2" ]] &&
-    [[ -z "$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$1" -C "$1" \
-      status --porcelain 2>/dev/null)" ]]
+  [[ "$head" == "$2" ]] || return 1
+  changes="$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$1" -C "$1" \
+    status --porcelain --untracked-files=all 2>/dev/null)" || return 1
+  [[ -z "$changes" ]]
 }
 
 # upgrade_keep_target: the verified clone ($release_work/target) kept as the release's checkout, in
@@ -16537,7 +16553,7 @@ upgrade_resume() {
   step="$(recorded_upgrade step)"
   from="$(recorded_upgrade from)" to="$(recorded_upgrade to)"
   from_revision="$(recorded_upgrade from-revision)" to_revision="$(recorded_upgrade to-revision)"
-  [[ "$step" =~ ^(restore-point|install|provision)$ && "$from_revision" =~ ^[0-9a-f]{40}$ &&
+  [[ "$step" =~ ^(restore-point|install|database)$ && "$from_revision" =~ ^[0-9a-f]{40}$ &&
     "$to_revision" =~ ^[0-9a-f]{40}$ && "$from_revision" != "$to_revision" ]] &&
     valid_answer RELEASE "$from" >/dev/null && valid_answer RELEASE "$to" >/dev/null &&
     [[ "$step" == restore-point || "$(recorded_upgrade run)" =~ $RESTORE_RUN_PATTERN ]] ||
@@ -17026,6 +17042,10 @@ main() {
   if [[ "$command" == upgrade ]]; then
     # A plan changes nothing, so there is nothing to confirm.
     ((upgrade_plan == 0)) || [[ -z "$confirm_name" ]] || usage
+    if ((!upgrade_plan && !upgrade_enabled)); then
+      printf "ekklesia-install: upgrading is not in this release of the installer; it comes with a later slice of ADR 0102 §5. upgrade --plan says what an upgrade would do, and changes nothing.\n" >&2
+      exit 64
+    fi
     [[ -z "$upgrade_to" ]] || valid_answer RELEASE "$upgrade_to" >/dev/null ||
       die "--to must name a release version, such as 0.3.0 or 0.3.0-rc.1."
     upgrade_answers_file="$answers_file"
