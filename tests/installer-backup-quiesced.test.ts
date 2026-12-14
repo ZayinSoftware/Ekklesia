@@ -205,8 +205,8 @@ const STUBS = [
   '    [[ -z "${DURING_COPY-}" ]] || echo "$DURING_COPY" >>"$WORK/events"',
   '    [[ -z "${DURING_COPY_LIVE-}" ]] || echo "$DURING_COPY_LIVE" >>"$WORK/events-live"',
   '    [[ "${FAIL-}" != database ]] || return 1',
-  // A quiesced run's part reads the audit too, in the same snapshot.
-  '    [[ "$kind" != quiesced ]] || echo "audit $(cat "$WORK/audit-state")"',
+  // A quiesced run's part (an upgrade's restore point is one) reads the audit too, in the same snapshot.
+  '    [[ "$kind" == online ]] || echo "audit $(cat "$WORK/audit-state")"',
   '    echo "database $(printf d%.0s {1..64}) 42" ;;',
   '  "$BACKUP_FILES_SCRIPT")',
   '    echo "files $(cat "$WORK/running" | xargs)" >>"$WORK/order"',
@@ -584,6 +584,72 @@ describe("a quiesced backup", () => {
       "start api",
     ]);
     expect(await status(installation)).toMatchObject({ kind: "quiesced", result: "failed" });
+    expect(await installation.exists("state/quiesced")).toBe(false);
+    expect(await installation.lines("running")).toEqual(["audit", "api"]);
+  });
+
+  it("takes an upgrade's restore point as a quiesced run, and leaves the writers stopped for the upgrade", async () => {
+    const installation = await configured();
+    const result = await backup(
+      installation,
+      {},
+      'set_installation_id "$install_id"; backup_now upgrade; echo "failed=$backup_failed resumed=$resume_failed"',
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toMatch(
+      /Restore point: run \d{8}T\d{6}Z-[0-9a-f]{8}, taken with every writer stopped, complete and checked/u,
+    );
+    expect(result.output).toContain("failed=0 resumed=0");
+    // Every part with both writers stopped, as a quiesced run; and nothing started again after it.
+    expect(await order(installation)).toEqual([
+      "stop api",
+      "stop audit",
+      "anchors",
+      "database ",
+      "export",
+      "files ",
+      "check",
+      "manifest",
+    ]);
+    expect(await installation.lines("running")).toEqual([]);
+    // The record of what it stopped stays, for the upgrade (and for whatever starts them again).
+    expect(await installation.lines("state/quiesced")).toEqual([
+      expect.stringMatching(/^run=\d{8}T\d{6}Z-[0-9a-f]{8}$/u),
+      "stopped=api audit",
+      "restarting=",
+    ]);
+    const recorded = await status(installation);
+    expect(recorded).toMatchObject({ kind: "upgrade", result: "succeeded", checked: "yes" });
+    const manifest = JSON.parse((await installation.read("manifest.json")) ?? "{}");
+    expect(manifest).toMatchObject({
+      run: recorded.run,
+      kind: "upgrade",
+      auditCheckpoints: `sha256:${createHash("sha256").update(CHECKPOINTS).digest("hex")}`,
+      anchors: { through: "7", snapshot: "5".repeat(64) },
+    });
+    expect(await installation.lines("environment")).toContain("EKKLESIA_BACKUP_KIND=upgrade");
+    // The watch on Docker's events covered it, as any quiesced run.
+    expect(await installation.exists("watched-since")).toBe(true);
+  });
+
+  it("starts the writers again when an upgrade's restore point fails, as any quiesced run", async () => {
+    const installation = await configured();
+    const result = await backup(
+      installation,
+      { FAIL: "database" },
+      'set_installation_id "$install_id"; backup_now upgrade; echo "failed=$backup_failed resumed=$resume_failed"',
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("failed=1 resumed=0");
+    expect(await order(installation)).toEqual([
+      "stop api",
+      "stop audit",
+      "anchors",
+      "database ",
+      "start audit",
+      "start api",
+    ]);
+    expect(await status(installation)).toMatchObject({ kind: "upgrade", result: "failed" });
     expect(await installation.exists("state/quiesced")).toBe(false);
     expect(await installation.lines("running")).toEqual(["audit", "api"]);
   });
