@@ -983,10 +983,7 @@ describe("what is mounted, and what the mount point holds, are never taken for n
 
   it("never mounts the share while the mount table cannot be read, or the mount point cannot be listed", async () => {
     for (const [before, text] of [
-      [
-        UNREADABLE,
-        "the kernel's mount table could not be read, so what is mounted at ",
-      ],
+      [UNREADABLE, "the kernel's mount table could not be read, so what is mounted at "],
       [
         `mkdir -p "$WORK/state-root/.backup/main"; ${UNLISTABLE}`,
         "/state-root/.backup/main could not be listed, so whether it holds files is not known; nothing was mounted over it. Nothing was changed.",
@@ -1005,10 +1002,7 @@ describe("what is mounted, and what the mount point holds, are never taken for n
 
   it("refuses a discard before anything is closed or removed while either cannot be read", async () => {
     for (const [before, text] of [
-      [
-        UNREADABLE,
-        "the kernel's mount table could not be read, so what is mounted at ",
-      ],
+      [UNREADABLE, "the kernel's mount table could not be read, so what is mounted at "],
       // Nothing mounted, so the mount point itself is what would be judged.
       [
         `: >"$WORK/mountinfo"; ${UNLISTABLE}`,
@@ -1032,10 +1026,7 @@ describe("what is mounted, and what the mount point holds, are never taken for n
 
   it("refuses a discard with no unit of its own while either cannot be read", async () => {
     for (const [before, text] of [
-      [
-        UNREADABLE,
-        "the kernel's mount table could not be read, so what is mounted at ",
-      ],
+      [UNREADABLE, "the kernel's mount table could not be read, so what is mounted at "],
       [
         `mkdir -p "$WORK/state-root/.backup/main"; ${UNLISTABLE}`,
         "/state-root/.backup/main could not be listed, so whether it holds files is not known; it was left as it is, and nothing was removed.",
@@ -1059,9 +1050,9 @@ describe("what is mounted, and what the mount point holds, are never taken for n
       .filter((line) => line.includes("$(backup_mount_line)"))
       .map((line) => line.trim());
     expect(lenient).toEqual(['found="$(backup_mount_line)"']);
-    expect(source.slice(source.indexOf("backup_transport() {")).indexOf("$(backup_mount_line)")).toBeLessThan(
-      source.slice(source.indexOf("backup_transport() {")).indexOf("\n}\n"),
-    );
+    expect(
+      source.slice(source.indexOf("backup_transport() {")).indexOf("$(backup_mount_line)"),
+    ).toBeLessThan(source.slice(source.indexOf("backup_transport() {")).indexOf("\n}\n"));
     // No mount point is judged empty from a listing whose failure was not checked.
     expect(source).not.toMatch(/-z "\$\(ls -A/u);
   });
