@@ -191,16 +191,20 @@ trap cleanup EXIT
 
 docker build -q -t "$image" -f "$repository_root/scripts/backup-share-server.Dockerfile" "$repository_root/scripts" >/dev/null
 
-# start_server <name> <address> <server smb encrypt>: one share, `backups`, writable by one account.
+# start_server <name> <address> <server smb encrypt>: one share, `backups`, writable by one account,
+# and `snapshot`, read-only and empty until section 17 copies the share into it, as a storage server
+# shares a snapshot. Both are defined from the start: a server process already serving this host's
+# connection (the kernel's client shares one between mounts) never learns of a share added later.
 start_server() {
   docker run -d --name "$1" -p "$2:445:445" -e "SHARE_PASSWORD=${password}" -e "ENCRYPT=$3" "$image" sh -ec '
     adduser -D -H -u 1500 backup
     printf "%s\n%s\n" "$SHARE_PASSWORD" "$SHARE_PASSWORD" | smbpasswd -a -s backup >/dev/null
-    mkdir -p /srv/backups && chown backup /srv/backups
+    mkdir -p /srv/backups /srv/snapshot && chown backup /srv/backups
     printf "%s\n" "[global]" "server role = standalone server" "server min protocol = SMB3" \
       "server smb encrypt = $ENCRYPT" "map to guest = never" "disable netbios = yes" "smb ports = 445" \
       "load printers = no" "printing = bsd" "printcap name = /dev/null" "disable spoolss = yes" \
-      "[backups]" "path = /srv/backups" "read only = no" "valid users = backup" >/etc/samba/smb.conf
+      "[backups]" "path = /srv/backups" "read only = no" "valid users = backup" \
+      "[snapshot]" "path = /srv/snapshot" "read only = yes" "valid users = backup" >/etc/samba/smb.conf
     exec smbd --foreground --no-process-group --debug-stdout' >/dev/null
   local waited=0
   until bash -c "</dev/tcp/$2/445" 2>/dev/null; do
@@ -1745,9 +1749,7 @@ sleep 1
 output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's last backup failed: ${output}"
 compromised_run="$(sed -n 's/^run=//p' "$taken_state/backup-status")"
 [[ "$output" == *"Backed up: run ${compromised_run}, complete and checked"* ]] || fail "C's last backup did not complete: ${output}"
-docker exec "${servers[0]}" sh -ec 'cp -a /srv/backups /srv/snapshot
-  printf "%s\n" "[snapshot]" "path = /srv/snapshot" "read only = yes" "valid users = backup" >>/etc/samba/smb.conf
-  kill -HUP 1' || fail "the share's server could not make and share its snapshot."
+docker exec "${servers[0]}" cp -a /srv/backups/. /srv/snapshot/ || fail "the share's server could not make its snapshot."
 sleep 2
 compromised_from="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 old_fingerprint="$(cut -d ' ' -f 2 <<<"$audit_key_line")"
