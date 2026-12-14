@@ -6,8 +6,10 @@ import {
   classifySecurityAuditRestore,
   formatSecurityAuditRestoreCheck,
   isSecurityAuditError,
+  readSecurityAuditRecordedRestores,
   recordSecurityAuditVerificationFailure,
   type SecurityAuditVerification,
+  securityAuditAbandonedBranches,
   verifySecurityAudit,
 } from "../audit/index.js";
 import { loadSuppliedEvidence } from "../audit/supplied-evidence.js";
@@ -51,7 +53,9 @@ import { resolveExecutableDatabaseTransport } from "./database-transport-environ
  * exit status is the classification's: 0 to proceed (`verified`, `expected-truncation`,
  * `unanchored-tail`), 1 to stop. It records what a verification records, and names each restore gap
  * it recorded (`Restore gap recorded: audit.restore.detected <id>, …`), which a restore acknowledges
- * (step 8, slice S8-3); a gap it could not record makes it exit 1 whatever the classification.
+ * (step 8, slice S8-3); a gap it could not record makes it exit 1 whatever the classification. An
+ * anchor holding only history an earlier, acknowledged restore lost is compared through that
+ * restore's head and records no gap (ADR 0122).
  */
 
 async function recordFailure(pool: Pool, result: SecurityAuditVerification): Promise<void> {
@@ -77,11 +81,14 @@ interface RecordedGap {
 async function recordGaps(
   pool: Pool,
   result: SecurityAuditVerification,
+  abandoned: ReadonlyMap<number, bigint> = new Map(),
 ): Promise<{ readonly recorded: readonly RecordedGap[]; readonly failed: number }> {
   const recorded: RecordedGap[] = [];
   let failed = 0;
+  // An anchor holding only history an earlier, acknowledged restore lost (ADR 0122) shows that
+  // restore's gap, recorded and acknowledged then, never this restore's.
   const ahead = result.anchors.filter(
-    (anchor) => anchor.status === "ahead" && anchor.newest !== null,
+    (anchor, index) => anchor.status === "ahead" && anchor.newest !== null && !abandoned.has(index),
   );
   if (ahead.length === 0) {
     return { recorded, failed };
@@ -182,7 +189,21 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     for (const line of formatSecurityAuditSuspectRecords(result, host.suspectKeys)) {
       console.log(line);
     }
-    const gaps = await recordGaps(pool, result);
+    // The history an earlier, acknowledged restore abandoned, which this restore's anchors may still
+    // hold (ADR 0122): compared only through that restore's head, and never a gap of this restore's.
+    // Read before this restore's own gaps are recorded, so that only earlier restores count.
+    const abandonedBranches = restoreCheck
+      ? securityAuditAbandonedBranches(
+          supplied.anchors,
+          result,
+          await readSecurityAuditRecordedRestores(pool),
+          {
+            publicKeys: [...host.trustedKeys, ...supplied.trustedKeys],
+            ...(host.suspectKeys.status === "ok" ? { suspectKeys: host.suspectKeys.file } : {}),
+          },
+        )
+      : new Map<number, bigint>();
+    const gaps = await recordGaps(pool, result, abandonedBranches);
     if (securityAuditVerificationFailed(result)) {
       await recordFailure(pool, result);
     }
@@ -201,6 +222,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
         integrityOk: result.integrity.ok,
         legacyNotImported: result.legacyNotImported,
         unusableEvidence: supplied.problems.length,
+        abandonedBranches,
       });
       for (const line of formatSecurityAuditRestoreCheck(check)) {
         console.log(line);

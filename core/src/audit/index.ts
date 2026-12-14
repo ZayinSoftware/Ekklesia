@@ -105,17 +105,21 @@ export {
 export {
   classifySecurityAuditRestore,
   formatSecurityAuditRestoreCheck,
+  type SecurityAuditBranchEvidence,
   type SecurityAuditRestoreCheck,
   type SecurityAuditRestoreCheckResult,
   type SecurityAuditRestoreCheckState,
+  securityAuditAbandonedBranches,
 } from "./restore-check.js";
 export {
   classifySecurityAuditGap,
+  readSecurityAuditRecordedRestores,
   type SecurityAuditGapAnchorCheckpoint,
   type SecurityAuditGapClassification,
   type SecurityAuditGapEvidence,
   type SecurityAuditGapExpectedTruncation,
   type SecurityAuditGapFacts,
+  type SecurityAuditRecordedRestore,
   securityAuditCheckpointIsGapAnchor,
   securityAuditFindingIsExpectedTruncation,
   securityAuditGapDisagreements,
