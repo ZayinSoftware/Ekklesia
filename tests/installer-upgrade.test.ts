@@ -899,6 +899,9 @@ const IMAGE = `ekklesia-main:release-${INSTALLATION.slice(0, 8)}`;
 /** The next command every refusal names: the installed release's installer, with the saved answers. */
 const next = (target: Installation) =>
   `sudo /srv/ekklesia-0.9.0/deploy/ekklesia-install upgrade --instance main --answers ${target.work}/etc/answers`;
+/** The command that rolls the upgrade back (slice S9-3): the installed release's installer too. */
+const rollbackCommand = (target: Installation) =>
+  `sudo /srv/ekklesia-0.9.0/deploy/ekklesia-install rollback --instance main --answers ${target.work}/etc/answers`;
 
 /** A journal, as an upgrade from 0.9.0 to 0.9.11 leaves it at a step; and the target's checkout, kept. */
 const JOURNAL = [
@@ -1252,7 +1255,7 @@ describe("an upgrade that stopped goes on (ADR 0102 §5, slice S9-2)", () => {
 
   it("refuses every other command that would start or change the instance until the upgrade ends", async () => {
     const refusal = (target: Installation) =>
-      `instance main is being upgraded, from release 0.9.0 to release 0.9.11, and nothing else starts or changes it until the upgrade ends: this command was refused, and nothing was changed. Run the upgrade again to go on: ${next(target)}.`;
+      `instance main is being upgraded, from release 0.9.0 to release 0.9.11, and nothing else starts or changes it until the upgrade ends: this command was refused, and nothing was changed. Run the upgrade again to go on: ${next(target)}; or roll it back: ${rollbackCommand(target)}.`;
     for (const command of [
       "command_backup",
       "backup_check=1; command_backup",
@@ -1282,7 +1285,8 @@ describe("an upgrade that stopped goes on (ADR 0102 §5, slice S9-2)", () => {
     expect(fenced.length).toBeGreaterThan(10);
     for (const body of fenced) {
       const name = body.slice(0, body.indexOf("("));
-      if (name === "command_upgrade") {
+      // The upgrade itself, and its rollback (slice S9-3).
+      if (name === "command_upgrade" || name === "command_rollback") {
         expect(body).not.toContain("refuse_upgrading_instance");
         continue;
       }
@@ -1795,5 +1799,388 @@ describe("the target's installer ends the upgrade (ADR 0102 §5 steps 6 to 8, sl
         `compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker${gate}`,
       ]);
     }
+  });
+});
+
+describe("rolling an upgrade back (ADR 0102 §5, slice S9-3)", () => {
+  /**
+   * Images by tag, as the target's install run left them; release 0.9.0's install run, the in-place
+   * restore (restore_attended, slice S8-5's own tests) and a terminal ($WORK/terminal), stubbed.
+   */
+  const ROLLBACK = [
+    "docker() {",
+    '  local file="$WORK/images/${!#}"',
+    '  case "$1 $2" in',
+    `  "image inspect") [[ -f "$file" ]] || return 1; if [[ "$*" == *"{{.Id}}"* ]]; then sha256sum "$file" | cut -c 1-12; else cat "$file"; fi ;;`,
+    `  "image rm") contacted "rm \${3#"${IMAGE}"}"; rm "$file" ;;`,
+    `  tag*) contacted "tag \${2#"${IMAGE}"} \${3#"${IMAGE}"}"; cp "$WORK/images/$2" "$WORK/images/$3" ;;`,
+    '  *) contacted "docker $*"; return 1 ;;',
+    "  esac",
+    "}",
+    'mkdir -p "$WORK/images"; set_installation_id "$install_id"',
+    // Release 0.9.0's at INSTALLED, the commit the record and the journal name.
+    'image() { echo "$install_id release $1 $([[ $1 == 0.9.0 ]] && echo "$INSTALLED" || tag_commit $1)" >"$WORK/images/' +
+      IMAGE +
+      '${2-}"; }',
+    'images() { (cd "$WORK/images" && for f in *; do echo "${f#' +
+      IMAGE +
+      '} $(cut -d " " -f 3 "$f")"; done); }',
+    // As the target's install run leaves it once switched: its image and record the installation's,
+    // release 0.9.0's image kept as -previous.
+    'switched() { image 0.9.11; image 0.9.0 -previous; composition 0.9.11; sed -i "s/^revision=.*/revision=$(tag_commit 0.9.11)/" "$WORK/etc/composition"; }',
+    // Not switched: release 0.9.0's image as the installation's, the target's beside it (the plan's).
+    "unswitched() { image 0.9.0; image 0.9.11 -upgrade; }",
+    "install_run() {",
+    '  contacted "install_run rolling_back=$rolling_back upgrading=$upgrading composition=$(recorded_composition version) prerelease=${answers[PRERELEASE]-} limit=${answers[LIMIT_API_MEMORY]-} rollback=$(recorded_upgrade rollback-way)"',
+    '  [[ ! -f "$WORK/install-fails" ]] || die "the services did not become healthy."',
+    "}",
+    "restore_attended() {",
+    '  contacted "restore $restore_mode run=$restore_run composition=$(recorded_composition version) image=$(cut -d " " -f 4 "$WORK/images/' +
+      IMAGE +
+      '") rollback=$(recorded_upgrade rollback-way) in_place_command=$in_place_command"',
+    '  mkdir -p "$WORK/state/in-place"',
+    '  printf "result=restored\\nrun=%s\\nreplaced=0a0b0c0d\\nupgrade-rollback=%s\\n" "$restore_run" "$(recorded_upgrade started)" >"$WORK/state/in-place/record"',
+    "}",
+    'recovery_attended() { [[ -f "$WORK/terminal" ]]; }',
+    "owner_role_and_database() { echo ekklesia_owner ekklesia; }",
+    "report_readiness() { echo READINESS; }; write_record() { contacted record; }",
+    `printf "run=${RUN}\\nstopped=api audit\\nrestarting=\\n" >"$WORK/state/quiesced"`,
+    'printf "LIMIT_API_MEMORY=2G\\n" >"$WORK/state/upgrade.answers"',
+    'echo "install 2026-12-01T00:00:00Z" >"$WORK/state/history"',
+    'grep -q STORAGE_HOSTNAME "$WORK/etc/answers" || echo "STORAGE_HOSTNAME=storage.ekklesia.example.org" >>"$WORK/etc/answers"',
+  ].join("\n");
+
+  async function rollback(
+    target: Installation,
+    before: string,
+    script = "confirm_name=main; command_rollback",
+  ): Promise<{ code: number | null; output: string }> {
+    return target.run([SETUP, SNAPSHOT, JOURNAL, ROLLBACK, before, script].join("\n"), {
+      answers: {},
+    });
+  }
+
+  const gone = [
+    "state/upgrade",
+    "state/upgrade.answers",
+    "state/quiesced",
+    "state/releases/0.9.11",
+  ];
+
+  it("starts the installed release again by its own install run, while the database is not changed", async () => {
+    for (const [before, tags, previous] of [
+      // The target's install run switched the installation: switched back, its image kept as -upgrade.
+      ["journal install; kept; switched", ["tag  -upgrade", "tag -previous "], true],
+      // It had not switched yet (or stopped between its two tags): nothing to switch back.
+      ["journal install; kept; unswitched; image 0.9.0 -previous", [], true],
+      // The restore point stopped before it was taken: no run.
+      ["journal restore-point; kept; unswitched", [], false],
+    ] as const) {
+      const target = await installation();
+      const result = await rollback(target, before);
+      expect(result.code, `${before}\n${result.output}`).toBe(0);
+      expect(await contacted(target), before).toEqual([
+        ...tags,
+        // Release 0.9.0's own install run, with its saved answers, never the upgrade's.
+        "install_run rolling_back=1 upgrading=0 composition=0.9.0 prerelease= limit=768M rollback=restart",
+        "record",
+        // The installed release's image is the installation's again: its -previous tag alone goes.
+        ...(previous ? ["rm -previous"] : []),
+      ]);
+      expect(result.output, before).toContain(
+        "Rolling back instance main's upgrade to release 0.9.11: the upgrade has not changed its database, so release 0.9.0 starts again, with its data as it is.",
+      );
+      expect(result.output, before).toContain(
+        "==> Rolling back instance main's upgrade to release 0.9.11: release 0.9.0 starts again.",
+      );
+      expect(result.output, before).toContain(
+        `Instance main's upgrade to release 0.9.11 is rolled back: it runs release 0.9.0 again (commit ${INSTALLED}).`,
+      );
+      expect(result.output, before).toContain(
+        `Release 0.9.11's image is kept as ${IMAGE}-upgrade, which an upgrade to it uses again; to remove it: docker image rm ${IMAGE}-upgrade`,
+      );
+      expect(result.output, before).toContain(
+        "Rolled back: release 0.9.11, to release 0.9.0\nREADINESS",
+      );
+      const run = before.startsWith("journal restore-point") ? "-" : RUN;
+      expect(await target.lines("state/history"), before).toEqual([
+        "install 2026-12-01T00:00:00Z",
+        expect.stringMatching(
+          new RegExp(
+            `^rollback \\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ 0\\.9\\.0 0\\.9\\.11 ${run} restart$`,
+            "u",
+          ),
+        ),
+      ]);
+      expect(await target.read("etc/composition"), before).toBe(
+        `kind=release\nrevision=${INSTALLED}\nversion=0.9.0\nmanifest-sha256=${"0".repeat(64)}\nrepository=${REPOSITORY}\ninstalled-as-prerelease=false\n`,
+      );
+      const commit = await commitOf(target, "0.9.11");
+      expect(await target.read(`images/${IMAGE}`), before).toContain(` 0.9.0 ${INSTALLED}\n`);
+      expect(await target.read(`images/${IMAGE}-upgrade`), before).toContain(` 0.9.11 ${commit}\n`);
+      expect(await target.exists(`images/${IMAGE}-previous`), before).toBe(false);
+      for (const file of gone) expect(await target.exists(file), `${before} ${file}`).toBe(false);
+      // Release 0.9.0's installer stays the installation's.
+      expect(await target.read("etc/installed-with")).toBe(
+        "installer=/srv/ekklesia-0.9.0/deploy/ekklesia-install\n",
+      );
+    }
+  });
+
+  it("restores the restore point in place, attended, once the upgrade has begun to change the database", async () => {
+    const target = await installation();
+    const result = await rollback(
+      target,
+      'journal database; kept; switched; touch "$WORK/terminal"',
+    );
+    expect(result.code, result.output).toBe(0);
+    // Switched back before the restore, which checks the run's composition against the record's; the
+    // journal names the way before anything is changed.
+    expect(await contacted(target)).toEqual([
+      "tag  -upgrade",
+      "tag -previous ",
+      `restore in-place run=${RUN} composition=0.9.0 image=${INSTALLED} rollback=in-place in_place_command=1`,
+      "record",
+      "rm -previous",
+    ]);
+    for (const line of [
+      `Rolling back instance main's upgrade to release 0.9.11: the upgrade has begun to change its database, so release 0.9.0 starts again with its restore point, backup run ${RUN}, restored in place:`,
+      `  - everything recorded since run ${RUN} was taken is lost from it; the upgrade stopped the Dashboard and its API then;`,
+      "  - it is attended: R and R′ from recovery record 1 are typed at this terminal.",
+      "A rollback is never undone: the upgrade does not go on once it is confirmed (you may upgrade again afterwards).",
+      `==> Rolling back instance main's upgrade to release 0.9.11: release 0.9.0, with its restore point, run ${RUN}, restored in place.`,
+      `Its restore point, backup run ${RUN}, was restored in place. What the upgrade left is kept aside: the database ekklesia_replaced_0a0b0c0d, the volume ekklesia-main_object-storage-data-replaced-0a0b0c0d and ${target.work}/state/modules.replaced-0a0b0c0d.`,
+      // Once the rollback has ended, the restore's own command removes it.
+      `Once you are satisfied with the installation, remove it: sudo /srv/ekklesia-0.9.0/deploy/ekklesia-install restore --mode in-place --instance main --answers ${target.work}/etc/answers --remove-replaced`,
+    ]) {
+      expect(result.output).toContain(line);
+    }
+    expect(await target.lines("state/history")).toEqual([
+      "install 2026-12-01T00:00:00Z",
+      expect.stringMatching(
+        new RegExp(`^rollback \\S+ 0\\.9\\.0 0\\.9\\.11 ${RUN} in-place$`, "u"),
+      ),
+    ]);
+    for (const file of gone) expect(await target.exists(file), file).toBe(false);
+  });
+
+  it("asks for the instance's name first, and at a terminal when it restores, changing nothing without it", async () => {
+    for (const [before, script, text] of [
+      [
+        "journal install; kept; switched",
+        "command_rollback",
+        "Rolling back instance main's upgrade to release 0.9.11 needs the instance's name typed: --confirm main, or a terminal.",
+      ],
+      [
+        "journal install; kept; switched",
+        "confirm_name=other; command_rollback",
+        "the name typed does not match; nothing was changed.",
+      ],
+      [
+        "journal database; kept; switched",
+        "confirm_name=main; command_rollback",
+        "this rollback restores the upgrade's restore point in place, which is attended: it asks for R and R′ from recovery record 1, which are never kept on a host. Run it at a terminal; nothing was changed.",
+      ],
+    ] as const) {
+      const target = await installation();
+      const result = await rollback(
+        target,
+        `${before}; snapshot >"$WORK/before"`,
+        `${script}; exit 0`,
+      );
+      expect(result.code, script).toBe(1);
+      expect(result.output, script).toContain(text);
+      await target.run(`${SNAPSHOT}\nsnapshot >"$WORK/after"`, { answers: {} });
+      expect(await target.read("after"), script).toBe(await target.read("before"));
+      expect(await contacted(target), script).toEqual([]);
+    }
+  });
+
+  it("refuses with no upgrade under way, one recorded as done, another installer, a damaged journal or a fence", async () => {
+    const other = "2".repeat(40);
+    for (const [before, text] of [
+      [
+        "",
+        "instance main has no upgrade under way, so there is nothing to roll back. An upgrade that has ended is not rolled back: its restore point may be restored in place",
+      ],
+      [
+        `journal install; echo "upgrade 2026-12-14T12:30:00Z 0.9.0 0.9.11 ${RUN}" >>"$WORK/state/history"`,
+        "instance main's upgrade to release 0.9.11 is recorded as done, and only its last steps are left: it is no longer rolled back. Run the upgrade again to finish it: ",
+      ],
+      [
+        'journal install; tag_commit 0.9.11 >"$WORK/running-installer"',
+        "only that release's installer rolls it back. Run: ",
+      ],
+      [
+        `journal install; echo ${other} >"$WORK/running-installer"`,
+        `this installer is commit ${other}, and instance main is being upgraded from release 0.9.0 (commit ${INSTALLED}): `,
+      ],
+      [
+        'journal install; printf "rollback=2026-12-14T13:00:00Z\\nrollback-way=sideways\\n" >>"$WORK/state/upgrade"',
+        "upgrade journal (",
+      ],
+      ['journal install; sed -i "/^started=/d" "$WORK/state/upgrade"', "upgrade journal ("],
+      [
+        'journal install; echo "at=2026-12-14T13:00:00Z" >"$WORK/state/fenced"',
+        "instance main is fenced (since ",
+      ],
+    ] as const) {
+      const target = await installation();
+      const result = await rollback(
+        target,
+        `${before ? `${before}; ` : ""}kept; switched; snapshot >"$WORK/before"`,
+      );
+      expect(result.code, before).toBe(1);
+      expect(result.output, before).toContain(text);
+      await target.run(`${SNAPSHOT}\nsnapshot >"$WORK/after"`, { answers: {} });
+      expect(await target.read("after"), before).toBe(await target.read("before"));
+      expect(await contacted(target), before).toEqual([]);
+    }
+  });
+
+  it("goes on with the way it began, and the upgrade never goes on once it has begun", async () => {
+    const target = await installation();
+    const begun =
+      'printf "rollback=2026-12-14T13:00:00Z\\nrollback-way=restart\\n" >>"$WORK/state/upgrade"';
+    const refused = await rollback(
+      target,
+      `journal install; kept; switched; ${begun}`,
+      "command_upgrade",
+    );
+    expect(refused.code).toBe(1);
+    expect(refused.output).toContain(
+      `instance main's upgrade to release 0.9.11 is being rolled back, and a rollback is never undone by the upgrade: run the rollback again to finish it: ${rollbackCommand(target)}. Then upgrade again, if you choose. Nothing was changed.`,
+    );
+    const other = await rollback(target, "", "command_backup");
+    expect(other.code).toBe(1);
+    expect(other.output).toContain(
+      `instance main's upgrade from release 0.9.0 to release 0.9.11 is being rolled back, and nothing else starts or changes it until the rollback ends: this command was refused, and nothing was changed. Run the rollback again to finish it: ${rollbackCommand(target)}.`,
+    );
+    const status = await rollback(target, "", "upgrade_status_words; echo; upgrade_stopped_note");
+    expect(status.output).toContain(
+      `from release 0.9.0 to release 0.9.11, begun 2026-12-14T12:00:00Z; being rolled back to release 0.9.0 (its database was not changed: release 0.9.0 starts again), from restore point run ${RUN}, since 2026-12-14T13:00:00Z. To finish it: ${rollbackCommand(target)}`,
+    );
+    expect(await contacted(target)).toEqual([]);
+    // No confirmation again: it goes on, even from a journal now saying the database step.
+    const goesOn = await rollback(
+      target,
+      'sed -i "s/^step=.*/step=database/" "$WORK/state/upgrade"',
+      "command_rollback",
+    );
+    expect(goesOn.code, goesOn.output).toBe(0);
+    expect(goesOn.output).toContain(
+      "Instance main: going on with the rollback of its upgrade to release 0.9.11, begun 2026-12-14T13:00:00Z.",
+    );
+    expect((await contacted(target))[2]).toBe(
+      "install_run rolling_back=1 upgrading=0 composition=0.9.0 prerelease= limit=768M rollback=restart",
+    );
+    expect(await target.exists("state/upgrade")).toBe(false);
+  });
+
+  it("finishes a rollback whose restore in place ended, without restoring again", async () => {
+    const target = await installation();
+    const result = await rollback(
+      target,
+      [
+        "journal database; kept",
+        "image 0.9.0; image 0.9.11 -upgrade",
+        'printf "rollback=2026-12-14T13:00:00Z\\nrollback-way=in-place\\n" >>"$WORK/state/upgrade"',
+        'mkdir -p "$WORK/state/in-place"',
+        `printf "result=restored\\nrun=${RUN}\\nreplaced=0a0b0c0d\\nupgrade-rollback=2026-12-14T12:00:00Z\\n" >"$WORK/state/in-place/record"`,
+      ].join("\n"),
+      "command_rollback",
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(await contacted(target)).toEqual(["record"]);
+    expect(result.output).toContain("Rolled back: release 0.9.11, to release 0.9.0");
+  });
+
+  it("keeps the rollback under way when it stops, and says what goes on with it", async () => {
+    const target = await installation();
+    const result = await rollback(
+      target,
+      'journal install; kept; switched; touch "$WORK/install-fails"',
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `ekklesia-install: the rollback of instance main's upgrade to release 0.9.11 has not ended (ekklesia-install status says where it stands). Once what is said above is put right, run it again to go on: ${rollbackCommand(target)}\n`,
+    );
+    expect(await target.read("state/upgrade")).toContain("rollback-way=restart\n");
+    for (const file of gone) expect(await target.exists(file), file).toBe(true);
+  });
+
+  it("switches back once, finishing one that was interrupted, and refuses one it cannot do", async () => {
+    for (const [before, code, expected] of [
+      // Interrupted after the target's image was kept as -upgrade.
+      ["switched; image 0.9.11 -upgrade", 0, ["tag  -upgrade", "tag -previous "]],
+      // Interrupted after the tag, before the record.
+      ["switched; image 0.9.0; image 0.9.11 -upgrade", 0, []],
+      [
+        'switched; rm "$WORK/images/' + IMAGE + '-previous"',
+        1,
+        "release 0.9.0's image is not kept as " +
+          IMAGE +
+          "-previous, so it could not be started again; nothing more was changed.",
+      ],
+      [
+        "switched; image 0.9.2",
+        1,
+        `the image ${IMAGE} is neither release 0.9.0's nor release 0.9.11's; nothing more was changed.`,
+      ],
+    ] as const) {
+      const target = await installation();
+      const result = await rollback(
+        target,
+        `journal install; kept; ${before}`,
+        "rollback_switch_back; rollback_switch_back; images",
+      );
+      expect(result.code, `${before}\n${result.output}`).toBe(code);
+      if (code === 0) {
+        expect(await contacted(target), before).toEqual(expected);
+        expect(await target.read("etc/composition"), before).toContain(
+          `revision=${INSTALLED}\nversion=0.9.0\n`,
+        );
+      } else {
+        expect(result.output, before).toContain(expected as string);
+        expect(await target.read("etc/composition"), before).toContain("version=0.9.11\n");
+      }
+    }
+  });
+
+  it("is offered wherever the upgrade says what goes on, until the upgrade is recorded as done", async () => {
+    const target = await installation();
+    const result = await rollback(
+      target,
+      "journal install; kept; switched",
+      "rollback_possible && echo possible; upgrade_stopped_note",
+    );
+    expect(result.output).toContain("possible\n");
+    expect(result.output).toContain(
+      `ekklesia-install: or roll it back to release 0.9.0: ${rollbackCommand(target)}\n`,
+    );
+    const done = await rollback(
+      target,
+      `echo "upgrade 2026-12-14T12:30:00Z 0.9.0 0.9.11 ${RUN}" >>"$WORK/state/history"`,
+      "rollback_possible || echo impossible; upgrade_stopped_note",
+    );
+    expect(done.output).toContain("impossible\n");
+    expect(done.output).not.toContain("roll it back");
+    const code = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
+    const status = code.slice(code.indexOf("command_status() {"));
+    expect(status.slice(0, status.indexOf("\n}\n"))).toContain(
+      'rollback_begun || ! rollback_possible || say "Roll back:     $(rollback_next_command)"',
+    );
+  });
+
+  it("blocks an upgrade while what an in-place restore replaced is still kept aside", async () => {
+    const target = await installation();
+    const result = await plan(
+      target,
+      `mkdir -p "$WORK/state/in-place"; printf "result=restored\\nrun=${RUN}\\nreplaced=0a0b0c0d\\n" >"$WORK/state/in-place/record"`,
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `  ✗ What its in-place restore of run ${RUN} replaced is still kept aside, and rolling an upgrade back may restore in place again: once you are satisfied with the restored installation, remove it first (sudo /srv/ekklesia-0.9.0/deploy/ekklesia-install restore --mode in-place --instance main --answers ${target.work}/etc/answers --remove-replaced).`,
+    );
   });
 });

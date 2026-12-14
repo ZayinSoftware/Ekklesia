@@ -237,7 +237,8 @@ describe("restore in place: what holds the instance until it ends", () => {
     outcome = await installation.run(
       [
         SETUP,
-        "upgrade_under_way() { :; }; recorded_upgrade() { echo 0.9.30; }; upgrade_next_command() { echo upgrade; }",
+        // An upgrade under way, its rollback not begun.
+        'upgrade_under_way() { :; }; recorded_upgrade() { [[ "$1" == rollback* ]] || echo 0.9.30; }; upgrade_next_command() { echo upgrade; }',
         "in_place_target_check",
       ].join("\n"),
     );
@@ -827,5 +828,132 @@ describe("restore in place: set-aside-database.sh", () => {
     result = await script(["state", KEPT_DATABASE], "database=1 kept=1");
     expect(result.code).toBe(0);
     expect(result.output.trim()).toBe("database=1 kept=1");
+  });
+});
+
+describe("restore in place for an upgrade's rollback (slice S9-3)", () => {
+  /** An upgrade from 0.9.30 to 0.9.31 under way, its rollback begun the way given. */
+  async function rollingBack(installation: Installation, way = "in-place"): Promise<void> {
+    await writeFile(
+      path.join(installation.work, "state/upgrade"),
+      [
+        "from=0.9.30",
+        `from-revision=${"1".repeat(40)}`,
+        "to=0.9.31",
+        `to-revision=${"2".repeat(40)}`,
+        "started=2026-12-14T18:00:00Z",
+        "step=database",
+        `run=${RUN}`,
+        "rollback=2026-12-14T18:30:00Z",
+        `rollback-way=${way}`,
+        "",
+      ].join("\n"),
+    );
+  }
+  const rollbackOf = (installation: Installation) =>
+    `sudo /opt/ekklesia/0.9.30/deploy/ekklesia-install rollback --instance main --answers ${installation.work}/etc/answers`;
+  const restoreOf = (installation: Installation) =>
+    `sudo /opt/ekklesia/0.9.30/deploy/ekklesia-install restore --mode in-place --instance main --answers ${installation.work}/etc/answers`;
+
+  it("names the rollback as what goes on, and the restore's own command only for removing what it replaced", async () => {
+    const installation = await Installation.create();
+    await rollingBack(installation);
+    await record(installation, "in-progress", ["upgrade-rollback=2026-12-14T18:00:00Z"]);
+    const outcome = await installation.run(
+      [
+        SETUP,
+        "in_place_next_command; echo; in_place_next_command --put-back; echo; in_place_next_command --remove-replaced; echo",
+        "in_place_go_on_words; echo; restore_mode=in-place; restore_start_over; echo; in_place_status_words; echo",
+      ].join("\n"),
+    );
+    expect(outcome.code, outcome.output).toBe(0);
+    expect(outcome.output.trim().split("\n")).toEqual([
+      rollbackOf(installation),
+      rollbackOf(installation),
+      `${restoreOf(installation)} --remove-replaced`,
+      `Run the rollback again to go on: ${rollbackOf(installation)}.`,
+      "The rollback cannot go on with it: investigate. What the upgrade left is kept aside, and ekklesia-install status says where the rollback stands.",
+      `of run ${RUN}, the restore point of the upgrade being rolled back (in-progress): to finish the rollback: ${rollbackOf(installation)}`,
+    ]);
+    // An in-place restore of another upgrade's, or none, is described as any.
+    await record(installation, "in-progress", ["upgrade-rollback=2026-12-01T00:00:00Z"]);
+    const other = await installation.run([SETUP, "in_place_status_words"].join("\n"));
+    expect(other.output).toContain(`of run ${RUN}, begun 2026-12-14T19:00:00Z and not finished`);
+  });
+
+  it("never continues a stopped one, nor offers to put back what the upgrade left", async () => {
+    const installation = await Installation.create();
+    await rollingBack(installation);
+    await record(installation, "stopped", [
+      "upgrade-rollback=2026-12-14T18:00:00Z",
+      "reason=checkpoint 7 differs",
+    ]);
+    const words = await installation.run([SETUP, "in_place_status_words"].join("\n"));
+    expect(words.output).toBe(
+      `of run ${RUN}, the restore point of the upgrade being rolled back, STOPPED: its audit history does not agree with the anchors (checkpoint 7 differs). It stays isolated and never starts outside isolation (ADR 0102 §15): investigate. What the upgrade left is kept aside, and is not put back by the installer`,
+    );
+    const check = await installation.run(
+      [SETUP, "rolling_back=1; restore_mode=in-place; in_place_target_check"].join("\n"),
+    );
+    expect(check.code).toBe(1);
+    expect(check.output).toContain(
+      `instance main's rollback restored its restore point, run ${RUN}, in place, and that restore STOPPED: its audit history does not agree with the anchors (checkpoint 7 differs). A stopped restore is never continued, and stays isolated (ADR 0102 §15): investigate. What the upgrade left is kept aside, and the installer does not put it back. Nothing was changed.`,
+    );
+    // The restore's own command is refused while the rollback is under way.
+    const own = await installation.run(
+      [SETUP, "restore_mode=in-place; in_place_action=put-back; in_place_target_check"].join("\n"),
+    );
+    expect(own.code).toBe(1);
+    expect(own.output).toContain(
+      `is being rolled back, and nothing else starts or changes it until the rollback ends: this command was refused, and nothing was changed. Run the rollback again to finish it: ${rollbackOf(installation)}.`,
+    );
+  });
+
+  it("is begun without asking again, its record naming the upgrade it rolls back", async () => {
+    for (const rolling of [0, 1]) {
+      const installation = await Installation.create();
+      await rollingBack(installation);
+      const outcome = await installation.run(
+        [
+          SETUP,
+          "restore_stage_files() { :; }; in_place_prepare() { :; }; in_place_room_check() { call ROOM-CHECK; }",
+          'in_place_confirm() { call CONFIRM; }; run_step() { call "STEP $1"; }',
+          `restore_chosen=([run]=${RUN}); restore_mode=in-place; rolling_back=${rolling}; in_place_now`,
+        ].join("\n"),
+      );
+      expect(outcome.code, outcome.output).toBe(0);
+      const calls = await installation.lines("calls");
+      expect(calls.slice(0, 2), String(rolling)).toEqual(
+        rolling ? ["ROOM-CHECK", "STEP compose"] : ["ROOM-CHECK", "CONFIRM"],
+      );
+      const kept = await installation.lines("state/in-place/record");
+      expect(kept.includes("upgrade-rollback=2026-12-14T18:00:00Z"), String(rolling)).toBe(
+        rolling === 1,
+      );
+    }
+  });
+
+  it("puts the restore point's modules record back for a rollback, and otherwise restores only a run made with the installation's", async () => {
+    for (const rolling of [0, 1]) {
+      const installation = await Installation.create();
+      await mkdir(path.join(installation.work, "staged"), { recursive: true });
+      await writeFile(path.join(installation.work, "staged/modules"), "signage 0.3.0\n");
+      await writeFile(path.join(installation.work, "etc/modules"), "signage 0.4.0\n");
+      const outcome = await installation.run(
+        [
+          SETUP,
+          `restore_chosen=([run]=${RUN}); rolling_back=${rolling}; in_place_modules_check "$WORK/staged"`,
+        ].join("\n"),
+      );
+      expect(outcome.code, outcome.output).toBe(rolling ? 0 : 1);
+      expect(await installation.read("etc/modules")).toBe(
+        rolling ? "signage 0.3.0\n" : "signage 0.4.0\n",
+      );
+      if (!rolling) {
+        expect(outcome.output).toContain(
+          `run ${RUN}'s modules record is not instance main's now (${installation.work}/etc/modules).`,
+        );
+      }
+    }
   });
 });

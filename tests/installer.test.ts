@@ -412,8 +412,8 @@ describe("the installer refuses before it needs root", () => {
   it("says a later slice's command is not in this release", async () => {
     // `fence` and `maintenance keys` are S12-3's (tests/installer-fence.test.ts,
     // tests/installer-backup-keys.test.ts); `keys` alone is no command. `upgrade` is S9-1's and
-    // S9-2's (tests/installer-upgrade.test.ts), below.
-    for (const command of ["rollback", "rotate"]) {
+    // S9-2's, and `rollback` S9-3's (tests/installer-upgrade.test.ts), below.
+    for (const command of ["rotate"]) {
       const result = await run([command]);
       expect(result.code, command).toBe(64);
       expect(result.output).toContain(`'${command}' is not in this release of the installer`);
@@ -424,6 +424,30 @@ describe("the installer refuses before it needs root", () => {
       "ekklesia-install maintenance keys [--answers FILE] [--instance NAME]",
     );
     expect(keys.output).not.toContain("is not in this release");
+  });
+
+  it("rolls an upgrade back, with its answers, instance and confirmation, and nothing else", async () => {
+    for (const args of [
+      ["rollback", "--answers", "/nonexistent"],
+      ["rollback", "--answers", "/nonexistent", "--instance", "main", "--confirm", "main"],
+    ]) {
+      const result = await run(args);
+      expect(result.code, args.join(" ")).toBe(1);
+      expect(result.output, args.join(" ")).toContain("the answers file cannot be read.");
+      expect(result.output).not.toContain("is not in this release of the installer");
+    }
+    for (const args of [
+      ["rollback", "--plan"],
+      ["rollback", "--to", "0.3.0"],
+      ["rollback", "--confirm"],
+      ["rollback", "--put-back"],
+    ]) {
+      const refused = await run(args);
+      expect(refused.code, args.join(" ")).toBe(64);
+      expect(refused.output, args.join(" ")).toContain(
+        "ekklesia-install rollback [--answers FILE] [--instance NAME] [--confirm NAME]",
+      );
+    }
   });
 
   it("plans an upgrade, and upgrades, and takes a confirmation only for the upgrade itself", async () => {
