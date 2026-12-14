@@ -231,14 +231,15 @@ destination, an encrypted share ([The backup destination](#the-backup-destinatio
 service and its repositories there ([The backup service](#the-backup-service)), makes a backup
 on demand ([The backup job](#the-backup-job)), runs one every night
 ([The nightly backup](#the-nightly-backup)), and checks each week that the newest restores
-([The weekly restore check](#the-weekly-restore-check)). A restore so far shows its plan alone,
-reading the share without the backup service ([Planning a restore](#planning-a-restore)); the rest
-comes with later slices, and its other commands (`upgrade`, `rollback`, and so on) say so.
+([The weekly restore check](#the-weekly-restore-check)). An upgrade so far shows its plan alone
+([Upgrading with the installer](#upgrading-with-the-installer)); the upgrade itself comes with a later
+slice, and so do its other commands (`rollback`, and so on), which say so.
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
 printf '%s' "$PASSWORD" | sudo deploy/ekklesia-install install --answers answers.env  # unattended
 sudo deploy/ekklesia-install status --instance main
+sudo deploy/ekklesia-install upgrade --plan --instance main   # what an upgrade would do; changes nothing
 sudo deploy/ekklesia-install configure --instance main --password-breach-check off
 sudo deploy/ekklesia-install confirm storage-encryption --instance main --location data \
   --by "A. Operator" --how "Encryption at rest shown on in the hypervisor's console"
@@ -512,6 +513,8 @@ use, with
   compose/                    the copy of compose.yaml and postgres/pg_hba.conf
   compose.env  resources.yaml Compose's settings, and the limits and labels
   composition                 the commit it is a development build of
+  answers  installed-with     the last finished install run's answers, and its installer, root, 600
+                              (Upgrading with the installer)
   storage-encryption.verifications   recorded independent verifications, root, 600, when any
 <STATE_ROOT>/<instance>/      root, 700
   .ekklesia-installation
@@ -1632,8 +1635,9 @@ or a commit that is not the base's only child on `main`. Nothing is made.
 
 **A re-run verifies the release again,** with the kept verifier, so GitHub must be reachable. The composition
 recorded in `<ETC_ROOT>/<instance>/composition` (the version, commit, manifest digest and release
-repository) must match. A different release is an upgrade, which this release of the installer
-refuses. So is changing an installation's kind.
+repository) must match. A different release is an upgrade, which an install run refuses
+([Upgrading with the installer](#upgrading-with-the-installer)). Changing an installation's kind is
+refused too.
 
 **The release repository is part of the composition.** A re-run without `RELEASE_REPOSITORY` keeps
 the recorded one. A different one is refused before anything is contacted: an ordinary run never
@@ -1644,6 +1648,67 @@ A release installed before the installer required release authorizations (Core u
 never acquired again by it: only a release from 0.2.11 on carries one.
 
 The image is built with the release's version and commit. Doctor reports `Release <version>`.
+
+#### Upgrading with the installer
+
+ADR 0102 §5. `upgrade --plan` says what upgrading the installation would do, and changes nothing of
+it. This release of the installer plans an upgrade only: the upgrade itself, its restore point and
+its rollback come with later slices.
+
+```sh
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main             # the newest release
+sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main --to 0.3.1  # that release
+```
+
+**Run it with the installed release's own installer,** the checkout it was installed from. That
+installer's kept verifier and trust state check the release it would go to before any of that
+release's code is on the host, as an install verifies one (ADR 0108 §18). Any other installer, or
+that checkout with uncommitted changes, is refused by its commit alone, before anything runs Docker
+or is contacted, and told which one to run: every finished install run records its installer, in
+`<ETC_ROOT>/<instance>/installed-with`. The plan verifies with a copy of the kept verifier and trust
+state, removed when it ends, so whatever the verifier renews while it checks the release changes
+nothing the installation keeps. An installation that keeps none is refused: an upgrade never starts
+fresh ones.
+
+**Its answers are the ones the installation was last installed with.** Every install run that goes
+through its steps keeps the answers it was given (in its answers file, or typed at a terminal) in
+`<ETC_ROOT>/<instance>/answers`, root's, mode `600`, beside the instance's name and roots. It leaves
+out the answers that hold for one run: `CONFIRM_MIGRATIONS`, `PRERELEASE`, `RELEASE`, a restore's,
+and the credential files a first run reads once (`BACKUP_SHARE_CREDENTIALS`, `TUNNEL_TOKEN_FILE`). A
+default is never kept, so the new release's defaults apply. No answer is a secret. An answers file
+given with `--answers` goes over them: each answer in it takes the saved one's place, so give only
+what changes, with `INSTANCE`, `ETC_ROOT` and `STATE_ROOT` if they are not the defaults. An
+installation without saved answers (installed before they were kept) needs its whole answers file,
+or one more install run, which keeps them.
+
+**The target** is the release `--to` names, or else the newest release the installation's release
+repository has a tag for. A prerelease counts only with `PRERELEASE=yes`, given in an answers file
+for this run. When the newest does not verify, the plan says why and stops: an older release is never
+taken in its place, and `--to` names another. An upgrade never goes to an older release, and never
+changes the installation's kind or its release repository. `RELEASE` in an answers file may name
+only the release installed, or the one `--to` names.
+
+**What it checks, and says.** Before anything else, the plan runs the installed release's Doctor,
+which must pass with the audit's and the event log's protections (`audit.capture` and `events.log`)
+among its required checks: an upgrade's migrations replace protections, and with them the evidence
+of what they were. It also needs the install finished (every step but publishing) and backups set
+up, since the upgrade starts from a restore point. Then it verifies the target exactly as an install
+verifies a release, clones its tag at the verified commit into a directory it removes when it ends,
+and checks the clone's files state that version. The plan says, in plain words:
+- the release installed and the one it would go to, verified, and which answers it would use;
+- each thing the upgrade needs, ✓ or ✗, and for each ✗ what to do;
+- what the upgrade does, in order: the new release checked out into
+  `<STATE_ROOT>/<instance>/releases/<version>`, its image built beside the running one and checked
+  with every installed module and the database's migration plan, all while the installation runs;
+  then the Dashboard and its API stopped and a restore point taken, from when the Dashboard is
+  unavailable and displays show their offline state; then the new release started, its migrations
+  applied once you confirm them, and Doctor run;
+- what a failure means: the upgrade stops and says what to run next. Until the new release first
+  changes the database, a rollback only starts the old release again; after that, it restores the
+  restore point, losing what changed since, and only when you choose it at a terminal.
+
+It exits 0 when the upgrade could go ahead, or when there is nothing to upgrade to, and 1 when
+something blocks it or the target is refused.
 
 #### Development builds
 

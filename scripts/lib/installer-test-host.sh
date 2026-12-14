@@ -72,12 +72,13 @@ case "$command" in
 tree)
   directory="$1"
   # Each run inspects storage, and compares a proxy on another machine's attended check with the
-  # configuration (ADR 0114 §3): when it did is not a change.
+  # configuration (ADR 0114 §3): when it did is not a change. Nor is what an install run was given, and
+  # which installer it was, kept for an upgrade (S9-1): a run with other answers keeps those.
   inspected=(storage-encryption.inspection report/installation-report.json installation.json routing/source-assessment)
   find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -printf '%y %m %u:%g %P\n' | sort
   find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -type f \
     ! -path "$directory/${inspected[0]}" ! -path "$directory/${inspected[1]}" ! -path "$directory/${inspected[2]}" \
-    ! -path "$directory/${inspected[3]}" -print0 |
+    ! -path "$directory/${inspected[3]}" ! -path "$directory/answers" ! -path "$directory/installed-with" -print0 |
     sort -z | xargs -0 -r sha256sum
   if [[ -f "$directory/${inspected[0]}" ]]; then
     printf '%s  %s, after its time\n' "$(tail -n +2 -- "$directory/${inspected[0]}" | sha256sum | cut -d ' ' -f 1)" "${inspected[0]}"

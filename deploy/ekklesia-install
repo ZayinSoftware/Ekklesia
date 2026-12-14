@@ -165,6 +165,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install maintenance anchors [--answers FILE] [--instance NAME]
        ekklesia-install maintenance keys [--answers FILE] [--instance NAME]
        ekklesia-install restore --answers FILE --mode proof|takeover|in-place [--run RUN] [--plan]
+       ekklesia-install upgrade --plan [--answers FILE] [--instance NAME] [--to VERSION]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --confirm NAME
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --finish --confirm NAME
@@ -285,6 +286,9 @@ marker_get() {
 # --- Answers -------------------------------------------------------------------------------------
 
 declare -A answers=()
+# The answers the operator gave this run, in its answers file or typed at a terminal: what an install
+# run keeps for the next upgrade (write_saved_answers).
+declare -A given_answers=()
 
 limit_key() { # limit_key <service> <cpus|memory>
   local service="${1^^}"
@@ -315,18 +319,23 @@ answer_known() {
 
 # An answers file holds KEY=value lines, comments and blank lines. It is read, never sourced or
 # evaluated, and every value must match its question's pattern, so no answer can be a secret.
+# load_answers <file> [array]: into the answers, as the operator's own, or into the associative array
+# named (an installation's saved answers, which an upgrade reads beside the ones it is given).
 load_answers() {
-  local file="$1" line key number=0
-  [[ -f "$file" && -r "$file" ]] || die "the answers file cannot be read."
+  local file="$1" line key number=0 named="answers file"
+  local -n loaded="${2:-answers}"
+  [[ -z "${2-}" ]] || named="$file"
+  [[ -f "$file" && -r "$file" ]] || die "the ${named} cannot be read."
   while IFS= read -r line || [[ -n "$line" ]]; do
     number=$((number + 1))
     line="${line%$'\r'}"
     [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
-    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || die "answers file line ${number}: expected NAME=value."
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || die "${named} line ${number}: expected NAME=value."
     key="${BASH_REMATCH[1]}"
-    answer_known "$key" || die "answers file line ${number}: ${key} is not a question this installer asks."
-    [[ -z "${answers[$key]+set}" ]] || die "answers file line ${number}: ${key} is given twice."
-    answers["$key"]="${BASH_REMATCH[2]}"
+    answer_known "$key" || die "${named} line ${number}: ${key} is not a question this installer asks."
+    [[ -z "${loaded[$key]+set}" ]] || die "${named} line ${number}: ${key} is given twice."
+    loaded["$key"]="${BASH_REMATCH[2]}"
+    [[ -n "${2-}" ]] || given_answers["$key"]=1
   done <"$file"
 }
 
@@ -601,6 +610,7 @@ answer() {
     value="$default"
   elif [[ -t "$operator_input" ]]; then
     read -r -u "$operator_input" -p "${question}: " value
+    given_answers["$key"]=1
   else
     die "${key} is required: give it in the answers file, or run the installer on a terminal."
   fi
@@ -643,7 +653,11 @@ resolve_install_answers() {
     answer "$(limit_key "$service" cpus)" "" "$cpus"
     answer "$(limit_key "$service" memory)" "" "$memory"
   done
-  # The image build's own limits (owner decision B1): they constrain the builder that runs it.
+  resolve_builder_answers
+}
+
+# The image build's own limits (owner decision B1): they constrain the builder that runs it.
+resolve_builder_answers() {
   answer BUILDER "" ekklesia-install
   answer BUILD_CPUS "" 2
   answer BUILD_MEMORY "" 4G
@@ -5405,10 +5419,11 @@ composition_file() { printf '%s/composition' "$etc_directory"; }
 
 recorded_composition() { marker_get "$(composition_file)" "$1"; }
 
-# The version the checkout's own files state (the root package.json), never a tag's name.
+# checkout_version [checkout revision]: the version a checkout's own files state (the root package.json)
+# at a commit, never a tag's name: by default, the installer's own checkout at the commit it installs.
 checkout_version() {
-  local manifest
-  manifest="$(git -c safe.directory="$checkout" -C "$checkout" show "${source_revision}:package.json" 2>/dev/null)" ||
+  local directory="${1:-$checkout}" revision="${2:-$source_revision}" manifest
+  manifest="$(git -c safe.directory="$directory" -C "$directory" show "${revision}:package.json" 2>/dev/null)" ||
     die "the checkout's package.json could not be read."
   printf '%s\n' "$manifest" | awk 'match($0, /^  "version": "[^"]+"/) && !found {
     value = substr($0, RSTART + 14, RLENGTH - 15); print value; found = 1 } END { exit !found }'
@@ -5595,16 +5610,29 @@ kept_verification_problem() {
 # downloaded from its own release when it is not kept already, and checked against its pin before
 # every use. Sets `verifier_archive` and `trust_directory`.
 release_verifier() {
-  local kept verifier_directory output ca=() mount=() file problem
+  local kept verifier_directory output ca=() mount=() file problem part
   [[ -z "$verifier_archive" ]] || return 0
   ensure_release_work
   kept="$(verification_directory)"
+  # An upgrade's target is verified only with what the installation kept, never with fresh ones.
+  ((verify_target == 0)) || [[ -e "$(verification_marker)" || -L "$(verification_marker)" ]] ||
+    die "instance ${instance} keeps no release verifier and trust state ($(verification_marker) is missing), and an upgrade verifies the release it goes to only with the ones the installation kept, never with fresh ones (ADR 0108 §18). Restore them from a backup of the installation, or run its install once more with its installer, which keeps them (deploy/README.md, \"The release verifier's trust state\"). Nothing was contacted or changed."
   if [[ "$verify_only" != 1 && ( -e "$(verification_marker)" || -L "$(verification_marker)" ) ]]; then
     problem="$(kept_verification_problem "$kept")"
     [[ -z "$problem" ]] ||
       die "this installation's kept release verifier and trust state (${kept}) ${problem}. A run never starts them again by itself: restore them from a backup of the installation, or, once you know why, remove $(verification_marker) so the next run starts them again from the pinned verifier's own trust root (deploy/README.md, \"The release verifier's trust state\"). Nothing was made or changed."
     verifier_directory="$kept/verifier"
     trust_directory="$kept/trust"
+    if ((verify_target)); then
+      # A copy of each, this run's alone and removed with it: what the verifier renews or caches while
+      # it verifies an upgrade's target never changes what the installation keeps.
+      for part in verifier trust; do
+        cp -a -- "$kept/$part" "$release_work/kept-$part" ||
+          die "this installation's kept release verifier and trust state (${kept}) could not be copied for this run; nothing was changed."
+      done
+      verifier_directory="$release_work/kept-verifier"
+      trust_directory="$release_work/kept-trust"
+    fi
   else
     verifier_directory="$(helper_directory verifier)"
     trust_directory="$(helper_directory trust)"
@@ -5619,6 +5647,9 @@ release_verifier() {
   file="$(printf '%s\n' "$output" | sed -n 's/^archive=\(gh_[0-9.]*_linux_[a-z0-9]*\.tar\.gz\)$/\1/p')"
   [[ -n "$file" && -f "$verifier_directory/$file" ]] ||
     die "the pinned release verifier could not be obtained; nothing was made."
+  # The kept verifier itself, not one fetched for this run because the installation's lacked it.
+  ((verify_target == 0)) || cmp -s -- "$kept/verifier/$file" "$verifier_directory/$file" ||
+    die "this installation's kept release verifier (${kept}/verifier) does not hold the pinned verifier, ${file}; an upgrade verifies the release it goes to only with the one the installation kept. Restore it from a backup of the installation, or run its install once more with its installer. Nothing was changed."
   verifier_archive="$verifier_directory/$file"
 }
 
@@ -5628,7 +5659,8 @@ release_verifier() {
 # the marker is written last, once both are in place.
 keep_release_verification() {
   local kept part leftover problem
-  [[ -n "$verifier_archive" ]] || return 0
+  # An upgrade's plan verifies its target with a copy of what is kept, and never keeps that copy.
+  [[ -n "$verifier_archive" ]] && ((verify_target == 0)) || return 0
   kept="$(verification_directory)"
   [[ "$verifier_archive" != "$kept/verifier/"* ]] || return 0
   [[ ! -L "$kept" ]] || die "${kept} is a symbolic link; the release verifier was not kept."
@@ -5740,7 +5772,7 @@ verify_release_on_github() {
     die "the release repository could not be read over verified HTTPS; nothing was made."
   read -r tag_commit branch_commit <<<"$refs"
   [[ "$tag_commit" != - ]] || die "the release repository has no tag ${tag}; nothing was made."
-  if ((verify_only)); then
+  if ((verify_only || verify_target)); then
     # Nothing is checked out yet: the commit verified is the tag's, and only it is checked out after.
     [[ "$tag_commit" =~ ^[0-9a-f]{40}$ ]] || die "the release repository's tag ${tag} names no commit; nothing was made."
     source_revision="$tag_commit"
@@ -5781,14 +5813,14 @@ verify_release_on_github() {
   *) die "release ${tag}'s history could not be read from GitHub over verified HTTPS; nothing was made." ;;
   esac
   release_verified="$(verified_summary "$(field_of "$verified" repository)" "$(field_of "$verified" run)")"
-  ((verify_only)) || say "$release_verified"
+  ((verify_only || verify_target)) || say "$release_verified"
 }
 
 # verified_summary <signing repository> <run>: what verify_release_on_github proved, in one sentence.
 # A function, so that whether the release is a prerelease never decides its exit status.
 verified_summary() {
   local named="tag, release branch and checkout"
-  if ((verify_only)); then named="tag and release branch"; fi
+  if ((verify_only || verify_target)); then named="tag and release branch"; fi
   printf "Release %s verified: its release authorization was signed by %s's release workflow on main (run %s), and its manifest, %s name commit %s, whose only parent, %s, is in main's history" \
     "$release_version" "$1" "$2" "$named" "$source_revision" "$release_base"
   if [[ "$release_prerelease" == true ]]; then printf '; a prerelease'; fi
@@ -5802,8 +5834,26 @@ verified_summary() {
 # directory, at the commit it verified. It reads and keeps nothing of any installation: its verifier
 # and trust state are this run's own, from the pinned verifier's embedded trust root. On any refusal
 # it leaves no directory behind and never says the release verified.
+# clone_verified_release <directory>: the tag of the release just verified (release_version), cloned
+# from GitHub over verified HTTPS into <directory>, a new one. Its files are checked out only once the
+# clone's commit is the one verified (source_revision).
+clone_verified_release() {
+  local into="$1" head
+  release_git "$release_ca_file" clone --quiet --no-checkout --single-branch --branch "v${release_version}" \
+    "${release_repository}.git" "$into" >/dev/null 2>&1 ||
+    die "release v${release_version} could not be cloned from GitHub over verified HTTPS; nothing was checked out."
+  head="$(without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$into" \
+    -C "$into" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || head=""
+  [[ "$head" == "$source_revision" ]] ||
+    die "GitHub's tag v${release_version} named another commit when it was cloned than when it was verified; nothing was checked out."
+  # Its files are written only now, by Git alone: no configuration but the clone's own, and no hook.
+  without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$into" \
+    -c core.hooksPath=/dev/null -C "$into" checkout --quiet --detach "$source_revision" >/dev/null 2>&1 ||
+    die "release v${release_version}'s commit could not be checked out; nothing was checked out."
+}
+
 command_verify_release() {
-  local parent incoming head
+  local parent incoming
   [[ -n "$verify_into" && -n "${answers[RELEASE]-}" ]] || usage
   require_root
   parent="$(dirname -- "$verify_into")"
@@ -5835,17 +5885,7 @@ command_verify_release() {
   incoming="$(mktemp -d "${parent}/.$(basename -- "$verify_into").verifying.XXXXXXXX")" ||
     die "a directory could not be made in ${parent}; nothing was checked out."
   verify_incoming="$incoming"
-  release_git "$release_ca_file" clone --quiet --no-checkout --single-branch --branch "v${release_version}" \
-    "${release_repository}.git" "$incoming/checkout" >/dev/null 2>&1 ||
-    die "release v${release_version} could not be cloned from GitHub over verified HTTPS; nothing was checked out."
-  head="$(without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$incoming/checkout" \
-    -C "$incoming/checkout" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || head=""
-  [[ "$head" == "$source_revision" ]] ||
-    die "GitHub's tag v${release_version} named another commit when it was cloned than when it was verified; nothing was checked out."
-  # Its files are written only now, by Git alone: no configuration but the clone's own, and no hook.
-  without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$incoming/checkout" \
-    -c core.hooksPath=/dev/null -C "$incoming/checkout" checkout --quiet --detach "$source_revision" >/dev/null 2>&1 ||
-    die "release v${release_version}'s commit could not be checked out; nothing was checked out."
+  clone_verified_release "$incoming/checkout"
   [[ ! -e "$verify_into" && ! -L "$verify_into" ]] ||
     die "${verify_into} was made while the release was being verified; nothing was checked out."
   mv -T -- "$incoming/checkout" "$verify_into"
@@ -5872,11 +5912,11 @@ refuse_unintended_upgrade() {
     manifest-sha256) current="$release_manifest_sha256" ;;
     esac
     [[ -z "$recorded" || "$recorded" == "$current" ]] ||
-      die "this installation's composition has ${field} ${recorded}, and this run's has ${current:-none}. Changing it is an upgrade, which this release of the installer does not do: check out the recorded commit and give the recorded answers."
+      die "this installation's composition has ${field} ${recorded}, and this run's has ${current:-none}. Changing it is an upgrade, which an install run never does: ekklesia-install upgrade --plan, run with the installed release's own installer, says what one would do (deploy/README.md, \"Upgrading with the installer\"). To run this install again, check out the recorded commit and give the recorded answers."
   done
   recorded_inputs="$(step_recorded_inputs image)"
   [[ -z "$recorded_inputs" || "$recorded_inputs" == "$(inputs_image)" ]] ||
-    die "this installation was built from another composition than this run's, and its record of which is gone. Upgrading is not in this release of the installer."
+    die "this installation was built from another composition than this run's, and its record of which is gone. An install run never upgrades an installation."
 }
 
 write_composition() {
@@ -6150,6 +6190,9 @@ verifier_ca_file=""
 # 1 for `verify-release`, which reads and keeps nothing of an installation; the directory it checks a
 # verified release out into, the one it clones into first, and what it says once it verified.
 verify_only=0
+# An upgrade's target (S9): verified like verify-release, from its tag, but with the installation's
+# kept verifier and trust state.
+verify_target=0
 verify_into=""
 verify_incoming=""
 release_verified=""
@@ -15132,6 +15175,7 @@ command_install() {
   done
   current_step=""
   restore_taken_over
+  write_saved_answers
   if ((first_install)) && [[ ! -f "$state_directory/history" ]]; then
     printf 'install %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$state_directory/history" 600 root:root
   fi
@@ -15718,6 +15762,346 @@ refuse_confirmation() {
   die "$1; nothing was recorded."
 }
 
+# --- Upgrade (ADR 0102 §5, slice S9-1) -----------------------------------------------------------
+# An upgrade moves an installation from its recorded release to a newer one. It is run by the
+# installer of the release installed, never the target's: that installer's kept verifier checks the
+# target before any of the target's code runs (ADR 0108 §18). This slice plans one (`upgrade --plan`):
+# it checks that the installation can be upgraded, the installed release's Doctor first; finds the
+# target, the newest release or the one --to names; verifies it; clones its tag where nothing runs it,
+# removed when the run ends; and says, in plain words, what the upgrade will do. It changes nothing of
+# the installation. The upgrade itself is a later slice's.
+#
+# Every finished install run keeps what it was given, for the upgrade: <ETC_ROOT>/<instance>/answers
+# (an answers file, root's and mode 600, without the answers that hold for one run), and the installer
+# that ran it, <ETC_ROOT>/<instance>/installed-with.
+
+saved_answers_file() { printf '%s/answers' "$etc_directory"; }
+installed_with_file() { printf '%s/installed-with' "$etc_directory"; }
+
+# Answers that hold for one run, never kept: a confirmation, a consent to a prerelease, the release
+# (the composition records it, and an upgrade names its own target), a restore's, and the credential
+# files a first run reads once (the share account's, the tunnel's token).
+readonly ONE_RUN_ANSWERS=" CONFIRM_MIGRATIONS PRERELEASE RELEASE RESTORE_SHARE RESTORE_SHARE_CREDENTIALS RESTORE_COMPUTER BACKUP_SHARE_CREDENTIALS ${TUNNEL_TOKEN_ANSWER} "
+
+# write_saved_answers: once an install run has gone through its steps, the answers it was given, beside
+# the instance's name and roots, without the one-run answers; and the installer that ran it.
+write_saved_answers() {
+  local key content
+  content="# The answers instance ${instance} was last installed with, kept by its install run for an upgrade.
+# To change one for an upgrade, give it alone in a file with upgrade --answers. No answer is a secret.
+INSTANCE=${instance}
+ETC_ROOT=${etc_root}
+STATE_ROOT=${state_root}"
+  for key in $(printf '%s\n' "${!given_answers[@]}" | sort); do
+    case "$key" in INSTANCE | ETC_ROOT | STATE_ROOT) continue ;; esac
+    [[ "$ONE_RUN_ANSWERS" != *" ${key} "* && -n "${answers[$key]+set}" ]] || continue
+    content+=$'\n'"${key}=${answers[$key]}"
+  done
+  printf '%s\n' "$content" | write_file "$(saved_answers_file)" 600 root:root
+  printf 'installer=%s\n' "${self_directory}/ekklesia-install" | write_file "$(installed_with_file)" 600 root:root
+}
+
+# version_order <a> <b>: -1, 0 or 1, as release version <a> comes before, with or after <b> (Semantic
+# Versioning 2.0.0 §11): major, minor and patch numerically; a prerelease before its release; two
+# prereleases identifier by identifier, numeric ones numerically and before any other, the others in
+# ASCII order; with every identifier equal, the one with fewer first. Both are valid RELEASE answers.
+version_order() {
+  local a="$1" b="$2" a_pre="" b_pre="" i p q
+  local -a x y
+  [[ "$a" != *-* ]] || a_pre="${a#*-}"
+  [[ "$b" != *-* ]] || b_pre="${b#*-}"
+  IFS=. read -r -a x <<<"${a%%-*}"
+  IFS=. read -r -a y <<<"${b%%-*}"
+  for i in 0 1 2; do
+    if ((10#${x[i]} != 10#${y[i]})); then
+      if ((10#${x[i]} > 10#${y[i]})); then echo 1; else echo -1; fi
+      return 0
+    fi
+  done
+  if [[ -z "$a_pre" || -z "$b_pre" ]]; then
+    if [[ "$a_pre" == "$b_pre" ]]; then echo 0; elif [[ -z "$a_pre" ]]; then echo 1; else echo -1; fi
+    return 0
+  fi
+  IFS=. read -r -a x <<<"$a_pre"
+  IFS=. read -r -a y <<<"$b_pre"
+  for ((i = 0; i < ${#x[@]} || i < ${#y[@]}; i++)); do
+    if ((i >= ${#x[@]})); then
+      echo -1
+      return 0
+    fi
+    if ((i >= ${#y[@]})); then
+      echo 1
+      return 0
+    fi
+    p="${x[i]}" q="${y[i]}"
+    if [[ "$p" =~ ^[0-9]+$ && "$q" =~ ^[0-9]+$ ]]; then
+      # Compared as numbers of any length: without leading zeros, the longer is the larger.
+      p="${p#"${p%%[!0]*}"}" q="${q#"${q%%[!0]*}"}"
+      [[ "$p" != "$q" ]] || continue
+      if ((${#p} != ${#q})); then
+        if ((${#p} > ${#q})); then echo 1; else echo -1; fi
+      elif [[ "$p" > "$q" ]]; then echo 1; else echo -1; fi
+      return 0
+    fi
+    [[ "$p" != "$q" ]] || continue
+    if [[ "$p" =~ ^[0-9]+$ ]]; then
+      echo -1
+    elif [[ "$q" =~ ^[0-9]+$ ]]; then
+      echo 1
+    elif [[ "$p" > "$q" ]]; then echo 1; else echo -1; fi
+    return 0
+  done
+  echo 0
+}
+
+# release_versions: every release version the release repository has a tag for (v<version>), one per
+# line, as its Git lists them over verified HTTPS. Fails when they cannot be listed.
+release_versions() {
+  local refs version
+  refs="$(release_git "$release_ca_file" ls-remote --tags --refs "${release_repository}.git" 'refs/tags/v*')" || return 1
+  while IFS= read -r version; do
+    if [[ -n "$version" ]] && valid_answer RELEASE "$version" >/dev/null; then printf '%s\n' "$version"; fi
+  done < <(printf '%s\n' "$refs" | awk -F'\t' 'index($2, "refs/tags/v") == 1 { print substr($2, 12) }')
+}
+
+# newest_release <installed>: the newest release version tagged after <installed>, a prerelease's only
+# with PRERELEASE=yes; nothing when there is none. A refusal of the one found is the upgrade's to say:
+# an older one is never taken in its place.
+newest_release() {
+  local versions version newest=""
+  versions="$(release_versions)" ||
+    die "the release repository's tags could not be read over verified HTTPS; nothing was changed."
+  while IFS= read -r version; do
+    [[ -n "$version" ]] || continue
+    [[ "$version" != *-* || "${answers[PRERELEASE]}" == yes ]] || continue
+    [[ "$(version_order "$version" "$1")" == 1 ]] || continue
+    if [[ -z "$newest" || "$(version_order "$version" "$newest")" == 1 ]]; then newest="$version"; fi
+  done <<<"$versions"
+  printf '%s' "$newest"
+}
+
+# load_saved_answers: the installation's saved answers, beneath those this run was given (--answers): a
+# given answer takes the saved one's place. Their instance and roots must be this run's.
+load_saved_answers() {
+  local file key
+  local -A saved=()
+  file="$(saved_answers_file)"
+  if [[ ! -f "$file" ]]; then
+    [[ -n "$upgrade_answers_file" ]] ||
+      die "instance ${instance} has no saved answers: its last install run was made by an installer from before they were kept, or did not finish. Give your answers file with --answers, or run its install once more, which keeps them. Nothing was changed."
+    upgrade_answers_words="the answers file given (--answers); instance ${instance} has none saved"
+    return 0
+  fi
+  load_answers "$file" saved
+  [[ "${saved[INSTANCE]-}" == "$instance" && "${saved[ETC_ROOT]-}" == "$etc_root" && "${saved[STATE_ROOT]-}" == "$state_root" ]] ||
+    die "${file} does not name instance ${instance} under ${etc_root} and ${state_root}, where it is kept: its answers are not this installation's. Give your answers file with --answers; nothing was changed."
+  for key in "${!saved[@]}"; do
+    [[ -n "${answers[$key]+set}" ]] || answers["$key"]="${saved[$key]}"
+  done
+  upgrade_answers_words="the ones instance ${instance} was last installed with (${file})"
+  [[ -z "$upgrade_answers_file" ]] || upgrade_answers_words+=", with those in ${upgrade_answers_file} in their place"
+}
+
+# upgrade_release_answers: where releases come from, as recorded (an answer may only repeat it); the CA
+# file; the consent to a prerelease, this run's alone; and RELEASE, which may only name the installed
+# release or --to's.
+upgrade_release_answers() {
+  release_repository="$(recorded_composition repository)"
+  [[ -n "$release_repository" ]] || die "instance ${instance} records no release repository; nothing was contacted or changed."
+  if [[ -n "${answers[RELEASE_REPOSITORY]+set}" ]]; then
+    answer RELEASE_REPOSITORY ""
+    [[ "${answers[RELEASE_REPOSITORY]}" == "$release_repository" ]] ||
+      die "this installation's releases come from ${release_repository}, and RELEASE_REPOSITORY names another repository. An upgrade never changes an installation's trusted release source; nothing was contacted or changed."
+  fi
+  release_ca_file=""
+  if [[ -n "${answers[RELEASE_CA_FILE]+set}" ]]; then
+    answer RELEASE_CA_FILE ""
+    release_ca_file="${answers[RELEASE_CA_FILE]}"
+    [[ -f "$release_ca_file" && -r "$release_ca_file" ]] || die "RELEASE_CA_FILE cannot be read."
+  fi
+  answer PRERELEASE "" no
+  if [[ -n "${answers[RELEASE]+set}" ]]; then
+    answer RELEASE ""
+    [[ "${answers[RELEASE]}" == "$installed_version" || "${answers[RELEASE]}" == "$upgrade_to" ]] ||
+      die "RELEASE in the answers names release ${answers[RELEASE]}, which is neither the one installed (${installed_version}) nor the one --to names: an upgrade goes to the newest release, or to the one --to names. Nothing was contacted or changed."
+  fi
+}
+
+# refuse_other_installer: an upgrade is run by the installer of the release installed (the commit the
+# composition records), whose verifier checks the target. Any other is refused, naming that one.
+# installer_revision: the commit of this installer's checkout, read with Git alone, which must be
+# exactly that commit: no uncommitted change.
+installer_revision() {
+  local revision
+  revision="$(git -c safe.directory="$checkout" -C "$checkout" rev-parse HEAD 2>/dev/null)" &&
+    [[ "$revision" =~ ^[0-9a-f]{40}$ ]] ||
+    die "an upgrade is run by the installed release's own installer, from its Git checkout, and this installer's checkout has no commit. Nothing was contacted or changed."
+  [[ -z "$(git -c safe.directory="$checkout" -C "$checkout" status --porcelain 2>/dev/null)" ]] ||
+    die "this installer's checkout has uncommitted changes, so it is not exactly the installed release's installer. Nothing was contacted or changed."
+  printf '%s' "$revision"
+}
+
+refuse_other_installer() {
+  local where
+  [[ "$source_revision" != "$installed_revision" ]] || return 0
+  where="$(marker_get "$(installed_with_file)" installer)"
+  if [[ -n "$where" ]]; then
+    where="Run it with that installer: sudo ${where} upgrade --plan --instance ${instance}"
+  else
+    where="Run it with the installer of a checkout of that commit (verify-release, run from main, makes one: deploy/README.md, \"Before a first install\")"
+  fi
+  die "this installer is commit ${source_revision}, and instance ${instance} is release ${installed_version} (commit ${installed_revision}). An upgrade is run by the installed release's own installer, whose verifier checks the release it goes to before any of that release's code runs (ADR 0108 §18). ${where}. Nothing was contacted or changed."
+}
+
+# upgrade_readiness: what an upgrade needs of the installation, each in plain words, as ready or blocked
+# (with what to do): its install finished, backups for its restore point, and the installed release's
+# Doctor passing, the audit's and the event log's protections included.
+upgrade_readiness() {
+  local step pending="" output status=0 failures
+  upgrade_ready=() upgrade_blocked=()
+  for step in "${STEPS[@]}"; do
+    # Publishing waits for a closed tunnel to open again, which an upgrade does not need.
+    [[ "$step" == publish || -n "$(step_recorded_inputs "$step" 2>/dev/null || true)" ]] || pending+=" ${step}"
+  done
+  if [[ -z "$pending" ]]; then
+    upgrade_ready+=("Its install is finished.")
+  else
+    upgrade_blocked+=("Its install is not finished:${pending} still to do. Run its install again with its installer (the owner's password, and the backups' recovery keys, are given at a terminal).")
+  fi
+  if backup_configured; then
+    upgrade_ready+=("Its backups are set up: the upgrade starts from a restore point, a backup of everything, checked.")
+  else
+    upgrade_blocked+=("Its backups are not set up (BACKUP_SHARE=later), and an upgrade starts from a restore point, a backup of everything: set up the backup share first (deploy/README.md, \"The backup destination\").")
+  fi
+  add_ingress_overlay
+  add_backup_overlay
+  output="$(compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js \
+    --require "${DOCTOR_GATE},audit.capture,events.log" 2>&1)" || status=$?
+  if ((status == 0)); then
+    upgrade_ready+=("The installed release's Doctor passes, the audit's and the event log's protections included.")
+    return 0
+  fi
+  # Each failed check's summary and details, and the requirement's lines.
+  failures="$(printf '%s\n' "$output" | awk '
+    /^  [^ ]/ { show = ($0 ~ /^  ✗ /) } /^[^ ]/ { show = 0 }
+    show || /^(Result:|Required check)/ { print "    " $0 }')"
+  upgrade_blocked+=("The installed release's Doctor does not pass. An upgrade starts only from an installation whose checks pass, the audit's and the event log's protections included: its migrations replace protections, and with them the evidence of what they were. Follow Doctor's remediation first (ekklesia-install status shows its result):"$'\n'"${failures:-    (Doctor gave no result)}")
+}
+
+# upgrade_plan_report <how>: the plan, in plain words.
+upgrade_plan_report() {
+  local line
+  say ""
+  say "Upgrade plan for instance ${instance} (installation ${install_id})"
+  say ""
+  say "  Installed:   release ${installed_version} (commit ${installed_revision})"
+  say "  Upgrade to:  release ${release_version} (commit ${source_revision}), ${1}"
+  say "  Verified:    ${release_verified}"
+  say "  Answers:     ${upgrade_answers_words}"
+  say ""
+  say "Before it changes anything, the upgrade needs:"
+  for line in "${upgrade_ready[@]}"; do say "  ✓ ${line}"; done
+  for line in "${upgrade_blocked[@]}"; do say "  ✗ ${line}"; done
+  say ""
+  say "What the upgrade does, in order:"
+  say "  1. It checks release ${release_version}'s tag out into ${state_directory}/releases/${release_version},"
+  say "     builds its image beside the one running, and checks every installed module and the"
+  say "     database's migration plan with it. Everything keeps running."
+  say "  2. It stops the Dashboard and its API, and takes a restore point: a backup of everything,"
+  say "     checked. From here until step 3 ends, the Dashboard is unavailable, and displays show"
+  say "     their offline state."
+  say "  3. It starts release ${release_version}, applies its database migrations once you confirm"
+  say "     them, and checks the installation with Doctor."
+  say "If a step fails, the upgrade stops, and says what to run next: the upgrade again, to go on, or"
+  say "a rollback, to return to release ${installed_version}. Until release ${release_version} first changes"
+  say "the database, a rollback only starts release ${installed_version} again. After that, it restores"
+  say "the restore point, losing every change made since it was taken: you choose it, at a terminal,"
+  say "and it never happens by itself."
+  say ""
+  if ((${#upgrade_blocked[@]} > 0)); then
+    say "Not ready to upgrade: do what is marked ✗ above first, then plan again."
+  else
+    say "Ready to upgrade."
+  fi
+  say "This release of the installer plans an upgrade only; the upgrade itself comes with a later one"
+  say "(ADR 0102 §5). Nothing of the installation was changed."
+}
+
+command_upgrade() {
+  local installed_kind how version
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}; there is nothing to upgrade."
+  refuse_fenced_instance
+  [[ ! -f "$(restore_record_file)" || "$(recorded_restore result)" == taken-over ]] ||
+    die "instance ${instance} is a restore of run $(recorded_restore run) that has not been taken over: only a live installation is upgraded. ekklesia-install status says what is left to do; nothing was changed."
+  installed_kind="$(recorded_composition kind)"
+  [[ -n "$installed_kind" ]] ||
+    die "instance ${instance} records no composition yet: its install has not got as far as its image. Finish it with its install first; nothing was changed."
+  [[ "$installed_kind" == release ]] ||
+    die "instance ${instance} is a development installation: upgrading one, to a newer commit of its repository, comes with a later slice of ADR 0102 §5. Nothing was changed."
+  composition_kind=release
+  installed_version="$(recorded_composition version)"
+  installed_revision="$(recorded_composition revision)"
+  [[ "$installed_revision" =~ ^[0-9a-f]{40}$ ]] && valid_answer RELEASE "$installed_version" >/dev/null ||
+    die "instance ${instance}'s composition record ($(composition_file)) names no release version and commit; nothing was contacted or changed."
+  load_saved_answers
+  if [[ -n "$upgrade_to" ]]; then
+    case "$(version_order "$upgrade_to" "$installed_version")" in
+    0)
+      say "Release ${installed_version} is installed already: there is nothing to upgrade. Nothing was contacted or changed."
+      return 0
+      ;;
+    -1) die "release ${upgrade_to} is older than release ${installed_version}, the one installed: an upgrade never goes to an older release. Nothing was contacted or changed." ;;
+    esac
+  fi
+  upgrade_release_answers
+  # This installer's checkout, by its commit alone, before anything runs Docker or contacts anything:
+  # only the installed release's own installer goes on.
+  source_revision="$(installer_revision)" || exit 1
+  refuse_other_installer
+  # Preflight judges the installation's own builder, the one the target's image is built in.
+  resolve_builder_answers
+  preflight
+  [[ "$source_revision" == "$installed_revision" ]] ||
+    die "this installer's checkout changed while it ran; nothing was changed."
+  # Step 1: the target, found and verified by the installed release's own verifier.
+  if [[ -n "$upgrade_to" ]]; then
+    release_version="$upgrade_to"
+    how="as --to names"
+  else
+    release_version="$(newest_release "$installed_version")"
+    if [[ -z "$release_version" ]]; then
+      say "Release ${installed_version}, the one installed, is the newest release in ${release_repository}$([[ "${answers[PRERELEASE]}" == yes ]] || printf ' (a prerelease counts only with PRERELEASE=yes)'): there is nothing to upgrade to. Nothing was changed."
+      return 0
+    fi
+    how="the newest release"
+  fi
+  upgrade_readiness
+  verify_target=1
+  source_revision=""
+  verify_release_on_github
+  ensure_release_work
+  clone_verified_release "$release_work/target"
+  version="$(checkout_version "$release_work/target" "$source_revision")" ||
+    die "release ${release_version}'s files state no version; nothing was changed."
+  [[ "$version" == "$release_version" ]] ||
+    die "release ${release_version}'s files state version ${version}; nothing was changed."
+  upgrade_plan_report "$how"
+  ((${#upgrade_blocked[@]} == 0)) || exit 1
+}
+
+upgrade_to=""
+upgrade_plan=0
+upgrade_answers_file=""
+upgrade_answers_words=""
+installed_version=""
+installed_revision=""
+upgrade_ready=()
+upgrade_blocked=()
+
 # --- Main ----------------------------------------------------------------------------------------
 
 # configure --password-breach-check <value>: the one explicit way to change the breach check
@@ -15811,8 +16195,8 @@ main() {
     subject="$1"
     shift
     ;;
-  fence) ;;
-  upgrade | rollback | rotate)
+  fence | upgrade) ;;
+  rollback | rotate)
     printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
     exit 64
     ;;
@@ -15942,8 +16326,16 @@ main() {
       shift
       ;;
     --plan)
-      [[ "$command" == restore ]] || usage
-      restore_plan=1
+      case "$command" in
+      restore) restore_plan=1 ;;
+      upgrade) upgrade_plan=1 ;;
+      *) usage ;;
+      esac
+      ;;
+    --to)
+      [[ "$command" == upgrade && $# -ge 2 && -n "$2" ]] || usage
+      upgrade_to="$2"
+      shift
       ;;
     *) usage ;;
     esac
@@ -15955,6 +16347,15 @@ main() {
       printf "ekklesia-install: an in-place restore is not in this release of the installer; it comes with a later slice of ADR 0102 §15. --plan shows what one would take, and changes nothing.\n" >&2
       exit 64
     fi
+  fi
+  if [[ "$command" == upgrade ]]; then
+    if ((!upgrade_plan)); then
+      printf "ekklesia-install: upgrading is not in this release of the installer; it comes with a later slice of ADR 0102 §5. upgrade --plan says what an upgrade would do, and changes nothing.\n" >&2
+      exit 64
+    fi
+    [[ -z "$upgrade_to" ]] || valid_answer RELEASE "$upgrade_to" >/dev/null ||
+      die "--to must name a release version, such as 0.3.0 or 0.3.0-rc.1."
+    upgrade_answers_file="$answers_file"
   fi
   [[ -z "$answers_file" ]] || load_answers "$answers_file"
   if [[ "$command" == verify-release ]]; then
@@ -15984,6 +16385,7 @@ main() {
   backup) command_backup ;;
   maintenance) command_maintenance ;;
   restore) command_restore ;;
+  upgrade) command_upgrade ;;
   ca-rotate) command_ca_rotate ;;
   tunnel-remove) command_tunnel_remove ;;
   tunnel-provision)
