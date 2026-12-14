@@ -1740,7 +1740,7 @@ for attempt in 1 2 3; do
   sleep 5
 done
 for expected in "The backup share is mounted again, with the share account's new credentials." \
-  "The backup service started again with its new passwords; both repositories open with them." \
+  "The backup service started again with its new passwords; both repositories open with them, and are this installation's." \
   "Rotated: instance taken's credentials are new, its services run with them, and Doctor passed."; do
   [[ "$rotate_output" == *"$expected"* ]] || fail "rotate did not say: ${expected}: ${rotate_output}"
 done

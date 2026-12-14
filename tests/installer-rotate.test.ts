@@ -55,7 +55,7 @@ const BACKUP_JOB =
 
 /** What rotate calls, each logging that it ran; the backup service is the fake one. */
 const STUBS = [
-  'scripts_directory="$checkout/deploy/scripts"',
+  'scripts_directory="$checkout/deploy/scripts"; systemd_directory="$WORK/systemd"',
   'calls() { printf "%s\\n" "$*" >>"$WORK/calls"; }',
   "add_ingress_overlay() { :; }; add_backup_overlay() { :; }; refuse_foreign_resources() { :; }",
   "take_anchors_lock() { calls anchors-lock; }; release_anchors_lock() { calls anchors-unlock; }",
@@ -510,8 +510,32 @@ describe("rotate: interrupted, and finished by the next run", () => {
 });
 
 describe("rotate: the backup share account's new credentials", () => {
-  const SYSTEMCTL =
-    '#!/bin/sh\nprintf "%s\\n" "$*" >>"$WORK/systemctl-calls"\n[ ! -e "$WORK/mount-fails" ]\n';
+  /** systemd: what it loads for a unit (its file, and drop-ins when the test adds them); the rest logged. */
+  const SYSTEMCTL = [
+    "#!/bin/sh",
+    'if [ "$1" = show ]; then',
+    "  for unit; do :; done",
+    '  case "$2" in',
+    '  --property=FragmentPath) if [ -f "$WORK/systemd/$unit" ]; then echo "$WORK/systemd/$unit"; else echo; fi ;;',
+    '  --property=DropInPaths) cat "$WORK/dropins" 2>/dev/null || echo ;;',
+    "  *) echo ;;",
+    "  esac",
+    "  exit 0",
+    "fi",
+    'printf "%s\\n" "$*" >>"$WORK/systemctl-calls"',
+    '[ ! -e "$WORK/mount-fails" ]',
+    "",
+  ].join("\n");
+  /** The destination step's unit and its claim, as it writes them. */
+  const UNIT = [
+    'systemd_directory="$WORK/systemd"; mkdir -p "$systemd_directory"',
+    "if backup_configured; then",
+    '  answers[BACKUP_SHARE]="$(recorded_backup share)"',
+    '  printf "%s" "$(recorded_backup unit)" >"$(backup_unit_claim_file)"',
+    '  backup_unit_content >"$systemd_directory/$(recorded_backup unit)"',
+    "fi",
+  ].join("\n");
+  const UNIT_FILE = "systemd/state\\x2droot-.backup-main.mount";
 
   async function withShareCredentials(
     installation: Installation,
@@ -523,8 +547,34 @@ describe("rotate: the backup share account's new credentials", () => {
     await chmod(file, 0o600);
     await writeFile(path.join(installation.work, "bin", "systemctl"), SYSTEMCTL);
     await chmod(path.join(installation.work, "bin", "systemctl"), 0o755);
+    const unit = await installation.run(UNIT);
+    expect(unit.code, unit.output).toBe(0);
     return file;
   }
+
+  /** The unit no longer this installation's, as each way it can stop being so. */
+  const NOT_OURS: Array<[string, string, string]> = [
+    [
+      "rewritten by someone else",
+      'printf "[Mount]\\nWhat=//elsewhere/share\\n" >"$WORK/systemd/$(recorded_backup unit)"',
+      "is not one this installation wrote",
+    ],
+    [
+      "changed after it was written",
+      'sed -i "s|^What=.*|What=//elsewhere/share|" "$WORK/systemd/$(recorded_backup unit)"',
+      "is not as this installation wrote it",
+    ],
+    [
+      "claimed by no one",
+      'rm -f "$(backup_unit_claim_file)"',
+      "is not one this installation wrote",
+    ],
+    [
+      "given a drop-in",
+      'echo /etc/systemd/system/unit.d/override.conf >"$WORK/dropins"',
+      "adds drop-ins to it; it was left as it is",
+    ],
+  ];
 
   it("are staged with the set, and the share mounted again with them, the backup service stopped first", async () => {
     const installation = await rotatable();
@@ -594,6 +644,116 @@ describe("rotate: the backup share account's new credentials", () => {
     );
     // The rest of the committed set is the one applied.
     expect(await installation.read("etc/env/ekklesia.env")).toBe(staged);
+  });
+
+  it.each(
+    NOT_OURS,
+  )("are refused before anything is staged when the share's unit was %s", async (_name, change, refusal) => {
+    const installation = await rotatable();
+    const file = await withShareCredentials(installation, "new.credentials", "New-Passw0rd-1");
+    const changed = await installation.run(change);
+    expect(changed.code, changed.output).toBe(0);
+    const before = await envFiles(installation);
+    const result = await installation.run(ROTATE, {
+      answers: { BACKUP_SHARE_CREDENTIALS: file },
+    });
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(refusal);
+    expect(result.output).toContain("nothing was changed.");
+    expect(await installation.exists("etc/rotate")).toBe(false);
+    expect(await installation.exists("state/rotate")).toBe(false);
+    expect(await installation.exists("systemctl-calls")).toBe(false);
+    expect(await envFiles(installation)).toEqual(before);
+    expect(await installation.read("etc/backup/share.credentials")).not.toContain("New-Passw0rd-1");
+  });
+
+  it("are refused before anything is staged when something else is mounted at the mount point", async () => {
+    const installation = await rotatable();
+    const file = await withShareCredentials(installation, "new.credentials", "New-Passw0rd-1");
+    await installation.mount("cifs", "//elsewhere/share", "rw,seal,vers=3.1.1");
+    const result = await installation.run(ROTATE, { answers: { BACKUP_SHARE_CREDENTIALS: file } });
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("something this installation did not mount is mounted at");
+    expect(result.output).toContain("it was left mounted, and nothing was changed.");
+    expect(await installation.exists("state/rotate")).toBe(false);
+    expect(await installation.exists("systemctl-calls")).toBe(false);
+  });
+
+  it("are not mounted again through a unit that stopped being this installation's after the commit", async () => {
+    const installation = await rotatable();
+    const wrong = await withShareCredentials(installation, "wrong.credentials", "Wrong-Passw0rd-1");
+    await installation.run(': >"$WORK/mount-fails"');
+    const first = await installation.run(ROTATE, { answers: { BACKUP_SHARE_CREDENTIALS: wrong } });
+    expect(first.code).not.toBe(0);
+    expect(await installation.lines("systemctl-calls")).toEqual([
+      "restart state\\x2droot-.backup-main.mount",
+    ]);
+    await installation.run('rm -f "$WORK/mount-fails"');
+    const unit = (await installation.read(UNIT_FILE)) ?? "";
+    for (const [name, change, refusal] of NOT_OURS) {
+      const changed = await installation.run(change);
+      expect(changed.code, `${name}: ${changed.output}`).toBe(0);
+      const resumed = await installation.run(RESUME, NONE);
+      expect(resumed.code, name).not.toBe(0);
+      expect(resumed.output, name).toContain(refusal);
+      expect(resumed.output, name).toContain(
+        "the share was not mounted again. The rotation is committed; run ekklesia-install rotate again",
+      );
+      // Neither restarted nor its backup service stopped again: the journal stays, and so does the refusal.
+      expect(await installation.lines("systemctl-calls"), name).toEqual([
+        "restart state\\x2droot-.backup-main.mount",
+      ]);
+      expect(await installation.exists("state/rotate"), name).toBe(true);
+      // Put back as the installation wrote it.
+      await writeFile(path.join(installation.work, UNIT_FILE), unit);
+      await installation.run(
+        'rm -f "$WORK/dropins"; printf "%s" "$(recorded_backup unit)" >"$(backup_unit_claim_file)"',
+      );
+    }
+    const finished = await installation.run(RESUME, NONE);
+    expect(finished.code, finished.output).toBe(0);
+    expect(await installation.lines("systemctl-calls")).toEqual([
+      "restart state\\x2droot-.backup-main.mount",
+      "restart state\\x2droot-.backup-main.mount",
+    ]);
+    expect(await installation.exists("state/rotate")).toBe(false);
+  });
+});
+
+describe("rotate: the backup repositories, after the backup service starts again", () => {
+  /** The repository's identifier, as its config holds it in the fake backup service. */
+  const CONFIG =
+    '"$WORK/state-root/.backup/main/ekklesia-backups$(backup_repository_path "$REPOSITORY")/config"';
+
+  it.each([
+    "data",
+    "anchors",
+  ])("are the ones this installation made: a %s repository its new credentials open, with another identifier, stops it", async (repository) => {
+    const installation = await rotatable();
+    const read = await installation.run(`REPOSITORY=${repository}; cat ${CONFIG}`);
+    const original = read.output.trim();
+    expect(original).toMatch(/^[0-9a-f]{64}$/u);
+    // Another repository in its place, which the same credentials open (restic's keys stay).
+    const other = "b".repeat(64);
+    await installation.run(`REPOSITORY=${repository}; printf %s ${other} >${CONFIG}`);
+    const result = await installation.run(ROTATE, NONE);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(`the ${repository} repository at /`);
+    expect(result.output).toContain(
+      "is not the one this installation made: its identifier differs from the recorded one",
+    );
+    expect(result.output).not.toContain("Rotated:");
+    expect(await installation.exists("state/rotate")).toBe(true);
+    expect(await installation.lines("calls")).not.toContain("doctor");
+
+    // Its own repository back: the next run finishes the rotation.
+    await installation.run(`REPOSITORY=${repository}; printf %s ${original} >${CONFIG}`);
+    const finished = await installation.run(RESUME, NONE);
+    expect(finished.code, finished.output).toBe(0);
+    expect(finished.output).toContain(
+      "both repositories open with them, and are this installation's.",
+    );
+    expect(await installation.exists("state/rotate")).toBe(false);
   });
 });
 

@@ -8958,21 +8958,44 @@ refuse_backup_destination() {
   die "$1"
 }
 
-# check_owned_backup_mount <unit>: before this installation's unit is stopped, what stopping it would
-# unmount is the share it mounts. systemd loads the unit from this installation's file alone, the
-# mount point's path is its own, and what is mounted there now, if anything, is that unit's share
-# over SMB: `systemctl stop` unmounts whatever is mounted on top at the mount point.
+# check_owned_backup_mount <unit> [<consequence>]: before this installation's unit is stopped or
+# restarted, what that would unmount is the share it mounts. systemd loads the unit from this
+# installation's file alone, the mount point's path is its own, and what is mounted there now, if
+# anything, is that unit's share over SMB: `systemctl stop` unmounts whatever is mounted on top at the
+# mount point. <consequence>, when given, ends each refusal, saying what was not done; without it, the
+# refusals say the unit was not stopped and nothing more was removed (discard).
 check_owned_backup_mount() {
-  local unit="$1" found fstype source what
-  backup_unit_loaded "$unit" ||
+  local unit="$1" consequence="${2-}" found fstype source what
+  if ! backup_unit_loaded "$unit"; then
+    [[ -z "$consequence" ]] ||
+      refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; it was left as it is, and ${consequence}"
     refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; it was not stopped, and nothing more was removed. Remove the other unit or its drop-ins, then try again."
+  fi
   check_backup_mount_point
   found="$backup_mount_found"
   [[ -n "$found" ]] || return 0
   read -r fstype source _ <<<"$found"
   what="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
-  [[ "$fstype" =~ ^(cifs|smb3)$ && -n "$what" && "${source,,}" == "${what,,}" ]] ||
-    refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, ${unit} was not stopped, and nothing more was removed. Unmount it, then try again."
+  [[ "$fstype" =~ ^(cifs|smb3)$ && -n "$what" && "${source,,}" == "${what,,}" ]] && return 0
+  [[ -z "$consequence" ]] ||
+    refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, and ${consequence}"
+  refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, ${unit} was not stopped, and nothing more was removed. Unmount it, then try again."
+}
+
+# check_backup_unit_ours <consequence>: before the share is mounted again through the recorded unit
+# (rotate, with the share account's new credentials), that unit is this installation's: the one its
+# claim names, its file exactly as the destination step writes it, loaded from that file alone,
+# and what is mounted at the mount point, if anything, is its share. Restarting it then neither mounts
+# anything through a unit someone else wrote or changed, nor unmounts what this installation did not
+# mount. <consequence> ends each refusal, saying what was not done.
+check_backup_unit_ours() {
+  local consequence="$1" unit
+  unit="$(recorded_backup unit)"
+  [[ -n "$unit" && "$(backup_unit_state "$unit")" == ours ]] ||
+    refuse_backup_destination "the backup share's unit (${unit:-none recorded}) is not one this installation wrote; it was left as it is, and ${consequence}"
+  [[ "$(cat -- "${systemd_directory:?}/${unit:?}" 2>/dev/null)" == "$(backup_unit_content)" ]] ||
+    refuse_backup_destination "${unit} is not as this installation wrote it; it was left as it is, and ${consequence}"
+  check_owned_backup_mount "$unit" "$consequence"
 }
 
 # check_backup_mount_removable <unit> <consequence>: what remove_backup_mount would refuse, refused
@@ -15865,7 +15888,7 @@ rotate_htpasswd() {
 # rotate_apply: the committed set, into service. Every act repeats safely, so a run that finishes an
 # interrupted one does them all again.
 rotate_apply() {
-  local staging env="$etc_directory/env" file repository status unit
+  local staging env="$etc_directory/env" file repository status unit id
   staging="$(rotate_staging)"
   # Nothing that holds the old credentials serves while they change.
   compose stop --timeout 60 api audit >/dev/null 2>&1 ||
@@ -15905,6 +15928,8 @@ rotate_apply() {
   fault_point rotate services
   if rotation_backups; then
     if [[ -f "$staging/backup/share.credentials" ]]; then
+      # Checked again on every run that would restart it: the unit may have changed since the commit.
+      check_backup_unit_ours "the share was not mounted again. The rotation is committed; run ekklesia-install rotate again to finish it once the unit is this installation's again."
       unit="$(recorded_backup unit)"
       backup_compose stop rest-server >/dev/null 2>&1 ||
         die "the backup service could not be stopped to mount its share again. The rotation is committed; run ekklesia-install rotate again to finish it."
@@ -15924,8 +15949,13 @@ rotate_apply() {
       restic_reaches "$repository" || status=$?
       ((status == 0)) ||
         die "the ${repository} repository does not open through the backup service with its new credentials. The rotation is committed; run ekklesia-install rotate again to finish it."
+      # Opening is not enough: the share mounted again could hold another repository its credentials
+      # open. It is the one this installation made, by the identifier recorded when it was made.
+      id="$(repository_id "$repository")"
+      [[ "$id" =~ ^[0-9a-f]{64}$ && "$id" == "$(recorded_repository "$repository")" ]] ||
+        die "the ${repository} repository at $(backup_repository_path "$repository") is not the one this installation made: its identifier differs from the recorded one, or could not be read, though its new credentials open it. Nothing is backed up there. The rotation is committed; mount the share that holds this installation's repositories, then run ekklesia-install rotate again to finish it."
     done
-    say "    The backup service started again with its new passwords; both repositories open with them."
+    say "    The backup service started again with its new passwords; both repositories open with them, and are this installation's."
   fi
   fault_point rotate backup
   act_doctor
@@ -15996,6 +16026,9 @@ command_rotate() {
   add_backup_overlay
   refuse_foreign_resources
   ! rotation_backups || answers[BACKUP_SHARE]="$(recorded_backup share)"
+  # The share account's new credentials are staged and committed only for this installation's own
+  # mount unit, whether the rotation begins now or takes them in place of the staged ones.
+  [[ -z "${answers[BACKUP_SHARE_CREDENTIALS]-}" ]] || check_backup_unit_ours "nothing was changed."
   if [[ -f "$(rotate_journal)" ]]; then
     say "Instance ${instance}'s rotation, begun at $(recorded_rotation started), did not finish. Finishing it:"
     if [[ ! -d "$(rotate_staging)" || -L "$(rotate_staging)" || "$(rotate_staged_digest)" != "$(recorded_rotation staged)" ]]; then

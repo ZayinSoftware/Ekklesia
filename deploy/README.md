@@ -1469,6 +1469,11 @@ What else the env files hold stays as it is: settings, the mail relay's password
   new passwords (mounting the share again first when you gave its new password), and runs Doctor.
   The services are down for a minute or two. It holds the anchors' lock, so no anchors copy runs
   meanwhile.
+- **The share is mounted again only through this installation's own mount unit,** as it wrote it, and
+  only over its own share: that is checked before the new password is staged, and again before every
+  restart. The rotation ends only when both repositories open with the new passwords **and** are the
+  ones this installation made, by the identifiers it recorded: a share holding other repositories
+  stops it, committed, until the right share is mounted and it is run again.
 - **Interrupted, run it again.** It finishes the same set without asking again: every act repeats
   safely. If the staged set is gone or changed, it stages a new one and applies that whole. If the
   share refused its new password, run it again with the right file. `status` shows a rotation that
