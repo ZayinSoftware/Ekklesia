@@ -207,6 +207,35 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     }
   });
 
+  it("documents removing the builder where the installer keeps it, under its lock (#176)", async () => {
+    const code = await installerCode();
+    const readme = await readFile(path.join(repositoryRoot, "deploy", "README.md"), "utf8");
+    // The installer keeps its builders in a buildx configuration of its own, under the root, and
+    // locks each with a file beside it: the documented command must reach both.
+    expect(code).toContain('export BUILDX_CONFIG="${etc_root}/.buildx"');
+    expect(code).toContain(
+      'builder_lock_file() { printf \'%s/.builder.%s.lock\' "$etc_root" "$builder_name"; }',
+    );
+    // The defaults the answers give them, which the README's example uses.
+    const etcRoot = /^\s*answer ETC_ROOT "Configuration root" (\S+)$/mu.exec(code)?.[1];
+    const builder = /^\s*answer BUILDER "" (\S+)$/mu.exec(code)?.[1];
+    expect([etcRoot, builder]).toEqual(["/etc/ekklesia", "ekklesia-install"]);
+    expect(readme).toContain(
+      [
+        `  sudo flock -n ${etcRoot}/.builder.${builder}.lock \\`,
+        `    env BUILDX_CONFIG=${etcRoot}/.buildx docker buildx rm ${builder}`,
+      ].join("\n"),
+    );
+    // No instruction to remove it with a plain `docker buildx rm`, which looks in the operator's own
+    // configuration and removes nothing.
+    const plain = readme
+      .split("\n")
+      .filter((line) => /docker buildx rm/u.test(line) && !/BUILDX_CONFIG=/u.test(line));
+    expect(plain).toEqual([
+      "  `docker buildx rm <name>` looks in your own configuration and finds nothing (#176). Remove it there,",
+    ]);
+  });
+
   it("verifies a release from GitHub alone, never local references or configuration (S2a, ADR 0108 §18)", async () => {
     const code = await installerCode();
     for (const setting of [
