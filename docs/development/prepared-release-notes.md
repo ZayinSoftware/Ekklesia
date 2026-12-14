@@ -51,6 +51,26 @@ only what changes. An installation installed before this release has none until 
 
 No migration, and no API, permission, or module contract changes.
 
+## Restoring after a compromise (ADR 0102 §15, slice S12-5a)
+
+**For operators:** `ekklesia-install restore --mode takeover --compromised-from <time>` restores an
+installation whose host, or a credential on it, is suspected to be exposed from that time, onto a
+clean host, from the storage server's snapshot of the share from before then. You confirm that the
+share is that snapshot and that the old host is cut off by typing the instance's name; a share holding
+any run or anchors copy recorded at or after that time stops it before anything is made. The keys
+repository is never read and the old signing key never restored: a new key is made, and the old one,
+named by the line you kept when it was made, is recorded as suspect from that time, with every anchors
+copy from the snapshot as the evidence of its earlier checkpoints. Every session and sign-in link ends
+and every password is replaced with one nobody knows, before anything starts; each person sets a new
+one through password reset. It ends verified and isolated (deploy/README.md, "Recovering from a
+compromise"). Taking such an instance over, with every restored credential replaced and new backup
+repositories, comes with the next slice: until then `install` refuses it.
+
+*For the maintainer:* publish this together with that next slice (S12-5b), which completes the
+procedure.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Removing an old host's backup keys (ADR 0102 §15, slice S12-3b)
 
 **For operators:** `ekklesia-install maintenance keys` is new. After a takeover, it removes the old
