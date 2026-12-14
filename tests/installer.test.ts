@@ -373,8 +373,9 @@ describe("the account fence (deploy/scripts/account-fence.sh)", () => {
 describe("the installer refuses before it needs root", () => {
   it("says a later slice's command is not in this release", async () => {
     // `fence` and `maintenance keys` are S12-3's (tests/installer-fence.test.ts,
-    // tests/installer-backup-keys.test.ts); `keys` alone is no command.
-    for (const command of ["upgrade", "rollback", "rotate"]) {
+    // tests/installer-backup-keys.test.ts); `keys` alone is no command. `upgrade --plan` is S9-1's
+    // (tests/installer-upgrade.test.ts), below.
+    for (const command of ["rollback", "rotate"]) {
       const result = await run([command]);
       expect(result.code, command).toBe(64);
       expect(result.output).toContain(`'${command}' is not in this release of the installer`);
@@ -385,6 +386,46 @@ describe("the installer refuses before it needs root", () => {
       "ekklesia-install maintenance keys [--answers FILE] [--instance NAME]",
     );
     expect(keys.output).not.toContain("is not in this release");
+  });
+
+  it("plans an upgrade, and says upgrading itself is not in this release", async () => {
+    for (const args of [["upgrade"], ["upgrade", "--instance", "main", "--to", "0.3.0"]]) {
+      const result = await run(args);
+      expect(result.code, args.join(" ")).toBe(64);
+      expect(result.output).toContain(
+        "upgrading is not in this release of the installer; it comes with a later slice of ADR 0102 §5. upgrade --plan says what an upgrade would do, and changes nothing.",
+      );
+    }
+    // Its plan is: it goes on to read its answers.
+    const plan = await run([
+      "upgrade",
+      "--plan",
+      "--answers",
+      "/nonexistent",
+      "--to",
+      "0.3.0-rc.1",
+    ]);
+    expect(plan.code).toBe(1);
+    expect(plan.output).toContain("the answers file cannot be read.");
+    expect(plan.output).not.toContain("is not in this release of the installer");
+    const misnamed = await run(["upgrade", "--plan", "--to", "v0.3.0"]);
+    expect(misnamed.code).toBe(1);
+    expect(misnamed.output).toContain(
+      "--to must name a release version, such as 0.3.0 or 0.3.0-rc.1.",
+    );
+    for (const args of [
+      ["upgrade", "--plan", "--to"],
+      ["upgrade", "--plan", "--to", ""],
+      ["install", "--to", "0.3.0"],
+      ["status", "--plan"],
+      ["upgrade", "--plan", "--mode", "proof"],
+    ]) {
+      const refused = await run(args);
+      expect(refused.code, args.join(" ")).toBe(64);
+      expect(refused.output, args.join(" ")).toContain(
+        "ekklesia-install upgrade --plan [--answers FILE] [--instance NAME] [--to VERSION]",
+      );
+    }
   });
 
   it("takes a restore with its mode and answers, and says an in-place restore is not in this release", async () => {
@@ -584,19 +625,19 @@ describe("a first install's checkout: verify-release, from main (ADR 0108 §18)"
       code.indexOf("\n}\n", code.indexOf("command_verify_release() {")),
     );
     const verified = command.indexOf("verify_release_on_github");
-    const cloned = command.indexOf("clone --quiet --no-checkout --single-branch");
+    const cloned = command.indexOf('clone_verified_release "$incoming/checkout"');
     expect(verified).toBeGreaterThan(0);
     expect(cloned).toBeGreaterThan(verified);
     expect(command.indexOf("take_lock")).toBeLessThan(verified);
+    expect(command.indexOf('mv -T -- "$incoming/checkout" "$verify_into"')).toBeGreaterThan(cloned);
     // The clone's commit is compared with the verified one before any of its files is written.
-    const compared = command.indexOf('[[ "$head" == "$source_revision" ]]');
-    expect(compared).toBeGreaterThan(cloned);
-    expect(command.indexOf('checkout --quiet --detach "$source_revision"')).toBeGreaterThan(
-      compared,
+    const clone = code.slice(
+      code.indexOf("clone_verified_release() {"),
+      code.indexOf("\n}\n", code.indexOf("clone_verified_release() {")),
     );
-    expect(command.indexOf('mv -T -- "$incoming/checkout" "$verify_into"')).toBeGreaterThan(
-      compared,
-    );
+    const compared = clone.indexOf('[[ "$head" == "$source_revision" ]]');
+    expect(compared).toBeGreaterThan(clone.indexOf("clone --quiet --no-checkout --single-branch"));
+    expect(clone.indexOf('checkout --quiet --detach "$source_revision"')).toBeGreaterThan(compared);
     // It says the release verified only once the checkout is in place.
     expect(command.indexOf('say "$release_verified"')).toBeGreaterThan(
       command.indexOf('mv -T -- "$incoming/checkout" "$verify_into"'),

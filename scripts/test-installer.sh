@@ -437,9 +437,12 @@ network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this inst
 network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
 pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed, private, unnamed, for another path or without its token file"
+installer rollback 64 rollback --answers "${stage}/answers/d.env"
+expect_output "rollback" "'rollback' is not in this release"
 installer upgrade 64 upgrade --answers "${stage}/answers/d.env"
-expect_output "upgrade" "'upgrade' is not in this release"
-pass "a command from a later slice says it is not in this release"
+expect_output "upgrade" "upgrading is not in this release of the installer"
+expect_output "upgrade" "upgrade --plan says what an upgrade would do, and changes nothing."
+pass "a command from a later slice says it is not in this release, and upgrading points to its plan"
 
 for version in v2.23.3 2.23.3 1.29.2; do
   output="$(host stub-docker "compose-version=${version}" clock=unreadable -- install \
@@ -2337,7 +2340,7 @@ expect_output "a changed host name" "an install run never changes them. Nothing 
 hrun git -c safe.directory="${stage}/src" -C "${stage}/src" -c user.name=test -c user.email=test@installer.test \
   commit --quiet --allow-empty -m "a later commit"
 installer b-moved-checkout 1 install --answers "${stage}/answers/b-1g.env"
-expect_output "a moved checkout" "Changing it is an upgrade, which this release of the installer does not do"
+expect_output "a moved checkout" "Changing it is an upgrade, which an install run never does"
 hrun git -c safe.directory="${stage}/src" -C "${stage}/src" reset --quiet --hard "$revision"
 [[ "$(hrun git -c safe.directory="${stage}/src" -C "${stage}/src" rev-parse HEAD)" == "$revision" ]] ||
   fail "the staged checkout could not be put back."
@@ -2348,7 +2351,7 @@ docker image rm --force "$b_image" >/dev/null
 hrun git -c safe.directory="${stage}/src" -C "${stage}/src" -c user.name=test -c user.email=test@installer.test \
   commit --quiet --allow-empty -m "a later commit"
 installer b-image-gone-moved 1 install --answers "${stage}/answers/b-1g.env"
-expect_output "a missing image and a moved checkout" "Changing it is an upgrade, which this release of the installer does not do"
+expect_output "a missing image and a moved checkout" "Changing it is an upgrade, which an install run never does"
 [[ -z "$(docker image ls --quiet "$b_image")" ]] || fail "B's image tag came back from the moved checkout."
 for id in $(docker image ls --quiet --filter "label=org.ekklesia.install.instance=${b}"); do
   [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$id")" == "$revision" ]] ||
@@ -2787,6 +2790,47 @@ expect_output "a re-run that keeps them again" "Release 0.9.0 verified: its rele
   fail "an interrupted keep was not completed, whole, by the next run."
 hrun test -f "${etc_root}/${r}/release-verification" || fail "the next run did not record the kept trust state."
 pass "the kept verifier and trust state fail closed: missing, a symbolic link or another mode, a re-run refuses and changes nothing; an interrupted keep, never recorded, is kept again whole"
+
+step "Upgrade plan: by the installed release's own installer, the target verified by its kept verifier (S9-1)"
+at_release "$r0"
+# What the install runs kept: their answers, without the one-run answers, and their installer.
+hrun grep -qxF "RELEASE_CA_FILE=${github_ca}" "${etc_root}/${r}/answers" &&
+  hrun sh -c '! grep -Eq "^(RELEASE|PRERELEASE|CONFIRM_MIGRATIONS)=" "$1" && [ "$(stat -c "%u:%g %a" "$1")" = "0:0 600" ]' \
+    x "${etc_root}/${r}/answers" ||
+  fail "the install run did not keep its answers, root's and mode 600, without the one-run answers."
+[[ "$(hrun cat "${etc_root}/${r}/installed-with")" == "installer=${stage}/release-src/deploy/ekklesia-install" ]] ||
+  fail "the install run did not keep which installer ran it."
+before="$(instance_state "$r")"
+# The instance and its roots alone: the rest are the answers the installation kept.
+printf 'INSTANCE=%s\nETC_ROOT=%s\nSTATE_ROOT=%s\n' "$r" "$etc_root" "$state_root" | put "${stage}/answers/r-roots.env"
+# R's owner is still pending, and it has no backups: its plan says both, and still verifies the target.
+installer r-upgrade-plan 1 upgrade --plan --answers "${stage}/answers/r-roots.env" --to 0.9.11
+expect_output "an upgrade plan" "  Installed:   release 0.9.0 (commit ${r0})"
+expect_output "an upgrade plan" "  Upgrade to:  release 0.9.11 (commit ${release_commit[0.9.11]}), as --to names"
+expect_output "an upgrade plan" "Release 0.9.11 verified: its release authorization was signed by ZayinSoftware/Ekklesia's release workflow on main (run "
+expect_output "an upgrade plan" "  Answers:     the ones instance ${r} was last installed with (${etc_root}/${r}/answers), with those in ${stage}/answers/r-roots.env in their place"
+expect_output "an upgrade plan" "  ✓ The installed release's Doctor passes, the audit's and the event log's protections included."
+expect_output "an upgrade plan" "  ✗ Its install is not finished: owner still to do."
+expect_output "an upgrade plan" "  ✗ Its backups are not set up (BACKUP_SHARE=later)"
+expect_output "an upgrade plan" "Not ready to upgrade: do what is marked ✗ above first, then plan again."
+expect_output "an upgrade plan" "Nothing of the installation was changed."
+# Without --to, the newest release: here 0.9.25, whose partial train is refused. An older one is never
+# taken in its place.
+installer r-upgrade-newest 1 upgrade --plan --answers "${stage}/answers/r-roots.env"
+expect_output "the newest release" "Verifying release 0.9.25 from https://github.com/ZayinSoftware/Ekklesia"
+expect_output "the newest release" "release v0.9.25 was refused: its release authorization did not verify (AUTHORIZATION_MISMATCH"
+! grep -qF "Upgrade plan for" <<<"$output" || fail "a refused newest release was planned."
+# Any installer but the installed release's is refused, naming that one, before anything is contacted.
+at_release "${release_commit[0.9.11]}"
+installer r-upgrade-other-installer 1 upgrade --plan --answers "${stage}/answers/r-roots.env" --to 0.9.11
+expect_output "another installer" "An upgrade is run by the installed release's own installer"
+expect_output "another installer" "Run it with that installer: sudo ${stage}/release-src/deploy/ekklesia-install upgrade --plan --instance ${r}. Nothing was contacted or changed."
+! grep -qF "Verifying release" <<<"$output" || fail "another installer contacted GitHub for an upgrade."
+at_release "$r0"
+diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$r")") >&2 || fail "an upgrade plan changed the installation."
+hrun sh -c '[ -z "$(find "$1" -maxdepth 1 -name ".$2.release.*")" ] && [ ! -e "$1/.builder..lock" ]' x "$etc_root" "$r" ||
+  fail "an upgrade plan left its working directory behind, or judged a builder with no name."
+pass "an upgrade plan, from the installed release's own installer and its kept answers, verifies the target with the kept verifier, says what blocks it, refuses a newest release that does not verify and any other installer, and changes nothing"
 harness_checkout="${stage}/src"
 
 # --- First modules (S2b; ADR 0108 §18) ------------------------------------------------------------
