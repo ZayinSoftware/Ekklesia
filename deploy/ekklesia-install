@@ -15933,15 +15933,30 @@ rotate_apply() {
     die "the services are not all healthy after Doctor. The rotation is committed; run ekklesia-install rotate again to finish it."
 }
 
-# rotate_end: the history's line, once; then the journal; then the staging.
+# rotate_journal_set <key> <value>: the journal with one field set and every other kept.
+rotate_journal_set() {
+  local key value content=""
+  for key in started staged completed recording recorded; do
+    value="$(recorded_rotation "$key")"
+    [[ "$key" != "$1" ]] || value="$2"
+    [[ -z "$value" ]] || content+="${key}=${value}"$'\n'
+  done
+  printf '%s' "$content" | write_file "$(rotate_journal)" 600 root:root
+}
+
+# rotate_end: the history's line, exactly once for this rotation (another rotation may have ended in
+# the same second); then the journal; then the staging. `recording` marks an append that an
+# interruption may have cut short or not: the line is there then only if it is the history's last.
 rotate_end() {
   local history="$state_directory/history" line
-  [[ -n "$(recorded_rotation completed)" ]] ||
-    printf 'started=%s\nstaged=%s\ncompleted=%s\n' "$(recorded_rotation started)" "$(recorded_rotation staged)" "$(now_moment)" |
-    write_file "$(rotate_journal)" 600 root:root
+  [[ -n "$(recorded_rotation completed)" ]] || rotate_journal_set completed "$(now_moment)"
   line="rotate $(recorded_rotation completed)"
-  if [[ "$(tail -n 1 -- "$history" 2>/dev/null || true)" != "$line" ]]; then
-    { cat -- "$history" 2>/dev/null || true; printf '%s\n' "$line"; } | write_file "$history" 600 root:root
+  if [[ -z "$(recorded_rotation recorded)" ]]; then
+    if [[ -z "$(recorded_rotation recording)" || "$(tail -n 1 -- "$history" 2>/dev/null || true)" != "$line" ]]; then
+      rotate_journal_set recording yes
+      { cat -- "$history" 2>/dev/null || true; printf '%s\n' "$line"; } | write_file "$history" 600 root:root
+    fi
+    rotate_journal_set recorded yes
   fi
   fault_point rotate recorded
   rm -f -- "$(rotate_journal)"

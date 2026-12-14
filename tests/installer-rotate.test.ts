@@ -431,8 +431,10 @@ describe("rotate: interrupted, and finished by the next run", () => {
 
   it("ended with only its staging left, it is finished: the next rotation is a new one", async () => {
     const installation = await rotatable();
+    // Both end in the same second, as they can on a fast host: each is still recorded.
+    const second = 'now_moment() { printf "2026-12-14T17:08:35Z"; }';
     const first = await installation.run(
-      `${STUBS}\nconfirm_name=main\nEKKLESIA_INSTALL_FAULT=rotate:ended command_rotate`,
+      `${STUBS}\n${second}\nconfirm_name=main\nEKKLESIA_INSTALL_FAULT=rotate:ended command_rotate`,
       NONE,
     );
     expect(first.code).not.toBe(0);
@@ -441,12 +443,35 @@ describe("rotate: interrupted, and finished by the next run", () => {
       await installation.read("etc/rotate/env/ekklesia.env"),
     );
     expect((await installation.run(RESUME, NONE)).code).not.toBe(0);
-    const again = await installation.run(ROTATE, NONE);
+    const again = await installation.run(`${second}\n${ROTATE}`, NONE);
     expect(again.code, again.output).toBe(0);
     expect(await installation.exists("etc/rotate")).toBe(false);
     expect(
       (await installation.lines("state/history")).filter((line) => line.startsWith("rotate ")),
-    ).toHaveLength(2);
+    ).toEqual(["rotate 2026-12-14T17:08:35Z", "rotate 2026-12-14T17:08:35Z"]);
+  });
+
+  it("records its history line exactly once, however an interruption fell around it", async () => {
+    // An interruption after the journal says `recording`: the line made it into the history, or not.
+    for (const appended of [true, false]) {
+      const installation = await rotatable();
+      const first = await installation.run(
+        `${STUBS}\nconfirm_name=main\nEKKLESIA_INSTALL_FAULT=rotate:recorded command_rotate`,
+        NONE,
+      );
+      expect(first.code).not.toBe(0);
+      const line = (await installation.lines("state/history")).at(-1) ?? "";
+      expect(line).toMatch(/^rotate /u);
+      await installation.run(
+        `sed -i '/^recorded=/d' "$(rotate_journal)"${appended ? "" : ' && sed -i "$ d" "$WORK/state/history"'}`,
+      );
+      const resumed = await installation.run(RESUME, NONE);
+      expect(resumed.code, resumed.output).toBe(0);
+      expect(
+        (await installation.lines("state/history")).filter((entry) => entry === line),
+        String(appended),
+      ).toHaveLength(1);
+    }
   });
 
   it("stages a whole new set when the committed one is gone or changed, and applies it whole", async () => {
