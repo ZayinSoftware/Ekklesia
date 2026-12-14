@@ -5858,7 +5858,13 @@ verified_summary() {
 # from GitHub over verified HTTPS into <directory>, a new one. Its files are checked out only once the
 # clone's commit is the one verified (source_revision).
 clone_verified_release() {
-  local into="$1" head
+  local into="$1" head mask
+  # Readable by every user, as any clone of the public repository is, whatever this run's own umask:
+  # an installer run from the checkout (verify-release's, or an upgrade's kept target) has its release
+  # helpers and checks read its scripts through bind mounts, as other users than root. umask 077 would
+  # leave every file root's alone, and the first of them would fail. Only the clone is made so.
+  mask="$(umask)"
+  umask 022
   release_git "$release_ca_file" clone --quiet --no-checkout --single-branch --branch "v${release_version}" \
     "${release_repository}.git" "$into" >/dev/null 2>&1 ||
     die "release v${release_version} could not be cloned from GitHub over verified HTTPS; nothing was checked out."
@@ -5870,6 +5876,7 @@ clone_verified_release() {
   without_lock env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c safe.directory="$into" \
     -c core.hooksPath=/dev/null -C "$into" checkout --quiet --detach "$source_revision" >/dev/null 2>&1 ||
     die "release v${release_version}'s commit could not be checked out; nothing was checked out."
+  umask "$mask"
 }
 
 command_verify_release() {
