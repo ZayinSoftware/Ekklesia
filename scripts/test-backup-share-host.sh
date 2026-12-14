@@ -1842,16 +1842,20 @@ printf '%s\n' "${values[0]}" "${values[1]}" taken >"$work/taken-typed"
 output="$(EKKLESIA_INSTALL_FAULT=in-place-set-aside:after on_new_host restore --mode in-place --answers "$work/in-place.answers")" &&
   fail "the in-place restore stopped by a fault did not stop: ${output}"
 grep -qx 'result=in-progress' "$in_place_record" || fail "the stopped in-place restore is not recorded in progress: $(cat "$in_place_record")"
+# It restores the newest complete run, C's backup after the first in-place restore.
+stopped_run="$(sed -n 's/^run=//p' "$in_place_record")"
+[[ -n "$stopped_run" && "$stopped_run" != "$in_place_run" ]] ||
+  fail "the stopped in-place restore does not record the newest run: $(cat "$in_place_record")"
 [[ -d "$taken_state/in-place.${replaced}" ]] || fail "the first in-place restore's evidence was not kept under its own id."
 replaced="$(sed -n 's/^replaced=//p' "$in_place_record")"
 [[ "$(in_place_databases "$replaced")" == "database=1 kept=1" ]] || fail "the stopped restore did not set the database aside."
 output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" && fail "a backup ran while C was being restored in place."
-[[ "$output" == *"instance taken is being restored in place, of run ${in_place_run}, begun "* ]] ||
+[[ "$output" == *"instance taken is being restored in place, of run ${stopped_run}, begun "* ]] ||
   fail "backup did not refuse C while it is being restored in place: ${output}"
 output="$(on_new_host restore --mode in-place --answers "$work/in-place.answers" --put-back --confirm taken)" || fail "--put-back failed: ${output}"
-for expected in "Putting back instance taken's data, as it was before its in-place restore of run ${in_place_run}:" \
+for expected in "Putting back instance taken's data, as it was before its in-place restore of run ${stopped_run}:" \
   "The database: as it was before the restore; the run's removed." "The objects: back where they were." \
-  "Module storage: back where it was." "Put back: run ${in_place_run}"; do
+  "Module storage: back where it was." "Put back: run ${stopped_run}"; do
   [[ "$output" == *"$expected"* ]] || fail "--put-back did not say: ${expected}: ${output}"
 done
 grep -qx 'result=put-back' "$in_place_record" || fail "putting back is not recorded: $(cat "$in_place_record")"
