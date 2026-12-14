@@ -5610,16 +5610,29 @@ kept_verification_problem() {
 # downloaded from its own release when it is not kept already, and checked against its pin before
 # every use. Sets `verifier_archive` and `trust_directory`.
 release_verifier() {
-  local kept verifier_directory output ca=() mount=() file problem
+  local kept verifier_directory output ca=() mount=() file problem part
   [[ -z "$verifier_archive" ]] || return 0
   ensure_release_work
   kept="$(verification_directory)"
+  # An upgrade's target is verified only with what the installation kept, never with fresh ones.
+  ((verify_target == 0)) || [[ -e "$(verification_marker)" || -L "$(verification_marker)" ]] ||
+    die "instance ${instance} keeps no release verifier and trust state ($(verification_marker) is missing), and an upgrade verifies the release it goes to only with the ones the installation kept, never with fresh ones (ADR 0108 §18). Restore them from a backup of the installation, or run its install once more with its installer, which keeps them (deploy/README.md, \"The release verifier's trust state\"). Nothing was contacted or changed."
   if [[ "$verify_only" != 1 && ( -e "$(verification_marker)" || -L "$(verification_marker)" ) ]]; then
     problem="$(kept_verification_problem "$kept")"
     [[ -z "$problem" ]] ||
       die "this installation's kept release verifier and trust state (${kept}) ${problem}. A run never starts them again by itself: restore them from a backup of the installation, or, once you know why, remove $(verification_marker) so the next run starts them again from the pinned verifier's own trust root (deploy/README.md, \"The release verifier's trust state\"). Nothing was made or changed."
     verifier_directory="$kept/verifier"
     trust_directory="$kept/trust"
+    if ((verify_target)); then
+      # A copy of each, this run's alone and removed with it: what the verifier renews or caches while
+      # it verifies an upgrade's target never changes what the installation keeps.
+      for part in verifier trust; do
+        cp -a -- "$kept/$part" "$release_work/kept-$part" ||
+          die "this installation's kept release verifier and trust state (${kept}) could not be copied for this run; nothing was changed."
+      done
+      verifier_directory="$release_work/kept-verifier"
+      trust_directory="$release_work/kept-trust"
+    fi
   else
     verifier_directory="$(helper_directory verifier)"
     trust_directory="$(helper_directory trust)"
@@ -5634,6 +5647,9 @@ release_verifier() {
   file="$(printf '%s\n' "$output" | sed -n 's/^archive=\(gh_[0-9.]*_linux_[a-z0-9]*\.tar\.gz\)$/\1/p')"
   [[ -n "$file" && -f "$verifier_directory/$file" ]] ||
     die "the pinned release verifier could not be obtained; nothing was made."
+  # The kept verifier itself, not one fetched for this run because the installation's lacked it.
+  ((verify_target == 0)) || cmp -s -- "$kept/verifier/$file" "$verifier_directory/$file" ||
+    die "this installation's kept release verifier (${kept}/verifier) does not hold the pinned verifier, ${file}; an upgrade verifies the release it goes to only with the one the installation kept. Restore it from a backup of the installation, or run its install once more with its installer. Nothing was changed."
   verifier_archive="$verifier_directory/$file"
 }
 
@@ -5643,7 +5659,8 @@ release_verifier() {
 # the marker is written last, once both are in place.
 keep_release_verification() {
   local kept part leftover problem
-  [[ -n "$verifier_archive" ]] || return 0
+  # An upgrade's plan verifies its target with a copy of what is kept, and never keeps that copy.
+  [[ -n "$verifier_archive" ]] && ((verify_target == 0)) || return 0
   kept="$(verification_directory)"
   [[ "$verifier_archive" != "$kept/verifier/"* ]] || return 0
   [[ ! -L "$kept" ]] || die "${kept} is a symbolic link; the release verifier was not kept."
@@ -15921,6 +15938,18 @@ upgrade_release_answers() {
 
 # refuse_other_installer: an upgrade is run by the installer of the release installed (the commit the
 # composition records), whose verifier checks the target. Any other is refused, naming that one.
+# installer_revision: the commit of this installer's checkout, read with Git alone, which must be
+# exactly that commit: no uncommitted change.
+installer_revision() {
+  local revision
+  revision="$(git -c safe.directory="$checkout" -C "$checkout" rev-parse HEAD 2>/dev/null)" &&
+    [[ "$revision" =~ ^[0-9a-f]{40}$ ]] ||
+    die "an upgrade is run by the installed release's own installer, from its Git checkout, and this installer's checkout has no commit. Nothing was contacted or changed."
+  [[ -z "$(git -c safe.directory="$checkout" -C "$checkout" status --porcelain 2>/dev/null)" ]] ||
+    die "this installer's checkout has uncommitted changes, so it is not exactly the installed release's installer. Nothing was contacted or changed."
+  printf '%s' "$revision"
+}
+
 refuse_other_installer() {
   local where
   [[ "$source_revision" != "$installed_revision" ]] || return 0
@@ -16115,10 +16144,15 @@ command_upgrade() {
     esac
   fi
   upgrade_release_answers
+  # This installer's checkout, by its commit alone, before anything runs Docker or contacts anything:
+  # only the installed release's own installer goes on.
+  source_revision="$(installer_revision)" || exit 1
+  refuse_other_installer
   # Preflight judges the installation's own builder, the one the target's image is built in.
   resolve_builder_answers
   preflight
-  refuse_other_installer
+  [[ "$source_revision" == "$installed_revision" ]] ||
+    die "this installer's checkout changed while it ran; nothing was changed."
   # Step 1: the target, found and verified by the installed release's own verifier.
   if [[ -n "$upgrade_to" ]]; then
     release_version="$upgrade_to"
