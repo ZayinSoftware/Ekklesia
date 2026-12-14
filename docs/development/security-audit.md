@@ -796,8 +796,9 @@ forward: the restored chain is internally consistent, so no transaction-id check
   acknowledgement) and the signed copies bear it out: no restore recorded before it with a later head;
   every copy ending at its anchor holds the same checkpoints past the head, under a key the
   verification trusted, none matching the restored chain; and a copy outside them verifies the chain
-  through both records. A copy holding anything else past the head is compared whole, and everything
-  at or before any restore's head counts as before (`securityAuditAbandonedBranches`,
+  through both records. Such a copy records no gap, even while it is still ahead of the head: its gap
+  was the earlier restore's. A copy holding anything else past the head is compared whole, and
+  everything at or before any restore's head counts as before (`securityAuditAbandonedBranches`,
   `readSecurityAuditRecordedRestores`).
 - **The command classifies the gap for every reason** before it records anything. It compares the
   gap's own anchor with the database's links at or before the recorded head, and each signature with

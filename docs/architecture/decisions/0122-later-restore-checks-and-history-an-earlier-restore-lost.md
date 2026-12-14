@@ -119,7 +119,11 @@ decision.
 ### 6. Where it applies
 
 `audit-verify --restore-check` applies it, and through it every restore and the weekly restore check
-(`deploy/ekklesia-install`). Doctor's `audit.checkpoints` and `audit:acknowledge-gap` are unchanged. A
+(`deploy/ekklesia-install`). It decides the exempt copies before it records this restore's gaps, and
+records no gap for them: a copy of an earlier restore's lost history that is still ahead of the
+restored head shows that restore's gap, recorded and acknowledged then, not this one's. A restore
+then acknowledges only its own gaps, and the installer never meets a `verified` or `unanchored-tail`
+verdict that names a gap. Doctor's `audit.checkpoints` and `audit:acknowledge-gap` are unchanged. A
 compromise recovery that starts new repositories (S12-5) leaves no old copies in them, so it never
 needs this.
 
