@@ -5,6 +5,16 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Verifying a release no longer ends without a word, now and then (#238)
+
+**For operators:** the installer could, rarely, stop just after `Verifying release <version> from
+https://github.com/ZayinSoftware/Ekklesia: …` with exit status 141 and no message. That could happen on a
+busy host, when installing, planning an upgrade, upgrading or checking a release with `verify-release`.
+Reading a field of the release check's result could race with the end of that reading. It no longer can.
+Such a run stopped before it acted on the verification, and running it again went on as usual.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Object storage no longer keeps the CPU busy on an idle server (#45)
 
 **For operators:** object storage is now SeaweedFS 4.53 (it was 4.28). 4.28 could keep the CPU busy on an idle server, with nothing in its health check to show it, in two ways. If one of its background maintenance scans failed, it went on scanning once a second for as long as it ran, a whole CPU core. And after every restart of the object storage service, its master checked its own state every millisecond until it was stopped, about 6% of a core. 4.53 fixes both: an idle server uses well under 1% of a core, also after a restart. Existing objects are kept and read as before: the upgrade starts the new image on the same data. The new image takes more disk space: about 1.07 GB unpacked, where 4.28 took 356 MB.
