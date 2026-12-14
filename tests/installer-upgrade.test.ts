@@ -66,7 +66,11 @@ const SETUP = [
   // The installed release's Doctor: $WORK/doctor's report, exiting $WORK/doctor-status.
   'compose() { contacted "compose $*"; cat "$WORK/doctor" 2>/dev/null || true; return "$(cat "$WORK/doctor-status" 2>/dev/null || echo 0)"; }',
   "add_ingress_overlay() { :; }; add_backup_overlay() { :; }",
-  'preflight() { echo "$builder_name" >"$WORK/preflight-builder"; source_revision="$(cat "$WORK/running-installer" 2>/dev/null || echo "$INSTALLED")"; }',
+  // The installer's own functions these replace, kept for the tests that run them.
+  'for real in preflight release_check installer_revision; do eval "installer_$(declare -f "$real")"; done',
+  // This installer's checkout: $WORK/running-installer's commit, or the installed release's.
+  'installer_revision() { cat "$WORK/running-installer" 2>/dev/null || echo "$INSTALLED"; }',
+  'preflight() { echo "$builder_name" >"$WORK/preflight-builder"; }',
   "release 0.9.0",
   "release 0.9.2",
   "release 0.9.11",
@@ -155,20 +159,146 @@ describe("an upgrade's plan (ADR 0102 §5, slice S9-1)", () => {
   });
 
   it("verifies the target with the installation's kept verifier and trust state, never fresh ones", async () => {
-    const target = await installation();
-    const result = await target.run(
+    for (const [before, text] of [
       [
         'echo kept=now >"$WORK/etc/release-verification"',
-        "verify_target=1 verify_only=0",
-        "release_verifier",
-        "echo FRESH-VERIFIER-STARTED",
-      ].join("\n"),
+        "/state/release-verification) are missing.",
+      ],
+      [
+        "",
+        "instance main keeps no release verifier and trust state (" +
+          "${WORK}/etc/release-verification is missing), and an upgrade verifies the release it goes to only with the ones the installation kept, never with fresh ones (ADR 0108 §18).",
+      ],
+    ] as const) {
+      const target = await installation();
+      const result = await target.run(
+        [
+          before,
+          'release_helper() { echo "HELPER $*" >>"$WORK/helper"; }',
+          "verify_target=1 verify_only=0",
+          "release_verifier",
+          "echo FRESH-VERIFIER-STARTED",
+        ].join("\n"),
+        { answers: {} },
+      );
+      expect(result.code, before).toBe(1);
+      expect(result.output, before).toContain(text.replace("${WORK}", target.work));
+      expect(result.output, before).not.toContain("FRESH-VERIFIER-STARTED");
+      expect(await target.read("helper"), before).toBeUndefined();
+    }
+  });
+
+  it("hands the real release check a copy of the kept verifier and trust state, which it may renew, and keeps them unchanged", async () => {
+    const KEPT = "state/release-verification";
+    const ARCHIVE = "gh_9.9.9_linux_amd64.tar.gz";
+    const HANDOFF = [
+      'mkdir -p "$WORK/' + KEPT + '/verifier" "$WORK/' + KEPT + '/trust"',
+      'echo pinned >"$WORK/' + KEPT + "/verifier/" + ARCHIVE + '"',
+      'echo root-1 >"$WORK/' + KEPT + '/trust/root.json"',
+      'echo kept=now >"$WORK/etc/release-verification"',
+      // Its owner and mode are another test's; as the test's user they cannot be root's.
+      "kept_verification_problem() { :; }",
+      'kept() { (cd "$WORK/' +
+        KEPT +
+        '" && find . -printf "%y %m %p\\n" | sort && find . -type f -exec sha256sum {} + | sort); }',
+      'kept >"$WORK/kept-before"',
+      // The release helpers, by what they are given: `ensure` fetches the pinned archive into the
+      // verifier directory when it is not there; `release` renews the trust state it is handed.
+      "release_helper() {",
+      '  local verifier="" trust=""',
+      '  while [[ "$1" != -- ]]; do',
+      '    if [[ "$1" == -v ]]; then',
+      '      case "$2" in *:/run/release/verifier*) verifier="${2%%:/run/release/verifier*}" ;; *:/run/release/trust) trust="${2%:/run/release/trust}" ;; esac',
+      "      shift",
+      "    fi",
+      "    shift",
+      "  done",
+      "  shift",
+      '  case "$1" in',
+      "  ensure)",
+      '    [[ -f "$verifier/' + ARCHIVE + '" ]] || echo fetched >"$verifier/' + ARCHIVE + '"',
+      '    echo "archive=' + ARCHIVE + '" ;;',
+      "  release)",
+      '    echo "verifier=${verifier#"$release_work/"} trust=${trust#"$release_work/"}" >>"$WORK/helper"',
+      '    echo root-2 >"$trust/root.json"; echo cached >"$trust/cache"',
+      '    if [[ -f "$WORK/refuse" ]]; then echo "release-authorization: AUTHORIZATION_REFUSED"; return 1; fi',
+      '    echo "authorization=verified" ;;',
+      "  esac",
+      "}",
+      'eval "$(declare -f installer_release_check | sed "1s/^installer_release_check /release_check /")"',
+      "verify_target=1 verify_only=0",
+    ].join("\n");
+    const check =
+      'if release_check https://github.com/ZayinSoftware/Ekklesia 0.9.11 ""; then echo "CHECKED $checked"; else echo "REFUSED $checked"; fi; kept >"$WORK/kept-after"';
+    for (const [before, said] of [
+      ["", "CHECKED authorization=verified"],
+      ['touch "$WORK/refuse"', "REFUSED AUTHORIZATION_REFUSED"],
+    ] as const) {
+      const target = await installation();
+      const result = await target.run([HANDOFF, before, check].join("\n"), { answers: {} });
+      expect(result.code, result.output).toBe(0);
+      expect(result.output, before).toContain(said);
+      // The helper was handed this run's copies, and renewed one; the kept ones are as they were.
+      expect(await target.read("helper"), before).toBe("verifier=kept-verifier trust=kept-trust\n");
+      expect(await target.read("kept-after"), before).toBe(await target.read("kept-before"));
+      expect(await target.read(`${KEPT}/trust/root.json`), before).toBe("root-1\n");
+      expect(await leftovers(target), before).toEqual([]);
+    }
+    // A kept verifier without the pinned archive is never made up for with one fetched now.
+    const lacking = await installation();
+    const fetched = await lacking.run(
+      [HANDOFF, `rm "$WORK/${KEPT}/verifier/${ARCHIVE}"`, 'kept >"$WORK/kept-before"', check].join(
+        "\n",
+      ),
       { answers: {} },
     );
-    expect(result.code).toBe(1);
-    expect(result.output).toContain("this installation's kept release verifier and trust state (");
-    expect(result.output).toContain("/state/release-verification) are missing.");
-    expect(result.output).not.toContain("FRESH-VERIFIER-STARTED");
+    expect(fetched.code).toBe(1);
+    expect(fetched.output).toContain(
+      `this installation's kept release verifier (${lacking.work}/${KEPT}/verifier) does not hold the pinned verifier, ${ARCHIVE}; an upgrade verifies the release it goes to only with the one the installation kept.`,
+    );
+    expect(await lacking.read("helper")).toBeUndefined();
+    expect(await lacking.read(`${KEPT}/verifier/${ARCHIVE}`)).toBeUndefined();
+    // And an upgrade's plan never keeps the copy it verified with.
+    const keeping = await installation();
+    const kept = await keeping.run(
+      [HANDOFF, check, "keep_release_verification", 'kept >"$WORK/kept-after"'].join("\n"),
+      { answers: {} },
+    );
+    expect(kept.code, kept.output).toBe(0);
+    expect(await keeping.read("kept-after")).toBe(await keeping.read("kept-before"));
+  });
+
+  it("refuses another installer by its checkout's commit, before anything runs Docker or is contacted", async () => {
+    const checkout = [
+      'checkout="$WORK/checkout"; git init -q "$checkout"',
+      'echo one >"$checkout/file"; git -C "$checkout" add file',
+      'git -C "$checkout" -c user.name=t -c user.email=t@example.org commit -q -m one',
+      'eval "$(declare -f installer_installer_revision | sed "1s/^installer_installer_revision /installer_revision /")"',
+      'eval "$(declare -f installer_preflight | sed "1s/^installer_preflight /preflight /")"',
+      'docker() { contacted "docker $*"; return 1; }',
+    ].join("\n");
+    for (const [before, text] of [
+      [
+        "",
+        "and instance main is release 0.9.0 (commit 1111111111111111111111111111111111111111). An upgrade is run by the installed release's own installer",
+      ],
+      [
+        'echo changed >"$checkout/file"',
+        "this installer's checkout has uncommitted changes, so it is not exactly the installed release's installer. Nothing was contacted or changed.",
+      ],
+      [
+        'rm -rf "$checkout/.git"',
+        "this installer's checkout has no commit. Nothing was contacted or changed.",
+      ],
+    ] as const) {
+      const target = await installation();
+      const result = await plan(target, [checkout, before].join("\n"));
+      expect(result.code, before).toBe(1);
+      expect(result.output, before).toContain(text);
+      // Docker (the storage probe included) and GitHub were never reached.
+      expect(await contacted(target), before).toEqual([]);
+      expect(await target.read("preflight-builder"), before).toBeUndefined();
+    }
   });
 
   it("takes a prerelease as the newest only with PRERELEASE=yes, given for this run", async () => {

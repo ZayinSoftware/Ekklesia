@@ -1662,9 +1662,13 @@ sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance mai
 
 **Run it with the installed release's own installer,** the checkout it was installed from. That
 installer's kept verifier and trust state check the release it would go to before any of that
-release's code is on the host, as an install verifies one (ADR 0108 §18). Any other installer is
-refused, and told which one to run: every finished install run records its installer, in
-`<ETC_ROOT>/<instance>/installed-with`.
+release's code is on the host, as an install verifies one (ADR 0108 §18). Any other installer, or
+that checkout with uncommitted changes, is refused by its commit alone, before anything runs Docker
+or is contacted, and told which one to run: every finished install run records its installer, in
+`<ETC_ROOT>/<instance>/installed-with`. The plan verifies with a copy of the kept verifier and trust
+state, removed when it ends, so whatever the verifier renews while it checks the release changes
+nothing the installation keeps. An installation that keeps none is refused: an upgrade never starts
+fresh ones.
 
 **Its answers are the ones the installation was last installed with.** Every install run that goes
 through its steps keeps the answers it was given (in its answers file, or typed at a terminal) in
