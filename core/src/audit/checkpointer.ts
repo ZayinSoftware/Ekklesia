@@ -484,6 +484,8 @@ export function startSecurityAuditCheckpointer(
   let verified: { seq: bigint; linkHash: string } | null = null;
   /** Tries since the claim was lost, or the database could not be reached; 0 when neither (#154). */
   let reclaiming = 0;
+  /** The claim's connection ended while held, and no pass has tried to take a claim since (#154). */
+  let lossPending = false;
 
   const report = (state: string, line: string) => {
     if (state !== lastState) {
@@ -590,10 +592,15 @@ export function startSecurityAuditCheckpointer(
       return rows.rows[0]?.installed === true;
     });
     if (!installed) {
+      // Nothing to take back while there is no store.
+      lossPending = false;
       return Object.freeze({ status: "store-missing" });
     }
     if (claim === undefined || claim.lost) {
       await release();
+      // This pass takes a claim, or finds another worker holding it: either way any earlier loss is
+      // dealt with. Losing the claim taken here is a new loss.
+      lossPending = false;
       claim = await claimCheckpointer(options.connect, () => lostClaim());
       if (claim === undefined) {
         return Object.freeze({ status: "not-held" });
@@ -857,8 +864,9 @@ export function startSecurityAuditCheckpointer(
           );
       }
       // Holding the claim again, or another worker holds it, or there is nothing to claim yet: the
-      // usual pass interval from here.
-      reclaiming = 0;
+      // usual pass interval from here. Unless the claim was lost while this pass ran, after the pass
+      // last checked it (during its final write, say): then it is taken back soon, as on any loss.
+      reclaiming = lossPending ? Math.max(reclaiming, 1) : 0;
       options.onPass?.(result.status);
       return result;
     } catch (error) {
@@ -906,6 +914,7 @@ export function startSecurityAuditCheckpointer(
     if (stopped) {
       return;
     }
+    lossPending = true;
     reclaiming = Math.max(reclaiming, 1);
     schedule(nextDelay());
   }

@@ -692,6 +692,105 @@ describe("the audit worker process, as the sealer role (ADR 0084 P4)", () => {
     tracked.delete(database.name);
   }, 60_000);
 
+  it("takes the claim back soon when it is lost during a pass that still succeeds (#154)", async () => {
+    const database = await installation("lost-mid-pass");
+    const sealerPool = createValidatedPostgresPool(database.sealerUrl);
+    // The loss comes where no check follows it: just after the pass has checked its claim, before
+    // the rest of the pass, which still succeeds (nothing it writes depends on that connection).
+    // The pass goes on only once the worker has seen the claim's connection end, so the order is
+    // fixed, not raced.
+    let armed = true;
+    let checked = false;
+    const claims: Client[] = [];
+    const backend = (client: Client) => (client as unknown as { processID: number }).processID;
+    const connect = async () => {
+      const client = createValidatedPostgresClient(database.sealerUrl);
+      await client.connect();
+      claims.push(client);
+      const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+      Object.assign(client, {
+        query: async (...args: unknown[]) => {
+          const result = await query(...args);
+          if (armed && typeof args[0] === "string" && args[0].includes("pg_locks")) {
+            checked = true;
+          }
+          return result;
+        },
+      });
+      return client;
+    };
+    const loseClaim = async () => {
+      const claim = claims.at(-1);
+      if (claim === undefined) {
+        throw new Error("No claim was taken.");
+      }
+      const ended = new Promise<void>((resolve) => claim.once("end", () => resolve()));
+      // What a database restart does to the claim's session, and to no other.
+      await rows(adminDatabaseUrl(), "SELECT pg_terminate_backend($1::int)", [backend(claim)]);
+      await ended;
+    };
+    const patched = new WeakSet<object>();
+    const pool = {
+      connect: async () => {
+        const client = await sealerPool.pool.connect();
+        if (!patched.has(client)) {
+          patched.add(client);
+          const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+          Object.assign(client, {
+            query: async (...args: unknown[]) => {
+              if (checked) {
+                checked = false;
+                armed = false;
+                await loseClaim();
+              }
+              return query(...args);
+            },
+          });
+        }
+        return client;
+      },
+    } as unknown as Pool;
+    const outcomes: string[] = [];
+    const checkpointer = startSecurityAuditCheckpointer({
+      pool,
+      connect,
+      signingKey: null,
+      directory: null,
+      firstPassDelayMs: 0,
+      passIntervalMs: 3_600_000,
+      reclaimMs: 200,
+      reclaimMaxMs: 1_000,
+      log: () => undefined,
+      onPass: (outcome) => outcomes.push(outcome),
+    });
+    const holders = async () =>
+      (await heldClaims(database.runtimeUrl)).filter((claim) => claim.namespace === "1500000013");
+    try {
+      await until("the first pass ends", async () => outcomes.length >= 1);
+      // The pass that lost its claim still succeeded, so nothing failed to back off from...
+      expect(armed).toBe(false);
+      expect(outcomes[0]).not.toMatch(/^error:|^not-held$/u);
+      // ...and still the claim is taken back within seconds, not at the next pass an hour away.
+      await until(
+        "the claim is held again, on a new connection, within 5 s",
+        async () => claims.length === 2 && (await holders()).length === 1,
+        [],
+        5_000,
+      );
+      await until("the second pass ends", async () => outcomes.length >= 2);
+      expect(outcomes[1]).not.toMatch(/^error:|^not-held$/u);
+      expect(claims.map(backend)[0]).not.toBe(claims.map(backend)[1]);
+    } finally {
+      await checkpointer.stop();
+      await sealerPool.close();
+    }
+    // Taken back once: after that the usual interval, an hour here, so no third pass but stop's own.
+    expect(outcomes).toHaveLength(3);
+    expect(await holders()).toEqual([]);
+    await dropRestrictedDatabase(database.name);
+    tracked.delete(database.name);
+  }, 60_000);
+
   it("stops both jobs on a changed protection, and resumes once it is restored", async () => {
     const database = await installation("tamper");
     const sealerPool = createValidatedPostgresPool(database.sealerUrl);
