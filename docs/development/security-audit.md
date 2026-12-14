@@ -788,6 +788,17 @@ forward: the restored chain is internally consistent, so no transaction-id check
   the one the record names, by sequence, time **and** link hash (the record's idempotency key holds
   its first 16 hex digits): a later file that ends at the same sequence, or any later contradiction,
   fails again.
+- **A later restore check and history an earlier restore lost** (ADR 0122). After a takeover that
+  continued in the same repositories, the old host's anchors copies still hold the checkpoints the
+  takeover lost, and the new host reuses their sequence numbers. `audit-verify --restore-check`
+  compares such a copy only through that takeover's head when the restored database records the
+  takeover (`audit.restore.detected`, unique per anchor checkpoint, with a `restored-from-backup`
+  acknowledgement) and the signed copies bear it out: no restore recorded before it with a later head;
+  every copy ending at its anchor holds the same checkpoints past the head, under a key the
+  verification trusted, none matching the restored chain; and a copy outside them verifies the chain
+  through both records. A copy holding anything else past the head is compared whole, and everything
+  at or before any restore's head counts as before (`securityAuditAbandonedBranches`,
+  `readSecurityAuditRecordedRestores`).
 - **The command classifies the gap for every reason** before it records anything. It compares the
   gap's own anchor with the database's links at or before the recorded head, and each signature with
   this server's public key, as the audit service's database role. The result is one of:
