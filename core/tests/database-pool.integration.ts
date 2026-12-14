@@ -8,6 +8,7 @@ import { createValidatedPostgresPool } from "../src/database/index.js";
 import { createIdentityDrizzleDatabase } from "../src/identity/database.js";
 import {
   adminDatabaseUrl,
+  assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
   type RestrictedDatabase,
@@ -36,6 +37,8 @@ beforeAll(async () => {
   database = await createRestrictedDatabase(
     `ekk_pool_${process.pid}_${randomBytes(3).toString("hex")}`,
   );
+  // The pools connect as the runtime role, as the API and the audit worker's runtime paths do.
+  await assertRestrictedRuntime(database.runtimeUrl);
   admin = new Client({ connectionString: adminDatabaseUrl() });
   admin.on("error", () => undefined);
   await admin.connect();
@@ -48,7 +51,7 @@ afterAll(async () => {
   if (database !== undefined) {
     await dropRestrictedDatabase(database.name);
   }
-}, 60_000);
+}, 120_000);
 
 afterEach(() => {
   uncaught.length = 0;
