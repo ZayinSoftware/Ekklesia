@@ -162,7 +162,9 @@ describe("the installer suite's parts", () => {
     expect(client).toBeLessThan(job.steps.indexOf(host as Step));
     // Every leg still ends with the sweep of its own stacks.
     expect(job.steps.at(-1)?.run).toBe("bash scripts/ci-sweep.sh --job");
-    expect(await read("scripts/test-upgrade-host.sh")).toContain('project="$(ci_project_name up)"');
+    const hostScript = await read("scripts/test-upgrade-host.sh");
+    expect(hostScript).toContain('project="$(ci_project_name up)"');
+    expect(hostScript).toContain('instance="$(ci_job_prefix)"');
   });
 
   it("give each leg its own short stack name, so its builder names stay within 63 characters", async () => {

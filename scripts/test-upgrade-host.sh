@@ -65,9 +65,11 @@ modprobe cifs 2>/dev/null || true
 grep -qw cifs /proc/filesystems || fail "this kernel has no cifs file system."
 
 # Named as CI names its stacks (scripts/lib/ci-project.sh), so the job's sweep finds what a killed run
-# leaves: the instance's Compose projects begin with this run's prefix too.
+# leaves: the instance's Compose projects begin with this job's prefix too. The instance's name is kept
+# short: the backup service's CA names it in a commonName, which X.509 caps at 64 characters (#226).
 project="$(ci_project_name up)"
-instance="${project#ekklesia-}-u"
+instance="$(ci_job_prefix)"
+instance="${instance#ekklesia-}up"
 builder="${project}-b"
 label=(--label "${EKKLESIA_CI_LABEL}=${project}")
 export EKKLESIA_CI_LABEL EKKLESIA_TEST_PROJECT="$project"
@@ -99,7 +101,7 @@ cleanup() {
     docker ps --all --quiet --filter "label=com.docker.compose.project=${name}" | xargs -r docker rm --force --volumes >/dev/null 2>&1 || true
     docker network ls --quiet --filter "label=com.docker.compose.project=${name}" | xargs -r docker network rm >/dev/null 2>&1 || true
     docker volume ls --quiet --filter "label=com.docker.compose.project=${name}" | xargs -r docker volume rm --force >/dev/null 2>&1 || true
-  done < <(docker ps --all --format '{{index .Labels "com.docker.compose.project"}}' 2>/dev/null | sort -u)
+  done < <(docker ps --all --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null | sort -u)
   docker image ls --quiet --filter "label=org.ekklesia.install.instance=${instance}" | sort -u |
     xargs -r docker image rm --force >/dev/null 2>&1 || true
   docker rm --force "buildx_buildkit_${builder}0" >/dev/null 2>&1 || true
@@ -268,7 +270,7 @@ git -c safe.directory="$release_src" -C "$release_src" checkout -q "$older_commi
 input="$work/owner-password"
 run_installer install 0 bash "$release_src/deploy/ekklesia-install" install --answers "$work/install.answers"
 input=/dev/null
-expect_output "the install" "Verifying release ${older} from https://github.com/ZayinSoftware/Ekklesia"
+expect_output "the install" "release ${older} (commit ${older_commit})."
 expect_output "the install" "The recovery keys and records need an operator at a terminal: this step stays pending"
 
 # The recovery keys and records, the operator at a terminal stood in for by files (what they type, and
