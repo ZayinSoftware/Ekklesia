@@ -457,8 +457,9 @@ superuser-password)
 # its old one; and object storage accepts the new keys and refuses the old. The installation CA is a
 # new one, alone in tls/ca.crt: every server certificate on disk is its own, and neither PostgreSQL nor
 # object storage verifies against the old CA any more. <env directory before> is a root-only copy of
-# the env files from before, <CA before> one of tls/ca.crt. Every value reaches its container through a
-# root-only file or standard input, never an argument; nothing printed holds one.
+# the env files from before, <CA before> one of tls/ca.crt, on a path the Docker host shares. Every
+# value reaches its container through a root-only file or standard input, never an argument; nothing
+# printed holds one.
 rotated)
   etc="$1" instance="$2" before="$3" old_ca="$4"
   value() { KEY="$2" awk 'index($0, ENVIRON["KEY"] "=") == 1 { print substr($0, length(ENVIRON["KEY"]) + 2); exit }' "$1"; }
@@ -519,10 +520,11 @@ rotated)
       fail "${certificate##*/} still verifies against the old CA."
     fi
   done
-  cp -- "$old_ca" "$work/old-ca.crt"
+  # The old CA is mounted from where the suite left it: only the stage is a path the Docker host shares
+  # with this harness, so a copy in this container's own temporary directory would not reach a container.
   printf 'NEW_URL=%s\n' "$(value "$etc/env/ekklesia.env" DATABASE_URL)" >"$work/urls.env"
   docker run --rm "${label[@]}" --network "ekklesia-${instance}_data" --env-file "$work/urls.env" \
-    -v "$work/old-ca.crt:/run/ekklesia/old-ca.crt:ro" --entrypoint sh "$postgres_image" -ec '
+    -v "$old_ca:/run/ekklesia/old-ca.crt:ro" --entrypoint sh "$postgres_image" -ec '
       if output="$(psql --no-psqlrc -Atc "SELECT 1" "${NEW_URL}?sslmode=verify-full&sslrootcert=/run/ekklesia/old-ca.crt" 2>&1)"; then
         echo "installer-test-host: PostgreSQL still verifies against the old CA." >&2
         exit 1
@@ -532,7 +534,7 @@ rotated)
       *) echo "installer-test-host: the connection failed for another reason than the old CA." >&2; exit 1 ;;
       esac' || fail "PostgreSQL's certificate still verifies against the old CA, or failed otherwise."
   status="$(docker run --rm "${label[@]}" --network "ekklesia-${instance}_storage" \
-    -v "$work/old-ca.crt:/run/ekklesia/old-ca.crt:ro" --entrypoint curl "${EKKLESIA_TEST_PROJECT}:harness" \
+    -v "$old_ca:/run/ekklesia/old-ca.crt:ro" --entrypoint curl "${EKKLESIA_TEST_PROJECT}:harness" \
     --silent --output /dev/null --write-out '%{http_code}' --cacert /run/ekklesia/old-ca.crt \
     https://object-storage:8443/ 2>/dev/null)" && fail "object storage's certificate still verifies against the old CA."
   [[ "$status" == 000 ]] || fail "object storage answered ${status} through the old CA's trust."
