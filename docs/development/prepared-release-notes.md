@@ -5,6 +5,14 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Object storage no longer keeps the CPU busy on an idle server (#45)
+
+**For operators:** object storage is now SeaweedFS 4.53 (it was 4.28). 4.28 could keep the CPU busy on an idle server, with nothing in its health check to show it, in two ways. If one of its background maintenance scans failed, it went on scanning once a second for as long as it ran, a whole CPU core. And after every restart of the object storage service, its master checked its own state every millisecond until it was stopped, about 6% of a core. 4.53 fixes both: an idle server uses well under 1% of a core, also after a restart. Existing objects are kept and read as before: the upgrade starts the new image on the same data. The new image takes more disk space: about 1.07 GB unpacked, where 4.28 took 356 MB.
+
+From 4.45 SeaweedFS reports anonymous cluster statistics to its project unless told not to. Ekklesia turns that off (`-master.telemetry=false`), and the storage network has no route out in any case. SeaweedFS's own administration page now listens only inside the object storage container.
+
+No migration, and no API, permission, or module contract changes.
+
 ## The backup share's checks fail closed (#205, #210)
 
 **For operators:** the installer no longer treats a mount table it cannot read as "nothing mounted", or a mount point it cannot list as "empty". This applies to mounting the backup share, stopping its unit and discarding. When the kernel's mount table cannot be read, or the backup mount point cannot be listed, the run now stops and changes nothing. It says what could not be read and suggests `findmnt` on the mount point. Before this, it could mount the share over files it never saw, or go on with a discard without knowing what was still mounted.

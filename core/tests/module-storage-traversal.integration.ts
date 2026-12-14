@@ -13,14 +13,16 @@ import { createS3StorageProvider } from "../src/storage/s3-provider.js";
 /**
  * An object key can never leave the bucket its binding names (#201).
  *
- * The pinned SeaweedFS image resolves `.` and `..` path segments **after** it has checked the
+ * SeaweedFS 4.28, pinned until #45, resolved `.` and `..` path segments **after** it had checked the
  * request's signature, and every bucket on it shares one credential. With path-style addressing a
  * key is just the rest of the path after `/<bucket>/`, so a key of `../<other bucket>/<object>`
- * named an object in a different bucket, and the server served it. This suite proves, against that
- * real server and the SDK options Core actually uses, that:
+ * named an object in a different bucket, and the server served it. SeaweedFS 4.53 refuses such a
+ * request itself, but another provider, a proxy, or a later release need not, and Core does not
+ * rely on it. This suite proves, against the pinned server and the SDK options Core actually uses,
+ * that:
  *
- * - the server really does resolve such a key into another bucket (so the rest of the suite is
- *   testing a real threat, not a hypothetical one);
+ * - the pinned server does not serve another bucket's object for such a key, sent or signed (4.28
+ *   did: this is a real threat, not a hypothetical one);
  * - Core refuses every such key, for every keyed operation, through the module facade **and**
  *   directly at the provider;
  * - forms the server treats literally (percent-encoded dots, look-alike characters) stay inside the
@@ -201,20 +203,22 @@ function encodedTraversalKeys(): readonly string[] {
 }
 
 describe.sequential("an object key cannot leave its bucket (#201)", () => {
-  it("is a real threat: the pinned server resolves `..` after checking the signature", async () => {
-    // Without Core in the way, a request that names bucket A reads bucket B's object.
-    const response = await raw.send(
-      new GetObjectCommand({ Bucket: physicalA, Key: `../${physicalB}/secret.txt` }),
-    );
-    expect(await response.Body?.transformToString()).toBe("B-SECRET");
+  it("is refused by the pinned server too, which 4.28 resolved after checking the signature (#45)", async () => {
+    // Without Core in the way, a request that names bucket A read bucket B's object on 4.28. 4.53
+    // answers it as an invalid request. Core's own refusal, below, does not depend on that.
+    await expect(
+      raw.send(new GetObjectCommand({ Bucket: physicalA, Key: `../${physicalB}/secret.txt` })),
+    ).rejects.toMatchObject({ name: "InvalidRequest", $metadata: { httpStatusCode: 400 } });
 
-    // A presigned URL for bucket A works against bucket B from a client that does not normalise.
+    // Nor does a presigned URL for bucket A reach bucket B from a client that does not normalise.
     const signed = await getSignedUrl(
       raw,
       new GetObjectCommand({ Bucket: physicalA, Key: `../${physicalB}/secret.txt` }),
       { expiresIn: 120 },
     );
-    expect(await fetchPathAsIs(signed)).toMatchObject({ body: "B-SECRET", status: 200 });
+    const fetched = await fetchPathAsIs(signed);
+    expect(fetched.status).toBe(400);
+    expect(fetched.body).not.toContain("B-SECRET");
   });
 
   it("refuses every traversal key for get, head, put, delete, and read URLs, and B is untouched", async () => {
