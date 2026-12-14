@@ -197,9 +197,15 @@ pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's C
 
 # in_test_network <command...>: as on this host, but in a mount namespace of its own whose /etc/hosts
 # is the test's: the installer, and everything it starts on this host, reach the test's GitHub by
-# GitHub's names. Mounts this host makes (the share, by systemd) still reach it; its own reach nothing.
+# GitHub's names. Mounts this host makes (the share, by systemd) still reach it. The mount that holds
+# /etc/hosts is made a slave before the test's file is bound over it, so that binding never reaches
+# this host; every other mount keeps its propagation, so the share a restore mounts itself, under the
+# shared mount the test makes of the state root's .restore (for the rollback in place), reaches this
+# host and its Docker daemon, as it would without the namespace.
 in_test_network() {
-  unshare --mount --propagation slave sh -c 'mount --bind "$0" /etc/hosts && exec "$@"' "$work/hosts" "$@"
+  unshare --mount --propagation unchanged sh -c '
+    mount --make-slave "$(findmnt -n -o TARGET --target /etc/hosts)" && mount --bind "$0" /etc/hosts && exec "$@"' \
+    "$work/hosts" "$@"
 }
 
 # run_installer <name> <expected status> <command...>: in the test's network, with `input` (a file,
@@ -216,6 +222,7 @@ run_installer() {
     status=0
     output="$(in_test_network "$@" 2>&1 <"$input")" || status=$?
     printf '%s\n' "$output" >"$work/runs/$(printf '%03d' "$runs")-${name}.log"
+    ! grep -qwF -- "$github_address" /etc/hosts || fail "${name}: the test's hosts file reached this host's /etc/hosts."
     [[ "$status" == 1 && "$output" == *"another run of the installer holds instance ${instance}'s lock."* ]] || break
     ((attempt < 5)) || break
     sleep 5
@@ -460,6 +467,12 @@ pass "the confirmed migration is applied, and the run stops before the step is r
 
 step "Rolled back, the database changed: its restore point restored in place, attended"
 rollback_command
+# The restore mounts the share itself at the state root's .restore/<instance>, and the Docker daemon
+# must see that mount (a restore checks it does): .restore is a shared mount, so the mount the
+# installer makes in its namespace (in_test_network) reaches this host. cleanup unmounts both.
+install -d -m 700 -o root -g root "$state_root/.restore"
+mount --bind "$state_root/.restore" "$state_root/.restore" && mount --make-shared "$state_root/.restore" ||
+  fail "the state root's .restore could not be made a shared mount."
 # Attended: R and R′ typed, at a terminal stood in for by files, as the install's recovery step was.
 printf '%s\n' "${values[0]}" "${values[1]}" >"$work/typed"
 : >"$work/terminal"
