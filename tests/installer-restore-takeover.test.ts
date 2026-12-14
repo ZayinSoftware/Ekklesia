@@ -666,10 +666,12 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
 
   it("leaves isolation where install runs it: after every refusal, before any step", async () => {
     const source = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
+    // command_install, then install_run (its checks and steps) and install_finish, in that order.
     const install = source.slice(
       source.indexOf("command_install() {"),
-      source.indexOf("\n}\n", source.indexOf("command_install() {")),
+      source.indexOf("\n}\n", source.indexOf("install_finish() {")),
     );
+    expect(install).toMatch(/\n {2}install_run\n {2}install_finish\n\}\n/u);
     const leaving = install.indexOf("restore_leave_isolation");
     expect(install.indexOf("refuse_restored_instance install")).toBeGreaterThan(0);
     expect(leaving).toBeGreaterThan(install.indexOf("refuse_interrupted_configure"));
@@ -690,7 +692,9 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
       '"$(recorded_restore result)" =~ ^(verified|taking-over)$',
     );
     // Taken over only once every step has run.
-    expect(install).toMatch(/\n {2}done\n {2}current_step=""\n {2}restore_taken_over\n/u);
+    expect(install).toMatch(
+      /\n {2}done\n {2}current_step=""\n\}\n[\s\S]*\ninstall_finish\(\) \{\n {2}restore_taken_over\n/u,
+    );
   });
 
   it("takes the live PROXY in place of the restore's none only until an install run binds it", async () => {

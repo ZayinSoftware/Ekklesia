@@ -852,6 +852,20 @@ forward: the restored chain is internally consistent, so no transaction-id check
   that anchor, so give the same files to the acknowledgement with `--anchors` (and `--public-key`, as
   `audit:verify` takes them). Acknowledging again reclassifies an older acknowledgement: the marker
   stays as it was, and the new acknowledgement's classification is its own.
+- **An earlier restore's acknowledgement, after a restore onto another host** (#240). A backup
+  carries the database, never the audit directory. So when a run of an installation that was
+  restored before is restored onto another host, or as another instance, the database holds the
+  earlier acknowledgement and the new host has no marker for it, and Doctor fails it as
+  acknowledged in the database only. `pnpm audit:acknowledge-gap -- --acknowledged-elsewhere
+  --reason restored-from-backup --operator <label> --anchors <files>` acknowledges again, on this
+  host, every anchor gap the database holds acknowledged with no acknowledgement of it marked here,
+  one after another, each exactly as `--record` would: checked against its anchor among the files
+  given, and refused, recording nothing, unless it is an expected truncation. Only
+  `restored-from-backup` is accepted with it. A gap the database never acknowledged stays open, and
+  a gap already marked here is left as it is, so on the host that made the acknowledgements it
+  records nothing. The installer's restore runs it in the audit service right after its check, with
+  the same anchors copies, whatever the result; a gap it cannot check stops the restore before
+  anything starts.
 - **One limit of the position rule:** links written between the restore and the worker's first pass
   count as at or before the recorded head, so a lost checkpoint among them reads as a disagreement.
   The rule fails closed; let the audit worker run its first pass before anything writes.

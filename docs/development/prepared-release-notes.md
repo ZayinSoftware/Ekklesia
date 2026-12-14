@@ -17,6 +17,24 @@ check, as before. Nothing to do.
 
 No migration, and no API, permission, or module contract changes.
 
+## Restoring an installation that was restored before, onto another host (#240)
+
+**For operators:** a restore of a backup taken by an installation that was itself restored before
+could not finish when it ran on another host or as another instance: its Doctor step failed with
+"audit.restore.detected … is acknowledged in the database only", and the restore stayed isolated.
+That covered a proof restore after a takeover, moving to a new host a second time, and a
+compromise recovery after a takeover. A backup carries the database but not the audit directory,
+where the earlier restore had also marked its acknowledgement, so the new host had no mark of it.
+
+The restore now makes each such acknowledgement again on its own host, in the audit service, right
+after its check against the anchors. Each is checked against its anchor among the same copies, as
+the restore's own are, and one that cannot be checked stops the restore before anything starts. An
+in-place restore on the same host keeps its marks and makes none again. The same step is available
+by hand: `audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-from-backup --operator
+"<name>" --anchors <files>`, in the audit service.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Object storage no longer keeps the CPU busy on an idle server (#45)
 
 **For operators:** object storage is now SeaweedFS 4.53 (it was 4.28). 4.28 could keep the CPU busy on an idle server, with nothing in its health check to show it, in two ways. If one of its background maintenance scans failed, it went on scanning once a second for as long as it ran, a whole CPU core. And after every restart of the object storage service, its master checked its own state every millisecond until it was stopped, about 6% of a core. 4.53 fixes both: an idle server uses well under 1% of a core, also after a restart. Existing objects are kept and read as before: the upgrade starts the new image on the same data. The new image takes more disk space: about 1.07 GB unpacked, where 4.28 took 356 MB.
@@ -41,6 +59,25 @@ No migration, and no API, permission, or module contract changes.
 
 No migration, and no API, permission, or module contract changes.
 
+## Upgrading with the installer (ADR 0102 §5, slices S9-2 and S9-2b)
+
+**For operators:** `ekklesia-install upgrade --instance <name> [--to <version>]` upgrades the
+installation to a newer release. Run with the installed release's own installer, it makes the plan
+(below), and once you have read it and typed the instance's name (or given `--confirm <name>`), it
+takes a restore point with everything that writes stopped, hands over to the new release's installer,
+which the installed release's verifier checked first, and that installer starts the new release:
+provisioning, the migrations the plan showed (that one confirmation covers exactly those, and no
+others), the services, then Doctor, with the audit's and the event log's protections among its
+required checks. The Dashboard and its API are unavailable from the restore point until the upgrade
+ends, and displays show their offline state. No restore point, no upgrade: if it cannot be taken,
+everything starts again as it was. An upgrade that stops is still under way: `status` says where it
+stands, every error names the one command that goes on with it (the upgrade again), and until it ends
+nothing else starts or changes the installation. When it ends, the installation's installer is the
+new release's, kept at `<STATE_ROOT>/<instance>/releases/<version>`. Rolling an upgrade back comes
+with a later release (deploy/README.md, "Upgrading with the installer").
+
+No migration, and no API, permission, or module contract changes.
+
 ## Planning an upgrade with the installer (ADR 0102 §5, slice S9-1)
 
 **For operators:** `ekklesia-install upgrade --plan --instance <name> [--to <version>]` is new. Run
@@ -52,8 +89,9 @@ release's Doctor passing with the audit's and the event log's protections), with
 anything that is not; the new release's image, which it builds beside the running one and keeps for
 the upgrade, and what that image says of every installed module and of the database's migration plan,
 read-only, with the backup service and both backup repositories checked too; and the upgrade's steps, when the Dashboard is
-unavailable, and what a rollback would mean. The upgrade itself comes with a later release; `upgrade`
-without `--plan` says so.
+unavailable, and what a rollback would mean. With backups set up, it also checks that this host has
+room for the restore point's staged copy (the objects, module storage and the configuration, with
+1 GiB to spare). `upgrade` without `--plan` upgrades (below).
 
 Every install run that goes through its steps now keeps the answers it was given, without the
 one-run answers, in `<ETC_ROOT>/<instance>/answers` (root's, mode 600), and which installer ran it,

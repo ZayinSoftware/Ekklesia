@@ -326,7 +326,7 @@ describe("restore: every anchors copy, read with R′ while the share is mounted
   it("verifies every copy's bytes against the inventory, and the run's own copy in it", async () => {
     const installation = await Installation.create();
     await anchorsRepository(installation);
-    let result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
+    const result = await installation.run([TARGET, RESTIC, "act_restore_anchors"].join("\n"));
     expect(result.code, result.output).toBe(0);
     const directory = path.join(installation.work, "new/state/restored/restore-anchors");
     const verify = async (settings: string): Promise<string> =>
@@ -496,6 +496,11 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
 
   const verifyArguments = `run --rm --no-deps -T --volume __WORK__/new/state/restored/restore-anchors:${ANCHORS}:ro migrate node core/dist/cli/audit-verify.js --restore-check --anchors ${ANCHORS}/${OLDER}.json ${ANCHORS}/${NEWER}.json`;
 
+  const acknowledgeCall = async (installation: Installation) =>
+    (await readFile(path.join(installation.work, "compose-calls"), "utf8"))
+      .split("run --rm --no-deps -T --volume")
+      .at(-1);
+
   it("proceeds on a verified history, against every copy, with nothing to acknowledge", async () => {
     const { installation, code, output } = await checked(
       [
@@ -504,15 +509,36 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
         "Restore check: verified",
       ],
       0,
+      {
+        acknowledged: [
+          "No restore gap is acknowledged in the database only: every acknowledged one is marked on this host. Nothing was recorded.",
+        ],
+      },
     );
     expect(code, output).toBe(0);
     expect(output).toContain("CHECK-VERIFIED");
     expect(output).toContain(
       "    VERIFIED. The anchors given agree with every link through sequence 41",
     );
-    expect(await installation.lines("compose-calls")).toEqual([
-      verifyArguments.replace("__WORK__", installation.work),
-    ]);
+    expect(output).not.toContain("Acknowledging the");
+    expect(output).not.toContain("Acknowledged again");
+    const calls = await installation.lines("compose-calls");
+    expect(calls[0]).toBe(verifyArguments.replace("__WORK__", installation.work));
+    // The one call in the audit service still looks for an earlier restore's acknowledgement this
+    // host has no marker of (#240), with no gap of its own to acknowledge.
+    const acknowledge = await acknowledgeCall(installation);
+    expect(acknowledge).toContain(
+      ` ${installation.work}/new/state/restored/restore-anchors:${ANCHORS}:ro --entrypoint sh audit -ec `,
+    );
+    expect(acknowledge).toContain(
+      'node core/dist/cli/audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-from-backup --operator "$operator" "$@"',
+    );
+    expect(acknowledge?.trimEnd()).toMatch(
+      new RegExp(
+        ` sh ekklesia-install restore of run ${RUN} 0 --anchors ${ANCHORS}/${OLDER}\\.json ${ANCHORS}/${NEWER}\\.json$`,
+        "u",
+      ),
+    );
     expect(await installation.read("new/state/restored/restore-check")).toMatch(
       new RegExp(
         `^result=verified\\nanchors=2\\ngaps=0\\nevidence=${digest(inventory([OLDER, NEWER]))}\\nat=\\S+\\n$`,
@@ -548,9 +574,7 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
     expect(output).toContain("Acknowledging the 2 restore gap(s) in the audit service");
     const calls = await installation.lines("compose-calls");
     expect(calls[0]).toBe(verifyArguments.replace("__WORK__", installation.work));
-    const acknowledge = (await readFile(path.join(installation.work, "compose-calls"), "utf8"))
-      .split("run --rm --no-deps -T --volume")
-      .at(-1);
+    const acknowledge = await acknowledgeCall(installation);
     expect(acknowledge).toContain(
       ` ${installation.work}/new/state/restored/restore-anchors:${ANCHORS}:ro --entrypoint sh audit -ec `,
     );
@@ -562,6 +586,10 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
         ` sh ekklesia-install restore of run ${RUN} 2 ${GAP_ONE} ${GAP_TWO} --anchors ${ANCHORS}/${OLDER}\\.json ${ANCHORS}/${NEWER}\\.json$`,
         "u",
       ),
+    );
+    // Its own gaps first, then the earlier restores' acknowledgements in the same service (#240).
+    expect(acknowledge).toMatch(
+      /--record "\$record" --reason restored-from-backup --operator "\$operator" "\$@"\n\s+done\n\s+node core\/dist\/cli\/audit-acknowledge-gap\.js --acknowledged-elsewhere --reason restored-from-backup /u,
     );
     expect(await installation.read("new/state/restored/restore-check")).toMatch(
       new RegExp(
@@ -595,6 +623,87 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
           `  Restore gap recorded: audit.restore.detected ${GAP_ONE}, for a.json.`,
           `  Restore gap recorded: audit.restore.detected ${GAP_TWO}, for b.json.`,
           "Restore check: expected-truncation",
+        ],
+        0,
+        { acknowledged: [...acknowledged], acknowledgeStatus: status },
+      );
+      expect(code, output).toBe(1);
+      expect(output).toContain(
+        "the restore gaps could not all be acknowledged, each checked against its anchor",
+      );
+      expect(output).toContain("nothing of the restore was started. Run the restore again");
+      expect(await installation.exists("new/state/restored/restore-check")).toBe(false);
+      expect(await installation.read("new/state/restored/restore")).toContain(
+        "result=in-progress\n",
+      );
+    }
+  });
+
+  it("acknowledges again on this host, each checked, the gaps an earlier restore acknowledged that a backup carries in the database only (#240)", async () => {
+    const { installation, code, output } = await checked(
+      [
+        "  Restore classification: UNANCHORED TAIL. Verified through sequence 42; the links after it, through 46, were written after the newest anchor, and are reported, not verified. Nothing disagrees.",
+        "Restore check: unanchored-tail",
+      ],
+      0,
+      {
+        acknowledged: [
+          "1 restore gap(s) acknowledged in the database only, none of them marked on this host: each is acknowledged again here, checked against its anchor.",
+          `audit.restore.detected ${GAP_ONE}:`,
+          `Recorded audit.gap.acknowledge 0b0c0d0e-1f20-4a3b-8c4d-5e6f7a8b9c0d for ${GAP_ONE}.`,
+          "  Marked on this host as well. Nothing was erased: the missing range stays reported by pnpm audit:verify.",
+          "  Checked: the anchor matches the database at 4 checkpoint(s) through sequence 5, at or before the head 5; what it holds after the head is the expected truncation.",
+        ],
+      },
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain("CHECK-VERIFIED");
+    expect(output).toContain(
+      "    Acknowledged again in the audit service: 1 restore gap(s) an earlier restore acknowledged, which a backup carries in the database but not on this host, each checked against its anchor among the same copies (#240).",
+    );
+    expect(output).not.toContain("Acknowledging the");
+    expect(await installation.read("new/state/restored/logs/restore-acknowledge.log")).toContain(
+      `Recorded audit.gap.acknowledge 0b0c0d0e-1f20-4a3b-8c4d-5e6f7a8b9c0d for ${GAP_ONE}.`,
+    );
+    // The result is the check's own: its gaps are only those it recorded.
+    expect(await installation.read("new/state/restored/restore-check")).toMatch(
+      /^result=unanchored-tail\nanchors=2\ngaps=0\n/u,
+    );
+  });
+
+  it("goes no further when an earlier restore's acknowledgement cannot be made again here, checked against its anchor (#240)", async () => {
+    for (const [acknowledged, status] of [
+      // Refused by the audit service: its anchor is among none of the copies, or disagrees.
+      [
+        [
+          "1 restore gap(s) acknowledged in the database only, none of them marked on this host: each is acknowledged again here, checked against its anchor.",
+          `audit.restore.detected ${GAP_ONE}:`,
+          "The restore gap's anchor does not show an expected truncation.",
+        ],
+        1,
+      ],
+      // Recorded with no check: never counted.
+      [
+        [
+          `Recorded audit.gap.acknowledge 1 for ${GAP_ONE}.`,
+          "  Not checked against the gap's anchor: no file here or given is that anchor.",
+        ],
+        0,
+      ],
+      // One of two checked.
+      [
+        [
+          `Recorded audit.gap.acknowledge 1 for ${GAP_ONE}.`,
+          "  Checked: the anchor matches the database at 3 checkpoint(s) through sequence 41.",
+          `Recorded audit.gap.acknowledge 2 for ${GAP_TWO}.`,
+        ],
+        0,
+      ],
+    ] as const) {
+      const { installation, code, output } = await checked(
+        [
+          "  Restore classification: VERIFIED. The anchors given agree with every link through sequence 41, the restored head.",
+          "Restore check: verified",
         ],
         0,
         { acknowledged: [...acknowledged], acknowledgeStatus: status },
