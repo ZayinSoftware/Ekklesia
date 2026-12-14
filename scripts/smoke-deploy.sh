@@ -1588,6 +1588,32 @@ grep -q 'Security audit sealing runs in the audit worker, as its own database ro
   fail "the API did not say it leaves sealing to the audit worker."
 echo "ok   the audit worker is healthy and holds both claims as ekklesia_sealer; the API does not seal"
 
+# A database restart ends every session, and the claims' advisory locks with them. The worker takes
+# both back on its own within seconds, not at its next minute's pass, so an install, restore or
+# upgrade whose Doctor step comes right after a restart finds it running (#154). The same process
+# throughout: Docker does not restart it.
+if runs_scenario restarts; then
+  step "Restarting the database: the audit worker takes both claims back on its own (#154)"
+  audit_started="$(docker inspect --format '{{.State.StartedAt}}' "$audit_container")"
+  "${compose[@]}" restart postgres >/dev/null || fail "the database could not be restarted."
+  for _ in $(seq 1 60); do
+    "${compose[@]}" exec -T postgres pg_isready -U ekklesia -d ekklesia >/dev/null 2>&1 && break
+    sleep 1
+  done
+  database_back=$SECONDS
+  claims=""
+  while ((SECONDS - database_back < 20)); do
+    claims="$(psql_as_superuser "SELECT string_agg(l.classid::text || ':' || a.usename, ',' ORDER BY l.classid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted AND l.objid = 1 AND l.objsubid = 2 AND l.classid IN (1500000012, 1500000013)" 2>/dev/null)" || claims=""
+    [[ "$claims" == "1500000012:ekklesia_sealer,1500000013:ekklesia_sealer" ]] && break
+    sleep 1
+  done
+  [[ "$claims" == "1500000012:ekklesia_sealer,1500000013:ekklesia_sealer" ]] ||
+    fail "the audit worker did not hold both claims again within 20 s of the database's restart (${claims:-none})."
+  [[ "$(docker inspect --format '{{.State.StartedAt}}' "$audit_container")" == "$audit_started" ]] ||
+    fail "the audit worker was restarted, instead of taking its claims back itself."
+  echo "ok   after a database restart, the audit worker held both claims again within $((SECONDS - database_back)) s, in the same process"
+fi
+
 step "Exporting the audit, and verifying the export with the standalone verifier alone"
 "${compose[@]}" run --rm --no-deps -T migrate node core/dist/cli/audit-export.js --out - \
   --operator deploy-smoke >"$work/audit-export.jsonl" || fail "the audit export failed."

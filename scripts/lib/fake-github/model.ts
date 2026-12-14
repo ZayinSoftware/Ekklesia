@@ -110,6 +110,8 @@ export interface CheckRun {
 
 export interface WorkflowRun {
   readonly id: number;
+  /** The workflow's id: one per workflow file. */
+  readonly workflow_id: number;
   readonly name: string;
   readonly path: string;
   readonly event: string;
@@ -119,16 +121,37 @@ export interface WorkflowRun {
   readonly run_attempt: number;
   readonly status: "completed" | "in_progress" | "queued";
   readonly conclusion: string | null;
+  readonly created_at: string;
 }
 
 export interface PullRequest {
   readonly number: number;
   readonly title: string;
-  readonly state: "open" | "closed";
-  readonly merged: boolean;
-  readonly merge_commit_sha: string | null;
+  state: "open" | "closed";
+  merged: boolean;
+  merge_commit_sha: string | null;
   readonly head: { readonly ref: string; readonly sha: string };
-  readonly base: { readonly ref: string };
+  /** Changed by a retarget, which GitHub records as a `base_ref_changed` event. */
+  base: { readonly ref: string };
+  readonly created_at: string;
+  closed_at: string | null;
+}
+
+/** A change of a branch, as the repository activity API reports it. */
+export interface Activity {
+  readonly id: number;
+  readonly ref: string;
+  readonly before: string;
+  readonly after: string;
+  readonly activity_type: "push" | "force_push" | "branch_creation" | "branch_deletion";
+  readonly timestamp: string;
+}
+
+/** An issue timeline event GitHub records on a pull request. */
+export interface IssueEvent {
+  readonly id: number;
+  readonly event: string;
+  readonly created_at: string;
 }
 
 export interface ReleaseAsset {
@@ -182,6 +205,10 @@ export interface Repository {
   readonly checkRuns: CheckRun[];
   readonly workflowRuns: WorkflowRun[];
   readonly pulls: PullRequest[];
+  /** Every change of a branch, oldest first. */
+  readonly activity: Activity[];
+  /** Pull request events by number. */
+  readonly issueEvents: Map<number, IssueEvent[]>;
   readonly releases: Release[];
   /** The release `releases/latest` answers with: set when a release is published as latest. */
   latestReleaseId: number | null;
@@ -403,4 +430,30 @@ export function refViolations(
 
 export function ruleViolationError(reasons: readonly string[]): GitHubError {
   return new GitHubError(422, `Repository rule violations found\n\n${reasons.join("\n")}\n\n`);
+}
+
+/** Records a change of a branch the way the repository activity API reports it; tags are not branches. */
+export function recordActivity(
+  repository: Repository,
+  change: RefChange,
+  id: number,
+  timestamp: string,
+): void {
+  if (!change.ref.startsWith("refs/heads/")) return;
+  const activityType =
+    change.oldSha === ZERO_SHA
+      ? "branch_creation"
+      : change.newSha === ZERO_SHA
+        ? "branch_deletion"
+        : change.fastForward
+          ? "push"
+          : "force_push";
+  repository.activity.push({
+    activity_type: activityType,
+    after: change.newSha,
+    before: change.oldSha,
+    id,
+    ref: change.ref,
+    timestamp,
+  });
 }

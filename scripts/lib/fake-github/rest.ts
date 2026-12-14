@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import {
   deleteRef,
+  divergence,
   isAncestor,
   listRefs,
   objectType,
@@ -29,6 +30,7 @@ import {
   type Release,
   type ReleaseAsset,
   type Repository,
+  recordActivity,
   refViolations,
   rulesetsFor,
   ruleViolationError,
@@ -66,6 +68,8 @@ export interface RestState {
   readonly users: ReadonlyMap<string, UserAccount>;
   repository(owner: string, name: string): Repository | undefined;
   nextId(): number;
+  /** A time later than every earlier event's (pushes, runs, pull request events). */
+  stamp(): string;
   /** A short-lived URL on the objects host that serves `asset`'s bytes without credentials. */
   signedAssetUrl(asset: ReleaseAsset): string;
 }
@@ -279,6 +283,7 @@ function changeRef(
   if (reasons.length > 0) throw ruleViolationError(reasons);
   if (newSha === ZERO_SHA) deleteRef(repository.gitDir, ref);
   else writeRef(repository.gitDir, ref, newSha);
+  recordActivity(repository, { ref, oldSha, newSha, fastForward }, state.nextId(), state.stamp());
 }
 
 /** Publishes `release`: creates its tag when missing (through the rulesets, as `actor`). */
@@ -533,6 +538,103 @@ const routes: readonly Route[] = [
       const pull = repository.pulls.find((candidate) => candidate.number === Number(match[3]));
       if (pull === undefined) throw notFound();
       return json(200, pullJson(state, repository, pull));
+    },
+  },
+
+  {
+    method: "GET",
+    pattern: new RegExp(`^${REPO}/pulls$`),
+    handler: (state, request, _m, repository) => {
+      const query = request.url.searchParams;
+      const wanted = query.get("state") ?? "open";
+      const head = query.get("head");
+      const pulls = repository.pulls.filter(
+        (pull) =>
+          (wanted === "all" || pull.state === wanted) &&
+          (head === null || `${repository.owner}:${pull.head.ref}` === head) &&
+          (query.get("base") === null || pull.base.ref === query.get("base")),
+      );
+      const { page, headers } = paginate(request, state.origins.api, pulls);
+      return json(
+        200,
+        page.map((pull) => pullJson(state, repository, pull)),
+        headers,
+      );
+    },
+  },
+  {
+    method: "GET",
+    pattern: new RegExp(`^${REPO}/issues/([0-9]+)/events$`),
+    handler: (state, request, match, repository) => {
+      const number = Number(match[3]);
+      if (!repository.pulls.some((pull) => pull.number === number)) throw notFound();
+      const events = repository.issueEvents.get(number) ?? [];
+      const { page, headers } = paginate(request, state.origins.api, events);
+      return json(200, page, headers);
+    },
+  },
+  {
+    method: "GET",
+    pattern: new RegExp(`^${REPO}/activity$`),
+    handler: (state, request, _m, repository) => {
+      const query = request.url.searchParams;
+      const ref = query.get("ref");
+      const wanted = ref === null || ref.startsWith("refs/") ? ref : `refs/heads/${ref}`;
+      const type = query.get("activity_type");
+      const entries = repository.activity
+        .filter(
+          (entry) =>
+            (wanted === null || entry.ref === wanted) &&
+            (type === null || entry.activity_type === type),
+        )
+        .reverse();
+      const { page, headers } = paginate(request, state.origins.api, entries);
+      return json(200, page, headers);
+    },
+  },
+  {
+    method: "GET",
+    pattern: new RegExp(`^${REPO}/compare/([0-9a-f]{40})\\.\\.\\.([0-9a-f]{40})$`),
+    handler: (_state, _request, match, repository) => {
+      const counts = divergence(repository.gitDir, match[3] as string, match[4] as string);
+      if (counts === undefined) throw notFound();
+      const status =
+        counts.ahead === 0 && counts.behind === 0
+          ? "identical"
+          : counts.behind === 0
+            ? "ahead"
+            : counts.ahead === 0
+              ? "behind"
+              : "diverged";
+      return json(200, { ahead_by: counts.ahead, behind_by: counts.behind, status });
+    },
+  },
+  {
+    method: "GET",
+    pattern: new RegExp(`^${REPO}/actions/workflows/([^/]+)/runs$`),
+    handler: (state, request, match, repository) => {
+      const workflow = decodeURIComponent(match[3] as string);
+      const query = request.url.searchParams;
+      const runs = repository.workflowRuns
+        .filter(
+          (run) =>
+            (/^[0-9]+$/u.test(workflow)
+              ? String(run.workflow_id) === workflow
+              : run.path.replace(/@.*$/u, "").split("/").pop() === workflow) &&
+            (query.get("head_sha") === null || run.head_sha === query.get("head_sha")) &&
+            (query.get("branch") === null || run.head_branch === query.get("branch")) &&
+            (query.get("event") === null || run.event === query.get("event")),
+        )
+        .sort((a, b) => b.id - a.id);
+      const { page, headers } = paginate(request, state.origins.api, runs);
+      return json(
+        200,
+        {
+          total_count: runs.length,
+          workflow_runs: page.map((run) => workflowRunJson(state, repository, run)),
+        },
+        headers,
+      );
     },
   },
 
@@ -925,18 +1027,33 @@ function workflowRunJson(
   repository: Repository,
   run: Repository["workflowRuns"][number],
 ) {
+  const self = { id: repository.id, full_name: repository.fullName };
   return {
     ...run,
     html_url: `${state.origins.web}/${repository.fullName}/actions/runs/${run.id}`,
-    repository: { id: repository.id, full_name: repository.fullName },
+    repository: self,
+    // The fake has no forks: every run is of a branch of this repository.
+    head_repository: self,
+    // GitHub lists a run's pull requests only while they are open.
+    pull_requests: repository.pulls
+      .filter(
+        (pull) =>
+          pull.state === "open" &&
+          pull.head.sha === run.head_sha &&
+          pull.head.ref === run.head_branch,
+      )
+      .map((pull) => ({ number: pull.number })),
   };
 }
 
 function pullJson(state: RestState, repository: Repository, pull: Repository["pulls"][number]) {
+  const self = { full_name: repository.fullName };
   return {
     ...pull,
+    head: { ...pull.head, repo: self },
+    base: { ...pull.base, repo: self },
     // A listing states only when a pull request merged, never `merged` itself.
-    merged_at: pull.merged ? "2026-01-01T00:00:00Z" : null,
+    merged_at: pull.merged ? pull.closed_at : null,
     url: `${state.origins.api}/repos/${repository.fullName}/pulls/${pull.number}`,
     html_url: `${state.origins.web}/${repository.fullName}/pull/${pull.number}`,
   };

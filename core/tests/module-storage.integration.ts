@@ -20,7 +20,8 @@ import { createS3StorageProvider } from "../src/storage/s3-provider.js";
  * SeaweedFS 4.28 image directly revealed that `CreateBucket` on an existing bucket reports
  * `BucketAlreadyExists`, **not** AWS's `BucketAlreadyOwnedByYou`. A provider that only treated the
  * AWS spelling as success would have failed on every second boot against this repository's own
- * development storage service, and no amount of mocking would have caught it.
+ * development storage service, and no amount of mocking would have caught it. SeaweedFS 4.53, pinned
+ * since #45, answers with the AWS spelling instead; the unit suite holds the 4.28 spelling.
  *
  * SeaweedFS is used rather than a generic mock because it is the intended deployment target
  * (ADR 0004) and because the repository's Compose file already pins and provisions it, so this adds
@@ -133,9 +134,9 @@ describe.sequential("live S3-compatible module storage", () => {
     const bucket = physicalBucketName(runPrefix, "announcements", "announcement-assets");
 
     await sharedProvider().ensureBucket(bucket);
-    // The assertion this whole suite exists for: the pinned SeaweedFS image answers a repeat
-    // `CreateBucket` with `BucketAlreadyExists` rather than AWS's `BucketAlreadyOwnedByYou`, and the
-    // provider must treat both as success. Every restart depends on this.
+    // The assertion this whole suite exists for: a repeat `CreateBucket` is answered with
+    // `BucketAlreadyExists` (SeaweedFS 4.28) or AWS's `BucketAlreadyOwnedByYou` (4.53, pinned since
+    // #45), and the provider must treat both as success. Every restart depends on this.
     await expect(sharedProvider().ensureBucket(bucket)).resolves.toBeUndefined();
     await expect(sharedProvider().ensureBucket(bucket)).resolves.toBeUndefined();
   });
