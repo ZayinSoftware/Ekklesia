@@ -1744,7 +1744,7 @@ for attempt in 1 2 3; do
 done
 for expected in "The backup share is mounted again, with the share account's new credentials." \
   "The installation CA is new, every server certificate is issued by it, and only it is trusted." \
-  "The backup service started again with its new CA, certificate and passwords; both repositories open with them." \
+  "The backup service started again with its new CA, certificate and passwords; both repositories open with them, and are this installation's." \
   "Rotated: instance taken's credentials and certificate authorities are new, its services run with them, and Doctor passed."; do
   [[ "$rotate_output" == *"$expected"* ]] || fail "rotate did not say: ${expected}: ${rotate_output}"
 done

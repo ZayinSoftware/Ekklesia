@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import {
   EMPTY_MODULE_STORAGE,
   isModuleStorageError,
@@ -1180,6 +1182,69 @@ describe("the S3 provider refuses a request that would not name exactly its obje
       ).rejects.toMatchObject({ code: "STORAGE_KEY_INVALID" });
     } finally {
       await provider.close();
+    }
+  });
+});
+
+describe("the S3 provider takes either spelling of an existing bucket as success (#45)", () => {
+  // SeaweedFS 4.28 answered a repeat CreateBucket with `BucketAlreadyExists`; 4.53, pinned since #45,
+  // answers with AWS's `BucketAlreadyOwnedByYou`. The live suite now meets only the second, so the
+  // first is held here, through the real SDK parsing a real 409 response.
+  async function answering(status: number, code: string) {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(`${request.method} ${request.url}`);
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(status, { "content-type": "application/xml" });
+        response.end(
+          `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code><Message>m</Message></Error>`,
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const config = createStorageProviderConfig(
+      { accessKey: "test-access", endpoint: `http://127.0.0.1:${port}`, secretKey: "test-secret" },
+      { environment: "development" },
+    );
+    if (!config) {
+      throw new Error("test configuration is invalid");
+    }
+    const provider = createS3StorageProvider(config, { maxAttempts: 1 });
+    return {
+      provider,
+      requests,
+      async close() {
+        await provider.close();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      },
+    };
+  }
+
+  const bucket = physicalBucketName("ekklesia", "announcements", "assets");
+
+  for (const code of ["BucketAlreadyExists", "BucketAlreadyOwnedByYou"]) {
+    it(`treats ${code} as a bucket already there`, async () => {
+      const storage = await answering(409, code);
+      try {
+        await expect(storage.provider.ensureBucket(bucket)).resolves.toBeUndefined();
+        // One CreateBucket, sent once: the answer is taken as it is, not retried into success.
+        expect(storage.requests).toEqual([`PUT /${bucket}/`]);
+      } finally {
+        await storage.close();
+      }
+    });
+  }
+
+  it("still refuses a bucket it may not create", async () => {
+    const storage = await answering(403, "AccessDenied");
+    try {
+      await expect(storage.provider.ensureBucket(bucket)).rejects.toMatchObject({
+        code: "STORAGE_BUCKET_UNAVAILABLE",
+      });
+    } finally {
+      await storage.close();
     }
   });
 });

@@ -214,6 +214,19 @@ describe("reference deployment compose files", () => {
     expect(JSON.stringify(services)).not.toContain("apply-migrations");
   });
 
+  it("runs a SeaweedFS that idles after a failed scan and after a restart, and reports nothing to its project (#45)", async () => {
+    const services = (await compose("compose.yaml")).services ?? {};
+    const image = services["object-storage"]?.image ?? "";
+    // Before 4.45, one failed maintenance scan left SeaweedFS scanning once a second, a core busy
+    // for as long as it ran (seaweedfs#10887). Before 4.53, every restart left its master checking
+    // raft quorum every millisecond (seaweedfs#12463). Pinned by digest, as every image here is.
+    const pinned = /^chrislusf\/seaweedfs:4\.([0-9]+)@sha256:[0-9a-f]{64}$/u.exec(image);
+    expect(pinned, image).not.toBeNull();
+    expect(Number(pinned?.[1])).toBeGreaterThanOrEqual(53);
+    // From 4.45 it reports cluster statistics unless told not to.
+    expect(services["object-storage"]?.command).toContain("-master.telemetry=false");
+  });
+
   it("serves PostgreSQL and object storage over TLS from the installation-private CA", async () => {
     const services = (await compose("compose.yaml")).services ?? {};
     expect(services.postgres?.command).toEqual(

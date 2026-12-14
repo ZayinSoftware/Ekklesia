@@ -415,9 +415,9 @@ What that gives, structurally rather than by discipline:
   full identity — so `assets` in two modules is two namespaces, not one.
 - **Object keys cannot escape a bucket, because keys that could are refused.** The bucket comes from
   the binding, but an S3-compatible request carries bucket and key in one path (`/<bucket>/<key>`),
-  and the pinned SeaweedFS image resolves `.` and `..` in that path after checking the signature, so
-  before #201 a key of `../<other bucket>/<object>` read, overwrote, deleted, and signed URLs for
-  another module's objects. `isValidModuleStorageKey` now refuses any `.` or `..` segment (including
+  and SeaweedFS 4.28, pinned until #45, resolved `.` and `..` in that path after checking the
+  signature, so before #201 a key of `../<other bucket>/<object>` read, overwrote, deleted, and signed
+  URLs for another module's objects. (4.53 refuses such a request itself; Core does not rely on it.) `isValidModuleStorageKey` now refuses any `.` or `..` segment (including
   `%2e` spellings), any empty segment (a leading, doubled, or trailing `/`), and a backslash or
   percent-encoded `/` or `\`. The scoped facade applies it to `get`, `head`, `put`, `delete`, and
   `createReadUrl` alike, before any provider is called, and refuses rather than rewrites. The S3
