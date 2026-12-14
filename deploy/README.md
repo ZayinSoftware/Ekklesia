@@ -337,8 +337,20 @@ own builder could not enforce either. The builder:
 - is replaced if its container's limits differ from the answers (its cache goes with it). A builder
   made before #68 has as much swap again as its memory, so the next build replaces it, once;
 - is created only after the composition has been verified;
-- is kept by `discard`, like the image. Remove it with `docker buildx rm <name>` when nothing needs
-  its cache.
+- is kept by `discard`, like the image. Remove it when nothing needs its cache. The installer keeps
+  its builders in a buildx configuration of its own, `<ETC_ROOT>/.buildx`, so a plain
+  `docker buildx rm <name>` looks in your own configuration and finds nothing (#176). Remove it there,
+  under the builder's lock, so it is never removed during an installation's build:
+
+  ```sh
+  sudo flock -n /etc/ekklesia/.builder.ekklesia-install.lock \
+    env BUILDX_CONFIG=/etc/ekklesia/.buildx docker buildx rm ekklesia-install
+  ```
+
+  That is the default `ETC_ROOT` (`/etc/ekklesia`) and `BUILDER` (`ekklesia-install`): put yours in
+  both paths and the name. If an installation is using the builder, `flock` refuses at once and
+  nothing is removed; run it again once that build is done. Removing the builder also removes its
+  cache volume, so the next build starts cold.
 
 A build that runs out of memory is reported as such: raise `BUILD_MEMORY`. With no swap, it ends when
 the kernel stops a build process for memory, instead of paging to disk first. A cold build measured a

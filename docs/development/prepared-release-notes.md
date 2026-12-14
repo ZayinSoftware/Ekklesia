@@ -13,6 +13,16 @@ From 4.45 SeaweedFS reports anonymous cluster statistics to its project unless t
 
 No migration, and no API, permission, or module contract changes.
 
+## The audit worker takes its claims back after a database restart (#154)
+
+**For operators:** after the database restarts (a certificate renewal, a restore, an upgrade, or
+`docker compose restart postgres`), the audit worker now holds its checkpoint claim again within
+seconds of the database's return. Before, it waited for its next pass, up to a minute, and during
+that time Doctor reported "The audit worker is not running", which could stop an install run at its
+doctor step for nothing. Nothing to do: the worker recovers on its own, without being restarted.
+
+No migration, and no API, permission, or module contract changes.
+
 ## The backup share's checks fail closed (#205, #210)
 
 **For operators:** the installer no longer treats a mount table it cannot read as "nothing mounted", or a mount point it cannot list as "empty". This applies to mounting the backup share, stopping its unit and discarding. When the kernel's mount table cannot be read, or the backup mount point cannot be listed, the run now stops and changes nothing. It says what could not be read and suggests `findmnt` on the mount point. Before this, it could mount the share over files it never saw, or go on with a discard without knowing what was still mounted.
