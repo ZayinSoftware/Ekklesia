@@ -147,6 +147,26 @@ describe("restore: no audit signing key (§15 step 4)", () => {
     expect(result.output).toContain(
       "audit-key is not empty: a proof restore never holds an audit signing key.",
     );
+    // Whatever an entry's name, even line breaks alone, which a captured `ls` listing loses.
+    await rm(path.join(installation.work, "new/etc/restored/audit-key/signing-key.pem"));
+    for (const name of ["\n", "\n\n", " "]) {
+      const file = path.join(installation.work, "new/etc/restored/audit-key", name);
+      await writeFile(file, "a key\n");
+      result = await installation.run(
+        [
+          TARGET,
+          PROVED,
+          "verify_restore_audit_key || echo UNVERIFIED",
+          "act_restore_audit_key",
+        ].join("\n"),
+      );
+      expect(result.code, JSON.stringify(name)).toBe(1);
+      expect(result.output, JSON.stringify(name)).toContain("UNVERIFIED");
+      expect(result.output, JSON.stringify(name)).toContain(
+        "audit-key is not empty: a proof restore never holds an audit signing key.",
+      );
+      await rm(file);
+    }
   });
 });
 

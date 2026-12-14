@@ -879,6 +879,9 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     const listings = code.split("\n").filter((line) => line.includes("-mindepth 1 -maxdepth 1"));
     expect(listings.map((line) => line.trim())).toEqual([
       "find \"$storage\" -mindepth 1 -maxdepth 1 -printf '%f\\n'",
+      // directory_entries: one `/` for each entry, whatever its name (the backup and restore mount
+      // points, the restore's key directory).
+      "find \"$1\" -mindepth 1 -maxdepth 1 -printf '%f/' 2>/dev/null",
       'found="$(find "$directory" -mindepth 1 -maxdepth 1 -name "$part" -print 2>/dev/null)" || return 1',
       'found="$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1',
     ]);

@@ -362,6 +362,11 @@ describe("takeover: the signing key restored (§15 step 4)", () => {
       [".signing-key.pem.part", "notes"],
       [".signing-key.pem.pub.part", "notes"],
       ["x.signing-key.pem.part"],
+      // Whatever an entry's name, even line breaks alone, which a captured `ls` listing loses.
+      ["\n"],
+      ["\n\n", "signing-key.pem.pub"],
+      ["signing-key.pem\n"],
+      ["\n.signing-key.pem.part"],
     ]) {
       const installation = await Installation.create();
       await keysRepository(installation, LIVE.pem);
