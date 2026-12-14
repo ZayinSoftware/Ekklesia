@@ -426,9 +426,8 @@ describe("the installer refuses before it needs root", () => {
     expect(keys.output).not.toContain("is not in this release");
   });
 
-  it("plans an upgrade, takes no confirmation for a plan, and does not upgrade until the upgrade is enabled", async () => {
-    // The upgrade itself (slice S9-2) is enabled once its host proof lands (S9-2b): until then, only
-    // its plan runs, before anything is read.
+  it("plans an upgrade, and upgrades, and takes a confirmation only for the upgrade itself", async () => {
+    // The upgrade itself (slice S9-2) goes on to read its answers, as its plan does.
     for (const args of [
       ["upgrade", "--answers", "/nonexistent"],
       [
@@ -444,11 +443,9 @@ describe("the installer refuses before it needs root", () => {
       ],
     ]) {
       const result = await run(args);
-      expect(result.code, args.join(" ")).toBe(64);
-      expect(result.output, args.join(" ")).toContain(
-        "upgrading is not in this release of the installer; it comes with a later slice of ADR 0102 §5. upgrade --plan says what an upgrade would do, and changes nothing.",
-      );
-      expect(result.output).not.toContain("the answers file cannot be read.");
+      expect(result.code, args.join(" ")).toBe(1);
+      expect(result.output, args.join(" ")).toContain("the answers file cannot be read.");
+      expect(result.output).not.toContain("is not in this release of the installer");
     }
     // A plan changes nothing, so it takes no confirmation.
     for (const args of [
@@ -717,6 +714,36 @@ describe("a first install's checkout: verify-release, from main (ADR 0108 §18)"
     expect(code.slice(code.indexOf("remove_run_files() {"))).toContain(
       'if [[ -n "$verify_incoming" && -d "$verify_incoming" ]]; then rm -rf -- "$verify_incoming"; fi',
     );
+  });
+});
+
+describe("a verified release's checkout is readable, as any clone is", () => {
+  it("is made with umask 022 under the installer's own umask 077, which it then keeps", async () => {
+    const { code, output } = await withInstaller(
+      [
+        "set -Eeuo pipefail",
+        "exec {operator_input}</dev/null",
+        'printf "BEFORE %s\\n" "$(umask)"',
+        'git init -q "$WORK/source" && mkdir -p "$WORK/source/deploy/scripts"',
+        'printf "x\\n" >"$WORK/source/deploy/scripts/check.mjs"',
+        'git -C "$WORK/source" add . && git -C "$WORK/source" -c user.name=t -c user.email=t@t commit -qm t',
+        'git -C "$WORK/source" tag v1.2.3 && git clone -q --bare "$WORK/source" "$WORK/origin.git"',
+        'release_version=1.2.3 release_repository="$WORK/origin" release_ca_file=""',
+        'source_revision="$(git -C "$WORK/source" rev-parse HEAD)"',
+        // Git itself, without the HTTPS-only settings that refuse this local origin.
+        'release_git() { shift; git -c protocol.file.allow=always "$@"; }',
+        'clone_verified_release "$WORK/checkout"',
+        'stat -c "MODE %a %n" "$WORK/checkout" "$WORK/checkout/deploy/scripts" "$WORK/checkout/deploy/scripts/check.mjs"',
+        'printf "AFTER %s\\n" "$(umask)"',
+      ].join("\n"),
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain("BEFORE 0077");
+    expect(output).toMatch(/^MODE 755 .*\/checkout$/mu);
+    expect(output).toMatch(/^MODE 755 .*\/checkout\/deploy\/scripts$/mu);
+    expect(output).toMatch(/^MODE 644 .*\/checkout\/deploy\/scripts\/check\.mjs$/mu);
+    // Only the clone: the rest of the run keeps its own umask.
+    expect(output).toContain("AFTER 0077");
   });
 });
 
@@ -1631,8 +1658,9 @@ describe("the image builder's memory: BUILD_MEMORY, with no swap, as the kernel 
     expect(code).toContain(
       '"$(builder_memory_bytes) $(builder_memory_bytes) $(builder_cpu_quota) 100000"',
     );
+    // The kernel's, after a restart when it no longer holds them, last.
     expect(ensure).toMatch(
-      /docker buildx inspect --bootstrap "\$builder_name"[^\n]*\n\s*builder_effective_limits_hold\n\}/u,
+      /docker buildx inspect --bootstrap "\$builder_name"[^\n]*\n(\s*#[^\n]*\n)*\s*if ! builder_effective_limits_match; then\n[^\n]*\n\s*docker restart "\$\(builder_container\)"[^\n]*\n\s*docker buildx inspect --bootstrap "\$builder_name"[^\n]*\n\s*fi\n\s*builder_effective_limits_hold\n\}/u,
     );
     // Never the host's swap: the installer changes no swap setting.
     expect(code).not.toMatch(/swapoff|swapon|vm\.swappiness/u);
@@ -1666,6 +1694,46 @@ describe("the image builder's memory: BUILD_MEMORY, with no swap, as the kernel 
       "unreadable",
       "",
     ]);
+  });
+
+  it("restarts a builder the kernel no longer holds to its limits once, and builds only if it then does", async () => {
+    // Each `docker exec` answers with the next line of $WORK/probes; restarts are logged.
+    const run = (probes: string[]) =>
+      withInstaller(
+        [
+          BUILDER,
+          `printf '%s\\n' ${probes.map((probe) => `'${probe}'`).join(" ")} >"$WORK/probes"`,
+          'etc_root="$WORK/etc"; mkdir -p "$etc_root/.buildx"',
+          "builder_lock_fd=9; builder_state() { echo ours; }; builder_limits_hold() { :; }",
+          'docker() { case "$1" in',
+          "  info) echo true ;;",
+          '  exec) n=$(($(cat "$WORK/probed" 2>/dev/null || echo 0) + 1)); echo "$n" >"$WORK/probed"; line="$(sed -n "${n}p" "$WORK/probes")"; [[ "$line" != fail ]] && echo "$line" ;;',
+          '  restart) echo "restart $2" >>"$WORK/restarts" ;;',
+          "  buildx) : ;;",
+          "  *) return 1 ;;",
+          "esac; }",
+          'ensure_builder && echo built; cat "$WORK/restarts" 2>/dev/null || echo "no restart"',
+        ].join("\n"),
+      );
+    const held = await run(["268435456 0 200000 100000", "268435456 0 200000 100000"]);
+    expect(held.output).toBe("built\nno restart\n");
+    // A reload of systemd took its swap limit away: a restart gives it back.
+    const restored = await run([
+      "268435456 max 200000 100000",
+      "268435456 0 200000 100000",
+      "268435456 0 200000 100000",
+    ]);
+    expect(restored.output).toContain(
+      "The kernel no longer holds the builder to its limits: restarting it, so that they apply again.",
+    );
+    expect(restored.output).toContain("built\nrestart buildx_buildkit_b0\n");
+    // Still not held after the restart: refused, never restarted again.
+    for (const after of ["268435456 max 200000 100000", "fail"]) {
+      const refused = await run(["268435456 max 200000 100000", after]);
+      expect(refused.code, after).toBe(1);
+      expect(refused.output).not.toMatch(/^built$/mu);
+      expect(refused.output.match(/restarting it/gu)).toHaveLength(1);
+    }
   });
 
   it("builds only when the kernel applies exactly BUILD_MEMORY, no swap and BUILD_CPUS", async () => {
