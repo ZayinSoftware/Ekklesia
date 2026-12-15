@@ -92,6 +92,7 @@ export declare function publish(
   options: PhaseOptions & { zoneName: string },
   hooks: { say: (line: string) => void } & Hooks,
 ): Promise<void>;
+/** Throws Stop (ledger) when the ledger is missing or its latest generation is not `generation`. */
 export declare function ledgerStatus(
   ledger: Ledger | null,
   options: { generation: number; hostnames: readonly string[] },

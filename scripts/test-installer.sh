@@ -2192,6 +2192,18 @@ expect_output "N, published" "Public DNS and TLS: not verified (which is not a f
 expect_output "N, published" "Independent external accessibility: unverified."
 installer n-published-status 0 status --answers "${stage}/answers/n-run.env"
 expect_output "N's status, published" "published at Cloudflare, as the tunnel's ledger records (published: 2 of 2 host names; not re-read there)"
+# Only the ledger's own record of the journal's generation says what is published: a missing ledger, or
+# one whose latest generation is another, is unknown, never nothing published.
+hrun cp -p "$n_ledger" "${n_ledger}.kept"
+hrun rm "$n_ledger"
+installer n-ledger-missing-status 0 status --answers "${stage}/answers/n-run.env"
+expect_output "N's status, its ledger missing" "what is published at Cloudflare is UNKNOWN: the tunnel's ledger could not be read (stopped (ledger): the tunnel's Cloudflare ledger is missing, so what was made at Cloudflare is not known: a missing ledger is lost state, not proof that nothing was made.)"
+hrun sh -c 'jq -c ".generations[-1].generation = 2" "$1" >"$2"' sh "${n_ledger}.kept" "$n_ledger"
+installer n-ledger-generation-status 0 status --answers "${stage}/answers/n-run.env"
+expect_output "N's status, another generation in its ledger" "what is published at Cloudflare is UNKNOWN: the tunnel's ledger could not be read (stopped (ledger): the ledger records generation 2 last, not generation 1, the journal's, so what this generation made at Cloudflare is not known.)"
+[[ "$output" != *"nothing published"* ]] || fail "N's status read a ledger of another generation as nothing published."
+hrun mv "${n_ledger}.kept" "$n_ledger"
+pass "status reads a missing ledger, or one whose latest generation is not the journal's, as UNKNOWN, never as nothing published"
 n_rules="$(cf_get '.tunnels[0].config.ingress | tojson')"
 expected_rules="$(hrun jq -cn --arg a "${n_hosts[0]}" --arg b "${n_hosts[1]}" '[$a, $b | {hostname: ., service: "https://tunnel-gate:8443", originRequest: {originServerName: ., caPool: "/etc/ekklesia/ca.crt", noTLSVerify: false}}] + [{service: "http_status:404"}]')"
 [[ "$n_rules" == "$expected_rules" ]] || fail "N's routes at the fake are ${n_rules}, not one rule per host name through the gate, then the catch-all."
