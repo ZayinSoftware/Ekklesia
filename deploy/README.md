@@ -3807,7 +3807,9 @@ Encrypt's renewal information says to, or when a third of its lifetime remains, 
 as it is. Every install run and `status` list each certificate's state:
 - **valid**, with its end date;
 - **warning** once less than a third of its lifetime remains;
-- **error** under 7 days, or once expired.
+- **error** under 7 days, or once expired. A certificate whose whole lifetime is under 45 days (a
+  six-day profile, say) is an error in the same share of it instead, its last 7/45, not from the
+  moment it is issued.
 
 An expired certificate stays in service as it is until a renewal succeeds: the installation is never
 served over plain HTTP, or with an unverified certificate, instead. Each host name whose last attempt

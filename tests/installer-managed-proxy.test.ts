@@ -13,6 +13,7 @@ import {
   chainsTo,
   datesState,
   ERROR_WITHIN_MS,
+  errorWithin,
   issuerMatches,
   judge,
   parseEndpoint,
@@ -857,6 +858,22 @@ describe("acme-check.mjs", () => {
     // At 45 days, a third is 15: still a warning before the error, never valid to the last week.
     expect(datesState(0, 45 * DAY, 31 * DAY)).toBe("warning");
     expect(datesState(0, 45 * DAY, 39 * DAY)).toBe("error");
+  });
+
+  it("errs 7 days before the end at every lifetime §6 names, and at the same share (7 in 45) of a shorter one", () => {
+    for (const days of [90, 64, 45]) expect(errorWithin(days * DAY)).toBe(ERROR_WITHIN_MS);
+    expect(errorWithin(6 * DAY)).toBeCloseTo((6 * DAY * 7) / 45);
+    // Regression (#261's installer suite): Pebble's 150-second certificates were an error, so a
+    // published installation's Doctor said NOT READY from the moment each one was issued, and a re-run
+    // stopped at the doctor step. A fresh short-lived certificate is valid, then a warning, then an
+    // error only near its end.
+    const short = 150_000;
+    expect(datesState(0, short, 1_000)).toBe("valid");
+    expect(datesState(0, short, 110_000)).toBe("warning");
+    expect(datesState(0, short, 130_000)).toBe("error");
+    // A six-day certificate: valid when issued, an error in its last 22.4 hours.
+    expect(datesState(0, 6 * DAY, DAY)).toBe("valid");
+    expect(datesState(0, 6 * DAY, 5 * DAY + 2 * 60 * 60 * 1000)).toBe("error");
   });
 
   it("matches the issuer by one of its attributes, or by its prefix", () => {

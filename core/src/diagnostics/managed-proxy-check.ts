@@ -21,10 +21,11 @@ import type {
  *   a renewal or an issuance that failed, at once and not at a threshold (§6), until one succeeds; and,
  *   before `publish`, anything that would be a failure once published: nothing is served yet, and
  *   `publish` checks every certificate itself and opens nothing without them.
- * - **`failure`**, once published: under 7 days left, or expired; a certificate that does not hold
- *   (other names, another issuer, no chain to the public roots, not valid yet); or none answering
- *   through the listener. NOT READY is what it is: the sites' HTTPS is about to fail, or has. Nothing is
- *   stopped, and an expired certificate is still served, never plaintext (§6).
+ * - **`failure`**, once published: under 7 days left (in a lifetime under 45 days, its last 7/45, as
+ *   the installer's check judges it), or expired; a certificate that does not hold (other names,
+ *   another issuer, no chain to the public roots, not valid yet); or none answering through the
+ *   listener. NOT READY is what it is: the sites' HTTPS is about to fail, or has. Nothing is stopped,
+ *   and an expired certificate is still served, never plaintext (§6).
  *
  * `network.managed-proxy`, the listener: before `publish`, or published. Always a **warning** while
  * client addresses are unverified (§2): "client addresses unverified: audit attribution reduced", until
