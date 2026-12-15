@@ -5157,8 +5157,10 @@ acme_check() {
   [[ -z "$(acme_endpoint public-roots)" ]] ||
     mounts+=(-v "$checkout/$(acme_endpoint public-roots):/check/$(acme_endpoint public-roots):ro")
   if [[ "$mode" == stored ]]; then
-    # The certificates are public; the image's user reads them.
-    staged="$(mktemp -d)"
+    # The certificates are public; the image's user reads them. Staged where the daemon sees the same
+    # path as this run (beside the installation's configuration, as probe_docker_view stages its probe),
+    # never in this run's own /tmp, which a daemon outside its mount namespace does not have.
+    staged="$(mktemp -d "${etc_root}/.${instance}.acme-check.XXXXXXXX")" || return 2
     chmod 755 "$staged"
     managed_stored_certificates "$staged" || {
       rm -rf -- "$staged"

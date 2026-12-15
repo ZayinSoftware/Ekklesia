@@ -1014,3 +1014,23 @@ describe("acme-check.mjs", () => {
     });
   });
 });
+
+describe("acme_check, from the installer", () => {
+  it("stages the stored certificates where the daemon sees the same path, beside the configuration, and removes them", async () => {
+    const result = await written(
+      [
+        "volume_exists() { return 0; }",
+        'managed_stored_certificates() { printf "chain" >"$1/ekklesia.example.org.crt"; }',
+        'docker() { local a; for a in "$@"; do [[ "$a" != *:/check/certificates:ro ]] || { echo "${a%%:*}"; ls "${a%%:*}"; }; done; }',
+        "acme_check stored ekklesia.example.org",
+        'ls -A "$etc_root"',
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    const [staged = "", listed, ...rest] = result.output.trim().split("\n");
+    expect(staged).toMatch(/\/etc\/\.main\.acme-check\.[A-Za-z0-9]{8}$/u);
+    expect(listed).toBe("ekklesia.example.org.crt");
+    // Gone afterwards: only the instance's own directory is left.
+    expect(rest).toEqual(["main"]);
+  });
+});
