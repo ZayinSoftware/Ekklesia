@@ -162,21 +162,26 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     expect(
       code.slice(code.indexOf("act_image() {"), code.indexOf("build_composition_image() {")),
     ).toContain('build_composition_image "$checkout" "$image_tag"');
-    expect(code.match(/docker buildx build /gu)).toHaveLength(1);
-    const actImage = code.slice(
-      code.indexOf("build_composition_image() {"),
-      code.indexOf("verify_image() {"),
-    );
-    const locked = actImage.indexOf("take_builder_lock");
-    expect(locked).toBeGreaterThan(0);
-    expect(actImage.indexOf("ensure_builder")).toBeGreaterThan(locked);
-    // Released only after the build and its memory check, never before.
-    expect(actImage.lastIndexOf("release_builder_lock")).toBeGreaterThan(
-      actImage.lastIndexOf("builder_oom_kills"),
-    );
-    expect(actImage.indexOf("release_builder_lock")).toBe(
-      actImage.lastIndexOf("release_builder_lock"),
-    );
+    // The one other build is the managed proxy's DNS build (ADR 0112 §1), under the same lock.
+    expect(code.match(/docker buildx build /gu)).toHaveLength(2);
+    const builds = [
+      code.slice(code.indexOf("build_composition_image() {"), code.indexOf("verify_image() {")),
+      code.slice(code.indexOf("ensure_dns_image() {"), code.indexOf("verify_dns_image() {")),
+    ];
+    for (const build of builds) {
+      expect(build.match(/docker buildx build /gu)).toHaveLength(1);
+      const locked = build.indexOf("take_builder_lock");
+      expect(locked).toBeGreaterThan(0);
+      expect(build.indexOf("ensure_builder")).toBeGreaterThan(locked);
+      expect(build.indexOf("docker buildx build ")).toBeGreaterThan(
+        build.indexOf("ensure_builder"),
+      );
+      // Released only after the build and its memory check, never before.
+      expect(build.lastIndexOf("release_builder_lock")).toBeGreaterThan(
+        build.lastIndexOf("builder_oom_kills"),
+      );
+      expect(build.indexOf("release_builder_lock")).toBe(build.lastIndexOf("release_builder_lock"));
+    }
     // ensure_builder never runs without it. The build inherits it, so an installer killed mid-build
     // leaves the builder locked until its build ends; the instance's lock is never inherited.
     expect(code).toContain(`[[ -n "$builder_lock_fd" ]] || die "the builder's lock is not held."`);

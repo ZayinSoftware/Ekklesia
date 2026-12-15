@@ -327,7 +327,7 @@ answer_known() {
   OWNER_EMAIL | RECOVERY_OWNER_EMAIL | PASSWORD_BREACH_CHECK | MODULE_CA_FILE) return 0 ;;
   PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
-  CERTIFICATES | LISTEN_ADDRESS) return 0 ;;
+  CERTIFICATES | LISTEN_ADDRESS | DNS_PROVIDER | "$DNS_TOKEN_ANSWER" | DNS_CHALLENGE_DOMAIN) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER") return 0 ;;
   MODULE_[1-9]) return 0 ;;
   BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS | BACKUP_COMPUTER | BACKUP_TIME | BACKUP_WARN_HOURS | BACKUP_CHECK) return 0 ;;
@@ -464,6 +464,21 @@ valid_answer() {
   CERTIFICATES)
     [[ "$value" == http-01 || "$value" == dns-01 || "$value" == private-ca ]] || {
       echo "CERTIFICATES must be http-01, dns-01 or private-ca (ADR 0112 §1), chosen explicitly."
+      return 1
+    }
+    ;;
+  DNS_PROVIDER)
+    # ADR 0104 §3 (C3): Cloudflare is the one reviewed DNS provider.
+    [[ "$value" == cloudflare ]] || {
+      echo "DNS_PROVIDER must be cloudflare, the one DNS provider reviewed for DNS-01 (ADR 0104 §3)."
+      return 1
+    }
+    ;;
+  DNS_CHALLENGE_DOMAIN)
+    # ADR 0112 §5: the zone the _acme-challenge names are delegated to, by CNAME. A DNS name of at
+    # least two labels, lower case; never a wildcard.
+    [[ "$value" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] && ((${#value} <= 200)) || {
+      echo "DNS_CHALLENGE_DOMAIN must be a DNS name of at least two labels, lower case, such as acme-challenges.example.org: the zone each host name's _acme-challenge CNAME points into (ADR 0112 §5)."
       return 1
     }
     ;;
@@ -606,7 +621,7 @@ valid_answer() {
       return 1
     }
     ;;
-  RELEASE_CA_FILE | MODULE_CA_FILE | PROXY_CA_FILE | BACKUP_SHARE_CREDENTIALS | RESTORE_SHARE_CREDENTIALS | "$TUNNEL_TOKEN_ANSWER")
+  RELEASE_CA_FILE | MODULE_CA_FILE | PROXY_CA_FILE | BACKUP_SHARE_CREDENTIALS | RESTORE_SHARE_CREDENTIALS | "$TUNNEL_TOKEN_ANSWER" | "$DNS_TOKEN_ANSWER")
     valid_root "$value" || {
       echo "${key} must be an absolute file path without . or .. components."
       return 1
@@ -968,6 +983,12 @@ resolve_network_answers() {
     [[ -z "${answers[CERTIFICATES]+set}" ]] || die "CERTIFICATES is only for PROXY=caddy, the managed proxy (ADR 0112 §1)."
     [[ -z "${answers[LISTEN_ADDRESS]+set}" ]] || die "LISTEN_ADDRESS is only for PROXY=caddy, the managed proxy (ADR 0112 §2)."
   fi
+  if [[ "${answers[PROXY]}" != caddy ]]; then
+    local key
+    for key in DNS_PROVIDER "$DNS_TOKEN_ANSWER" DNS_CHALLENGE_DOMAIN; do
+      [[ -z "${answers[$key]+set}" ]] || die "${key} is only for PROXY=caddy with CERTIFICATES=dns-01 (ADR 0112 §5)."
+    done
+  fi
 }
 
 # require_local_docker: PROXY=other hands the routing service a directory of this host, and checks the
@@ -1158,6 +1179,9 @@ write_network() {
   # Only one with the managed proxy its certificates, its address and its public network (ADR 0112).
   [[ "${answers[PROXY]}" != caddy ]] ||
     content+=$'\n'"certificates=${answers[CERTIFICATES]}"$'\n'"listen-address=${answers[LISTEN_ADDRESS]}"$'\n'"public-subnet=${4-}"
+  # With DNS-01, its provider and the zone its challenges are delegated to, if any (ADR 0112 §5).
+  [[ "${answers[PROXY]}" != caddy || "${answers[CERTIFICATES]}" != dns-01 ]] ||
+    content+=$'\n'"dns-provider=${answers[DNS_PROVIDER]}"$'\n'"dns-challenge-domain=${answers[DNS_CHALLENGE_DOMAIN]:-}"
   write_if_changed "$(network_file)" 600 root:root "$content"
 }
 
@@ -4721,7 +4745,7 @@ acme_endpoint_valid() {
   local file="$checkout/$ACME_ENDPOINT_FILE" key roots interval
   [[ -f "$file" && ! -L "$file" ]] || return 1
   # Every line a comment, blank, or one known key, each key at most once.
-  [[ -z "$(grep -vE '^(#.*|[[:space:]]*|(directory|issuer|directory-roots|public-roots|renew-interval)=.+)$' "$file")" ]] ||
+  [[ -z "$(grep -vE '^(#.*|[[:space:]]*|(directory|issuer|directory-roots|public-roots|renew-interval|dns-resolvers)=.+)$' "$file")" ]] ||
     return 1
   [[ -z "$(sed -n 's/^\([a-z-]*\)=.*/\1/p' "$file" | sort | uniq -d)" ]] || return 1
   [[ "$(acme_endpoint directory)" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._/-]*$ ]] || return 1
@@ -4731,7 +4755,8 @@ acme_endpoint_valid() {
     [[ -z "$roots" ]] || { [[ "$roots" =~ ^[A-Za-z0-9._/-]+$ && "/$roots/" != */../* && -f "$checkout/$roots" ]] || return 1; }
   done
   interval="$(acme_endpoint renew-interval)"
-  [[ -z "$interval" || "$interval" =~ ^[1-9][0-9]{0,3}s$ ]]
+  [[ -z "$interval" || "$interval" =~ ^[1-9][0-9]{0,3}s$ ]] || return 1
+  [[ -z "$(acme_endpoint dns-resolvers)" || "$(acme_endpoint dns-resolvers)" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[1-9][0-9]{0,4}$ ]]
 }
 
 # acme_storage_key: the directory Caddy keeps the CA's certificates under in its storage, as certmagic
@@ -4759,15 +4784,48 @@ managed_hostnames_json() {
 }
 
 # managed_challenge_content: the routing service's configuration before publish (ADR 0112 §2). Caddy's
-# certificate automation for exactly the host names, from the endpoint's CA through HTTP-01 alone; a
-# health listener on the container's own loopback; port 80 answering the challenges, which Caddy's HTTP
-# server handles before any route, and dropping everything else; nothing on 443. The certificate events
-# go to the ACME volume, where the installer reads them.
+# certificate automation for exactly the host names, from the endpoint's CA through one challenge; a
+# health listener on the container's own loopback; nothing on 443. With HTTP-01, port 80 answers the
+# challenges, which Caddy's HTTP server handles before any route, and drops everything else. With
+# DNS-01 (S3b-3), nothing listens on port 80 either. The certificate events go to the ACME volume,
+# where the installer reads them.
 managed_challenge_content() {
-  local roots="" interval=""
+  local roots="" interval="" challenge policies name first=1
   [[ -z "$(acme_endpoint directory-roots)" ]] ||
     roots=", \"trusted_roots_pem_files\": [\"${MANAGED_CONTAINER_DIRECTORY}/directory-roots.pem\"]"
   [[ -z "$(acme_endpoint renew-interval)" ]] || interval=", \"renew_interval\": \"$(acme_endpoint renew-interval)\""
+  # HTTP-01: port 80 answers the challenges and drops everything else. DNS-01: nothing listens on 80
+  # either (§2), and the challenges go through the provider; with delegation, one issuer per host name.
+  challenge=',
+      "challenge": {
+        "listen": [":80"],
+        "routes": [{"handle": [{"handler": "static_response", "abort": true}]}],
+        "automatic_https": {"disable": true},
+        "protocols": ["h1"]
+      }'
+  policies="{
+          \"subjects\": $(managed_hostnames_json),
+          \"issuers\": [{\"module\": \"acme\", \"ca\": \"$(acme_endpoint directory)\", \"challenges\": {\"tls-alpn\": {\"disabled\": true}}${roots}}]
+        }"
+  if managed_dns; then
+    challenge=""
+    if [[ -z "$(dns_challenge_domain)" ]]; then
+      policies="{
+          \"subjects\": $(managed_hostnames_json),
+          \"issuers\": [{\"module\": \"acme\", \"ca\": \"$(acme_endpoint directory)\", \"challenges\": $(dns_challenges_json)${roots}}]
+        }"
+    else
+      policies=""
+      for name in $(leaf_hostnames); do
+        ((first)) || policies+=", "
+        policies+="{
+          \"subjects\": [\"${name}\"],
+          \"issuers\": [{\"module\": \"acme\", \"ca\": \"$(acme_endpoint directory)\", \"challenges\": $(dns_challenges_json "$name")${roots}}]
+        }"
+        first=0
+      done
+    fi
+  fi
   cat <<JSON
 {
   "admin": {"disabled": true, "config": {"persist": false}},
@@ -4782,21 +4840,12 @@ managed_challenge_content() {
         "listen": ["127.0.0.1:2020"],
         "routes": [{"handle": [{"handler": "static_response", "status_code": 200, "body": "ok"}]}],
         "automatic_https": {"disable": true}
-      },
-      "challenge": {
-        "listen": [":80"],
-        "routes": [{"handle": [{"handler": "static_response", "abort": true}]}],
-        "automatic_https": {"disable": true},
-        "protocols": ["h1"]
-      }
+      }${challenge}
     }},
     "tls": {
       "certificates": {"automate": $(managed_hostnames_json)},
       "automation": {
-        "policies": [{
-          "subjects": $(managed_hostnames_json),
-          "issuers": [{"module": "acme", "ca": "$(acme_endpoint directory)", "challenges": {"tls-alpn": {"disabled": true}}${roots}}]
-        }]${interval}
+        "policies": [${policies}]${interval}
       }
     }
   }
@@ -4816,11 +4865,17 @@ managed_caddyfile_content() {
   printf '{\n'
   printf '\t# No administration endpoint, and the configuration is this file alone. One issuer, explicitly:\n'
   printf '\t# the ACME endpoint of this checkout (%s), with no fallback to another CA and no\n' "$ACME_ENDPOINT_FILE"
-  printf '\t# contact address. HTTP-01 is the one challenge.\n'
+  printf '\t# contact address. %s is the one challenge.\n' "$(managed_dns && echo DNS-01 || echo HTTP-01)"
   printf '\tadmin off\n\tpersist_config off\n'
-  printf '\tcert_issuer acme %s {\n\t\tdisable_tlsalpn_challenge\n' "$(acme_endpoint directory)"
-  [[ -z "$(acme_endpoint directory-roots)" ]] ||
-    printf '\t\ttrusted_roots %s/directory-roots.pem\n' "$MANAGED_CONTAINER_DIRECTORY"
+  printf '\tcert_issuer acme %s {\n' "$(acme_endpoint directory)"
+  if managed_dns; then
+    # DNS-01 is the one challenge: the provider's module reads its token through the placeholder.
+    dns_issuer_lines $'\t\t'
+  else
+    printf '\t\tdisable_tlsalpn_challenge\n'
+    [[ -z "$(acme_endpoint directory-roots)" ]] ||
+      printf '\t\ttrusted_roots %s/directory-roots.pem\n' "$MANAGED_CONTAINER_DIRECTORY"
+  fi
   printf '\t}\n'
   [[ -z "$(acme_endpoint renew-interval)" ]] || printf '\trenew_interval %s\n' "$(acme_endpoint renew-interval)"
   printf '\n\tservers {\n'
@@ -4838,7 +4893,11 @@ http://127.0.0.1:2020 {
 }
 
 HEALTH
-  caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt
+  if managed_dns; then
+    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | dns_site_issuers
+  else
+    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt
+  fi
 }
 
 # managed_start: the routing service's command. The marker, read when it starts, chooses the
@@ -4899,7 +4958,7 @@ services:
         aliases:
           - object-storage.${project}
   routing:
-    image: $(routing_image)
+    image: $(managed_routing_image)
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -4915,10 +4974,10 @@ services:
     labels:
       ${ID_LABEL}: "${install_id}"
       ${INSTANCE_LABEL}: "${instance}"
-      org.ekklesia.install.routing: "$(managed_digest)"
+      org.ekklesia.install.routing: "$(managed_digest)"$(! managed_dns || printf '\n      org.ekklesia.install.dns-token: "%s"' "$(dns_generation)")
     entrypoint: ["sh", "-c", "$(managed_start)"]
     volumes:
-$(tunnel_bind "$(managed_directory)" "$MANAGED_CONTAINER_DIRECTORY")
+$(tunnel_bind "$(managed_directory)" "$MANAGED_CONTAINER_DIRECTORY")$(! managed_dns || printf '\n%s' "$(tunnel_bind "$(dns_token_directory)" "$DNS_TOKEN_CONTAINER_DIRECTORY")")
       - ${etc_directory}/tls/ca.crt:/etc/caddy/ekklesia-ca.crt:ro
       - acme-data:/data
     ports:
@@ -4983,6 +5042,11 @@ act_managed_compose() {
   acme_endpoint_valid ||
     die "the checkout's ACME endpoint (${ACME_ENDPOINT_FILE}) is damaged or names something it may not; restore it from the release. Nothing was started."
   ensure_directory 755 root:root "$(managed_directory)"
+  # DNS-01: the token, and the build that reads it, before the overlay that names them.
+  if managed_dns; then
+    store_dns_token
+    ensure_dns_image
+  fi
   write_if_changed "$(managed_directory)/challenge.json" 644 root:root "$(managed_challenge_content)"
   write_if_changed "$(managed_directory)/Caddyfile" 644 root:root "$(managed_caddyfile_content)"
   if [[ -n "$(acme_endpoint directory-roots)" ]]; then
@@ -4994,7 +5058,8 @@ act_managed_compose() {
 }
 
 verify_managed_compose() {
-  acme_endpoint_valid &&
+  { ! managed_dns || { dns_token_stored && dns_token_given_stored && verify_dns_image; }; } &&
+    acme_endpoint_valid &&
     [[ -d "$(managed_directory)" && ! -L "$(managed_directory)" ]] &&
     [[ "$(cat -- "$(managed_directory)/challenge.json" 2>/dev/null)" == "$(managed_challenge_content)" ]] &&
     [[ "$(cat -- "$(managed_directory)/Caddyfile" 2>/dev/null)" == "$(managed_caddyfile_content)" ]] &&
@@ -5007,7 +5072,10 @@ verify_managed_compose() {
 }
 
 inputs_managed() {
-  managed_content
+  # The token's generation is the compose step's own output (store_dns_token, in its act), never one of
+  # its inputs: verify_managed_compose sees a token file given that differs from the one stored, and
+  # the overlay it compares names the generation written.
+  managed_content | sed 's/^\(      org\.ekklesia\.install\.dns-token: \).*$/\1(generation)/'
   managed_challenge_content
   managed_caddyfile_content
 }
@@ -5035,19 +5103,25 @@ managed_answer() {
 # network; with PRIVATE=yes a private one. A first install is refused when anything already listens on
 # it (or on every address) on port 80 or 443.
 resolve_managed_answers() {
-  local hosts networks security problem first=0
+  local hosts networks security problem key first=0
   # How its certificates are obtained, first: each mode refuses what it cannot serve before an address
   # is asked for.
   managed_answer CERTIFICATES certificates "How the managed proxy obtains its certificates (http-01, dns-01 or private-ca)"
   case "${answers[CERTIFICATES]}" in
   http-01)
     [[ "${answers[PRIVATE]}" == no ]] ||
-      die "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses (ADR 0102 §7, ADR 0112 §1). Private mode's certificates, dns-01 and private-ca, come with later parts of the installer (ADR 0112, S3b-3 and S3b-4). Nothing was changed."
+      die "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses (ADR 0102 §7, ADR 0112 §1). With PRIVATE=yes choose dns-01; private-ca comes with a later part of the installer (ADR 0112, S3b-4). Nothing was changed."
     ;;
-  dns-01 | private-ca)
-    die "CERTIFICATES=${answers[CERTIFICATES]} comes with a later part of the installer (ADR 0112, slice $([[ "${answers[CERTIFICATES]}" == dns-01 ]] && echo S3b-3 || echo S3b-4)). Choose http-01, with PRIVATE=no; nothing was changed."
+  dns-01) resolve_dns_answers ;;
+  private-ca)
+    die "CERTIFICATES=private-ca comes with a later part of the installer (ADR 0112, slice S3b-4). Choose http-01 or dns-01; nothing was changed."
     ;;
   esac
+  if [[ "${answers[CERTIFICATES]}" != dns-01 ]]; then
+    for key in DNS_PROVIDER "$DNS_TOKEN_ANSWER" DNS_CHALLENGE_DOMAIN; do
+      [[ -z "${answers[$key]+set}" ]] || die "${key} is only for CERTIFICATES=dns-01 (ADR 0112 §5). Nothing was changed."
+    done
+  fi
   [[ -n "$(recorded_network listen-address)" ]] || first=1
   managed_answer LISTEN_ADDRESS listen-address "The IPv4 address of this host the managed proxy listens on, ports 80 and 443 (for example: 192.168.1.10)"
   # A rootless daemon relays every published connection: every visitor would arrive from one address,
@@ -5232,6 +5306,11 @@ managed_events() {
           else if ($0 ~ /acme:error:rateLimited/) reason = "rate-limited"
           else if ($0 ~ /acme:error:rejectedIdentifier/) reason = "rejected"
           else if ($0 ~ /acme:error:caa/) reason = "caa"
+          # DNS-01 (S3b-3): the provider refused or could not be reached, the zone of the name was not
+          # found, or the record never appeared at the servers of the zone.
+          else if ($0 ~ /adding temporary record for zone/) reason = "dns-provider"
+          else if ($0 ~ /could not determine zone for domain/) reason = "dns-zone"
+          else if ($0 ~ /(waiting for record to fully propagate|propagation)/) reason = "dns-propagation"
           else if ($0 ~ /(timeout|deadline exceeded|no such host|connection refused)/) reason = "ca-unreachable"
           print ts, host, "failed", reason
         }
@@ -5240,7 +5319,19 @@ managed_events() {
 
 # managed_failure_words <reason>: what a failed obtain or renewal means, in plain words.
 managed_failure_words() {
+  if managed_dns; then
+    case "$1" in
+    unauthorized | dns)
+      printf "the CA did not find the challenge's TXT record: check that the token reaches the zone%s" \
+        "$([[ -z "$(dns_challenge_domain)" ]] || printf ", and that _acme-challenge.<host name> is a CNAME to _acme-challenge.<host name>.%s" "$(dns_challenge_domain)")"
+      return 0
+      ;;
+    esac
+  fi
   case "$1" in
+  dns-provider) printf "the DNS provider refused the challenge's record, or could not be reached: check the token (DNS_TOKEN_FILE), that it may edit the zone, and that Cloudflare's API is reachable from this host" ;;
+  dns-zone) printf "the zone the challenge's record belongs in could not be found in DNS" ;;
+  dns-propagation) printf "the challenge's record did not appear at the zone's DNS servers in time" ;;
   connection) printf "the CA could not connect to this host on port 80 for it: check that DNS sends the name to this host's public address, and that port 80 reaches %s" "$(listen_address)" ;;
   dns) printf "the CA could not look the name up in DNS" ;;
   unauthorized) printf "the CA reached a server for the name that did not give this installation's answer: check that DNS sends it here, and that nothing else answers on port 80" ;;
@@ -5439,7 +5530,9 @@ report_managed_readiness() {
   say "The managed proxy serves the installation on $(listen_address), TCP ports 80 and 443 alone, with certificates"
   say "from $(managed_ca_words)."
   if ! managed_published; then
-    if ((owner_pending)); then
+    if managed_dns; then
+      say "Closed until $( ((owner_pending)) && echo "the initial owner exists" || echo publish): nothing answers on port 80 or 443; the certificates come through DNS-01."
+    elif ((owner_pending)); then
       say "Closed until the initial owner exists: port 80 answers only certificate challenges, and nothing answers on 443."
     else
       say "Closed until publish: port 80 answers only certificate challenges, and nothing answers on 443."
@@ -5453,6 +5546,7 @@ report_managed_readiness() {
   fi
   say_certificates "  " "$output"
   say_failures "  "
+  ! managed_dns || say "$(dns_words)"
   say "Client addresses: $(managed_client_address_words)."
   managed_record_events || true
   refresh_managed_report "$output"
@@ -5477,9 +5571,29 @@ report_managed_readiness() {
 managed_status_words() {
   if managed_published; then
     printf 'on %s, TCP ports 80 and 443: published since %s' "$(listen_address)" "$(marker_get "$(managed_published_file)" published-at)"
+  elif managed_dns; then
+    printf 'on %s, TCP ports 80 and 443: closed until publish (DNS-01: nothing answers)' "$(listen_address)"
   else
     printf 'on %s, TCP ports 80 and 443: closed until publish (certificate challenges only)' "$(listen_address)"
   fi
+}
+
+# dns_words: DNS-01's build, token and delegation, as every report says them: never the token.
+dns_words() {
+  local build token delegation
+  if verify_dns_image && dns_image_running; then
+    build="the routing service runs its recorded build, $(marker_get "$(dns_image_record)" tag)"
+  else
+    build="the routing service does NOT run its recorded build ($(marker_get "$(dns_image_record)" tag)): run the installer again"
+  fi
+  if dns_token_stored; then
+    token="its token stored, root's and 400"
+  else
+    token="its token MISSING or damaged: run the installer again with ${DNS_TOKEN_ANSWER}"
+  fi
+  delegation="$(dns_challenge_domain)"
+  printf 'DNS-01 through %s: %s; %s; challenges %s.' "$(recorded_network dns-provider)" "$build" "$token" \
+    "$([[ -z "$delegation" ]] && echo "in each host name's own zone" || echo "delegated to ${delegation}")"
 }
 
 status_managed() {
@@ -5490,6 +5604,7 @@ status_managed() {
   refresh_managed_report "$output"
   say_certificates "               " "$output"
   say_failures "               "
+  ! managed_dns || say "               $(dns_words)"
   say "               $(managed_client_address_words)."
 }
 
@@ -5676,6 +5791,313 @@ maintenance_public_certificates_hourly() {
   fi
 }
 
+# --- The managed proxy's DNS-01 (ADR 0112 §1, §2, §5, §7; slice S3b-3) -------------------------------
+# With CERTIFICATES=dns-01 the routing service proves each host name with a TXT record it writes at the
+# DNS provider (Cloudflare, ADR 0104 §3), so the CA never connects to this host: a private installation
+# (PRIVATE=yes, a private LISTEN_ADDRESS) gets publicly trusted certificates this way.
+#   - The build. The stock Caddy image has no DNS provider's module, so the routing service runs a build
+#     of the pinned Caddy with it, from deploy/caddy-dns/ of the commit installed: its Dockerfile pins the
+#     Go toolchain and the Caddy image by digest, go.sum every Go module. It is built in the
+#     installation's limited builder, named by that directory's tree in the commit, checked to list
+#     exactly the modules deploy/caddy-dns/modules names, and recorded in
+#     <ETC_ROOT>/<instance>/managed-proxy/dns-image, which every report compares with what runs.
+#   - The token. DNS_TOKEN_FILE names a file of the operator's, checked as ADR 0109 §3 checks a token
+#     file (with_credential_file) and for its form, before anything changes: one line, a Cloudflare API
+#     token's characters and length. The provider's module would refuse any other and print it, and the
+#     routing service would not start. It is copied atomically to
+#     <ETC_ROOT>/<instance>/routing/dns/token (root's, 400, in a 700 directory), which no backup holds
+#     (BACKUP_NEVER, §7), and mounted read-only into the routing service alone, which reads it through
+#     Caddy's {file.*} placeholder: never in an argument, the environment, a configuration, a record or
+#     a log. A run naming a file replaces the stored token with it when it differs, and the routing
+#     service starts again with it (a new `generation`, the label that recreates it); a run naming none
+#     keeps it; with none stored (a first install, or a restored installation) one is required.
+#   - Delegation, optional (DNS_CHALLENGE_DOMAIN): each host name's _acme-challenge name is a CNAME to
+#     _acme-challenge.<host name>.<challenge domain>, and the token is scoped to that zone alone. The
+#     routing service writes each TXT record there, through Caddy's override domain, so one issuer per
+#     host name: Caddy itself never follows the CNAME, the CA does.
+#   - Before publish nothing answers on port 80 or 443 at all (§2). Once published, port 80 redirects.
+
+readonly DNS_TOKEN_ANSWER=DNS_TOKEN_FILE
+readonly DNS_TOKEN_MAX_BYTES=512
+# A Cloudflare API token as caddy-dns/cloudflare v0.2.4 accepts it before it starts: the older form, or
+# the prefixed one. The module's error for any other value names the value.
+readonly DNS_TOKEN_FORM='[A-Za-z0-9_-]{35,50}|cf(ut|at)_[A-Za-z0-9_-]{32,256}'
+readonly DNS_BUILD_DIRECTORY=deploy/caddy-dns
+readonly DNS_TOKEN_CONTAINER_DIRECTORY=/run/ekklesia-dns
+readonly DNS_TREE_LABEL=org.ekklesia.install.routing-dns-tree
+
+managed_dns() { managed_proxy && [[ "${answers[CERTIFICATES]:-$(recorded_network certificates)}" == dns-01 ]]; }
+dns_token_directory() { printf '%s/dns' "$(routing_directory)"; }
+dns_token_file() { printf '%s/token' "$(dns_token_directory)"; }
+dns_generation_file() { printf '%s/generation' "$(dns_token_directory)"; }
+dns_generation() { cat -- "$(dns_generation_file)" 2>/dev/null || true; }
+dns_token_placeholder() { printf '{file.%s/token}' "$DNS_TOKEN_CONTAINER_DIRECTORY"; }
+dns_challenge_domain() { printf '%s' "${answers[DNS_CHALLENGE_DOMAIN]:-$(recorded_network dns-challenge-domain)}"; }
+dns_image_record() { printf '%s/dns-image' "$(managed_directory)"; }
+
+# dns_build_modules: the modules the checkout's build adds to Caddy's standard ones, one per line.
+dns_build_modules() { sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -- "$checkout/$DNS_BUILD_DIRECTORY/modules" 2>/dev/null; }
+
+# dns_provider_module: the provider module's name in Caddy's configuration: the build's one module,
+# dns.providers.<name>. cloudflare; only the installer suite's test source names its test provider.
+dns_provider_module() {
+  local modules
+  modules="$(dns_build_modules)" || return 1
+  [[ "$modules" =~ ^dns\.providers\.([a-z0-9_]+)$ ]] || return 1
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# dns_build_tree: the build directory's tree in the commit installed: what the image is built from,
+# and so its name.
+dns_build_tree_cached=""
+dns_build_tree() {
+  if [[ -z "$dns_build_tree_cached" ]]; then
+    dns_build_tree_cached="$(without_lock git -c safe.directory="$checkout" -C "$checkout" rev-parse --verify --quiet \
+      "${source_revision}:${DNS_BUILD_DIRECTORY}^{tree}" 2>/dev/null)" || return 1
+  fi
+  printf '%s' "$dns_build_tree_cached"
+}
+dns_image_tag() { printf 'ekklesia-%s-routing-dns:%s' "$instance" "$(dns_build_tree | cut -c1-12)"; }
+
+# managed_routing_image: what the routing service runs: the pinned Caddy, or with DNS-01 its build.
+managed_routing_image() {
+  if managed_dns; then dns_image_tag; else routing_image; fi
+}
+
+# --- Answers (ADR 0112 §5) ---
+
+# resolve_dns_answers: with CERTIFICATES=dns-01, the provider, recorded once; the challenge domain,
+# optional and recorded once: a later run naming another, or one where there was none, is refused, since
+# moving the delegation changes which zone the token must reach. Then the token file.
+resolve_dns_answers() {
+  local recorded first=0
+  [[ -n "$(recorded_network certificates)" ]] || first=1
+  [[ -n "${answers[DNS_CHALLENGE_DOMAIN]:-}" ]] || unset 'answers[DNS_CHALLENGE_DOMAIN]'
+  managed_answer DNS_PROVIDER dns-provider "The DNS provider that answers the DNS-01 challenges (cloudflare)"
+  if ((first)); then
+    [[ -z "${answers[DNS_CHALLENGE_DOMAIN]+set}" ]] || answer DNS_CHALLENGE_DOMAIN ""
+  else
+    recorded="$(recorded_network dns-challenge-domain)"
+    [[ -z "${answers[DNS_CHALLENGE_DOMAIN]+set}" || "${answers[DNS_CHALLENGE_DOMAIN]}" == "$recorded" ]] ||
+      die "DNS_CHALLENGE_DOMAIN differs from what instance ${instance} was installed with (${recorded:-none}); an install run never moves where its challenges are answered. Nothing was changed."
+    if [[ -n "$recorded" ]]; then answers[DNS_CHALLENGE_DOMAIN]="$recorded"; else unset 'answers[DNS_CHALLENGE_DOMAIN]'; fi
+  fi
+  dns_provider_module >/dev/null ||
+    die "the checkout's DNS build (${DNS_BUILD_DIRECTORY}/modules) does not name exactly one DNS provider's module; restore it from the release. Nothing was changed."
+  resolve_dns_token
+}
+
+# resolve_dns_token: DNS_TOKEN_FILE, checked before anything is made. Required while no token is
+# stored: on a first install, and on a restored installation, whose backup never held one (§7). Given
+# on a later run, it is the replacement the compose step makes.
+resolve_dns_token() {
+  if [[ -z "${answers[$DNS_TOKEN_ANSWER]+set}" ]]; then
+    [[ -f "$(dns_token_file)" ]] ||
+      die "${DNS_TOKEN_ANSWER} is required: the path of a file, root's and mode 600, holding a Cloudflare API token with Zone.Zone:Read and Zone.DNS:Edit on the zone that answers the challenges, and nothing more (deploy/README.md, \"Certificates through DNS-01\"). Nothing was changed."
+    return 0
+  fi
+  answer "$DNS_TOKEN_ANSWER" ""
+  with_credential_file "${answers[$DNS_TOKEN_ANSWER]}" "$DNS_TOKEN_ANSWER" check_dns_token
+}
+
+# check_dns_token <descriptor>: one line holding a token of the form, measured through the
+# descriptor; the content stays in the tools reading it, never in the shell.
+check_dns_token() {
+  local fd="$1" size
+  size="$(stat -L -c '%s' "/proc/self/fd/${fd}")" || return 1
+  ((size > 0)) || die "${DNS_TOKEN_ANSWER} is refused: the file is empty. Nothing was changed."
+  ((size <= DNS_TOKEN_MAX_BYTES)) ||
+    die "${DNS_TOKEN_ANSWER} is refused: the file is larger than ${DNS_TOKEN_MAX_BYTES} bytes, more than an API token. Nothing was changed."
+  [[ "$(LC_ALL=C grep -c '' <"/proc/self/fd/${fd}")" == 1 ]] &&
+    LC_ALL=C grep -Eqx -- "$DNS_TOKEN_FORM" <"/proc/self/fd/${fd}" ||
+    die "${DNS_TOKEN_ANSWER} is refused: the file is not one line holding a Cloudflare API token (letters, digits, - and _ alone, as Cloudflare's dashboard shows it). Nothing was changed."
+}
+
+# dns_token_stored: the stored token is there, root's and 400 with one link, in its 700 directory, and of
+# the form the provider's module accepts.
+dns_token_stored() {
+  local directory file
+  directory="$(dns_token_directory)"
+  file="$(dns_token_file)"
+  [[ -d "$directory" && ! -L "$directory" && "$(stat -c '%u %a' -- "$directory")" == "0 700" ]] &&
+    [[ -f "$file" && ! -L "$file" && "$(stat -c '%u %a %h' -- "$file")" == "0 400 1" ]] &&
+    [[ "$(LC_ALL=C grep -c '' <"$file")" == 1 ]] && LC_ALL=C grep -Eqx -- "$DNS_TOKEN_FORM" <"$file"
+}
+
+# dns_token_given_stored: no token file is given, or the one given is the token stored; another one is
+# stored by the compose step's act (store_dns_token).
+dns_token_given_stored() {
+  [[ -z "${answers[$DNS_TOKEN_ANSWER]+set}" ]] ||
+    with_credential_file "${answers[$DNS_TOKEN_ANSWER]}" "$DNS_TOKEN_ANSWER" same_dns_token
+}
+same_dns_token() { cmp -s -- "/proc/self/fd/$1" "$(dns_token_file)"; }
+
+# store_dns_token: in the compose step, before the overlay that starts the routing service. A given
+# file replaces the stored token when it differs: written to a temporary name, synced, renamed, the
+# directory synced (write_file), with a new generation. Without one, the stored token stays.
+store_dns_token() {
+  ensure_directory 755 root:root "$(routing_directory)"
+  ensure_directory 700 root:root "$(dns_token_directory)"
+  if [[ -n "${answers[$DNS_TOKEN_ANSWER]+set}" ]]; then
+    with_credential_file "${answers[$DNS_TOKEN_ANSWER]}" "$DNS_TOKEN_ANSWER" replace_dns_token
+  fi
+  dns_token_stored ||
+    die "instance ${instance}'s stored DNS token, $(dns_token_file), is missing or damaged: run the installer again with ${DNS_TOKEN_ANSWER}. Nothing was started."
+  [[ -n "$(dns_generation)" ]] || new_dns_generation
+}
+
+replace_dns_token() {
+  local fd="$1"
+  check_dns_token "$fd"
+  if dns_token_stored && cmp -s -- "/proc/self/fd/${fd}" "$(dns_token_file)"; then
+    return 0
+  fi
+  write_file "$(dns_token_file)" 400 root:root <"/proc/self/fd/${fd}"
+  new_dns_generation
+  say "    The DNS token is stored, root's and readable by root alone, in $(dns_token_file); the routing service starts again with it."
+  say "    Not checked: what the token may change, which only Cloudflare's API could say. It should hold Zone.Zone:Read and"
+  say "    Zone.DNS:Edit on the one zone that answers the challenges, and nothing more (deploy/README.md, \"Certificates through DNS-01\")."
+  say "    Your own file, ${answers[$DNS_TOKEN_ANSWER]}, is never deleted by the installer: you may delete it now."
+}
+
+# new_dns_generation: a random value, unrelated to the token, that the routing service's container
+# carries as a label: a new one recreates it, so it reads the token it was given.
+new_dns_generation() { openssl rand -hex 16 | write_file "$(dns_generation_file)" 600 root:root; }
+
+# --- The build (ADR 0112 §1) ---
+
+# dns_image_ours <tag>: the image is this installation's build of the tree installed.
+dns_image_ours() {
+  [[ "$(docker image inspect --format "{{index .Config.Labels \"${ID_LABEL}\"}} {{index .Config.Labels \"${DNS_TREE_LABEL}\"}}" \
+    "$1" 2>/dev/null)" == "${install_id} $(dns_build_tree)" ]]
+}
+
+# dns_image_modules <tag>: the modules the build lists beyond Caddy's standard ones, as it lists them,
+# in a container with no network and nothing writable.
+dns_image_modules() {
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    --entrypoint caddy "$1" list-modules --skip-standard 2>/dev/null |
+    grep -E '^[a-z0-9_]+(\.[a-z0-9_]+)+$' | LC_ALL=C sort
+}
+
+dns_image_record_content() {
+  printf 'tag=%s\ntree=%s\nid=%s' "$1" "$(dns_build_tree)" "$(docker image inspect --format '{{.Id}}' "$1" 2>/dev/null)"
+}
+
+# ensure_dns_image: the routing service's build for DNS-01, made once for its tree: from the commit's
+# deploy/caddy-dns/ alone (`git archive`), in the installation's limited builder; then checked to list
+# exactly the modules its `modules` file names, and recorded.
+ensure_dns_image() {
+  local tag tree context log oom_before oom_after
+  tree="$(dns_build_tree)" || die "the commit installed holds no ${DNS_BUILD_DIRECTORY}; nothing was built."
+  tag="$(dns_image_tag)"
+  if ! dns_image_ours "$tag"; then
+    ! docker image inspect "$tag" >/dev/null 2>&1 ||
+      die "the image ${tag} was not built by this installation from ${DNS_BUILD_DIRECTORY}; it never adopts one. Nothing was built."
+    context="$state_directory/build-dns"
+    log="$state_directory/logs/dns-image.log"
+    take_builder_lock
+    ensure_builder
+    say "    Building the routing service's Caddy with its DNS provider's module (${DNS_BUILD_DIRECTORY} of ${source_revision}) in a builder limited to ${answers[BUILD_CPUS]} CPUs and ${answers[BUILD_MEMORY]} (log: ${log})."
+    if [[ -e "$context" ]]; then rm -rf -- "$context"; fi
+    install -d -m 700 -o root -g root -- "$context"
+    without_lock git -c safe.directory="$checkout" -C "$checkout" archive --format=tar "${source_revision}:${DNS_BUILD_DIRECTORY}" |
+      tar -x -C "$context" || die "${DNS_BUILD_DIRECTORY} could not be archived for the build; nothing was built."
+    oom_before="$(builder_oom_kills)"
+    if ! docker buildx build --builder "$builder_name" --load --progress plain --file "$context/Dockerfile" \
+      --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+      --label "${PROJECT_LABEL}=${project}" --label "${DNS_TREE_LABEL}=${tree}" --label "${BUILT_LABEL}=$(date +%s)" \
+      --tag "$tag" "$context" >"$log" 2>&1; then
+      rm -rf -- "$context"
+      oom_after="$(builder_oom_kills)"
+      tail -n 30 -- "$log" >&2
+      ((oom_after <= oom_before)) ||
+        die "the DNS build ran out of memory under BUILD_MEMORY=${answers[BUILD_MEMORY]}: raise it, then run the installer again."
+      die "the routing service's DNS build could not be made: it needs the Go module proxy (proxy.golang.org) and Docker Hub, see the log above."
+    fi
+    rm -rf -- "$context"
+    oom_after="$(builder_oom_kills)"
+    ((oom_after <= oom_before)) ||
+      die "a process of the DNS build was killed for memory under BUILD_MEMORY=${answers[BUILD_MEMORY]}: raise it, then run the installer again."
+    release_builder_lock
+  fi
+  [[ "$(dns_image_modules "$tag")" == "$(dns_build_modules | LC_ALL=C sort)" ]] ||
+    die "the routing service's DNS build ${tag} does not list exactly the modules ${DNS_BUILD_DIRECTORY}/modules names; nothing was started."
+  write_if_changed "$(dns_image_record)" 644 root:root "$(dns_image_record_content "$tag")"
+}
+
+# verify_dns_image: the recorded build is the tree's, still this installation's, and the image recorded.
+verify_dns_image() {
+  local tag
+  tag="$(dns_image_tag)" && dns_image_ours "$tag" &&
+    [[ "$(cat -- "$(dns_image_record)" 2>/dev/null)" == "$(dns_image_record_content "$tag")" ]]
+}
+
+# dns_image_running: the routing service's container runs the recorded image (§9, "its recorded
+# identity"): running, stopped or none.
+dns_image_running() {
+  local container id
+  container="$(docker ps --all --quiet --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=routing" 2>/dev/null | head -n 1)"
+  [[ -n "$container" ]] || return 1
+  id="$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null)" || return 1
+  [[ "$id" == "$(marker_get "$(dns_image_record)" id)" ]]
+}
+
+# --- Configuration (ADR 0112 §2, §5) ---
+
+# dns_resolvers: the DNS servers Caddy looks the zones up with: none (this host's), and in the installer
+# suite's test source alone, its test DNS server (dns-resolvers in the ACME endpoint).
+dns_resolvers() { acme_endpoint dns-resolvers; }
+
+# dns_override <host name>: where the host name's challenge is answered with delegation, or nothing.
+dns_override() {
+  local domain
+  domain="$(dns_challenge_domain)"
+  [[ -z "$domain" ]] || printf '_acme-challenge.%s.%s' "$1" "$domain"
+}
+
+# dns_challenges_json [host name]: the DNS-01 challenge of an issuer: HTTP-01 and TLS-ALPN off, the
+# provider's module with the token's placeholder, and the override for the host name with delegation.
+dns_challenges_json() {
+  local resolvers="" override=""
+  [[ -z "$(dns_resolvers)" ]] || resolvers=", \"resolvers\": [\"$(dns_resolvers)\"]"
+  [[ -z "${1:-}" || -z "$(dns_override "$1")" ]] || override=", \"override_domain\": \"$(dns_override "$1")\""
+  printf '{"http": {"disabled": true}, "tls-alpn": {"disabled": true}, "dns": {"provider": {"name": "%s", "api_token": "%s"}%s%s}}' \
+    "$(dns_provider_module)" "$(dns_token_placeholder)" "$resolvers" "$override"
+}
+
+# dns_issuer_lines <indent> [host name]: the acme issuer's DNS-01 options, in the Caddyfile.
+dns_issuer_lines() {
+  local indent="$1"
+  printf '%sdisable_http_challenge\n%sdisable_tlsalpn_challenge\n' "$indent" "$indent"
+  printf '%sdns %s %s\n' "$indent" "$(dns_provider_module)" "$(dns_token_placeholder)"
+  [[ -z "${2:-}" || -z "$(dns_override "$2")" ]] || printf '%sdns_challenge_override_domain %s\n' "$indent" "$(dns_override "$2")"
+  [[ -z "$(dns_resolvers)" ]] || printf '%sresolvers %s\n' "$indent" "$(dns_resolvers)"
+  [[ -z "$(acme_endpoint directory-roots)" ]] ||
+    printf '%strusted_roots %s/directory-roots.pem\n' "$indent" "$MANAGED_CONTAINER_DIRECTORY"
+}
+
+# dns_site_issuers: with delegation, every site of the published Caddyfile gets an issuer of its own,
+# with its own override domain; without, the global issuer serves them all.
+dns_site_issuers() {
+  local line host
+  if [[ -z "$(dns_challenge_domain)" ]]; then
+    cat
+    return 0
+  fi
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    if [[ "$line" =~ ^([a-z0-9][a-z0-9.-]*)\ \{$ ]]; then
+      host="${BASH_REMATCH[1]}"
+      printf '\ttls {\n\t\tissuer acme %s {\n' "$(acme_endpoint directory)"
+      dns_issuer_lines $'\t\t\t' "$host"
+      printf '\t\t}\n\t}\n'
+    fi
+  done
+}
+
 # --- Step: ingress ---------------------------------------------------------------------------------
 # For every path: nothing of the installation publishes a port or uses the host's network (ADR 0102
 # §7; a database or infrastructure endpoint is never published). For PROXY=existing: the proxy's
@@ -5693,6 +6115,8 @@ ingress_description() {
     printf "the routing endpoint (%s), for group %s alone, and nothing published" "$(routing_socket)" "$routing_gid"
   elif [[ "${answers[PROXY]}" == tunnel ]]; then
     printf "the routing service's tunnel listener, which only the exposure gate reaches, and nothing published"
+  elif [[ "${answers[PROXY]}" == caddy ]] && managed_dns; then
+    printf "the managed proxy, published on %s ports 80 and 443 alone, answering nothing until publish (DNS-01)" "$(listen_address)"
   elif [[ "${answers[PROXY]}" == caddy ]]; then
     printf "the managed proxy, published on %s ports 80 and 443 alone, answering only certificate challenges until publish" "$(listen_address)"
   else
@@ -6211,6 +6635,12 @@ record_content() {
     printf '    "builder": { "name": %s, "cpus": %s, "memory": %s },\n' "$(json_string "$builder_name")" \
       "$(json_string "${answers[BUILD_CPUS]}")" "$(json_string "${answers[BUILD_MEMORY]}")"
     printf '    "revision": %s,\n    "image": %s,\n    "imageId": %s,\n' "$(json_string "$source_revision")" "$(json_string "$image_tag")" "$(json_string "$image_id")"
+    # DNS-01's build of the routing service (ADR 0112 §1, 0102 §7), as the installer recorded it.
+    if managed_dns && [[ -f "$(dns_image_record)" ]]; then
+      printf '    "routingBuild": { "directory": %s, "tree": %s, "image": %s, "imageId": %s },\n' \
+        "$(json_string "$DNS_BUILD_DIRECTORY")" "$(json_string "$(marker_get "$(dns_image_record)" tree)")" \
+        "$(json_string "$(marker_get "$(dns_image_record)" tag)")" "$(json_string "$(marker_get "$(dns_image_record)" id)")"
+    fi
     printf '    "dependencyImages": ['
     first=1
     while IFS= read -r dependency; do
@@ -6219,9 +6649,13 @@ record_content() {
       printf '\n      %s' "$(json_string "$dependency")"
       first=0
     done < <(
-      sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml"
-      [[ "${answers[PROXY]:-none}" != other && "${answers[PROXY]:-none}" != caddy ]] || routing_image
-      [[ "${answers[PROXY]:-none}" != tunnel ]] || { routing_image; connector_image; }
+      {
+        sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout/deploy/compose.yaml"
+        [[ "${answers[PROXY]:-none}" != other && "${answers[PROXY]:-none}" != caddy ]] || routing_image
+        [[ "${answers[PROXY]:-none}" != tunnel ]] || { routing_image; connector_image; }
+        # The DNS build's own pins: its Go toolchain, and the Caddy image it starts from (the one above).
+        ! managed_dns || sed -n 's/^FROM \([^[:space:]]*@sha256:[0-9a-f]*\).*/\1/p' "$checkout/$DNS_BUILD_DIRECTORY/Dockerfile"
+      } | awk '!seen[$0]++'
     )
     printf '\n    ]\n  },\n  "limits": {'
     first=1
@@ -18141,6 +18575,12 @@ command_discard() {
     ! docker image inspect "$upgrade_tag" >/dev/null 2>&1 ||
       say "So is ${upgrade_tag}, an upgrade's: remove it with \`docker image rm ${upgrade_tag}\` when nothing uses it."
   done
+  # And DNS-01's builds of the routing service, this installation's alone.
+  while IFS= read -r upgrade_tag; do
+    [[ -z "$upgrade_tag" ]] ||
+      say "So is ${upgrade_tag}, the routing service's DNS build: remove it with \`docker image rm ${upgrade_tag}\` when nothing uses it."
+  done < <(docker image ls --filter "label=${ID_LABEL}=${install_id}" --filter "label=${DNS_TREE_LABEL}" \
+    --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
   ((discarded_tunnel == 0)) || say_cloudflare_untouched
 }
 

@@ -35,3 +35,7 @@
 # test (scripts/test-installer.sh).
 /deploy/acme-endpoint.conf
 /deploy/acme-endpoint.test
+
+# The routing service's DNS build (ADR 0112 §1, S3b-3): built from its own directory, never part of
+# the platform image. The installer suite's test source replaces it with its test-only build.
+/deploy/caddy-dns

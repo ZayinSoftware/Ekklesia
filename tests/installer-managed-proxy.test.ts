@@ -289,10 +289,10 @@ describe("what PROXY=caddy may be given (ADR 0112 §1, §2), refused before anyt
       "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses",
     ],
     [
-      "DNS-01, which comes later",
+      "DNS-01 without its provider",
       "answers[CERTIFICATES]=dns-01; answers[LISTEN_ADDRESS]=192.168.1.10",
       "no",
-      "CERTIFICATES=dns-01 comes with a later part of the installer (ADR 0112, slice S3b-3)",
+      "DNS_PROVIDER is required",
     ],
     [
       "private-ca, which comes later",
