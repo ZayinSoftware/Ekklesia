@@ -73,12 +73,18 @@ tree)
   directory="$1"
   # Each run inspects storage, and compares a proxy on another machine's attended check with the
   # configuration (ADR 0114 §3): when it did is not a change. Nor is what an install run was given, and
-  # which installer it was, kept for an upgrade (S9-1): a run with other answers keeps those.
+  # which installer it was, kept for an upgrade (S9-1): a run with other answers keeps those. Nor is
+  # what the managed proxy's routing service was seen doing (S3b-2b): each run reads its certificate
+  # events since the last (managed-proxy/: the cursor, the failures, what the hourly task reported, the
+  # report section) and its certificates as they are then, and the suite's certificates live 150
+  # seconds, so their state and dates move between two runs. The report keeps that section's phase,
+  # client addresses and number of sites, which a re-run must not change.
   inspected=(storage-encryption.inspection report/installation-report.json installation.json routing/source-assessment)
   find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -printf '%y %m %u:%g %P\n' | sort
   find "$directory" \( -path "$directory/logs" -o -path "$directory/audit" \) -prune -o -type f \
     ! -path "$directory/${inspected[0]}" ! -path "$directory/${inspected[1]}" ! -path "$directory/${inspected[2]}" \
-    ! -path "$directory/${inspected[3]}" ! -path "$directory/answers" ! -path "$directory/installed-with" -print0 |
+    ! -path "$directory/${inspected[3]}" ! -path "$directory/answers" ! -path "$directory/installed-with" \
+    ! -path "$directory/managed-proxy/*" -print0 |
     sort -z | xargs -0 -r sha256sum
   if [[ -f "$directory/${inspected[0]}" ]]; then
     printf '%s  %s, after its time\n' "$(tail -n +2 -- "$directory/${inspected[0]}" | sha256sum | cut -d ' ' -f 1)" "${inspected[0]}"
@@ -86,7 +92,9 @@ tree)
   for file in "${inspected[@]:1:2}"; do
     [[ -f "$directory/$file" ]] || continue
     printf '%s  %s, without its time\n' \
-      "$(jq -S 'del(.storageEncryption.detectedAt, .remoteProxy.checkedAt, .certificates.inspectedAt)' "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
+      "$(jq -S 'del(.storageEncryption.detectedAt, .remoteProxy.checkedAt, .certificates.inspectedAt) |
+        if .managedProxy then .managedProxy |= {phase, clientAddresses, sites: (.sites | length)} else . end' \
+        "$directory/$file" | sha256sum | cut -d ' ' -f 1)" "$file"
   done
   if [[ -f "$directory/${inspected[3]}" ]]; then
     printf '%s  %s, without its time\n' "$(grep -v '^checked-at=' -- "$directory/${inspected[3]}" | sha256sum | cut -d ' ' -f 1)" "${inspected[3]}"
