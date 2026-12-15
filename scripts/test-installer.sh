@@ -173,6 +173,8 @@ short_state_root="${short_root}/s"
 started="$(date +%s)"
 runs=0
 harness_built=0
+# TEST-ONLY addresses this run added to the loopback interface (add_listen_address), removed by cleanup.
+listen_addresses=()
 
 step() { echo "==> $*"; }
 pass() { echo "ok   $*"; }
@@ -182,7 +184,7 @@ fail() {
 }
 
 cleanup() {
-  local status=$? instance
+  local status=$? instance address
   trap - EXIT INT TERM
   # Exactly this run's instances: their Compose projects, and the images the installer built for them.
   for instance in "${instances[@]}"; do
@@ -213,6 +215,11 @@ cleanup() {
     -rf "/host-tmp/${project}" "/host-tmp/${short_root#/tmp/}" >/dev/null 2>&1 || status=1
   docker network ls --quiet --filter "label=${EKKLESIA_CI_LABEL}=${project}" |
     xargs -r docker network rm >/dev/null 2>&1 || true
+  # The addresses before the harness image, which removes them.
+  for address in "${listen_addresses[@]}"; do
+    docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint ip "$harness_image" \
+      addr del "${address}/32" dev lo >/dev/null 2>&1 || status=1
+  done
   if ((harness_built)); then
     docker image rm --force "$harness_image" >/dev/null 2>&1 || true
   fi
@@ -2598,8 +2605,20 @@ dns_files="${stage}/dns"
 dns_src="${stage}/dns-src"
 challenge_domain=challenges.test
 
-# P is done, and its listener holds ports 80 and 443 on the address Q is given.
+# P is done. Its routing service is stopped, as an operator may stop it, and its record still claims
+# its address: an installation's LISTEN_ADDRESS is its own (ADR 0112 §2), so Q is refused it below, and
+# is given a second address of this host.
 docker stop --time 10 "$p_routing" >/dev/null || fail "P's routing service could not be stopped."
+# add_listen_address <address>: a TEST-ONLY address of this host for a managed proxy after P's, on the
+# loopback interface: no other machine sees it, and cleanup removes it.
+add_listen_address() {
+  [[ "$(hrun ip -o -4 addr show)" != *" inet $1/"* ]] || fail "$1 is already an address of this host."
+  docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint ip "$harness_image" \
+    addr add "$1/32" dev lo || fail "$1 could not be added to this host's loopback interface."
+  listen_addresses+=("$1")
+}
+q_ip=10.254.0.21
+add_listen_address "$q_ip"
 
 # dns_secret: a TEST-ONLY TSIG secret whose base64 is also of a Cloudflare token's form: 33 random
 # bytes (so no padding), drawn again until neither + nor / is in it.
@@ -2685,12 +2704,13 @@ harness_checkout="$dns_src"
 hrun sh -c 'cd "$1" && umask 077 && printf "%s\n" "$2" >q-token && printf "%s\n" "$3" >q-token-refused &&
   printf "not a token\n" >q-token-malformed && umask 022 && printf "%s\n" "$2" >q-token-readable' \
   tokens "$dns_files" "$q_token" "$q_refused_token"
-q_answers() { # q_answers <token file>
-  answers_for "$q" "PROXY=caddy"$'\n'"CERTIFICATES=dns-01"$'\n'"LISTEN_ADDRESS=${managed_ip}"$'\n'"PRIVATE=yes"$'\n'"DNS_PROVIDER=cloudflare"$'\n'"DNS_CHALLENGE_DOMAIN=${challenge_domain}"$'\n'"DNS_TOKEN_FILE=${dns_files}/$1"$'\n'
+q_answers() { # q_answers <token file> [<LISTEN_ADDRESS>]
+  answers_for "$q" "PROXY=caddy"$'\n'"CERTIFICATES=dns-01"$'\n'"LISTEN_ADDRESS=${2:-$q_ip}"$'\n'"PRIVATE=yes"$'\n'"DNS_PROVIDER=cloudflare"$'\n'"DNS_CHALLENGE_DOMAIN=${challenge_domain}"$'\n'"DNS_TOKEN_FILE=${dns_files}/$1"$'\n'
 }
 for token in q-token q-token-refused q-token-malformed q-token-readable; do
   q_answers "$token" | put "${stage}/answers/${token/token/answers}.env"
 done
+q_answers q-token "$managed_ip" | put "${stage}/answers/q-answers-shared.env"
 # q_token_absent <description>: no output of the last run holds either token.
 q_token_absent() {
   if grep -qF -e "$q_token" -e "$q_refused_token" <<<"$output"; then fail "$1 repeated a token."; fi
@@ -2702,11 +2722,16 @@ q_token_absent "the refusal of a token others can read"
 hrun test ! -e "${etc_root}/${q}" || fail "a refused DNS-01 install made a directory."
 pass "a token file others can read is refused before anything is made, and the refusal never repeats it"
 
+installer q-shared 1 install --answers "${stage}/answers/q-answers-shared.env"
+expect_output "P's address" "${managed_ip} already serves ports 80 and 443 for ${p} under ${etc_root}; two installations cannot share LISTEN_ADDRESS."
+hrun test ! -e "${etc_root}/${q}" || fail "an install refused P's address made a directory."
+pass "an address another installation records as its LISTEN_ADDRESS is refused, with that installation's routing service stopped, before anything is made"
+
 # Q, its owner pending: in private mode, its certificates come through DNS-01, its storage name's first
 # attempt failing as long as that name's CNAME is missing.
 installer q-install 3 install --answers "${stage}/answers/q-answers.env"
 q_token_absent "Q's install"
-expect_output "Q" "ingress: the managed proxy, published on ${managed_ip} ports 80 and 443 alone, answering nothing until publish (DNS-01)"
+expect_output "Q" "ingress: the managed proxy, published on ${q_ip} ports 80 and 443 alone, answering nothing until publish (DNS-01)"
 expect_output "Q" "Building the routing service's Caddy with its DNS provider's module"
 expect_output "Q" "The DNS token is stored, root's and readable by root alone, in ${etc_root}/${q}/routing/dns/token"
 expect_output "Q" "Not checked: what the token may change"
@@ -2719,21 +2744,21 @@ for _ in $(seq 1 45); do
     grep -qF " ${q}.installer.test: valid until" <<<"$output" && break
   sleep 2
 done
-expect_output "Q's status" "Managed proxy: on ${managed_ip}, TCP ports 80 and 443: closed until publish (DNS-01: nothing answers)"
+expect_output "Q's status" "Managed proxy: on ${q_ip}, TCP ports 80 and 443: closed until publish (DNS-01: nothing answers)"
 expect_output "Q's status" " ${q}.installer.test: valid until"
 expect_output "Q's status" "storage.${q}.installer.test: its last attempt failed: the CA did not find the challenge's TXT record: check that the token reaches the zone, and that _acme-challenge.<host name> is a CNAME to _acme-challenge.<host name>.${challenge_domain}."
 pass "Q, its owner pending, exits 3; its host name's certificate comes through the delegated challenge zone, and its storage name's missing CNAME is named in plain words"
 
 # Before publish: nothing answers on either port, and the routing service alone publishes, exactly as P's.
 for name in $q_hosts; do
-  code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${name}" "http://${managed_ip}/" || true)"
+  code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${name}" "http://${q_ip}/" || true)"
   [[ "$code" == 000 ]] || fail "before publish, port 80 answered ${name} with ${code}."
-  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${managed_ip}" "https://${name}/"; then
+  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${q_ip}" "https://${name}/"; then
     fail "before publish, something answered HTTPS for ${name} on 443."
   fi
 done
 [[ "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$q_routing")" == \
-  "{\"443/tcp\":[{\"HostIp\":\"${managed_ip}\",\"HostPort\":\"443\"}],\"80/tcp\":[{\"HostIp\":\"${managed_ip}\",\"HostPort\":\"80\"}]}" ]] ||
+  "{\"443/tcp\":[{\"HostIp\":\"${q_ip}\",\"HostPort\":\"443\"}],\"80/tcp\":[{\"HostIp\":\"${q_ip}\",\"HostPort\":\"80\"}]}" ]] ||
   fail "Q's routing service publishes $(docker inspect --format '{{json .HostConfig.PortBindings}}' "$q_routing")."
 q_facts="$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.SecurityOpt}}' "$q_routing")"
 [[ "$q_facts" =~ ^true\ \[ALL\]\ \[(CAP_)?NET_BIND_SERVICE\]\ \[no-new-privileges:true\]$ ]] ||
@@ -2816,14 +2841,14 @@ expect_output "Q published" "The DNS token is stored, root's and readable by roo
 hrun cmp -s "${dns_files}/q-token" "${etc_root}/${q}/routing/dns/token" || fail "Q's corrected token was not stored."
 expect_output "Q published" "The certificates as the routing service stored them, checked by name, chain, issuer and date:"
 expect_output "Q published" "Local readiness: verified through the listener, by the installation's host names."
-expect_output "Q published" "The sites are open on ${managed_ip}, ports 80 and 443."
+expect_output "Q published" "The sites are open on ${q_ip}, ports 80 and 443."
 for name in $q_hosts; do
-  redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${managed_ip}/" || true)"
+  redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${q_ip}/" || true)"
   [[ "$redirect" == "308 https://${name}/" ]] || fail "port 80 answered ${name} with ${redirect}, not a redirect to HTTPS."
 done
 q_served() {
   hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
-    --cacert "${dns_src}/deploy/acme-endpoint.test/public-roots.pem" --resolve "$1:443:${managed_ip}" \
+    --cacert "${dns_src}/deploy/acme-endpoint.test/public-roots.pem" --resolve "$1:443:${q_ip}" \
     "https://$1/api/v1/health/ready" || true
 }
 [[ "$(q_served "${q}.installer.test")" == "200 2" ]] ||
@@ -2849,7 +2874,7 @@ pass "a re-run of Q, its token given again, verifies every step again and change
 # Renewal through DNS-01, with no restart.
 q_serial() {
   hrun sh -c 'openssl s_client -connect "$1:443" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -serial 2>/dev/null' \
-    serial "$managed_ip" "$1"
+    serial "$q_ip" "$1"
 }
 q_started="$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$q_routing")"
 first_serial="$(q_serial "${q}.installer.test")"
