@@ -11,6 +11,8 @@ export declare const CLOSED_RULES: readonly IngressRule[];
 export declare const PHASES: readonly string[];
 export declare const GATE_SERVICE: string;
 export declare const CA_POOL: string;
+export declare const CONNECTORS_GONE_WAIT_MS: number;
+export declare const CONNECTORS_POLL_MS: number;
 
 export declare class Stop extends Error {
   readonly kind: string;
@@ -25,6 +27,7 @@ export interface Hooks {
   wallClock?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   fault?: (point: string) => void;
+  now?: () => number;
 }
 export interface PhaseOptions {
   phase: string;
@@ -93,3 +96,21 @@ export declare function ledgerStatus(
   ledger: Ledger | null,
   options: { generation: number; hostnames: readonly string[] },
 ): string[];
+export interface RemovalReport {
+  removed: string[];
+  remains: string[];
+  unresolved: string[];
+}
+export declare function unpublish(
+  client: Client,
+  store: Store,
+  options: PhaseOptions,
+  hooks: { say: (line: string) => void } & Hooks,
+): Promise<RemovalReport>;
+export declare function removeTunnels(
+  client: Client,
+  store: Store,
+  options: PhaseOptions,
+  hooks: { say: (line: string) => void } & Hooks,
+): Promise<RemovalReport>;
+export declare function inventory(ledger: Ledger | null): string[];
