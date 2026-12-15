@@ -195,14 +195,14 @@ describe("certificates.public", () => {
   });
 
   it("never fails before publish, when nothing is served: what would fail is a warning, and publish is the gate", () => {
-    const before = (sites: Entry[]) =>
+    const unpublished = (sites: Entry[]) =>
       publicCertificatesCheck(reading(section(sites, { phase: "challenge-only" })), NOW);
     for (const reason of PUBLIC_CERTIFICATE_PROBLEMS) {
-      expect(before([{ state: "unavailable", reason }]).status).toBe("warning");
+      expect(unpublished([{ state: "unavailable", reason }]).status).toBe("warning");
     }
-    expect(before([site("error", 3)]).status).toBe("warning");
-    expect(before([site("expired", -1)]).status).toBe("warning");
-    expect(before([site("valid", 80)]).status).toBe("pass");
+    expect(unpublished([site("error", 3)]).status).toBe("warning");
+    expect(unpublished([site("expired", -1)]).status).toBe("warning");
+    expect(unpublished([site("valid", 80)]).status).toBe("pass");
   });
 
   it("prints nothing but fixed words, dates and places", () => {
@@ -217,14 +217,14 @@ describe("certificates.public", () => {
 
 describe("network.managed-proxy", () => {
   it("warns while client addresses are unverified, before and after publish (ADR 0112 §2)", () => {
-    const before = managedProxyCheck(
+    const closed = managedProxyCheck(
       reading(section([site("valid", 80)], { phase: "challenge-only" })),
     );
-    expect(before).toMatchObject({
+    expect(closed).toMatchObject({
       status: "warning",
       summary: "Managed proxy closed until publish; client addresses unverified",
     });
-    expect(before.details).toContain(
+    expect(closed.details).toContain(
       "Closed until `publish`: port 80 answers only certificate challenges, and nothing answers on 443.",
     );
     const after = managedProxyCheck(reading(section([site("valid", 80)])));
