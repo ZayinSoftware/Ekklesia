@@ -866,6 +866,12 @@ It re-runs safely, recovers from an interruption at any step, and refuses to dis
 
 The interactive prompts are verified in the attended exit proof (S11). **Next is S3, proxy and TLS**, whose brief goes to the maintainer for architectural review first. It treats three Cloudflare capabilities as independent: connecting an existing tunnel, an API-managed dedicated tunnel, and DNS-01 certificates without a tunnel.
 
+*Progress, 2026-12-15 (Core ADR 0102's status names each pull request):*
+- **Complete:** slices **S4** (church identity and branding), **S5** (mail in the Dashboard), **S10** (storage encryption), **S6** (backups), **S7** (off-host anchors), **S8** (restore) and **S12** (recovery procedures: fencing, rotation, and planned, disaster and compromise recovery). Their real-host runs belong to S11.
+- **S3, proxy and TLS, is in progress.** S3a, the networking foundation, is complete: no proxy, an existing proxy, another TLS-terminating proxy, an existing Cloudflare Tunnel, a proxy on another machine, host names of their own, same and split origins, and private mode. So is S3b's first part, the internal certificates' renewal. The managed Caddy proxy with HTTP-01, DNS-01 and a private certificate authority for browsers (Core ADR 0112), and **S3c**, a dedicated tunnel provisioned through Cloudflare's API (Core ADR 0109), are not started.
+- **S9, upgrade and rollback, is in progress.** Rollback remains.
+- **S11**, the attended exit proof on real machines, comes last.
+
 ### Domain and reverse-proxy choices [2.5a]
 
 Installation must not assume one networking stack.
@@ -905,7 +911,7 @@ Stage 2 builds encryption, the security audit, and deletion, but leaves turning 
 - **[2.5b]** A generated root key and a printed recovery kit, with at least two separately stored copies recorded (ADR 0081).
 - **[2.5a]** Audit checkpoints anchored off the host, kept apart from data backups, and the audit signing key backed up as its own item (ADR 0080; Core ADR 0102, decided 2026-11-30).
 
-  *Progress, 2026-12-02:* slice **S8a**, restore classification, is complete (Core PR #329, merged with `main`'s CI passing). After a restore, an acknowledgement now excuses only the expected loss of the newest records; a restored history that disagrees with the anchors stays a failure, and every limit on what Doctor reads fails closed. Core issue #331, which lifts those limits, must be resolved before the restore slice (S8).
+  *Progress, 2026-12-02:* slice **S8a**, restore classification, is complete (Core PR #329, merged with `main`'s CI passing). After a restore, an acknowledgement now excuses only the expected loss of the newest records; a restored history that disagrees with the anchors stays a failure, and every limit on what Doctor reads fails closed. Core issue #331, which lifts those limits, must be resolved before the restore slice (S8). *(Resolved 2026-12-07: it is #59 on GitHub, closed by Core PR #123.)*
 - **[2.5b]** The audit signing key's fingerprint in the kit.
 - **[2.5b]** A key-set backup kept apart from data backups, including the destroyed-key ledger.
 - **[both]** Backup tooling with an inventory of every backup, a supported restore procedure, and restore drills. 2.5a: operational backups and a verified restore; 2.5b: the inventory, drills, and protected-data restore.
