@@ -1852,7 +1852,8 @@ describe("rolling an upgrade back (ADR 0102 §5, slice S9-3)", () => {
     "report_readiness() { echo READINESS; }; write_record() { contacted record; }",
     `printf "run=${RUN}\\nstopped=api audit\\nrestarting=\\n" >"$WORK/state/quiesced"`,
     'printf "LIMIT_API_MEMORY=2G\\n" >"$WORK/state/upgrade.answers"',
-    'echo "install 2026-12-01T00:00:00Z" >"$WORK/state/history"',
+    // Made once: a rollback run again on the same installation finds the history the first left.
+    '[[ -f "$WORK/state/history" ]] || echo "install 2026-12-01T00:00:00Z" >"$WORK/state/history"',
     'grep -q STORAGE_HOSTNAME "$WORK/etc/answers" || echo "STORAGE_HOSTNAME=storage.ekklesia.example.org" >>"$WORK/etc/answers"',
   ].join("\n");
 
@@ -2007,7 +2008,7 @@ describe("rolling an upgrade back (ADR 0102 §5, slice S9-3)", () => {
     for (const [before, text] of [
       [
         "",
-        "instance main has no upgrade under way, so there is nothing to roll back. An upgrade that has ended is not rolled back: its restore point may be restored in place",
+        "instance main has no upgrade under way, so there is nothing to roll back. An upgrade that has ended is not rolled back, and an in-place restore does not undo it: that restores only a run made by the release the installation runs now. Nothing was changed.",
       ],
       [
         `journal install; echo "upgrade 2026-12-14T12:30:00Z 0.9.0 0.9.11 ${RUN}" >>"$WORK/state/history"`,
@@ -2113,6 +2114,46 @@ describe("rolling an upgrade back (ADR 0102 §5, slice S9-3)", () => {
     );
     expect(await target.read("state/upgrade")).toContain("rollback-way=restart\n");
     for (const file of gone) expect(await target.exists(file), file).toBe(true);
+  });
+
+  it("records each attempt's rollback once, by when it began, also with no restore point", async () => {
+    const target = await installation();
+    // An earlier attempt at the same upgrade, rolled back before it had a restore point too.
+    const earlier = "rollback 2026-12-13T09:00:00Z 0.9.0 0.9.11 - restart";
+    const stopped = await rollback(
+      target,
+      [
+        `echo "${earlier}" >>"$WORK/state/history"`,
+        "journal restore-point; kept; unswitched",
+        "export EKKLESIA_INSTALL_FAULT=rollback:history",
+      ].join("\n"),
+    );
+    expect(stopped.code, stopped.output).not.toBe(0);
+    expect(stopped.output).toContain("fault injected at rollback:history");
+    const begun = (await target.lines("state/upgrade")).find((line) =>
+      line.startsWith("rollback="),
+    );
+    expect(begun).toMatch(/^rollback=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u);
+    // This attempt's own line, by the moment its journal records: the earlier one does not stand
+    // for it, though both name no run.
+    const line = `rollback ${begun?.slice("rollback=".length)} 0.9.0 0.9.11 - restart`;
+    expect(await target.lines("state/history")).toEqual([
+      "install 2026-12-01T00:00:00Z",
+      earlier,
+      line,
+    ]);
+    // Run again, it goes on from its journal and does not record itself twice.
+    const goesOn = await rollback(target, "", "command_rollback");
+    expect(goesOn.code, goesOn.output).toBe(0);
+    expect(goesOn.output).toContain(
+      `Instance main: going on with the rollback of its upgrade to release 0.9.11, begun ${begun?.slice("rollback=".length)}.`,
+    );
+    expect(await target.lines("state/history")).toEqual([
+      "install 2026-12-01T00:00:00Z",
+      earlier,
+      line,
+    ]);
+    expect(await target.exists("state/upgrade")).toBe(false);
   });
 
   it("switches back once, finishing one that was interrupted, and refuses one it cannot do", async () => {

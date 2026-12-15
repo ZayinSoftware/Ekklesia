@@ -18929,12 +18929,16 @@ rollback_in_place_under_way() {
 }
 
 # history_records upgrade|rollback: the instance's history has the line that ends the upgrade under
-# way, or its rollback (`<kind> <at> <from> <to> <run>...`; the run `-` while the journal names none).
+# way, or the rollback its journal records (`<kind> <at> <from> <to> <run>...`; the run `-` while the
+# journal names none). A rollback's <at> is the moment its journal records it begun, and must match
+# too: two attempts at the same upgrade, each stopped before its restore point, both name run `-`.
 history_records() {
-  local run
+  local run at=""
   run="$(recorded_upgrade run)"
-  KIND="$1" FROM="$(recorded_upgrade from)" TO="$(recorded_upgrade to)" RUN="${run:--}" \
-    awk '$1 == ENVIRON["KIND"] && $3 == ENVIRON["FROM"] && $4 == ENVIRON["TO"] && $5 == ENVIRON["RUN"] { found = 1 }
+  [[ "$1" != rollback ]] || at="$(recorded_upgrade rollback)"
+  KIND="$1" AT="$at" FROM="$(recorded_upgrade from)" TO="$(recorded_upgrade to)" RUN="${run:--}" \
+    awk '$1 == ENVIRON["KIND"] && (ENVIRON["KIND"] != "rollback" || $2 == ENVIRON["AT"]) &&
+        $3 == ENVIRON["FROM"] && $4 == ENVIRON["TO"] && $5 == ENVIRON["RUN"] { found = 1 }
       END { exit !found }' "$state_directory/history" 2>/dev/null
 }
 
@@ -19072,9 +19076,10 @@ rollback_finish() {
   from="$(recorded_upgrade from)" to="$(recorded_upgrade to)" run="$(recorded_upgrade run)"
   from_revision="$(recorded_upgrade from-revision)" way="$(recorded_upgrade rollback-way)"
   if ! history_records rollback; then
-    # Stopped while it took its restore point, an upgrade names no run.
+    # Stopped while it took its restore point, an upgrade names no run. The line's moment is the one
+    # the journal recorded when the rollback began, which history_records knows it by.
     [[ ! -f "$history" ]] || content="$(cat -- "$history")"$'\n'
-    printf '%srollback %s %s %s %s %s\n' "$content" "$(now_moment)" "$from" "$to" "${run:--}" "$way" |
+    printf '%srollback %s %s %s %s %s\n' "$content" "$(recorded_upgrade rollback)" "$from" "$to" "${run:--}" "$way" |
       write_file "$history" 600 root:root
   fi
   fault_point rollback history
@@ -19116,7 +19121,7 @@ command_rollback() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}; there is nothing to roll back."
   upgrade_under_way ||
-    die "instance ${instance} has no upgrade under way, so there is nothing to roll back. An upgrade that has ended is not rolled back: its restore point may be restored in place, with the installer of the release it was upgraded from (deploy/README.md, \"Restoring in place\"). Nothing was changed."
+    die "instance ${instance} has no upgrade under way, so there is nothing to roll back. An upgrade that has ended is not rolled back, and an in-place restore does not undo it: that restores only a run made by the release the installation runs now. Nothing was changed."
   upgrade_journal_check
   ! history_records upgrade ||
     die "instance ${instance}'s upgrade to release $(recorded_upgrade to) is recorded as done, and only its last steps are left: it is no longer rolled back. Run the upgrade again to finish it: $(upgrade_next_command). Nothing was changed."

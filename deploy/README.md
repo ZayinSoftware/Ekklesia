@@ -2091,8 +2091,10 @@ sudo /path/to/its/checkout/deploy/ekklesia-install rollback --instance main
 
 - **Only while the upgrade is under way.** Once the installation's history records the upgrade (its
   last steps), it is not rolled back: run the upgrade again to finish it. An upgrade that has ended is
-  undone by restoring its restore point in place ([Restoring in place](#restoring-in-place)), with
-  the installer of the release it was upgraded from.
+  not undone by an in-place restore either ([Restoring in place](#restoring-in-place)): that keeps the
+  composition the installation records, which the upgrade changed, so it refuses the restore point,
+  a run made by the release before. This release of the installer has no way back to an earlier
+  release once an upgrade has ended.
 - **It says what it does, and asks you to type the instance's name** (or give `--confirm
   <instance>`). Nothing is changed before that. Once confirmed, the journal records the rollback, and
   the upgrade never goes on: a rollback, stopped anywhere, goes on when it is run again, the same
@@ -2113,8 +2115,9 @@ sudo /path/to/its/checkout/deploy/ekklesia-install rollback --instance main
   rollback). The restore point's modules record becomes the installation's again. A restore that
   STOPS (its audit history does not agree with the anchors) is never continued: the installation
   stays isolated, and is investigated (ADR 0102 §15).
-- **The end.** The installation's history gets one `rollback` entry: when, from which release, to
-  which, the restore point's run (`-` when it stopped before it had one) and the way (`restart` or
+- **The end.** The installation's history gets one `rollback` entry: when the rollback began (as its
+  journal records it, so that each attempt at an upgrade has its own), from which release, to which,
+  the restore point's run (`-` when it stopped before it had one) and the way (`restart` or
   `in-place`). The upgrade's kept answers file, its checkout of the new release and, last, the
   journal are removed, and the `-previous` tag. The new release's image is kept as
   `<the image's tag>-upgrade`, which a later plan of that release uses again; `docker image rm` it
