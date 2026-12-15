@@ -218,7 +218,24 @@ EOF
 # The instance's lock is never inherited: a child the installer leaves running (Compose, say) must not
 # keep the instance locked. The builder's lock is: a build an interrupted installer leaves running
 # keeps the builder locked until it ends, so no other installation replaces the builder under it.
+# docker_deadline: while set (seconds since the epoch), every docker command ends by then: it runs under
+# timeout for the time left, and not at all once that has passed (status 124). A bounded wait sets it
+# for its probes (deadline_now, below), so the time it advertises bounds them too.
+docker_deadline=""
+
 docker() {
+  if [[ -n "$docker_deadline" ]]; then
+    local left=$((docker_deadline - $(date +%s)))
+    ((left > 0)) || return 124
+    if [[ -n "$fence_pid" ]]; then
+      timeout --kill-after=5 "$left" docker "$@" {lock_fd}>&- {operator_input}<&- {fence_input}>&- {fence_output}<&-
+    elif [[ -n "$lock_fd" ]]; then
+      timeout --kill-after=5 "$left" docker "$@" {lock_fd}>&- {operator_input}<&-
+    else
+      timeout --kill-after=5 "$left" docker "$@" {operator_input}<&-
+    fi
+    return
+  fi
   if [[ -n "$fence_pid" ]]; then
     command docker "$@" {lock_fd}>&- {operator_input}<&- {fence_input}>&- {fence_output}<&-
   elif [[ -n "$lock_fd" ]]; then
@@ -5401,22 +5418,30 @@ say_failures() {
   done < <(managed_last_failures)
 }
 
-# managed_wait_issued: the certificates as the routing service stored them, waited for, bounded. Caddy
-# began obtaining them when the routing service first started, and retries on its own schedule; this
-# never restarts it, so a failing name never costs more attempts than Caddy would make. Prints the
-# check's lines; fails when the wait ends without them.
+# deadline_now <seconds>: the moment a bounded wait of <seconds> from now ends, in seconds since the
+# epoch: measured by the clock, so the probes' own time counts, never by adding up its sleeps.
+deadline_now() { printf '%s' "$(($(date +%s) + $1))"; }
+
+# deadline_left <deadline>: whether at least <seconds> (default 1) remain before it.
+deadline_left() { (($(date +%s) + ${2:-1} <= $1)); }
+
+# managed_wait_issued [seconds]: the certificates as the routing service stored them, waited for,
+# bounded (MANAGED_ISSUE_WAIT_SECONDS): by the clock, every probe within the time left. Caddy began
+# obtaining them when the routing service first started, and retries on its own schedule; this never
+# restarts it, so a failing name never costs more attempts than Caddy would make. Prints the check's
+# lines; fails when the wait ends without them.
 managed_wait_issued() {
-  local waited=0 output
+  local deadline output
+  deadline="$(deadline_now "${1:-$MANAGED_ISSUE_WAIT_SECONDS}")"
   while :; do
     # shellcheck disable=SC2046 # one argument per host name
-    output="$(acme_check stored $(leaf_hostnames))" || true
+    output="$(docker_deadline="$deadline" acme_check stored $(leaf_hostnames))" || true
     if managed_issued "$output"; then
       printf '%s\n' "$output"
       return 0
     fi
-    ((waited < MANAGED_ISSUE_WAIT_SECONDS)) || break
+    deadline_left "$deadline" 5 || break
     without_lock sleep 5
-    waited=$((waited + 5))
   done
   printf '%s\n' "$output"
   return 1
@@ -5447,32 +5472,37 @@ managed_published_now=0
 
 # restart_managed_routing: the routing service started again, so it reads the marker now, and waited for.
 restart_managed_routing() {
-  local id waited=0
+  local id deadline
   id="$(service_container routing)"
   if [[ -z "$id" ]]; then
     compose_up publish --no-deps routing || die "the routing service did not start with the sites."
     return 0
   fi
   docker restart --time 30 "$id" >/dev/null || die "the routing service could not be restarted with the sites."
-  until healthy routing; do
-    ((waited < MANAGED_READY_WAIT_SECONDS)) ||
+  deadline="$(deadline_now "$MANAGED_READY_WAIT_SECONDS")"
+  until docker_deadline="$deadline" healthy routing; do
+    deadline_left "$deadline" 2 ||
       die "the routing service did not become healthy with the sites within ${MANAGED_READY_WAIT_SECONDS} seconds. Check it: docker logs ${project}-routing-1."
     without_lock sleep 2
-    waited=$((waited + 2))
   done
 }
 
-# managed_served_lines: what the listener presents for each host name, waited for a moment: Caddy
-# answers on 443 shortly after it is healthy, once it has loaded the certificates it stored.
+# managed_served_lines [seconds]: what the listener presents for each host name, waited for a moment
+# (30 seconds, by the clock, every probe within the time left): Caddy answers on 443 shortly after it is
+# healthy, once it has loaded the certificates it stored. A check that ends with no answer at all is,
+# for each host name, the listener not answering in time: never storage's result instead.
 managed_served_lines() {
-  local output waited=0
+  local output deadline host
+  deadline="$(deadline_now "${1:-30}")"
   while :; do
     # shellcheck disable=SC2046 # one argument per host name
-    output="$(acme_check served "$(listen_address)" 443 $(leaf_hostnames))" || true
+    output="$(docker_deadline="$deadline" acme_check served "$(listen_address)" 443 $(leaf_hostnames))" || true
+    if [[ -z "$output" ]]; then
+      output="$(for host in $(leaf_hostnames); do printf 'failed %s timeout\n' "$host"; done)"
+    fi
     grep -qE '^failed [^ ]+ (refused|timeout|handshake)$' <<<"$output" || break
-    ((waited < 30)) || break
+    deadline_left "$deadline" 2 || break
     without_lock sleep 2
-    waited=$((waited + 2))
   done
   printf '%s\n' "$output"
 }
@@ -5578,6 +5608,18 @@ managed_status_words() {
   fi
 }
 
+# managed_check_lines: each certificate as it stands: as the routing service stored it before publish;
+# once published, as the listener serves it, whatever storage holds. A renewed file the listener does
+# not serve, or a listener that does not answer, is reported as the listener's, never storage's result.
+managed_check_lines() {
+  if managed_published; then
+    managed_served_lines
+  else
+    # shellcheck disable=SC2046 # one argument per host name
+    acme_check stored $(leaf_hostnames) || true
+  fi
+}
+
 # dns_words: DNS-01's build, token and delegation, as every report says them: never the token.
 dns_words() {
   local build token delegation
@@ -5628,17 +5670,6 @@ managed_section_file() { printf '%s/report-section.json' "$(managed_state_direct
 managed_cursor_file() { printf '%s/events-cursor' "$(managed_state_directory)"; }
 managed_failures_file() { printf '%s/failures' "$(managed_state_directory)"; }
 managed_reported_file() { printf '%s/reported' "$(managed_state_directory)"; }
-
-# managed_check_lines: each host name's certificate as it is read now: through the listener once
-# published, from the routing service's storage before.
-managed_check_lines() {
-  if managed_published; then
-    managed_served_lines
-  else
-    # shellcheck disable=SC2046 # one argument per host name
-    acme_check stored $(leaf_hostnames) || true
-  fi
-}
 
 # managed_moment <seconds since the epoch, with a fraction>: RFC 3339 in UTC, to the second.
 managed_moment() { date -u -d "@${1%.*}" +%Y-%m-%dT%H:%M:%SZ; }
