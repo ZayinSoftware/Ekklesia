@@ -1034,3 +1034,85 @@ describe("acme_check, from the installer", () => {
     expect(rest).toEqual(["main"]);
   });
 });
+
+// --- Waits by the clock, and what status reads (the independent review of b642fcb) -------------------
+
+describe("the managed proxy's waits, measured by the clock", () => {
+  // A docker command that takes <seconds> and answers nothing, as a stalled or slow daemon would.
+  const slowDocker = (seconds: number) =>
+    [
+      'mkdir -p "$WORK/bin"',
+      `printf '#!/bin/sh\\nexec sleep ${seconds}\\n' >"$WORK/bin/docker"`,
+      'chmod 755 "$WORK/bin/docker"; PATH="$WORK/bin:$PATH"',
+      'managed_stored_certificates() { printf "chain" >"$1/ekklesia.example.org.crt"; }',
+    ].join("\n");
+  const timed = (call: string) =>
+    `start=$SECONDS; ${call} || echo NOT-ISSUED; echo "elapsed=$((SECONDS - start))"`;
+  const elapsed = (output: string) => Number(/elapsed=(\d+)/u.exec(output)?.[1]);
+
+  it("ends the advertised wait on time when a probe stalls: the probe is cut off at the time left", async () => {
+    const result = await written([slowDocker(60), timed("managed_wait_issued 3")].join("\n"));
+    expect(result.output).toContain("NOT-ISSUED");
+    expect(elapsed(result.output)).toBeGreaterThanOrEqual(2);
+    expect(elapsed(result.output)).toBeLessThanOrEqual(5);
+    // Nothing is left of the staged copy.
+    expect(result.output).not.toContain("acme-check.");
+  });
+
+  it("counts the probes' own time, not only its sleeps", async () => {
+    // Each probe takes 1 second. Counting sleeps alone, a 4-second wait would take 7.
+    const result = await written([slowDocker(1), timed("managed_wait_issued 4")].join("\n"));
+    expect(result.output).toContain("NOT-ISSUED");
+    expect(elapsed(result.output)).toBeLessThanOrEqual(4);
+  });
+
+  it("reports a listener that never answers as not answering in time, for each host name, never storage's result", async () => {
+    const result = await written(
+      [slowDocker(60), timed('lines="$(managed_served_lines 2)"'), 'printf "%s\\n" "$lines"'].join(
+        "\n",
+      ),
+    );
+    expect(result.output).toContain("failed ekklesia.example.org timeout");
+    expect(result.output).toContain("failed storage.example.org timeout");
+    expect(elapsed(result.output)).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("status of the managed proxy", () => {
+  const checks = [
+    'acme_check() { printf "%s\\n" "$1" >>"$WORK/modes"; case "$1" in',
+    "  stored) printf 'valid ekklesia.example.org 2026-12-01T00:00:00Z 2027-03-01T00:00:00Z\\nvalid storage.example.org 2026-12-01T00:00:00Z 2027-03-01T00:00:00Z\\n' ;;",
+    "  served) printf 'failed ekklesia.example.org names\\nvalid storage.example.org 2026-12-01T00:00:00Z 2027-03-01T00:00:00Z\\n' ;;",
+    "esac; }",
+    "managed_last_failures() { :; }",
+  ].join("\n");
+
+  it("reads the certificates from storage before publish", async () => {
+    const result = await written(
+      [checks, "status_managed", 'echo "modes: $(paste -sd " " "$WORK/modes")"'].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("closed until publish");
+    expect(result.output).toContain("ekklesia.example.org: valid until 2027-03-01T00:00:00Z");
+    expect(result.output).toContain("modes: stored");
+  });
+
+  it("once published, reads them through the listener and reports its failure, never the stored file instead", async () => {
+    const result = await written(
+      [
+        checks,
+        'mkdir -p "$(managed_directory)"; printf "published-at=2026-12-15T00:00:00Z\\n" >"$(managed_published_file)"',
+        "status_managed",
+        'echo "modes: $(paste -sd " " "$WORK/modes")"',
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("published since 2026-12-15T00:00:00Z");
+    expect(result.output).toContain(
+      "ekklesia.example.org: its certificate names something other than exactly this host name",
+    );
+    expect(result.output).not.toContain("ekklesia.example.org: valid until");
+    expect(result.output).toContain("storage.example.org: valid until 2027-03-01T00:00:00Z");
+    expect(result.output).toContain("modes: served");
+  });
+});
