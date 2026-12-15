@@ -105,9 +105,10 @@
 #      typed (S12-3b), removes them: they then open neither repository, R, R′ and the new host's own
 #      keys still do, status names none, and its backups and anchors go on.
 #  16. rotation (ADR 0102 §15, slice S12-4) on C: the share account's password changed on its server,
-#      the real `rotate`, given the new one, replaces every credential the installer generated; the
-#      share is mounted again with it; the old REST password, the backup's old storage identity and
-#      object storage's old keys are refused, the new ones accepted, the unattended keys unchanged; no
+#      the real `rotate`, given the new one, replaces every credential the installer generated and both
+#      CAs; the share is mounted again with it; the old REST password, the backup's old storage
+#      identity, object storage's old keys and the backup service's old CA are refused, the new ones
+#      accepted, the unattended keys unchanged; no
 #      new password reaches the output or the server's log; and C's next backup, made with every new
 #      credential, is a whole run, its anchors go on, and status shows the rotation.
 #  17. a compromise recovery (S12-5a), from a snapshot of the share the share's server makes and shares
@@ -185,7 +186,7 @@ servers=(ekklesia-test-share-sealed ekklesia-test-share-plain)
 cleanup() {
   local unit project
   # The backup service's containers hold the share's mounts: they go first.
-  for project in ekklesia-service_backup ekklesia-other_backup ekklesia-taken_backup; do
+  for project in ekklesia-service_backup ekklesia-other_backup ekklesia-taken_backup ekklesia-recovered_backup; do
     docker ps --all --quiet --filter "label=com.docker.compose.project=${project}" | xargs -r docker rm -f >/dev/null 2>&1 || true
     docker network rm "${project}_backup" >/dev/null 2>&1 || true
   done
@@ -1776,6 +1777,8 @@ on_taken() {
 }
 install -d -m 700 "$work/taken-before-rotation"
 cp -a "$taken_etc/env" "$taken_etc/backup/credentials" "$work/taken-before-rotation/"
+cp "$taken_etc/tls/ca.crt" "$work/taken-before-rotation/installation-ca.crt"
+cp "$taken_etc/backup/ca/ca.crt" "$work/taken-before-rotation/backup-ca.crt"
 rotated_password="$(openssl rand -hex 24)"
 printf '%s\n%s\n' "$rotated_password" "$rotated_password" | docker exec -i "${servers[0]}" smbpasswd -s backup >/dev/null ||
   fail "the share account's password could not be changed again."
@@ -1791,8 +1794,9 @@ for attempt in 1 2 3; do
   sleep 5
 done
 for expected in "The backup share is mounted again, with the share account's new credentials." \
-  "The backup service started again with its new passwords; both repositories open with them, and are this installation's." \
-  "Rotated: instance taken's credentials are new, its services run with them, and Doctor passed."; do
+  "The installation CA is new, every server certificate is issued by it, and only it is trusted." \
+  "The backup service started again with its new CA, certificate and passwords; both repositories open with them, and are this installation's." \
+  "Rotated: instance taken's credentials and certificate authorities are new, its services run with them, and Doctor passed."; do
   [[ "$rotate_output" == *"$expected"* ]] || fail "rotate did not say: ${expected}: ${rotate_output}"
 done
 cmp -s "$work/share-rotated.credentials" "$taken_etc/backup/share.credentials" || fail "C's copy of the share's credentials is not the new one."
@@ -1811,8 +1815,9 @@ cmp -s "$work/taken-before-rotation/credentials/data/key" "$taken_etc/backup/cre
 # The data repository's old REST password is refused by the service; its new one reaches it.
 probe="$work/rotation-probe"
 install -d -m 700 "$probe"
+# reach [<restic client's extra options>]: the data repository's config, through the backup service.
 reach() {
-  on_taken "backup_compose --profile client run --rm --no-deps -T --volume \"$probe:/credentials:ro\" --entrypoint timeout restic 30 restic --no-cache cat config" 2>&1
+  on_taken "backup_compose --profile client run --rm --no-deps -T --volume \"$probe:/credentials:ro\" ${1-} --entrypoint timeout restic 30 restic --no-cache cat config" 2>&1
 }
 cp "$work/taken-before-rotation/credentials/data/repository" "$probe/repository"
 cp "$taken_etc/backup/credentials/data/key" "$probe/key"
@@ -1820,6 +1825,12 @@ output="$(reach)" && fail "the data repository's old REST password still reaches
 [[ "$output" == *401* ]] || fail "the old REST password was refused for another reason: ${output}"
 cp "$taken_etc/backup/credentials/data/repository" "$probe/repository"
 output="$(reach)" || fail "the data repository's new REST password was refused: ${output}"
+# The backup service's CA is new: a client that trusts only the old one refuses the server.
+! cmp -s "$work/taken-before-rotation/backup-ca.crt" "$taken_etc/backup/ca/ca.crt" || fail "the backup service's CA is the one from before."
+! cmp -s "$work/taken-before-rotation/installation-ca.crt" "$taken_etc/tls/ca.crt" || fail "C's installation CA is the one from before."
+cp "$work/taken-before-rotation/backup-ca.crt" "$probe/old-ca.crt"
+output="$(reach "--env RESTIC_CACERT=/credentials/old-ca.crt")" && fail "the backup service still verifies against its old CA."
+[[ "$output" == *x509* || "$output" == *certificate* ]] || fail "the old CA's client failed for another reason: ${output}"
 # Object storage refuses the backup's old storage identity and the API's old keys; the new identity reads.
 # export_with <credentials file>: the export, through C's object storage, with that key pair.
 export_with() {
@@ -1844,7 +1855,7 @@ for value in "$rotated_password" "$(sed -n 's#^rest:https://[^:]*:\([0-9a-f]*\)@
   [[ ${#value} -ge 32 && "$rotate_output" != *"$value"* && "$logs" != *"$value"* ]] ||
     fail "a new password reached rotate's output or the backup server's log."
 done
-pass "rotate on C, given the share's new password, replaces every generated credential: the share mounted again with it; the old REST password, storage identity and keys refused, the new accepted ($(($(date +%s) - rotate_started)) s)"
+pass "rotate on C, given the share's new password, replaces every generated credential and both CAs: the share mounted again with it; the old REST password, storage identity, keys and backup CA refused, the new accepted ($(($(date +%s) - rotate_started)) s)"
 
 output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup failed after the rotation: ${output}"
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup did not complete after the rotation: ${output}"
@@ -1863,8 +1874,8 @@ pass "after the rotation, C's backup is a whole run made with every new credenti
 # copy; makes every credential the installer generated new, and a new CA, C's refused by D's services
 # (S12-5b); makes a new signing key, the live one never on D; records the live one as suspect from T
 # in the audit service, with the copies as evidence, which Doctor applies; ends every session and link
-# and replaces every password; and ends verified, isolated, which this release's install never takes
-# over.
+# and replaces every password; and ends verified, isolated. Then `install` takes D over (S12-5b): the
+# owner's new password at a terminal, and new backup repositories under a new BACKUP_COMPUTER.
 # instance_sql <roots> <instance> <SQL>: on an instance's database, as its owner role, through Compose.
 instance_sql() {
   bash -c '
@@ -2003,12 +2014,156 @@ output="$(recovered_export_with "$work/recovered-api-storage.credentials")" || f
 rm -f "$work/taken-api-storage.credentials" "$work/recovered-api-storage.credentials"
 output="$(bash "$installer" status --answers "$work/recovered.answers" 2>&1)" || fail "status of D failed: ${output}"
 [[ "$output" == *"a compromise recovery from before ${compromised_from}, verified "* ]] || fail "status does not show D's compromise recovery: ${output}"
-cp "$work/recovered.answers" "$work/recovered-install.answers"
-printf 'BACKUP_SHARE=later\nPASSWORD_BREACH_CHECK=off\n' >>"$work/recovered-install.answers"
-output="$(bash "$installer" install --answers "$work/recovered-install.answers" 2>&1)" && fail "install took D over."
-[[ "$output" == *"instance recovered is a compromise recovery of run ${compromised_run}, verified and still isolated."* && -f "$recovered_etc/isolation.yaml" ]] ||
-  fail "install did not refuse D, isolated: ${output}"
 pass "a compromise recovery from the share's snapshot before T restores C's last run with new credentials and a new CA (C's refused), a new signing key, records the live key as suspect with the anchors copies as evidence (applied by Doctor), ends every session and link, replaces every password, and stays isolated ($(($(date +%s) - recovery_started)) s)"
+
+# Taking D over (S12-5b), by the real `install`. With no backup share, the old host's BACKUP_COMPUTER,
+# or no terminal, it stops before anything is changed. At a terminal, with a new BACKUP_COMPUTER, it leaves
+# isolation; makes new data, anchors and keys repositories under that name, with new R, R′ and K and
+# both records, typed back as section 6's operator types them, and backs D's signing key up there; and
+# has the owner set a new password, by the address the owner signs in with now, typed when asked.
+# reset-owner-password.js reads the password from a terminal alone, so the run has a real one,
+# script(1)'s: each answer is typed only once its prompt is shown, and the password is never echoed.
+# C's repositories gain no key and lose nothing.
+output="$(bash "$installer" install --answers "$work/recovered.answers" 2>&1 </dev/null)" &&
+  fail "install took D over with no backup share."
+[[ "$output" == *"instance recovered is a compromise recovery of run ${compromised_run}: its takeover makes new backup repositories and recovery keys before it leaves isolation (ADR 0102 §15), so BACKUP_SHARE must name the backup share, never later."* ]] ||
+  fail "install did not refuse to take D over with no backup share: ${output}"
+cp "$work/recovered.answers" "$work/recovered-install.answers"
+printf 'BACKUP_SHARE=//127.0.0.1/backups\nBACKUP_SHARE_CREDENTIALS=%s\nBACKUP_COMPUTER=church-server\nPASSWORD_BREACH_CHECK=off\n' \
+  "$work/share-rotated.credentials" >>"$work/recovered-install.answers"
+output="$(bash "$installer" install --answers "$work/recovered-install.answers" 2>&1 </dev/null)" &&
+  fail "install took D over into C's repositories."
+[[ "$output" == *"a compromise recovery's backups go to new repositories, never to the ones the compromised host could open and add to: BACKUP_COMPUTER must be a name other than church-server, run ${compromised_run}'s"* ]] ||
+  fail "install did not refuse the old host's BACKUP_COMPUTER for D: ${output}"
+sed -i 's/^BACKUP_COMPUTER=.*/BACKUP_COMPUTER=church-server-2/' "$work/recovered-install.answers"
+output="$(bash "$installer" install --answers "$work/recovered-install.answers" 2>&1 </dev/null)" &&
+  fail "install took D over with no terminal."
+[[ "$output" == *"instance recovered is a compromise recovery of run ${compromised_run}: its takeover has the owner set a new password, and makes new backup repositories' recovery keys and records, at a terminal before anything is published."* ]] ||
+  fail "install did not refuse to take D over with no terminal: ${output}"
+[[ -f "$recovered_etc/isolation.yaml" ]] && grep -qx 'result=verified' "$recovered_state/restore" ||
+  fail "a refused takeover changed D: $(cat "$recovered_state/restore")"
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-rotated.credentials" ||
+  fail "the share could not be mounted read-only with the rotated password."
+taken_keys="$(data key list --json | jq -c '[.[].id] | sort') $(anchors key list --json | jq -c '[.[].id] | sort')"
+umount -- "$work/read-only"
+recovered_values=()
+for _ in 1 2 3 4; do recovered_values+=("$(openssl rand 25 | base32 -w 0)"); done
+printf '%s\n' "${recovered_values[@]}" >"$work/recovered-values"
+owner_password="$(openssl rand -hex 16)"
+cat >"$work/recovered-takeover.sh" <<'TAKEOVER'
+# The real command on D's host, at script(1)'s terminal, with nothing it types echoed; the records on a
+# terminal of their own (a file), and new recovery values from a list.
+stty -echo
+source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
+recovery_terminal_path="$3"; recovery_values="$4"
+new_recovery_value() {
+  local n
+  n=$(($(cat "${recovery_values}.used" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"${recovery_values}.used"
+  sed -n "${n}p" "$recovery_values" | tr -d '\n'
+}
+shift 4
+main "$@"
+TAKEOVER
+rm -f "$work/recovered-keys" "$work/recovered-typescript"
+mkfifo -m 600 "$work/recovered-keys"
+: >"$work/recovered-terminal"
+# The operator: the owner's address and password once each prompt is on the screen, then the records'
+# values. The records, and the question for the address, are on the terminal of their own.
+(
+  exec 3>"$work/recovered-keys"
+  shown() {
+    local waited=0 screen="$work/recovered-typescript"
+    [[ "$1" != --records ]] || { screen="$work/recovered-terminal" && shift; }
+    until [[ -f "$screen" && "$(tr -d '\r' <"$screen" | grep -cF -- "$1")" -ge 1 ]]; do
+      ((waited++ < 1800)) || exit 1
+      sleep 1
+    done
+  }
+  shown --records "The address the platform owner signs in with now (Enter for owner@example.org, the one this installation was bootstrapped with): "
+  printf '%s\r' "Owner@Example.org" >&3
+  shown "Resetting the password of the platform owner owner@example.org."
+  shown "Password: "
+  printf '%s\r' "$owner_password" >&3
+  shown "Confirm password: "
+  printf '%s\r' "$owner_password" >&3
+  shown "Reset the password of owner@example.org."
+  printf '%s\n' "" "${recovered_values[0]}" "${recovered_values[1]}" "${recovered_values[0]}" "${recovered_values[1]}" \
+    "" "${recovered_values[2]}" "${recovered_values[3]}" "${recovered_values[2]}" "${recovered_values[3]}" >&3
+  # Holding the terminal's input open until the run ends.
+  exec sleep 3600
+) &
+operator=$!
+takeover_started="$(date +%s)"
+takeover_status=0
+timeout 1800 script -qfec "$(printf '%q ' bash "$work/recovered-takeover.sh" "$work/installer.sh" "$repository_root" \
+  "$work/recovered-terminal" "$work/recovered-values" install --answers "$work/recovered-install.answers")" \
+  "$work/recovered-typescript" <"$work/recovered-keys" >/dev/null || takeover_status=$?
+kill "$operator" 2>/dev/null || true
+wait "$operator" 2>/dev/null || true
+output="$(tr -d '\r' <"$work/recovered-typescript")"
+((takeover_status == 0)) || fail "the install run did not take D over (${takeover_status}): ${output}"
+for expected in "Taking over: instance recovered, restored from run ${compromised_run} and verified isolated, leaves isolation and becomes the live installation." \
+  "backup-repositories: NEW data and anchors repositories under church-server-2, with their unattended keys: never run ${compromised_run}'s, under church-server" \
+  "A compromise recovery: the platform owner sets a new password here, at the terminal, before anything is published." \
+  "Reset the password of owner@example.org." \
+  "The recovery keys are in their repositories and the signing key is backed up." \
+  "It is the live installation, recovered from a compromise from before ${compromised_from}. Its backups go to new repositories under church-server-2"; do
+  [[ "$output" == *"$expected"* ]] || fail "the install run did not say: ${expected}: ${output}"
+done
+[[ "$output" != *"$owner_password"* ]] && ! grep -rqF --exclude-dir=.backup -- "$owner_password" "$recovered_root" ||
+  fail "the owner's new password was echoed, or written to D's files."
+grep -qx 'result=taken-over' "$recovered_state/restore" && grep -qx "compromised-from=${compromised_from}" "$recovered_state/restore" &&
+  grep -qx "suspect=${old_fingerprint}" "$recovered_state/restore" && [[ ! -e "$recovered_etc/isolation.yaml" ]] ||
+  fail "D did not leave isolation as a compromise recovery: $(cat "$recovered_state/restore")"
+grep -qx 'owner=owner@example.org' "$recovered_state/restore-owner" || fail "the owner's new password is not recorded as set."
+[[ "$(docker ps --filter label=com.docker.compose.project=ekklesia-recovered --filter health=healthy --format '{{.Label "com.docker.compose.service"}}' | sort | tr '\n' ' ')" == "api audit object-storage postgres " ]] ||
+  fail "D does not run every service, healthy."
+owner_hash="$(instance_sql "$recovered_root" recovered "SELECT password FROM ekklesia_core_account WHERE provider_id = 'credential'")"
+[[ -n "$owner_hash" && "$owner_hash" != "$recovered_password" && "$owner_hash" != "$taken_password" ]] ||
+  fail "the owner's password was not set anew."
+# New repositories, new keys, no record of C's; D's signing key backed up in the new keys repository.
+grep -qx 'computer=church-server-2' "$recovered_etc/backup/repositories" || fail "D's repositories are not under church-server-2."
+for field in data anchors; do
+  [[ "$(sed -n "s/^${field}=//p" "$recovered_etc/backup/repositories")" != "$(sed -n "s/^${field}=//p" "$taken_etc/backup/repositories")" ]] ||
+    fail "D's ${field} repository is C's."
+done
+[[ "$(sed -n 's/^keys-repository=//p' "$recovered_etc/backup/recovery")" != "$(sed -n 's/^keys-repository=//p' "$taken_etc/backup/recovery")" ]] &&
+  ! grep -q '^adopted=' "$recovered_etc/backup/recovery" || fail "D's recovery record is C's, or says it adopted C's."
+[[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/recovered-terminal")" == 2 ]] &&
+  grep -qF "Installation 0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b, instance recovered, computer church-server-2." "$work/recovered-terminal" ||
+  fail "records 1 and 2 were not shown for church-server-2."
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-rotated.credentials" ||
+  fail "the share could not be mounted read-only with the rotated password."
+read_directly "${recovered_values[0]}" church-server-2/ekklesia cat config >/dev/null &&
+  read_directly "${recovered_values[1]}" church-server-2-anchors/ekklesia cat config >/dev/null ||
+  fail "D's new R and R′ do not open its new repositories."
+cmp -s <(read_directly "${recovered_values[3]}" church-server-2-keys/ekklesia dump latest signing-key.pem) "$recovered_etc/audit-key/signing-key.pem" ||
+  fail "D's new K does not restore D's signing key from its new keys repository."
+if read_directly "${values[0]}" church-server-2/ekklesia cat config >/dev/null 2>&1; then fail "C's R opens D's data repository."; fi
+[[ "$(data key list --json | jq -c '[.[].id] | sort') $(anchors key list --json | jq -c '[.[].id] | sort')" == "$taken_keys" ]] ||
+  fail "D's takeover changed the keys of C's repositories."
+umount -- "$work/read-only"
+for value in "${recovered_values[@]}"; do
+  [[ "$output" != *"$value"* ]] || fail "a recovery value reached the install run's output."
+  ! grep -rqF --exclude-dir=.backup -- "$value" "$recovered_root" || fail "a recovery value was written to D's files."
+done
+output="$(bash "$installer" status --answers "$work/recovered-install.answers" 2>&1)" || fail "status of D failed: ${output}"
+[[ "$output" == *"; the live installation; a compromise recovery from before ${compromised_from}: new credentials, CA and signing key (the old one, ${old_fingerprint:0:16}…, suspect), the owner's password set at the terminal, and new backup repositories under church-server-2; church-server's stay on the share, untouched"* ]] ||
+  fail "status does not show D taken over as a compromise recovery: ${output}"
+pass "install takes D over at a terminal: the owner sets a new password (never echoed), D leaves isolation, and its backups go to new repositories under church-server-2 with new R, R′ and K, its signing key backed up there; C's BACKUP_COMPUTER and no terminal are refused before anything, and C's repositories keep their keys ($(($(date +%s) - takeover_started)) s)"
+
+# D's first backup is a whole run in its new data repository, read with its new R.
+output="$(bash "$installer" backup --answers "$work/recovered-install.answers" 2>&1)" || fail "D's first backup failed: ${output}"
+recovered_run="$(sed -n 's/^run=//p' "$recovered_state/backup-status")"
+[[ "$output" == *"Backed up: run ${recovered_run}, complete and checked"* ]] || fail "D's first backup did not complete: ${output}"
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-rotated.credentials" ||
+  fail "the share could not be mounted read-only with the rotated password."
+[[ "$(read_directly "${recovered_values[0]}" church-server-2/ekklesia snapshots --json | jq -r '[.[] | .hostname] | unique | join(" ")')" == church-server-2 &&
+  "$(read_directly "${recovered_values[0]}" church-server-2/ekklesia snapshots --json --tag "ekklesia-run=${recovered_run}" | jq length)" == 3 ]] ||
+  fail "D's first backup is not a whole run, alone, in its new data repository."
+umount -- "$work/read-only"
+pass "D's first backup is a whole run in its new data repository, read with its new R"
 
 # The live share holds C's last run, made after an earlier T: the same command, planned against it, stops.
 sed 's|^RESTORE_SHARE=.*|RESTORE_SHARE=//127.0.0.1/backups|; s|^INSTANCE=.*|INSTANCE=planned|' "$work/recovered.answers" >"$work/planned.answers"

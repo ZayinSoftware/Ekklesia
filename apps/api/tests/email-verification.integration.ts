@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -425,6 +425,21 @@ async function emailVerifiedFlag(url: string, email: string): Promise<boolean | 
   }
 }
 
+/** Every stored reset row's identifier, in either form a reset row has been stored in. */
+async function resetIdentifiers(url: string): Promise<string[]> {
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    const rows = await safeQuery<{ identifier: string }>(
+      client,
+      "select identifier from ekklesia_core_verification where identifier like 'reset-password%' order by identifier",
+    );
+    return rows.map((row) => row.identifier);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 /**
  * An account that has completed the real verification round trip.
  *
@@ -674,6 +689,57 @@ describe("password recovery, end to end", () => {
     expect(first.status).toBe(200);
     expect(second.status).toBe(400);
     expect(await second.json()).toMatchObject({ code: "INVALID_TOKEN" });
+    expect((await signIn(install.origin, email, replacementPassword)).response.status).toBe(200);
+  });
+
+  it("stores the link only as a hash, which can't be presented as a link, and the emailed link still resets once (ADR 0121)", async () => {
+    const install = await installation("reset-hashed");
+    const email = "hashed-reset@example.org";
+    await verifiedAccountFor(install, email);
+    await post(install.origin, "/api/auth/request-password-reset", { email });
+    const link = extractLink(lastMessage(install.mail as MailHarness), "/reset-password/");
+    const handoff = await fetch(link, { redirect: "manual" });
+    const token = new URL(handoff.headers.get("location") ?? "").searchParams.get("token") ?? "";
+    expect(token).not.toBe("");
+
+    // The one reset row holds the SHA-256 of the identifier Better Auth names, never the token.
+    const stored = `reset-password-sha256:${createHash("sha256").update(`reset-password:${token}`, "utf8").digest("base64url")}`;
+    expect(await resetIdentifiers(install.url)).toEqual([stored]);
+
+    // Whoever reads the table holds no link: the stored identifier, or the hash after its prefix,
+    // reaches no row as a token, in the emailed link's form or in the form the Dashboard posts.
+    const presentedForms = [stored, stored.slice("reset-password-sha256:".length)];
+    for (const presented of presentedForms) {
+      const asLink = new URL(link);
+      asLink.pathname = `/api/auth/reset-password/${presented}`;
+      const followed = await fetch(asLink, { redirect: "manual" });
+      expect(followed.status).toBe(302);
+      const landing = new URL(followed.headers.get("location") ?? "");
+      expect(landing.searchParams.get("error")).toBe("INVALID_TOKEN");
+      expect(landing.searchParams.get("token")).toBeNull();
+
+      const posted = await post(install.origin, "/api/auth/reset-password", {
+        newPassword: "yet another different passphrase",
+        token: presented,
+      });
+      expect(posted.status).toBe(400);
+      expect(await posted.json()).toMatchObject({ code: "INVALID_TOKEN" });
+    }
+    expect(await resetIdentifiers(install.url)).toEqual([stored]);
+    expect((await signIn(install.origin, email, initialPassword)).response.status).toBe(200);
+
+    // The emailed token still resets, once, and its row goes.
+    const first = await post(install.origin, "/api/auth/reset-password", {
+      newPassword: replacementPassword,
+      token,
+    });
+    expect(first.status).toBe(200);
+    expect(await resetIdentifiers(install.url)).toEqual([]);
+    const second = await post(install.origin, "/api/auth/reset-password", {
+      newPassword: "yet another different passphrase",
+      token,
+    });
+    expect(second.status).toBe(400);
     expect((await signIn(install.origin, email, replacementPassword)).response.status).toBe(200);
   });
 

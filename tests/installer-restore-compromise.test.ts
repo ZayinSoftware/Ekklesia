@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -519,10 +519,30 @@ describe("compromise recovery: every session ended, every password replaced", ()
   });
 });
 
+/** The instance `restored`, its state directory, as a restore left it. */
+const STATE = 'instance=restored; state_directory="$WORK/new/state/restored"';
+
+/** A verified compromise recovery's record, as the restore wrote it (result and lines as given). */
+async function compromised(
+  installation: Installation,
+  result = "verified",
+  extra = "",
+): Promise<void> {
+  await mkdir(path.join(installation.work, "new/state/restored"), {
+    recursive: true,
+  });
+  await writeFile(
+    path.join(installation.work, "new/state/restored/restore"),
+    `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\ncompromised-from=${T}\nresult=${result}\nat=2026-12-11T03:20:00Z\nchecked=verified\nanchors=2\nkey=${"c3".repeat(32)}\nsuspect=${SUSPECT.fingerprint}\n${extra}`,
+  );
+}
+
 describe("compromise recovery: the restore's steps and record", () => {
   it("records the old key suspect and ends every session after the check, before anything starts", async () => {
     const installation = await Installation.create();
-    await mkdir(path.join(installation.work, "new/state/restored"), { recursive: true });
+    await mkdir(path.join(installation.work, "new/state/restored"), {
+      recursive: true,
+    });
     await writeFile(
       path.join(installation.work, "new/state/restored/restore"),
       `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\ncompromised-from=${T}\nresult=in-progress\nat=2026-12-11T03:00:00Z\n`,
@@ -563,7 +583,7 @@ describe("compromise recovery: the restore's steps and record", () => {
       expect(result.output).toContain(held);
     }
     expect(result.output).toContain(
-      "It stays isolated. Taking it over makes new backup repositories under a new BACKUP_COMPUTER, with new recovery keys, and has the owner set a new password at the terminal, which is not in this release of the installer",
+      'It stays isolated until you take it over, at a terminal: ekklesia-install install --answers <file>, with the installation\'s own answers, BACKUP_SHARE and a NEW BACKUP_COMPUTER, has the owner set a new password before anything is published, and makes new backup repositories with new recovery keys (deploy/README.md, "Recovering from a compromise").',
     );
     expect(result.output).toContain(`Verified: run ${RUN}`);
     expect(await installation.read("new/state/restored/restore")).toMatch(
@@ -599,7 +619,9 @@ describe("compromise recovery: the restore's steps and record", () => {
     ];
     for (const [recordedLine, given, words] of cases) {
       const installation = await Installation.create();
-      await mkdir(path.join(installation.work, "new/state/restored"), { recursive: true });
+      await mkdir(path.join(installation.work, "new/state/restored"), {
+        recursive: true,
+      });
       await writeFile(
         path.join(installation.work, "new/state/restored/restore"),
         `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\n${recordedLine}result=in-progress\nat=2026-12-11T03:00:00Z\n`,
@@ -615,7 +637,9 @@ describe("compromise recovery: the restore's steps and record", () => {
       expect(result.output).toContain(words);
     }
     const installation = await Installation.create();
-    await mkdir(path.join(installation.work, "new/state/restored"), { recursive: true });
+    await mkdir(path.join(installation.work, "new/state/restored"), {
+      recursive: true,
+    });
     await writeFile(
       path.join(installation.work, "new/state/restored/restore"),
       `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\ncompromised-from=${T}\nresult=in-progress\nat=2026-12-11T03:00:00Z\n`,
@@ -631,22 +655,22 @@ describe("compromise recovery: the restore's steps and record", () => {
     expect(result.output).toContain(`CONTINUED ${RUN}`);
   });
 
-  it("is never taken over by this release, and status says what it is", async () => {
+  it("is taken over by install alone, and status says what it is", async () => {
     const installation = await Installation.create();
-    await mkdir(path.join(installation.work, "new/state/restored"), { recursive: true });
-    await writeFile(
-      path.join(installation.work, "new/state/restored/restore"),
-      `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\ncompromised-from=${T}\nresult=verified\nat=2026-12-11T03:20:00Z\nchecked=verified\nanchors=2\nkey=${"c3".repeat(32)}\nsuspect=${SUSPECT.fingerprint}\n`,
-    );
-    const STATE = 'instance=restored; state_directory="$WORK/new/state/restored"';
+    await compromised(installation);
     let result = await installation.run(
       [STATE, "refuse_restored_instance install && echo TAKEN"].join("\n"),
     );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("TAKEN");
+    result = await installation.run(
+      [STATE, "refuse_restored_instance configure && echo STARTED"].join("\n"),
+    );
     expect(result.code).toBe(1);
     expect(result.output).toContain(
-      `instance restored is a compromise recovery of run ${RUN}, verified and still isolated. Taking it over makes new backup repositories under a new BACKUP_COMPUTER, with new recovery keys, and has the owner set a new password at the terminal first, which is not in this release of the installer`,
+      `instance restored is a takeover of run ${RUN}, verified and still isolated: ekklesia-install install --answers <file> takes it over`,
     );
-    expect(result.output).not.toContain("TAKEN");
+    expect(result.output).not.toContain("STARTED");
     result = await installation.run([STATE, "restore_status"].join("\n"));
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain(
@@ -656,7 +680,9 @@ describe("compromise recovery: the restore's steps and record", () => {
 
   it("keeps T in every later record of the restore", async () => {
     const installation = await Installation.create();
-    await mkdir(path.join(installation.work, "new/state/restored"), { recursive: true });
+    await mkdir(path.join(installation.work, "new/state/restored"), {
+      recursive: true,
+    });
     await writeFile(
       path.join(installation.work, "new/state/restored/restore"),
       `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\ncompromised-from=${T}\nresult=in-progress\nat=2026-12-11T03:00:00Z\n`,
@@ -671,6 +697,425 @@ describe("compromise recovery: the restore's steps and record", () => {
     expect(result.code, result.output).toBe(0);
     expect(await installation.read("new/state/restored/restore")).toContain(
       `computer=church-server\ncompromised-from=${T}\nresult=stopped\n`,
+    );
+  });
+});
+
+describe("compromise recovery: taken over (S12-5b)", () => {
+  it("makes new repositories under a new BACKUP_COMPUTER, never the run's, and adopts nothing", async () => {
+    const installation = await Installation.create();
+    await compromised(installation);
+    const stubs = [
+      STATE,
+      "check_share_credentials() { :; }; resolve_backup_schedule() { :; }",
+      'for program in systemd-escape; do printf "#!/bin/sh\\n" >"$WORK/bin/$program"; chmod 755 "$WORK/bin/$program"; done',
+      'answers[BACKUP_SHARE_CREDENTIALS]="$WORK/share.credentials"',
+      'backup_repositories_file() { printf "%s/repositories" "$WORK"; }',
+    ].join("\n");
+    const same = await installation.run(`${stubs}\nresolve_backup_answers`, {
+      answers: {
+        BACKUP_SHARE: "//nas.example.org/backups",
+        BACKUP_COMPUTER: "church-server",
+      },
+    });
+    expect(same.code).not.toBe(0);
+    expect(same.output).toContain(
+      `a compromise recovery's backups go to new repositories, never to the ones the compromised host could open and add to: BACKUP_COMPUTER must be a name other than church-server, run ${RUN}'s (ADR 0102 §15). Nothing was changed.`,
+    );
+    const unset = await installation.run(`${stubs}\nresolve_backup_answers`, {
+      answers: { BACKUP_SHARE: "//nas.example.org/backups" },
+    });
+    expect(unset.code).not.toBe(0);
+    expect(unset.output).toContain("BACKUP_COMPUTER");
+    const other = await installation.run(
+      [
+        stubs,
+        'resolve_backup_answers && echo "computer=${answers[BACKUP_COMPUTER]}"',
+        '[[ -z "$(backup_takeover_run)" ]] && echo NO-TAKEOVER-RUN',
+        "backup_adoption_due || echo NOTHING-ADOPTED",
+      ].join("\n"),
+      {
+        answers: {
+          BACKUP_SHARE: "//nas.example.org/backups",
+          BACKUP_COMPUTER: "church-server-2",
+        },
+      },
+    );
+    expect(other.code, other.output).toBe(0);
+    expect(other.output).toContain("computer=church-server-2");
+    expect(other.output).toContain("NO-TAKEOVER-RUN");
+    expect(other.output).toContain("NOTHING-ADOPTED");
+    // An ordinary takeover's still continues in its run's.
+    const ordinary = await Installation.create();
+    await mkdir(path.join(ordinary.work, "new/state/restored"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(ordinary.work, "new/state/restored/restore"),
+      `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\nresult=verified\n`,
+    );
+    const continued = await ordinary.run(
+      `${stubs}\n[[ "$(backup_takeover_run)" == ${RUN} ]] && echo CONTINUES`,
+    );
+    expect(continued.output).toContain("CONTINUES");
+  });
+
+  /**
+   * The owner step's setup: a Compose that logs each call and what it was given to read, and, as
+   * reset-owner-password.js does (ADR 0117 §2), refuses before reading anything when the address is
+   * not the one the platform owner signs in with now (`$WORK/owner-now`; owner@example.org unless
+   * written).
+   */
+  const OWNER_STEP = [
+    STATE,
+    `printf '%s\\n' '${[
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >>"$WORK/docker-calls"',
+      'if [ -e "/proc/self/fd/$LOCK_FD" ]; then echo LOCK-INHERITED >>"$WORK/docker-calls"; fi',
+      'now="$(cat "$WORK/owner-now" 2>/dev/null || echo owner@example.org)"',
+      'case " $* " in *" --email $now "*) ;; *) echo "No account signs in with this email address. No changes were made." >&2; exit 1 ;; esac',
+      'cat >>"$WORK/docker-stdin"',
+      'exit "${DOCKER_STATUS:-0}"',
+    ]
+      .join("\n")
+      .replaceAll("'", "'\\''")}' >"$WORK/bin/docker"; chmod 755 "$WORK/bin/docker"`,
+    "database_state() { echo completed; }",
+    "compose_args=(--project-name ekklesia-restored)",
+    // The instance's lock, held as a real run holds it: never inherited by the command.
+    'exec {lock_fd}>>"$WORK/lock"; export LOCK_FD=$lock_fd',
+    "answers[OWNER_EMAIL]=owner@example.org; answers[PASSWORD_BREACH_CHECK]=off",
+  ].join("\n");
+  const RESET = `compose --project-name ekklesia-restored run --rm --no-deps migrate node core/dist/cli/reset-owner-password.js --reason compromise --operator ekklesia-install takeover of run ${RUN}`;
+  const resetFor = (email: string) => RESET.replace("--reason", `--email ${email} --reason`);
+  const ASKED =
+    "The address the platform owner signs in with now (Enter for owner@example.org, the one this installation was bootstrapped with): ";
+
+  it("has the owner set a new password at the terminal, once, with the reason compromise", async () => {
+    const installation = await Installation.create();
+    await compromised(installation, "taking-over");
+    // Not at a terminal: refused before anything, nothing recorded.
+    const away = await installation.run(`${OWNER_STEP}\nverify_owner || act_owner`);
+    expect(away.code).toBe(1);
+    expect(away.output).toContain(
+      "the owner's new password is set at a terminal, which reset-owner-password.js reads it from alone",
+    );
+    expect(await installation.exists("docker-calls")).toBe(false);
+    // The command fails: nothing recorded, the step stays to do.
+    const failed = await installation.run(
+      `${OWNER_STEP}\nexport DOCKER_STATUS=1\nverify_owner || act_owner`,
+      { typed: ["", "typed-at-the-terminal"] },
+    );
+    expect(failed.code).toBe(1);
+    expect(failed.output).toContain("the owner's new password was not set (above).");
+    expect(await installation.exists("new/state/restored/restore-owner")).toBe(false);
+    // At a terminal: asked for the owner's address (Enter: the bootstrap's), then the real command,
+    // whose standard input is the operator's.
+    const set = await installation.run(
+      `${OWNER_STEP}\nverify_owner && echo ALREADY || act_owner && verify_owner && echo OWNER-VERIFIED`,
+      { typed: ["", "typed-at-the-terminal"] },
+    );
+    expect(set.code, set.output).toBe(0);
+    expect(set.output).toContain("OWNER-VERIFIED");
+    expect(set.output).not.toContain("ALREADY");
+    expect(set.output).toContain(
+      "A compromise recovery: the platform owner sets a new password here, at the terminal, before anything is published.",
+    );
+    expect(await installation.read("terminal")).toContain(ASKED);
+    expect((await installation.lines("docker-calls")).at(-1)).toBe(resetFor("owner@example.org"));
+    // Each run's command read what was typed after the address, the address itself never.
+    expect(await installation.read("docker-stdin")).toBe(
+      "typed-at-the-terminal\ntyped-at-the-terminal\n",
+    );
+    expect(await installation.read("docker-calls")).not.toContain("LOCK-INHERITED");
+    expect(await installation.read("new/state/restored/restore-owner")).toMatch(
+      /^owner=owner@example\.org\nat=\S+\n$/u,
+    );
+    // Once set, never asked again.
+    const again = await installation.run(`${OWNER_STEP}\nverify_owner && echo NOTHING-ASKED`);
+    expect(again.output).toContain("NOTHING-ASKED");
+  });
+
+  it("resets the owner by the address they sign in with now, which may have changed since the bootstrap", async () => {
+    const installation = await Installation.create();
+    await compromised(installation, "taking-over");
+    // The owner changed their Account email in the Dashboard after the bootstrap. OWNER_EMAIL stays the
+    // bootstrap's record: a different one is still refused, and the recorded one is kept.
+    await mkdir(path.join(installation.work, "etc"), { recursive: true });
+    await writeFile(
+      path.join(installation.work, "etc/first-use"),
+      "owner-email=owner@example.org\npassword-breach-check=off\n",
+    );
+    await writeFile(path.join(installation.work, "owner-now"), "pastor@example.org");
+    const changed = await installation.run(
+      'answers[OWNER_EMAIL]=pastor@example.org\nresolve_first_use && echo "TAKEN ${answers[OWNER_EMAIL]}"',
+    );
+    expect(changed.code).toBe(1);
+    expect(changed.output).toContain(
+      "OWNER_EMAIL differs from the address this installation's initial owner was bootstrapped with",
+    );
+    const kept = await installation.run('resolve_first_use && echo "KEPT ${answers[OWNER_EMAIL]}"');
+    expect(kept.output).toContain("KEPT owner@example.org");
+    // Enter, for the bootstrap's address: the command refuses it, before a password is asked for.
+    const bootstrap = await installation.run(`${OWNER_STEP}\nverify_owner || act_owner`, {
+      typed: ["", "typed-at-the-terminal"],
+    });
+    expect(bootstrap.code).toBe(1);
+    expect(bootstrap.output).toContain("No account signs in with this email address.");
+    expect(bootstrap.output).toContain(
+      "the owner's new password was not set (above). Run the installer again at a terminal, with the address the owner signs in with now (RECOVERY_OWNER_EMAIL, or typed when asked); nothing is published until it is set.",
+    );
+    expect(await installation.exists("docker-stdin")).toBe(false);
+    expect(await installation.exists("new/state/restored/restore-owner")).toBe(false);
+    // Typed, as the owner signs in now: reset, and recorded under that address.
+    const typed = await installation.run(
+      `${OWNER_STEP}\nverify_owner || act_owner && verify_owner && echo OWNER-VERIFIED`,
+      { typed: ["Pastor@Example.org", "typed-at-the-terminal"] },
+    );
+    expect(typed.code, typed.output).toBe(0);
+    expect(typed.output).toContain("OWNER-VERIFIED");
+    expect((await installation.lines("docker-calls")).at(-1)).toBe(resetFor("pastor@example.org"));
+    expect(await installation.read("docker-stdin")).toBe("typed-at-the-terminal\n");
+    expect(await installation.read("new/state/restored/restore-owner")).toMatch(
+      /^owner=pastor@example\.org\nat=\S+\n$/u,
+    );
+    expect(await installation.read("etc/first-use")).toBe(
+      "owner-email=owner@example.org\npassword-breach-check=off\n",
+    );
+  });
+
+  it("takes the owner's address from RECOVERY_OWNER_EMAIL without asking, refuses one that is no address, and never keeps it", async () => {
+    const installation = await Installation.create();
+    await compromised(installation, "taking-over");
+    await writeFile(path.join(installation.work, "owner-now"), "pastor@example.org");
+    // Typed, not an address: refused before the command runs.
+    const typo = await installation.run(`${OWNER_STEP}\nverify_owner || act_owner`, {
+      typed: ["pastor at example.org", "typed-at-the-terminal"],
+    });
+    expect(typo.code).toBe(1);
+    expect(typo.output).toContain(
+      "RECOVERY_OWNER_EMAIL must be an email address, such as owner@example.org. Nothing was changed.",
+    );
+    expect(await installation.exists("docker-calls")).toBe(false);
+    // Given in the answers file: not asked, the password still typed at the terminal.
+    const given = await installation.run(
+      `${OWNER_STEP}\nrm -f "$WORK/terminal"; answers[RECOVERY_OWNER_EMAIL]=pastor@example.org; given_answers[RECOVERY_OWNER_EMAIL]=1\nverify_owner || act_owner && verify_owner && echo OWNER-VERIFIED\nself_directory="$WORK"; mkdir -p "$etc_directory"; write_saved_answers`,
+      { typed: ["typed-at-the-terminal"] },
+    );
+    expect(given.code, given.output).toBe(0);
+    expect(given.output).toContain("OWNER-VERIFIED");
+    expect(await installation.read("terminal")).not.toContain(ASKED);
+    expect((await installation.lines("docker-calls")).at(-1)).toBe(resetFor("pastor@example.org"));
+    expect(await installation.read("docker-stdin")).toBe("typed-at-the-terminal\n");
+    // One run's answer: an upgrade never inherits it.
+    expect(await installation.read("etc/answers")).toContain("INSTANCE=restored");
+    expect(await installation.read("etc/answers")).not.toContain("RECOVERY_OWNER_EMAIL");
+    const wrong = await installation.run(
+      `${OWNER_STEP}\nanswers[RECOVERY_OWNER_EMAIL]=owner@example; rm -f "$WORK/new/state/restored/restore-owner"\nverify_owner || act_owner`,
+      { typed: ["typed-at-the-terminal"] },
+    );
+    expect(wrong.code).toBe(1);
+    expect(wrong.output).toContain("RECOVERY_OWNER_EMAIL must be an email address");
+  });
+
+  it("is refused before anything at no terminal, and an ordinary takeover's owner step asks nothing", async () => {
+    const source = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
+    const install = source.slice(source.indexOf("install_run() {"));
+    // The refusal sits beside the adoption's, before anything is changed, isolation included.
+    // Until it is taken over: an earlier run that set the owner's password leaves the records to make.
+    const refusal = install.indexOf("if compromise_takeover_due && ! recovery_attended; then");
+    expect(refusal).toBeGreaterThan(
+      install.indexOf("if backup_adoption_due && ! recovery_attended; then"),
+    );
+    expect(refusal).toBeLessThan(install.indexOf("restore_leave_isolation"));
+    const ordinary = await Installation.create();
+    await mkdir(path.join(ordinary.work, "new/state/restored"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(ordinary.work, "new/state/restored/restore"),
+      `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\nresult=taking-over\n`,
+    );
+    const result = await ordinary.run(
+      [
+        STATE,
+        "database_state() { echo completed; }",
+        "verify_owner && act_owner && echo NOTHING-ASKED",
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("NOTHING-ASKED");
+    expect(result.output).toContain(
+      "The initial owner's bootstrap has already completed; nothing is asked for.",
+    );
+  });
+
+  it("keeps the suspect key in the takeover's records, and status says what it left behind", async () => {
+    const installation = await Installation.create();
+    await compromised(installation);
+    await mkdir(path.join(installation.work, "new/etc/restored"), {
+      recursive: true,
+    });
+    const result = await installation.run(
+      [
+        STATE,
+        'etc_directory="$WORK/new/etc/restored"; restore_mode=takeover',
+        "compose_args=(--project-name ekklesia-restored); compose() { :; }",
+        "restore_leave_isolation",
+        'cp "$state_directory/restore" "$WORK/while-taking-over"',
+        // Its owner's password and new backups, made and verified as their steps verify them.
+        ': >"$state_directory/restore-owner"; answers[BACKUP_SHARE]=//nas.example.org/backups',
+        "verify_backup_repositories() { :; }; verify_backup_recovery() { :; }",
+        "restore_taken_over",
+        'recorded_repository() { [[ "$1" != computer ]] || echo church-server-2; }',
+        "restore_status",
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    for (const file of ["while-taking-over", "new/state/restored/restore"]) {
+      const record = (await installation.read(file)) ?? "";
+      expect(record, file).toContain(`computer=church-server\ncompromised-from=${T}\n`);
+      expect(record, file).toMatch(
+        new RegExp(
+          `checked=verified\\nanchors=2\\nkey=${"c3".repeat(32)}\\nsuspect=${SUSPECT.fingerprint}\\n$`,
+          "u",
+        ),
+      );
+    }
+    expect(await installation.read("while-taking-over")).toContain("result=taking-over\n");
+    expect(await installation.read("new/state/restored/restore")).toContain("result=taken-over\n");
+    expect(result.output).toContain(
+      `; the live installation; a compromise recovery from before ${T}: new credentials, CA and signing key (the old one, ${SUSPECT.fingerprint.slice(0, 16)}…, suspect), the owner's password set at the terminal, and new backup repositories under church-server-2; church-server's stay on the share, untouched, as readable by an attacker`,
+    );
+  });
+});
+
+describe("compromise recovery: never taken over without its new backups (S12-5b)", () => {
+  const SHARE = "//nas.example.org/backups";
+  const resolving = [
+    STATE,
+    "check_share_credentials() { :; }; resolve_backup_schedule() { :; }",
+    'for program in systemd-escape; do printf "#!/bin/sh\\n" >"$WORK/bin/$program"; chmod 755 "$WORK/bin/$program"; done',
+    'answers[BACKUP_SHARE_CREDENTIALS]="$WORK/share.credentials"',
+    'backup_repositories_file() { printf "%s/repositories" "$WORK"; }',
+    "resolve_backup_answers && echo RESOLVED",
+  ].join("\n");
+
+  it.each([
+    ["omitted (later by default)", {}],
+    ["later", { BACKUP_SHARE: "later" }],
+  ])("refuses BACKUP_SHARE %s before anything, verified or being taken over", async (_, answers) => {
+    for (const result of ["verified", "taking-over"]) {
+      const installation = await Installation.create();
+      await compromised(installation, result);
+      const refused = await installation.run(resolving, { answers });
+      expect(refused.code, result).not.toBe(0);
+      expect(refused.output, result).toContain(
+        `instance restored is a compromise recovery of run ${RUN}: its takeover makes new backup repositories and recovery keys before it leaves isolation (ADR 0102 §15), so BACKUP_SHARE must name the backup share, never later. Nothing was changed.`,
+      );
+      expect(refused.output, result).not.toContain("RESOLVED");
+    }
+  });
+
+  it("keeps BACKUP_SHARE=later for an ordinary takeover, an install, and a compromise recovery taken over", async () => {
+    const ordinary = await Installation.create();
+    await mkdir(path.join(ordinary.work, "new/state/restored"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(ordinary.work, "new/state/restored/restore"),
+      `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\nresult=verified\n`,
+    );
+    expect((await ordinary.run(resolving, { answers: {} })).output).toContain("RESOLVED");
+    const plain = await Installation.create();
+    expect((await plain.run(resolving, { answers: { BACKUP_SHARE: "later" } })).output).toContain(
+      "RESOLVED",
+    );
+    const done = await Installation.create();
+    await compromised(done, "taken-over");
+    expect((await done.run(resolving, { answers: {} })).output).toContain("RESOLVED");
+  });
+
+  // What a compromise recovery's takeover run has made by the time it would publish or end: each
+  // verified by its own step's check, stubbed here as present or missing.
+  const made = (pieces: {
+    owner?: boolean;
+    repositories?: boolean;
+    recovery?: boolean;
+    pending?: boolean;
+    share?: string;
+  }) =>
+    [
+      STATE,
+      // As restore_leave_isolation leaves them, earlier in the run.
+      'restore_mode=takeover; restore_chosen[run]="$(recorded_restore run)"',
+      pieces.owner === false ? "" : ': >"$state_directory/restore-owner"',
+      `answers[BACKUP_SHARE]=${pieces.share ?? SHARE}`,
+      `verify_backup_repositories() { ${pieces.repositories === false ? "return 1" : ":"}; }`,
+      `verify_backup_recovery() { ${pieces.recovery === false ? "return 1" : ":"}; }`,
+      `backup_recovery_pending=${pieces.pending ? 1 : 0}`,
+    ].join("\n");
+  const OWNER = "the owner's new password, set at the terminal";
+  const REPOSITORIES = "new data and anchors repositories under a new BACKUP_COMPUTER";
+  const RECOVERY =
+    "new recovery keys R, R′ and K, their records, and the new signing key backed up";
+
+  it.each([
+    ["the owner's password is not set", { owner: false }, [OWNER]],
+    ["the new repositories do not verify", { repositories: false }, [REPOSITORIES]],
+    ["the recovery keys do not verify", { recovery: false }, [RECOVERY]],
+    ["the recovery step was left pending", { pending: true }, [RECOVERY]],
+    ["there is no backup share", { share: "later" }, [REPOSITORIES, RECOVERY]],
+  ] as const)("publishes nothing and is not taken over when %s", async (_, pieces, missing) => {
+    const installation = await Installation.create();
+    await compromised(installation, "taking-over");
+    for (const [command, sentence] of [
+      [
+        'refuse_compromise_unwhole "Nothing is published" && echo PUBLISHING',
+        "Nothing is published",
+      ],
+      ["restore_taken_over && echo TAKEN-OVER", "It is not recorded as taken over"],
+    ]) {
+      const result = await installation.run(`${made(pieces)}\n${command}`);
+      expect(result.code, command).toBe(1);
+      expect(result.output, command).toContain(
+        `instance restored is a compromise recovery of run ${RUN}, and its takeover has not made: ${missing.join("; ")}. ${sentence} until it has (ADR 0102 §15). Run the installer again at a terminal, with BACKUP_SHARE naming the backup share.`,
+      );
+      expect(result.output, command).not.toMatch(/PUBLISHING|TAKEN-OVER/u);
+    }
+    expect(await installation.read("new/state/restored/restore")).toContain("result=taking-over\n");
+  });
+
+  it("is taken over once all of them verify, and an ordinary takeover is held to none of them", async () => {
+    const installation = await Installation.create();
+    await compromised(installation, "taking-over");
+    const result = await installation.run(
+      `${made({})}\nrefuse_compromise_unwhole "Nothing is published" && restore_taken_over && echo TAKEN-OVER`,
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("TAKEN-OVER");
+    expect(await installation.read("new/state/restored/restore")).toContain("result=taken-over\n");
+    const ordinary = await Installation.create();
+    await mkdir(path.join(ordinary.work, "new/state/restored"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(ordinary.work, "new/state/restored/restore"),
+      `mode=takeover\nrun=${RUN}\ninstallation=${INSTALLATION}\ncomputer=church-server\nresult=taking-over\n`,
+    );
+    const taken = await ordinary.run(
+      `${made({ owner: false, repositories: false, recovery: false, share: "later" })}\nrefuse_compromise_unwhole "Nothing is published" && restore_taken_over && echo TAKEN-OVER`,
+    );
+    expect(taken.code, taken.output).toBe(0);
+    expect(await ordinary.read("new/state/restored/restore")).toContain("result=taken-over\n");
+  });
+
+  it("checks before the publish step and before the record says taken over", async () => {
+    const source = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
+    expect(source).toContain(
+      '    publish)\n      refuse_compromise_unwhole "Nothing is published"\n',
+    );
+    expect(source).toContain(
+      '  [[ -f "$(restore_record_file)" && "$(recorded_restore result)" == taking-over ]] || return 0\n  refuse_compromise_unwhole "It is not recorded as taken over"\n  write_restore_record taken-over',
     );
   });
 });

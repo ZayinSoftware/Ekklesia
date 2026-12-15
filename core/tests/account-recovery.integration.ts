@@ -315,7 +315,12 @@ describe.sequential("compromise recovery's credential commands (ADR 0102 §15)",
       await seedCredential(audit.runtime, eve, "credential", "");
       await seedSession(audit.runtime, ada, "t1");
       await seedSession(audit.runtime, cy, "t2");
-      await seedToken(audit.runtime, `reset-password:${randomBytes(8).toString("hex")}`, ada);
+      // A reset link stored hashed, as Better Auth stores one now (ADR 0121): it goes too.
+      await seedToken(
+        audit.runtime,
+        `reset-password-sha256:${randomBytes(32).toString("base64url")}`,
+        ada,
+      );
       const start = await head(audit.owner);
 
       expect(

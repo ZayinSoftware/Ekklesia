@@ -5,6 +5,17 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Password-reset links are stored only as hashes (ADR 0121)
+
+**For operators. Migration `core:0027_password_reset_stored_hashed` is applied by `pnpm
+migrations:apply`**, as every migration is. From then on, a password-reset link is kept in the
+database only as a SHA-256 hash of its token, so neither the table nor a copy of it, such as a backup,
+holds a link that works. A link sent before the upgrade still works until it expires, within the hour.
+The migration changes no row: it lets the security audit's record of a reset request recognize the new
+stored form, and Doctor's audit integrity check expects that. Nothing to do.
+
+No API, permission, or module contract changes.
+
 ## Verifying a release no longer ends without a word, now and then (#238)
 
 **For operators:** the installer could, rarely, stop just after `Verifying release <version> from
@@ -41,14 +52,19 @@ No migration, and no API, permission, or module contract changes.
 **For operators:** `ekklesia-install rotate --instance <name>` is new. It replaces, together and on the
 live installation, every credential the installer generated and keeps on the host: the identity secret
 (everyone signs in again), the four database roles' passwords, object storage's keys and the backup's
-storage identity, and the backup service's two REST passwords. Given `BACKUP_SHARE_CREDENTIALS` in an
-answers file of its own, it also mounts the backup share again with the share account's new password,
-changed on the share's server first. The services are down for a minute or two while they start again
-with the new credentials, and Doctor runs at the end. It asks for the instance's name, changes nothing
-until every check passes, and an interrupted run is finished by running it again; until then the other
-commands refuse the instance. It lists what it does not change, and where each is changed: the share
-account's password (unless given), the mail relay's password, module secrets, the tunnel's token, a DNS
-provider's token, and the recovery keys. See deploy/README.md, "Replacing credentials".
+storage identity, the backup service's two REST passwords, and the certificate authorities with every
+certificate they issued: the installation CA (with `ca-rotate`'s mechanism and no overlap, so the old
+CA is trusted only until every server certificate is issued again from the new one), the backup
+service's CA, and the client CA of a listener for proxies on other machines (every proxy's certificate
+is revoked; pair each again with `proxy-client issue`). Given `BACKUP_SHARE_CREDENTIALS` in an answers
+file of its own, it also mounts the backup share again with the share account's new password, changed
+on the share's server first. The services are down or restarting for a few minutes, and Doctor runs at
+the end. It asks for the instance's name, changes nothing until every check passes, and an interrupted
+run is finished by running it again; until then the other commands refuse the instance. It lists what
+it does not change, and where each is changed: the share account's password (unless given), the mail
+relay's password, module secrets, the tunnel's token, a DNS provider's token, and the recovery keys;
+and every verifier outside the installation that must take the new installation CA at once, such as
+your proxy. See deploy/README.md, "Replacing credentials".
 
 No migration, and no API, permission, or module contract changes.
 
@@ -193,12 +209,19 @@ one through password reset. Every credential the installer generated (the identi
 database roles' passwords, object storage's keys) is made new instead of restored, and so are the
 installation CA and its certificates; the restore then lists what the host does not hold alone (the
 mail relay's password, module secrets, a tunnel's or a DNS provider's token) to change where each is
-kept. It ends verified and isolated (deploy/README.md, "Recovering from a compromise"). Taking such
-an instance over, with the owner's new password set at the terminal and new backup repositories,
-comes with the next slice: until then `install` refuses it.
+kept. It ends verified and isolated (deploy/README.md, "Recovering from a compromise").
 
-*For the maintainer:* publish this together with that next slice (S12-5b), which completes the
-procedure.
+`ekklesia-install install`, at a terminal and with a `BACKUP_COMPUTER` other than the old host's,
+then takes it over (slice S12-5b). It makes new data, anchors and keys repositories under that name,
+with new recovery keys R, R′ and K and both records written down as on a first install, and backs the
+new signing key up there; the old host's repositories stay on the share, untouched. Before anything
+is published, the owner sets a new password at the terminal (`reset-owner-password.js --reason
+compromise`), because the restore replaced every password and mail may not work yet. The installer
+asks for the address the owner signs in with now, which may have changed since the bootstrap (Enter
+for `OWNER_EMAIL`, or `RECOVERY_OWNER_EMAIL` in the answers file, never kept). Without a
+terminal, with no backup share, or with the old host's `BACKUP_COMPUTER`, the takeover stops before
+anything is changed; and nothing is published until the new repositories and recovery records are
+made and verified.
 
 No migration, and no API, permission, or module contract changes.
 

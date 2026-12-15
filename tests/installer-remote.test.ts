@@ -792,3 +792,77 @@ describe("closing first, and never a bypass (ADR 0104 §13; ADR 0114 §3)", () =
     expect(code).not.toMatch(/SKIP_VERIFY|NO_VERIFY|--skip-verif|--force-open|REMOTE_UNVERIFIED/iu);
   });
 });
+
+describe("rotate: the client CA replaced, and every proxy paired again (ADR 0102 §15; S12-4b)", () => {
+  it("closes the listener, revokes every certificate the old CA issued, deletes the keys made here, and puts the staged CA in place", async () => {
+    const result = await withInstaller(`${base(RECORDED)}
+      mkdir -p "$state_directory/logs"
+      remote_listening() { :; }
+      ensure_directory 700 root:root "$(client_ca_directory)"
+      sh "$scripts_directory/client-certificate.sh" ca "$(client_ca_directory)" main
+      cp "$(client_ca_directory)/ca.crt" "$WORK/old-ca.crt"
+      # Two proxies, one key made here; a verification certificate left by an interrupted check.
+      issue_pinned edge1 600 - active >/dev/null
+      openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/edge2.key" 2>/dev/null
+      openssl req -new -key "$WORK/edge2.key" -subj /CN=edge2 -out "$WORK/edge2.csr" 2>/dev/null
+      issue_pinned edge2 600 "$WORK/edge2.csr" active >/dev/null
+      issue_pinned verify 60 - verify >/dev/null
+      # The listener's configuration, open, with the active pins.
+      mkdir -p "$(remote_source_directory)/pins"
+      cp "$(client_ca_directory)/ca.crt" "$(remote_source_directory)/client-ca.crt"
+      printf '{}\\n' >"$(remote_source_directory)/caddy.json"
+      while read -r name serial _; do cp "$(pin_certificate "$name" "$serial")" "$(remote_source_directory)/pins/$(pin_file_name "$name" "$serial")"; done < <(pin_lines active)
+      write_remote_gate "open sha256:$(printf '%064d' 0)"
+      # The staged set's client CA, and the journal that commits it.
+      mkdir -p "$etc_directory/rotate/trust/client"
+      sh "$scripts_directory/client-certificate.sh" ca "$etc_directory/rotate/trust/client" main
+      printf 'started=2026-12-14T17:00:00Z\\nstaged=sha256:x\\n' >"$state_directory/rotate"
+      rotate_client_ca
+      echo "gate=$(remote_gate_state)"
+      echo "states=$(pin_lines | awk '{ print $1 "=" $6 }' | paste -sd ' ' -)"
+      { ls "$(clients_directory)"/*/*.key 2>/dev/null || true; } | wc -l | sed 's/^/keys-here=/'
+      cmp -s "$(client_ca_directory)/ca.crt" "$etc_directory/rotate/trust/client/ca.crt" && cmp -s "$(client_ca_directory)/ca.key" "$etc_directory/rotate/trust/client/ca.key" && echo staged-ca
+      cmp -s "$(routing_directory)/client-ca.archive/20261214T170000Z/ca.crt" "$WORK/old-ca.crt" && echo old-archived
+      cmp -s "$(remote_source_directory)/client-ca.crt" "$(client_ca_directory)/ca.crt" && echo source-ca-current
+      ls -A "$(remote_source_directory)/pins" | wc -l | sed 's/^/source-pins=/'
+      # A proxy's old certificate does not chain to the new CA.
+      openssl verify -CAfile "$(client_ca_directory)/ca.crt" "$(pin_certificate edge2 "$(pin_lines | awk '$1 == "edge2" { print $2 }')")" >/dev/null 2>&1 || echo edge2-refused
+      # Run again: nothing more changes.
+      before="$(cat "$(pins_file)")"
+      rotate_client_ca >/dev/null
+      [[ "$(cat "$(pins_file)")" == "$before" ]] && cmp -s "$(client_ca_directory)/ca.crt" "$etc_directory/rotate/trust/client/ca.crt" && echo again-unchanged`);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "The listener for proxies on other machines is closed, every certificate its client CA issued is revoked, and a new client CA takes its place.",
+    );
+    expect(result.output).toContain(
+      [
+        "gate=closed",
+        "states=edge1=revoked edge2=revoked verify=revoked",
+        "keys-here=0",
+        "staged-ca",
+        "old-archived",
+        "source-ca-current",
+        "source-pins=0",
+        "edge2-refused",
+        "again-unchanged",
+      ].join("\n"),
+    );
+  });
+
+  it("is refused when the listener still accepts after it is closed, and the CA is not replaced", async () => {
+    const result = await withInstaller(`${base(RECORDED)}
+      mkdir -p "$state_directory/logs"
+      remote_listening() { echo listening; }; without_lock() { :; }
+      ensure_directory 700 root:root "$(client_ca_directory)"
+      sh "$scripts_directory/client-certificate.sh" ca "$(client_ca_directory)" main
+      cp "$(client_ca_directory)/ca.crt" "$WORK/old-ca.crt"
+      mkdir -p "$etc_directory/rotate/trust/client"
+      sh "$scripts_directory/client-certificate.sh" ca "$etc_directory/rotate/trust/client" main
+      printf 'started=2026-12-14T17:00:00Z\\nstaged=sha256:x\\n' >"$state_directory/rotate"
+      (rotate_client_ca) || echo "refused $?"
+      cmp -s "$(client_ca_directory)/ca.crt" "$WORK/old-ca.crt" && echo old-ca-kept`);
+    expect(result.output).toContain("the gate is not enforced. The rotation is committed");
+    expect(result.output).toContain("refused 1\nold-ca-kept");
+  });
+});

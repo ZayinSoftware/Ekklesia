@@ -140,7 +140,15 @@ describe("Core identity runtime construction boundary", () => {
       "rateLimit",
       "secret",
       "trustedOrigins",
+      // ADR 0121: a reset link is stored only as a hash.
+      "verification",
     ]);
+    expect(options.verification).toEqual({
+      storeIdentifier: {
+        default: "plain",
+        overrides: { "reset-password:": { hash: expect.any(Function) } },
+      },
+    });
     expect(options.emailAndPassword).toEqual({
       autoSignIn: false,
       disableSignUp: true,

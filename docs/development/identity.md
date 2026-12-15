@@ -1014,12 +1014,15 @@ exactly the same authority as no password at all, and `/api/v1/principal` still 
 | concern | owner |
 | --- | --- |
 | token minting, expiry, consumption, password hashing, session revocation | Better Auth |
+| the stored form of a reset token: its hash, given to Better Auth's own option ([ADR 0121](../architecture/decisions/0121-password-reset-tokens-stored-as-hashes.md)) | `core/src/identity/reset-token.ts` |
 | recipient, subject, plaintext and HTML bodies, link construction | `core/src/identity/notifications.ts` |
 | SMTP host, port, TLS, credentials, sender identity | the mail provider ([ADR 0037](../architecture/decisions/0037-host-provided-outbound-email.md)) |
 | the browser screens a person actually sees | the shell (`surfaces/shell`) |
 
-Ekklesia implements no token table, no token hashing, and no expiry clock. A structural test asserts
-that none appears.
+Ekklesia implements no token table and no expiry clock, and hashes one kind of token in one place:
+ADR 0121's reset-token hash, which Better Auth applies through its own `verification.storeIdentifier`
+option. Better Auth still makes, finds, consumes and deletes the token. A structural test asserts that
+nothing else appears, and that every Better Auth instance in Core takes those options.
 
 **What the messages call the church (ADR 0102 §9, ADR 0046).** Neither message names the product.
 With no church name set, they say "Verify your email address" and "Reset your password", and their
@@ -1034,7 +1037,7 @@ would make longer than the mail validator allows.
 
 | | verification | password reset |
 | --- | --- | --- |
-| representation | signed JWT (not stored) | random value stored in `ekklesia_core_verification` |
+| representation | signed JWT (not stored) | random value, stored in `ekklesia_core_verification` only as `reset-password-sha256:` and its SHA-256 (ADR 0121) |
 | lifetime | 1 hour | 1 hour |
 | single-use | **no** — valid until it expires | **yes** — consumed on use |
 | replay | idempotent no-op, mints no session | refused with `INVALID_TOKEN` |

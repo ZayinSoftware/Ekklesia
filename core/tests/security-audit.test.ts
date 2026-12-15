@@ -72,10 +72,29 @@ const migrations = async () =>
   )) +
   // Migration 0023 replaces 0021's grant and 0022's permission-record capture functions (task 18c,
   // ADR 0096).
-  (await readFile(path.join(coreRoot, "drizzle", "0023_relationship_grants.sql"), "utf8"));
-/** Triggers a later migration dropped: created once, and expected no more. */
-const dropped = (sql: string) =>
-  new Set([...sql.matchAll(/DROP TRIGGER "([a-z_]+)"/gu)].map((match) => match[1] as string));
+  (await readFile(path.join(coreRoot, "drizzle", "0023_relationship_grants.sql"), "utf8")) +
+  // Migration 0027 creates the reset-row capture trigger again, recognizing both stored forms
+  // (ADR 0121).
+  (await readFile(path.join(coreRoot, "drizzle", "0027_password_reset_stored_hashed.sql"), "utf8"));
+/**
+ * Triggers a later migration dropped and did not create again: created once, and expected no more.
+ * One dropped and then created again is expected, as its newest definition.
+ */
+const dropped = (sql: string) => {
+  const lastAt = (pattern: RegExp) => {
+    const at = new Map<string, number>();
+    for (const match of sql.matchAll(pattern)) {
+      at.set(match[1] as string, match.index);
+    }
+    return at;
+  };
+  const created = lastAt(/CREATE (?:CONSTRAINT )?TRIGGER "([a-z_]+)"/gu);
+  return new Set(
+    [...lastAt(/DROP TRIGGER "([a-z_]+)"/gu)]
+      .filter(([name, at]) => (created.get(name) ?? -1) < at)
+      .map(([name]) => name),
+  );
+};
 
 function storedRecord(
   overrides: Partial<StoredSecurityAuditRecord> = {},
@@ -737,8 +756,13 @@ describe("the migration agrees with the code", () => {
       // The migration writes the condition; the release holds PostgreSQL's rendering of it.
       expect(match[8] === undefined, trigger.name).toBe(trigger.when === null);
     }
+    // Read from pg_get_triggerdef on a migrated PostgreSQL 18 database: both stored forms of a reset
+    // row (ADR 0121).
     expect(EXPECTED_SECURITY_AUDIT_TRIGGERS.find((t) => t.when !== null)?.when).toBe(
-      "(new.identifier ~~ 'reset-password:%'::text)",
+      "((new.identifier ~~ 'reset-password:%'::text) OR (new.identifier ~~ 'reset-password-sha256:%'::text))",
+    );
+    expect(created.get("ekklesia_core_verification_audit_capture")?.[8]).toBe(
+      "NEW.identifier LIKE 'reset-password:%' OR NEW.identifier LIKE 'reset-password-sha256:%'",
     );
   });
 

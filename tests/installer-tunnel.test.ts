@@ -565,8 +565,9 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
     expect(install.indexOf("tunnel_preflight")).toBeLessThan(
       install.indexOf('for step in "${STEPS[@]}"'),
     );
+    // A compromise recovery's takeover publishes nothing without its new backups (S12-5b) first.
     expect(install).toMatch(
-      /publish\)\n\s+if \(\(owner_pending\)\); then\n\s+skip_step "\$step" "not yet: nothing is published before the initial owner exists"\n\s+elif \[\[ -n "\$tunnel_closed" \]\]; then/u,
+      /publish\)\n\s+refuse_compromise_unwhole "Nothing is published"\n\s+if \(\(owner_pending\)\); then\n\s+skip_step "\$step" "not yet: nothing is published before the initial owner exists"\n\s+elif \[\[ -n "\$tunnel_closed" \]\]; then/u,
     );
     // The clearance is written in one place, called only by publish and tunnel-provision.
     const callers = [...code.matchAll(/^\s+write_clearance$/gmu)];

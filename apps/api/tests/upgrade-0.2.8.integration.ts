@@ -160,6 +160,8 @@ let firstApply: Awaited<ReturnType<typeof migrate>>;
 let secondApply: Awaited<ReturnType<typeof migrate>>;
 let api: RunningApi;
 let origin: string;
+/** A reset link 0.2.8 sent that nobody had used when the upgrade ran (ADR 0121 §5). */
+const pendingResetToken = randomBytes(12).toString("hex");
 
 beforeAll(async () => {
   loaded = await loadUpgradeFixture(release);
@@ -169,8 +171,19 @@ beforeAll(async () => {
   adminUrl = harnessDatabaseUrl(databaseName);
   emptyModules = await mkdtemp(path.join(tmpdir(), "ekklesia-upgrade-modules-"));
 
-  // 1. Restore what 0.2.8 wrote, and record it (harness authority).
+  // 1. Restore what 0.2.8 wrote, and record it (harness authority). One reset link is pending, as
+  //    0.2.8 stored one: `reset-password:<token>`, naming the Account (ADR 0121 §5).
   await restoreUpgradeFixture(adminUrl, loaded);
+  await rows(
+    adminUrl,
+    `insert into ekklesia_core_verification (id, identifier, value, expires_at, created_at, updated_at)
+     values ($1, $2, $3, now() + interval '1 hour', now(), now())`,
+    [
+      randomBytes(16).toString("hex"),
+      `reset-password:${pendingResetToken}`,
+      fixture.accounts.expired?.userId,
+    ],
+  );
   before = await schemaSnapshot(adminUrl);
   digestsBefore = await tableDigests(adminUrl, before);
   historyBefore = await migrationHistory(adminUrl);
@@ -641,5 +654,31 @@ describe("people and displays keep working through the API", () => {
         [fixture.navigationGroup.id],
       ),
     ).toEqual([{ label: "Worship", module_id: "signage" }]);
+  });
+});
+
+// Last in the file: it changes one Account's password, which the tests above sign in with.
+describe("a reset link pending at the upgrade", () => {
+  it("still resets its Account's password, once: the upgrade left its row as 0.2.8 stored it (ADR 0121 §5)", async () => {
+    const account = fixture.accounts.expired;
+    if (!account) throw new Error("No fixture account for the pending reset.");
+    // Unchanged by the upgrade (the digests above say so too), and still stored as 0.2.8 stored it.
+    expect(
+      await rows(url, "select identifier from ekklesia_core_verification where value = $1", [
+        account.userId,
+      ]),
+    ).toEqual([{ identifier: `reset-password:${pendingResetToken}` }]);
+
+    const reset = async (newPassword: string) =>
+      await fetch(`${origin}/api/auth/reset-password`, {
+        body: JSON.stringify({ newPassword, token: pendingResetToken }),
+        headers: { "content-type": "application/json", origin: dashboardOrigin },
+        method: "POST",
+      });
+    const newPassword = "a passphrase chosen after the upgrade";
+    expect((await reset(newPassword)).status).toBe(200);
+    expect((await reset("another passphrase chosen after the upgrade")).status).toBe(400);
+    expect((await signIn(account.email, account.password)).status).toBe(401);
+    expect((await signIn(account.email, newPassword)).status).toBe(200);
   });
 });

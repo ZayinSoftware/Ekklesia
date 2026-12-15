@@ -422,6 +422,7 @@ secret.
 | `RESTORE_SHARE` | A restore only: the SMB 3 share the backups are on ([Planning a restore](#planning-a-restore)). In place, the instance's own, which it may repeat but never change | asked; in place, the recorded one |
 | `RESTORE_SHARE_CREDENTIALS` | A restore only: the path of a file holding an account on that share, in `BACKUP_SHARE_CREDENTIALS`'s form, root's alone: the storage's read-only account where it has one | asked; in place, the instance's own copy |
 | `RESTORE_COMPUTER` | A restore only: the name the backups were made under (the backed-up installation's `BACKUP_COMPUTER`). In place, the instance's own | asked; in place, the recorded one |
+| `RECOVERY_OWNER_EMAIL` | Taking a compromise recovery over only: the address the platform owner signs in with now, whose password is set at the terminal ([Recovering from a compromise](#recovering-from-a-compromise)). It may differ from `OWNER_EMAIL`, which stays the bootstrap's record. Never kept | asked at the terminal, Enter for `OWNER_EMAIL` |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -1530,23 +1531,37 @@ It replaces:
   on the share's server first, then put `BACKUP_SHARE_CREDENTIALS=<file>` (a file like the one the
   install took) in an answers file of its own, which may also name `INSTANCE`, `ETC_ROOT` and
   `STATE_ROOT` and nothing else. The share is mounted again with it. The same password as before is
-  refused.
+  refused;
+- **the certificate authorities, and every certificate they issued** (ADR 0112 §8, "Compromise"):
+  - **the installation CA**, with `ca-rotate`'s mechanism and none of its overlap: the new CA is
+    trusted beside the old everywhere the installation controls, every server certificate is issued
+    again from it and verified against it alone, then the old CA leaves every bundle and is archived,
+    root-only, in `tls/archive/`. All in one run, with no confirmation between. A `ca-rotate` under
+    way is set aside and archived the same way, since the CA it was bringing in was on this host too;
+  - with backups, **the backup service's own CA** and its server's certificate;
+  - with a listener for proxies on other machines, **its client CA**: the listener is closed, every
+    proxy's certificate is revoked (and any key made here deleted), and the old CA is archived in
+    `routing/client-ca.archive/`. The listener stays closed until a proxy is paired again with
+    `proxy-client issue`, from a request made on that machine; it then opens as it does today, the
+    address check still holding.
 
 What else the env files hold stays as it is: settings, the mail relay's password, module secrets.
 
 - **It checks first, and changes nothing if anything is wrong:** the install finished (Doctor passed),
-  the instance is not fenced or being restored, its services are running and healthy, and its
-  credentials have the shape this installer writes.
+  the instance is not fenced or being restored, its services are running and healthy, its
+  credentials have the shape this installer writes, and its certificates are whole with no renewal
+  waiting to be verified (`maintenance certificates` says what to do otherwise).
 - **It stages the new set first,** in `<ETC_ROOT>/<instance>/rotate`, root's alone, and commits it in a
   journal, `<STATE_ROOT>/<instance>/rotate`. Until then nothing in service has changed. From then on,
   `install`, `configure`, `backup`, `maintenance`, `tunnel-provision`, `ca-rotate`, `proxy-client`
   (all but `list`) and `upgrade` refuse the instance until the rotation ends. `fence` and `discard`
   don't.
 - **Then, in order,** it stops api and audit, writes the new files, provisions the roles, starts
-  PostgreSQL and object storage again, then api and audit, starts the backup service again with its
-  new passwords (mounting the share again first when you gave its new password), and runs Doctor.
-  The services are down for a minute or two. It holds the anchors' lock, so no anchors copy runs
-  meanwhile.
+  PostgreSQL and object storage again, then api and audit, rotates the installation CA (restarting
+  each service as its certificate is issued again) and replaces the client CA, starts the backup
+  service again with its new CA, certificate and passwords (mounting the share again first when you
+  gave its new password), and runs Doctor. The services are down or restarting for a few minutes. It
+  holds the anchors' lock, so no anchors copy runs meanwhile.
 - **The share is mounted again only through this installation's own mount unit,** as it wrote it, and
   only over its own share: that is checked before the new password is staged, and again before every
   restart. The rotation ends only when both repositories open with the new passwords **and** are the
@@ -1566,7 +1581,12 @@ Email**, or `EKKLESIA_SMTP_PASSWORD`), module secrets, the tunnel's token (in Cl
 `tunnel-provision`), and a DNS provider's token. Nor the recovery keys R, R′ and K, or each
 repository's unattended key: every key of a restic repository opens its one master key, so a new key
 keeps out nothing that a copied old key opens with the repository's data. Only new repositories do
-that, after a compromise. Nor the internal certificate authorities: those come with a later slice.
+that, after a compromise.
+
+**Then give the new installation CA to whatever outside the installation trusts it,** at once: until
+it has it, it cannot verify the installation. The run lists each: your proxy (`PROXY=existing` reads
+the copy in the routes directory, and `PROXY=other` the routing endpoint's; reload it), and each proxy
+on another machine, which also needs pairing again.
 
 #### Recovering from a compromise
 
@@ -1623,11 +1643,41 @@ What it does, beyond a takeover's steps:
   reset. The backup from before *T* held every password's hash too, so none of them is kept.
 - **The storage-encryption attestations** come back voided as a recovery's (`void-recovery`).
 
-It ends verified and isolated, and `status` shows it as a compromise recovery. **Taking it over is the
-next slice:** it has the owner set a new password at the terminal, and makes new backup repositories
-under a new `BACKUP_COMPUTER`, with new recovery keys. Until then `install` refuses the instance and it
-stays isolated. The old repositories stay on the share, untouched, treated
-as readable by the attacker.
+It ends verified and isolated, and `status` shows it as a compromise recovery. Change what the
+restore listed as held elsewhere, then take it over **at a terminal**, with the installation's own
+answers, `BACKUP_SHARE` naming the backup share (never `later`), and a `BACKUP_COMPUTER` that is not
+the old host's:
+
+```sh
+sudo deploy/ekklesia-install install --answers ekklesia.env
+```
+
+What the takeover does, beyond an ordinary takeover's:
+
+- **New backup repositories, never the old ones.** An ordinary takeover continues in the run's
+  repositories; this one makes new data, anchors and keys repositories under the new
+  `BACKUP_COMPUTER`, with new unattended keys and new recovery keys R, R′ and K, and has you write
+  down both records, as a first install does. The same `BACKUP_COMPUTER` as the run's is refused
+  before anything is changed: the old host could open those repositories and add to them. They stay
+  on the share, untouched, treated as readable by the attacker. Keep them, and their records, for as
+  long as you might need the history from before *T*. The new signing key goes into the new keys
+  repository.
+- **The owner sets a new password here, at the terminal,** before anything is published
+  (`reset-owner-password.js --reason compromise`, ADR 0117): the restore replaced every password with
+  one nobody knows, and mail, which a reset link needs, may not work until the relay's password is
+  changed. The installer asks for the address the owner signs in with now (Enter for `OWNER_EMAIL`,
+  the bootstrap's, which the owner may have changed in the Dashboard since), or takes it from
+  `RECOVERY_OWNER_EMAIL`; the command resets it only if it is a platform owner's. The installer never
+  reads the password; the command reads it from the terminal and records the reset in the audit
+  history. Without a terminal the takeover stops before anything is changed. Everyone else sets a new
+  password through password reset once the installation serves.
+- **Nothing is published, and the takeover is not recorded, until all of it is made:** the owner's
+  new password, the new repositories and the recovery records, each verified as its own step
+  verifies it. Until then every install run needs a terminal, and stops before publishing if one of
+  them is missing; it continues where it stopped.
+- **The record keeps what the recovery was:** `status` names the suspect key, the new computer, and
+  that the old computer's repositories stay. The restore's record keeps `compromised-from` and
+  `suspect` after the takeover.
 
 #### Internal certificates
 
