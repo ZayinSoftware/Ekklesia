@@ -445,8 +445,8 @@ network_refusal caddy-certificates "CERTIFICATES is required" PROXY=caddy PRIVAT
 network_refusal caddy-private "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses" \
   PROXY=caddy CERTIFICATES=http-01
 network_refusal caddy-dns "DNS_PROVIDER is required" PROXY=caddy CERTIFICATES=dns-01
-network_refusal caddy-private-ca "CERTIFICATES=private-ca comes with a later part of the installer (ADR 0112, slice S3b-4)" \
-  PROXY=caddy CERTIFICATES=private-ca
+network_refusal caddy-private-ca "CERTIFICATES=private-ca is for private installations alone (PRIVATE=yes, ADR 0112 §3a)" \
+  PROXY=caddy CERTIFICATES=private-ca PRIVATE=no "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
 network_refusal caddy-elsewhere "CERTIFICATES is only for PROXY=caddy" PROXY=existing CERTIFICATES=http-01
 network_refusal caddy-address-elsewhere "LISTEN_ADDRESS is only for PROXY=caddy" PROXY=existing LISTEN_ADDRESS=192.0.2.10
 network_refusal tunnel-kind "TUNNEL is required" PROXY=tunnel PRIVATE=no
