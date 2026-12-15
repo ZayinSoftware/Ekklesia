@@ -3829,11 +3829,67 @@ managed_published() {
   grep -qx 'ingress: open' <<<"$1" && grep -qx "published: ${count} of ${count} host names" <<<"$1"
 }
 
+# managed_publication <status lines>: what they record of this generation's publication, one word:
+# `published` (its ingress open and every host name's record made), `none` (its ingress closed and no
+# record made or begun) or `partial` (anything between: an opening interrupted, or a record made, or one
+# whose creation's outcome is not known yet). A missing completion record of the publish step proves
+# none of these: only the ledger is read.
+managed_publication() {
+  local line
+  if managed_published "$1"; then
+    echo published
+    return 0
+  fi
+  if [[ "$1" != "tunnel: not provisioned" ]]; then
+    grep -qx 'ingress: closed' <<<"$1" || {
+      echo partial
+      return 0
+    }
+    while IFS= read -r line; do
+      [[ "$line" != "record "* || "$line" == *": not published" ]] || {
+        echo partial
+        return 0
+      }
+    done <<<"$1"
+  fi
+  echo none
+}
+
+# managed_remaining <status lines>: every host name whose record is not published (not made, or its
+# creation's outcome not known yet), on one line.
+managed_remaining() {
+  sed -n '/: published$/!s/^record \([^:]*\): .*$/\1/p' <<<"$1" | paste -sd ' ' -
+}
+
+# say_managed_publication <indent>: what the tunnel's ledger records of this generation's publication,
+# never assumed, and not re-read at Cloudflare: nothing public yet, published, partly published (its
+# lines), or unknown when the ledger cannot be read.
+say_managed_publication() {
+  local indent="$1" managed_status
+  if ! managed_status="$(cloudflare_status)"; then
+    say "${indent}What is published at Cloudflare is unknown: the tunnel's ledger ($(cloudflare_ledger)) could not be read"
+    say "${indent}(${managed_status:-the reader did not run})."
+    return 0
+  fi
+  case "$(managed_publication "$managed_status")" in
+  none) say "${indent}Nothing is public: the tunnel's routes at Cloudflare hold the catch-all rule alone until publish." ;;
+  published)
+    say "${indent}Published at Cloudflare by an earlier run, as the tunnel's ledger records ($(tail -n 1 <<<"$managed_status"));"
+    say "${indent}its publish step reads it back there when the administrative token is given."
+    ;;
+  partial)
+    say "${indent}Partly published at Cloudflare, by a run that did not finish. The tunnel's ledger records:"
+    sed "s/^/${indent}  /" <<<"$managed_status"
+    say "${indent}A run with the administrative token finishes the publication at its publish step."
+    ;;
+  esac
+}
+
 # managed_status_lines: cloudflare_status's lines, or the run stops: a ledger that cannot be read
 # publishes nothing, and nothing is changed at Cloudflare.
 managed_status_lines() {
   managed_status="$(cloudflare_status)" ||
-    die "the tunnel's Cloudflare ledger ($(cloudflare_ledger)) could not be read (${managed_status:-the reader did not run}). Nothing is published, and nothing was changed at Cloudflare."
+    die "the tunnel's Cloudflare ledger ($(cloudflare_ledger)) could not be read (${managed_status:-the reader did not run}), so what is published at Cloudflare is unknown. This run publishes nothing, and nothing was changed at Cloudflare."
 }
 
 # managed_connector_wait: the connector's id, from its own readiness (tunnel-check.mjs connector), once it
@@ -3880,8 +3936,7 @@ wait_for_managed_publication() {
   managed_status_lines
   say "    The tunnel's ledger records, for generation $(journal_get generation) (not re-read at Cloudflare):"
   sed 's/^/      /' <<<"$managed_status"
-  # Every host name whose record is not published: not made, or its creation's outcome not known yet.
-  remaining="$(sed -n '/: published$/!s/^record \([^:]*\): .*$/\1/p' <<<"$managed_status" | paste -sd ' ' -)"
+  remaining="$(managed_remaining "$managed_status")"
   wait_for_admin_token "is provisioned but not published at Cloudflare: ${remaining:-every host name} still to publish"
 }
 
@@ -4610,7 +4665,7 @@ act_tunnel() {
       write_clearance
       open_tunnel_path
     fi
-    say "    Nothing is public: the tunnel's routes at Cloudflare hold the catch-all rule alone until publish."
+    say_managed_publication "    "
   fi
 }
 
@@ -4863,10 +4918,11 @@ report_public_dns() {
 # publish. Cloudflare's own view (the connections endpoint, the routes, the records) is read only by a
 # run with the administrative token: a run without it says so (ADR 0109 §6, "Runs without the token").
 report_managed_readiness() {
-  local output waited=0 published=0 managed_status=""
-  if managed_status="$(cloudflare_status)" && managed_published "$managed_status"; then
-    published=1
+  local output waited=0 published=0 managed_status="" publication=unknown
+  if managed_status="$(cloudflare_status)"; then
+    publication="$(managed_publication "$managed_status")"
   fi
+  [[ "$publication" != published ]] || published=1
   if output="$(tunnel_ingress_check "$(tunnel_network)" "$(gate_address)")"; then
     say "Local readiness: verified through the exposure gate, where the tunnel's connector reaches the installation."
   else
@@ -4887,11 +4943,20 @@ report_managed_readiness() {
   else
     say "Connector: ${output#ok }; from the connector itself. Cloudflare's own list of the tunnel's connectors is read when it is published."
   fi
-  if ((published)); then
-    report_public_dns
-  else
-    say "Public DNS and TLS: not checked: nothing is published yet. The tunnel's routes at Cloudflare hold the catch-all rule alone."
-  fi
+  # 3. From the ledger, never assumed: a missing publish record does not prove the routes closed.
+  case "$publication" in
+  published) report_public_dns ;;
+  none) say "Public DNS and TLS: not checked: nothing is published yet. The tunnel's routes at Cloudflare hold the catch-all rule alone." ;;
+  partial)
+    say "Public DNS and TLS: not checked: the tunnel is only partly published at Cloudflare. Its ledger records (not re-read there):"
+    sed 's/^/  /' <<<"$managed_status"
+    say "  Still to publish: $(managed_remaining "$managed_status"); a run with the administrative token finishes it."
+    ;;
+  *)
+    say "Public DNS and TLS: not checked: what is published at Cloudflare is unknown. The tunnel's ledger"
+    say "($(cloudflare_ledger)) could not be read (${managed_status:-the reader did not run})."
+    ;;
+  esac
   say "Independent external accessibility: unverified."
   if ((published && !cloudflare_published_now)); then
     say "At Cloudflare: not re-read: this run had no administrative token. The tunnel's ledger records it published"
@@ -5044,17 +5109,37 @@ tunnel_status_words() {
     printf '%s, generation %s: closed (%s); ekklesia-install tunnel-provision reopens it' "$(journal_get kind)" \
       "$(journal_get generation)" "$(journal_get exposure)"
   elif clearance_valid && [[ "$(journal_get kind)" == managed ]]; then
-    printf 'managed, generation %s: connected since %s, ' "$(journal_get generation)" "$(journal_get cleared-at)"
-    if [[ -n "$(step_recorded_inputs publish 2>/dev/null || true)" ]]; then
-      printf 'published at Cloudflare by an install run (not re-read here)'
-    else
-      printf 'its routes at Cloudflare closed until publish'
-    fi
+    printf 'managed, generation %s: connected since %s; ' "$(journal_get generation)" "$(journal_get cleared-at)"
+    managed_status_words
   elif clearance_valid; then
     printf '%s, generation %s: published (cleared %s)' "$(journal_get kind)" "$(journal_get generation)" "$(journal_get cleared-at)"
   else
     printf '%s, generation %s: closed until publish' "$(journal_get kind)" "$(journal_get generation)"
   fi
+}
+
+# managed_status_words: for status, what the tunnel's ledger records of this generation's publication,
+# with the installation's recorded host names, account and zone. Read only, and never at Cloudflare; a
+# missing completion record of the publish step proves nothing either way (ADR 0109 §6, §11).
+managed_status_words() {
+  local managed_status
+  answers[ORIGINS]="$(recorded_network origins)"
+  recorded_hostname_answers
+  answers[CLOUDFLARE_ACCOUNT_ID]="$(recorded_network cloudflare-account)"
+  answers[CLOUDFLARE_ZONE_ID]="$(recorded_network cloudflare-zone)"
+  if ! managed_status="$(cloudflare_status)"; then
+    printf "what is published at Cloudflare is UNKNOWN: the tunnel's ledger could not be read (%s)" \
+      "$(tail -n 1 <<<"${managed_status:-the reader did not run}")"
+    return 0
+  fi
+  case "$(managed_publication "$managed_status")" in
+  published) printf "published at Cloudflare, as the tunnel's ledger records (%s; not re-read there)" \
+    "$(tail -n 1 <<<"$managed_status")" ;;
+  none) printf "nothing published: the tunnel's ledger records its routes at Cloudflare holding the catch-all rule alone until publish" ;;
+  partial) printf "PARTLY published at Cloudflare, as the tunnel's ledger records (%s published, %s; not re-read there); still to publish: %s. An install run with the administrative token finishes it" \
+    "$(sed -n 's/^published: //p' <<<"$managed_status")" "$(grep '^ingress: ' <<<"$managed_status" || true)" \
+    "$(managed_remaining "$managed_status")" ;;
+  esac
 }
 
 # stored_token_is <descriptor>: the stored token is the file's content.
