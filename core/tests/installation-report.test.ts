@@ -100,8 +100,8 @@ describe("the installation report's format", () => {
   });
 
   it("reads every section side by side, in the order the installer writes them", () => {
-    // deploy/ekklesia-install's report_content: storage encryption, backups, certificates, and the
-    // remote proxy's last. Each section's own rules are proved beside its Doctor check.
+    // deploy/ekklesia-install's report_content: storage encryption, backups, certificates, the managed
+    // proxy's, and the remote proxy's last. Each section's own rules are proved beside its Doctor check.
     const certificates = {
       inspectedAt: DETECTED_AT,
       authority: {
@@ -132,10 +132,17 @@ describe("the installation report's format", () => {
       checkedAt: DETECTED_AT,
       verifiedAt: null,
     };
+    const managedProxy = {
+      inspectedAt: DETECTED_AT,
+      phase: "published",
+      clientAddresses: "unverified",
+      sites: [{ state: "valid", notBefore: DETECTED_AT, notAfter: "2027-03-04T03:00:00Z" }],
+    };
     const reading = parseInstallationReport({
       ...report(),
       backups: { destination: "not-configured" },
       certificates,
+      managedProxy,
       remoteProxy,
     });
     expect(reading.kind).toBe("read");
@@ -146,9 +153,11 @@ describe("the installation report's format", () => {
       "backups",
       "remoteProxy",
       "certificates",
+      "managedProxy",
     ]);
     expect(read.backups).toEqual({ destination: "not-configured" });
     expect(read.certificates).toEqual(certificates);
+    expect(read.managedProxy).toEqual(managedProxy);
     expect(read.remoteProxy).toEqual(remoteProxy);
   });
 

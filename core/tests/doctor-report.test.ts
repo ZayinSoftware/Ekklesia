@@ -176,6 +176,10 @@ Proxy on another machine
   ○ Proxy on another machine not recorded
     No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE).
 
+Managed proxy
+  ○ Managed proxy not recorded
+    No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE).
+
 Security
   ✓ Encryption not activated
     Encryption is activated in a later release. Until then this installation stores no encrypted data, and workflows that need it are unavailable.
@@ -193,6 +197,8 @@ Backups
 Certificates
   ○ Internal certificates not recorded
     No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE). The installer records its certificates there; a manual deployment manages its own.
+  ○ Public certificates not recorded
+    No installation report is configured (EKKLESIA_INSTALLATION_REPORT_FILE).
 
 Security audit
   ○ Security audit skipped
