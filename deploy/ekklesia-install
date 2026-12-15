@@ -5941,12 +5941,18 @@ dns_provider_module() {
 }
 
 # dns_build_tree: the build directory's tree in the commit installed: what the image is built from,
-# and so its name.
+# and so its name. Nothing, and a failure, when the commit holds no such directory. (In <rev>:<path>
+# everything after the colon is the path, so a ^{tree} there would name another path: the object's type
+# is asked for instead.)
 dns_build_tree_cached=""
 dns_build_tree() {
+  local object
   if [[ -z "$dns_build_tree_cached" ]]; then
-    dns_build_tree_cached="$(without_lock git -c safe.directory="$checkout" -C "$checkout" rev-parse --verify --quiet \
-      "${source_revision}:${DNS_BUILD_DIRECTORY}^{tree}" 2>/dev/null)" || return 1
+    object="$(without_lock git -c safe.directory="$checkout" -C "$checkout" rev-parse --verify --quiet \
+      "${source_revision}:${DNS_BUILD_DIRECTORY}" 2>/dev/null)" || return 1
+    [[ "$(without_lock git -c safe.directory="$checkout" -C "$checkout" cat-file -t "$object" 2>/dev/null)" == tree ]] ||
+      return 1
+    dns_build_tree_cached="$object"
   fi
   printf '%s' "$dns_build_tree_cached"
 }
