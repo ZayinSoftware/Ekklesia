@@ -5750,11 +5750,14 @@ release_check() {
 }
 
 # field_of <lines> <name>: one `name=value` line's value.
-field_of() { printf '%s\n' "$1" | KEY="$2" awk -F= '$1 == ENVIRON["KEY"] { print substr($0, length($1) + 2); exit }'; }
+# A reader that stops at its first match reads a here-string, never a pipe from printf: bash writes a
+# pipe one line at a time, so the line after the match could meet a closed pipe, and SIGPIPE, under
+# pipefail, would end the installer with status 141 and no word (#238).
+field_of() { KEY="$2" awk -F= '$1 == ENVIRON["KEY"] { print substr($0, length($1) + 2); exit }' <<<"$1"; }
 
 # verified_digest <lines> <file>: the SHA-256 the release check verified <file> at, or nothing.
 verified_digest() {
-  printf '%s\n' "$1" | FILE="$2" awk '$1 == "asset=" ENVIRON["FILE"] && $2 ~ /^[0-9a-f]{64}$/ { print $2; exit }'
+  FILE="$2" awk '$1 == "asset=" ENVIRON["FILE"] && $2 ~ /^[0-9a-f]{64}$/ { print $2; exit }' <<<"$1"
 }
 
 # release_refs <repository URL> <tag> <CA file or empty>: `<tag commit> <branch commit>` as GitHub's
@@ -6054,7 +6057,7 @@ builder_state() {
   fi
   environment="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(builder_container)")" ||
     die "Docker could not inspect the builder."
-  mark="$(printf '%s\n' "$environment" | awk -F= '$1 == "EKKLESIA_INSTALL_BUILDER" { print substr($0, length($1) + 2); exit }')"
+  mark="$(awk -F= '$1 == "EKKLESIA_INSTALL_BUILDER" { print substr($0, length($1) + 2); exit }' <<<"$environment")"
   if [[ -z "$mark" ]]; then
     echo foreign
   elif [[ "$mark" == "$etc_root" ]]; then

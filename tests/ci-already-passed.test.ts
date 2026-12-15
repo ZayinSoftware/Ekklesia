@@ -27,6 +27,8 @@ import { repositoryRoot } from "./release-test-support.ts";
 
 const GUARD = "needs.queue-reuse.outputs.reuse != 'true'";
 const REUSED = "needs.queue-reuse.outputs.reuse == 'true'";
+/** The required checks that only judge their parts, which run after the decision themselves. */
+const AGGREGATES = ["installer", "storage-encryption"];
 
 interface Step {
   id?: string;
@@ -108,7 +110,7 @@ describe("the workflow takes the verdict only from the decision", () => {
   it("runs every other job after it, whatever its result, unless the run was cancelled", async () => {
     const jobs = await workflow();
     for (const [id, job] of Object.entries(jobs)) {
-      if (id === QUEUE_REUSE_JOB || id === "installer") continue;
+      if (id === QUEUE_REUSE_JOB || AGGREGATES.includes(id)) continue;
       expect(needsOf(job), id).toContain(QUEUE_REUSE_JOB);
       // `!cancelled()`, so a failed decision runs everything rather than skipping a required check.
       expect(job.if, id).toMatch(
@@ -120,12 +122,16 @@ describe("the workflow takes the verdict only from the decision", () => {
     expect(jobs.installer?.if).toBe("always()");
     expect(needsOf(jobs.installer as Job)).toEqual(["installer-part"]);
     expect(needsOf(jobs["installer-part"] as Job)).toEqual([QUEUE_REUSE_JOB]);
+    // `storage-encryption` likewise, through the storage suites' parts.
+    expect(jobs["storage-encryption"]?.if).toBe("always()");
+    expect(needsOf(jobs["storage-encryption"] as Job)).toEqual(["storage-part"]);
+    expect(needsOf(jobs["storage-part"] as Job)).toEqual([QUEUE_REUSE_JOB]);
   });
 
   it("runs every step of every other job unless the decision said `true`, and then only says so", async () => {
     const jobs = await workflow();
     for (const [id, job] of Object.entries(jobs)) {
-      if (id === QUEUE_REUSE_JOB || id === "installer") continue;
+      if (id === QUEUE_REUSE_JOB || AGGREGATES.includes(id)) continue;
       const [first, ...rest] = job.steps;
       expect(first?.if, id).toBe(REUSED);
       expect(first?.uses, id).toBeUndefined();

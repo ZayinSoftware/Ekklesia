@@ -39,7 +39,7 @@ describe("packages in CI come from Ubuntu's own archive (#204)", () => {
   });
 
   it("names Ubuntu's source alone, and stops if the runner has none", async () => {
-    const step = (await jobs())["storage-encryption"]?.steps.find(
+    const step = (await jobs())["storage-part"]?.steps.find(
       (candidate) => candidate.name === "Install the tools that build the test storage",
     );
     const run = step?.run ?? "";

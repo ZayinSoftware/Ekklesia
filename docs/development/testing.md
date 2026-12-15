@@ -2096,8 +2096,9 @@ These need Docker and build images locally; nothing is pushed or published.
   names, until it ends: the newer release runs with its migration applied, Doctor passes, and the
   upgrade leaves nothing behind. It runs as root and changes the machine's systemd units, mounts and
   Docker, so it runs only on a disposable machine.
-- `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-encryption`, a required check:
-  `CI / storage-encryption (pull_request)` in `main`'s branch protection) proves the
+- `sudo bash scripts/test-storage-encryption-host.sh` (CI `storage-part (proof)`, judged with the
+  backup share's suite by `storage-encryption`, a required check: `CI / storage-encryption
+  (pull_request)` in `main`'s branch protection) proves the
   storage-encryption check, `deploy/scripts/storage-encryption.sh` (ADR 0102 §16, slice S10), on a
   real kernel. It runs as root and changes the machine's mounts and swap, so it runs only on a
   disposable machine. It compares the check's view of the machine with `lsblk` and
@@ -2108,6 +2109,13 @@ These need Docker and build images locally; nothing is pushed or published.
   identity survives a move to another loop device and changes with a new filesystem. The fixture
   tests in `tests/storage-encryption.test.ts` (part of `pnpm verify`) cover what one machine can't
   build: virtual machines, containers, every disk bus, RAID, ZFS, and missing identifiers.
+- `sudo bash scripts/test-backup-share-host.sh` (CI `storage-part`, also judged by
+  `storage-encryption`) proves the backup share, the backups, anchors, restores, takeover and the
+  recoveries after it on a real host, against disposable SMB 3 servers; its header lists every
+  section. It runs as root, so only on a disposable machine. CI runs it as two parts at once:
+  `EKKLESIA_BACKUP_SHARE_PART=proof` runs sections 1 to 14, with the proof restore;
+  `EKKLESIA_BACKUP_SHARE_PART=takeover` runs sections 1 to 12 again, then the takeover and every
+  section after it. Unset, it runs every section in one run (`tests/ci-storage-parts.test.ts`).
 
 ## The upgrade path
 
