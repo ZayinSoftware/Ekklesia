@@ -37,6 +37,7 @@ export type ErrorKind =
   | "unavailable"
   | "trust"
   | "shape"
+  | "paging"
   | "bounds";
 
 export declare class CloudflareError extends Error {
