@@ -211,6 +211,31 @@ describe("restore: the run's configuration (step 1)", () => {
     expect(await installation.exists("new/state/restored/mail/mail.json")).toBe(false);
   });
 
+  it("voids the old storage's verifications as a recovery's in a compromise recovery (#101)", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    const result = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        "restore_compromised_from=2026-12-10T08:30:00Z",
+        "act_restore_configuration && verify_restore_configuration && echo CONFIGURATION-VERIFIED",
+      ].join("\n"),
+      {
+        answers: {
+          ...HOST_ANSWERS,
+          OWNER_EMAIL: "owner@example.org",
+          PASSWORD_BREACH_CHECK: "off",
+        },
+      },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("CONFIGURATION-VERIFIED");
+    const verifications =
+      (await installation.read("new/etc/restored/storage-encryption.verifications")) ?? "";
+    expect(verifications.split("\t").slice(0, 3)).toEqual(["data", "void-recovery", INSTALLATION]);
+  });
+
   it("stops before any credential when the run's trust is not whole, and never makes it again", async () => {
     const installation = await Installation.create();
     await staged(installation, { damagedTrust: true });
