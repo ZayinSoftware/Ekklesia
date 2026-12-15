@@ -249,9 +249,10 @@ describe("provisioning (ADR 0109 §6 steps 1-4): the primary tunnel, closed, and
     const w = await world();
     const listing = `/accounts/${ACCOUNT}/cfd_tunnel`;
     w.fake.inject("lose-response", { method: "POST" });
-    // The lookup's listing claims more tunnels than it holds: it is not established that exactly one
-    // eligible tunnel exists (ADR 0109 §7), so the run stops, choosing nothing.
-    w.fake.inject({ paging: { info: { total_count: 2 } } }, { method: "GET", path: listing });
+    // The lookup's listing states a larger page size than was asked for, so a short page there could
+    // end it early: it is not established that exactly one eligible tunnel exists (ADR 0109 §7),
+    // and the run stops, choosing nothing.
+    w.fake.inject({ paging: { info: { per_page: 1000 } } }, { method: "GET", path: listing });
     const stop = await stopped(w.run());
     expect(stop.kind).toBe("paging");
     expect(stop.message).toContain("not a complete, consistent listing");
