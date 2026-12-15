@@ -14,7 +14,9 @@ import type {
  * says when that was. Every install run, `ekklesia-install status` and the hourly maintenance task write
  * it.
  *
- * `certificates.public`, each site's publicly trusted certificate, by its place in `PUBLIC_HOSTNAMES`:
+ * `certificates.public`, each site's publicly trusted certificate, by its place in `PUBLIC_HOSTNAMES`
+ * (with `CERTIFICATES=private-ca`, ADR 0112 §3a, the site certificate from the installation's own site
+ * CA, the same certificate for every place, its chain judged against that CA alone):
  *
  * - **`pass`**: every certificate valid.
  * - **`warning`**: less than a third of a certificate's lifetime left (the routing service renews it);
@@ -234,7 +236,7 @@ export function managedProxyCheck(reading: InstallationReportReading): ManagedPr
       `As the installer last read it, at ${managed.inspectedAt}. ${RECORDED_ONLY}`,
       managed.phase === "published"
         ? "Published: the sites are open on LISTEN_ADDRESS, TCP ports 80 and 443."
-        : "Closed until `publish`: nothing answers on 443, and port 80 answers only certificate challenges (with DNS-01, nothing).",
+        : "Closed until `publish`: nothing answers on 443, and port 80 answers only certificate challenges (with DNS-01 or private-ca, nothing).",
       "Client addresses unverified: audit attribution reduced. The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2). The attended check against this listener comes with a later part of the installer.",
     ]),
     id: MANAGED_PROXY_CHECK_ID,

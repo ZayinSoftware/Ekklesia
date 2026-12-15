@@ -295,10 +295,10 @@ describe("what PROXY=caddy may be given (ADR 0112 §1, §2), refused before anyt
       "DNS_PROVIDER is required",
     ],
     [
-      "private-ca, which comes later",
+      "private-ca on a public path (S3b-4)",
       "answers[CERTIFICATES]=private-ca; answers[LISTEN_ADDRESS]=192.168.1.10",
-      "yes",
-      "CERTIFICATES=private-ca comes with a later part of the installer (ADR 0112, slice S3b-4)",
+      "no",
+      "CERTIFICATES=private-ca is for private installations alone (PRIVATE=yes, ADR 0112 §3a)",
     ],
     [
       "a loopback address",
