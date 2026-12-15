@@ -1,15 +1,20 @@
 # Releases and the public package train
 
 > **Publishing is not enabled on GitHub yet.** The first step of every job that starts a Release
-> Ekklesia run refuses it, dry runs included. This page describes the GitHub-native release process
-> ([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)) as
-> far as it is built: the release tool speaks GitHub's release API and npm's staged publishing, with
+> Ekklesia run refuses it, unless it is a **dry run**: a dry run holds no secret, writes nothing,
+> and never reaches `publish`, and ADR 0108 §16 wants a green one on `main` before publishing is
+> enabled. An **Abandon** run is refused whatever its inputs. This page describes the GitHub-native
+> release process
+> ([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
+> the release tool speaks GitHub's release API and npm's staged publishing, with
 > the release App's token, the `release` environment, the pinned npm, the read-only `verify` job, and
 > the `authorize` job that signs each release's authorization, once per version, with a copy kept
 > beyond Write's reach ([One authorization per version](#one-authorization-per-version)). The
-> maintainer enables publishing only once the remaining security work is complete. The
-> authorization's verifier is built ([below](#verifying-a-release-authorization)); the installer
-> requires it from a later change.
+> installer requires that authorization before it runs any release code
+> ([Verifying a release authorization](#verifying-a-release-authorization), #7). The maintainer
+> enables publishing in a reviewed pull request, once the settings in
+> [Configuration the release relies on](#configuration-the-release-relies-on) are in place and a dry
+> run on `main` is green.
 > Versions continue from the releases
 > made on Gitea, recorded in `.github/earlier-releases.txt`, which the release tool reads; the first
 > release is 0.2.11, and the 0.3.0 gates are unchanged.
@@ -40,8 +45,8 @@ editing of nine package versions, and no tag to make by hand
    ticked before 1.0.
 4. To rehearse first, tick **Dry run**. It checks everything and builds and proves the packages, and
    changes nothing: no branch, tag, release, package, or commit.
-5. Leave **Release even if these modules cannot run on it** empty
-   ([First-party modules](#first-party-modules)), and **Abandon** unticked.
+5. Leave **Abandon** unticked. Nothing overrides the first-party module check
+   ([First-party modules](#first-party-modules)).
 6. Run it. Once the release is recorded and its packages are staged, the run waits for you: inspect
    the nine staged packages ([Inspecting staged packages](#inspecting-staged-packages)), then approve
    them on npmjs.com, signed in with two-factor authentication. The run then
@@ -735,7 +740,8 @@ and it too happens before anything reaches npm.
 
 ### Configuration the release relies on
 
-The maintainer makes these settings when publishing is enabled, not before (ADR 0108 §20):
+The maintainer makes these settings just before publishing is enabled, and none earlier than the
+step that needs it (ADR 0108 §16, §19 requirement 10). A dry run needs none of them:
 
 - **Rulesets on `main`:** no deletion, no force push, a pull request with one approval, and the
   required CI checks, each bound to GitHub Actions (integration 15368).

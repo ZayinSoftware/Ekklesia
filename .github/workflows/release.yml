@@ -4,7 +4,9 @@ name: Release Ekklesia
 # staged publishing (ADR 0108), with the release App's token, the `release` environment, the pinned
 # npm, the read-only verify job and the signed release authorization (§1, §2, §4, §6, §8, §19, §20).
 # The maintainer enables publishing only once the security infrastructure is complete. Until then
-# the first step of every job that starts a run refuses it, dry runs included.
+# the first step of every job that starts a run refuses it, unless it is a dry run: a dry run holds
+# no secret, writes nothing and never reaches `publish`, and ADR 0108 §16 wants a green one on main
+# before publishing is enabled. `abandon` refuses every run.
 
 # One manually started workflow makes a whole release (ADR 0070, ADR 0082, ADR 0108,
 # docs/development/releases.md): it checks the version against the release tags, the releases made
@@ -166,10 +168,18 @@ jobs:
       release_manifest_sha256: ${{ steps.seal.outputs.release_manifest_sha256 }}
       prerelease: ${{ steps.seal.outputs.prerelease }}
     steps:
+      # Only a dry run passes, and only when the input is exactly what GitHub writes for a ticked box:
+      # anything else is refused, so a real run can never slip through. The plan step reads the same
+      # input, and a dry run's plan hands `publish` nothing to run (its mode is `dry-run`).
       - name: Publishing is not enabled on GitHub yet
+        env:
+          RELEASE_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          echo "::error::publishing is not enabled on GitHub yet (see the note at the top of release.yml)"
-          exit 1
+          if [ "$RELEASE_DRY_RUN" != "true" ]; then
+            echo "::error::publishing is not enabled on GitHub yet (see the note at the top of release.yml): only a dry run may run."
+            exit 1
+          fi
+          echo "A dry run: it checks and builds everything, and changes nothing."
 
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

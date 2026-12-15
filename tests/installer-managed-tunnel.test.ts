@@ -1356,10 +1356,25 @@ describe("removal, reprovisioning and discard (ADR 0109 §8; Joey's C2-1)", () =
       [base, 'cp "$WORK/nothing" "$WORK/inventory"', discard].join("\n"),
     );
     expect(removed.output).toBe("state removed\n");
+    // Never provisioned: no journal, no ledger.
     const none = await withInstaller(
-      [base, 'rm "$etc_directory/tunnel/cloudflare/ledger"', discard].join("\n"),
+      [
+        base,
+        'rm "$etc_directory/tunnel/cloudflare/ledger" "$etc_directory/tunnel/journal"',
+        discard,
+      ].join("\n"),
     );
     expect(none.output).toBe("state \n");
+    // The journal here and the ledger missing: lost state, never taken as nothing made.
+    const lost = await withInstaller(
+      [base, 'rm "$etc_directory/tunnel/cloudflare/ledger"', discard].join("\n"),
+    );
+    expect(lost.code).toBe(1);
+    expect(lost.output).not.toMatch(/^state /mu);
+    expect(lost.output).toMatch(
+      /tunnel journal \(\S+\/tunnel\/journal\) is here, but its Cloudflare ledger \(\S+\/tunnel\/cloudflare\/ledger\) is missing, so what was made at Cloudflare cannot be known/u,
+    );
+    expect(lost.output).toContain("Nothing was removed.");
     const wrong = await withInstaller(
       [base, "answers[LEAVE_CLOUDFLARE_RESOURCES]=main", discard].join("\n"),
     );
