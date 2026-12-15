@@ -866,8 +866,10 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       'node core/dist/cli/create-initial-owner.js --email "${answers[OWNER_EMAIL]}"',
     );
     const reset = lines.slice((readers[1]?.index ?? 0) - 3, readers[1]?.index).join("\n");
+    // The address the owner signs in with now, given or typed before the command starts
+    // (compromise_owner_address), not necessarily the bootstrap's OWNER_EMAIL.
     expect(reset).toContain(
-      'node core/dist/cli/reset-owner-password.js --email "${answers[OWNER_EMAIL]}" --reason compromise',
+      'node core/dist/cli/reset-owner-password.js --email "$owner" --reason compromise',
     );
     expect(reset).not.toMatch(/--password|PASSWORD=/u);
     const handOver = code.slice(code.indexOf('exec <&"$operator_input" {operator_input}<&-'));

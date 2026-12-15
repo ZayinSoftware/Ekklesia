@@ -420,6 +420,7 @@ secret.
 | `RESTORE_SHARE` | A restore only: the SMB 3 share the backups are on ([Planning a restore](#planning-a-restore)). In place, the instance's own, which it may repeat but never change | asked; in place, the recorded one |
 | `RESTORE_SHARE_CREDENTIALS` | A restore only: the path of a file holding an account on that share, in `BACKUP_SHARE_CREDENTIALS`'s form, root's alone: the storage's read-only account where it has one | asked; in place, the instance's own copy |
 | `RESTORE_COMPUTER` | A restore only: the name the backups were made under (the backed-up installation's `BACKUP_COMPUTER`). In place, the instance's own | asked; in place, the recorded one |
+| `RECOVERY_OWNER_EMAIL` | Taking a compromise recovery over only: the address the platform owner signs in with now, whose password is set at the terminal ([Recovering from a compromise](#recovering-from-a-compromise)). It may differ from `OWNER_EMAIL`, which stays the bootstrap's record. Never kept | asked at the terminal, Enter for `OWNER_EMAIL` |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -1584,10 +1585,12 @@ What the takeover does, beyond an ordinary takeover's:
 - **The owner sets a new password here, at the terminal,** before anything is published
   (`reset-owner-password.js --reason compromise`, ADR 0117): the restore replaced every password with
   one nobody knows, and mail, which a reset link needs, may not work until the relay's password is
-  changed. The owner is the one the installation was bootstrapped with, at `OWNER_EMAIL`. The
-  installer never reads the password; the command reads it from the terminal and records the reset in
-  the audit history. Without a terminal the takeover stops before anything is changed. Everyone else
-  sets a new password through password reset once the installation serves.
+  changed. The installer asks for the address the owner signs in with now (Enter for `OWNER_EMAIL`,
+  the bootstrap's, which the owner may have changed in the Dashboard since), or takes it from
+  `RECOVERY_OWNER_EMAIL`; the command resets it only if it is a platform owner's. The installer never
+  reads the password; the command reads it from the terminal and records the reset in the audit
+  history. Without a terminal the takeover stops before anything is changed. Everyone else sets a new
+  password through password reset once the installation serves.
 - **Nothing is published, and the takeover is not recorded, until all of it is made:** the owner's
   new password, the new repositories and the recovery records, each verified as its own step
   verifies it. Until then every install run needs a terminal, and stops before publishing if one of

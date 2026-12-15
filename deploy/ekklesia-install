@@ -322,7 +322,7 @@ answer_known() {
   INSTANCE | HOSTNAME | STORAGE_HOSTNAME | ETC_ROOT | STATE_ROOT | CONFIRM_MIGRATIONS) return 0 ;;
   COMPOSITION | RELEASE | PRERELEASE | RELEASE_REPOSITORY | RELEASE_CA_FILE) return 0 ;;
   BUILDER | BUILD_CPUS | BUILD_MEMORY) return 0 ;;
-  OWNER_EMAIL | PASSWORD_BREACH_CHECK | MODULE_CA_FILE) return 0 ;;
+  OWNER_EMAIL | RECOVERY_OWNER_EMAIL | PASSWORD_BREACH_CHECK | MODULE_CA_FILE) return 0 ;;
   PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER") return 0 ;;
@@ -414,9 +414,9 @@ valid_answer() {
       return 1
     }
     ;;
-  OWNER_EMAIL)
+  OWNER_EMAIL | RECOVERY_OWNER_EMAIL)
     ((${#value} <= 254)) && [[ "$value" =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || {
-      echo "OWNER_EMAIL must be an email address, such as owner@example.org."
+      echo "${key} must be an email address, such as owner@example.org."
       return 1
     }
     ;;
@@ -15697,24 +15697,43 @@ act_owner() {
 # So its takeover has the owner set a new one here, at the terminal, by reset-owner-password.js
 # (--reason compromise), after Doctor and before anything is published, while nobody can reach the
 # API from outside. The password goes from the operator's terminal straight to that command, which reads
-# it from a terminal alone; the installer never reads it. The owner is the one the installation was
-# bootstrapped with, by that address (OWNER_EMAIL). Every other Account resets its password by mail.
+# it from a terminal alone; the installer never reads it. Every other Account resets its password by mail.
 compromise_owner_file() { printf '%s/restore-owner' "$state_directory"; }
 compromise_owner_due() { compromise_takeover && [[ ! -f "$(compromise_owner_file)" ]]; }
 
+# compromise_owner_address: the address the owner signs in with now, in lower case. OWNER_EMAIL is the
+# bootstrap's, kept as its record and never changed, while the owner's Account email may have changed in
+# the Dashboard since. So the operator gives it, as RECOVERY_OWNER_EMAIL or typed at the terminal (Enter
+# for OWNER_EMAIL); reset-owner-password.js resets it only if it is an unrevoked platform owner's
+# (ADR 0117 §2), and refuses any other before a password is asked for.
+compromise_owner_address() {
+  local value reason
+  if [[ -n "${answers[RECOVERY_OWNER_EMAIL]+set}" ]]; then
+    value="${answers[RECOVERY_OWNER_EMAIL]}"
+  else
+    value="$(recovery_ask "The address the platform owner signs in with now (Enter for ${answers[OWNER_EMAIL]}, the one this installation was bootstrapped with): ")"
+    [[ -n "$value" ]] || value="${answers[OWNER_EMAIL]}"
+  fi
+  reason="$(valid_answer RECOVERY_OWNER_EMAIL "$value")" || die "${reason} Nothing was changed."
+  printf '%s' "${value,,}"
+}
+
 compromise_owner_reset() {
-  local status=0
-  say "    A compromise recovery: the owner (${answers[OWNER_EMAIL]}) sets a new password here, at the terminal, before anything is published. Every other Account resets its own by mail once the installation serves."
+  local status=0 owner
+  say "    A compromise recovery: the platform owner sets a new password here, at the terminal, before anything is published. Every other Account resets its own by mail once the installation serves."
   breach_check_notice
   recovery_attended ||
     die "the owner's new password is set at a terminal, which reset-owner-password.js reads it from alone: run the installer again at a terminal. Nothing is published until it is set."
+  exec {recovery_terminal}>>"$recovery_terminal_path"
+  owner="$(compromise_owner_address)" || exit 1
+  exec {recovery_terminal}>&-
   command docker compose "${compose_args[@]}" run --rm --no-deps migrate \
-    node core/dist/cli/reset-owner-password.js --email "${answers[OWNER_EMAIL]}" --reason compromise \
+    node core/dist/cli/reset-owner-password.js --email "$owner" --reason compromise \
     --operator "ekklesia-install takeover of run $(recorded_restore run)" \
     <&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?
   ((status == 0)) ||
-    die "the owner's new password was not set (above). Run the installer again at a terminal; nothing is published until it is set."
-  printf 'owner=%s\nat=%s\n' "${answers[OWNER_EMAIL]}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
+    die "the owner's new password was not set (above). Run the installer again at a terminal, with the address the owner signs in with now (RECOVERY_OWNER_EMAIL, or typed when asked); nothing is published until it is set."
+  printf 'owner=%s\nat=%s\n' "$owner" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
     write_file "$(compromise_owner_file)" 600 root:root
 }
 
@@ -16894,9 +16913,10 @@ saved_answers_file() { printf '%s/answers' "$etc_directory"; }
 installed_with_file() { printf '%s/installed-with' "$etc_directory"; }
 
 # Answers that hold for one run, never kept: a confirmation, a consent to a prerelease, the release
-# (the composition records it, and an upgrade names its own target), a restore's, and the credential
-# files a first run reads once (the share account's, the tunnel's token).
-readonly ONE_RUN_ANSWERS=" CONFIRM_MIGRATIONS PRERELEASE RELEASE RESTORE_SHARE RESTORE_SHARE_CREDENTIALS RESTORE_COMPUTER BACKUP_SHARE_CREDENTIALS ${TUNNEL_TOKEN_ANSWER} "
+# (the composition records it, and an upgrade names its own target), a restore's, a compromise
+# recovery's owner address, and the credential files a first run reads once (the share account's, the
+# tunnel's token).
+readonly ONE_RUN_ANSWERS=" CONFIRM_MIGRATIONS PRERELEASE RELEASE RESTORE_SHARE RESTORE_SHARE_CREDENTIALS RESTORE_COMPUTER RECOVERY_OWNER_EMAIL BACKUP_SHARE_CREDENTIALS ${TUNNEL_TOKEN_ANSWER} "
 
 # write_saved_answers: once an install run has gone through its steps, the answers it was given, beside
 # the instance's name and roots, without the one-run answers; and the installer that ran it.

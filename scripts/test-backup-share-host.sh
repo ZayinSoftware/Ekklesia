@@ -1973,8 +1973,9 @@ pass "a compromise recovery from the share's snapshot before T restores C's last
 # or no terminal, it stops before anything is changed. At a terminal, with a new BACKUP_COMPUTER, it leaves
 # isolation; makes new data, anchors and keys repositories under that name, with new R, R′ and K and
 # both records, typed back as section 6's operator types them, and backs D's signing key up there; and
-# has the owner set a new password. reset-owner-password.js reads it from a terminal alone, so the run
-# has a real one, script(1)'s: the password is typed only once its prompt is shown, and never echoed.
+# has the owner set a new password, by the address the owner signs in with now, typed when asked.
+# reset-owner-password.js reads the password from a terminal alone, so the run has a real one,
+# script(1)'s: each answer is typed only once its prompt is shown, and the password is never echoed.
 # C's repositories gain no key and lose nothing.
 output="$(bash "$installer" install --answers "$work/recovered.answers" 2>&1 </dev/null)" &&
   fail "install took D over with no backup share."
@@ -2020,16 +2021,20 @@ TAKEOVER
 rm -f "$work/recovered-keys" "$work/recovered-typescript"
 mkfifo -m 600 "$work/recovered-keys"
 : >"$work/recovered-terminal"
-# The operator: the owner's password once each prompt is on the screen, then the records' values.
+# The operator: the owner's address and password once each prompt is on the screen, then the records'
+# values. The records, and the question for the address, are on the terminal of their own.
 (
   exec 3>"$work/recovered-keys"
   shown() {
-    local waited=0
-    until [[ -f "$work/recovered-typescript" && "$(tr -d '\r' <"$work/recovered-typescript" | grep -cF -- "$1")" -ge 1 ]]; do
+    local waited=0 screen="$work/recovered-typescript"
+    [[ "$1" != --records ]] || { screen="$work/recovered-terminal" && shift; }
+    until [[ -f "$screen" && "$(tr -d '\r' <"$screen" | grep -cF -- "$1")" -ge 1 ]]; do
       ((waited++ < 1800)) || exit 1
       sleep 1
     done
   }
+  shown --records "The address the platform owner signs in with now (Enter for owner@example.org, the one this installation was bootstrapped with): "
+  printf '%s\r' "Owner@Example.org" >&3
   shown "Resetting the password of the platform owner owner@example.org."
   shown "Password: "
   printf '%s\r' "$owner_password" >&3
@@ -2053,7 +2058,7 @@ output="$(tr -d '\r' <"$work/recovered-typescript")"
 ((takeover_status == 0)) || fail "the install run did not take D over (${takeover_status}): ${output}"
 for expected in "Taking over: instance recovered, restored from run ${compromised_run} and verified isolated, leaves isolation and becomes the live installation." \
   "backup-repositories: NEW data and anchors repositories under church-server-2, with their unattended keys: never run ${compromised_run}'s, under church-server" \
-  "A compromise recovery: the owner (owner@example.org) sets a new password here, at the terminal, before anything is published." \
+  "A compromise recovery: the platform owner sets a new password here, at the terminal, before anything is published." \
   "Reset the password of owner@example.org." \
   "The recovery keys are in their repositories and the signing key is backed up." \
   "It is the live installation, recovered from a compromise from before ${compromised_from}. Its backups go to new repositories under church-server-2"; do
