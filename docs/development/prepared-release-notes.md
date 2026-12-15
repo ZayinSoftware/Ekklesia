@@ -16,6 +16,16 @@ stored form, and Doctor's audit integrity check expects that. Nothing to do.
 
 No API, permission, or module contract changes.
 
+## Verifying a release no longer ends without a word, now and then (#238)
+
+**For operators:** the installer could, rarely, stop just after `Verifying release <version> from
+https://github.com/ZayinSoftware/Ekklesia: …` with exit status 141 and no message. That could happen on a
+busy host, when installing, planning an upgrade, upgrading or checking a release with `verify-release`.
+Reading a field of the release check's result could race with the end of that reading. It no longer can.
+Such a run stopped before it acted on the verification, and running it again went on as usual.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Restoring an installation that was restored before, onto another host (#240)
 
 **For operators:** a restore of a backup taken by an installation that was itself restored before
