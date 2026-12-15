@@ -3793,6 +3793,98 @@ store_managed_token() {
   sync -- "$(cloudflare_staging)"
 }
 
+# --- Publishing a managed tunnel (ADR 0109 §6 step publish, §9, §11) -----------------------------------
+
+# cloudflare_published_now: 1 once this run's publish step has published at Cloudflare, every recorded
+# resource and the connections endpoint read back there (verify_publish, the readiness report).
+cloudflare_published_now=0
+# The installation's connector, by the id it reports itself (managed_connector_wait).
+managed_connector=""
+
+# cloudflare_status: what the tunnel's ledger records for this generation (cloudflare-tunnel.mjs status):
+# its tunnel, its ingress, and each host name's record, one line each. Read in a throwaway container of
+# the installation's image, with no network, no token and nothing on its standard input, the ledger's
+# directory mounted read-only: no remote call is made. Status 0 with the lines; anything else when the
+# ledger could not be read, its reason the last line.
+cloudflare_status() {
+  local module mounts=()
+  for module in "${CLOUDFLARE_SCRIPTS[@]}"; do
+    mounts+=(-v "${scripts_directory}/${module}:/client/${module}:ro")
+  done
+  # shellcheck disable=SC2046 # one argument per host name
+  docker run --rm --pull never --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --user 0:0 --label "${ID_LABEL}=${install_id}" \
+    --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" -v "$(cloudflare_directory):/cloudflare:ro" \
+    --entrypoint node "$image_tag" /client/cloudflare-tunnel.mjs status --installation "$install_id" \
+    --account "${answers[CLOUDFLARE_ACCOUNT_ID]}" --zone "${answers[CLOUDFLARE_ZONE_ID]}" \
+    --generation "$(journal_get generation)" --ledger /cloudflare/ledger -- $(installation_hostnames) \
+    </dev/null 2>/dev/null
+}
+
+# managed_published <status lines>: whether they record this generation published: its ingress open,
+# and every host name's record made.
+managed_published() {
+  local count
+  count="$(installation_hostnames | wc -l)"
+  grep -qx 'ingress: open' <<<"$1" && grep -qx "published: ${count} of ${count} host names" <<<"$1"
+}
+
+# managed_status_lines: cloudflare_status's lines, or the run stops: a ledger that cannot be read
+# publishes nothing, and nothing is changed at Cloudflare.
+managed_status_lines() {
+  managed_status="$(cloudflare_status)" ||
+    die "the tunnel's Cloudflare ledger ($(cloudflare_ledger)) could not be read (${managed_status:-the reader did not run}). Nothing is published, and nothing was changed at Cloudflare."
+}
+
+# managed_connector_wait: the connector's id, from its own readiness (tunnel-check.mjs connector), once it
+# has a connection to Cloudflare's edge; it is the one connector Cloudflare's connections endpoint must
+# list (ADR 0109 §9). Waited for, bounded; nothing is published without it.
+managed_connector_wait() {
+  local output waited=0
+  until output="$(tunnel_check "$(tunnel_network)" connector "$(connector_address)" "$TUNNEL_METRICS_PORT")" &&
+    [[ "$output" =~ ,\ connector\ ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$ ]]; do
+    ((waited < TUNNEL_CONNECTOR_WAIT_SECONDS)) ||
+      die "the tunnel's connector is not connected to Cloudflare, or did not say which connector it is (${output:-it could not be asked}). Nothing is published until Cloudflare lists it as the tunnel's one connector (ADR 0109 §9): check its log (docker logs ${project}-tunnel-1), then run the installer again with the token. Nothing was changed at Cloudflare."
+    without_lock sleep 2
+    waited=$((waited + 2))
+  done
+  managed_connector="${BASH_REMATCH[1]}"
+  say "    The connector is connected to Cloudflare's edge: ${output#ok }."
+}
+
+# publish_managed_tunnel <descriptor>: publication at Cloudflare, once the path is open here (the tunnel
+# step opened it) and the connector says which it is. cloudflare-tunnel.mjs publish revalidates the zone,
+# the primary tunnel and its configuration, checks that Cloudflare lists exactly that connector, opens
+# the ingress (one rule per host name, through the exposure gate, verified HTTPS), then makes the DNS
+# records, one host name at a time, each after the exposure checks; run again, it reads everything back.
+# The connector is never restarted: its routes change at Cloudflare, not here.
+publish_managed_tunnel() {
+  local fd="$1" status=0
+  managed_path_open ||
+    die "the tunnel's path is not open here: the installation does not answer through the exposure gate. Nothing is published, and nothing was changed at Cloudflare; run the installer again."
+  managed_connector_wait
+  say "    At Cloudflare, with the administrative token (account ${answers[CLOUDFLARE_ACCOUNT_ID]}, zone ${answers[CLOUDFLARE_ZONE_ID]}):"
+  cloudflare_client publish "$fd" --generation "$(journal_get generation)" --ledger /cloudflare/ledger \
+    --connector "$managed_connector" || status=$?
+  ((status == 0)) || cloudflare_failed "$status" "the tunnel's publication"
+  cloudflare_published_now=1
+  say "    Published: Cloudflare routes each host name to the tunnel, and the tunnel to the installation through"
+  say "    the exposure gate, over HTTPS verified against the installation CA."
+}
+
+# wait_for_managed_publication: a run without the administrative token, its tunnel not yet published, or
+# only partly: it says what the ledger records and which host names remain, and stops before any remote
+# change (ADR 0109 §6, "Runs without the token": exit status 4).
+wait_for_managed_publication() {
+  local managed_status remaining
+  managed_status_lines
+  say "    The tunnel's ledger records, for generation $(journal_get generation) (not re-read at Cloudflare):"
+  sed 's/^/      /' <<<"$managed_status"
+  # Every host name whose record is not published: not made, or its creation's outcome not known yet.
+  remaining="$(sed -n '/: published$/!s/^record \([^:]*\): .*$/\1/p' <<<"$managed_status" | paste -sd ' ' -)"
+  wait_for_admin_token "is provisioned but not published at Cloudflare: ${remaining:-every host name} still to publish"
+}
+
 # --- The journal, the clearance, the fence and the gate's configuration ------------------------------
 
 ensure_tunnel_directories() {
@@ -4551,10 +4643,14 @@ verify_tunnel() {
 # Last: after Doctor's required checks have passed (its step dies otherwise) and the initial owner was
 # created and verified (an install with the owner pending exits 3 before it). PROXY=tunnel only: the
 # clearance, then a bounded wait for the guard's token copy, the connector, and local readiness through
-# the gate. It never removes a fence. For every other path it changes nothing, and verifies.
+# the gate. A managed tunnel's path is open from its tunnel step: here its routes and DNS records are
+# made at Cloudflare, with the administrative token (publish_managed_tunnel). It never removes a fence.
+# For every other path it changes nothing, and verifies.
 
 publish_step_description() {
-  if [[ "${answers[PROXY]}" == tunnel ]]; then
+  if managed_tunnel; then
+    printf "your tunnel's routes and DNS records at Cloudflare, now that Doctor's required checks have passed and the initial owner exists"
+  elif [[ "${answers[PROXY]}" == tunnel ]]; then
     printf "opening your tunnel's path, now that Doctor's required checks have passed and the initial owner exists"
   elif remote_enabled; then
     printf "the listener for proxies on other machines: open only with the attended check recorded (ADR 0114 §3)"
@@ -4627,10 +4723,11 @@ act_publish() {
   ! fence_present ||
     die "the tunnel is fenced, so nothing is published. Reopen it with ekklesia-install tunnel-provision."
   if managed_tunnel; then
-    # Publication opens the routes at Cloudflare and makes the DNS records (ADR 0109 §6): S3c's next part.
-    [[ -n "${answers[$CLOUDFLARE_TOKEN_ANSWER]:-}" ]] ||
-      wait_for_admin_token "is provisioned but not published: none of its host names is public yet"
-    die "publishing a managed tunnel's host names at Cloudflare comes with a later part of the installer (ADR 0102 S3c, ADR 0109 §6). Nothing is public: the tunnel's routes at Cloudflare hold the catch-all rule alone."
+    # Publication opens the routes at Cloudflare and makes the DNS records (ADR 0109 §6). Its path here
+    # was opened at `tunnel`.
+    [[ -n "${answers[$CLOUDFLARE_TOKEN_ANSWER]:-}" ]] || wait_for_managed_publication
+    with_credential_file "${answers[$CLOUDFLARE_TOKEN_ANSWER]}" "$CLOUDFLARE_TOKEN_ANSWER" publish_managed_tunnel
+    return 0
   fi
   write_clearance
   open_tunnel_path
@@ -4645,9 +4742,17 @@ verify_publish() {
     return
   fi
   [[ "${answers[PROXY]}" == tunnel ]] || return 0
-  # A managed tunnel's path is open from its tunnel step; it is published only once its routes and DNS
-  # records are, which S3c's next part does. Until then this step is never verified for it.
-  ! managed_tunnel || return 1
+  # A managed tunnel's path is open from its tunnel step; it is published once its ledger records its
+  # ingress open and every host name's record made. A run given the administrative token reads every
+  # recorded resource and the connections endpoint back at this step (ADR 0109 §6), so the step is
+  # verified only once it has.
+  if managed_tunnel; then
+    local managed_status
+    managed_path_open && [[ -n "$(tunnel_service_ids tunnel 2>/dev/null)" ]] &&
+      managed_status="$(cloudflare_status)" && managed_published "$managed_status" &&
+      { [[ -z "${answers[$CLOUDFLARE_TOKEN_ANSWER]:-}" ]] || ((cloudflare_published_now)); }
+    return
+  fi
   clearance_valid && ! fence_present && [[ "$(journal_get exposure)" == cleared ]] &&
     [[ "$(token_copy_state)" == present ]] && [[ -n "$(tunnel_service_ids tunnel 2>/dev/null)" ]] &&
     tunnel_ingress_check "$(tunnel_network)" "$(gate_address)" >/dev/null
@@ -4732,6 +4837,18 @@ report_tunnel_readiness() {
     say "Connector: not connected to Cloudflare yet (${output:-it could not be asked}); check its log: docker logs ${project}-tunnel-1. Not checked at Cloudflare."
   fi
   # 3. Public DNS and TLS, through public resolvers queried directly, with public trust.
+  report_public_dns
+  # 4.
+  say "Independent external accessibility: unverified. The installer cannot see the installation from outside: check it"
+  say "from another network."
+  say_origin_settings
+}
+
+# report_public_dns: ADR 0109 §11's third line: each host name resolved through public resolvers queried
+# directly, so that split DNS cannot answer locally, then an HTTPS request to the address they give, with
+# public trust.
+report_public_dns() {
+  local output
   # shellcheck disable=SC2046 # one argument per host name
   if output="$(tunnel_check bridge public $(installation_hostnames))"; then
     say "Public DNS and TLS: verified, through public resolvers and with public trust:"
@@ -4739,17 +4856,17 @@ report_tunnel_readiness() {
     say "Public DNS and TLS: not verified (which is not a failure of the installation):"
   fi
   sed 's/^/  /' <<<"${output:-failed the check could not run}"
-  # 4.
-  say "Independent external accessibility: unverified. The installer cannot see the installation from outside: check it"
-  say "from another network."
-  say_origin_settings
 }
 
-# report_managed_readiness: ADR 0109 §11's four lines for a managed tunnel, which this part of the
-# installer provisions and never publishes: its connector connects at `tunnel`, with Cloudflare's routes
-# holding the catch-all rule alone.
+# report_managed_readiness: ADR 0109 §11's four lines for a managed tunnel, none inferred from another.
+# Its connector connects at `tunnel`, with Cloudflare's routes holding the catch-all rule alone until
+# publish. Cloudflare's own view (the connections endpoint, the routes, the records) is read only by a
+# run with the administrative token: a run without it says so (ADR 0109 §6, "Runs without the token").
 report_managed_readiness() {
-  local output waited=0
+  local output waited=0 published=0 managed_status=""
+  if managed_status="$(cloudflare_status)" && managed_published "$managed_status"; then
+    published=1
+  fi
   if output="$(tunnel_ingress_check "$(tunnel_network)" "$(gate_address)")"; then
     say "Local readiness: verified through the exposure gate, where the tunnel's connector reaches the installation."
   else
@@ -4761,13 +4878,25 @@ report_managed_readiness() {
     without_lock sleep 2
     waited=$((waited + 2))
   done
-  if [[ "$output" == ok* ]]; then
-    say "Connector: ${output#ok }; from the connector itself. Cloudflare's own list of the tunnel's connectors is read when it is published."
-  else
+  if [[ "$output" != ok* ]]; then
     say "Connector: not connected to Cloudflare yet (${output:-it could not be asked}); check its log: docker logs ${project}-tunnel-1."
+  elif ((cloudflare_published_now)); then
+    say "Connector: ${output#ok }; Cloudflare lists it as the tunnel's one connector (read back at publish, this run)."
+  elif ((published)); then
+    say "Connector: ${output#ok }; from the connector itself. Cloudflare's list of the tunnel's connectors was not re-read: this run had no administrative token."
+  else
+    say "Connector: ${output#ok }; from the connector itself. Cloudflare's own list of the tunnel's connectors is read when it is published."
   fi
-  say "Public DNS and TLS: not checked: nothing is published yet. The tunnel's routes at Cloudflare hold the catch-all rule alone."
+  if ((published)); then
+    report_public_dns
+  else
+    say "Public DNS and TLS: not checked: nothing is published yet. The tunnel's routes at Cloudflare hold the catch-all rule alone."
+  fi
   say "Independent external accessibility: unverified."
+  if ((published && !cloudflare_published_now)); then
+    say "At Cloudflare: not re-read: this run had no administrative token. The tunnel's ledger records it published"
+    say "($(tail -n 1 <<<"$managed_status")); a run with the token reads its routes, records and connectors back there."
+  fi
 }
 
 # --- tunnel-remove and tunnel-provision (ADR 0113 §3-§4): local, never at Cloudflare -------------------
@@ -4915,8 +5044,12 @@ tunnel_status_words() {
     printf '%s, generation %s: closed (%s); ekklesia-install tunnel-provision reopens it' "$(journal_get kind)" \
       "$(journal_get generation)" "$(journal_get exposure)"
   elif clearance_valid && [[ "$(journal_get kind)" == managed ]]; then
-    printf 'managed, generation %s: connected since %s, its routes at Cloudflare closed until publish' \
-      "$(journal_get generation)" "$(journal_get cleared-at)"
+    printf 'managed, generation %s: connected since %s, ' "$(journal_get generation)" "$(journal_get cleared-at)"
+    if [[ -n "$(step_recorded_inputs publish 2>/dev/null || true)" ]]; then
+      printf 'published at Cloudflare by an install run (not re-read here)'
+    else
+      printf 'its routes at Cloudflare closed until publish'
+    fi
   elif clearance_valid; then
     printf '%s, generation %s: published (cleared %s)' "$(journal_get kind)" "$(journal_get generation)" "$(journal_get cleared-at)"
   else

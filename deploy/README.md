@@ -455,7 +455,7 @@ secret.
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
-| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
+| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. With `TUNNEL=managed`, whose path opened at `tunnel`, the routes and DNS records at Cloudflare instead, with the administrative token. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel), [A tunnel the installer makes](#a-tunnel-the-installer-makes) |
 
 **Re-runs and interruptions.** Run it again after any failure or interruption:
 - A step already done is verified again. One whose inputs changed, such as a limit, is done again.
@@ -3705,10 +3705,10 @@ public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the insta
 Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
 the guard, the exposure gate, the clearance and the fence holds for it too.
 
-**This part of the installer provisions it:** the tunnel, with its routes closed, and its connector.
-Publishing its host names (the routes and the DNS records), and removing it at Cloudflare, come with
-later parts. Until then an install with the owner in place stops at `publish`, and `tunnel-remove`,
-`tunnel-provision` and `discard` refuse it, changing nothing.
+**This part of the installer provisions and publishes it:** the tunnel, with its routes closed, and
+its connector, at `tunnel`; its routes and DNS records at `publish`. Removing it at Cloudflare comes
+with a later part: until then `tunnel-remove`, `tunnel-provision` and `discard` refuse it, changing
+nothing.
 
 **Before the first install:**
 - `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID`, from the zone's overview page in Cloudflare's
@@ -3738,6 +3738,33 @@ later parts. Until then an install with the owner in place stops at `publish`, a
 Every later run with the token does this again: what was made is read back, and what is already as it
 should be is left alone. An attempt still unresolved is looked up again.
 
+**At `publish`,** the last step, once Doctor's required checks have passed and the initial owner
+exists, a run with the token:
+1. Asks the connector which it is: its own `/ready` gives its connector id once it has a connection to
+   Cloudflare's edge. Without one, nothing is published.
+2. Reads the zone again, then the tunnel and its routes, which must still be as the installation made
+   them.
+3. Reads Cloudflare's list of the tunnel's connectors, which must hold exactly that one. Another
+   connector there (a copy of the token run somewhere else) is an unexpected replica: nothing is
+   published while it is connected, and it is never disconnected automatically. Find where it runs,
+   or rotate the tunnel's token.
+4. Checks each host name: a record of any type already at that exact name stops publication, and is
+   never overwritten or adopted. A wildcard record that covers the name is reported, and never changed:
+   the name resolves through it until the installation's own record exists, and again once that is
+   removed.
+5. Opens the routes: one rule per host name, to `https://tunnel-gate:8443` with the host name as the
+   origin server name, verified against the installation's CA (No TLS Verify stays off), then the
+   catch-all.
+6. Makes one proxied CNAME per host name, to `<tunnel id>.cfargotunnel.com`, its comment naming the
+   installation, one at a time. Each is recorded before it is sent and read back after. A run that stops
+   part way has published some host names: it says "published: k of n host names", and the next run
+   with the token resumes.
+
+The connector is never restarted for this: the routes change at Cloudflare, not here. Other ways
+Cloudflare can route a host name (Workers routes, Load Balancing, Spectrum) are not readable with this
+token: check that none of them takes the installation's host names. Every later run with the token reads
+the routes, the records and the list of connectors back, and stops on drift.
+
 **The API client** runs, one phase at a time, in a short-lived container of the installation's own
 image, as root with every capability dropped and a read-only root, on Docker's default bridge and on
 no network of the installation's, with no Docker socket and nothing in its environment. It talks only
@@ -3752,9 +3779,15 @@ attempt and everything made at Cloudflare, with no token. Never edit or delete i
 damaged or not this installation's, or one missing once the tunnel was set up, stops every remote step
 before it changes anything.
 
-**Drift.** If the tunnel is deleted, renamed or switched to local configuration in the dashboard, or
-its routes are changed there, the next run with the token stops and says so. It never repairs,
-overwrites or replaces anything, and never uses a spare instead.
+**Drift.** If the tunnel is deleted, renamed or switched to local configuration in the dashboard, its
+routes are changed there, or one of its DNS records is changed or deleted, the next run with the token
+stops and says so. It never repairs, overwrites or replaces anything, and never uses a spare instead.
+
+**Readiness,** the four lines of an existing tunnel, with Cloudflare's view where a run has it: the
+**Connector** line says that Cloudflare lists it as the tunnel's one connector when this run published
+or read it back, and that Cloudflare was not re-read when the run had no token. **Public DNS and TLS**
+is checked once the tunnel is published. A published tunnel's run without the token ends by saying that
+the state at Cloudflare was not re-read.
 
 **Runs without the token** make no remote call:
 
@@ -3762,7 +3795,8 @@ overwrites or replaces anything, and never uses a spare instead.
 | --- | --- |
 | Not provisioned yet, or its provisioning interrupted | 4: waiting for the administrative token |
 | Provisioned, the initial owner pending | 3 |
-| Provisioned, the initial owner in place | 4 at `publish`: waiting for the administrative token |
+| Provisioned, the initial owner in place, not published or only partly | 4 at `publish`, naming the host names that remain: waiting for the administrative token |
+| Published | 0: the local parts checked, Cloudflare not re-read |
 | Closed (its fence present) | 0, as an existing tunnel's |
 | On a host that does not match its binding | 1 |
 

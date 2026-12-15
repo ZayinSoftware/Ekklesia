@@ -804,7 +804,10 @@ export async function publish(client, store, options, { say, ...hooks }) {
 
 /**
  * status: what the ledger records for this generation, with no token and no remote call: whether the
- * tunnel is made, whether its ingress is open, and which host names have their record.
+ * tunnel is made, whether its ingress is open, and which host names have their record. A record that
+ * was made (its id recorded) is published, whether or not a run read it back yet: it is public. One
+ * whose creation's outcome is not known (sent, its answer lost or its run killed) may be: it is said
+ * as such, never as absent, and counted as not published until a run with the token binds it.
  */
 export function ledgerStatus(ledger, { generation: number, hostnames }) {
   const generation = ledger?.generations.at(-1);
@@ -825,11 +828,15 @@ export function ledgerStatus(ledger, { generation: number, hostnames }) {
   }
   let published = 0;
   for (const hostname of hostnames) {
-    const record = generation.records.find(
-      (attempt) => attempt.hostname === hostname && attempt.state === "confirmed",
-    );
-    if (record) published += 1;
-    lines.push(`record ${hostname}: ${record ? "published" : "not published"}`);
+    const attempts = generation.records.filter((attempt) => attempt.hostname === hostname);
+    if (attempts.some((a) => a.state === "created" || a.state === "confirmed")) {
+      published += 1;
+      lines.push(`record ${hostname}: published`);
+    } else if (attempts.some((a) => a.state === "intended" || a.state === "unresolved")) {
+      lines.push(`record ${hostname}: its creation's outcome not known yet`);
+    } else {
+      lines.push(`record ${hostname}: not published`);
+    }
   }
   lines.push(`published: ${published} of ${hostnames.length} host names`);
   return lines;

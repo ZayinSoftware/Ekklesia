@@ -443,20 +443,24 @@ describe("runs without the administrative token (ADR 0109 §6): no remote call, 
     expect(result.output).not.toContain("unexpected client");
   });
 
-  it("stops at publish with status 4 without the token, and refuses publication with it until a later part", async () => {
-    const without = await run("fence_present() { return 1; }", "act_publish");
-    expect(without.code).toBe(4);
-    expect(without.output).toContain(
-      "Instance main's tunnel is provisioned but not published: none of its host names is public yet, which needs Cloudflare's administrative token.",
-    );
-    const withToken = await run(
-      'fence_present() { return 1; }; answers[CLOUDFLARE_API_TOKEN_FILE]="$WORK/admin"',
+  it("stops at publish with status 4 without the token, naming the host names that remain", async () => {
+    const result = await run(
+      [
+        "fence_present() { return 1; }",
+        "journal_get() { echo 1; }",
+        "installation_hostnames() { printf '%s\\n' ekklesia.example.org storage.example.org; }",
+        "cloudflare_status() { printf '%s\\n' 'tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned' 'ingress: closed' 'record ekklesia.example.org: not published' 'record storage.example.org: not published' 'published: 0 of 2 host names'; }",
+      ].join("\n"),
       "act_publish",
     );
-    expect(withToken.code).toBe(1);
-    expect(withToken.output).toContain(
-      "publishing a managed tunnel's host names at Cloudflare comes with a later part of the installer",
+    expect(result.code).toBe(4);
+    expect(result.output).toContain(
+      "The tunnel's ledger records, for generation 1 (not re-read at Cloudflare):\n      tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned\n      ingress: closed\n",
     );
+    expect(result.output).toContain(
+      "Instance main's tunnel is provisioned but not published at Cloudflare: ekklesia.example.org storage.example.org still to publish, which needs Cloudflare's administrative token.",
+    );
+    expect(result.output).not.toContain("unexpected client");
   });
 });
 
@@ -509,6 +513,234 @@ describe("runs with the administrative token (ADR 0109 §6): Cloudflare read bac
     expect(result.output).not.toContain("opened\n");
     expect(result.output).not.toContain("cleared\n");
     expect(result.output).toMatch(/verified\n$/u);
+  });
+});
+
+describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the token", () => {
+  const TUNNEL = "3f1c2a1b-0000-4000-8000-000000000001";
+  const CONNECTOR_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const ledgerLines = (...published: boolean[]) => {
+    const hosts = ["ekklesia.example.org", "storage.example.org"];
+    const count = published.filter(Boolean).length;
+    return [
+      `tunnel ${TUNNEL}: provisioned`,
+      count > 0 ? "ingress: open" : "ingress: closed",
+      ...hosts.map((h, i) => `record ${h}: ${published[i] ? "published" : "not published"}`),
+      `published: ${count} of 2 host names`,
+    ];
+  };
+  const statusStub = (lines: string[]) =>
+    `cloudflare_status() { printf '%s\\n' ${lines.map((l) => JSON.stringify(l)).join(" ")}; }`;
+  const base = [
+    setup,
+    "installation_hostnames() { printf '%s\\n' ekklesia.example.org storage.example.org; }",
+    'journal_get() { case "$1" in generation) echo 1 ;; exposure) echo cleared ;; cleared-at) echo 2026-12-15T16:00:00Z ;; *) echo managed ;; esac; }',
+    "without_lock() { :; }",
+    "fence_present() { return 1; }",
+  ].join("\n");
+
+  it("reads the ledger's status in a container with no network and no token, the ledger read-only", async () => {
+    const result = await withInstaller(
+      [
+        base,
+        'docker() { printf "%s\\n" "$@" >"$WORK/docker-arguments"; cat >"$WORK/docker-input"; echo "published: 0 of 2 host names"; }',
+        'cloudflare_status; echo "status $?"; echo ---; cat "$WORK/docker-arguments"; echo ---; cat "$WORK/docker-input"',
+      ].join("\n"),
+    );
+    const [said, argumentsText, input] = result.output.split("---\n");
+    expect(said).toBe("published: 0 of 2 host names\nstatus 0\n");
+    const argv = (argumentsText ?? "").trim().split("\n");
+    const pairs = (flag: string) => argv.flatMap((a, i) => (a === flag ? [argv[i + 1]] : []));
+    expect(argv.slice(0, 2)).toEqual(["run", "--rm"]);
+    expect(argv).not.toContain("--interactive");
+    expect(argv).toContain("--read-only");
+    expect(pairs("--network")).toEqual(["none"]);
+    expect(pairs("--cap-drop")).toEqual(["ALL"]);
+    expect(pairs("--security-opt")).toEqual(["no-new-privileges:true"]);
+    expect(pairs("-v").at(-1)).toMatch(/\/etc\/main\/tunnel\/cloudflare:\/cloudflare:ro$/u);
+    expect(argv).toContain("status");
+    expect(pairs("--generation")).toEqual(["1"]);
+    expect(pairs("--ledger")).toEqual(["/cloudflare/ledger"]);
+    expect(argv.slice(-3)).toEqual(["--", "ekklesia.example.org", "storage.example.org"]);
+    expect(argv.some((a) => /^(-e|--env|--env-file|--privileged|--cap-add)$/u.test(a))).toBe(false);
+    expect(input).toBe("");
+  });
+
+  it("names the host names that remain after a partial publication, and stops when the ledger is unreadable", async () => {
+    const partial = await withInstaller(
+      [base, statusStub(ledgerLines(true, false)), "act_publish"].join("\n"),
+    );
+    expect(partial.code).toBe(4);
+    expect(partial.output).toContain("      record ekklesia.example.org: published\n");
+    expect(partial.output).toContain("      published: 1 of 2 host names\n");
+    expect(partial.output).toContain(
+      "is provisioned but not published at Cloudflare: storage.example.org still to publish",
+    );
+    const damaged = await withInstaller(
+      [
+        base,
+        "cloudflare_status() { echo 'stopped (ledger): the ledger is not JSON'; return 1; }",
+        "act_publish",
+      ].join("\n"),
+    );
+    expect(damaged.code).toBe(1);
+    expect(damaged.output).toContain(
+      "could not be read (stopped (ledger): the ledger is not JSON). Nothing is published, and nothing was changed at Cloudflare.",
+    );
+  });
+
+  // With the token: the path open here, the connector's own readiness, and the client stubbed.
+  const withToken = [
+    base,
+    'answers[CLOUDFLARE_API_TOKEN_FILE]="$WORK/admin"',
+    "managed_path_open() { :; }",
+    `cloudflare_client() { echo "client $*"; cat "/proc/self/fd/$2" >"$WORK/client-input"; return "\${CLIENT_STATUS:-0}"; }`,
+  ].join("\n");
+
+  it("publishes with the connector's own id, the token on standard input, and never restarts the connector", async () => {
+    const result = await withInstaller(
+      [
+        withToken,
+        `tunnel_check() { echo "ok 4 connection(s) to Cloudflare's edge ready, connector ${CONNECTOR_ID}"; }`,
+        "restart_connector() { echo restarted; }",
+        "write_clearance() { echo cleared; }",
+        'act_publish; echo "status $? now ${cloudflare_published_now}"; cat "$WORK/client-input"',
+      ].join("\n"),
+    );
+    expect(result, result.output).toMatchObject({ code: 0 });
+    expect(result.output).toContain(
+      `The connector is connected to Cloudflare's edge: 4 connection(s) to Cloudflare's edge ready, connector ${CONNECTOR_ID}.`,
+    );
+    expect(result.output).toMatch(
+      new RegExp(
+        `client publish [0-9]+ --generation 1 --ledger /cloudflare/ledger --connector ${CONNECTOR_ID}\\n`,
+        "u",
+      ),
+    );
+    expect(result.output).toContain("Published: Cloudflare routes each host name to the tunnel");
+    expect(result.output).toContain(`status 0 now 1\n${ADMIN}\n`);
+    expect(result.output).not.toContain("restarted");
+    expect(result.output).not.toContain("cleared");
+  });
+
+  it.each([
+    [
+      "the path is not open here",
+      "managed_path_open() { return 1; }",
+      "the tunnel's path is not open here",
+    ],
+    [
+      "the connector has no connection",
+      'tunnel_check() { echo "failed no connection to Cloudflare\'s edge is ready"; return 1; }',
+      "the tunnel's connector is not connected to Cloudflare, or did not say which connector it is (failed no connection to Cloudflare's edge is ready)",
+    ],
+    [
+      "the connector gives no id",
+      'tunnel_check() { echo "ok 2 connection(s) to Cloudflare\'s edge ready"; }',
+      "did not say which connector it is (ok 2 connection(s) to Cloudflare's edge ready)",
+    ],
+  ])("publishes nothing when %s", async (_case, stub, message) => {
+    const result = await withInstaller([withToken, stub, "act_publish"].join("\n"));
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(message);
+    expect(result.output).toMatch(/nothing was changed at Cloudflare/iu);
+    expect(result.output).not.toContain("client publish");
+  });
+
+  it("ends the run when publication stops at Cloudflare, publishing nothing more", async () => {
+    const result = await withInstaller(
+      [
+        withToken,
+        `tunnel_check() { echo "ok 1 connection(s) to Cloudflare's edge ready, connector ${CONNECTOR_ID}"; }`,
+        "CLIENT_STATUS=1",
+        "act_publish",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the tunnel's publication stopped at Cloudflare (see above). Nothing more was changed there",
+    );
+    expect(result.output).not.toContain("Published:");
+  });
+
+  it("verifies publish by the ledger and the local path; with the token, only once this run has read Cloudflare back", async () => {
+    const result = await withInstaller(
+      [
+        base,
+        "managed_path_open() { :; }",
+        "tunnel_service_ids() { echo connector-id; }",
+        statusStub(ledgerLines(true, true)),
+        'verify_publish && echo "published, no token: verified"',
+        'answers[CLOUDFLARE_API_TOKEN_FILE]="$WORK/admin"',
+        'verify_publish || echo "with it, not read back: not verified"',
+        "cloudflare_published_now=1",
+        'verify_publish && echo "with it, read back: verified"',
+        'unset "answers[CLOUDFLARE_API_TOKEN_FILE]"; cloudflare_published_now=0',
+        statusStub(ledgerLines(true, false)),
+        'verify_publish || echo "partly published: not verified"',
+        statusStub(ledgerLines(true, true)),
+        "managed_path_open() { return 1; }",
+        'verify_publish || echo "path closed here: not verified"',
+        "managed_path_open() { :; }",
+        "cloudflare_status() { return 1; }",
+        'verify_publish || echo "ledger unreadable: not verified"',
+      ].join("\n"),
+    );
+    expect(result, result.output).toMatchObject({ code: 0 });
+    expect(result.output).toBe(
+      [
+        "published, no token: verified",
+        "with it, not read back: not verified",
+        "with it, read back: verified",
+        "partly published: not verified",
+        "path closed here: not verified",
+        "ledger unreadable: not verified",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("reports four lines, and says when Cloudflare was not re-read (ADR 0109 §11)", async () => {
+    const report = (prepare: string) =>
+      withInstaller(
+        [
+          base,
+          "tunnel_ingress_check() { echo 'ok ready'; }",
+          `tunnel_check() { if [[ "$2" == public ]]; then echo "failed $3 does not resolve"; return 1; fi; echo "ok 2 connection(s) to Cloudflare's edge ready, connector ${CONNECTOR_ID}"; }`,
+          prepare,
+          "report_managed_readiness",
+        ].join("\n"),
+      );
+    const unpublished = await report(statusStub(ledgerLines(false, false)));
+    expect(unpublished.output).toContain(
+      "Cloudflare's own list of the tunnel's connectors is read when it is published.",
+    );
+    expect(unpublished.output).toContain(
+      "Public DNS and TLS: not checked: nothing is published yet.",
+    );
+    expect(unpublished.output).not.toContain("At Cloudflare:");
+
+    const now = await report(`${statusStub(ledgerLines(true, true))}; cloudflare_published_now=1`);
+    expect(now.output).toContain(
+      "Cloudflare lists it as the tunnel's one connector (read back at publish, this run).",
+    );
+    expect(now.output).toContain(
+      "Public DNS and TLS: not verified (which is not a failure of the installation):\n  failed ekklesia.example.org does not resolve\n",
+    );
+    expect(now.output).not.toContain("not re-read");
+
+    const later = await report(statusStub(ledgerLines(true, true)));
+    expect(later.output).toContain(
+      "Cloudflare's list of the tunnel's connectors was not re-read: this run had no administrative token.",
+    );
+    expect(later.output).toContain("Public DNS and TLS: not verified");
+    expect(later.output).toContain(
+      "At Cloudflare: not re-read: this run had no administrative token. The tunnel's ledger records it published\n(published: 2 of 2 host names); a run with the token reads its routes, records and connectors back there.",
+    );
+    for (const run of [unpublished, now, later]) {
+      expect(run.output).toContain("Local readiness: verified through the exposure gate");
+      expect(run.output).toContain("Independent external accessibility: unverified.");
+    }
   });
 });
 

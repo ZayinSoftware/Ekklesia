@@ -659,9 +659,35 @@ describe("publication (ADR 0109 §6 publish step, §9): the ingress opened, then
       .catch((error) => expect(error).toBeInstanceOf(Killed));
     expect(killed.fake.records(ZONE)).toHaveLength(1);
     expect(nth((await generationOf(killed)).records).state).toBe("intended");
+    // Without the token, the record that may exist is never said to be absent.
+    const unknown = ledgerStatus(
+      (await readLedger(killed.options.ledger)) as Ledger,
+      killed.options,
+    );
+    expect(unknown).toContain(`record ${HOST}: its creation's outcome not known yet`);
+    expect(unknown.at(-1)).toBe("published: 0 of 2 host names");
     await killed.run();
     expect(killed.fake.records(ZONE)).toHaveLength(2);
     expect((await generationOf(killed)).records.map((r) => r.state)).toEqual([
+      "confirmed",
+      "confirmed",
+    ]);
+
+    // Killed once the record's id was recorded: it is public, so published, before it is read back.
+    const made = await provisioned();
+    await made
+      .run({ kill: "record:created" })
+      .catch((error) => expect(error).toBeInstanceOf(Killed));
+    expect(ledgerStatus((await readLedger(made.options.ledger)) as Ledger, made.options)).toEqual([
+      `tunnel ${made.primary}: provisioned`,
+      "ingress: open",
+      `record ${HOST}: published`,
+      `record ${nth(HOSTS, 1)}: not published`,
+      "published: 1 of 2 host names",
+    ]);
+    await made.run();
+    expect(made.fake.records(ZONE)).toHaveLength(2);
+    expect((await generationOf(made)).records.map((r) => r.state)).toEqual([
       "confirmed",
       "confirmed",
     ]);
