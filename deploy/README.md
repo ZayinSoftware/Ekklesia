@@ -3804,8 +3804,14 @@ stops and says so. It never repairs, overwrites or replaces anything, and never 
 **Readiness,** the four lines of an existing tunnel, with Cloudflare's view where a run has it: the
 **Connector** line says that Cloudflare lists it as the tunnel's one connector when this run published
 or read it back, and that Cloudflare was not re-read when the run had no token. **Public DNS and TLS**
-is checked once the tunnel is published. A published tunnel's run without the token ends by saying that
-the state at Cloudflare was not re-read.
+is checked once the tunnel is published. Until then it says what the ledger records, never assumed from
+the steps a run finished: nothing published yet, only partly published (the ledger's lines and the host
+names still to publish, which a run with the token finishes), or unknown, when the ledger cannot be read.
+A published tunnel's run without the token ends by saying that the state at Cloudflare was not re-read.
+`ekklesia-install status` reads the same ledger, with no token and no remote call: published, nothing
+published, PARTLY published with the host names still to publish, or UNKNOWN. For a tunnel closed here
+(its removal begun, or its fence present), status and the run's report say what the ledger records still
+at Cloudflare, which `tunnel-remove` with the token takes down, or that it was removed there.
 
 **Runs without the token** make no remote call:
 
