@@ -551,18 +551,21 @@ export function createClient({
   /**
    * every: a whole listing, page by page, within the page bound (ADR 0109 §7: a lookup binds a tunnel
    * only once exactly one eligible result is established, so a listing is used only when it is known
-   * to be complete). Each page must carry Cloudflare's paging facts, `result_info`'s page, per_page,
-   * count and total_count, and they must agree: the page asked for, a count that is the page's length,
-   * a page size and a total that stay the same, every page but the last full at the size Cloudflare
-   * says it used (which may be smaller than the one asked for), the last one exactly the rest, and no
-   * item twice. Anything else is a `paging` error, and the caller chooses nothing from it.
+   * to be complete). It ends by offset paging's own rule, from the facts Cloudflare documents for
+   * it: pages are read in order, and the first page holding fewer results than the page size
+   * Cloudflare says it used (its `result_info.per_page`, which may be smaller than the size asked
+   * for, never larger) is the last. Each page must carry `result_info`'s page and per_page: the page
+   * asked for, and one page size on every page. Cloudflare documents `total_count` as the total
+   * *without* the listing's filters, so it is only an upper bound here: more listed than it is
+   * refused. `count` is not relied on. A page larger than its size, an item listed twice, or
+   * anything else that does not add up is a `paging` error, and the caller chooses nothing from it.
    */
   async function every(operation, path, query, item) {
     const items = [];
     const seen = new Set();
     let size = null;
-    let total = null;
     const inconsistent = (detail) => new CloudflareError(operation, { kind: "paging", detail });
+    const atLeast = (value, least) => Number.isSafeInteger(value) && value >= least;
     for (let page = 1; ; page += 1) {
       if (page > limits.pages) {
         throw new CloudflareError(operation, { kind: "bounds", detail: "more pages than allowed" });
@@ -577,31 +580,27 @@ export function createClient({
           return { list: result.map(item), info: envelope.result_info };
         },
       });
-      const facts = ["page", "per_page", "count", "total_count"];
-      if (!info || !facts.every((key) => Number.isSafeInteger(info[key]) && info[key] >= 0)) {
+      if (!info || !atLeast(info.page, 1) || !atLeast(info.per_page, 1)) {
         throw inconsistent("its paging facts are missing");
       }
-      if (info.page !== page || info.per_page < 1) throw inconsistent("another page was answered");
-      if (info.count !== list.length) throw inconsistent("a page's count is not its length");
-      if (size === null) {
-        size = info.per_page;
-        total = info.total_count;
-      } else if (info.per_page !== size || info.total_count !== total) {
-        throw inconsistent("the page size or the total changed between pages");
+      if (info.page !== page) throw inconsistent("another page was answered");
+      if (info.per_page > limits.perPage) {
+        throw inconsistent("a larger page than asked for was used");
       }
-      const pages = Math.max(1, Math.ceil(total / size));
-      if (pages > limits.pages) {
-        throw new CloudflareError(operation, { kind: "bounds", detail: "more pages than allowed" });
-      }
-      const expected = page < pages ? size : total - (pages - 1) * size;
-      if (list.length !== expected) throw inconsistent("a page holds fewer or more than its share");
+      if (size === null) size = info.per_page;
+      else if (info.per_page !== size) throw inconsistent("the page size changed between pages");
+      if (list.length > size) throw inconsistent("a page holds more than its size");
       for (const entry of list) {
         const id = isObject(entry) && typeof entry.id === "string" ? entry.id : null;
         if (id !== null && seen.has(id)) throw inconsistent("an item was listed twice");
         if (id !== null) seen.add(id);
         items.push(entry);
       }
-      if (page === pages) return items;
+      if (info.total_count !== undefined) {
+        if (!atLeast(info.total_count, 0)) throw inconsistent("its total is not a count");
+        if (items.length > info.total_count) throw inconsistent("more is listed than its total");
+      }
+      if (list.length < size) return items;
     }
   }
 

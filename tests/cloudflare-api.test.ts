@@ -362,52 +362,64 @@ describe("the client's HTTP rules (ADR 0109 §3), against the fake in-process", 
     expect(late.kind).toBe("bounds");
   });
 
-  it("uses a listing only when its paging facts prove it complete and consistent (ADR 0109 §7)", async () => {
+  it("uses a listing only when its paging proves it complete and consistent (ADR 0109 §7)", async () => {
     const list = `/accounts/${ACCOUNT}/cfd_tunnel`;
-    const paged = () =>
-      client(fake().transport, { limits: { ...QUICK, perPage: 2, pages: 5 } }).listTunnels(
-        ACCOUNT,
-        "few",
-      );
+    const lister = (world: ReturnType<typeof fake>) =>
+      client(world.transport, { limits: { ...QUICK, perPage: 2, pages: 5 } });
+    const listed = (world: ReturnType<typeof fake>) =>
+      world.requests.filter((request) => request.path.endsWith("/cfd_tunnel")).length;
+
+    // Cloudflare's total_count is the total without the listing's filters: other tunnels in the
+    // account count in it, and a complete, short listing by name is still used. An empty one too.
+    const crowded = fake();
+    for (let i = 0; i < 7; i += 1) crowded.addTunnel({ account: ACCOUNT, name: `other-${i}` });
+    const mine = crowded.addTunnel({ account: ACCOUNT, name: "mine" }).id;
+    const one = await lister(crowded).listTunnels(ACCOUNT, "mine");
+    expect(one.map((tunnel) => tunnel.id)).toEqual([mine]);
+    await expect(lister(crowded).listTunnels(ACCOUNT, "none")).resolves.toEqual([]);
+    expect(listed(crowded)).toBe(2);
+
+    // The listing ends at the first page shorter than Cloudflare's page size, and a full page is
+    // always followed by the next one, here an empty one.
+    const full = fake();
+    for (let i = 0; i < 4; i += 1) full.addTunnel({ account: ACCOUNT, name: "few" });
+    await expect(lister(full).listTunnels(ACCOUNT, "few")).resolves.toHaveLength(4);
+    expect(listed(full)).toBe(3);
+
     // Cloudflare may answer with a smaller page than asked for: its own page size is honored, and
     // every page is read.
     const smaller = fake();
     const made = [0, 1, 2].map(() => smaller.addTunnel({ account: ACCOUNT, name: "few" }).id);
     smaller.inject({ paging: { perPage: 1 } }, { method: "GET", path: list, times: 10 });
-    const honest = client(smaller.transport, { limits: { ...QUICK, perPage: 2, pages: 5 } });
-    const found = await honest.listTunnels(ACCOUNT, "few");
+    const found = await lister(smaller).listTunnels(ACCOUNT, "few");
     expect(found.map((tunnel) => tunnel.id)).toEqual(made);
-    expect(smaller.requests.filter((request) => request.path.endsWith("/cfd_tunnel"))).toHaveLength(
-      3,
-    );
+    expect(listed(smaller)).toBe(4);
 
-    // Anything that does not add up is refused, naming no tunnel.
+    // Anything that does not add up is refused, naming no tunnel: each of these would otherwise
+    // have ended the listing early or counted an item twice.
     const cases: [string, Record<string, unknown>, string][] = [
       ["no paging facts", { omit: true }, "its paging facts are missing"],
+      ["no page size", { info: { per_page: null } }, "its paging facts are missing"],
       ["another page", { info: { page: 2 } }, "another page was answered"],
       [
-        "a count that is not the page's",
-        { info: { count: 1 } },
-        "a page's count is not its length",
+        "a page size larger than asked for",
+        { info: { per_page: 3 } },
+        "a larger page than asked for was used",
       ],
       [
-        "a page size larger than the page",
-        { info: { per_page: 3 } },
-        "a page holds fewer or more than its share",
+        "a page larger than the size it states",
+        { info: { per_page: 1 } },
+        "a page holds more than its size",
       ],
-      ["a total larger than what is listed", { info: { total_count: 5 } }, "a page holds fewer"],
+      ["a total smaller than what is listed", { info: { total_count: 1 } }, "more is listed"],
+      ["a total that is not a count", { info: { total_count: "4" } }, "its total is not a count"],
       ["the same items on every page", { repeat: true }, "an item was listed twice"],
     ];
     for (const [what, paging, detail] of cases) {
       const world = fake();
       for (let i = 0; i < 4; i += 1) world.addTunnel({ account: ACCOUNT, name: "few" });
       world.inject({ paging }, { method: "GET", path: list, times: 10 });
-      const refused = await failure(
-        client(world.transport, { limits: { ...QUICK, perPage: 2, pages: 5 } }).listTunnels(
-          ACCOUNT,
-          "few",
-        ),
-      );
+      const refused = await failure(lister(world).listTunnels(ACCOUNT, "few"));
       expect([what, refused.kind]).toEqual([what, "paging"]);
       expect(refused.message, what).toContain(detail);
       expect(refused.message, what).toContain(
@@ -415,24 +427,34 @@ describe("the client's HTTP rules (ADR 0109 §3), against the fake in-process", 
       );
     }
 
-    // The size or the total changing between pages.
+    // The page size changing between pages.
     const shifting = fake();
     for (let i = 0; i < 3; i += 1) shifting.addTunnel({ account: ACCOUNT, name: "few" });
     shifting.inject({ paging: {} }, { method: "GET", path: list });
-    shifting.inject({ paging: { info: { total_count: 5 } } }, { method: "GET", path: list });
-    const changed = await failure(
-      client(shifting.transport, { limits: { ...QUICK, perPage: 2, pages: 5 } }).listTunnels(
-        ACCOUNT,
-        "few",
-      ),
-    );
+    shifting.inject({ paging: { perPage: 1 } }, { method: "GET", path: list });
+    const changed = await failure(lister(shifting).listTunnels(ACCOUNT, "few"));
     expect([changed.kind, changed.message]).toEqual([
       "paging",
-      "Cloudflare's answer to list the tunnels by name was not a complete, consistent listing (the page size or the total changed between pages): nothing is chosen from it.",
+      "Cloudflare's answer to list the tunnels by name was not a complete, consistent listing (the page size changed between pages): nothing is chosen from it.",
     ]);
 
-    // An empty listing is complete only when it says so.
-    await expect(paged()).resolves.toEqual([]);
+    // A listing that never ends within the page bound is refused too.
+    const endless = fake();
+    for (let i = 0; i < 12; i += 1) endless.addTunnel({ account: ACCOUNT, name: "few" });
+    const bounded = await failure(lister(endless).listTunnels(ACCOUNT, "few"));
+    expect(bounded.kind).toBe("bounds");
+  });
+
+  it("reads DNS records by the same paging rule, the zone's other records counting in the total", async () => {
+    const world = fake();
+    const records = client(world.transport, { limits: { ...QUICK, perPage: 2, pages: 5 } });
+    for (let i = 0; i < 5; i += 1) {
+      world.addRecord(ZONE, { name: `other-${i}.installer.test`, type: "A", content: "192.0.2.1" });
+    }
+    await expect(records.listRecords(ZONE, "app.installer.test")).resolves.toEqual([]);
+    world.inject({ paging: { info: { per_page: 5 } } }, { method: "GET", path: /\/dns_records$/u });
+    const refused = await failure(records.listRecords(ZONE, "app.installer.test"));
+    expect(refused.kind).toBe("paging");
   });
 
   it("takes a tunnel's connectors as one listing, refused when it is not the whole list", async () => {

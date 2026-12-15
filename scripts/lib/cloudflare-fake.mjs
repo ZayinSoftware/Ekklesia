@@ -125,7 +125,9 @@ export function createCloudflareFake({
   // The paging injection of the request being answered, if any (see `respond`).
   let paging = null;
 
-  function page(list, query, view) {
+  // `total_count` is the total *without* the listing's filters, as Cloudflare documents it: `total`
+  // is that unfiltered list's length.
+  function page(list, query, view, total) {
     const asked = Math.min(Math.max(Number(query.get("per_page") ?? 20), 1), 1000);
     const perPage = Math.min(asked, paging?.perPage ?? asked);
     const number = Math.max(Number(query.get("page") ?? 1), 1);
@@ -137,7 +139,7 @@ export function createCloudflareFake({
         page: number,
         per_page: perPage,
         count: slice.length,
-        total_count: list.length,
+        total_count: total,
         ...paging?.info,
       },
     });
@@ -174,14 +176,14 @@ export function createCloudflareFake({
       if (method === "GET") {
         const name = query.get("name");
         const deleted = query.get("is_deleted");
-        const list = [...tunnels.values()].filter(
+        const account = [...tunnels.values()].filter((tunnel) => tunnel.account === match[1]);
+        const list = account.filter(
           (tunnel) =>
-            tunnel.account === match[1] &&
             (name === null ||
               (nameFilter === "prefix" ? tunnel.name.startsWith(name) : tunnel.name === name)) &&
             (deleted === null || (deleted === "true") === (tunnel.deleted_at !== null)),
         );
-        return { status: 200, body: page(list, query, tunnelView) };
+        return { status: 200, body: page(list, query, tunnelView, account.length) };
       }
       if (method === "POST") {
         if (typeof body?.name !== "string" || body.name.length === 0) return failure(400, [1003]);
@@ -272,7 +274,8 @@ export function createCloudflareFake({
       if (!match[2] && method === "GET") {
         const name = query.get("name");
         const list = [...zone.values()].filter((record) => name === null || record.name === name);
-        return { status: 200, body: page(list, query, (record) => structuredClone(record)) };
+        const view = (record) => structuredClone(record);
+        return { status: 200, body: page(list, query, view, zone.size) };
       }
       if (!match[2] && method === "POST") {
         const { name, type, content, proxied, comment } = body ?? {};
