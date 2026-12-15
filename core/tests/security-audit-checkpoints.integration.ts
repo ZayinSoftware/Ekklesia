@@ -26,6 +26,7 @@ import {
 } from "../src/audit/canonical.js";
 import {
   readSecurityAuditAnchorFile,
+  readSecurityAuditGapAcknowledgements,
   readSecurityAuditGapClassifications,
   SECURITY_AUDIT_CHECKPOINT_FILE,
   writeSecurityAuditGapAcknowledgement,
@@ -1558,6 +1559,240 @@ describe("what a database attacker cannot hide (ADR 0080 slice 3)", () => {
           })
         ).restoreRecordCount,
       ).toBe(1);
+    } finally {
+      await worker.stop().catch(() => undefined);
+      await audit.close();
+    }
+  });
+
+  it("acknowledges again on another host, each checked, the gaps an earlier restore acknowledged, and nothing on the host that made them (#240)", async () => {
+    const audit = await installation("elsewhere");
+    const { key, path: keyPath } = await newKey();
+    const clock = new Clock();
+    const worker = checkpointer(audit, { key, clock });
+    try {
+      await appendRecords(audit, 4, 1);
+      await sealAll(audit);
+      await worker.passNow();
+      await appendRecords(audit, 4, 5);
+      await sealAll(audit);
+      clock.advance(16);
+      await worker.passNow();
+      await worker.stop();
+      // A copy kept off this server, as the anchors repository keeps one.
+      const kept = path.join(await temporaryDirectory("elsewhere-kept"), "kept.json");
+      await writeFile(
+        kept,
+        await readFile(path.join(audit.directory, SECURITY_AUDIT_CHECKPOINT_FILE)),
+      );
+      // An earlier restore, to 5, onto a host whose audit directory is its own: `first`.
+      await tamper(audit, async () => {
+        await audit.admin.query(
+          `DELETE FROM ekklesia_core_security_audit WHERE id IN
+             (SELECT record_id FROM ekklesia_core_security_audit_link WHERE seq > 5)`,
+        );
+        await audit.admin.query("DELETE FROM ekklesia_core_security_audit_link WHERE seq > 5");
+        await audit.admin.query("DELETE FROM ekklesia_core_security_audit_checkpoint");
+      });
+      const first = await temporaryDirectory("elsewhere-first");
+      const second = await temporaryDirectory("elsewhere-second");
+      const cli = (directory: string, name: string, args: readonly string[]) =>
+        run(process.execPath, [path.join(repositoryRoot, "core", "dist", "cli", name), ...args], {
+          env: {
+            PATH: process.env.PATH ?? "",
+            NODE_ENV: "development",
+            EKKLESIA_AUDIT_DIR: directory,
+            EKKLESIA_AUDIT_PUBLIC_KEY_FILE: `${keyPath}.pub`,
+            DATABASE_URL: audit.url,
+            EKKLESIA_SEALER_DATABASE_URL: audit.sealerUrl,
+          },
+        }).catch((error: { code?: number; stdout?: string; stderr?: string }) => error) as Promise<{
+          code?: number;
+          stdout?: string;
+          stderr?: string;
+        }>;
+      const elsewhere = (directory: string, extra: readonly string[] = []) =>
+        cli(directory, "audit-acknowledge-gap.js", [
+          "--acknowledged-elsewhere",
+          "--reason",
+          "restored-from-backup",
+          "--operator",
+          "restore",
+          ...extra,
+        ]);
+      const acknowledgements = async () =>
+        (
+          await rows<{ count: string }>(
+            audit.admin,
+            "SELECT count(*)::text AS count FROM ekklesia_core_security_audit WHERE action = 'audit.gap.acknowledge'",
+          )
+        )[0]?.count;
+      const doctor = async (directory: string) =>
+        securityAuditChecks(
+          await readSecurityAuditDiagnosis(audit.pool, {
+            hostEvidence: await readSecurityAuditHostEvidence({
+              directory,
+              publicKeyFile: `${keyPath}.pub`,
+            }),
+          }),
+        ).find((entry) => entry.id === "audit.checkpoints");
+
+      const verified = await cli(first, "audit-verify.js", ["--anchors", kept]);
+      expect(verified.code).toBe(1);
+      const detected = await rows<{ id: string }>(
+        audit.admin,
+        "SELECT id::text FROM ekklesia_core_security_audit WHERE action = 'audit.restore.detected'",
+      );
+      expect(detected).toHaveLength(1);
+      const recordId = detected[0]?.id ?? "";
+      const made = await cli(first, "audit-acknowledge-gap.js", [
+        "--record",
+        recordId,
+        "--reason",
+        "restored-from-backup",
+        "--operator",
+        "ops",
+        "--anchors",
+        kept,
+      ]);
+      expect(made.code ?? 0, String(made.stderr)).toBe(0);
+      expect(await acknowledgements()).toBe("1");
+      expect((await doctor(first))?.details.join(" ")).not.toContain("in the database only");
+
+      // On the host that made it, there is nothing to make again: nothing recorded.
+      const same = await elsewhere(first, ["--anchors", kept]);
+      expect(same.code ?? 0, String(same.stderr)).toBe(0);
+      expect(String(same.stdout)).toContain(
+        "No restore gap is acknowledged in the database only: every acknowledged one is marked on this host. Nothing was recorded.",
+      );
+      expect(await acknowledgements()).toBe("1");
+
+      // Two more gaps an operator decided otherwise: one acknowledged as investigated, one as
+      // restored-from-backup and later as other. Neither is made again for them, anywhere.
+      const otherwise = async (reasons: readonly string[]) => {
+        const id = await appendSecurityAuditRecordWith(audit.pool, {
+          action: "audit.restore.detected",
+          actor: { kind: "system" },
+          metadata: {
+            evidence: "anchor",
+            databaseHead: 5,
+            anchorSeq: 7,
+            anchorAt: "2026-11-16T10:00:00.000000Z",
+            anchorKind: "checkpoint-file-copy",
+            missingAtLeast: 2,
+          },
+        });
+        for (const [index, reason] of reasons.entries()) {
+          await appendSecurityAuditRecordWith(audit.sealerPool, {
+            action: "audit.gap.acknowledge",
+            actor: { kind: "operator" },
+            authority: "operator",
+            operatorLabel: { label: "ops", systemUser: "root" },
+            correlationId: `cli-otherwise-${id}-${index}`,
+            causedBy: id,
+            metadata: { reason, anchorSeq: 7 },
+          });
+        }
+        return id;
+      };
+      const investigated = await otherwise(["investigated"]);
+      const changed = await otherwise(["restored-from-backup", "other"]);
+      expect(await acknowledgements()).toBe("4");
+      const leftLines = (stdout: string | undefined) =>
+        String(stdout)
+          .split("\n")
+          .filter((line) => line.startsWith("Left for an operator: "));
+
+      // A later restore of a backup of this database, onto another host: the database carries the
+      // acknowledgement, the new host's audit directory does not. Doctor counts it for nothing.
+      const before = await doctor(second);
+      expect(before?.status).toBe("failure");
+      expect(before?.details.join(" ")).toContain(
+        `audit.restore.detected ${recordId} is acknowledged in the database only`,
+      );
+
+      // Made again only as restored-from-backup, and never beside --record.
+      for (const args of [
+        ["--acknowledged-elsewhere", "--reason", "investigated", "--operator", "restore"],
+        [
+          "--acknowledged-elsewhere",
+          "--record",
+          recordId,
+          "--reason",
+          "restored-from-backup",
+          "--operator",
+          "restore",
+        ],
+      ]) {
+        const usage = await cli(second, "audit-acknowledge-gap.js", args);
+        expect(usage.code).toBe(64);
+      }
+      // Without its anchor among the files given, it cannot be checked: refused, nothing recorded.
+      const without = await elsewhere(second);
+      expect(without.code).toBe(1);
+      expect(String(without.stdout)).toContain(
+        "1 restore gap(s) acknowledged in the database only as restored-from-backup, none of them marked on this host",
+      );
+      expect(String(without.stdout)).toContain(`audit.restore.detected ${recordId}:`);
+      expect(String(without.stderr)).toContain("give that file again with --anchors");
+      expect(await acknowledgements()).toBe("4");
+      expect((await readSecurityAuditGapClassifications(second)).byRecord.size).toBe(0);
+
+      // With the copy, checked as the expected truncation, made again here: the record and the marker.
+      // The two decided otherwise are named for an operator, with no record and no marker.
+      const again = await elsewhere(second, ["--anchors", kept]);
+      expect(again.code ?? 0, String(again.stderr)).toBe(0);
+      expect(String(again.stdout)).toMatch(
+        new RegExp(`^Recorded audit\\.gap\\.acknowledge [0-9a-f-]+ for ${recordId}\\.$`, "mu"),
+      );
+      expect(String(again.stdout).match(/^Recorded audit\.gap\.acknowledge /gmu)).toHaveLength(1);
+      expect(String(again.stdout)).toContain("  Marked on this host as well.");
+      expect(String(again.stdout)).toContain(
+        "  Checked: the anchor matches the database at 1 checkpoint(s) through sequence 4",
+      );
+      expect(leftLines(again.stdout)).toEqual([
+        `Left for an operator: audit.restore.detected ${investigated}, acknowledged in the database as investigated, not only as restored-from-backup. It is not acknowledged again here, and Doctor reports it until an operator acknowledges it in the audit service.`,
+        `Left for an operator: audit.restore.detected ${changed}, acknowledged in the database as restored-from-backup, other, not only as restored-from-backup. It is not acknowledged again here, and Doctor reports it until an operator acknowledges it in the audit service.`,
+      ]);
+      expect(await acknowledgements()).toBe("5");
+      const markers = await readSecurityAuditGapAcknowledgements(second);
+      expect([...markers.keys()]).toEqual([recordId]);
+      const classified = await readSecurityAuditGapClassifications(second);
+      expect([...classified.byRecord.keys()]).toEqual([recordId]);
+      expect(classified.byRecord.get(recordId)?.map((entry) => entry.result)).toEqual(["matches"]);
+      const after = await doctor(second);
+      const details = after?.details.join(" ") ?? "";
+      expect(details).not.toContain(`${recordId} is acknowledged in the database only`);
+      expect(details).toContain(
+        `audit.restore.detected ${recordId}, restored-from-backup; checked when acknowledged: its anchor matched the database at 1 checkpoint through sequence 4`,
+      );
+      // The operator's own decisions still need them here: Doctor fails until they are made.
+      expect(after?.status).toBe("failure");
+      expect(details).toContain(`${investigated} is acknowledged in the database only`);
+      expect(details).toContain(`${changed} is acknowledged in the database only`);
+
+      // Made once: run again, and with a gap the database never acknowledged, nothing is recorded.
+      // An open gap stays open, for an operator to look at.
+      await appendSecurityAuditRecordWith(audit.pool, {
+        action: "audit.restore.detected",
+        actor: { kind: "system" },
+        metadata: {
+          evidence: "anchor",
+          databaseHead: 5,
+          anchorSeq: 9,
+          anchorAt: "2026-11-16T11:00:00.000000Z",
+          anchorKind: "host-checkpoint-file",
+          missingAtLeast: 4,
+        },
+      });
+      const once = await elsewhere(second, ["--anchors", kept]);
+      expect(once.code ?? 0, String(once.stderr)).toBe(0);
+      expect(String(once.stdout)).toContain("Nothing was recorded.");
+      expect(leftLines(once.stdout)).toHaveLength(2);
+      expect(await acknowledgements()).toBe("5");
+      expect((await doctor(second))?.details.join(" ")).toContain(
+        "Records are missing after a restore",
+      );
     } finally {
       await worker.stop().catch(() => undefined);
       await audit.close();
