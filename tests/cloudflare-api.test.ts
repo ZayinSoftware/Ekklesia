@@ -362,6 +362,94 @@ describe("the client's HTTP rules (ADR 0109 §3), against the fake in-process", 
     expect(late.kind).toBe("bounds");
   });
 
+  it("uses a listing only when its paging facts prove it complete and consistent (ADR 0109 §7)", async () => {
+    const list = `/accounts/${ACCOUNT}/cfd_tunnel`;
+    const paged = () =>
+      client(fake().transport, { limits: { ...QUICK, perPage: 2, pages: 5 } }).listTunnels(
+        ACCOUNT,
+        "few",
+      );
+    // Cloudflare may answer with a smaller page than asked for: its own page size is honored, and
+    // every page is read.
+    const smaller = fake();
+    const made = [0, 1, 2].map(() => smaller.addTunnel({ account: ACCOUNT, name: "few" }).id);
+    smaller.inject({ paging: { perPage: 1 } }, { method: "GET", path: list, times: 10 });
+    const honest = client(smaller.transport, { limits: { ...QUICK, perPage: 2, pages: 5 } });
+    const found = await honest.listTunnels(ACCOUNT, "few");
+    expect(found.map((tunnel) => tunnel.id)).toEqual(made);
+    expect(smaller.requests.filter((request) => request.path.endsWith("/cfd_tunnel"))).toHaveLength(
+      3,
+    );
+
+    // Anything that does not add up is refused, naming no tunnel.
+    const cases: [string, Record<string, unknown>, string][] = [
+      ["no paging facts", { omit: true }, "its paging facts are missing"],
+      ["another page", { info: { page: 2 } }, "another page was answered"],
+      [
+        "a count that is not the page's",
+        { info: { count: 1 } },
+        "a page's count is not its length",
+      ],
+      [
+        "a page size larger than the page",
+        { info: { per_page: 3 } },
+        "a page holds fewer or more than its share",
+      ],
+      ["a total larger than what is listed", { info: { total_count: 5 } }, "a page holds fewer"],
+      ["the same items on every page", { repeat: true }, "an item was listed twice"],
+    ];
+    for (const [what, paging, detail] of cases) {
+      const world = fake();
+      for (let i = 0; i < 4; i += 1) world.addTunnel({ account: ACCOUNT, name: "few" });
+      world.inject({ paging }, { method: "GET", path: list, times: 10 });
+      const refused = await failure(
+        client(world.transport, { limits: { ...QUICK, perPage: 2, pages: 5 } }).listTunnels(
+          ACCOUNT,
+          "few",
+        ),
+      );
+      expect([what, refused.kind]).toEqual([what, "paging"]);
+      expect(refused.message, what).toContain(detail);
+      expect(refused.message, what).toContain(
+        "Cloudflare's answer to list the tunnels by name was not a complete, consistent listing",
+      );
+    }
+
+    // The size or the total changing between pages.
+    const shifting = fake();
+    for (let i = 0; i < 3; i += 1) shifting.addTunnel({ account: ACCOUNT, name: "few" });
+    shifting.inject({ paging: {} }, { method: "GET", path: list });
+    shifting.inject({ paging: { info: { total_count: 5 } } }, { method: "GET", path: list });
+    const changed = await failure(
+      client(shifting.transport, { limits: { ...QUICK, perPage: 2, pages: 5 } }).listTunnels(
+        ACCOUNT,
+        "few",
+      ),
+    );
+    expect([changed.kind, changed.message]).toEqual([
+      "paging",
+      "Cloudflare's answer to list the tunnels by name was not a complete, consistent listing (the page size or the total changed between pages): nothing is chosen from it.",
+    ]);
+
+    // An empty listing is complete only when it says so.
+    await expect(paged()).resolves.toEqual([]);
+  });
+
+  it("takes a tunnel's connectors as one listing, refused when it is not the whole list", async () => {
+    const world = fake();
+    const tunnel = world.addTunnel({ account: ACCOUNT, name: "connected" });
+    world.connect(tunnel.id);
+    const connectors = client(world.transport);
+    await expect(connectors.listConnections(ACCOUNT, tunnel.id)).resolves.toHaveLength(1);
+    world.inject(
+      { paging: { info: { total_count: 2 } } },
+      { method: "GET", path: /\/connections$/u },
+    );
+    // The connections endpoint is not paged: an answer that says it is not all of it is refused.
+    const partial = await failure(connectors.listConnections(ACCOUNT, tunnel.id));
+    expect(partial.kind).toBe("paging");
+  });
+
   it("sends the token to the fixed origin alone, as a bearer token", async () => {
     const world = fake();
     await client(world.transport).getZone(ZONE);

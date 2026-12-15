@@ -13,7 +13,11 @@
 //   - { status, retryAfter, codes, apply }: that answer, with the change made only when `apply`;
 //   - { redirect }: a redirect to that address;
 //   - { delayMs, apply }: an answer that takes that long;
-//   - { oversize }: an answer of that many bytes.
+//   - { oversize }: an answer of that many bytes;
+//   - { paging: { perPage, info, omit, repeat } }: a listing's page answered with a smaller page size
+//     than asked for (and said so), `info`'s values in place of the true paging facts (for the
+//     connections endpoint, which is not paged, too), no paging facts at all, or the first page's
+//     items whatever page was asked for.
 // And outside the installation: foreign or wildcard records, tunnels made, changed or deleted by
 // someone else, a configuration changed, connectors connected and disconnected.
 
@@ -118,16 +122,36 @@ export function createCloudflareFake({
     return record;
   }
 
+  // The paging injection of the request being answered, if any (see `respond`).
+  let paging = null;
+
   function page(list, query, view) {
-    const perPage = Math.min(Math.max(Number(query.get("per_page") ?? 20), 1), 1000);
+    const asked = Math.min(Math.max(Number(query.get("per_page") ?? 20), 1), 1000);
+    const perPage = Math.min(asked, paging?.perPage ?? asked);
     const number = Math.max(Number(query.get("page") ?? 1), 1);
-    const slice = list.slice((number - 1) * perPage, number * perPage);
+    const start = paging?.repeat ? 0 : (number - 1) * perPage;
+    const slice = list.slice(start, start + perPage);
+    if (paging?.omit) return envelope(slice.map(view));
     return envelope(slice.map(view), {
       result_info: {
         page: number,
         per_page: perPage,
         count: slice.length,
         total_count: list.length,
+        ...paging?.info,
+      },
+    });
+  }
+
+  /** A listing Cloudflare does not page: all of it, its count and total the whole list's. */
+  function all(list, view) {
+    return envelope(list.map(view), {
+      result_info: {
+        page: 1,
+        per_page: list.length,
+        count: list.length,
+        total_count: list.length,
+        ...paging?.info,
       },
     });
   }
@@ -223,7 +247,7 @@ export function createCloudflareFake({
         const list = [...tunnel.connectors.values()];
         return {
           status: 200,
-          body: page(list, query, (connector) => ({
+          body: all(list, (connector) => ({
             id: connector.id,
             arch: "linux_amd64",
             version: "2026.9.3",
@@ -333,7 +357,13 @@ export function createCloudflareFake({
         after: answer ? json(answer.status, answer.body) : { reset: true, sent: true },
       };
     }
-    const answer = route(method, pathname, query, parsed);
+    paging = action !== null && typeof action === "object" ? (action.paging ?? null) : null;
+    let answer;
+    try {
+      answer = route(method, pathname, query, parsed);
+    } finally {
+      paging = null;
+    }
     if (
       action === "duplicate" &&
       answer.made &&

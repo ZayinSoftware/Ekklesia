@@ -12,7 +12,15 @@ export type FakeAction =
   | { status: number; retryAfter?: number | string; codes?: number[]; apply?: boolean }
   | { redirect: string }
   | { delayMs: number; apply?: boolean }
-  | { oversize: number };
+  | { oversize: number }
+  | {
+      paging: {
+        perPage?: number;
+        info?: Record<string, unknown>;
+        omit?: boolean;
+        repeat?: boolean;
+      };
+    };
 
 export interface FakeTunnelView {
   id: string;

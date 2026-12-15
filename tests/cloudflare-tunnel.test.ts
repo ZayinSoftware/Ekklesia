@@ -245,6 +245,33 @@ describe("provisioning (ADR 0109 §6 steps 1-4): the primary tunnel, closed, and
     expect(posts(w)).toBe(1);
   });
 
+  it("binds nothing from a lookup whose listing is not complete and consistent, and binds it once it is", async () => {
+    const w = await world();
+    const listing = `/accounts/${ACCOUNT}/cfd_tunnel`;
+    w.fake.inject("lose-response", { method: "POST" });
+    // The lookup's listing claims more tunnels than it holds: it is not established that exactly one
+    // eligible tunnel exists (ADR 0109 §7), so the run stops, choosing nothing.
+    w.fake.inject({ paging: { info: { total_count: 2 } } }, { method: "GET", path: listing });
+    const stop = await stopped(w.run());
+    expect(stop.kind).toBe("paging");
+    expect(stop.message).toContain("not a complete, consistent listing");
+    let generation = await generationOf(w);
+    expect(generation.tunnels.map((t) => [t.state, t.id])).toEqual([["unresolved", null]]);
+    expect(generation.primary).toBeNull();
+    expect(w.fake.tunnels()).toHaveLength(1);
+
+    // The next run, Cloudflare answering with pages smaller than asked for and saying so: the
+    // listing is complete, and the attempt is bound. No second tunnel is made.
+    w.fake.inject({ paging: { perPage: 1 } }, { method: "GET", path: listing, times: 100 });
+    await w.run();
+    generation = await generationOf(w);
+    expect(generation.tunnels.map((t) => [t.state, t.id])).toEqual([
+      ["confirmed", nth(w.fake.tunnels()).id],
+    ]);
+    expect(w.fake.tunnels()).toHaveLength(1);
+    expect(posts(w)).toBe(1);
+  });
+
   it("keeps an attempt unresolved after empty lookups, and a late creation becomes a spare, never the primary", async () => {
     const w = await world();
     w.fake.inject("late", { method: "POST" });

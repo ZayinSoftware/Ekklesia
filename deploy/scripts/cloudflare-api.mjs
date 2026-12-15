@@ -131,6 +131,8 @@ function describe(operation, kind, status, codes, detail) {
       return `Cloudflare's certificate could not be verified to ${operation}${suffix}.`;
     case "shape":
       return `Cloudflare's answer to ${operation} was not of the expected shape${suffix}.`;
+    case "paging":
+      return `Cloudflare's answer to ${operation} was not a complete, consistent listing${suffix}: nothing is chosen from it.`;
     default:
       return `the request to ${operation} went beyond its bounds${suffix}.`;
   }
@@ -549,32 +551,86 @@ export function createClient({
     }
   }
 
-  /** every: a listing, page by page, within the page bound. */
+  /**
+   * every: a whole listing, page by page, within the page bound (ADR 0109 §7: a lookup binds a tunnel
+   * only once exactly one eligible result is established, so a listing is used only when it is known
+   * to be complete). Each page must carry Cloudflare's paging facts, `result_info`'s page, per_page,
+   * count and total_count, and they must agree: the page asked for, a count that is the page's length,
+   * a page size and a total that stay the same, every page but the last full at the size Cloudflare
+   * says it used (which may be smaller than the one asked for), the last one exactly the rest, and no
+   * item twice. Anything else is a `paging` error, and the caller chooses nothing from it.
+   */
   async function every(operation, path, query, item) {
     const items = [];
+    const seen = new Set();
+    let size = null;
+    let total = null;
+    const inconsistent = (detail) => new CloudflareError(operation, { kind: "paging", detail });
     for (let page = 1; ; page += 1) {
       if (page > limits.pages) {
         throw new CloudflareError(operation, { kind: "bounds", detail: "more pages than allowed" });
       }
-      const { list, more } = await call(operation, {
+      const { list, info } = await call(operation, {
         method: "GET",
         path,
         query: { ...query, page, per_page: limits.perPage },
         validate: (result, envelope) => {
           shape(Array.isArray(result));
-          const info = envelope.result_info;
-          shape(info === undefined || isObject(info));
-          const total = Number.isInteger(info?.total_count) ? info.total_count : null;
-          return {
-            list: result.map(item),
-            more:
-              result.length >= limits.perPage && (total === null || page * limits.perPage < total),
-          };
+          shape(envelope.result_info === undefined || isObject(envelope.result_info));
+          return { list: result.map(item), info: envelope.result_info };
         },
       });
-      items.push(...list);
-      if (!more) return items;
+      const facts = ["page", "per_page", "count", "total_count"];
+      if (!info || !facts.every((key) => Number.isSafeInteger(info[key]) && info[key] >= 0)) {
+        throw inconsistent("its paging facts are missing");
+      }
+      if (info.page !== page || info.per_page < 1) throw inconsistent("another page was answered");
+      if (info.count !== list.length) throw inconsistent("a page's count is not its length");
+      if (size === null) {
+        size = info.per_page;
+        total = info.total_count;
+      } else if (info.per_page !== size || info.total_count !== total) {
+        throw inconsistent("the page size or the total changed between pages");
+      }
+      const pages = Math.max(1, Math.ceil(total / size));
+      if (pages > limits.pages) {
+        throw new CloudflareError(operation, { kind: "bounds", detail: "more pages than allowed" });
+      }
+      const expected = page < pages ? size : total - (pages - 1) * size;
+      if (list.length !== expected) throw inconsistent("a page holds fewer or more than its share");
+      for (const entry of list) {
+        const id = isObject(entry) && typeof entry.id === "string" ? entry.id : null;
+        if (id !== null && seen.has(id)) throw inconsistent("an item was listed twice");
+        if (id !== null) seen.add(id);
+        items.push(entry);
+      }
+      if (page === pages) return items;
     }
+  }
+
+  /**
+   * whole: a listing Cloudflare does not page (a tunnel's connectors): one answer, which must be all of
+   * it when it says how many there are.
+   */
+  async function whole(operation, path, item) {
+    const { list, info } = await call(operation, {
+      method: "GET",
+      path,
+      validate: (result, envelope) => {
+        shape(Array.isArray(result));
+        shape(envelope.result_info === undefined || isObject(envelope.result_info));
+        return { list: result.map(item), info: envelope.result_info };
+      },
+    });
+    for (const key of ["count", "total_count"]) {
+      if (info?.[key] !== undefined && info[key] !== list.length) {
+        throw new CloudflareError(operation, {
+          kind: "paging",
+          detail: "it is not the whole list",
+        });
+      }
+    }
+    return list;
   }
 
   function account(id) {
@@ -656,10 +712,9 @@ export function createClient({
       }),
 
     listConnections: (accountId, id) =>
-      every(
+      whole(
         "list the tunnel's connectors",
         `${tunnelPath(accountId, id)}/connections`,
-        {},
         connectorOf,
       ),
 
