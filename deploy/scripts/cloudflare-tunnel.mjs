@@ -4,12 +4,18 @@
 // itself: the fence and the clearance, the gate's configuration, the connector.
 //
 //   node cloudflare-tunnel.mjs <phase> --installation ID --account ID --zone ID --generation N
-//       --ledger FILE [--staging DIRECTORY] [--new] [--fault POINT] [--] HOST_NAME...
+//       --ledger FILE [--staging DIRECTORY] [--connector ID] [--new] [--fault POINT] [--] HOST_NAME...
 //
 //   check       read only: the zone belongs to the account, and every host name is in the zone (§2).
 //   provision   check, then the generation's primary tunnel (§4, §7), its closed ingress, the catch-all
 //               rule alone (§6 step 3), and the connector's token, written to the staging directory
 //               (§3), for the installer to store.
+//   publish     check, then the primary read back, the connections endpoint showing exactly the
+//               installation's connector (--connector, §9), the ingress opened, one rule per host name
+//               then the catch-all (§6 publish step 3), and one proxied CNAME per host name, each after
+//               the exposure checks (§6 publish step 4). Run again, it reads everything back.
+//   status      the ledger alone, with no token and no remote call: what is made and published, for a
+//               run without the token to report (§6, "Runs without the token").
 //
 // It prints one line per fact, in fixed words, and never a token, a response body or a header value.
 // Exit 0 when the phase is done, 1 when it stopped (a refusal, drift, an ambiguous or unresolved
@@ -41,6 +47,7 @@ import {
   isLedgerError,
   newNonce,
   readLedger,
+  recordComment,
   tunnelName,
   writeLedger,
 } from "./cloudflare-ledger.mjs";
@@ -497,15 +504,353 @@ export async function storeConnectorToken(client, { account, tunnel, staging }) 
   }
 }
 
+// --- Publication (§6 step publish, §9) -----------------------------------------------------------------
+
+/** Where each host name's rule points: the exposure gate, over verified HTTPS (D2.1, §8). */
+export const GATE_SERVICE = "https://tunnel-gate:8443";
+/** The installation's internal CA, mounted read-only into the connector (ADR 0104 §7). */
+export const CA_POOL = "/etc/ekklesia/ca.crt";
+
+/**
+ * openRules <host names>: the published ingress: one rule per host name, to the gate, verifying the
+ * routing hop's certificate for that name against the installation's CA, then the catch-all.
+ */
+export function openRules(hostnames) {
+  return [
+    ...hostnames.map((hostname) => ({
+      hostname,
+      service: GATE_SERVICE,
+      originRequest: { originServerName: hostname, caPool: CA_POOL, noTLSVerify: false },
+    })),
+    ...CLOSED_RULES.map((rule) => ({ ...rule })),
+  ];
+}
+
+/** The target of every record: the primary tunnel (§4). */
+export const recordTarget = (tunnel) => `${tunnel}.cfargotunnel.com`;
+
+function expectedRecord(record, attempt, target) {
+  return (
+    record.name === attempt.hostname &&
+    record.type === "CNAME" &&
+    record.content === target &&
+    record.proxied === true &&
+    record.comment === attempt.comment
+  );
+}
+
+/** The generation's primary, read back: the tunnel step must have provisioned it. */
+async function recordedPrimary(client, store, { account, generation: number }) {
+  const generation = store.ledger.generations.at(-1);
+  if (!generation || generation.generation !== number || generation.primary === null) {
+    throw new Stop("this generation's tunnel is not provisioned: nothing is published.", "stopped");
+  }
+  if (store.ledger.generations.some((other) => other.generation > number)) {
+    throw new Stop("the ledger records a later generation than the journal.", "ledger");
+  }
+  const primary = generation.tunnels.find((attempt) => attempt.nonce === generation.primary);
+  if (primary.state === "removed") {
+    throw new Stop(
+      "this generation's tunnel was removed: only tunnel-provision makes another.",
+      "removed",
+    );
+  }
+  await confirm(client, store, account, primary);
+  return { generation, primary };
+}
+
+/**
+ * checkConnectors: Cloudflare's connections endpoint lists exactly the installation's connector, the
+ * one its local readiness reports (§9). Another is an unexpected replica: publication is refused while
+ * one is present, and it is never disconnected automatically.
+ */
+export async function checkConnectors(client, { account, tunnel, connector }) {
+  let listed;
+  try {
+    listed = await client.listConnections(account, tunnel);
+  } catch (error) {
+    throw stopFrom(error);
+  }
+  const others = new Set(listed.filter((c) => c.id !== connector).map((c) => c.id));
+  for (const listedConnector of listed) {
+    for (const connection of listedConnector.connections) {
+      if (connection.client !== null && connection.client !== connector)
+        others.add(connection.client);
+    }
+  }
+  if (others.size > 0) {
+    throw new Stop(
+      `another connector than the installation's is connected to the tunnel (${[...others].join(", ")}): an unexpected replica. Nothing is published while one is, and it is never disconnected automatically (deploy/README.md, "A tunnel the installer makes").`,
+      "replica",
+    );
+  }
+  if (!listed.some((c) => c.id === connector)) {
+    throw new Stop(
+      `the installation's connector (${connector}) is not connected to Cloudflare yet: nothing is published.`,
+      "connector",
+    );
+  }
+}
+
+async function recordsAt(client, zone, name) {
+  try {
+    return (await client.listRecords(zone, name)).filter((record) => record.name === name);
+  } catch (error) {
+    throw stopFrom(error);
+  }
+}
+
+/** Wildcards that cover the host name, within the zone: reported, never changed (§6). */
+async function coveringWildcards(client, zone, zoneName, hostname) {
+  const labels = hostname.split(".");
+  const found = [];
+  for (let i = 1; i < labels.length; i += 1) {
+    const parent = labels.slice(i).join(".");
+    if (!inZone(parent, zoneName)) break;
+    for (const record of await recordsAt(client, zone, `*.${parent}`)) found.push(record.name);
+  }
+  return [...new Set(found)];
+}
+
+async function readRecord(client, zone, id) {
+  try {
+    return await client.getRecord(zone, id);
+  } catch (error) {
+    if (error instanceof CloudflareError && error.notFound) return null;
+    throw stopFrom(error);
+  }
+}
+
+async function confirmRecord(client, store, zone, attempt, target) {
+  const remote = await readRecord(client, zone, attempt.id);
+  if (remote === null || remote.id !== attempt.id || !expectedRecord(remote, attempt, target)) {
+    throw new Stop(
+      `the DNS record ${attempt.id} at ${attempt.hostname} is gone or no longer as the installation made it: drift, which is never repaired or replaced.`,
+      "drift",
+    );
+  }
+  if (attempt.state !== "confirmed") {
+    attempt.state = "confirmed";
+    await store.save();
+  }
+}
+
+/**
+ * exposure: every record at exactly the host name, of any type (§6's exposure checks). One that is an
+ * outstanding attempt of the installation's, by its comment and every expected property, is bound to
+ * it; anything else is refused, never overwritten or adopted. Returns the attempt bound, if any.
+ */
+async function exposure(client, store, { zone, hostname, generation, target }) {
+  const outstanding = generation.records.filter(
+    (attempt) =>
+      attempt.hostname === hostname &&
+      (attempt.state === "intended" || attempt.state === "unresolved"),
+  );
+  let bound = null;
+  for (const record of await recordsAt(client, zone, hostname)) {
+    const owners = outstanding.filter((attempt) => expectedRecord(record, attempt, target));
+    const recorded = generation.records.some((attempt) => attempt.id === record.id);
+    if (owners.length === 1 && !recorded && bound === null) {
+      const [attempt] = owners;
+      attempt.id = record.id;
+      attempt.state = "created";
+      await store.save();
+      bound = attempt;
+      continue;
+    }
+    throw new Stop(
+      `a ${record.type} record already exists at ${hostname}, which the installation did not make: it is never overwritten or adopted. Nothing more is published.`,
+      "exposure",
+    );
+  }
+  return bound;
+}
+
+/**
+ * publishRecord: one host name's record, made or found (§6 publish step 4, §7). A record the ledger
+ * holds is read back. Otherwise the exposure checks run before each attempt; an attempt is recorded
+ * before it is sent; an ambiguous one is looked up, within bounds, and stays unresolved if not found:
+ * Cloudflare holds one CNAME per name, so another attempt cannot make a second record, and is refused
+ * if the first lands in between, as anything at the name then is.
+ */
+async function publishRecord(client, store, context) {
+  const { zone, hostname, generation, target, random, wallClock, sleep, fault } = context;
+  const made = generation.records.find(
+    (attempt) =>
+      attempt.hostname === hostname &&
+      (attempt.state === "created" || attempt.state === "confirmed"),
+  );
+  if (made) {
+    await confirmRecord(client, store, zone, made, target);
+    return;
+  }
+  for (let attempts = 0; attempts < ATTEMPTS_PER_RUN; attempts += 1) {
+    const found = await exposure(client, store, context);
+    if (found) {
+      await confirmRecord(client, store, zone, found, target);
+      return;
+    }
+    const nonce = newNonce(random);
+    const attempt = {
+      nonce,
+      hostname,
+      comment: recordComment(store.ledger.installation, nonce),
+      intended: moment(wallClock()),
+      state: "intended",
+      id: null,
+    };
+    generation.records.push(attempt);
+    await store.save();
+    fault("record:intended");
+    let created;
+    try {
+      created = await client.createRecord(zone, {
+        name: hostname,
+        type: "CNAME",
+        content: target,
+        proxied: true,
+        comment: attempt.comment,
+      });
+    } catch (error) {
+      if (!(error instanceof CloudflareError)) throw error;
+      if (error.applied === "no") {
+        attempt.state = "refused";
+        await store.save();
+        throw stopFrom(error);
+      }
+      attempt.state = "unresolved";
+      await store.save();
+      fault("record:ambiguous");
+      for (let round = 0; round < LOOKUP_ROUNDS; round += 1) {
+        await sleep(LOOKUP_INTERVAL_MS);
+        const bound = await exposure(client, store, context);
+        if (bound) {
+          await confirmRecord(client, store, zone, bound, target);
+          return;
+        }
+      }
+      continue;
+    }
+    fault("record:answered");
+    if (generation.records.some((other) => other.id === created.id)) {
+      attempt.state = "unresolved";
+      await store.save();
+      throw new Stop(
+        "Cloudflare's answer to the record's creation named no new record.",
+        "ambiguous",
+      );
+    }
+    attempt.id = created.id;
+    attempt.state = "created";
+    await store.save();
+    fault("record:created");
+    await confirmRecord(client, store, zone, attempt, target);
+    return;
+  }
+  throw new Stop(
+    `no record was made at ${hostname} within ${ATTEMPTS_PER_RUN} attempts; the next run looks each one up again.`,
+    "unresolved",
+  );
+}
+
+/**
+ * publish: the publication of §6, after `provision`. Revalidated first: the zone (by runPhase), the
+ * primary tunnel, its ingress, and the connectors. Then the ingress opened, and the records, one host
+ * name at a time; each published host name is said as it is, so a stop leaves a partial publication
+ * that is reported, and that the next run with the token resumes.
+ */
+export async function publish(client, store, options, { say, ...hooks }) {
+  const { account, zone, hostnames, connector } = options;
+  const { generation, primary } = await recordedPrimary(client, store, options);
+  say(`tunnel ${primary.id} ${primary.name}: the primary, as made`);
+  await checkConnectors(client, { account, tunnel: primary.id, connector });
+  say(`connector ${connector}: the one connector Cloudflare lists`);
+  const zoneName = options.zoneName;
+  for (const hostname of hostnames) {
+    for (const wildcard of await coveringWildcards(client, zone, zoneName, hostname)) {
+      say(
+        `wildcard ${wildcard}: covers ${hostname}, which resolves through it until the installation's own record exists, and again once it is removed; it is never changed`,
+      );
+    }
+    const target = recordTarget(primary.id);
+    if (!generation.records.some((a) => a.hostname === hostname && a.id !== null)) {
+      await exposure(client, store, { zone, hostname, generation, target });
+    }
+  }
+  const opened = await writeIngress(client, store, {
+    account,
+    generation,
+    target: openRules(hostnames),
+    fault: hooks.fault,
+  });
+  say(opened.changed ? "ingress: opened, one rule per host name" : "ingress: open, as written");
+  let published = 0;
+  for (const hostname of hostnames) {
+    await publishRecord(client, store, {
+      zone,
+      hostname,
+      generation,
+      target: recordTarget(primary.id),
+      random: hooks.random,
+      wallClock: hooks.wallClock ?? (() => new Date()),
+      sleep: hooks.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+      fault: hooks.fault ?? (() => {}),
+    });
+    published += 1;
+    say(`record ${hostname}: published (${published} of ${hostnames.length})`);
+  }
+  say(`published: ${published} of ${hostnames.length} host names`);
+}
+
+/**
+ * status: what the ledger records for this generation, with no token and no remote call: whether the
+ * tunnel is made, whether its ingress is open, and which host names have their record.
+ */
+export function ledgerStatus(ledger, { generation: number, hostnames }) {
+  const generation = ledger?.generations.at(-1);
+  if (!generation || generation.generation !== number || generation.primary === null) {
+    return ["tunnel: not provisioned"];
+  }
+  const primary = generation.tunnels.find((attempt) => attempt.nonce === generation.primary);
+  const lines = [
+    `tunnel ${primary.id}: ${primary.state === "removed" ? "removed" : "provisioned"}`,
+  ];
+  const ingress = generation.ingress;
+  if (ingress === null || sameRules(ingress.rules, CLOSED_RULES)) {
+    lines.push("ingress: closed");
+  } else {
+    lines.push(
+      ingress.state === "confirmed" ? "ingress: open" : "ingress: its opening interrupted",
+    );
+  }
+  let published = 0;
+  for (const hostname of hostnames) {
+    const record = generation.records.find(
+      (attempt) => attempt.hostname === hostname && attempt.state === "confirmed",
+    );
+    if (record) published += 1;
+    lines.push(`record ${hostname}: ${record ? "published" : "not published"}`);
+  }
+  lines.push(`published: ${published} of ${hostnames.length} host names`);
+  return lines;
+}
+
 // --- The phases --------------------------------------------------------------------------------------
 
-export const PHASES = Object.freeze(["check", "provision"]);
+export const PHASES = Object.freeze(["check", "provision", "publish", "status"]);
 
 /** parseArguments: the phase and its options, or null when they are not exactly valid. */
 export function parseArguments(argv) {
   const [phase, ...rest] = argv;
   if (!PHASES.includes(phase)) return null;
-  const options = { phase, hostnames: [], fresh: false, fault: null, staging: null };
+  const options = {
+    phase,
+    hostnames: [],
+    fresh: false,
+    fault: null,
+    staging: null,
+    connector: null,
+  };
   for (let i = 0; i < rest.length; i += 1) {
     const argument = rest[i];
     if (argument === "--") {
@@ -541,6 +886,9 @@ export function parseArguments(argv) {
       case "--fault":
         options.fault = value;
         break;
+      case "--connector":
+        options.connector = value;
+        break;
       default:
         return null;
     }
@@ -558,7 +906,9 @@ export function parseArguments(argv) {
     options.hostnames.every(isHostName) &&
     new Set(options.hostnames).size === options.hostnames.length &&
     (options.phase !== "provision" ||
-      (typeof options.staging === "string" && path.isAbsolute(options.staging)));
+      (typeof options.staging === "string" && path.isAbsolute(options.staging))) &&
+    (options.phase === "provision" || !options.fresh) &&
+    (options.phase === "publish" ? isTunnelId(options.connector) : options.connector === null);
   return valid ? options : null;
 }
 
@@ -601,6 +951,11 @@ export async function runPhase(options, client, { say, ...hooks }) {
   const zone = await checkZone(client, options);
   say(`zone ${zone.name}: the account's, and every host name is in it`);
   if (options.phase === "check") return;
+  if (options.phase === "publish") {
+    const store = await loadLedger({ ...options, fresh: false });
+    await publish(client, store, { ...options, zoneName: zone.name }, { say, ...hooks });
+    return;
+  }
 
   const store = await loadLedger(options);
   const provisioned = await ensurePrimary(client, store, { ...options, ...hooks });
@@ -664,6 +1019,24 @@ async function main(argv) {
   if (options === null) {
     say("refused: the arguments are not exactly what this client takes.");
     return 2;
+  }
+  if (options.phase === "status") {
+    // The ledger alone: no token is read, and nothing is asked of Cloudflare.
+    try {
+      const ledger = await readLedger(options.ledger, {
+        installation: options.installation,
+        account: options.account,
+        zone: options.zone,
+      });
+      for (const line of ledgerStatus(ledger, options)) say(line);
+      return 0;
+    } catch (error) {
+      if (!isLedgerError(error)) throw error;
+      say(
+        `stopped (ledger): the tunnel's Cloudflare ledger is damaged or not this installation's (${error.message}).`,
+      );
+      return 1;
+    }
   }
   const token = parseToken(await readStandardInput(TOKEN_MAX_BYTES + 1));
   if (token === null) {

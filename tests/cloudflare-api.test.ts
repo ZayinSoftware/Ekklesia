@@ -128,8 +128,15 @@ describe("the endpoint module (ADR 0109 §3, §10): one origin and one trust, fr
   });
 
   it("is the only place the client's module names an origin or a trust", async () => {
+    // The one address the tunnel module names is where the tunnel's ingress sends visitors, the
+    // exposure gate inside the installation (ADR 0109 §6): never anywhere the client sends a request.
+    const gate = 'export const GATE_SERVICE = "https://tunnel-gate:8443";';
     for (const file of ["cloudflare-api.mjs", "cloudflare-tunnel.mjs", "cloudflare-ledger.mjs"]) {
-      const source = await readFile(path.join(scripts, file), "utf8");
+      let source = await readFile(path.join(scripts, file), "utf8");
+      if (file === "cloudflare-tunnel.mjs") {
+        expect(source.split(gate)).toHaveLength(2);
+        source = source.replace(gate, "");
+      }
       expect(source, file).not.toMatch(/https:\/\/[a-z]/u);
       expect(source, file).not.toMatch(/rootCertificates|NODE_EXTRA_CA_CERTS\b(?!",)/u);
     }
