@@ -1015,14 +1015,14 @@ describe("acme-check.mjs", () => {
   });
 });
 
-describe("acme_check, from the installer", () => {
+describe("acme_check_run, from the installer", () => {
   it("stages the stored certificates where the daemon sees the same path, beside the configuration, and removes them", async () => {
     const result = await written(
       [
         "volume_exists() { return 0; }",
         'managed_stored_certificates() { printf "chain" >"$1/ekklesia.example.org.crt"; }',
         'docker() { local a; for a in "$@"; do [[ "$a" != *:/check/certificates:ro ]] || { echo "${a%%:*}"; ls "${a%%:*}"; }; done; }',
-        "acme_check stored ekklesia.example.org",
+        "acme_check_run stored ekklesia.example.org",
         'ls -A "$etc_root"',
       ].join("\n"),
     );
@@ -1066,15 +1066,141 @@ describe("the managed proxy's waits, measured by the clock", () => {
     expect(elapsed(result.output)).toBeLessThanOrEqual(4);
   });
 
-  it("reports a listener that never answers as not answering in time, for each host name, never storage's result", async () => {
+  it("reports a listener check that never finishes as unverified, for each host name, never storage's result", async () => {
     const result = await written(
       [slowDocker(60), timed('lines="$(managed_served_lines 2)"'), 'printf "%s\\n" "$lines"'].join(
         "\n",
       ),
     );
-    expect(result.output).toContain("failed ekklesia.example.org timeout");
-    expect(result.output).toContain("failed storage.example.org timeout");
+    expect(result.output).toContain("failed ekklesia.example.org unverified");
+    expect(result.output).toContain("failed storage.example.org unverified");
     expect(elapsed(result.output)).toBeLessThanOrEqual(4);
+  });
+
+  // The publish step's failure, after its wait: the routing service's attempts are read with a short
+  // bound of their own, and the run ends with its reason whether Docker stalls or cannot be reached.
+  for (const [what, docker] of [
+    ["stalls", "exec sleep 60"],
+    ["cannot be reached", "exit 1"],
+  ] as const) {
+    it(`ends publish's failed wait on time, with its reason, when the diagnostic's storage ${what}`, async () => {
+      const started = Date.now();
+      const result = await written(
+        [
+          'mkdir -p "$WORK/bin"',
+          `printf '#!/bin/sh\\n${docker}\\n' >"$WORK/bin/docker"`,
+          'chmod 755 "$WORK/bin/docker"; PATH="$WORK/bin:$PATH"',
+          // The wait itself is bounded (above); here it has just ended without the certificates.
+          "managed_wait_issued() { printf 'valid ekklesia.example.org 2026-12-01T00:00:00Z 2027-03-01T00:00:00Z\\nfailed storage.example.org missing\\n'; return 1; }",
+          "act_managed_publish",
+        ].join("\n"),
+      );
+      const seconds = (Date.now() - started) / 1000;
+      expect(result.code, result.output).toBe(1);
+      expect(result.output).toContain("storage.example.org: no certificate yet");
+      expect(result.output).toContain(
+        "not every host name has its certificate yet, so nothing was opened",
+      );
+      expect(result.output).not.toContain("its last attempt failed");
+      expect(seconds).toBeLessThan(25);
+    });
+  }
+});
+
+// --- Every check complete for exactly the configured host names (the independent review of 44f4b9a) ---
+
+describe("a certificate check counts only when it is complete for every host name", () => {
+  const valid = (host: string) => `valid ${host} 2026-12-01T00:00:00Z 2027-03-01T00:00:00Z`;
+  // acme-check.mjs's raw output, as given, and its exit status.
+  const raw = (lines: string[], status = 0) =>
+    `acme_check_run() { printf '%s\\n' ${lines.map((line) => `'${line}'`).join(" ")}; return ${status}; }`;
+  const both = ["ekklesia.example.org", "storage.example.org"];
+
+  for (const mode of ["stored", "served"] as const) {
+    const call =
+      mode === "stored"
+        ? `acme_check stored ${both.join(" ")}`
+        : `acme_check served 192.168.1.10 443 ${both.join(" ")}`;
+    const judged = mode === "stored" ? "managed_issued" : "managed_served";
+
+    it(`${mode}: a name the check left out is unverified, and the check does not count`, async () => {
+      // Interrupted after its first line: its exit status alone would have said nothing was wrong.
+      const result = await written(
+        [
+          raw([valid("ekklesia.example.org")]),
+          `lines="$(${call})" && echo EXIT-0 || echo "EXIT-$?"`,
+          'printf "%s\\n" "$lines"',
+          `${judged} "$lines" && echo COUNTED || echo NOT-COUNTED`,
+        ].join("\n"),
+      );
+      expect(result.code, result.output).toBe(0);
+      expect(result.output).toContain(valid("ekklesia.example.org"));
+      expect(result.output).toContain("failed storage.example.org unverified");
+      expect(result.output).toContain("EXIT-1");
+      expect(result.output).toContain("NOT-COUNTED");
+    });
+
+    it(`${mode}: nothing at all, a name twice, a malformed line or another name never counts for a name`, async () => {
+      for (const lines of [
+        [],
+        [valid("ekklesia.example.org"), valid("storage.example.org"), valid("storage.example.org")],
+        [valid("ekklesia.example.org"), "valid storage.example.org soon later"],
+        [valid("ekklesia.example.org"), "failed storage.example.org because"],
+        [valid("ekklesia.example.org"), `${valid("storage.example.org")} extra`],
+        [valid("ekklesia.example.org"), valid("other.example.org")],
+      ]) {
+        const result = await written(
+          [
+            raw(lines),
+            `lines="$(${call})" || true`,
+            'printf "%s\\n" "$lines"',
+            `${judged} "$lines" && echo COUNTED || echo NOT-COUNTED`,
+          ].join("\n"),
+        );
+        expect(result.code, result.output).toBe(0);
+        expect(result.output, lines.join(" | ")).toContain("failed storage.example.org unverified");
+        expect(result.output).toContain("NOT-COUNTED");
+        expect(result.output).not.toContain("other.example.org");
+      }
+    });
+
+    it(`${mode}: a complete result counts, in the host names' order`, async () => {
+      const result = await written(
+        [
+          raw([valid("storage.example.org"), valid("ekklesia.example.org")]),
+          `lines="$(${call})" && echo EXIT-0`,
+          'printf "%s\\n" "$lines"',
+          `${judged} "$lines" && echo COUNTED || echo NOT-COUNTED`,
+        ].join("\n"),
+      );
+      expect(result.output).toContain("EXIT-0");
+      expect(result.output).toContain(
+        `${valid("ekklesia.example.org")}\n${valid("storage.example.org")}\nCOUNTED`,
+      );
+    });
+  }
+
+  it("says an unverified name in plain words, in every report", async () => {
+    const result = await written(
+      [
+        raw([valid("ekklesia.example.org")]),
+        'say_certificates "  " "$(acme_check stored ekklesia.example.org storage.example.org)"',
+      ].join("\n"),
+    );
+    expect(result.output).toContain(
+      "storage.example.org: NOT verified: the check did not finish for it",
+    );
+  });
+
+  it("waits on for the certificates while the check is incomplete", async () => {
+    const result = await written(
+      [
+        raw([valid("ekklesia.example.org")]),
+        'start=$SECONDS; managed_wait_issued 3 || echo NOT-ISSUED; echo "elapsed=$((SECONDS - start))"',
+      ].join("\n"),
+    );
+    expect(result.output).toContain("NOT-ISSUED");
+    expect(result.output).toContain("failed storage.example.org unverified");
   });
 });
 

@@ -4720,6 +4720,8 @@ readonly MANAGED_EVENTS_FILE=/data/ekklesia/certificate-events.log
 # restarts with the sites.
 readonly MANAGED_ISSUE_WAIT_SECONDS=180
 readonly MANAGED_READY_WAIT_SECONDS=90
+# How long a diagnostic said after a wait has ended may take: best-effort, never the wait over again.
+readonly MANAGED_DIAGNOSTIC_SECONDS=10
 
 managed_proxy() { [[ "${answers[PROXY]:-$(recorded_network proxy)}" == caddy ]]; }
 managed_directory() { printf '%s/managed-proxy' "$etc_directory"; }
@@ -5161,11 +5163,65 @@ refuse_used_listen_address() {
 
 # --- Certificates: from storage, through the listener, and their events (ADR 0112 §2, §6) -----------
 
-# acme_check <stored|served> <arguments...>: acme-check.mjs, from the installation's own image, against
-# the checkout's endpoint. `stored` reads the routing service's storage through a throwaway container on
-# the ACME volume, read-only and without a network; `served` connects from this host's network to the
-# listener.
+# acme_check <stored|served> <arguments...>: acme-check.mjs's result (acme_check_run), complete for
+# exactly the host names it was given (check_complete_lines): a check cut off by its deadline, or one
+# that printed less or other than a line per name, never counts as a result for the names it left out.
+# Exit 0 only when the check did, with every name's line well-formed.
 acme_check() {
+  local mode="$1" output status=0
+  local -a hosts=("${@:2}")
+  [[ "$mode" != served ]] || hosts=("${@:4}")
+  output="$(acme_check_run "$@")" || status=$?
+  output="$(check_complete_lines "$output" "${hosts[@]}")"
+  printf '%s\n' "$output"
+  if ((status == 0)) && grep -q ' unverified$' <<<"$output"; then
+    status=1
+  fi
+  return "$status"
+}
+
+# check_complete_lines <check output> <host name>...: one line for each host name, in their order: its
+# line from the check when the check gave exactly one, of acme-check.mjs's fixed form; otherwise
+# `failed <host name> unverified`. Lines for any other name are left out.
+check_complete_lines() {
+  local output="$1" host state name first second extra found count
+  local moment='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+  local reasons='^(missing|unreadable|names|chain|issuer|not-yet-valid|refused|timeout|handshake)$'
+  shift
+  for host in "$@"; do
+    found=""
+    count=0
+    while read -r state name first second extra; do
+      [[ -n "$name" && "$name" == "$host" ]] || continue
+      count=$((count + 1))
+      found=""
+      [[ -z "$extra" ]] || continue
+      case "$state" in
+      valid | warning | error | expired)
+        if [[ "$first" =~ $moment && "$second" =~ $moment ]]; then
+          found="${state} ${host} ${first} ${second}"
+        fi
+        ;;
+      failed)
+        if [[ -z "$second" && "$first" =~ $reasons ]]; then
+          found="failed ${host} ${first}"
+        fi
+        ;;
+      esac
+    done <<<"$output"
+    if ((count == 1)) && [[ -n "$found" ]]; then
+      printf '%s\n' "$found"
+    else
+      printf 'failed %s unverified\n' "$host"
+    fi
+  done
+}
+
+# acme_check_run <stored|served> <arguments...>: acme-check.mjs, from the installation's own image,
+# against the checkout's endpoint. `stored` reads the routing service's storage through a throwaway
+# container on the ACME volume, read-only and without a network; `served` connects from this host's
+# network to the listener.
+acme_check_run() {
   local mode="$1" staged status=0
   shift
   # The endpoint at the path it has in the checkout, below /check, so its test roots, named relative to
@@ -5295,6 +5351,7 @@ managed_check_words() {
   not-yet-valid) printf 'its certificate is not valid yet (is this host'"'"'s clock right?)' ;;
   refused) printf 'the listener refused the connection' ;;
   timeout) printf 'the listener did not answer in time' ;;
+  unverified) printf 'NOT verified: the check did not finish for it' ;;
   *) printf 'its certificate could not be read' ;;
   esac
 }
@@ -5362,7 +5419,9 @@ act_managed_publish() {
   say "    Waiting for the certificates the routing service is obtaining (up to ${MANAGED_ISSUE_WAIT_SECONDS} seconds)."
   if ! output="$(managed_wait_issued)"; then
     say_certificates "      " "$output"
-    say_failures "      "
+    # The routing service's own attempts, best-effort: the wait has used its time, so these get a short
+    # bound of their own, and say nothing when its storage cannot be read in it.
+    docker_deadline="$(deadline_now "$MANAGED_DIAGNOSTIC_SECONDS")" say_failures "      "
     die "not every host name has its certificate yet, so nothing was opened: until publish only certificate challenges are answered. The routing service keeps trying on its own; run the installer again once DNS sends the host names here and port 80 reaches $(listen_address)."
   fi
   say "    The certificates as the routing service stored them, checked by name, chain, issuer and date:"
@@ -5399,18 +5458,15 @@ restart_managed_routing() {
 
 # managed_served_lines [seconds]: what the listener presents for each host name, waited for a moment
 # (30 seconds, by the clock, every probe within the time left): Caddy answers on 443 shortly after it is
-# healthy, once it has loaded the certificates it stored. A check that ends with no answer at all is,
-# for each host name, the listener not answering in time: never storage's result instead.
+# healthy, once it has loaded the certificates it stored. A name the check did not finish for is
+# unverified (acme_check): never storage's result instead.
 managed_served_lines() {
-  local output deadline host
+  local output deadline
   deadline="$(deadline_now "${1:-30}")"
   while :; do
     # shellcheck disable=SC2046 # one argument per host name
     output="$(docker_deadline="$deadline" acme_check served "$(listen_address)" 443 $(leaf_hostnames))" || true
-    if [[ -z "$output" ]]; then
-      output="$(for host in $(leaf_hostnames); do printf 'failed %s timeout\n' "$host"; done)"
-    fi
-    grep -qE '^failed [^ ]+ (refused|timeout|handshake)$' <<<"$output" || break
+    grep -qE '^failed [^ ]+ (refused|timeout|handshake|unverified)$' <<<"$output" || break
     deadline_left "$deadline" 2 || break
     without_lock sleep 2
   done
