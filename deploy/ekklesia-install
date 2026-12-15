@@ -4508,7 +4508,8 @@ restored_managed_here() {
 #     exits 4, naming tunnel-provision;
 #   - removed: the run goes on, starts no connector and publishes nothing (exit 0);
 #   - removal begun (`closing`), or the fence present: completes the local close, then goes on as
-#     removed does, naming tunnel-provision (exit 0).
+#     removed does, naming tunnel-provision (exit 0); a managed tunnel's names tunnel-remove too, and
+#     exits 4 (ADR 0109 §6's table).
 tunnel_preflight() {
   [[ "${answers[PROXY]}" == tunnel && -n "$install_id" ]] || return 0
   if [[ -e "$(tunnel_journal)" || -L "$(tunnel_journal)" ]]; then
@@ -5161,6 +5162,14 @@ report_tunnel_readiness() {
     say "the tunnel's name: it takes down at Cloudflare what that host's generation made, once Cloudflare lists no"
     say "connector of it (stop that host's installation first), then makes a new tunnel here. Then run the installer"
     say "with the token, to publish it."
+    return 0
+  fi
+  if [[ "$tunnel_closed" == closed ]] && managed_tunnel; then
+    # ADR 0109 §6: a managed tunnel's removal begun, or its fence present, waits for the operator (exit 4).
+    say "Its tunnel is closed (its removal was begun, or its fence was present): no connector runs, nothing is"
+    say "published, and the exposure gate refuses every connection. Finish its removal at Cloudflare with"
+    say "ekklesia-install tunnel-remove and the administrative token, or make a new tunnel with tunnel-provision."
+    say_cloudflare_untouched
     return 0
   fi
   if [[ -n "$tunnel_closed" ]]; then
@@ -17643,6 +17652,9 @@ install_finish() {
   report_readiness
   # A managed tunnel a takeover restored waits for tunnel-provision (ADR 0123 §4).
   [[ "$tunnel_closed" != restored ]] || exit "$ADMIN_TOKEN_WAITING_STATUS"
+  # A managed tunnel closed here, its removal begun or its fence present, waits for the operator (ADR
+  # 0109 §6's table): tunnel-remove finishes it, or tunnel-provision makes a new one.
+  [[ "$tunnel_closed" != closed ]] || ! managed_tunnel || exit "$ADMIN_TOKEN_WAITING_STATUS"
 }
 
 command_status() {

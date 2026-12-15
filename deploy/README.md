@@ -3815,7 +3815,7 @@ the state at Cloudflare was not re-read.
 | Provisioned, the initial owner pending | 3 |
 | Provisioned, the initial owner in place, not published or only partly | 4 at `publish`, naming the host names that remain: waiting for the administrative token |
 | Published | 0: the local parts checked, Cloudflare not re-read |
-| Closed (its fence present) | 0, as an existing tunnel's |
+| Closed: its removal begun (`closing`), or its fence present | 4, naming `tunnel-remove` (and `tunnel-provision`): the local close completed, no connector started, nothing published |
 | Taken over from a backup, still bound to the old host (below) | 4, naming `tunnel-provision`: every other step runs, and the takeover completes |
 | On a host that does not match its binding otherwise (a clone) | 1 |
 

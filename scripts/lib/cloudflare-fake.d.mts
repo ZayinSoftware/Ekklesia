@@ -65,6 +65,12 @@ export interface CloudflareFake {
   landLate(): (string | null)[];
   tunnels(): FakeTunnelView[];
   tunnel(id: string): {
+    id: string;
+    account: string;
+    name: string;
+    created_at: string;
+    deleted_at: string | null;
+    config_src: string;
     token: string;
     config: unknown;
     version: number;
