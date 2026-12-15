@@ -13899,7 +13899,7 @@ restore_show_plan() {
     ;;
   takeover)
     if [[ -n "$restore_compromised_from" ]]; then
-      say "A compromise recovery would rebuild it here as instance ${instance}, isolated, from before ${restore_compromised_from}: nothing on the share is recorded at or after then. It would check its audit history against every anchor, make a new signing key and record the old one as suspect from then, with these copies as the evidence of its checkpoints from before then, end every session and replace every password, before anything of it starts."
+      say "A compromise recovery would rebuild it here as instance ${instance}, isolated, from before ${restore_compromised_from}: nothing on the share is recorded at or after then. It would make every credential the installer generated new, and a new installation CA, never the run's; check its audit history against every anchor, make a new signing key and record the old one as suspect from then, with these copies as the evidence of its checkpoints from before then, end every session and replace every password, before anything of it starts."
     else
       say "A takeover would rebuild it here as instance ${instance}, isolated, and leave isolation only once its audit history agrees with the anchors, Doctor reports READY, and the old host is fenced; it then backs up through a new backup service."
     fi
@@ -14067,7 +14067,7 @@ refuse_restored_instance() {
     # A compromise recovery is taken over only once every credential it restored is replaced and its
     # backups go to new repositories, which this release of the installer does not do yet.
     [[ -z "$(recorded_restore compromised-from)" ]] ||
-      die "instance ${instance} is a compromise recovery of run $(recorded_restore run), verified and still isolated. Taking it over replaces every credential it restored and makes new backup repositories first, which is not in this release of the installer: it comes with a later slice of ADR 0102 §15. It stays isolated; nothing was changed."
+      die "instance ${instance} is a compromise recovery of run $(recorded_restore run), verified and still isolated. Taking it over makes new backup repositories under a new BACKUP_COMPUTER, with new recovery keys, and has the owner set a new password at the terminal first, which is not in this release of the installer: it comes with a later slice of ADR 0102 §15. It stays isolated; nothing was changed."
     # A verified takeover leaves isolation by an install run alone (restore_leave_isolation).
     [[ "${1:-}" != install ]] || return 0
     die "instance ${instance} is a takeover of run $(recorded_restore run), verified and still isolated: ekklesia-install install --answers <file> takes it over, leaving isolation. This command would start it outside isolation; nothing was changed."
@@ -14110,7 +14110,7 @@ restore_status() {
   proved) line+=": proved $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies, the signing key's copy proved (fingerprint $(recorded_restore key | cut -c 1-16)…); isolated for good. Wipe it $(recorded_restore wipe)" ;;
   verified)
     if [[ -n "$(recorded_restore compromised-from)" ]]; then
-      line+=": a compromise recovery from before $(recorded_restore compromised-from), verified $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies; a new signing key (fingerprint $(recorded_restore key | cut -c 1-16)…), the old one ($(recorded_restore suspect | cut -c 1-16)…) recorded as suspect; every session ended and every password replaced; isolated"
+      line+=": a compromise recovery from before $(recorded_restore compromised-from), verified $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies; new credentials and a new installation CA; a new signing key (fingerprint $(recorded_restore key | cut -c 1-16)…), the old one ($(recorded_restore suspect | cut -c 1-16)…) recorded as suspect; every session ended and every password replaced; isolated"
     else
       line+=": verified $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies, the signing key restored (fingerprint $(recorded_restore key | cut -c 1-16)…); isolated until an install run takes it over"
     fi
@@ -14313,26 +14313,78 @@ restore_trust_whole() {
     [[ "$(stat -c '%u %a' -- "$(tls_directory)/object-storage.key" 2>/dev/null)" == "1000 600" ]]
 }
 
+# public_key_identity <file>: the SHA-256 of the public key of the certificate, or of the private key,
+# in <file>, in hex. Fails, printing nothing, when the file is missing or cannot be read as either.
+public_key_identity() {
+  local public digest
+  [[ -f "$1" ]] || return 1
+  public="$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null)" ||
+    public="$(openssl pkey -pubout -in "$1" 2>/dev/null)" || return 1
+  digest="$(set -o pipefail; openssl pkey -pubin -outform DER 2>/dev/null <<<"$public" | openssl dgst -sha256 -r 2>/dev/null)" ||
+    return 1
+  digest="${digest%% *}"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$digest"
+}
+
+# restore_new_trust: a compromise recovery's own CA and server certificates (act_restore_configuration),
+# whole as restore_trust_whole requires the run's, and shown to be another CA than the run's: the new CA's
+# public key is neither the run's CA certificate's nor, where the run kept one, its key's. Each is read;
+# one that cannot be read shows nothing, so it fails as the run's own CA does.
+restore_new_trust() {
+  local run_tls new old
+  run_tls="$(restore_staged_etc)/tls"
+  restore_trust_whole || return 1
+  new="$(public_key_identity "$(tls_directory)/ca.crt")" || return 1
+  old="$(public_key_identity "$run_tls/ca.crt")" || return 1
+  [[ "$new" != "$old" ]] || return 1
+  if [[ -e "$run_tls/ca.key" || -L "$run_tls/ca.key" ]]; then
+    old="$(public_key_identity "$run_tls/ca.key")" || return 1
+    [[ "$new" != "$old" ]] || return 1
+  fi
+}
+
 # --- Step: restore-configuration (§15 step 1) ---
 
 inputs_restore_configuration() { printf '%s %s' "${restore_chosen[run]}" "${restore_chosen[files]}" | digest_of; }
 
 act_restore_configuration() {
-  local etc env_staging="$etc_directory/env.new" name file key value password storage="$state_directory/modules"
+  local etc env_staging="$etc_directory/env.new" name file key value password storage="$state_directory/modules" secrets
   etc="$(restore_staged_etc)"
-  # Trust first (D6): the CA and the server certificates as the run had them, whole, or nothing.
-  [[ -d "$etc/tls" && ! -L "$etc/tls" ]] || die "run ${restore_chosen[run]}'s configuration holds no TLS material; nothing was restored."
-  rm -rf -- "${etc_directory:?}/tls"
-  cp -a -- "$etc/tls" "$etc_directory/tls"
-  chown root:root -- "$etc_directory/tls"
-  chmod 700 -- "$etc_directory/tls"
-  restore_trust_whole || {
+  if [[ -n "$restore_compromised_from" ]]; then
+    # A compromise recovery's trust is made here, never restored (§15: "the private CA and its
+    # certificates"): the run's CA key was on the compromised host. A new CA and server certificates,
+    # as init-tls.sh makes an install's, before the credentials, which name the CA. Made again from
+    # nothing until the credentials are committed, since nothing has read it before; kept after.
+    if [[ ! -d "$etc_directory/env" ]]; then
+      rm -rf -- "${etc_directory:?}/tls"
+      install -d -m 700 -o root -g root -- "$etc_directory/tls"
+      without_lock sh "$scripts_directory/init-tls.sh" "$(tls_directory)" >"$state_directory/logs/tls.log" 2>&1 || {
+        tail -n 5 -- "$state_directory/logs/tls.log" >&2
+        die "init-tls.sh could not make the new installation CA; nothing more was restored."
+      }
+    fi
+    restore_new_trust ||
+      die "instance ${instance}'s new installation CA and server certificates are not whole, are run ${restore_chosen[run]}'s own, or could not be told apart from the run's (its CA certificate, or its key, could not be read). A compromise recovery never restores the run's trust, and keeps the new one only once its credentials name it: discard this instance and restore again. Nothing more was restored."
+  else
+    # Trust first (D6): the CA and the server certificates as the run had them, whole, or nothing.
+    [[ -d "$etc/tls" && ! -L "$etc/tls" ]] || die "run ${restore_chosen[run]}'s configuration holds no TLS material; nothing was restored."
     rm -rf -- "${etc_directory:?}/tls"
-    install -d -m 700 -o root -g root -- "$etc_directory/tls"
-    die "run ${restore_chosen[run]}'s installation CA and server certificates are not whole (a key is missing, or the CA does not verify them). Trust is never made again silently: regenerating it is a later slice's explicit option. Nothing more was restored."
-  }
+    cp -a -- "$etc/tls" "$etc_directory/tls"
+    chown root:root -- "$etc_directory/tls"
+    chmod 700 -- "$etc_directory/tls"
+    restore_trust_whole || {
+      rm -rf -- "${etc_directory:?}/tls"
+      install -d -m 700 -o root -g root -- "$etc_directory/tls"
+      die "run ${restore_chosen[run]}'s installation CA and server certificates are not whole (a key is missing, or the CA does not verify them). Trust is never made again silently: regenerating it is a later slice's explicit option. Nothing more was restored."
+    }
+  fi
   # The credentials, restored, never generated: they match the dump's roles, the objects' identity and
-  # each other. Committed as an install run commits a new set: its marker first, then one rename.
+  # each other. In a compromise recovery, each the installer generated is generated again instead, as
+  # `rotate` replaces them (§15: "Rotate every installation secret"): the provision step gives the roles
+  # theirs, object storage starts with its keys, and the objects are imported with them; what else the
+  # files hold (settings, the mail relay's password, module secrets) is restored. Committed as an
+  # install run commits a new set: its marker first, then one rename.
   if [[ ! -d "$etc_directory/env" ]]; then
     rm -rf -- "$env_staging"
     install -d -m 700 -o root -g root -- "$env_staging"
@@ -14347,6 +14399,13 @@ act_restore_configuration() {
       content="$(env_set "$2" "$3" <"$env_staging/$1.env")"
       printf '%s\n' "$content" >"$env_staging/$1.env"
     }
+    if [[ -n "$restore_compromised_from" ]]; then
+      secrets="$(without_lock sh "$scripts_directory/gen-secrets.sh")" || die "gen-secrets.sh failed; nothing more was restored."
+      while read -r file key name; do
+        restored_set "$file" "$key" "$(generated_secret "$secrets" "$name")"
+      done < <(printf '%s\n' "${GENERATED_CREDENTIALS[@]}")
+      secrets=""
+    fi
     # Only what this host's answers decide.
     while IFS=$'\t' read -r file key value; do
       restored_set "$file" "$key" "$value"
@@ -14387,11 +14446,27 @@ act_restore_configuration() {
 }
 
 verify_restore_configuration() {
-  local name
-  restore_trust_whole && [[ "$(stat -c '%U %a' -- "$etc_directory/env" 2>/dev/null)" == "root 700" ]] || return 1
+  local name file key new old
+  if [[ -n "$restore_compromised_from" ]]; then
+    restore_new_trust || return 1
+  else
+    restore_trust_whole || return 1
+  fi
+  [[ "$(stat -c '%U %a' -- "$etc_directory/env" 2>/dev/null)" == "root 700" ]] || return 1
   for name in "${ENV_FILES[@]}"; do
     [[ -f "$etc_directory/env/${name}.env" ]] || return 1
   done
+  # A compromise recovery holds none of the credentials the installer generated as the run had them:
+  # both values read, both present (every install holds each: verify_secrets), and different. A file
+  # that cannot be read, or a value missing on either side, shows nothing, so it fails.
+  if [[ -n "$restore_compromised_from" ]]; then
+    while read -r file key _; do
+      new="$(env_get "$etc_directory/env/${file}.env" "$key" 2>/dev/null)" || return 1
+      old="$(env_get "$(restore_staged_etc)/env/${file}.env" "$key" 2>/dev/null)" || return 1
+      [[ -n "$new" && -n "$old" && "$new" != "$old" ]] || return 1
+    done < <(printf '%s\n' "${GENERATED_CREDENTIALS[@]}")
+    new="" old=""
+  fi
   cmp -s -- "$(restore_staged_etc)/composition" "$(composition_file)" &&
     cmp -s -- "$(restore_staged_etc)/modules" "$(modules_file)" || return 1
   # No verification of the old host's storage still stands.
@@ -15273,11 +15348,29 @@ restore_now() {
       write_first_use
       claim_hostnames
       ;;
-    restore-configuration) run_step "$step" "the run's env files, CA and server certificates, composition, modules and storage verifications (voided)" ;;
+    restore-configuration)
+      if [[ -n "$restore_compromised_from" ]]; then
+        run_step "$step" "a new installation CA and server certificates (init-tls.sh), and the run's env files with every credential the installer generated made new (gen-secrets.sh); its composition, modules and storage verifications (voided)"
+      else
+        run_step "$step" "the run's env files, CA and server certificates, composition, modules and storage verifications (voided)"
+      fi
+      ;;
     image) run_step "$step" "the run's composition: $(composition_description)" ;;
     modules) run_step "$step" "the run's ${#module_pins[@]} module(s), from its module storage, checked by the image's own verifier" act_restore_modules ;;
-    tls) run_step "$step" "the run's CA and server certificates, kept (init-tls.sh)" ;;
-    secrets) run_step "$step" "the run's credentials and env files, restored, never generated" ;;
+    tls)
+      if [[ -n "$restore_compromised_from" ]]; then
+        run_step "$step" "the new CA and server certificates, kept (init-tls.sh)"
+      else
+        run_step "$step" "the run's CA and server certificates, kept (init-tls.sh)"
+      fi
+      ;;
+    secrets)
+      if [[ -n "$restore_compromised_from" ]]; then
+        run_step "$step" "the new credentials, with the rest of the run's env files, never the run's credentials"
+      else
+        run_step "$step" "the run's credentials and env files, restored, never generated"
+      fi
+      ;;
     restore-audit-key)
       if [[ -n "$restore_compromised_from" ]]; then
         run_step "$step" "a new audit signing key, in place of the compromised host's, which is never restored (create-audit-key.sh)"
@@ -15358,8 +15451,9 @@ restore_isolated() {
   write_record
   say ""
   if [[ -n "$restore_compromised_from" ]]; then
-    say "Run ${restore_chosen[run]}, from before ${restore_compromised_from}, is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; a new signing key in place of the compromised host's, which is recorded as suspect from then; every session ended and every password replaced with one nobody knows; and Doctor reports READY."
-    say "It stays isolated. Taking it over replaces every credential it restored and makes new backup repositories first, which is not in this release of the installer: it comes with a later slice of ADR 0102 §15."
+    say "Run ${restore_chosen[run]}, from before ${restore_compromised_from}, is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; every credential the installer generated made new, and a new installation CA, never the run's; a new signing key in place of the compromised host's, which is recorded as suspect from then; every session ended and every password replaced with one nobody knows; and Doctor reports READY."
+    restore_compromise_held_elsewhere
+    say "It stays isolated. Taking it over makes new backup repositories under a new BACKUP_COMPUTER, with new recovery keys, and has the owner set a new password at the terminal, which is not in this release of the installer: it comes with a later slice of ADR 0102 §15."
     say "Verified: run ${restore_chosen[run]}"
     return 0
   fi
@@ -16075,6 +16169,17 @@ in_place_remove_replaced() {
   rm -rf -- "$(in_place_kept_modules)"
   write_restore_record restored "replaced-removed=$(now_moment)"
   say "Removed what instance ${instance}'s in-place restore of run ${restore_chosen[run]} replaced. The restored installation is unchanged."
+}
+
+# restore_compromise_held_elsewhere: the credentials a compromise recovery does not replace, because
+# this host does not hold them alone (rotate_held_elsewhere's list): each is changed where it is kept,
+# before the installation serves again (§15).
+restore_compromise_held_elsewhere() {
+  say "Not changed here, because this host does not hold them alone: change each where it is kept, before the installation serves again."
+  say "  - The mail relay's password: at the relay, then in Settings → Email, or EKKLESIA_SMTP_PASSWORD in ekklesia.env."
+  say "  - Module secrets (EKKLESIA_MODULE_SECRET_*): with each module's own service."
+  say "  - A tunnel's token, if the old host had one: rotate it in Cloudflare, and give the new one to the installation here."
+  say "  - A DNS provider token, if a proxy's certificates use one: at the DNS provider."
 }
 
 # restore_cleanup: what the restore staged, removed whatever ended it: the run's files, and the storage

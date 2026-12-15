@@ -551,10 +551,19 @@ describe("compromise recovery: the restore's steps and record", () => {
       "STEP doctor",
     ]);
     expect(result.output).toContain(
-      `Run ${RUN}, from before ${T}, is restored whole as instance restored, isolated: its audit history, checked against all 2 anchors copies: the anchors verify it through its head; a new signing key in place of the compromised host's, which is recorded as suspect from then; every session ended and every password replaced with one nobody knows; and Doctor reports READY.`,
+      `Run ${RUN}, from before ${T}, is restored whole as instance restored, isolated: its audit history, checked against all 2 anchors copies: the anchors verify it through its head; every credential the installer generated made new, and a new installation CA, never the run's; a new signing key in place of the compromised host's, which is recorded as suspect from then; every session ended and every password replaced with one nobody knows; and Doctor reports READY.`,
     );
+    // What it cannot replace, listed, with where each is changed (rotate's list).
+    for (const held of [
+      "Not changed here, because this host does not hold them alone: change each where it is kept, before the installation serves again.",
+      "  - The mail relay's password: at the relay, then in Settings → Email, or EKKLESIA_SMTP_PASSWORD in ekklesia.env.",
+      "  - Module secrets (EKKLESIA_MODULE_SECRET_*): with each module's own service.",
+      "  - A tunnel's token, if the old host had one: rotate it in Cloudflare, and give the new one to the installation here.",
+    ]) {
+      expect(result.output).toContain(held);
+    }
     expect(result.output).toContain(
-      "It stays isolated. Taking it over replaces every credential it restored and makes new backup repositories first, which is not in this release of the installer",
+      "It stays isolated. Taking it over makes new backup repositories under a new BACKUP_COMPUTER, with new recovery keys, and has the owner set a new password at the terminal, which is not in this release of the installer",
     );
     expect(result.output).toContain(`Verified: run ${RUN}`);
     expect(await installation.read("new/state/restored/restore")).toMatch(
@@ -635,13 +644,13 @@ describe("compromise recovery: the restore's steps and record", () => {
     );
     expect(result.code).toBe(1);
     expect(result.output).toContain(
-      `instance restored is a compromise recovery of run ${RUN}, verified and still isolated. Taking it over replaces every credential it restored and makes new backup repositories first, which is not in this release of the installer`,
+      `instance restored is a compromise recovery of run ${RUN}, verified and still isolated. Taking it over makes new backup repositories under a new BACKUP_COMPUTER, with new recovery keys, and has the owner set a new password at the terminal first, which is not in this release of the installer`,
     );
     expect(result.output).not.toContain("TAKEN");
     result = await installation.run([STATE, "restore_status"].join("\n"));
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain(
-      `takeover restore of run ${RUN}: a compromise recovery from before ${T}, verified 2026-12-11T03:20:00Z, checked verified against 2 anchors copies; a new signing key (fingerprint ${"c3".repeat(8)}…), the old one (${SUSPECT.fingerprint.slice(0, 16)}…) recorded as suspect; every session ended and every password replaced; isolated`,
+      `takeover restore of run ${RUN}: a compromise recovery from before ${T}, verified 2026-12-11T03:20:00Z, checked verified against 2 anchors copies; new credentials and a new installation CA; a new signing key (fingerprint ${"c3".repeat(8)}…), the old one (${SUSPECT.fingerprint.slice(0, 16)}…) recorded as suspect; every session ended and every password replaced; isolated`,
     );
   });
 
@@ -683,6 +692,9 @@ describe("compromise recovery: the plan", () => {
     );
     expect(result.output).toContain(
       `A compromise recovery would rebuild it here as instance restored, isolated, from before ${T}`,
+    );
+    expect(result.output).toContain(
+      "It would make every credential the installer generated new, and a new installation CA, never the run's;",
     );
     expect(result.output).toContain(
       `Without --plan, the compromise recovery asks you to confirm the share is the storage server's snapshot from before ${T}`,

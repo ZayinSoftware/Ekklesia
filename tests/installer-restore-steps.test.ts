@@ -1,5 +1,8 @@
+import { execFile } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   INSTALLATION,
@@ -53,10 +56,40 @@ const HOST_ANSWERS = {
 
 const STAGED = "state-root/.restore/restored.files/backup";
 
+const execFileAsync = promisify(execFile);
+
+/** A real Ed25519 CA in <directory>: ca.key, and ca.crt self-signed as <name>, as init-tls.sh makes one. */
+async function makeCa(directory: string, name: string): Promise<void> {
+  const key = path.join(directory, "ca.key");
+  await execFileAsync("openssl", ["genpkey", "-algorithm", "ed25519", "-out", key]);
+  await execFileAsync("openssl", [
+    "req",
+    "-x509",
+    "-new",
+    "-key",
+    key,
+    "-subj",
+    `/CN=${name}`,
+    "-days",
+    "30",
+    "-out",
+    path.join(directory, "ca.crt"),
+  ]);
+}
+
+/** The SHA-256 of a certificate's public key, as the installer's public_key_identity prints it. */
+function caIdentity(certificate: string | undefined): string {
+  const der = new X509Certificate(certificate ?? "").publicKey.export({
+    format: "der",
+    type: "spki",
+  });
+  return createHash("sha256").update(der).digest("hex");
+}
+
 /** What the run's files part holds, as restic restored it: configuration, module storage, objects. */
 async function staged(
   installation: Installation,
-  options: { damagedTrust?: boolean; modules?: string; firstUse?: boolean } = {},
+  options: { damagedTrust?: boolean; modules?: string; firstUse?: boolean; realCa?: boolean } = {},
 ): Promise<void> {
   const etc = path.join(installation.work, STAGED, "configuration", "etc");
   for (const directory of ["env", "tls"]) {
@@ -78,6 +111,9 @@ async function staged(
       "EKKLESIA_DASHBOARD_ORIGIN=https://dashboard.example.org",
       "S3_DELIVERY_ENDPOINT=https://storage.example.org",
       "EKKLESIA_PASSWORD_BREACH_CHECK=off",
+      // Held elsewhere too: a compromise recovery restores them as the run had them.
+      "EKKLESIA_SMTP_PASSWORD=Relay-Passw0rd",
+      "EKKLESIA_MODULE_SECRET__EXAMPLE__TOKEN=Module-Token-5",
     ],
     audit: [
       "EKKLESIA_SEALER_DATABASE_URL=postgres://ekklesia_sealer:Sealer-1@postgres:5432/ekklesia",
@@ -102,13 +138,13 @@ async function staged(
     path.join(etc, "tls", "ca.crt"),
     `-----BEGIN CERTIFICATE-----\nTHE-RUN-CA${options.damagedTrust === true ? " DAMAGED" : ""}\n-----END CERTIFICATE-----\n`,
   );
-  for (const file of [
-    "ca.key",
-    "postgres.crt",
-    "postgres.key",
-    "object-storage.crt",
-    "object-storage.key",
-  ]) {
+  if (options.realCa === true) {
+    // A real CA, its certificate and key, where a compromise recovery tells the new one from it.
+    await makeCa(path.join(etc, "tls"), "THE-RUN-CA");
+  } else {
+    await writeFile(path.join(etc, "tls", "ca.key"), "ca.key\n");
+  }
+  for (const file of ["postgres.crt", "postgres.key", "object-storage.crt", "object-storage.key"]) {
     await writeFile(path.join(etc, "tls", file), `${file}\n`);
   }
   await writeFile(path.join(etc, "composition"), `kind=development\nrevision=${REVISION}\n`);
@@ -138,6 +174,70 @@ async function staged(
 // The run's CA and server certificates, whole unless the CA says otherwise. What restore_trust_whole
 // asks of them is the next test's; the real certificates are the host test's.
 const TRUST = `restore_trust_whole() { [[ -f "$etc_directory/tls/ca.crt" && -f "$etc_directory/tls/postgres.key" ]] && ! grep -q DAMAGED "$etc_directory/tls/ca.crt"; }`;
+
+/**
+ * A compromise recovery's (S12-5b): its T, and init-tls.sh stood in for by one that makes a new CA (a
+ * real one, by openssl) and server certificates where they are missing, as the real one does, and
+ * notes each run; gen-secrets.sh is the real one. Its runs stage the run's real CA (realCa).
+ */
+const COMPROMISE = [
+  "restore_compromised_from=2026-12-10T08:30:00Z",
+  'scripts_directory="$WORK/scripts"; mkdir -p "$scripts_directory"',
+  'cp "$checkout/deploy/scripts/gen-secrets.sh" "$scripts_directory/gen-secrets.sh"',
+  `cat >"$scripts_directory/init-tls.sh" <<'STUB'
+echo made >>"$WORK/init-tls.runs"
+[ -e "$1/ca.key" ] || openssl genpkey -algorithm ed25519 -out "$1/ca.key" 2>/dev/null
+[ -e "$1/ca.crt" ] || openssl req -x509 -new -key "$1/ca.key" -subj /CN=A-NEW-CA -days 30 -out "$1/ca.crt" 2>/dev/null
+for file in postgres.crt postgres.key object-storage.crt object-storage.key; do [ -e "$1/$file" ] || echo "new $file $$" >"$1/$file"; done
+STUB`,
+].join("\n");
+
+/** Each credential the installer generates (GENERATED_CREDENTIALS), by file and key. */
+const GENERATED: readonly (readonly [string, string])[] = [
+  ["ekklesia", "DATABASE_URL"],
+  ["ekklesia", "EKKLESIA_IDENTITY_SECRET"],
+  ["ekklesia", "S3_ACCESS_KEY"],
+  ["ekklesia", "S3_SECRET_KEY"],
+  ["audit", "EKKLESIA_SEALER_DATABASE_URL"],
+  ["backup", "EKKLESIA_BACKUP_DATABASE_URL"],
+  ["migrations", "EKKLESIA_MIGRATION_DATABASE_URL"],
+  ["object-storage", "AWS_ACCESS_KEY_ID"],
+  ["object-storage", "AWS_SECRET_ACCESS_KEY"],
+];
+
+const ENV_NAMES = ["ekklesia", "audit", "backup", "migrations", "postgres", "object-storage"];
+
+function parsed(text: string): Record<string, string> {
+  return Object.fromEntries(
+    text
+      .split("\n")
+      .filter((line) => /^[A-Z][A-Z0-9_]*=/u.test(line))
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+  );
+}
+
+async function envFiles(
+  installation: Installation,
+  directory: string,
+): Promise<Record<string, Record<string, string>>> {
+  const files: Record<string, Record<string, string>> = {};
+  for (const name of ENV_NAMES) {
+    files[name] = parsed((await installation.read(`${directory}/${name}.env`)) ?? "");
+  }
+  return files;
+}
+
+const runEnv = (installation: Installation) =>
+  envFiles(installation, `${STAGED}/configuration/etc/env`);
+const restoredEnv = (installation: Installation) => envFiles(installation, "new/etc/restored/env");
+
+async function restoredFiles(installation: Installation): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  for (const name of ENV_NAMES) {
+    files[name] = (await installation.read(`new/etc/restored/env/${name}.env`)) ?? "";
+  }
+  return files;
+}
 
 describe("restore: the run's configuration (step 1)", () => {
   it("restores the credentials and trust, sets only what this host decides, and voids the old storage's verifications", async () => {
@@ -211,14 +311,14 @@ describe("restore: the run's configuration (step 1)", () => {
     expect(await installation.exists("new/state/restored/mail/mail.json")).toBe(false);
   });
 
-  it("voids the old storage's verifications as a recovery's in a compromise recovery (#101)", async () => {
+  it("in a compromise recovery, makes every credential the installer generated new and a new CA, never the run's, keeps the rest, and voids the verifications as a recovery's (#101)", async () => {
     const installation = await Installation.create();
-    await staged(installation);
+    await staged(installation, { realCa: true });
     const result = await installation.run(
       [
         TARGET,
         TRUST,
-        "restore_compromised_from=2026-12-10T08:30:00Z",
+        COMPROMISE,
         "act_restore_configuration && verify_restore_configuration && echo CONFIGURATION-VERIFIED",
       ].join("\n"),
       {
@@ -231,9 +331,280 @@ describe("restore: the run's configuration (step 1)", () => {
     );
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("CONFIGURATION-VERIFIED");
+    const run = await runEnv(installation);
+    const restored = await restoredEnv(installation);
+    // Every credential the installer generated is new, and each pair still matches.
+    for (const [file, key] of GENERATED) {
+      expect(restored[file]?.[key], `${file} ${key}`).toMatch(/\S{16}/u);
+      expect(restored[file]?.[key], `${file} ${key}`).not.toBe(run[file]?.[key]);
+    }
+    expect(restored["object-storage"]?.AWS_ACCESS_KEY_ID).toBe(restored.ekklesia?.S3_ACCESS_KEY);
+    expect(restored["object-storage"]?.AWS_SECRET_ACCESS_KEY).toBe(
+      restored.ekklesia?.S3_SECRET_KEY,
+    );
+    expect(restored.ekklesia?.DATABASE_URL).toMatch(
+      /^postgresql:\/\/ekklesia_runtime:[0-9a-f]+@postgres:5432\/ekklesia$/u,
+    );
+    const files = Object.values(await restoredFiles(installation)).join("\n");
+    for (const old of [
+      RUNTIME_PASSWORD,
+      STORAGE_SECRET,
+      "Identity-Secret-0a1b",
+      "Storage-Access-77",
+      "Sealer-1",
+      "Backup-1",
+      "Owner-1",
+    ]) {
+      expect(files).not.toContain(old);
+    }
+    // What this host does not hold alone, and the settings, as the run had them; this host's names.
+    expect(restored.ekklesia?.EKKLESIA_SMTP_PASSWORD).toBe("Relay-Passw0rd");
+    expect(restored.ekklesia?.EKKLESIA_MODULE_SECRET__EXAMPLE__TOKEN).toBe("Module-Token-5");
+    expect(restored.ekklesia?.S3_BUCKET_PREFIX).toBe("ekklesia");
+    expect(restored.ekklesia?.EKKLESIA_IDENTITY_BASE_URL).toBe("https://proof.example.org");
+    // A new CA, made here, named by the credentials; never the run's.
+    const ca = (await installation.read("new/etc/restored/tls/ca.crt")) ?? "";
+    expect(new X509Certificate(ca).subject).toBe("CN=A-NEW-CA");
+    expect(caIdentity(ca)).not.toBe(
+      caIdentity(await installation.read(`${STAGED}/configuration/etc/tls/ca.crt`)),
+    );
+    expect(await installation.read("new/etc/restored/tls/ca.key")).not.toBe(
+      await installation.read(`${STAGED}/configuration/etc/tls/ca.key`),
+    );
+    const body = ca.split("\n")[1] ?? "";
+    expect(body).toMatch(/^[A-Za-z0-9+/=]{16,}$/u);
+    expect(restored.ekklesia?.EKKLESIA_DATABASE_CA).toContain(body);
+    expect(restored.audit?.EKKLESIA_DATABASE_CA).toContain(body);
+    expect(await installation.mode("new/etc/restored/tls")).toBe("700");
+    expect(await installation.read("new/state/restored/steps/secrets.committed")).toMatch(
+      /^staging=sha256:[0-9a-f]{64}\n$/u,
+    );
     const verifications =
       (await installation.read("new/etc/restored/storage-encryption.verifications")) ?? "";
     expect(verifications.split("\t").slice(0, 3)).toEqual(["data", "void-recovery", INSTALLATION]);
+  });
+
+  it("in a compromise recovery, keeps the new set and CA once committed, and makes both again from nothing until then", async () => {
+    const installation = await Installation.create();
+    await staged(installation, { realCa: true });
+    const answers = {
+      ...HOST_ANSWERS,
+      OWNER_EMAIL: "owner@example.org",
+      PASSWORD_BREACH_CHECK: "off",
+    };
+    // Interrupted after the CA was made, before the credentials were committed.
+    const first = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        'printf "exit 1\\n" >"$scripts_directory/gen-secrets.sh"',
+        "act_restore_configuration",
+      ].join("\n"),
+      { answers },
+    );
+    expect(first.code).toBe(1);
+    expect(first.output).toContain("gen-secrets.sh failed; nothing more was restored.");
+    expect(await installation.exists("new/etc/restored/env")).toBe(false);
+    const abandoned = await installation.read("new/etc/restored/tls/ca.crt");
+    expect(new X509Certificate(abandoned ?? "").subject).toBe("CN=A-NEW-CA");
+    const second = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        "act_restore_configuration && verify_restore_configuration && echo VERIFIED",
+      ].join("\n"),
+      { answers },
+    );
+    expect(second.code, second.output).toBe(0);
+    const ca = await installation.read("new/etc/restored/tls/ca.crt");
+    expect(caIdentity(ca)).not.toBe(caIdentity(abandoned));
+    const committed = await restoredEnv(installation);
+    // Committed: a third run keeps both, and makes neither again.
+    const third = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        "act_restore_configuration && verify_restore_configuration && echo VERIFIED",
+      ].join("\n"),
+      { answers },
+    );
+    expect(third.code, third.output).toBe(0);
+    expect(await installation.read("new/etc/restored/tls/ca.crt")).toBe(ca);
+    expect(await restoredEnv(installation)).toEqual(committed);
+    expect(await installation.lines("init-tls.runs")).toHaveLength(2);
+  });
+
+  it("in a compromise recovery, refuses the run's own CA in place of a new one, and a credential the run held", async () => {
+    const installation = await Installation.create();
+    await staged(installation, { realCa: true });
+    const answers = {
+      ...HOST_ANSWERS,
+      OWNER_EMAIL: "owner@example.org",
+      PASSWORD_BREACH_CHECK: "off",
+    };
+    const run = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        // An init-tls.sh that put the run's CA in place, as a copy would.
+        `printf 'cp "$WORK/${STAGED}/configuration/etc/tls/"* "$1/"\\n' >"$scripts_directory/init-tls.sh"`,
+        "act_restore_configuration",
+      ].join("\n"),
+      { answers },
+    );
+    expect(run.code).toBe(1);
+    expect(run.output).toContain(
+      "instance restored's new installation CA and server certificates are not whole, are run",
+    );
+    expect(await installation.exists("new/etc/restored/env")).toBe(false);
+    const made = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        "act_restore_configuration && verify_restore_configuration && echo VERIFIED",
+        // One credential put back as the run held it.
+        `old="$(env_get "$WORK/${STAGED}/configuration/etc/env/backup.env" EKKLESIA_BACKUP_DATABASE_URL)"`,
+        'env_set EKKLESIA_BACKUP_DATABASE_URL "$old" <"$etc_directory/env/backup.env" >"$WORK/backup.env"',
+        'cp "$WORK/backup.env" "$etc_directory/env/backup.env"',
+        "verify_restore_configuration || echo NOT-VERIFIED",
+      ].join("\n"),
+      { answers },
+    );
+    expect(made.code, made.output).toBe(0);
+    expect(made.output).toContain("VERIFIED");
+    expect(made.output).toContain("NOT-VERIFIED");
+  });
+
+  it("in a compromise recovery, refuses a new CA it cannot tell from the run's, before the credentials and on resume", async () => {
+    const installation = await Installation.create();
+    await staged(installation, { realCa: true });
+    const answers = {
+      ...HOST_ANSWERS,
+      OWNER_EMAIL: "owner@example.org",
+      PASSWORD_BREACH_CHECK: "off",
+    };
+    const run = `"$WORK/${STAGED}/configuration/etc/tls"`;
+    // The run's CA certificate cannot be read: nothing shows the new CA is another, so nothing is kept.
+    const unread = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        `echo THE-RUN-CA >${run}/ca.crt`,
+        "act_restore_configuration",
+      ].join("\n"),
+      { answers },
+    );
+    expect(unread.code).toBe(1);
+    expect(unread.output).toContain(
+      "instance restored's new installation CA and server certificates are not whole, are run 20261207T023005Z-3c3c3c3c's own, or could not be told apart from the run's (its CA certificate, or its key, could not be read).",
+    );
+    expect(await installation.exists("new/etc/restored/env")).toBe(false);
+    // A new certificate on the run's own key is the run's CA, whatever its bytes.
+    await staged(installation, { realCa: true });
+    const sameKey = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        `printf 'cp ${run}/ca.key "$1/ca.key"; openssl req -x509 -new -key "$1/ca.key" -subj /CN=A-NEW-CA -days 30 -out "$1/ca.crt" 2>/dev/null; for f in postgres.crt postgres.key object-storage.crt object-storage.key; do echo "$f" >"$1/$f"; done\\n' >"$scripts_directory/init-tls.sh"`,
+        "act_restore_configuration",
+      ].join("\n"),
+      { answers },
+    );
+    expect(sameKey.code).toBe(1);
+    expect(sameKey.output).toContain("could not be told apart from the run's");
+    expect(await installation.read("new/etc/restored/tls/ca.crt")).not.toBe(
+      await installation.read(`${STAGED}/configuration/etc/tls/ca.crt`),
+    );
+    expect(await installation.exists("new/etc/restored/env")).toBe(false);
+    // Resumed after the credentials were committed: the new CA is kept, and still told from the
+    // run's, which must still read.
+    await rm(path.join(installation.work, "new/etc/restored/tls"), {
+      recursive: true,
+      force: true,
+    });
+    await staged(installation, { realCa: true });
+    const made = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        "act_restore_configuration && verify_restore_configuration && echo VERIFIED",
+      ].join("\n"),
+      { answers },
+    );
+    expect(made.code, made.output).toBe(0);
+    expect(made.output).toContain("VERIFIED");
+    const resumed = await installation.run(
+      [TARGET, TRUST, COMPROMISE, `rm -- ${run}/ca.crt`, "act_restore_configuration"].join("\n"),
+      { answers },
+    );
+    expect(resumed.code).toBe(1);
+    expect(resumed.output).toContain("could not be told apart from the run's");
+  });
+
+  it("in a compromise recovery, verifies only what reads on both sides: the run's CA and every credential, the run's and the new", async () => {
+    const installation = await Installation.create();
+    await staged(installation, { realCa: true });
+    const answers = {
+      ...HOST_ANSWERS,
+      OWNER_EMAIL: "owner@example.org",
+      PASSWORD_BREACH_CHECK: "off",
+    };
+    // Each change judged on the committed restore, as a resumed run's verification sees it, then
+    // undone.
+    const result = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        "act_restore_configuration && verify_restore_configuration || exit 1",
+        `run="$WORK/${STAGED}/configuration/etc"`,
+        'judge() { cp -a "$run" "$WORK/run.saved"; cp -a "$etc_directory" "$WORK/etc.saved"',
+        '  if (eval "$1"; verify_restore_configuration) >/dev/null 2>&1; then echo "verified: $1"; else echo "not verified: $1"; fi',
+        '  rm -rf "$run" "$etc_directory"; mv "$WORK/run.saved" "$run"; mv "$WORK/etc.saved" "$etc_directory"; }',
+        "judge :",
+        'judge "rm -- \\$run/tls/ca.crt"',
+        'judge "echo THE-RUN-CA >\\$run/tls/ca.crt"',
+        'judge "rm -- \\$run/tls/ca.crt; mkdir \\$run/tls/ca.crt"',
+        'judge "echo not-a-key >\\$run/tls/ca.key"',
+        'judge "rm -- \\$run/tls/ca.key; mkdir \\$run/tls/ca.key"',
+        'judge "rm -- \\$run/tls/ca.key"',
+        'judge "openssl req -x509 -new -key \\$run/tls/ca.key -subj /CN=A-NEW-CA -days 30 -out \\$etc_directory/tls/ca.crt 2>/dev/null"',
+        'judge "openssl req -x509 -new -key \\$run/tls/ca.key -subj /CN=A-NEW-CA -days 30 -out \\$etc_directory/tls/ca.crt 2>/dev/null; rm -- \\$run/tls/ca.key"',
+        'judge "rm -- \\$run/env/backup.env"',
+        'judge "rm -- \\$run/env/backup.env; mkdir \\$run/env/backup.env"',
+        'judge "sed -i /^EKKLESIA_BACKUP_DATABASE_URL=/d \\$run/env/backup.env"',
+        'judge "sed -i /^EKKLESIA_BACKUP_DATABASE_URL=/d \\$etc_directory/env/backup.env"',
+        'judge "sed -i s/^S3_SECRET_KEY=.*/S3_SECRET_KEY=/ \\$run/env/ekklesia.env"',
+      ].join("\n"),
+      { answers },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output.trim().split("\n")).toEqual([
+      "verified: :",
+      "not verified: rm -- $run/tls/ca.crt",
+      "not verified: echo THE-RUN-CA >$run/tls/ca.crt",
+      "not verified: rm -- $run/tls/ca.crt; mkdir $run/tls/ca.crt",
+      "not verified: echo not-a-key >$run/tls/ca.key",
+      "not verified: rm -- $run/tls/ca.key; mkdir $run/tls/ca.key",
+      // A run that kept no CA key is told apart by its certificate alone.
+      "verified: rm -- $run/tls/ca.key",
+      "not verified: openssl req -x509 -new -key $run/tls/ca.key -subj /CN=A-NEW-CA -days 30 -out $etc_directory/tls/ca.crt 2>/dev/null",
+      // The same, the run having kept no key: its certificate's public key is the new one's.
+      "not verified: openssl req -x509 -new -key $run/tls/ca.key -subj /CN=A-NEW-CA -days 30 -out $etc_directory/tls/ca.crt 2>/dev/null; rm -- $run/tls/ca.key",
+      "not verified: rm -- $run/env/backup.env",
+      "not verified: rm -- $run/env/backup.env; mkdir $run/env/backup.env",
+      "not verified: sed -i /^EKKLESIA_BACKUP_DATABASE_URL=/d $run/env/backup.env",
+      "not verified: sed -i /^EKKLESIA_BACKUP_DATABASE_URL=/d $etc_directory/env/backup.env",
+      "not verified: sed -i s/^S3_SECRET_KEY=.*/S3_SECRET_KEY=/ $run/env/ekklesia.env",
+    ]);
   });
 
   it("stops before any credential when the run's trust is not whole, and never makes it again", async () => {
