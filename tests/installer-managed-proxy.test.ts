@@ -389,7 +389,7 @@ describe("what PROXY=caddy may be given (ADR 0112 §1, §2), refused before anyt
           'mkdir -p "$etc_root/other"',
           `printf 'id=x\\ninstance=other\\n' >"$etc_root/other/$MARKER_NAME"`,
           `printf '%b\\n' ${JSON.stringify(other)} >"$etc_root/other/network"`,
-          "answers[LISTEN_ADDRESS]=192.168.1.10",
+          "answers[PROXY]=caddy; answers[LISTEN_ADDRESS]=192.168.1.10",
           "refuse_used_listen_address && echo free",
         ].join("\n"),
       );
@@ -405,6 +405,36 @@ describe("what PROXY=caddy may be given (ADR 0112 §1, §2), refused before anyt
     }
     expect((await claim("proxy=other\nproxy-listen=192.168.1.10:9443")).output).toBe("free\n");
     expect((await claim("proxy=caddy\nlisten-address=192.168.1.11")).output).toBe("free\n");
+  });
+
+  it("refuses an address another installation holds before anything is made, as it refuses a host name", async () => {
+    // install_run itself, every check before the claim passing, for an instance that does not exist yet.
+    // Its checks passing, it would go on to verify the composition: here, where the run stops.
+    const install = (address: string) =>
+      withInstaller(
+        [
+          'etc_root="$WORK/etc"; state_root="$WORK/state"; instance=main; etc_directory="$etc_root/main"; state_directory="$state_root/main"',
+          'mkdir -p "$etc_root/other"',
+          `printf 'id=x\\ninstance=other\\n' >"$etc_root/other/$MARKER_NAME"`,
+          `printf 'proxy=caddy\\nlisten-address=192.168.1.10\\n' >"$etc_root/other/network"`,
+          'for name in preflight resolve_composition resolve_first_use resolve_backup_answers add_backup_overlay refuse_used_hostnames; do eval "$name() { :; }"; done',
+          `resolve_network_answers() { answers[PROXY]=caddy; answers[LISTEN_ADDRESS]=${address}; }`,
+          'verify_composition() { echo "past every check"; exit 7; }',
+          "(install_run); status=$?",
+          '[[ ! -e "$etc_directory" && ! -e "$state_directory" ]] || echo "something was made"',
+          'exit "$status"',
+        ].join("\n"),
+      );
+    const refused = await install("192.168.1.10");
+    expect(refused.code, refused.output).toBe(1);
+    expect(refused.output).toContain(
+      "192.168.1.10 already serves ports 80 and 443 for other under",
+    );
+    expect(refused.output).not.toContain("past every check");
+    expect(refused.output).not.toContain("something was made");
+    const free = await install("192.168.1.11");
+    expect(free.code, free.output).toBe(7);
+    expect(free.output).toContain("past every check");
   });
 });
 
