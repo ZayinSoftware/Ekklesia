@@ -116,10 +116,11 @@
 #      snapshot confirmed) restores the live installation's last run, which holds a session and a sign-in
 #      link, checked against every anchors copy; makes every credential the installer generated new, and
 #      a new CA (C's runtime password and storage keys refused by D's services, D's accepted); makes a
-#      new signing key, the live one never on that host; records the live one as suspect from T in the audit service with the copies as evidence,
-#      which Doctor applies; ends that session and link and replaces the owner's password; and ends
-#      verified, isolated, which this release's install never takes over. The same command against the
-#      live share, which holds a run after an earlier T, stops before anything.
+#      new signing key, the live one never on that host; records the live one as suspect from T in the
+#      audit service with the copies as evidence, which Doctor applies; ends that session and link and
+#      replaces the owner's password; and ends verified, isolated, which this release's install never
+#      takes over. The same command against the live share, which holds a run after an earlier T, stops
+#      before anything.
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -1824,9 +1825,10 @@ pass "after the rotation, C's backup is a whole run made with every new credenti
 # real `restore --mode takeover --compromised-from T` reads that snapshot: R, R′ and the live key's line
 # typed, never K, and the snapshot confirmed. It restores C's last run, checked against every anchors
 # copy; makes every credential the installer generated new, and a new CA, C's refused by D's services
-# (S12-5b); makes a new signing key, the live one never on D; records the live one as suspect from T in the
-# audit service, with the copies as evidence, which Doctor applies; ends every session and link and
-# replaces every password; and ends verified, isolated, which this release's install never takes over.
+# (S12-5b); makes a new signing key, the live one never on D; records the live one as suspect from T
+# in the audit service, with the copies as evidence, which Doctor applies; ends every session and link
+# and replaces every password; and ends verified, isolated, which this release's install never takes
+# over.
 # instance_sql <roots> <instance> <SQL>: on an instance's database, as its owner role, through Compose.
 instance_sql() {
   bash -c '

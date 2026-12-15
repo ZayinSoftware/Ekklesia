@@ -63,9 +63,11 @@ import {
  * directory, so after a restore onto another host or as another instance, an earlier restore's
  * acknowledgement is in the database only, and Doctor counts it for nothing. Only
  * `restored-from-backup` is accepted, so each is checked against its anchor among the files given and
- * refused, recording nothing, unless it is an expected truncation. A gap the database never
- * acknowledged is left open, and one already marked here is left as it is: on the host that made the
- * acknowledgements, it records nothing.
+ * refused, recording nothing, unless it is an expected truncation. Only a gap every earlier
+ * acknowledgement of which was `restored-from-backup` is made again: one an operator acknowledged as
+ * `investigated` or `other` is named and left for an operator, with nothing recorded or marked. A gap
+ * the database never acknowledged is left open, and one already marked here is left as it is: on the
+ * host that made the acknowledgements, it records nothing.
  */
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
@@ -268,16 +270,32 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
         !gap.acknowledgements.some((entry) => entry.id === marker)
       );
     });
+    // Only a gap every earlier acknowledgement of which was restored-from-backup is made again here,
+    // as that same decision. One an operator acknowledged as investigated or other, at any time,
+    // records a decision this command does not make for them: it is left, named, for an operator.
+    const carried = elsewhere.filter((gap) =>
+      gap.acknowledgements.every((entry) => entry.reason === "restored-from-backup"),
+    );
+    for (const gap of elsewhere.filter((entry) => !carried.includes(entry))) {
+      const reasons = [...new Set(gap.acknowledgements.map((entry) => entry.reason))].join(", ");
+      console.log(
+        `Left for an operator: audit.restore.detected ${gap.recordId}, acknowledged in the database as ${reasons}, not only as restored-from-backup. It is not acknowledged again here, and Doctor reports it until an operator acknowledges it in the audit service.`,
+      );
+    }
     if (elsewhere.length === 0) {
       console.log(
         "No restore gap is acknowledged in the database only: every acknowledged one is marked on this host. Nothing was recorded.",
       );
       return 0;
     }
+    if (carried.length === 0) {
+      console.log("Nothing was recorded.");
+      return 0;
+    }
     console.log(
-      `${elsewhere.length} restore gap(s) acknowledged in the database only, none of them marked on this host: each is acknowledged again here, checked against its anchor.`,
+      `${carried.length} restore gap(s) acknowledged in the database only as restored-from-backup, none of them marked on this host: each is acknowledged again here, checked against its anchor.`,
     );
-    for (const gap of elsewhere) {
+    for (const gap of carried) {
       console.log(`audit.restore.detected ${gap.recordId}:`);
       const code = await acknowledge(gap.recordId);
       if (code !== 0) {
