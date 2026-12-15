@@ -24,6 +24,7 @@ specific to one organization.
 | [`scripts/remove-superuser-password.sh`](scripts/remove-superuser-password.sh) | Removes the bootstrap superuser's network password; the socket still reaches it. |
 | [`scripts/database-state.sh`](scripts/database-state.sh) | Read-only: the facts about the database that the installer checks. |
 | [`scripts/restore-database.sh`](scripts/restore-database.sh) | A restore's: a backup run's dump into the empty database as the owner role, in one transaction that records which dump it was ([Restoring](#restoring)). |
+| [`scripts/set-aside-database.sh`](scripts/set-aside-database.sh) | An in-place restore's: sets the installation's database aside under another name, accepting no connection, with a new, empty one in its place; puts it back; or removes it ([Restoring in place](#restoring-in-place)). |
 | [`scripts/account-fence.sh`](scripts/account-fence.sh) | Read-only: says whether any Account or owner exists, and holds them still (no Account, owner, or migration can be added) until it is released. `discard` decides with it. |
 | [`Dockerfile`](Dockerfile) | The one production image, for the API and every operator command ([The production image](#the-production-image)). |
 | [`display-kiosk.md`](display-kiosk.md) | Setting up an unattended display screen: launch, pairing, and recovery. |
@@ -1188,8 +1189,8 @@ only once its audit history agrees with the off-host anchors (ADR 0102 §15). It
 plan: `restore --plan` reads the backup share **without the backup service or the host that made the
 backups**, chooses the run, and says what a restore would take. It changes nothing on the share or in
 any installation. Without `--plan`, a proof or takeover restore goes on to rebuild the installation
-([Restoring](#restoring), [Taking over](#taking-over)); an in-place restore comes with a later slice,
-and the command says so.
+([Restoring](#restoring), [Taking over](#taking-over)), and an in-place restore puts the run in the
+place of the installation's own data ([Restoring in place](#restoring-in-place)).
 
 - **Three modes.** `proof` (another machine, the original still live) and `takeover` (another
   machine, once the old host is fenced) restore onto a host where the instance does not exist: no
@@ -1444,6 +1445,65 @@ repository or checking it. While one remains in either repository, nothing is re
 once that restic has finished. The result goes to
 `<STATE_ROOT>/<instance>/backup-keys-status`, and `status` shows the last removal. With nothing to
 remove, it says so and asks nothing more.
+
+#### Restoring in place
+
+An `in-place` restore puts a complete run of the installation's own in the place of its data, on its
+own host: what an upgrade's rollback goes back with once the upgrade has begun to change the database
+(ADR 0102 §15). It replaces only the data, its database, its objects and its module storage, and keeps
+what was replaced aside until you remove it. The installation's configuration, credentials, internal
+trust, audit signing key, backups, proxy and tunnel stay as they are.
+
+```sh
+sudo deploy/ekklesia-install restore --mode in-place --instance main --plan
+sudo deploy/ekklesia-install restore --mode in-place --instance main [--run <run>]
+sudo deploy/ekklesia-install restore --mode in-place --instance main --put-back
+sudo deploy/ekklesia-install restore --mode in-place --instance main --remove-replaced
+```
+
+`--instance` alone reads the default roots, as `status` does; `--answers <file>` names other roots,
+and any answer it gives goes over the installation's saved ones. It reads the installation's own
+backup share (`BACKUP_SHARE`) with the share account it already has, under its own `BACKUP_COMPUTER`.
+
+- **Only a run of what the installation is now.** The run's composition and modules record must be
+  the installation's, and this installer's checkout that composition: its migration plan is then empty.
+  A rollback switches the composition back first. The plan says whether the run is the installation's
+  own composition.
+- **Attended.** R and R′ typed from record 1, never K: the signing key stays the installation's own.
+  Once every check has passed, it says what is lost (everything the installation recorded since the
+  run) and asks you to type the instance's name.
+- **Room for what it keeps.** Object storage's volume is copied whole before it is emptied, so the
+  filesystem Docker keeps its volumes on needs room for the copy, with 1 GiB to spare; the restore
+  measures it before anything is set aside, and stops if there is not.
+- **Set aside, never deleted.** Every service of the instance stops. Then, each once, its progress
+  recorded so a run that goes on never sets aside what the restore has put in its place: the audit
+  worker's state copied to `<STATE_ROOT>/<instance>/in-place/audit.before`; the database renamed
+  `<database>_replaced_<id>`, which accepts no connection (`scripts/set-aside-database.sh`), and a new,
+  empty one made and provisioned; the objects copied into the volume
+  `<project>_object-storage-data-replaced-<id>`, read back and compared whole, then emptied where they
+  were; module storage moved to `<STATE_ROOT>/<instance>/modules.replaced-<id>`.
+- **Restored isolated, as a takeover is.** The run's database, objects and module storage, with
+  `PROXY=none` for its own steps and the isolation overlay, never the proxy's or the tunnel's overlay:
+  nothing reaches it. Its audit history is checked against every anchors copy and against this host's
+  own checkpoint file as it was when the services stopped, which holds what was checkpointed after the
+  run: the check names that as the expected truncation and acknowledges it, so the audit worker keeps
+  the file in `retained/` and goes on from the restored head. A stop leaves it isolated
+  (below). Then every service starts, isolated, and Doctor must report `READY`.
+- **Out of isolation by an install run.** In the same command, an install run with the installation's
+  own answers starts it again as it is set up, under its normal steps and authorization; only then is
+  it recorded `restored`. Its record is `<STATE_ROOT>/<instance>/in-place/record`, its own: the record
+  of a restore that made the instance stays as it is.
+- **Nothing else runs meanwhile.** Until it is restored or put back, `install`, `configure`, `backup`,
+  `maintenance`, `upgrade` and every other command that would start, change or back up the instance
+  refuse it, and `status` says where the restore stands and the one command that goes on. Interrupted,
+  run the same command again: it continues from the run it began with, checking every step.
+- **`--put-back`** (with the instance's name typed, or `--confirm <name>`) works until the restore is
+  recorded `restored`, a stopped one included: it puts the database, the objects, module storage and
+  the audit worker's state back as they were, removes the run's, and starts the installation as it was
+  by an install run. Interrupted, run it again: it goes on from where it stopped.
+- **`--remove-replaced`**, once it is restored and you are satisfied, removes what was kept aside, for
+  good, after you type the instance's name. Until then nothing is put back: the installation has
+  written to the restored data since. A later in-place restore waits until it is removed.
 
 #### Replacing credentials
 

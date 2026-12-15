@@ -754,7 +754,7 @@ describe("restore --plan: where it may restore", () => {
     );
     expect(result.output).toContain(`Restore plan: run ${OLDEST}`);
     expect(result.output).toContain(
-      "An in-place restore would replace instance main's database and files with this run's",
+      "An in-place restore would replace instance main's data (its database, objects and module storage) with this run's",
     );
     // The instance's own copy of the share's credentials, by default.
     expect((await host.installation.lines("mount-calls"))[0]).toContain(
