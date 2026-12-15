@@ -11,6 +11,7 @@
 #   sudo deploy/ekklesia-install confirm backup-storage [--instance NAME] --protection ID --state confirmed|absent --by NAME --note TEXT
 #   sudo deploy/ekklesia-install maintenance certificates [--instance NAME] [--reissue NAME]
 #   sudo deploy/ekklesia-install ca-rotate [--instance NAME] [--confirm NAME] [--finish]
+#   sudo deploy/ekklesia-install rotate [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install upgrade [--plan] [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]
@@ -60,7 +61,8 @@
 # acts, in the middle of its first file write (written, not yet renamed), or after it acted but before
 # it was recorded. Also secrets:staged and secrets:committed (either side of the record that commits
 # the credential set), discard:fenced, the tunnel's local close (tunnel-close:fenced, :cleared,
-# :closing and :stopped), tunnel-remove:token, and tunnel-provision:generation, :stored and :cleared. It
+# :closing and :stopped), tunnel-remove:token, tunnel-provision:generation, :stored and :cleared, and
+# rotate:staged, :committed, :stopped, :files, :provisioned, :services, :backup, :recorded and :ended. It
 # exists only for the installer's own tests
 # (scripts/test-installer.sh); never set it on an installation.
 
@@ -119,6 +121,21 @@ readonly DEFAULT_LIMITS=(
   "provision 0.5 256M"
 )
 readonly ENV_FILES=(ekklesia audit backup migrations postgres object-storage)
+# The credentials gen-secrets.sh generates that a running installation keeps: `file key name`, where
+# name is what gen-secrets.sh prints the value under (the storage keys are one pair, in two files).
+# act_secrets writes them, verify_secrets requires them, and rotate replaces them all together.
+# POSTGRES_PASSWORD is generated too, but only for the new cluster: it is removed after install.
+readonly GENERATED_CREDENTIALS=(
+  "ekklesia DATABASE_URL DATABASE_URL"
+  "ekklesia EKKLESIA_IDENTITY_SECRET EKKLESIA_IDENTITY_SECRET"
+  "ekklesia S3_ACCESS_KEY S3_ACCESS_KEY"
+  "ekklesia S3_SECRET_KEY S3_SECRET_KEY"
+  "audit EKKLESIA_SEALER_DATABASE_URL EKKLESIA_SEALER_DATABASE_URL"
+  "backup EKKLESIA_BACKUP_DATABASE_URL EKKLESIA_BACKUP_DATABASE_URL"
+  "migrations EKKLESIA_MIGRATION_DATABASE_URL EKKLESIA_MIGRATION_DATABASE_URL"
+  "object-storage AWS_ACCESS_KEY_ID S3_ACCESS_KEY"
+  "object-storage AWS_SECRET_ACCESS_KEY S3_SECRET_KEY"
+)
 readonly RESERVED_INSTANCES=" tls audit-key audit modules env "
 
 lock_fd=""
@@ -153,6 +170,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install fence   [--answers FILE] [--instance NAME] [--confirm NAME]
+       ekklesia-install rotate  [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install configure [--answers FILE] [--instance NAME] --password-breach-check VALUE
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID
                         --by NAME --how TEXT [--replace]
@@ -2958,6 +2976,7 @@ remote_command_setup() {
   # Every action but list regenerates the listener and starts it again: never on a fenced instance.
   [[ "$proxy_client_action" == list ]] || refuse_fenced_instance
   [[ "$proxy_client_action" == list ]] || refuse_upgrading_instance
+  [[ "$proxy_client_action" == list ]] || refuse_rotating_instance
   [[ "$(recorded_network proxy)" == other && -n "$(recorded_network proxy-listen)" ]] ||
     die "instance ${instance} has no listener for proxies on other machines (PROXY=other with PROXY_LISTEN); nothing was changed."
   answers[PROXY]=other
@@ -4499,6 +4518,7 @@ command_tunnel_provision() {
   tunnel_command_setup
   refuse_fenced_instance
   refuse_upgrading_instance
+  refuse_rotating_instance
   [[ -n "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]] ||
     die "tunnel-provision needs ${TUNNEL_TOKEN_ANSWER} in the answers: the file holding the token to connect. Nothing was changed."
   answer "$TUNNEL_TOKEN_ANSWER" ""
@@ -7725,6 +7745,7 @@ command_ca_rotate() {
     die "no installation named ${instance} under ${etc_root}."
   refuse_fenced_instance
   refuse_upgrading_instance
+  refuse_rotating_instance
   [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
   add_ingress_overlay
   tls_acted=1
@@ -7855,6 +7876,7 @@ command_maintenance_certificates() {
     die "no installation named ${instance} under ${etc_root}."
   refuse_fenced_instance
   refuse_upgrading_instance
+  refuse_rotating_instance
   [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
   maintenance_certificates "$maintenance_reissue"
   ((certificate_problems == 0)) || exit 1
@@ -7893,14 +7915,21 @@ expected_settings() {
 }
 
 # Generated once, as one set, by gen-secrets.sh: written into a staging directory and committed with
-# one rename before any service reads them. Never generated again: a pair (the storage keys in two
-# files, a role's password and its provisioned verifier) would no longer match.
+# one rename before any service reads them. Never generated again here: a pair (the storage keys in
+# two files, a role's password and its provisioned verifier) would no longer match. Only `rotate`
+# replaces them, every pair together, with the services that hold them stopped.
 # The set's digest, from the staging directory or the committed one: every file's name and content.
 env_set_digest() {
   (cd -- "$1" && for file in "${ENV_FILES[@]}"; do printf '%s\n' "$file"; cat -- "${file}.env"; done) | digest_of
 }
 
 committed_marker() { printf '%s.committed' "$(step_marker secrets)"; }
+
+# generated_secret <gen-secrets.sh output> <name>: the value printed under that name. The value goes
+# through standard input, never an argument a process list shows.
+generated_secret() {
+  printf '%s\n' "$1" | KEY="$2" awk '!found && index($0, ENVIRON["KEY"] "=") == 1 { print substr($0, length(ENVIRON["KEY"]) + 2); found = 1 }'
+}
 
 # Whether this installation's credentials were ever committed: the commit's own marker, the step's
 # marker, or a database volume (which holds their verifiers). Any of them means a missing set is lost,
@@ -7935,7 +7964,6 @@ act_secrets() {
   fi
   install -d -m 700 -o root -g root -- "$staging"
   secrets="$(without_lock sh "$scripts_directory/gen-secrets.sh")" || die "gen-secrets.sh failed."
-  secret() { printf '%s\n' "$secrets" | KEY="$1" awk '!found && index($0, ENVIRON["KEY"] "=") == 1 { print substr($0, length(ENVIRON["KEY"]) + 2); found = 1 }'; }
   for file in "${ENV_FILES[@]}"; do
     cp -- "$checkout/deploy/env/${file}.env.example" "$staging/${file}.env"
   done
@@ -7944,16 +7972,10 @@ act_secrets() {
     content="$(env_set "$2" "$3" <"$staging/$1.env")"
     printf '%s\n' "$content" >"$staging/$1.env"
   }
-  apply ekklesia DATABASE_URL "$(secret DATABASE_URL)"
-  apply ekklesia EKKLESIA_IDENTITY_SECRET "$(secret EKKLESIA_IDENTITY_SECRET)"
-  apply ekklesia S3_ACCESS_KEY "$(secret S3_ACCESS_KEY)"
-  apply ekklesia S3_SECRET_KEY "$(secret S3_SECRET_KEY)"
-  apply audit EKKLESIA_SEALER_DATABASE_URL "$(secret EKKLESIA_SEALER_DATABASE_URL)"
-  apply backup EKKLESIA_BACKUP_DATABASE_URL "$(secret EKKLESIA_BACKUP_DATABASE_URL)"
-  apply migrations EKKLESIA_MIGRATION_DATABASE_URL "$(secret EKKLESIA_MIGRATION_DATABASE_URL)"
-  apply postgres POSTGRES_PASSWORD "$(secret POSTGRES_PASSWORD)"
-  apply object-storage AWS_ACCESS_KEY_ID "$(secret S3_ACCESS_KEY)"
-  apply object-storage AWS_SECRET_ACCESS_KEY "$(secret S3_SECRET_KEY)"
+  while read -r file key value; do
+    apply "$file" "$key" "$(generated_secret "$secrets" "$value")"
+  done < <(printf '%s\n' "${GENERATED_CREDENTIALS[@]}")
+  apply postgres POSTGRES_PASSWORD "$(generated_secret "$secrets" POSTGRES_PASSWORD)"
   while IFS=$'\t' read -r file key value; do
     apply "$file" "$key" "$value"
   done < <(expected_settings)
@@ -7983,22 +8005,12 @@ verify_secrets() {
       return 1
     }
   done
-  while read -r file key; do
+  while read -r file key _; do
     [[ -n "$(env_get "$env/${file}.env" "$key")" ]] || {
       note "${file}.env holds no ${key}. It is not generated again: restore it, or discard this instance and install again."
       return 1
     }
-  done <<'EOF'
-ekklesia DATABASE_URL
-ekklesia EKKLESIA_IDENTITY_SECRET
-ekklesia S3_ACCESS_KEY
-ekklesia S3_SECRET_KEY
-audit EKKLESIA_SEALER_DATABASE_URL
-backup EKKLESIA_BACKUP_DATABASE_URL
-migrations EKKLESIA_MIGRATION_DATABASE_URL
-object-storage AWS_ACCESS_KEY_ID
-object-storage AWS_SECRET_ACCESS_KEY
-EOF
+  done < <(printf '%s\n' "${GENERATED_CREDENTIALS[@]}")
   if [[ ! -f "$(step_marker superuser-password).started" ]]; then
     [[ -n "$(env_get "$env/postgres.env" POSTGRES_PASSWORD)" ]] || {
       note "postgres.env holds no POSTGRES_PASSWORD, which the new cluster needs to initialize."
@@ -9000,21 +9012,44 @@ refuse_backup_destination() {
   die "$1"
 }
 
-# check_owned_backup_mount <unit>: before this installation's unit is stopped, what stopping it would
-# unmount is the share it mounts. systemd loads the unit from this installation's file alone, the
-# mount point's path is its own, and what is mounted there now, if anything, is that unit's share
-# over SMB: `systemctl stop` unmounts whatever is mounted on top at the mount point.
+# check_owned_backup_mount <unit> [<consequence>]: before this installation's unit is stopped or
+# restarted, what that would unmount is the share it mounts. systemd loads the unit from this
+# installation's file alone, the mount point's path is its own, and what is mounted there now, if
+# anything, is that unit's share over SMB: `systemctl stop` unmounts whatever is mounted on top at the
+# mount point. <consequence>, when given, ends each refusal, saying what was not done; without it, the
+# refusals say the unit was not stopped and nothing more was removed (discard).
 check_owned_backup_mount() {
-  local unit="$1" found fstype source what
-  backup_unit_loaded "$unit" ||
+  local unit="$1" consequence="${2-}" found fstype source what
+  if ! backup_unit_loaded "$unit"; then
+    [[ -z "$consequence" ]] ||
+      refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; it was left as it is, and ${consequence}"
     refuse_backup_destination "systemd loads ${unit} from somewhere other than this installation's file, or adds drop-ins to it; it was not stopped, and nothing more was removed. Remove the other unit or its drop-ins, then try again."
+  fi
   check_backup_mount_point
   found="$backup_mount_found"
   [[ -n "$found" ]] || return 0
   read -r fstype source _ <<<"$found"
   what="$(sed -n 's/^What=//p' -- "${systemd_directory:?}/${unit:?}" 2>/dev/null || true)"
-  [[ "$fstype" =~ ^(cifs|smb3)$ && -n "$what" && "${source,,}" == "${what,,}" ]] ||
-    refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, ${unit} was not stopped, and nothing more was removed. Unmount it, then try again."
+  [[ "$fstype" =~ ^(cifs|smb3)$ && -n "$what" && "${source,,}" == "${what,,}" ]] && return 0
+  [[ -z "$consequence" ]] ||
+    refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, and ${consequence}"
+  refuse_backup_destination "something this installation did not mount is mounted at $(backup_mount_point); it was left mounted, ${unit} was not stopped, and nothing more was removed. Unmount it, then try again."
+}
+
+# check_backup_unit_ours <consequence>: before the share is mounted again through the recorded unit
+# (rotate, with the share account's new credentials), that unit is this installation's: the one its
+# claim names, its file exactly as the destination step writes it, loaded from that file alone,
+# and what is mounted at the mount point, if anything, is its share. Restarting it then neither mounts
+# anything through a unit someone else wrote or changed, nor unmounts what this installation did not
+# mount. <consequence> ends each refusal, saying what was not done.
+check_backup_unit_ours() {
+  local consequence="$1" unit
+  unit="$(recorded_backup unit)"
+  [[ -n "$unit" && "$(backup_unit_state "$unit")" == ours ]] ||
+    refuse_backup_destination "the backup share's unit (${unit:-none recorded}) is not one this installation wrote; it was left as it is, and ${consequence}"
+  [[ "$(cat -- "${systemd_directory:?}/${unit:?}" 2>/dev/null)" == "$(backup_unit_content)" ]] ||
+    refuse_backup_destination "${unit} is not as this installation wrote it; it was left as it is, and ${consequence}"
+  check_owned_backup_mount "$unit" "$consequence"
 }
 
 # check_backup_mount_removable <unit> <consequence>: what remove_backup_mount would refuse, refused
@@ -9629,14 +9664,19 @@ ensure_backup_credentials() {
     die "the ${repository} repository's credentials (${directory}) are gone; new ones would open nothing. Restore them from a backup of this host's configuration, or read the repository with its recovery key."
   ensure_directory 700 root:root "$(backup_directory)/credentials"
   ensure_directory 700 root:root "$directory"
-  printf 'rest:https://%s:%s@backup:8000%s/\n' "$user" "$(new_secret)" "$(backup_repository_path "$repository")" |
-    write_file "$directory/repository" 600 root:root
+  new_repository_url "$repository" | write_file "$directory/repository" 600 root:root
   new_secret | write_file "$directory/key" 600 root:root
   # An entry left from credentials an interrupted run made would refuse the new password.
   htpasswd="$(backup_directory)/service/htpasswd"
   if [[ -f "$htpasswd" ]] && grep -q -- "^${user}:" "$htpasswd"; then
     write_if_changed "$htpasswd" 600 root:root "$(grep -v -- "^${user}:" "$htpasswd" || true)"
   fi
+}
+
+# new_repository_url <repository>: its URL with its REST user and a new password, for the credentials
+# file alone (rotate stages one too).
+new_repository_url() {
+  printf 'rest:https://%s:%s@backup:8000%s/\n' "$(backup_rest_user "$1")" "$(new_secret)" "$(backup_repository_path "$1")"
 }
 
 # backup_rest_password <repository>: the password in its repository URL. Never printed by the caller.
@@ -10146,7 +10186,21 @@ ensure_backup_storage_identity() {
   ensure_directory 700 root:root "$(backup_directory)/credentials"
   ensure_directory 700 root:root "${file%/*}"
   # The image's user reads it, through its own bind mount; root's directory keeps it from anyone else.
-  printf '%s\n%s\n' "$(openssl rand -hex 10)" "$(new_secret)" | write_file "$file" 400 1000:1000
+  new_storage_identity | write_file "$file" 400 1000:1000
+}
+
+# new_storage_identity: a new access key and secret key for the backup storage identity, a line each.
+new_storage_identity() { printf '%s\n%s\n' "$(openssl rand -hex 10)" "$(new_secret)"; }
+
+# ensure_backup_identities: object storage's identities file, from the backup storage identity.
+ensure_backup_identities() {
+  ensure_directory 700 root:root "$(backup_directory)/storage"
+  # Object storage's image drops to its own user, uid 1000 (`seaweed`), which must read the file:
+  # SeaweedFS stops at start when it can't. Root's directories above it keep it from anyone else.
+  if ! cmp -s -- "$(backup_identities_file)" <(backup_identities_content) ||
+    [[ "$(stat -c '%u %a' -- "$(backup_identities_file)")" != "1000 600" ]]; then
+    backup_identities_content | write_file "$(backup_identities_file)" 600 1000:1000
+  fi
 }
 
 # ensure_restic_binary: restic's own binary, from the pinned image, with that image and the binary's
@@ -10183,13 +10237,7 @@ inputs_backup_job() {
 act_backup_job() {
   [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
   ensure_backup_storage_identity
-  ensure_directory 700 root:root "$(backup_directory)/storage"
-  # Object storage's image drops to its own user, uid 1000 (`seaweed`), which must read the file:
-  # SeaweedFS stops at start when it can't. Root's directories above it keep it from anyone else.
-  if ! cmp -s -- "$(backup_identities_file)" <(backup_identities_content) ||
-    [[ "$(stat -c '%u %a' -- "$(backup_identities_file)")" != "1000 600" ]]; then
-    backup_identities_content | write_file "$(backup_identities_file)" 600 1000:1000
-  fi
+  ensure_backup_identities
   ensure_restic_binary
   write_if_changed "$(backup_overlay_file)" 600 root:root "$(backup_overlay_content)"
   add_backup_overlay
@@ -10721,6 +10769,7 @@ maintenance_due() {
   fi
   refuse_fenced_instance
   refuse_upgrading_instance
+  refuse_rotating_instance
   backup_configured && [[ -f "$(backup_schedule_file)" ]] || return 0
   # Each called plainly: inside an `if` or `||`, bash would ignore errexit for all they call.
   resume_interrupted
@@ -11983,6 +12032,7 @@ command_backup() {
   take_lock
   refuse_fenced_instance
   refuse_upgrading_instance
+  refuse_rotating_instance
   # Called plainly: a quiesced run that was interrupted left the writers it stopped for this run.
   resume_interrupted
   ((resume_failed == 0)) || die "what the interrupted quiesced backup stopped did not start again; nothing else was done."
@@ -12596,6 +12646,7 @@ command_maintenance_prune() {
   take_lock
   refuse_fenced_instance
   refuse_upgrading_instance
+  refuse_rotating_instance
   backup_configured && backups_set_up ||
     die "backups are not set up for instance ${instance}, so there is nothing to prune."
   answers[BACKUP_SHARE]="$(recorded_backup share)"
@@ -12799,6 +12850,7 @@ command_maintenance_keys() {
   take_lock
   refuse_fenced_instance
   refuse_upgrading_instance
+  refuse_rotating_instance
   backup_configured && backups_set_up ||
     die "backups are not set up for instance ${instance}, so its repositories have no keys to remove."
   [[ "$(recorded_recovery anchors-key)" =~ ^[0-9a-f]{64}$ ]] ||
@@ -13136,6 +13188,7 @@ command_maintenance_anchors() {
   fi
   refuse_fenced_instance
   refuse_upgrading_instance
+  refuse_rotating_instance
   # Nothing to do until the anchors repository is made (the backup-repositories step).
   backup_configured && [[ -f "$(backup_repositories_file)" && -f "$(backup_credentials anchors)/key" ]] || return 0
   set +e
@@ -15200,6 +15253,7 @@ command_install() {
   refuse_restored_instance install
   refuse_fenced_instance
   refuse_upgrading_instance
+  refuse_rotating_instance
   install_run
   install_finish
 }
@@ -15358,7 +15412,7 @@ install_finish() {
 }
 
 command_status() {
-  local step done_steps="" pending_steps="" image_id
+  local step done_steps="" pending_steps="" image_id rotated
   local -a steps=("${STEPS[@]}")
   require_root
   set_installation_id "$(installation_id)"
@@ -15394,6 +15448,11 @@ command_status() {
   fencing) say "Fenced:        INTERRUPTED at $(recorded_fence at): run ekklesia-install fence again to finish it" ;;
   esac
   ! upgrade_under_way || say "Upgrade:       UNDER WAY, $(upgrade_status_words)"
+  if [[ -f "$(rotate_journal)" ]]; then
+    say "Credentials:   being replaced since $(recorded_rotation started), INTERRUPTED: run ekklesia-install rotate again to finish it; until then nothing else starts or changes the instance"
+  elif rotated="$(sed -n 's/^rotate //p' -- "$state_directory/history" 2>/dev/null | tail -n 1)" && [[ -n "$rotated" ]]; then
+    say "Credentials:   last replaced at ${rotated} (ekklesia-install rotate)"
+  fi
   say "Breach check:  $(recorded_first_use password-breach-check || true) (change it with: ekklesia-install configure --password-breach-check <value>)"
   say "Compose:       docker compose ${compose_args[*]}"
   [[ "$(recorded_network proxy)" != tunnel ]] || say "Tunnel:        $(tunnel_status_words)"
@@ -15739,6 +15798,393 @@ command_fence() {
     say "The tunnel's token stays stored on this host, unused. Rotate it in Cloudflare if this host is not"
     say "trusted (deploy/README.md, \"An existing Cloudflare Tunnel\")."
   fi
+}
+
+# --- Rotate: replace the credentials this installer generated (ADR 0102 §15; slice S12-4) -------
+# `ekklesia-install rotate [--answers FILE] [--instance NAME] [--confirm NAME]` replaces, on the live
+# installation, every credential this installer generated and keeps on this host, for when one may have
+# been copied: a person who held this host's configuration and should no longer, a lost copy of it,
+# or a host that was investigated. It replaces, together:
+#   - the identity secret (EKKLESIA_IDENTITY_SECRET): every session cookie signed with the old one is
+#     refused (S12-1 proved it), so everyone signs in again;
+#   - the four database roles' passwords (runtime, sealer, backup, owner), provisioned again as new
+#     verifiers; PostgreSQL starts again, which ends every session the old ones opened;
+#   - object storage's keys, and the backup's own storage identity (Read and List), which object
+#     storage reads as it starts again;
+#   - with backups, the backup service's two unattended REST passwords (data and anchors), its server
+#     started again; and, when BACKUP_SHARE_CREDENTIALS names a file (the share account's new password,
+#     changed on the share's server first), the share account's credentials, mounted again with them.
+# Nothing held elsewhere is changed; the run ends with a list of each, and where it is changed: the
+# share account's password, the mail relay's, module secrets, the tunnel's token, a DNS token, and the
+# recovery keys. Nor the repositories' unattended keys: every restic key opens the repository's one
+# master key, so a new key keeps out nothing that a copied old key with the repository's data opens
+# (a compromise recovery makes new repositories). Nor the certificate authorities and their keys,
+# which a later slice of S12 rotates.
+#
+# One transition, checked, committed, then applied:
+#   1. checked: the install finished (Doctor passed), the instance is not fenced and not being restored,
+#      its services are healthy, and its credentials have the shape this installer generates;
+#   2. staged: the new set, in <ETC_ROOT>/<instance>/rotate, root's alone: the env files whole, the
+#      backup storage identity, the repository URLs, and the share's new credentials. Until the set is
+#      committed nothing in service has changed, and the next run discards it and stages another;
+#   3. committed: the journal <STATE_ROOT>/<instance>/rotate, naming the staged set's digest. From then
+#      until the rotation ends, every other command that would start or change the instance refuses
+#      (refuse_rotating_instance; fence and discard do not), and each run of rotate applies that set;
+#   4. applied: api and audit stopped; the files written; the roles provisioned; postgres and object
+#      storage started again, then api and audit; the backup service's passwords, its share mounted
+#      again when given new credentials, and each repository opened with them; then Doctor;
+#   5. ended: the history line, then the journal removed, then the staging.
+# Interrupted anywhere, rotate run again finishes it: each act repeats safely. A staged set that is gone
+# or changed after the commit is staged again whole, and the new one applied: every act takes the
+# whole set, so nothing of a set partly applied is left.
+#
+# A backup made before the rotation holds the old credentials in its copy of the env files, as it holds
+# the database's state of then: a restore from it brings back both together.
+
+rotate_journal() { printf '%s/rotate' "$state_directory"; }
+recorded_rotation() { marker_get "$(rotate_journal)" "$1"; }
+rotate_staging() { printf '%s/rotate' "$etc_directory"; }
+
+# refuse_rotating_instance: while a rotation is under way, the credentials in place may be part old,
+# part new, so nothing else starts or changes the instance until rotate finishes it. Called beside
+# refuse_fenced_instance, with the same lock held, so a rotation under way is seen.
+refuse_rotating_instance() {
+  [[ -f "$(rotate_journal)" ]] || return 0
+  die "instance ${instance}'s credentials are being replaced (since $(recorded_rotation started)), and that rotation has not finished: until it does, nothing else starts or changes the instance. Run ekklesia-install rotate --instance ${instance} again to finish it; nothing was changed."
+}
+
+# The staged set, by name within the staging. Only these are applied, and only these make its digest.
+rotate_staged_names() {
+  local file repository
+  for file in "${ENV_FILES[@]}"; do printf 'env/%s.env\n' "$file"; done
+  printf 'backup/storage\n'
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do printf 'backup/%s\n' "$repository"; done
+  printf 'backup/share.credentials\n'
+}
+
+# rotate_staged_digest: each staged file's name and content, in rotate_staged_names's order.
+rotate_staged_digest() {
+  local name staging
+  staging="$(rotate_staging)"
+  rotate_staged_names | while IFS= read -r name; do
+    [[ -f "$staging/$name" ]] || continue
+    printf '%s\n' "$name"
+    cat -- "$staging/$name"
+  done | digest_of
+}
+
+# rotate_commit <started>: the journal, naming the staged set as it is now.
+rotate_commit() {
+  printf 'started=%s\nstaged=%s\n' "$1" "$(rotate_staged_digest)" | write_file "$(rotate_journal)" 600 root:root
+}
+
+# rotation_backups: the instance backs up, so its backup credentials are part of the set.
+rotation_backups() { backup_configured; }
+
+# credential_shape <value>: a database URL with its password taken out; anything else, as it is.
+credential_shape() {
+  if [[ "$1" =~ ^(postgresql://[^:/@]+:)[^@]*(@.*)$ ]]; then
+    printf '%s<password>%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# rotate_answers: an answers file gives rotate only the share account's new credentials (beside the
+# instance and its roots). A new rotation refuses the credentials already in use: the password is
+# changed on the share's server first.
+rotate_answers() {
+  local key file
+  for key in "${!answers[@]}"; do
+    case "$key" in
+    INSTANCE | ETC_ROOT | STATE_ROOT) ;;
+    BACKUP_SHARE_CREDENTIALS)
+      rotation_backups ||
+        die "BACKUP_SHARE_CREDENTIALS is given, but instance ${instance} has no backup share; nothing was changed."
+      file="${answers[BACKUP_SHARE_CREDENTIALS]}"
+      check_share_credentials "$file"
+      [[ -f "$(rotate_journal)" ]] || ! cmp -s -- "$file" "$(backup_credentials_file)" ||
+        die "BACKUP_SHARE_CREDENTIALS holds the share account's credentials already in use. Change the account's password on the share's server first, then give the new one; nothing was changed."
+      ;;
+    *) die "rotate reads only BACKUP_SHARE_CREDENTIALS from an answers file (with INSTANCE, ETC_ROOT and STATE_ROOT), and ${key} is not one: give it a file of its own. Nothing was changed." ;;
+    esac
+  done
+}
+
+# rotate_ready: what a new rotation needs, before anything is staged. The credentials in place have the
+# shape gen-secrets.sh gives them (rotate changes nothing else in the env files), and the services
+# that hold them are healthy: a rotation starts only from an installation that works.
+rotate_ready() {
+  local env="$etc_directory/env" secrets file key name current repository
+  [[ -n "$(step_recorded_inputs doctor)" ]] ||
+    die "instance ${instance}'s install has not finished (Doctor has not passed for it): finish it with ekklesia-install install first. Nothing was changed."
+  [[ -f "$etc_directory/compose/compose.yaml" ]] && cmp -s -- "$checkout/deploy/compose.yaml" "$etc_directory/compose/compose.yaml" ||
+    die "this installer's compose.yaml is not the one instance ${instance} runs with: rotate is run by the installer of the release installed. Nothing was changed."
+  [[ -z "$(env_get "$env/postgres.env" POSTGRES_PASSWORD)" ]] ||
+    die "postgres.env still holds the bootstrap superuser's password, which the install removes: finish the install first. Nothing was changed."
+  secrets="$(without_lock sh "$scripts_directory/gen-secrets.sh")" || die "gen-secrets.sh failed."
+  while read -r file key name; do
+    current="$(env_get "$env/${file}.env" "$key")"
+    [[ -n "$current" ]] ||
+      die "${file}.env holds no ${key}, so the installation does not work as it is. Nothing was changed."
+    # A database URL names its role, host and database: only its password may change.
+    [[ "$key" != *_URL || "$(credential_shape "$current")" == "$(credential_shape "$(generated_secret "$secrets" "$name")")" ]] ||
+      die "${file}.env's ${key} names another role, host or database than the one this installer generates, so rotate would not know what replacing it changes. Nothing was changed."
+  done < <(printf '%s\n' "${GENERATED_CREDENTIALS[@]}")
+  secrets=""
+  [[ "$(env_get "$env/ekklesia.env" S3_ACCESS_KEY)" == "$(env_get "$env/object-storage.env" AWS_ACCESS_KEY_ID)" &&
+    "$(env_get "$env/ekklesia.env" S3_SECRET_KEY)" == "$(env_get "$env/object-storage.env" AWS_SECRET_ACCESS_KEY)" ]] ||
+    die "ekklesia.env and object-storage.env hold different storage keys, so the installation does not work as it is. Nothing was changed."
+  healthy api audit postgres object-storage ||
+    die "instance ${instance}'s services are not all running and healthy (api, audit, postgres, object storage). A rotation starts only from an installation that works: run ekklesia-install install to bring it back first. Nothing was changed."
+  rotation_backups || return 0
+  [[ -f "$(backup_storage_credentials_file)" && -f "$(backup_identities_file)" && -f "$(backup_overlay_file)" &&
+    -f "$(backup_directory)/service/htpasswd" ]] ||
+    die "instance ${instance}'s backup credentials are not all there: run ekklesia-install install to finish its backups first. Nothing was changed."
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    [[ -f "$(backup_credentials "$repository")/repository" ]] ||
+      die "the ${repository} repository's credentials are not there: run ekklesia-install install to finish its backups first. Nothing was changed."
+  done
+  # With new share credentials the share is mounted again, and read then; without, it must be mounted
+  # now, since the backup service starts again on it.
+  [[ -n "${answers[BACKUP_SHARE_CREDENTIALS]-}" || "$(check_backup_transport)" == encrypted ]] ||
+    die "the backup share is not mounted with encryption required, and the backup service starts again on it. If its password was changed on the share's server, give the new one (BACKUP_SHARE_CREDENTIALS). Nothing was changed."
+}
+
+# rotate_stage: the new set, whole, in a staging directory made anew. The env files are the ones in
+# place with each generated credential replaced, so whatever else they hold (mail, module secrets,
+# settings) stays as it is. No value is ever an argument: each reaches its file through standard input.
+rotate_stage() {
+  local staging secrets file key name content repository
+  staging="$(rotate_staging)"
+  if [[ -e "$staging" || -L "$staging" ]]; then
+    [[ -d "$staging" && ! -L "$staging" ]] || die "${staging} is not a directory this installer made."
+    rm -rf -- "${staging:?}"
+  fi
+  ensure_directory 700 root:root "$staging"
+  ensure_directory 700 root:root "$staging/env"
+  secrets="$(without_lock sh "$scripts_directory/gen-secrets.sh")" || die "gen-secrets.sh failed."
+  for file in "${ENV_FILES[@]}"; do
+    cp -- "$etc_directory/env/${file}.env" "$staging/env/${file}.env"
+  done
+  while read -r file key name; do
+    content="$(env_set "$key" "$(generated_secret "$secrets" "$name")" <"$staging/env/${file}.env")"
+    printf '%s\n' "$content" >"$staging/env/${file}.env"
+  done < <(printf '%s\n' "${GENERATED_CREDENTIALS[@]}")
+  secrets=""
+  content=""
+  if rotation_backups; then
+    ensure_directory 700 root:root "$staging/backup"
+    new_storage_identity >"$staging/backup/storage"
+    for repository in "${BACKUP_REPOSITORIES[@]}"; do
+      new_repository_url "$repository" >"$staging/backup/${repository}"
+    done
+    [[ -z "${answers[BACKUP_SHARE_CREDENTIALS]-}" ]] ||
+      cp -- "${answers[BACKUP_SHARE_CREDENTIALS]}" "$staging/backup/share.credentials"
+  fi
+  rotate_staged_names | while IFS= read -r name; do
+    [[ -f "$staging/$name" ]] || continue
+    chmod 600 -- "$staging/$name"
+    chown root:root -- "$staging/$name"
+    sync -- "$staging/$name"
+  done
+  sync -- "$staging"
+}
+
+# rotate_htpasswd: the data and anchors users' entries made again, from their new passwords; the keys
+# user's (set at a terminal, maintenance keys) stays as it is.
+rotate_htpasswd() {
+  local file content="" user repository
+  file="$(backup_directory)/service/htpasswd"
+  content="$(cat -- "$file")"
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    user="$(backup_rest_user "$repository")"
+    content="$(grep -v -- "^${user}:" <<<"$content" || true)"
+  done
+  write_if_changed "$file" 600 root:root "$content"
+  ensure_backup_htpasswd
+}
+
+# rotate_apply: the committed set, into service. Every act repeats safely, so a run that finishes an
+# interrupted one does them all again.
+rotate_apply() {
+  local staging env="$etc_directory/env" file repository status unit id
+  staging="$(rotate_staging)"
+  # Nothing that holds the old credentials serves while they change.
+  compose stop --timeout 60 api audit >/dev/null 2>&1 ||
+    die "api and audit could not be stopped. The rotation is committed; run ekklesia-install rotate again to finish it."
+  say "    api and audit are stopped while the credentials change."
+  fault_point rotate stopped
+  for file in "${ENV_FILES[@]}"; do
+    copy_if_changed "$staging/env/${file}.env" "$env/${file}.env" 600 root:root
+  done
+  # The set in service, as the secrets step's commit names it.
+  write_if_changed "$(committed_marker)" 600 root:root "staging=$(env_set_digest "$env")"
+  if rotation_backups; then
+    copy_if_changed "$staging/backup/storage" "$(backup_storage_credentials_file)" 400 1000:1000
+    ensure_backup_identities
+    write_if_changed "$(backup_overlay_file)" 600 root:root "$(backup_overlay_content)"
+    for repository in "${BACKUP_REPOSITORIES[@]}"; do
+      copy_if_changed "$staging/backup/${repository}" "$(backup_credentials "$repository")/repository" 600 root:root
+    done
+    [[ ! -f "$staging/backup/share.credentials" ]] ||
+      copy_if_changed "$staging/backup/share.credentials" "$(backup_credentials_file)" 600 root:root
+  fi
+  say "    The new credentials are in place."
+  fault_point rotate files
+  # Provisioned on the running database: each role's verifier replaced, in one transaction.
+  compose_up rotate --no-deps postgres ||
+    die "postgres did not start. The rotation is committed; run ekklesia-install rotate again to finish it."
+  act_provision
+  say "    The database roles have their new passwords."
+  fault_point rotate provisioned
+  # Started again: PostgreSQL ends every session the old passwords opened, and object storage reads
+  # its new keys and the new backup identity, and keeps no other.
+  compose_up rotate --no-deps --force-recreate postgres object-storage ||
+    die "postgres and object storage did not become healthy again. The rotation is committed; run ekklesia-install rotate again to finish it."
+  compose_up rotate --no-deps --force-recreate api audit ||
+    die "api and audit did not become healthy with the new credentials. The rotation is committed; run ekklesia-install rotate again to finish it."
+  say "    PostgreSQL, object storage, api and audit started again with them: every earlier session ended."
+  fault_point rotate services
+  if rotation_backups; then
+    if [[ -f "$staging/backup/share.credentials" ]]; then
+      # Checked again on every run that would restart it: the unit may have changed since the commit.
+      check_backup_unit_ours "the share was not mounted again. The rotation is committed; run ekklesia-install rotate again to finish it once the unit is this installation's again."
+      unit="$(recorded_backup unit)"
+      backup_compose stop rest-server >/dev/null 2>&1 ||
+        die "the backup service could not be stopped to mount its share again. The rotation is committed; run ekklesia-install rotate again to finish it."
+      rm -f -- "$(backup_transport_file)"
+      timeout "$BACKUP_MOUNT_SECONDS" systemctl restart "$unit" ||
+        die "the backup share could not be mounted with the new credentials: check them, and that the share account's password was changed on its server (\`journalctl -u ${unit}\` says why). The rotation is committed; run ekklesia-install rotate again to finish it, with BACKUP_SHARE_CREDENTIALS naming the right file."
+      say "    The backup share is mounted again, with the share account's new credentials."
+    fi
+    [[ "$(check_backup_transport)" == encrypted ]] ||
+      die "the backup share is not mounted with encryption required, so the backup service was not started again. The rotation is committed; mount it (systemctl restart $(recorded_backup unit)), then run ekklesia-install rotate again to finish it."
+    rotate_htpasswd
+    write_if_changed "$(backup_directory)/resources.yaml" 644 root:root "$(backup_resources_content)"
+    backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" --force-recreate rest-server >/dev/null 2>&1 ||
+      die "the backup service did not start again. The rotation is committed; run ekklesia-install rotate again to finish it."
+    for repository in "${BACKUP_REPOSITORIES[@]}"; do
+      status=0
+      restic_reaches "$repository" || status=$?
+      ((status == 0)) ||
+        die "the ${repository} repository does not open through the backup service with its new credentials. The rotation is committed; run ekklesia-install rotate again to finish it."
+      # Opening is not enough: the share mounted again could hold another repository its credentials
+      # open. It is the one this installation made, by the identifier recorded when it was made.
+      id="$(repository_id "$repository")"
+      [[ "$id" =~ ^[0-9a-f]{64}$ && "$id" == "$(recorded_repository "$repository")" ]] ||
+        die "the ${repository} repository at $(backup_repository_path "$repository") is not the one this installation made: its identifier differs from the recorded one, or could not be read, though its new credentials open it. Nothing is backed up there. The rotation is committed; mount the share that holds this installation's repositories, then run ekklesia-install rotate again to finish it."
+    done
+    say "    The backup service started again with its new passwords; both repositories open with them, and are this installation's."
+  fi
+  fault_point rotate backup
+  act_doctor
+  healthy api audit postgres object-storage ||
+    die "the services are not all healthy after Doctor. The rotation is committed; run ekklesia-install rotate again to finish it."
+}
+
+# rotate_journal_set <key> <value>: the journal with one field set and every other kept.
+rotate_journal_set() {
+  local key value content=""
+  for key in started staged completed recording recorded; do
+    value="$(recorded_rotation "$key")"
+    [[ "$key" != "$1" ]] || value="$2"
+    [[ -z "$value" ]] || content+="${key}=${value}"$'\n'
+  done
+  printf '%s' "$content" | write_file "$(rotate_journal)" 600 root:root
+}
+
+# rotate_end: the history's line, exactly once for this rotation (another rotation may have ended in
+# the same second); then the journal; then the staging. `recording` marks an append that an
+# interruption may have cut short or not: the line is there then only if it is the history's last.
+rotate_end() {
+  local history="$state_directory/history" line
+  [[ -n "$(recorded_rotation completed)" ]] || rotate_journal_set completed "$(now_moment)"
+  line="rotate $(recorded_rotation completed)"
+  if [[ -z "$(recorded_rotation recorded)" ]]; then
+    if [[ -z "$(recorded_rotation recording)" || "$(tail -n 1 -- "$history" 2>/dev/null || true)" != "$line" ]]; then
+      rotate_journal_set recording yes
+      { cat -- "$history" 2>/dev/null || true; printf '%s\n' "$line"; } | write_file "$history" 600 root:root
+    fi
+    rotate_journal_set recorded yes
+  fi
+  fault_point rotate recorded
+  rm -f -- "$(rotate_journal)"
+  sync -- "$state_directory"
+  fault_point rotate ended
+  rm -rf -- "${etc_directory:?}/rotate"
+}
+
+# rotate_held_elsewhere: what the run did not change, and where each is changed.
+rotate_held_elsewhere() {
+  say "Not changed here, because this host does not hold them alone: change each where it is kept."
+  if rotation_backups; then
+    if [[ -z "${answers[BACKUP_SHARE_CREDENTIALS]-}" ]]; then
+      say "  - The backup share account's password: change it on the share's server, then run"
+      say "    ekklesia-install rotate --answers FILE with BACKUP_SHARE_CREDENTIALS naming a file with the new one."
+    fi
+    say "  - The recovery keys R, R′ and K (recovery records 1 and 2): every key of a repository opens the"
+    say "    same master key, so after a compromise only new repositories keep a copied key out (ADR 0102 §15)."
+  fi
+  say "  - The mail relay's password: in Settings → Email, or EKKLESIA_SMTP_PASSWORD in ekklesia.env."
+  say "  - Module secrets (EKKLESIA_MODULE_SECRET_*): with each module's own service."
+  [[ "$(recorded_network proxy)" != tunnel ]] ||
+    say "  - The tunnel's token: rotate it in Cloudflare, then ekklesia-install tunnel-provision --answers FILE."
+  say "  - A DNS provider token, if a proxy's certificates use one: at the DNS provider."
+}
+
+command_rotate() {
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  # An upgrade under way owns the instance until it ends, as a rotation under way refuses the upgrade.
+  refuse_fenced_instance
+  refuse_upgrading_instance
+  refuse_restored_instance
+  rotate_answers
+  add_ingress_overlay
+  add_backup_overlay
+  refuse_foreign_resources
+  ! rotation_backups || answers[BACKUP_SHARE]="$(recorded_backup share)"
+  # The share account's new credentials are staged and committed only for this installation's own
+  # mount unit, whether the rotation begins now or takes them in place of the staged ones.
+  [[ -z "${answers[BACKUP_SHARE_CREDENTIALS]-}" ]] || check_backup_unit_ours "nothing was changed."
+  if [[ -f "$(rotate_journal)" ]]; then
+    say "Instance ${instance}'s rotation, begun at $(recorded_rotation started), did not finish. Finishing it:"
+    if [[ ! -d "$(rotate_staging)" || -L "$(rotate_staging)" || "$(rotate_staged_digest)" != "$(recorded_rotation staged)" ]]; then
+      # Every act takes the whole set, so a new one, applied whole, leaves nothing of the old.
+      say "    Its staged credentials are gone or changed; a new set takes their place, and is applied whole."
+      rotate_stage
+      rotate_commit "$(recorded_rotation started)"
+    elif [[ -n "${answers[BACKUP_SHARE_CREDENTIALS]-}" ]] &&
+      ! cmp -s -- "${answers[BACKUP_SHARE_CREDENTIALS]}" "$(rotate_staging)/backup/share.credentials"; then
+      # The share account's credentials, given again (the first were refused by the share, say): they
+      # take the staged ones' place. They are no credential of this host's own, so nothing else changes.
+      write_file "$(rotate_staging)/backup/share.credentials" 600 root:root <"${answers[BACKUP_SHARE_CREDENTIALS]}"
+      rotate_commit "$(recorded_rotation started)"
+      say "    The share account's credentials given take the place of the ones staged."
+    fi
+  else
+    rotate_ready
+    confirm_instance "This replaces every credential instance ${instance}'s installer generated: the identity secret (everyone signs in again), the database roles' passwords, object storage's keys and the backup service's passwords. Its services stop and start again, for a minute or two"
+    say "Replacing instance ${instance}'s credentials (installation ${install_id}):"
+    rotate_stage
+    fault_point rotate staged
+    # The commit: from here, every run applies this set, and nothing else changes the instance.
+    rotate_commit "$(now_moment)"
+    say "    The new set is staged and committed."
+  fi
+  fault_point rotate committed
+  # A copy of the anchors under way ends first, and none starts until the rotation ends.
+  ! rotation_backups || take_anchors_lock
+  doctor_refusal_note=". The rotation is committed; run ekklesia-install rotate again to finish it"
+  rotate_apply
+  rotate_end
+  ! rotation_backups || release_anchors_lock
+  say "Rotated: instance ${instance}'s credentials are new, its services run with them, and Doctor passed."
+  rotate_held_elsewhere
 }
 
 # confirm storage-encryption: records, replaces or revokes the operator's independent verification of
@@ -16331,6 +16777,7 @@ command_upgrade() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}; there is nothing to upgrade."
   refuse_fenced_instance
+  refuse_rotating_instance
   [[ ! -f "$(restore_record_file)" || "$(recorded_restore result)" == taken-over ]] ||
     die "instance ${instance} is a restore of run $(recorded_restore run) that has not been taken over: only a live installation is upgraded. ekklesia-install status says what is left to do; nothing was changed."
   installed_kind="$(recorded_composition kind)"
@@ -16855,6 +17302,7 @@ command_configure() {
   refuse_restored_instance
   refuse_fenced_instance
   refuse_upgrading_instance
+  refuse_rotating_instance
   add_ingress_overlay
   add_backup_overlay
   # The installer's own safeguards, before anything is changed: both directories this installation's,
@@ -16931,8 +17379,8 @@ main() {
     subject="$1"
     shift
     ;;
-  fence | upgrade) ;;
-  rollback | rotate)
+  fence | upgrade | rotate) ;;
+  rollback)
     printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
     exit 64
     ;;
@@ -16980,9 +17428,9 @@ main() {
       shift
       ;;
     --confirm)
-      [[ "$command" == discard || "$command" == fence || "$command" == tunnel-remove || "$command" == tunnel-provision ||
-        "$command" == ca-rotate || "$command" == upgrade || "$proxy_client_action" == revoke ||
-        "$proxy_client_action" == confirm ]] && [[ $# -ge 2 ]] || usage
+      [[ "$command" == discard || "$command" == fence || "$command" == rotate || "$command" == tunnel-remove ||
+        "$command" == tunnel-provision || "$command" == ca-rotate || "$command" == upgrade ||
+        "$proxy_client_action" == revoke || "$proxy_client_action" == confirm ]] && [[ $# -ge 2 ]] || usage
       confirm_name="$2"
       rotate_confirm="$2"
       shift
@@ -17115,6 +17563,7 @@ main() {
   status) command_status ;;
   discard) command_discard ;;
   fence) command_fence ;;
+  rotate) command_rotate ;;
   configure) command_configure ;;
   confirm) command_confirm ;;
   backup) command_backup ;;
