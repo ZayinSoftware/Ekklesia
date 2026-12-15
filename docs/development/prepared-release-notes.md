@@ -153,7 +153,9 @@ with new recovery keys R, R′ and K and both records written down as on a first
 new signing key up there; the old host's repositories stay on the share, untouched. Before anything
 is published, the owner sets a new password at the terminal (`reset-owner-password.js --reason
 compromise`), because the restore replaced every password and mail may not work yet. Without a
-terminal, or with the old host's `BACKUP_COMPUTER`, the takeover stops before anything is changed.
+terminal, with no backup share, or with the old host's `BACKUP_COMPUTER`, the takeover stops before
+anything is changed; and nothing is published until the new repositories and recovery records are
+made and verified.
 
 No migration, and no API, permission, or module contract changes.
 

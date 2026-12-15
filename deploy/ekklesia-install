@@ -844,6 +844,7 @@ restore_leave_isolation() {
 # instance is the live installation.
 restore_taken_over() {
   [[ -f "$(restore_record_file)" && "$(recorded_restore result)" == taking-over ]] || return 0
+  refuse_compromise_unwhole "It is not recorded as taken over"
   write_restore_record taken-over $(restore_carried_lines)
   taken_over_now=1
 }
@@ -8806,6 +8807,9 @@ resolve_backup_answers() {
     answers[BACKUP_SHARE]="$recorded"
   else
     answer BACKUP_SHARE "" later
+    if [[ "${answers[BACKUP_SHARE]}" == later ]] && compromise_takeover_due; then
+      die "instance ${instance} is a compromise recovery of run $(recorded_restore run): its takeover makes new backup repositories and recovery keys before it leaves isolation (ADR 0102 §15), so BACKUP_SHARE must name the backup share, never later. Nothing was changed."
+    fi
     if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
       local key
       for key in BACKUP_COMPUTER BACKUP_TIME BACKUP_WARN_HOURS BACKUP_CHECK BACKUP_KEEP_DAILY BACKUP_KEEP_WEEKLY \
@@ -9932,6 +9936,39 @@ backup_takeover_run() {
 # enrollment does (ADR 0102 §15: "Make new repositories"): the compromised host held unattended keys that
 # open the old ones, which no new key revokes. They stay on the share, untouched.
 compromise_takeover() { [[ -f "$(restore_record_file)" && -n "$(recorded_restore compromised-from)" ]]; }
+# compromise_takeover_due: a compromise recovery not yet taken over. Until it is, every install run is
+# at a terminal, has a backup share, and publishes nothing before its new backups are whole.
+compromise_takeover_due() { compromise_takeover && [[ "$(recorded_restore result)" != taken-over ]]; }
+
+# compromise_takeover_whole: what a compromise recovery's takeover must have made before anything is
+# published, or the takeover recorded: the owner's new password, new data and anchors repositories under
+# this host's BACKUP_COMPUTER, and the recovery keys and records with the new signing key backed up, each
+# verified as its own step verifies it (ADR 0102 §15). Whatever is missing is printed, one a line.
+compromise_takeover_whole() {
+  local whole=0
+  if compromise_owner_due; then
+    echo "the owner's new password, set at the terminal"
+    whole=1
+  fi
+  if [[ "${answers[BACKUP_SHARE]}" == later ]] || ! verify_backup_repositories; then
+    echo "new data and anchors repositories under a new BACKUP_COMPUTER"
+    whole=1
+  fi
+  if [[ "${answers[BACKUP_SHARE]}" == later ]] || ((backup_recovery_pending)) || ! verify_backup_recovery; then
+    echo "new recovery keys R, R′ and K, their records, and the new signing key backed up"
+    whole=1
+  fi
+  return "$whole"
+}
+
+# refuse_compromise_unwhole <sentence>: dies, saying <sentence>, unless compromise_takeover_whole holds:
+# a compromise recovery's takeover never publishes, nor ends, without its new backups.
+refuse_compromise_unwhole() {
+  local missing
+  compromise_takeover_due || return 0
+  missing="$(compromise_takeover_whole)" && return 0
+  die "instance ${instance} is a compromise recovery of run $(recorded_restore run), and its takeover has not made: ${missing//$'\n'/; }. ${1} until it has (ADR 0102 §15). Run the installer again at a terminal, with BACKUP_SHARE naming the backup share."
+}
 
 # takeover_repository_check <repository> <identifier> <what opened it>: a takeover's backups continue
 # only in the repositories its restore read the run from, the ones its record names by identifier
@@ -15374,7 +15411,7 @@ restore_isolated() {
   if [[ -n "$restore_compromised_from" ]]; then
     say "Run ${restore_chosen[run]}, from before ${restore_compromised_from}, is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; every credential the installer generated made new, and a new installation CA, never the run's; a new signing key in place of the compromised host's, which is recorded as suspect from then; every session ended and every password replaced with one nobody knows; and Doctor reports READY."
     restore_compromise_held_elsewhere
-    say "It stays isolated until you take it over, at a terminal: ekklesia-install install --answers <file>, with the installation's own answers and a NEW BACKUP_COMPUTER, has the owner set a new password before anything is published, and makes new backup repositories with new recovery keys (deploy/README.md, \"Recovering from a compromise\")."
+    say "It stays isolated until you take it over, at a terminal: ekklesia-install install --answers <file>, with the installation's own answers, BACKUP_SHARE and a NEW BACKUP_COMPUTER, has the owner set a new password before anything is published, and makes new backup repositories with new recovery keys (deploy/README.md, \"Recovering from a compromise\")."
     say "Verified: run ${restore_chosen[run]}"
     return 0
   fi
@@ -15741,10 +15778,11 @@ install_run() {
   if backup_adoption_due && ! recovery_attended; then
     die "instance ${instance} is a takeover of run $(backup_takeover_run): its backups continue in the repositories that run came from, and this host's keys are added to them with R and R′ from record 1, typed at a terminal. Run the installer at a terminal (or with BACKUP_SHARE=later, to set backups up later); nothing was changed."
   fi
-  # A compromise recovery's owner sets a new password at a terminal (compromise_owner_reset): without one,
-  # nothing is changed, isolation included.
-  if compromise_owner_due && ! recovery_attended; then
-    die "instance ${instance} is a compromise recovery of run $(recorded_restore run): its takeover has the owner set a new password at a terminal before anything is published. Run the installer at a terminal; nothing was changed."
+  # A compromise recovery's takeover has the owner set a new password (compromise_owner_reset), and makes
+  # the new repositories' recovery keys and records, at a terminal: without one, nothing is changed,
+  # isolation included, until it is taken over.
+  if compromise_takeover_due && ! recovery_attended; then
+    die "instance ${instance} is a compromise recovery of run $(recorded_restore run): its takeover has the owner set a new password, and makes new backup repositories' recovery keys and records, at a terminal before anything is published. Run the installer at a terminal; nothing was changed."
   fi
   tunnel_preflight
   remote_preflight
@@ -15828,6 +15866,7 @@ install_run() {
     backup-recovery) run_step "$step" "$([[ "${answers[BACKUP_SHARE]}" == later ]] && echo "none yet (BACKUP_SHARE=later)" || echo "the recovery keys, the keys repository and the recovery records, at a terminal")" ;;
     tunnel) run_step "$step" "$(tunnel_step_description)" ;;
     publish)
+      refuse_compromise_unwhole "Nothing is published"
       if ((owner_pending)); then
         skip_step "$step" "not yet: nothing is published before the initial owner exists"
       elif [[ -n "$tunnel_closed" ]]; then

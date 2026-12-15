@@ -1969,13 +1969,17 @@ output="$(bash "$installer" status --answers "$work/recovered.answers" 2>&1)" ||
 [[ "$output" == *"a compromise recovery from before ${compromised_from}, verified "* ]] || fail "status does not show D's compromise recovery: ${output}"
 pass "a compromise recovery from the share's snapshot before T restores C's last run with new credentials and a new CA (C's refused), a new signing key, records the live key as suspect with the anchors copies as evidence (applied by Doctor), ends every session and link, replaces every password, and stays isolated ($(($(date +%s) - recovery_started)) s)"
 
-# Taking D over (S12-5b), by the real `install`. With the old host's BACKUP_COMPUTER, or with no
-# terminal, it stops before anything is changed. At a terminal, with a new BACKUP_COMPUTER, it leaves
+# Taking D over (S12-5b), by the real `install`. With no backup share, the old host's BACKUP_COMPUTER,
+# or no terminal, it stops before anything is changed. At a terminal, with a new BACKUP_COMPUTER, it leaves
 # isolation; makes new data, anchors and keys repositories under that name, with new R, R′ and K and
 # both records, typed back as section 6's operator types them, and backs D's signing key up there; and
 # has the owner set a new password. reset-owner-password.js reads it from a terminal alone, so the run
 # has a real one, script(1)'s: the password is typed only once its prompt is shown, and never echoed.
 # C's repositories gain no key and lose nothing.
+output="$(bash "$installer" install --answers "$work/recovered.answers" 2>&1 </dev/null)" &&
+  fail "install took D over with no backup share."
+[[ "$output" == *"instance recovered is a compromise recovery of run ${compromised_run}: its takeover makes new backup repositories and recovery keys before it leaves isolation (ADR 0102 §15), so BACKUP_SHARE must name the backup share, never later."* ]] ||
+  fail "install did not refuse to take D over with no backup share: ${output}"
 cp "$work/recovered.answers" "$work/recovered-install.answers"
 printf 'BACKUP_SHARE=//127.0.0.1/backups\nBACKUP_SHARE_CREDENTIALS=%s\nBACKUP_COMPUTER=church-server\nPASSWORD_BREACH_CHECK=off\n' \
   "$work/share-rotated.credentials" >>"$work/recovered-install.answers"
@@ -1986,7 +1990,7 @@ output="$(bash "$installer" install --answers "$work/recovered-install.answers" 
 sed -i 's/^BACKUP_COMPUTER=.*/BACKUP_COMPUTER=church-server-2/' "$work/recovered-install.answers"
 output="$(bash "$installer" install --answers "$work/recovered-install.answers" 2>&1 </dev/null)" &&
   fail "install took D over with no terminal."
-[[ "$output" == *"instance recovered is a compromise recovery of run ${compromised_run}: its takeover has the owner set a new password at a terminal before anything is published."* ]] ||
+[[ "$output" == *"instance recovered is a compromise recovery of run ${compromised_run}: its takeover has the owner set a new password, and makes new backup repositories' recovery keys and records, at a terminal before anything is published."* ]] ||
   fail "install did not refuse to take D over with no terminal: ${output}"
 [[ -f "$recovered_etc/isolation.yaml" ]] && grep -qx 'result=verified' "$recovered_state/restore" ||
   fail "a refused takeover changed D: $(cat "$recovered_state/restore")"

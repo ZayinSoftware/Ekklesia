@@ -1564,7 +1564,8 @@ What it does, beyond a takeover's steps:
 
 It ends verified and isolated, and `status` shows it as a compromise recovery. Change what the
 restore listed as held elsewhere, then take it over **at a terminal**, with the installation's own
-answers and a `BACKUP_COMPUTER` that is not the old host's:
+answers, `BACKUP_SHARE` naming the backup share (never `later`), and a `BACKUP_COMPUTER` that is not
+the old host's:
 
 ```sh
 sudo deploy/ekklesia-install install --answers ekklesia.env
@@ -1587,6 +1588,10 @@ What the takeover does, beyond an ordinary takeover's:
   installer never reads the password; the command reads it from the terminal and records the reset in
   the audit history. Without a terminal the takeover stops before anything is changed. Everyone else
   sets a new password through password reset once the installation serves.
+- **Nothing is published, and the takeover is not recorded, until all of it is made:** the owner's
+  new password, the new repositories and the recovery records, each verified as its own step
+  verifies it. Until then every install run needs a terminal, and stops before publishing if one of
+  them is missing; it continues where it stopped.
 - **The record keeps what the recovery was:** `status` names the suspect key, the new computer, and
   that the old computer's repositories stay. The restore's record keeps `compromised-from` and
   `suspect` after the takeover.
