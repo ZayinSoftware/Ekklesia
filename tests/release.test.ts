@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,7 +7,12 @@ import {
   AUTHORIZATION_PREDICATE_TYPE,
   AuthorizationError,
 } from "../deploy/scripts/release-authorization.mjs";
-import { PUBLIC_PACKAGES, tarballName } from "../scripts/package-release.ts";
+import {
+  PACKAGE_TRAIN_MANIFEST,
+  type PackageTrainManifest,
+  PUBLIC_PACKAGES,
+  tarballName,
+} from "../scripts/package-release.ts";
 import {
   type Actors,
   AUTHORIZATION_BUNDLE,
@@ -67,6 +73,7 @@ import {
   sealRelease,
   sha256,
   spentProblems,
+  stagedPackagesSummary,
   subjectChecksums,
   tagsProblem,
   trustedEvidenceSha256,
@@ -80,6 +87,7 @@ import {
   pages,
   type ReleaseObject,
   refPatternMatches,
+  releaseRefRulesetProblems,
   request,
   ServerError,
 } from "../scripts/release-github.ts";
@@ -2293,6 +2301,69 @@ describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
     );
   });
 
+  it("tells the maintainer, in the run's summary, each package's stage ID, SHASUM and integrity from the sealed tarball (§9)", async () => {
+    const { out, state } = await prepare();
+    const trainDirectory = path.join(out, state.trainDirectory);
+    const manifest = JSON.parse(
+      await readFile(path.join(trainDirectory, PACKAGE_TRAIN_MANIFEST), "utf8"),
+    ) as PackageTrainManifest;
+    const tarballs = new Map<string, Uint8Array>();
+    for (const entry of manifest.packages) {
+      tarballs.set(entry.file, await readFile(path.join(trainDirectory, entry.file)));
+    }
+    const [first, second, third] = manifest.packages;
+    if (first === undefined || second === undefined || third === undefined) {
+      throw new Error("the train has fewer than three packages");
+    }
+    const stageId = "0123abcd-0000-4000-8000-00000000abcd";
+    const kept = Buffer.from(
+      JSON.stringify({
+        packages: [
+          { name: first.name, stageId, state: "staged" },
+          {
+            name: second.name,
+            stageId: "0123abcd-0000-4000-8000-00000000ef01",
+            state: "published",
+          },
+          // Anything but a stage ID is never written into the table as one.
+          { name: third.name, stageId: "x` | **approve**", state: "staged" },
+        ],
+      }),
+    );
+    const lines = stagedPackagesSummary(state, manifest, tarballs, kept);
+    expect(lines[0]).toContain(`the release commit \`${state.commit}\``);
+    expect(lines[0]).toContain(`\`main\` at \`${state.parent}\``);
+    const rows = lines.filter((line) => line.startsWith("| `@ekklesia/"));
+    expect(rows).toHaveLength(manifest.packages.length);
+    const sha1 = (file: string) =>
+      createHash("sha1")
+        .update(tarballs.get(file) as Uint8Array)
+        .digest("hex");
+    expect(rows).toContain(
+      `| \`${first.name}\` | ${state.version} | staged | \`${stageId}\` | \`${sha1(first.file)}\` | \`${first.integrity}\` |`,
+    );
+    expect(rows.find((row) => row.startsWith(`| \`${second.name}\``))).toContain("| published |");
+    expect(rows.find((row) => row.startsWith(`| \`${third.name}\``))).toContain(
+      "| staged | none |",
+    );
+    const fourth = manifest.packages[3];
+    if (fourth !== undefined) {
+      expect(rows.find((row) => row.startsWith(`| \`${fourth.name}\``))).toContain(
+        "| not staged | none |",
+      );
+    }
+    // The integrity is the sealed one, and it is the tarball's own.
+    for (const entry of manifest.packages) {
+      const bytes = tarballs.get(entry.file) as Uint8Array;
+      expect(entry.integrity).toBe(`sha512-${createHash("sha512").update(bytes).digest("base64")}`);
+    }
+    // Evidence that cannot be read still lists every package, with no state from it.
+    const unread = stagedPackagesSummary(state, manifest, tarballs, Buffer.from("not json"));
+    expect(unread.filter((line) => line.includes("| not staged | none |"))).toHaveLength(
+      manifest.packages.length,
+    );
+  });
+
   it("uses the draft's evidence only at the SHA-256 the earlier run's summary states (§9, §17)", async () => {
     const { state } = await recorded();
     const kept = evidence(state, ["@ekklesia/contracts", "@ekklesia/design-tokens"]);
@@ -3229,6 +3300,150 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
       "No ruleset that nobody may bypass stops anyone moving refs/heads/release-authorization/v*.",
       "No ruleset that nobody may bypass stops anyone deleting refs/heads/release-authorization/v*.",
     ]);
+  });
+
+  it("checks, with an administrator's token, that only the release App creates v* tags and release/v* branches and nobody moves or deletes them (§4)", async () => {
+    const named = (name: string) =>
+      repositoryState().rulesets.find((ruleset) => ruleset.name === name)?.id as number;
+    const theApp = {
+      actor_id: bench.app.id,
+      actor_type: "Integration",
+      bypass_mode: "always",
+    } as const;
+    const admins = {
+      actor_id: null,
+      actor_type: "OrganizationAdmin",
+      bypass_mode: "always",
+    } as const;
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([]);
+    // Neither the App's token nor a job's is shown who may bypass a ruleset: nothing passes.
+    for (const token of [bench.appToken, bench.readToken]) {
+      expect(await releaseRefRulesetProblems(env({ token }), bench.app.id)).toContain(
+        `This credential is not shown who may bypass ruleset "release tags: created by the release App", which covers the v* tags: run this with a repository administrator's.`,
+      );
+    }
+    expect(await releaseRefRulesetProblems(adminEnv(), undefined)).toEqual([
+      "RELEASE_APP_ID must be the release App's numeric ID.",
+    ]);
+
+    // The rule for every tag, while it still covers v*: the tags are protected, but the App could
+    // never tag a release. It is narrowed only after the release rulesets are in place.
+    const otherTags = named("other tags");
+    bench.github.updateRuleset(REPOSITORY, otherTags, { exclude: [] });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([
+      `Ruleset "other tags" stops the release App creating the v* tags: exclude them from it, or protect them only with the release rulesets.`,
+    ]);
+    bench.github.updateRuleset(REPOSITORY, otherTags, { exclude: ["refs/tags/v*"] });
+
+    // Someone besides the App may create release branches; or the App may only for pull requests.
+    const branchesCreated = named("release branches: created by the release App");
+    const onlyTheApp = `No active ruleset stops anyone but the release App creating the release/v* branches: one restricting creation, with the release App as its only bypass actor, is needed.`;
+    bench.github.updateRuleset(REPOSITORY, branchesCreated, { bypassActors: [theApp, admins] });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([onlyTheApp]);
+    bench.github.updateRuleset(REPOSITORY, branchesCreated, {
+      bypassActors: [{ ...theApp, bypass_mode: "pull_request" }],
+    });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([
+      `Ruleset "release branches: created by the release App" stops the release App creating the release/v* branches: exclude them from it, or protect them only with the release rulesets.`,
+      onlyTheApp,
+    ]);
+    bench.github.updateRuleset(REPOSITORY, branchesCreated, { bypassActors: [theApp] });
+
+    // Tags that could be moved: the rule only evaluates, is switched off, or the App may bypass it.
+    const tagsNeverMoved = named("release tags: never moved");
+    const movable = [
+      "No active ruleset that nobody may bypass stops anyone moving the v* tags.",
+      "No active ruleset that nobody may bypass stops anyone deleting the v* tags.",
+    ];
+    for (const enforcement of ["evaluate", "disabled"] as const) {
+      bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, { enforcement });
+      expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual(movable);
+    }
+    bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, {
+      bypassActors: [theApp],
+      enforcement: "active",
+    });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual(movable);
+    bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, { bypassActors: [] });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([]);
+
+    // A ruleset that cannot be read is a refusal, never a pass.
+    bench.github.addFault({
+      fault: { kind: "status", status: 500 },
+      path: `/repos/${REPOSITORY}/rulesets/${tagsNeverMoved}`,
+      role: "api",
+      times: 10,
+    });
+    expect(await releaseRefRulesetProblems(adminEnv(), bench.app.id)).toEqual([
+      `Ruleset "release tags: never moved" could not be read.`,
+      ...movable,
+    ]);
+  });
+
+  it("keeps nothing once a verified ruleset is switched off, only evaluated, or no longer covers the version, and a ruleset added later changes nothing it verified (#179)", async () => {
+    const ids = rulesetIds();
+    const creating = `No verified ruleset stops anyone but the release App creating ${keptRef} (ADR 0108 §20).`;
+    const moving = `No verified ruleset that nobody, the release App included, may bypass stops anyone moving ${keptRef} (ADR 0108 §20).`;
+    const deleting = `No verified ruleset that nobody, the release App included, may bypass stops anyone deleting ${keptRef} (ADR 0108 §20).`;
+    // GitHub lists only the active rules that cover the ref, so these are read live on every run,
+    // whatever the administrator's record says.
+    for (const enforcement of ["disabled", "evaluate"] as const) {
+      bench.github.updateRuleset(REPOSITORY, ids.neverMoved, { enforcement });
+      expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toEqual([
+        moving,
+        deleting,
+        VERIFY_RULESETS_HINT,
+      ]);
+    }
+    // Switched back on, it has still changed since the administrator verified it.
+    bench.github.updateRuleset(REPOSITORY, ids.neverMoved, { enforcement: "active" });
+    expect(await keptCopyRuleProblems(appEnv(), "0.2.11")).toEqual([
+      `Ruleset ${ids.neverMoved} ("release authorizations: never moved") changed after a repository administrator verified it.`,
+      moving,
+      deleting,
+      VERIFY_RULESETS_HINT,
+    ]);
+    const verifiedAgain = async () => {
+      const again = await verifyAuthorizationRulesets(adminEnv(), bench.app.id);
+      expect(again.problems).toEqual([]);
+      return appEnv({ authorizationRulesets: JSON.stringify(again.record) });
+    };
+    let verified = await verifiedAgain();
+    expect(await keptCopyRuleProblems(verified, "0.2.11")).toEqual([]);
+
+    // A ruleset narrowed so that it no longer covers this version protects nothing of it.
+    bench.github.updateRuleset(REPOSITORY, ids.created, { exclude: [keptRef] });
+    expect(await keptCopyRuleProblems(verified, "0.2.11")).toEqual([
+      creating,
+      VERIFY_RULESETS_HINT,
+    ]);
+    bench.github.updateRuleset(REPOSITORY, ids.created, { exclude: [] });
+    verified = await verifiedAgain();
+
+    // A ruleset added later is in no record: it lends the kept copy nothing, and takes nothing away,
+    // because GitHub applies every ruleset that covers a ref and a bypass of one bypasses no other.
+    bench.github.addRuleset(REPOSITORY, {
+      bypassActors: [{ actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" }],
+      include: ["refs/heads/release-authorization/v*"],
+      name: "added later: administrators may move it",
+      rules: [{ type: "update" }, { type: "deletion" }],
+      target: "branch",
+    });
+    expect(await keptCopyRuleProblems(verified, "0.2.11")).toEqual([]);
+    // One that stops the App creating the copy is GitHub's to enforce: nothing is kept.
+    bench.github.addRuleset(REPOSITORY, {
+      include: ["refs/heads/release-authorization/v*"],
+      name: "added later: nobody creates it",
+      rules: [{ type: "creation" }],
+      target: "branch",
+    });
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    await expect(
+      keepAuthorization(verified, prepared.state, files, bundle, ACTORS),
+    ).rejects.toThrow();
+    expect(await readKeptCopy(env(), "0.2.11")).toBeUndefined();
   });
 
   it("keeps nothing once anyone but the App may create the kept copy, until it is verified again (#179)", async () => {

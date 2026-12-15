@@ -962,7 +962,11 @@ interface RulesetJson {
   readonly enforcement: string;
   readonly conditions?: { ref_name?: { include?: string[]; exclude?: string[] } } | null;
   readonly rules?: readonly { type: string; parameters?: Record<string, unknown> }[];
-  readonly bypass_actors?: readonly { actor_id: number | null; actor_type: string }[];
+  readonly bypass_actors?: readonly {
+    actor_id: number | null;
+    actor_type: string;
+    bypass_mode?: string;
+  }[];
   readonly current_user_can_bypass?: string;
 }
 
@@ -1041,4 +1045,107 @@ export async function rulesetVerdict(
     warnings.push(`${named}; whether the release App may bypass it is proved when it records.`);
   }
   return { problems, warnings };
+}
+
+/** The release tags and release branches, by a name each pattern covers, and what to call them. */
+const RELEASE_REF_CLASSES = [
+  ["refs/tags/v0.0.0", "the v* tags"],
+  ["refs/heads/release/v0.0.0", "the release/v* branches"],
+] as const;
+
+/**
+ * A repository administrator's check of the rulesets that make the release tags and release
+ * branches what ADR 0108 §4 says they are: created only by the release App, and never moved or
+ * deleted, by anyone. Only someone who may edit a ruleset is shown who may bypass it, so this needs
+ * an administrator's token; the workflow cannot run it. Every way the configuration falls short is a
+ * problem, and a ruleset that cannot be read, or whose bypass list is not shown, is never a pass:
+ *
+ * - some active ruleset restricts creating them, with the release App as its only bypass actor;
+ * - every active ruleset that would stop creating them lists the release App, always, among its
+ *   bypass actors, or the release could never be recorded;
+ * - active rulesets with no bypass actor at all restrict updating and deleting them.
+ *
+ * Rules in rulesets that are disabled or only evaluated stop nothing, so they count for nothing.
+ */
+export async function releaseRefRulesetProblems(
+  environment: GitHubEnvironment,
+  appId: number | undefined,
+): Promise<string[]> {
+  if (appId === undefined) return ["RELEASE_APP_ID must be the release App's numeric ID."];
+  let listed: RulesetJson[];
+  try {
+    listed = await pages<RulesetJson>(environment, "/rulesets?includes_parents=true");
+  } catch {
+    return ["The repository's rulesets could not be read."];
+  }
+  const problems: string[] = [];
+  const active: RulesetJson[] = [];
+  for (const summary of listed) {
+    if (summary.enforcement !== "active") continue;
+    const ruleset = await api<RulesetJson>(environment, "GET", `/rulesets/${summary.id}`).catch(
+      () => undefined,
+    );
+    if (ruleset === undefined) {
+      problems.push(`Ruleset "${summary.name}" could not be read.`);
+      continue;
+    }
+    // The listing and the ruleset are read one after the other: one switched off in between counts
+    // for nothing, as it would if it had been read first.
+    if (ruleset.enforcement === "active") active.push(ruleset);
+  }
+  const isTheApp = (actor: { actor_id: number | null; actor_type: string }) =>
+    actor.actor_type === "Integration" && actor.actor_id === appId;
+  for (const [ref, what] of RELEASE_REF_CLASSES) {
+    const kind = ref.startsWith("refs/tags/") ? "tag" : "branch";
+    let createdOnlyByTheApp = false;
+    let neverUpdated = false;
+    let neverDeleted = false;
+    for (const ruleset of active) {
+      const include = ruleset.conditions?.ref_name?.include ?? [];
+      const exclude = ruleset.conditions?.ref_name?.exclude ?? [];
+      if (
+        ruleset.target !== kind ||
+        !include.some((pattern) => refPatternMatches(pattern, ref)) ||
+        exclude.some((pattern) => refPatternMatches(pattern, ref))
+      ) {
+        continue;
+      }
+      const rules = ruleset.rules ?? [];
+      if (rules.length === 0) continue;
+      const bypass = ruleset.bypass_actors;
+      if (!Array.isArray(bypass)) {
+        problems.push(
+          `This credential is not shown who may bypass ruleset "${ruleset.name}", which covers ${what}: run this with a repository administrator's.`,
+        );
+        continue;
+      }
+      const types = new Set(rules.map((rule) => rule.type));
+      const theAppAlways = bypass.some(
+        (actor) =>
+          isTheApp(actor) && (actor.bypass_mode === undefined || actor.bypass_mode === "always"),
+      );
+      if (rules.some(blocksCreation) && !theAppAlways) {
+        problems.push(
+          `Ruleset "${ruleset.name}" stops the release App creating ${what}: exclude them from it, or protect them only with the release rulesets.`,
+        );
+      }
+      if (types.has("creation") && bypass.length === 1 && theAppAlways) createdOnlyByTheApp = true;
+      if (bypass.length === 0) {
+        if (types.has("update")) neverUpdated = true;
+        if (types.has("deletion")) neverDeleted = true;
+      }
+    }
+    if (!createdOnlyByTheApp) {
+      problems.push(
+        `No active ruleset stops anyone but the release App creating ${what}: one restricting creation, with the release App as its only bypass actor, is needed.`,
+      );
+    }
+    if (!neverUpdated) {
+      problems.push(`No active ruleset that nobody may bypass stops anyone moving ${what}.`);
+    }
+    if (!neverDeleted) {
+      problems.push(`No active ruleset that nobody may bypass stops anyone deleting ${what}.`);
+    }
+  }
+  return problems;
 }

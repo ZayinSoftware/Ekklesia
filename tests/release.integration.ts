@@ -912,7 +912,7 @@ describe("the protected main the release must work around", () => {
     expect((await serverRefs())["refs/heads/main"]).toBe(currentMain);
   });
 
-  it("verifies the kept copy's rulesets only with an administrator's token, and prints only the record (#179)", async () => {
+  it("verifies the release refs' rulesets and the kept copy's only with an administrator's token, and prints only the record (#179)", async () => {
     // The release App's token and a job's are not shown who may bypass a ruleset: nothing to set.
     for (const token of [appToken(), jobToken()]) {
       const refused = await verifyRulesets(token);
@@ -931,6 +931,9 @@ describe("the protected main the release must work around", () => {
       "deletion",
       "update",
     ]);
+    expect(verified.stderr).toContain(
+      "The v* tags and the release/v* branches are created only by the release App and never moved or deleted",
+    );
     expect(verified.stderr).toContain(
       "Set the release environment's variable EKKLESIA_RELEASE_AUTHORIZATION_RULESETS",
     );
