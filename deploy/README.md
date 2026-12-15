@@ -420,6 +420,7 @@ secret.
 | `RESTORE_SHARE` | A restore only: the SMB 3 share the backups are on ([Planning a restore](#planning-a-restore)). In place, the instance's own, which it may repeat but never change | asked; in place, the recorded one |
 | `RESTORE_SHARE_CREDENTIALS` | A restore only: the path of a file holding an account on that share, in `BACKUP_SHARE_CREDENTIALS`'s form, root's alone: the storage's read-only account where it has one | asked; in place, the instance's own copy |
 | `RESTORE_COMPUTER` | A restore only: the name the backups were made under (the backed-up installation's `BACKUP_COMPUTER`). In place, the instance's own | asked; in place, the recorded one |
+| `RECOVERY_OWNER_EMAIL` | Taking a compromise recovery over only: the address the platform owner signs in with now, whose password is set at the terminal ([Recovering from a compromise](#recovering-from-a-compromise)). It may differ from `OWNER_EMAIL`, which stays the bootstrap's record. Never kept | asked at the terminal, Enter for `OWNER_EMAIL` |
 
 **What it does,** in this order. Each step is checked, done, and verified:
 
@@ -1581,11 +1582,41 @@ What it does, beyond a takeover's steps:
   reset. The backup from before *T* held every password's hash too, so none of them is kept.
 - **The storage-encryption attestations** come back voided as a recovery's (`void-recovery`).
 
-It ends verified and isolated, and `status` shows it as a compromise recovery. **Taking it over is the
-next slice:** it has the owner set a new password at the terminal, and makes new backup repositories
-under a new `BACKUP_COMPUTER`, with new recovery keys. Until then `install` refuses the instance and it
-stays isolated. The old repositories stay on the share, untouched, treated
-as readable by the attacker.
+It ends verified and isolated, and `status` shows it as a compromise recovery. Change what the
+restore listed as held elsewhere, then take it over **at a terminal**, with the installation's own
+answers, `BACKUP_SHARE` naming the backup share (never `later`), and a `BACKUP_COMPUTER` that is not
+the old host's:
+
+```sh
+sudo deploy/ekklesia-install install --answers ekklesia.env
+```
+
+What the takeover does, beyond an ordinary takeover's:
+
+- **New backup repositories, never the old ones.** An ordinary takeover continues in the run's
+  repositories; this one makes new data, anchors and keys repositories under the new
+  `BACKUP_COMPUTER`, with new unattended keys and new recovery keys R, R′ and K, and has you write
+  down both records, as a first install does. The same `BACKUP_COMPUTER` as the run's is refused
+  before anything is changed: the old host could open those repositories and add to them. They stay
+  on the share, untouched, treated as readable by the attacker. Keep them, and their records, for as
+  long as you might need the history from before *T*. The new signing key goes into the new keys
+  repository.
+- **The owner sets a new password here, at the terminal,** before anything is published
+  (`reset-owner-password.js --reason compromise`, ADR 0117): the restore replaced every password with
+  one nobody knows, and mail, which a reset link needs, may not work until the relay's password is
+  changed. The installer asks for the address the owner signs in with now (Enter for `OWNER_EMAIL`,
+  the bootstrap's, which the owner may have changed in the Dashboard since), or takes it from
+  `RECOVERY_OWNER_EMAIL`; the command resets it only if it is a platform owner's. The installer never
+  reads the password; the command reads it from the terminal and records the reset in the audit
+  history. Without a terminal the takeover stops before anything is changed. Everyone else sets a new
+  password through password reset once the installation serves.
+- **Nothing is published, and the takeover is not recorded, until all of it is made:** the owner's
+  new password, the new repositories and the recovery records, each verified as its own step
+  verifies it. Until then every install run needs a terminal, and stops before publishing if one of
+  them is missing; it continues where it stopped.
+- **The record keeps what the recovery was:** `status` names the suspect key, the new computer, and
+  that the old computer's repositories stay. The restore's record keeps `compromised-from` and
+  `suspect` after the takeover.
 
 #### Internal certificates
 

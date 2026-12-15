@@ -171,12 +171,19 @@ one through password reset. Every credential the installer generated (the identi
 database roles' passwords, object storage's keys) is made new instead of restored, and so are the
 installation CA and its certificates; the restore then lists what the host does not hold alone (the
 mail relay's password, module secrets, a tunnel's or a DNS provider's token) to change where each is
-kept. It ends verified and isolated (deploy/README.md, "Recovering from a compromise"). Taking such
-an instance over, with the owner's new password set at the terminal and new backup repositories,
-comes with the next slice: until then `install` refuses it.
+kept. It ends verified and isolated (deploy/README.md, "Recovering from a compromise").
 
-*For the maintainer:* publish this together with that next slice (S12-5b), which completes the
-procedure.
+`ekklesia-install install`, at a terminal and with a `BACKUP_COMPUTER` other than the old host's,
+then takes it over (slice S12-5b). It makes new data, anchors and keys repositories under that name,
+with new recovery keys R, R′ and K and both records written down as on a first install, and backs the
+new signing key up there; the old host's repositories stay on the share, untouched. Before anything
+is published, the owner sets a new password at the terminal (`reset-owner-password.js --reason
+compromise`), because the restore replaced every password and mail may not work yet. The installer
+asks for the address the owner signs in with now, which may have changed since the bootstrap (Enter
+for `OWNER_EMAIL`, or `RECOVERY_OWNER_EMAIL` in the answers file, never kept). Without a
+terminal, with no backup share, or with the old host's `BACKUP_COMPUTER`, the takeover stops before
+anything is changed; and nothing is published until the new repositories and recovery records are
+made and verified.
 
 No migration, and no API, permission, or module contract changes.
 
