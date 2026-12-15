@@ -6,6 +6,7 @@ import { parse } from "yaml";
 import {
   alreadyPassed,
   commandMessage,
+  commandProperty,
   main,
   modeOf,
   QUEUE_REUSE_JOB,
@@ -20,9 +21,8 @@ import { repositoryRoot } from "./release-test-support.ts";
  * everything. Three things must hold. The workflow wires the verdict so that it can only ever skip
  * work on a `true` the decision itself produced, and every required check is still reported by a job
  * that ran. The decision says `true` only when every record it reads agrees: anything missing,
- * different or unreadable says `false`. And until the verdict has been compared with real queue runs
- * (ADR 0120 §5), it only reports: every job runs. These tests use a stubbed GitHub only, never a real
- * host.
+ * different or unreadable says `false`. And reuse is on only because the verdict was first compared
+ * with real queue runs (ADR 0120 §5). These tests use a stubbed GitHub only, never a real host.
  */
 
 const GUARD = "needs.queue-reuse.outputs.reuse != 'true'";
@@ -80,10 +80,11 @@ describe("the workflow takes the verdict only from the decision", () => {
     expect(decide.env?.GITHUB_TOKEN).toBe("${{ github.token }}");
   });
 
-  it("only reports what it would reuse until that has been compared with real queue runs", async () => {
-    // ADR 0120 §5: switching to `reuse` is its own reviewed change, with the comparison in it.
+  it("reuses a run, now that its reports have been compared with real queue runs", async () => {
+    // ADR 0120 §5: `report` until 28 live queue verdicts, 8 of them reuses, had been checked against
+    // the reused runs' own checkouts. Changing this setting is a reviewed change, either way.
     const decide = ((await workflow())[QUEUE_REUSE_JOB] as Job).steps.at(-1) as Step;
-    expect(decide.env?.QUEUE_REUSE).toBe("report");
+    expect(decide.env?.QUEUE_REUSE).toBe("reuse");
     expect(modeOf("report")).toBe("report");
     expect(modeOf("reuse")).toBe("reuse");
     for (const other of [undefined, "", "Reuse", "true", "reuse "])
@@ -913,7 +914,7 @@ describe("the step hands the verdict on, and never fails the run", () => {
       const { output, printed } = await step(passingFake(), { QUEUE_REUSE: mode });
       expect(output, String(mode)).toBe("reuse=false\nevidence=\n");
       expect(printed, String(mode)).toMatch(
-        /^::notice title=Would reuse \(report only\), running every job::Run 800 of #42 passed/u,
+        /^::notice title=Would reuse \(report only\)%2C running every job::Run 800 of #42 passed/u,
       );
     }
   });
@@ -947,5 +948,13 @@ describe("the step hands the verdict on, and never fails the run", () => {
 
   it("escapes its message, so nothing it prints can start another workflow command", () => {
     expect(commandMessage("a\n::stop-commands::x\r%")).toBe("a%0A::stop-commands::x%0D%25");
+  });
+
+  it("escapes its title, so a comma or a colon cannot end it early", () => {
+    // Unescaped, GitHub showed "Would reuse (report only)" and dropped the rest.
+    expect(commandProperty("Would reuse (report only), running every job")).toBe(
+      "Would reuse (report only)%2C running every job",
+    );
+    expect(commandProperty("a:b,c\n%")).toBe("a%3Ab%2Cc%0A%25");
   });
 });

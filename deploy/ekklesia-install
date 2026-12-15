@@ -3878,7 +3878,8 @@ managed_connector=""
 # its tunnel, its ingress, and each host name's record, one line each. Read in a throwaway container of
 # the installation's image, with no network, no token and nothing on its standard input, the ledger's
 # directory mounted read-only: no remote call is made. Status 0 with the lines; anything else when the
-# ledger could not be read, its reason the last line.
+# ledger could not be read, its reason the last line: damaged, not this installation's, missing (lost
+# state, never proof that nothing was made), or not recording this generation as its latest.
 cloudflare_status() { cloudflare_ledger_read status "$(journal_get generation)"; }
 
 # cloudflare_ledger_read <status|inventory> <generation> [host name...]: the client's phases that read
@@ -3911,7 +3912,9 @@ managed_published() {
 # `published` (its ingress open and every host name's record made), `none` (its ingress closed and no
 # record made or begun) or `partial` (anything between: an opening interrupted, or a record made, or one
 # whose creation's outcome is not known yet). A missing completion record of the publish step proves
-# none of these: only the ledger is read.
+# none of these: only the ledger is read. `tunnel: not provisioned` is `none`: the reader says it only
+# when the ledger records this generation with no tunnel of it confirmed; a missing ledger, or one whose
+# latest generation is another, is never read as anything (cloudflare_status fails: unknown).
 managed_publication() {
   local line
   if managed_published "$1"; then
