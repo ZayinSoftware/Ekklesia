@@ -513,12 +513,13 @@ describe("a closed managed tunnel's runs (ADR 0109 §6's table): exit 4, naming 
   });
 
   it("says in status what a closed managed tunnel left at Cloudflare, from the ledger", async () => {
-    const status = (lines: string[], exposure = "closing") =>
+    const status = (lines: string[], exposure = "closing", bound = true) =>
       withInstaller(
         [
           setup,
           'mkdir -p "$etc_directory/tunnel"; : >"$etc_directory/tunnel/journal"',
           "tunnel_journal_valid() { :; }; fence_present() { :; }",
+          `tunnel_binding_matches() { ${bound ? ":" : "return 1"}; }`,
           `journal_get() { case "$1" in kind) echo managed ;; generation) echo 1 ;; exposure) echo ${exposure} ;; esac; }`,
           `cloudflare_status() { printf '%s\\n' ${lines.map((l) => JSON.stringify(l)).join(" ")}; }`,
           "tunnel_status_words; echo",
@@ -548,6 +549,21 @@ describe("a closed managed tunnel's runs (ADR 0109 §6's table): exit 4, naming 
     );
     expect(removed.output).toBe(
       "managed, generation 1: closed (removed); ekklesia-install tunnel-provision reopens it; removed at Cloudflare, as the tunnel's ledger records (not re-read there)\n",
+    );
+    // Restored or cloned here: what the other host's generation published stays until the rebind.
+    const elsewhere = await status(
+      [
+        "tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned",
+        "ingress: open",
+        "record ekklesia.example.org: published",
+        "record storage.example.org: published",
+        "published: 2 of 2 host names",
+      ],
+      "cleared",
+      false,
+    );
+    expect(elsewhere.output).toBe(
+      "managed, generation 1: bound to another host (restored or cloned here), so closed; ekklesia-install tunnel-provision binds it here; still at Cloudflare for the host it is bound to, as the tunnel's ledger records (2 of 2 host names published, ingress: open; not re-read there): tunnel-provision takes it down there when it binds the tunnel here\n",
     );
   });
 
@@ -762,7 +778,7 @@ describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the
         [
           base,
           'mkdir -p "$etc_directory/tunnel"; : >"$etc_directory/tunnel/journal"',
-          "tunnel_journal_valid() { :; }",
+          "tunnel_journal_valid() { :; }; tunnel_binding_matches() { :; }",
           "clearance_valid() { :; }",
           prepare,
           "tunnel_status_words; echo",
@@ -1693,6 +1709,8 @@ describe("backups and takeovers of a managed tunnel (ADR 0123; Joey's C2-1)", ()
         restored,
         "tunnel_closed=restored",
         "provision_managed_tunnel() { echo REMOTE; }; cloudflare_client() { echo REMOTE; }",
+        // The restored ledger: the other host's generation, published there.
+        "cloudflare_status() { printf '%s\\n' 'tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned' 'ingress: open' 'published: 2 of 2 host names'; }",
         "check_tunnel_listener() { echo listener; }",
         "act_tunnel; verify_tunnel && echo verified",
         "restore_taken_over() { echo taken-over; }; write_saved_answers() { :; }; write_record() { :; }",
@@ -1710,6 +1728,11 @@ describe("backups and takeovers of a managed tunnel (ADR 0123; Joey's C2-1)", ()
       `Its tunnel came back with the takeover from run ${RUN}, still bound to the host it ran on`,
     );
     expect(result.output).toContain("Bind it here with ekklesia-install tunnel-provision");
+    // What the other host published is not said to be gone: the restored ledger's lines.
+    expect(result.output).toContain(
+      "What that host's generation made at Cloudflare, as the restored ledger records (not re-read there):\n  tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned\n  ingress: open\n  published: 2 of 2 host names\n",
+    );
+    expect(result.output).not.toContain("nothing is published");
     // The connector is stopped, never started, and publish is skipped, as for any closed tunnel.
     const code = await installer();
     const services = code.slice(code.indexOf("act_tunnel_services() {"));

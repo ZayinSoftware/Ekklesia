@@ -5212,11 +5212,18 @@ report_tunnel_readiness() {
   local output waited=0
   if [[ "$tunnel_closed" == restored ]]; then
     say "Its tunnel came back with the takeover from run $(marker_get "$(cloudflare_restored_file)" run), still bound to the host it ran on"
-    say "(ADR 0123 §4): no connector runs, Cloudflare was not called, nothing is published, and the exposure gate"
-    say "refuses every connection. Bind it here with ekklesia-install tunnel-provision, the administrative token and"
-    say "the tunnel's name: it takes down at Cloudflare what that host's generation made, once Cloudflare lists no"
-    say "connector of it (stop that host's installation first), then makes a new tunnel here. Then run the installer"
-    say "with the token, to publish it."
+    say "(ADR 0123 §4): no connector runs here, Cloudflare was not called, and the exposure gate refuses every"
+    say "connection, so nothing reaches this host through it. Bind it here with ekklesia-install tunnel-provision, the"
+    say "administrative token and the tunnel's name: it takes down at Cloudflare what that host's generation made, once"
+    say "Cloudflare lists no connector of it (stop that host's installation first), then makes a new tunnel here. Then"
+    say "run the installer with the token, to publish it."
+    if output="$(cloudflare_status)"; then
+      say "What that host's generation made at Cloudflare, as the restored ledger records (not re-read there):"
+      sed 's/^/  /' <<<"$output"
+    else
+      say "What that host's generation made at Cloudflare is unknown: the restored ledger ($(cloudflare_ledger))"
+      say "could not be read (${output:-the reader did not run})."
+    fi
     return 0
   fi
   if [[ "$tunnel_closed" == closed ]] && managed_tunnel; then
@@ -5518,6 +5525,10 @@ tunnel_status_words() {
   elif ! tunnel_binding_matches; then
     printf '%s, generation %s: bound to another host (restored or cloned here), so closed; ekklesia-install tunnel-provision binds it here' \
       "$(journal_get kind)" "$(journal_get generation)"
+    [[ "$(journal_get kind)" != managed ]] || {
+      printf '; '
+      managed_status_words elsewhere
+    }
   elif fence_present || [[ "$(journal_get exposure)" == closing || "$(journal_get exposure)" == removed ]]; then
     printf '%s, generation %s: closed (%s); ekklesia-install tunnel-provision reopens it' "$(journal_get kind)" \
       "$(journal_get generation)" "$(journal_get exposure)"
@@ -5536,9 +5547,10 @@ tunnel_status_words() {
   fi
 }
 
-# managed_status_words [closed]: for status, what the tunnel's ledger records of this generation's
-# publication, with the installation's recorded host names, account and zone; `closed` for a tunnel
-# closed here, whose resources at Cloudflare wait for tunnel-remove. Read only, and never at Cloudflare; a
+# managed_status_words [closed|elsewhere]: for status, what the tunnel's ledger records of this
+# generation's publication, with the installation's recorded host names, account and zone; `closed` for a
+# tunnel closed here, whose resources at Cloudflare wait for tunnel-remove; `elsewhere` for one bound to
+# another host, whose resources wait for tunnel-provision's rebind. Read only, and never at Cloudflare; a
 # missing completion record of the publish step proves nothing either way (ADR 0109 §6, §11).
 managed_status_words() {
   local managed_status
@@ -5546,6 +5558,11 @@ managed_status_words() {
   recorded_hostname_answers
   answers[CLOUDFLARE_ACCOUNT_ID]="$(recorded_network cloudflare-account)"
   answers[CLOUDFLARE_ZONE_ID]="$(recorded_network cloudflare-zone)"
+  # Taken over and not yet bound here: the account and zone it was made in, as the restore recorded them.
+  if [[ -f "$(cloudflare_restored_file)" ]]; then
+    [[ -n "${answers[CLOUDFLARE_ACCOUNT_ID]}" ]] || answers[CLOUDFLARE_ACCOUNT_ID]="$(marker_get "$(cloudflare_restored_file)" account)"
+    [[ -n "${answers[CLOUDFLARE_ZONE_ID]}" ]] || answers[CLOUDFLARE_ZONE_ID]="$(marker_get "$(cloudflare_restored_file)" zone)"
+  fi
   if ! managed_status="$(cloudflare_status)"; then
     printf "what is published at Cloudflare is UNKNOWN: the tunnel's ledger could not be read (%s)" \
       "$(tail -n 1 <<<"${managed_status:-the reader did not run}")"
@@ -5555,9 +5572,15 @@ managed_status_words() {
     printf "removed at Cloudflare, as the tunnel's ledger records (not re-read there)"
     return 0
   fi
-  # Closed here, what is still at Cloudflare waits for tunnel-remove, not for an install run.
+  # Closed here, what is still at Cloudflare waits for tunnel-remove, not for an install run; bound to
+  # another host, for tunnel-provision's rebind (ADR 0123 §5).
   if [[ "${1:-}" == closed && "$(managed_publication "$managed_status")" != none ]]; then
     printf "still at Cloudflare, as the tunnel's ledger records (%s published, %s; not re-read there): ekklesia-install tunnel-remove, with the administrative token, takes it down" \
+      "$(sed -n 's/^published: //p' <<<"$managed_status")" "$(grep '^ingress: ' <<<"$managed_status" || true)"
+    return 0
+  fi
+  if [[ "${1:-}" == elsewhere && "$(managed_publication "$managed_status")" != none ]]; then
+    printf "still at Cloudflare for the host it is bound to, as the tunnel's ledger records (%s published, %s; not re-read there): tunnel-provision takes it down there when it binds the tunnel here" \
       "$(sed -n 's/^published: //p' <<<"$managed_status")" "$(grep '^ingress: ' <<<"$managed_status" || true)"
     return 0
   fi
