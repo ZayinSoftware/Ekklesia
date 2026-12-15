@@ -648,7 +648,8 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
       0,
       {
         acknowledged: [
-          "1 restore gap(s) acknowledged in the database only, none of them marked on this host: each is acknowledged again here, checked against its anchor.",
+          `Left for an operator: audit.restore.detected ${GAP_TWO}, acknowledged in the database as investigated, not only as restored-from-backup. It is not acknowledged again here, and Doctor reports it until an operator acknowledges it in the audit service.`,
+          "1 restore gap(s) acknowledged in the database only as restored-from-backup, none of them marked on this host: each is acknowledged again here, checked against its anchor.",
           `audit.restore.detected ${GAP_ONE}:`,
           `Recorded audit.gap.acknowledge 0b0c0d0e-1f20-4a3b-8c4d-5e6f7a8b9c0d for ${GAP_ONE}.`,
           "  Marked on this host as well. Nothing was erased: the missing range stays reported by pnpm audit:verify.",
@@ -662,6 +663,10 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
       "    Acknowledged again in the audit service: 1 restore gap(s) an earlier restore acknowledged, which a backup carries in the database but not on this host, each checked against its anchor among the same copies (#240).",
     );
     expect(output).not.toContain("Acknowledging the");
+    // One an operator acknowledged otherwise is named, never made again for them.
+    expect(output).toContain(
+      `    Left for an operator: audit.restore.detected ${GAP_TWO}, acknowledged in the database as investigated`,
+    );
     expect(await installation.read("new/state/restored/logs/restore-acknowledge.log")).toContain(
       `Recorded audit.gap.acknowledge 0b0c0d0e-1f20-4a3b-8c4d-5e6f7a8b9c0d for ${GAP_ONE}.`,
     );
@@ -676,7 +681,7 @@ describe("restore: the check against every anchors copy (§15 steps 6 to 8)", ()
       // Refused by the audit service: its anchor is among none of the copies, or disagrees.
       [
         [
-          "1 restore gap(s) acknowledged in the database only, none of them marked on this host: each is acknowledged again here, checked against its anchor.",
+          "1 restore gap(s) acknowledged in the database only as restored-from-backup, none of them marked on this host: each is acknowledged again here, checked against its anchor.",
           `audit.restore.detected ${GAP_ONE}:`,
           "The restore gap's anchor does not show an expected truncation.",
         ],

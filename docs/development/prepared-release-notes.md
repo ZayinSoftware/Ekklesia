@@ -5,18 +5,6 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
-## Restoring an installation that was taken over before (ADR 0122, #230)
-
-**For operators:** after a takeover restore, the new host's later restores and restore checks no
-longer stop on the old host's anchors copies. Those copies hold the history the takeover lost and
-acknowledged, at sequence numbers the new host has since used again, so once the new host's history
-passed them every later check stopped with "checkpoint(s) … disagree with the restored database".
-Such a copy is now compared only through the takeover's head, and the check's report names it. A
-copy that holds anything else after that head, and any disagreement at or before it, still stops the
-check, as before. Nothing to do.
-
-No migration, and no API, permission, or module contract changes.
-
 ## Restoring an installation that was restored before, onto another host (#240)
 
 **For operators:** a restore of a backup taken by an installation that was itself restored before
@@ -28,10 +16,25 @@ where the earlier restore had also marked its acknowledgement, so the new host h
 
 The restore now makes each such acknowledgement again on its own host, in the audit service, right
 after its check against the anchors. Each is checked against its anchor among the same copies, as
-the restore's own are, and one that cannot be checked stops the restore before anything starts. An
-in-place restore on the same host keeps its marks and makes none again. The same step is available
+the restore's own are, and one that cannot be checked stops the restore before anything starts.
+Only an acknowledgement made as `restored-from-backup` is made again: a gap someone acknowledged as
+`investigated` or `other` is named in the restore's output and left for you to acknowledge in the
+new instance's audit service, and the restore stays isolated until you do. An in-place restore on
+the same host keeps its marks and makes none again. The same step is available
 by hand: `audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-from-backup --operator
 "<name>" --anchors <files>`, in the audit service.
+
+No migration, and no API, permission, or module contract changes.
+
+## Restoring an installation that was taken over before (ADR 0122, #230)
+
+**For operators:** after a takeover restore, the new host's later restores and restore checks no
+longer stop on the old host's anchors copies. Those copies hold the history the takeover lost and
+acknowledged, at sequence numbers the new host has since used again, so once the new host's history
+passed them every later check stopped with "checkpoint(s) … disagree with the restored database".
+Such a copy is now compared only through the takeover's head, and the check's report names it. A
+copy that holds anything else after that head, and any disagreement at or before it, still stops the
+check, as before. Nothing to do.
 
 No migration, and no API, permission, or module contract changes.
 

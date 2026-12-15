@@ -1300,7 +1300,10 @@ with `PROXY=none` and `BACKUP_SHARE=later`, which a restore takes and refuses to
   acknowledgement and this host has no marker of it (#240): a backup carries the database and never
   the audit directory, so after a restore onto another host or as another instance Doctor would
   count it for nothing. On the host that made them, nothing is acknowledged again. One that cannot
-  be checked against its anchor stops the restore, nothing started. The whole report is in
+  be checked against its anchor stops the restore, nothing started. Only a gap acknowledged as
+  `restored-from-backup` alone is made again: one an operator acknowledged as `investigated` or
+  `other` is named and left to an operator, and Doctor keeps the restore isolated until they
+  acknowledge it in the new instance's audit service. The whole report is in
   `logs/restore-check.log`. The result,
   in `restore-check`, is bound to the inventory it was made against (`evidence=`): a restore
   continued later relies on it only while the inventory and every copy's bytes are unchanged. If they
