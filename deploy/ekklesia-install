@@ -1196,7 +1196,7 @@ claimed_subnets=()
 plan_hostname_claim() {
   local subnet tunnel_subnet="" remote_subnet="" public_subnet=""
   refuse_used_hostnames
-  [[ "${answers[PROXY]}" != caddy ]] || refuse_used_listen_address
+  refuse_used_listen_address
   subnet="$(recorded_network ingress-subnet)"
   if [[ "${answers[PROXY]}" == existing || "${answers[PROXY]}" == other || "${answers[PROXY]}" == tunnel ||
     "${answers[PROXY]}" == caddy ]] && [[ -z "$subnet" ]]; then
@@ -5151,7 +5151,11 @@ known_listen_addresses() {
   done
 }
 
+# refuse_used_listen_address: with the managed proxy, its LISTEN_ADDRESS against every address the root's
+# other installations hold ports 80 and 443 on: before anything is made, as the host names are, and once
+# more under the host name lock (plan_hostname_claim). Without it, nothing to refuse.
 refuse_used_listen_address() {
+  [[ "${answers[PROXY]:-}" == caddy ]] || return 0
   local known used by
   known="$(known_listen_addresses)" ||
     die "the addresses of the installations under ${etc_root} could not all be read, so LISTEN_ADDRESS is not claimed (see above). Nothing was changed."
@@ -15556,6 +15560,7 @@ restore_prepare() {
   resolve_backup_answers
   add_backup_overlay
   refuse_used_hostnames
+  refuse_used_listen_address
   verify_composition
   refuse_unintended_upgrade
   restore_composition_matches ||
@@ -17844,6 +17849,7 @@ install_run() {
   resolve_backup_answers
   add_backup_overlay
   refuse_used_hostnames
+  refuse_used_listen_address
   verify_composition
   if ((upgrading)); then
     upgrade_composition_check
