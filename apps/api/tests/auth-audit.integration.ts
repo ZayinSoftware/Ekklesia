@@ -819,7 +819,8 @@ describe("password-reset requests reveal no Account, even while the audit store 
       return { known, unknown };
     };
 
-    // Normal operation: identical, and only the known address gets a reset row and a message.
+    // Normal operation: identical, and only the known address gets a reset row and a message. The
+    // row is stored hashed (ADR 0121), and the capture below holds it back all the same.
     const up = await compare();
     expect(up.known).toEqual(up.unknown);
     expect(up.known.status).toBe(200);
@@ -827,7 +828,7 @@ describe("password-reset requests reveal no Account, even while the audit store 
     expect(
       await query(
         install.url,
-        "select 1 from ekklesia_core_verification where identifier like 'reset-password:%'",
+        "select 1 from ekklesia_core_verification where identifier like 'reset-password-sha256:%'",
       ),
     ).toHaveLength(1);
 
@@ -854,7 +855,7 @@ describe("password-reset requests reveal no Account, even while the audit store 
     expect(
       await query(
         install.url,
-        "select 1 from ekklesia_core_verification where identifier like 'reset-password:%'",
+        "select 1 from ekklesia_core_verification where identifier like 'reset-password-sha256:%'",
       ),
     ).toHaveLength(1);
     expect(install.mail.delivered).toHaveLength(0);

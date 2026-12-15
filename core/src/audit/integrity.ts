@@ -270,7 +270,7 @@ export const EXPECTED_SECURITY_AUDIT_TRIGGERS: readonly ExpectedSecurityAuditTri
         "ekklesia_core_verification_audit_capture",
         `${capture}verification`,
         ["INSERT"],
-        "(new.identifier ~~ 'reset-password:%'::text)",
+        "((new.identifier ~~ 'reset-password:%'::text) OR (new.identifier ~~ 'reset-password-sha256:%'::text))",
       ),
       captureRows(
         "ekklesia_core_grant",

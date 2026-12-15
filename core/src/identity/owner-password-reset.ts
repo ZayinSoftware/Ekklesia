@@ -15,7 +15,12 @@ import {
   type PasswordInstallationContext,
   type PasswordRefusalCode,
 } from "./password-policy.js";
-import { RESET_PASSWORD_TOKEN_TTL_SECONDS } from "./reset-token.js";
+import {
+  identityVerificationOptions,
+  RESET_PASSWORD_IDENTIFIER_PREFIX,
+  RESET_PASSWORD_TOKEN_TTL_SECONDS,
+  STORED_RESET_PASSWORD_IDENTIFIER_PREFIX,
+} from "./reset-token.js";
 import { identityAdapterSchema } from "./schema.js";
 import { normalizeSignInEmail } from "./sign-in-email.js";
 
@@ -265,6 +270,8 @@ function transactionInstance(
     rateLimit: { enabled: false },
     // Never signs anything: this instance mints no session, and is discarded with the process.
     secret: randomBytes(32).toString("base64url"),
+    // The reset row this instance writes and consumes is stored as the API's are (ADR 0121).
+    verification: identityVerificationOptions(),
   });
 }
 
@@ -317,10 +324,11 @@ export async function resetOwnerPassword(
         await runWithPasswordHandoff(input.handoff, reset);
       }
 
-      // Better Auth consumed its own token; every other reset token for the owner goes too (§6).
+      // Better Auth consumed its own token; every other reset token for the owner goes too (§6),
+      // stored either way: hashed (ADR 0121), or as written before that, until it expires.
       const deleted = (
         await tx.execute(
-          sql`DELETE FROM ekklesia_core_verification WHERE value = ${owner.accountId} AND identifier LIKE 'reset-password:%' RETURNING 1`,
+          sql`DELETE FROM ekklesia_core_verification WHERE value = ${owner.accountId} AND (identifier LIKE ${`${RESET_PASSWORD_IDENTIFIER_PREFIX}%`} OR identifier LIKE ${`${STORED_RESET_PASSWORD_IDENTIFIER_PREFIX}%`}) RETURNING 1`,
         )
       ).rows.length;
       const remaining = (
