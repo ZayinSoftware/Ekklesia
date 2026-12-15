@@ -3801,7 +3801,7 @@ the state at Cloudflare was not re-read.
 | Provisioned, the initial owner pending | 3 |
 | Provisioned, the initial owner in place, not published or only partly | 4 at `publish`, naming the host names that remain: waiting for the administrative token |
 | Published | 0: the local parts checked, Cloudflare not re-read |
-| Closed (its fence present) | 0, as an existing tunnel's |
+| Closed: its removal begun (`closing`), or its fence present | 4, naming `tunnel-remove` (and `tunnel-provision`): the local close completed, no connector started, nothing published |
 | On a host that does not match its binding | 1 |
 
 **Removing it: `tunnel-remove`.** It needs `CLOUDFLARE_API_TOKEN_FILE` in the answers, and the tunnel's

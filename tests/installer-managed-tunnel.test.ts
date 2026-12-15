@@ -464,6 +464,43 @@ describe("runs without the administrative token (ADR 0109 §6): no remote call, 
   });
 });
 
+describe("a closed managed tunnel's runs (ADR 0109 §6's table): exit 4, naming tunnel-remove", () => {
+  const finish = (closed: string, tunnel: string) =>
+    withInstaller(
+      [
+        setup,
+        `answers[TUNNEL]=${tunnel}; tunnel_closed=${closed}`,
+        'mkdir -p "$etc_directory/tunnel/cloudflare"; echo "{}" >"$(cloudflare_ledger)"',
+        "tunnel_journal_valid() { :; }; journal_get() { echo closing; }",
+        "restore_taken_over() { :; }; write_saved_answers() { :; }; write_record() { :; }",
+        "composition_description() { echo composition; }; report_readiness() { report_tunnel_readiness; }",
+        "owner_pending=0; backup_recovery_pending=0; taken_over_now=0",
+        'install_finish; echo "finished"',
+      ].join("\n"),
+    );
+
+  it("exits 4 when its removal was begun or its fence was present, naming tunnel-remove", async () => {
+    const result = await finish("closed", "managed");
+    expect(result.code).toBe(4);
+    expect(result.output).toContain(
+      "Finish its removal at Cloudflare with\nekklesia-install tunnel-remove and the administrative token",
+    );
+    expect(result.output).toContain("Cloudflare was not changed by this run.");
+    expect(result.output).not.toContain("finished");
+  });
+
+  it("exits 0 once removed, and for an existing tunnel as ADR 0113 §6 says", async () => {
+    for (const [closed, tunnel] of [
+      ["removed", "managed"],
+      ["closed", "existing"],
+    ] as const) {
+      const result = await finish(closed, tunnel);
+      expect(result.code, `${closed} ${tunnel}`).toBe(0);
+      expect(result.output).toContain("finished");
+    }
+  });
+});
+
 describe("runs with the administrative token (ADR 0109 §6): Cloudflare read back every time", () => {
   // A provisioned tunnel's local parts, all in order: the journal, the gate's configuration, the token.
   const provisioned = [
