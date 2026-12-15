@@ -234,8 +234,9 @@ on demand ([The backup job](#the-backup-job)), runs one every night
 ([The nightly backup](#the-nightly-backup)), and checks each week that the newest restores
 ([The weekly restore check](#the-weekly-restore-check)). It upgrades the installation to a newer
 release, from a restore point, once you have read its plan and confirmed it
-([Upgrading with the installer](#upgrading-with-the-installer)); rolling an upgrade back comes with a
-later slice, and so do its other commands (`rollback`, and so on), which say so.
+([Upgrading with the installer](#upgrading-with-the-installer)), and rolls back an upgrade that has
+not ended ([Rolling an upgrade back](#rolling-an-upgrade-back)). It replaces the credentials it
+generated ([Replacing credentials](#replacing-credentials)).
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
@@ -1919,9 +1920,9 @@ ADR 0102 §5. `upgrade` upgrades the installation to a newer release. It plans t
 the plan; once you confirm it, it takes a restore point, starts the new release, applies its
 migrations and checks the installation with Doctor. `upgrade --plan` shows the plan alone, and
 changes nothing of the installation: it builds the new release's image beside the running one, and
-keeps it for the upgrade. Rolling an upgrade back comes with a later slice: until then, an upgrade
-that stopped goes on only forward, when it is run again
-([An upgrade that stopped](#an-upgrade-that-stopped)).
+keeps it for the upgrade. An upgrade that stopped goes on when it is run again
+([An upgrade that stopped](#an-upgrade-that-stopped)), or is rolled back, until it has ended
+([Rolling an upgrade back](#rolling-an-upgrade-back)).
 
 ```sh
 sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main      # the plan alone
@@ -2074,6 +2075,53 @@ sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --instance main
   `tunnel-provision` and `remote` are refused, each naming the command that goes on with the upgrade.
   `status`, `fence` and `discard` are not; `discard` names the upgrade's images it leaves behind. A
   plan (`--plan`) is made only before an upgrade begins.
+- **Or roll it back,** with the same installer: every error and `status` name that command too
+  ([Rolling an upgrade back](#rolling-an-upgrade-back)).
+
+##### Rolling an upgrade back
+
+ADR 0102 §5. `rollback` undoes an upgrade that has not ended, and returns the installation to the
+release it was upgraded from. Run it with that release's installer, the same one an upgrade that
+stopped goes on with (`status` names it, as `Roll back:`); any other installer is refused by its
+commit, and says which one to run:
+
+```sh
+sudo /path/to/its/checkout/deploy/ekklesia-install rollback --instance main
+```
+
+- **Only while the upgrade is under way.** Once the installation's history records the upgrade (its
+  last steps), it is not rolled back: run the upgrade again to finish it. An upgrade that has ended is
+  not undone by an in-place restore either ([Restoring in place](#restoring-in-place)): that keeps the
+  composition the installation records, which the upgrade changed, so it refuses the restore point,
+  a run made by the release before. This release of the installer has no way back to an earlier
+  release once an upgrade has ended.
+- **It says what it does, and asks you to type the instance's name** (or give `--confirm
+  <instance>`). Nothing is changed before that. Once confirmed, the journal records the rollback, and
+  the upgrade never goes on: a rollback, stopped anywhere, goes on when it is run again, the same
+  way, without asking again. You may upgrade again once it has ended.
+- **Until the new release first changes the database** (the journal's step, before the rollback
+  boundary): the installed release's image and composition record are put back, if the new release's
+  install run had switched them, and the installed release's own install run, with the answers it was
+  last installed with, starts it again, as it was, with its data. Doctor must pass, as for any install
+  run.
+- **From then on,** the restore point is restored in place, as `restore --mode in-place` restores a
+  run ([Restoring in place](#restoring-in-place)), once the image and record are put back: it is
+  attended, at a terminal, with R and R′ from recovery record 1, checked against the anchors and the
+  host's checkpoint file, and isolated until it passes. **Everything recorded since the restore point
+  was taken is lost from the installation**, the upgrade's own changes with it. What the upgrade left
+  (the database, the objects and module storage as the new release had them) is kept aside, never
+  deleted by the rollback, until you remove it, once you are satisfied, with `restore --mode in-place
+  --remove-replaced`; it is not put back (`--put-back` is the restore's own, and is refused during a
+  rollback). The restore point's modules record becomes the installation's again. A restore that
+  STOPS (its audit history does not agree with the anchors) is never continued: the installation
+  stays isolated, and is investigated (ADR 0102 §15).
+- **The end.** The installation's history gets one `rollback` entry: when the rollback began (as its
+  journal records it, so that each attempt at an upgrade has its own), from which release, to which,
+  the restore point's run (`-` when it stopped before it had one) and the way (`restart` or
+  `in-place`). The upgrade's kept answers file, its checkout of the new release and, last, the
+  journal are removed, and the `-previous` tag. The new release's image is kept as
+  `<the image's tag>-upgrade`, which a later plan of that release uses again; `docker image rm` it
+  when you no longer mean to upgrade. The installed release's installer stays the installation's.
 
 #### Development builds
 
