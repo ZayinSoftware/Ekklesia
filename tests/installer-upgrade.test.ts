@@ -709,16 +709,22 @@ describe("an upgrade's plan builds the target's image and checks with it (ADR 01
       `run --rm --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH --security-opt no-new-privileges --mount type=volume,source=ekklesia-main_object-storage-data,target=/volume,readonly,volume-nocopy --entrypoint du ${image} -sk /volume`,
     );
 
-    // Not enough: room for the copy, but not with 1 GiB to spare (half of it, and a little).
+    // Not enough: room for the copy, but not with 1 GiB to spare (half of it, and a little). The room
+    // under the state directory is a fixed 4 GiB here: the real disk's changes while other test files
+    // write to it (a whole MiB at a time) must not move the shortfall the plan names.
     const tight = await installation();
     const short = await plan(
       tight,
-      `echo "$(( $(df -Pk -- "$WORK/state" | awk 'NR == 2 { print $4 }') - 524288 ))" >"$WORK/objects"; snapshot >"$WORK/before"`,
+      [
+        'df() { if [[ "$*" == "-Pk -- $WORK/state" ]]; then printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nscratch 8388608 4194304 4194304 50%% /\\n"; else command df "$@"; fi; }',
+        `echo "$(( 4194304 - 524288 ))" >"$WORK/objects"; snapshot >"$WORK/before"`,
+      ].join("\n"),
     );
     expect(short.code, short.output).toBe(1);
     expect(short.output).toMatch(
       new RegExp(
-        `  ✗ This host has [0-9.]+ (GiB|MiB) free under ${tight.work}/state, and a backup run first copies the objects, module storage and the configuration there: [0-9.]+ (GiB|MiB), with 1 GiB to spare\\. Free 5[0-9][0-9] MiB there, then plan again\\.\n`,
+        // 512 MiB, and the module storage and configuration's few KiB, rounded up.
+        `  ✗ This host has 4\\.0 GiB free under ${tight.work}/state, and a backup run first copies the objects, module storage and the configuration there: 3\\.5 GiB, with 1 GiB to spare\\. Free 51[3-9] MiB there, then plan again\\.\n`,
         "u",
       ),
     );
