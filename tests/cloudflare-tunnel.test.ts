@@ -1,0 +1,710 @@
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { type Client, createClient, LIMITS } from "../deploy/scripts/cloudflare-api.mjs";
+import {
+  emptyLedger,
+  type Ledger,
+  readLedger,
+  recordComment,
+  tunnelName,
+  validateLedger,
+  writeLedger,
+} from "../deploy/scripts/cloudflare-ledger.mjs";
+import {
+  ATTEMPTS_PER_RUN,
+  CLOSED_RULES,
+  checkZone,
+  inZone,
+  loadLedger,
+  type PhaseOptions,
+  parseArguments,
+  runPhase,
+  Stop,
+  writeIngress,
+} from "../deploy/scripts/cloudflare-tunnel.mjs";
+import { type CloudflareFake, createCloudflareFake } from "../scripts/lib/cloudflare-fake.mjs";
+
+// The managed tunnel's provisioning at Cloudflare (ADR 0109 §2, §4-§7; slice S3c part 1), against the
+// TEST-ONLY fake of the API: the zone checks, the ledger, the primary tunnel and its attempts, late
+// and ambiguous outcomes, drift, the closed ingress and the connector's token. Each run of runPhase
+// stands for one run of the client's container: it reads the ledger afresh.
+
+const TOKEN = "TEST-ONLY-admin-token-0123456789abcdef";
+const INSTALLATION = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+const ACCOUNT = "0123456789abcdef0123456789abcdef";
+const OTHER_ACCOUNT = "fedcba9876543210fedcba9876543210";
+const ZONE = "00112233445566778899aabbccddeeff";
+const OTHER_ZONE = "ffeeddccbbaa99887766554433221100";
+const HOST = "church.installer.test";
+const HOSTS = [HOST, "storage.church.installer.test"];
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  while (cleanups.length > 0) await cleanups.pop()?.();
+});
+
+class Killed extends Error {}
+
+/** nth: a list's entry that the test knows is there. */
+function nth<T>(list: readonly T[], index = 0): T {
+  const entry = list[index];
+  if (entry === undefined) throw new Error(`no entry ${index}`);
+  return entry;
+}
+
+interface World {
+  fake: CloudflareFake;
+  client: Client;
+  options: PhaseOptions;
+  lines: string[];
+  run(hooks?: { kill?: string; onSleep?: () => void }): Promise<void>;
+  ledger(): Promise<Ledger>;
+}
+
+async function world(fakeOptions: { nameFilter?: "exact" | "prefix" } = {}): Promise<World> {
+  const directory = await mkdtemp(path.join(tmpdir(), "ekklesia-cloudflare-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const staging = path.join(directory, "staging");
+  await mkdir(staging, { mode: 0o700 });
+  const fake = createCloudflareFake({
+    token: TOKEN,
+    accounts: [
+      { id: ACCOUNT, zones: [{ id: ZONE, name: "installer.test" }] },
+      { id: OTHER_ACCOUNT, zones: [{ id: OTHER_ZONE, name: "elsewhere.test" }] },
+    ],
+    ...fakeOptions,
+  });
+  const client = createClient({
+    token: TOKEN,
+    origin: "https://api.cloudflare.test",
+    apiPath: "/client/v4",
+    trust: [],
+    transport: fake.transport,
+    limits: { ...LIMITS, backoffMs: 1, requestTimeoutMs: 500 },
+    sleep: async () => {},
+  });
+  const options: PhaseOptions = {
+    phase: "provision",
+    installation: INSTALLATION,
+    account: ACCOUNT,
+    zone: ZONE,
+    generation: 1,
+    ledger: path.join(directory, "ledger"),
+    staging,
+    fresh: true,
+    fault: null,
+    hostnames: HOSTS,
+  };
+  const lines: string[] = [];
+  return {
+    fake,
+    client,
+    options,
+    lines,
+    async run(hooks = {}) {
+      await runPhase(options, client, {
+        say: (line) => lines.push(line),
+        sleep: async () => hooks.onSleep?.(),
+        fault: (point) => {
+          if (point === hooks.kill) throw new Killed(point);
+        },
+      });
+    },
+    async ledger() {
+      const ledger = await readLedger(options.ledger);
+      if (ledger === null) throw new Error("no ledger");
+      return ledger;
+    },
+  };
+}
+
+async function stopped(promise: Promise<unknown>): Promise<Stop> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(Stop);
+    return error as Stop;
+  }
+  throw new Error("expected a Stop");
+}
+
+const posts = (w: World) => w.fake.requests.filter((r) => r.method === "POST").length;
+const puts = (w: World) => w.fake.requests.filter((r) => r.method === "PUT").length;
+const generationOf = async (w: World) => nth((await w.ledger()).generations);
+
+describe("the zone (ADR 0109 §2): checked first, read only", () => {
+  it("judges a host name in the zone label by label, never as a string suffix", () => {
+    expect(inZone("church.installer.test", "installer.test")).toBe(true);
+    expect(inZone("installer.test", "installer.test")).toBe(true);
+    expect(inZone("evilinstaller.test", "installer.test")).toBe(false);
+    expect(inZone("church.installer.test.evil", "installer.test")).toBe(false);
+    expect(inZone("test", "installer.test")).toBe(false);
+  });
+
+  it("refuses a zone of another account, and a host name outside the zone, before any change", async () => {
+    const w = await world();
+    const other = await stopped(
+      checkZone(w.client, { account: ACCOUNT, zone: OTHER_ZONE, hostnames: ["a.elsewhere.test"] }),
+    );
+    expect(other.kind).toBe("zone");
+    expect(other.message).toContain("belongs to another account");
+    const outside = await stopped(
+      runPhase(
+        { ...w.options, hostnames: ["church.installer.test", "evilinstaller.test"] },
+        w.client,
+        {
+          say: () => {},
+        },
+      ),
+    );
+    expect(outside.message).toBe("not in the zone installer.test: evilinstaller.test.");
+    expect(w.fake.requests.every((r) => r.method === "GET")).toBe(true);
+    await expect(stat(w.options.ledger)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+describe("provisioning (ADR 0109 §6 steps 1-4): the primary tunnel, closed, and its connector's token", () => {
+  it("makes one tunnel, records it before and after, closes its ingress, and writes the token to staging", async () => {
+    const w = await world();
+    await w.run();
+    const tunnel = nth(w.fake.tunnels());
+    const generation = await generationOf(w);
+    expect(generation.tunnels).toHaveLength(1);
+    const attempt = nth(generation.tunnels);
+    expect(attempt.name).toBe(tunnelName(INSTALLATION, attempt.nonce));
+    expect(attempt.name).toHaveLength(78);
+    expect(attempt.nonce).toMatch(/^[0-9a-f]{32}$/u);
+    expect([attempt.state, attempt.id, generation.primary]).toEqual([
+      "confirmed",
+      tunnel.id,
+      attempt.nonce,
+    ]);
+    expect(tunnel).toMatchObject({ name: attempt.name, config_src: "cloudflare" });
+    // Closed: the catch-all alone.
+    expect(tunnel.config).toEqual({ ingress: [{ service: "http_status:404" }] });
+    expect(generation.ingress).toEqual({
+      state: "confirmed",
+      rules: CLOSED_RULES,
+      previous: null,
+      version: 1,
+    });
+    // The connector's token, in staging, mode 400, and nowhere else.
+    const token = path.join(w.options.staging ?? "", "token");
+    expect(await readFile(token, "utf8")).toBe(`${w.fake.tunnel(tunnel.id).token}\n`);
+    expect((await stat(token)).mode & 0o777).toBe(0o400);
+    expect(await readdir(w.options.staging ?? "")).toEqual(["token"]);
+    const ledgerText = await readFile(w.options.ledger, "utf8");
+    for (const secret of [TOKEN, w.fake.tunnel(tunnel.id).token]) {
+      expect(ledgerText).not.toContain(secret);
+      expect(w.lines.join("\n")).not.toContain(secret);
+    }
+    expect((await stat(w.options.ledger)).mode & 0o777).toBe(0o600);
+    expect(w.lines).toEqual([
+      "zone installer.test: the account's, and every host name is in it",
+      `tunnel ${tunnel.id} ${attempt.name}: the primary`,
+      "ingress: closed, the catch-all rule alone",
+      "connector token: written to the staging directory",
+    ]);
+  });
+
+  it("makes no new attempt once a primary is recorded, and changes nothing a second time", async () => {
+    const w = await world();
+    await w.run();
+    const before = {
+      posts: posts(w),
+      puts: puts(w),
+      ledger: await readFile(w.options.ledger, "utf8"),
+    };
+    await w.run();
+    expect([posts(w), puts(w)]).toEqual([before.posts, before.puts]);
+    expect(await readFile(w.options.ledger, "utf8")).toBe(before.ledger);
+    expect(w.fake.tunnels()).toHaveLength(1);
+  });
+
+  it("binds a creation whose answer was lost, found by its exact marker, and makes no second tunnel", async () => {
+    const w = await world();
+    w.fake.inject("lose-response", { method: "POST" });
+    await w.run();
+    expect(w.fake.tunnels()).toHaveLength(1);
+    const generation = await generationOf(w);
+    expect(generation.tunnels.map((t) => [t.state, t.id])).toEqual([
+      ["confirmed", nth(w.fake.tunnels()).id],
+    ]);
+    expect(posts(w)).toBe(1);
+  });
+
+  it("binds nothing from a lookup whose listing is not complete and consistent, and binds it once it is", async () => {
+    const w = await world();
+    const listing = `/accounts/${ACCOUNT}/cfd_tunnel`;
+    w.fake.inject("lose-response", { method: "POST" });
+    // The lookup's listing states a larger page size than was asked for, so a short page there could
+    // end it early: it is not established that exactly one eligible tunnel exists (ADR 0109 §7),
+    // and the run stops, choosing nothing.
+    w.fake.inject({ paging: { info: { per_page: 1000 } } }, { method: "GET", path: listing });
+    const stop = await stopped(w.run());
+    expect(stop.kind).toBe("paging");
+    expect(stop.message).toContain("not a complete, consistent listing");
+    let generation = await generationOf(w);
+    expect(generation.tunnels.map((t) => [t.state, t.id])).toEqual([["unresolved", null]]);
+    expect(generation.primary).toBeNull();
+    expect(w.fake.tunnels()).toHaveLength(1);
+
+    // The next run, Cloudflare answering with pages smaller than asked for and saying so: the
+    // listing is complete, and the attempt is bound. No second tunnel is made.
+    w.fake.inject({ paging: { perPage: 1 } }, { method: "GET", path: listing, times: 100 });
+    await w.run();
+    generation = await generationOf(w);
+    expect(generation.tunnels.map((t) => [t.state, t.id])).toEqual([
+      ["confirmed", nth(w.fake.tunnels()).id],
+    ]);
+    expect(w.fake.tunnels()).toHaveLength(1);
+    expect(posts(w)).toBe(1);
+  });
+
+  it("keeps an attempt unresolved after empty lookups, and a late creation becomes a spare, never the primary", async () => {
+    const w = await world();
+    w.fake.inject("late", { method: "POST" });
+    await w.run();
+    let generation = await generationOf(w);
+    expect(generation.tunnels.map((t) => t.state)).toEqual(["unresolved", "confirmed"]);
+    const primary = nth(generation.tunnels, 1);
+    expect(generation.primary).toBe(primary.nonce);
+    expect(w.lines).toContain(`attempt ${nth(generation.tunnels).name}: unresolved`);
+
+    // The first attempt lands, after every lookup of this run found nothing.
+    const late = nth(w.fake.landLate());
+    w.lines.length = 0;
+    await w.run();
+    generation = await generationOf(w);
+    expect(generation.tunnels.map((t) => [t.state, t.id])).toEqual([
+      ["confirmed", late],
+      ["confirmed", primary.id],
+    ]);
+    expect(generation.primary).toBe(primary.nonce);
+    expect(w.lines).toContain(`tunnel ${late} ${nth(generation.tunnels).name}: a spare`);
+    // The spare is never configured.
+    expect(w.fake.tunnel(late ?? "").config).toBeNull();
+  });
+
+  it("selects nothing when more than one tunnel carries one attempt's marker", async () => {
+    const w = await world();
+    w.fake.inject("late", { method: "POST" });
+    await expect(w.run({ kill: "tunnel:ambiguous" })).rejects.toBeInstanceOf(Killed);
+    const attempt = nth((await generationOf(w)).tunnels);
+    // Two tunnels appear under the attempt's exact name, as a duplicated creation would make.
+    w.fake.addTunnel({ account: ACCOUNT, name: attempt.name });
+    w.fake.addTunnel({ account: ACCOUNT, name: attempt.name });
+    const ambiguous = await stopped(w.run());
+    expect(ambiguous.kind).toBe("ambiguous");
+    const after = await generationOf(w);
+    expect([after.primary, after.tunnels.map((t) => [t.state, t.id])]).toEqual([
+      null,
+      [["unresolved", null]],
+    ]);
+    expect(w.fake.tunnels().map((t) => [t.deleted_at, t.config])).toEqual([
+      [null, null],
+      [null, null],
+    ]);
+    expect(posts(w)).toBe(1);
+  });
+
+  it("binds the tunnel a clean answer names when the creation made two, and never touches the other", async () => {
+    const w = await world();
+    w.fake.inject("duplicate", { method: "POST" });
+    await w.run();
+    const generation = await generationOf(w);
+    const made = nth(w.fake.tunnels());
+    const other = nth(w.fake.tunnels(), 1);
+    expect(generation.tunnels.map((t) => [t.state, t.id])).toEqual([["confirmed", made.id]]);
+    expect(other.name).toBe(made.name);
+    expect([other.deleted_at, other.config]).toEqual([null, null]);
+  });
+
+  it("never touches a tunnel whose marker matches only in part, and compares names itself", async () => {
+    const w = await world({ nameFilter: "prefix" });
+    w.fake.inject("late", { method: "POST" });
+    await w
+      .run({ kill: "tunnel:ambiguous" })
+      .catch((error) => expect(error).toBeInstanceOf(Killed));
+    const attempt = nth((await generationOf(w)).tunnels);
+    const local = w.fake.addTunnel({ account: ACCOUNT, name: attempt.name, configSource: "local" });
+    const longer = w.fake.addTunnel({ account: ACCOUNT, name: `${attempt.name}0` });
+    const old = w.fake.addTunnel({
+      account: ACCOUNT,
+      name: attempt.name,
+      createdAt: new Date(Date.now() - 86_400_000),
+    });
+    await w.run();
+    const generation = await generationOf(w);
+    expect(nth(generation.tunnels).state).toBe("unresolved");
+    const primary = generation.tunnels.find((t) => t.nonce === generation.primary);
+    expect([local.id, longer.id, old.id]).not.toContain(primary?.id);
+    expect(w.lines).toContain(`tunnel ${local.id}: foreign, never touched`);
+    expect(w.lines).toContain(`tunnel ${old.id}: foreign, never touched`);
+    for (const id of [local.id, longer.id, old.id]) {
+      expect(w.fake.tunnel(id).config).toBeNull();
+    }
+  });
+
+  it("makes at most three attempts in one run, each recorded, and stops with them unresolved", async () => {
+    const w = await world();
+    w.fake.inject({ status: 500 }, { method: "POST", times: ATTEMPTS_PER_RUN });
+    const error = await stopped(w.run());
+    expect(error.kind).toBe("unresolved");
+    const generation = await generationOf(w);
+    expect(generation.tunnels.map((t) => t.state)).toEqual([
+      "unresolved",
+      "unresolved",
+      "unresolved",
+    ]);
+    expect([posts(w), w.fake.tunnels().length]).toEqual([3, 0]);
+    // The next run looks each up again, then makes a new attempt.
+    await w.run();
+    expect((await generationOf(w)).tunnels.map((t) => t.state)).toEqual([
+      "unresolved",
+      "unresolved",
+      "unresolved",
+      "confirmed",
+    ]);
+  });
+
+  it("records a refused creation as refused, and stops", async () => {
+    const w = await world();
+    w.fake.inject({ status: 403, codes: [10000] }, { method: "POST" });
+    const error = await stopped(w.run());
+    expect(error.message).toBe(
+      "Cloudflare refused to create the tunnel (HTTP 403, Cloudflare error 10000).",
+    );
+    expect((await generationOf(w)).tunnels.map((t) => t.state)).toEqual(["refused"]);
+  });
+
+  it.each([
+    ["tunnel:intended", ["unresolved", "confirmed"], 1],
+    ["tunnel:answered", ["confirmed"], 1],
+    ["tunnel:created", ["confirmed"], 1],
+    ["tunnel:primary", ["confirmed"], 1],
+  ])("killed at %s, the next run converges on one primary, never replacing it", async (point, states, made) => {
+    const w = await world();
+    await expect(w.run({ kill: point })).rejects.toBeInstanceOf(Killed);
+    const before = await generationOf(w);
+    await w.run();
+    const generation = await generationOf(w);
+    expect(generation.tunnels.map((t) => t.state)).toEqual(states);
+    expect(w.fake.tunnels()).toHaveLength(made);
+    if (before.primary !== null) expect(generation.primary).toBe(before.primary);
+    expect(generation.ingress?.state).toBe("confirmed");
+  });
+});
+
+describe("drift (ADR 0109 §6, §7): refused, never repaired, and no spare promoted", () => {
+  it("stops when the primary was deleted or changed outside the installation", async () => {
+    for (const change of ["deleted", "local", "renamed"] as const) {
+      const w = await world();
+      w.fake.inject("late", { method: "POST" });
+      await w.run();
+      w.fake.landLate();
+      await w.run();
+      const generation = await generationOf(w);
+      const primary = generation.tunnels.find((t) => t.nonce === generation.primary);
+      if (!primary?.id) throw new Error("no primary");
+      if (change === "deleted") w.fake.deleteTunnel(primary.id);
+      if (change === "local") w.fake.changeTunnel(primary.id, { config_src: "local" });
+      if (change === "renamed") w.fake.changeTunnel(primary.id, { name: "renamed" });
+      const before = posts(w);
+      const error = await stopped(w.run());
+      expect(error.kind, change).toBe("drift");
+      const after = await generationOf(w);
+      expect(after.primary, change).toBe(primary.nonce);
+      expect(posts(w), change).toBe(before);
+    }
+  });
+
+  it("stops when the ingress, or its version, was changed outside the installation, and never overwrites it", async () => {
+    const w = await world();
+    await w.run();
+    const id = nth(w.fake.tunnels()).id;
+    w.fake.setConfiguration(id, {
+      ingress: [
+        { hostname: "x.installer.test", service: "http://elsewhere" },
+        { service: "http_status:404" },
+      ],
+    });
+    const before = puts(w);
+    expect((await stopped(w.run())).kind).toBe("drift");
+    w.fake.setConfiguration(id, { ingress: [{ service: "http_status:404" }] });
+    expect((await stopped(w.run())).kind).toBe("drift");
+    w.fake.setConfiguration(id, {
+      ingress: [{ service: "http_status:404" }],
+      originRequest: { noTLSVerify: true },
+    });
+    expect((await stopped(w.run())).kind).toBe("drift");
+    expect(puts(w)).toBe(before);
+  });
+});
+
+describe("configuration writes (ADR 0109 §6): read just before, read back after", () => {
+  it("reads back a write whose answer was lost: the new rules mean it took effect", async () => {
+    const w = await world();
+    w.fake.inject("lose-response", { method: "PUT" });
+    await w.run();
+    expect(puts(w)).toBe(1);
+    expect((await generationOf(w)).ingress?.state).toBe("confirmed");
+  });
+
+  it("writes again when the read back still shows the old rules", async () => {
+    const w = await world();
+    w.fake.inject({ status: 502 }, { method: "PUT" });
+    await w.run();
+    expect(puts(w)).toBe(2);
+    expect((await generationOf(w)).ingress).toMatchObject({
+      state: "confirmed",
+      rules: CLOSED_RULES,
+    });
+  });
+
+  it("resolves an interrupted write on the next run, and refuses anything else as drift", async () => {
+    const w = await world();
+    await expect(w.run({ kill: "ingress:intended" })).rejects.toBeInstanceOf(Killed);
+    expect((await generationOf(w)).ingress?.state).toBe("intended");
+    await w.run();
+    expect((await generationOf(w)).ingress?.state).toBe("confirmed");
+
+    const v = await world();
+    await expect(v.run({ kill: "ingress:intended" })).rejects.toBeInstanceOf(Killed);
+    v.fake.setConfiguration(nth(v.fake.tunnels()).id, {
+      ingress: [
+        { hostname: "x.installer.test", service: "http://elsewhere" },
+        { service: "http_status:404" },
+      ],
+    });
+    expect((await stopped(v.run())).kind).toBe("drift");
+  });
+
+  it("leaves an ingress publication opened as it is: provisioning never closes or reopens it", async () => {
+    const w = await world();
+    await w.run();
+    const store = await loadLedger(w.options);
+    const generation = nth(store.ledger.generations);
+    const open = [
+      {
+        hostname: "church.installer.test",
+        service: "https://tunnel-gate:8443",
+        originRequest: {
+          originServerName: "church.installer.test",
+          caPool: "/etc/ekklesia/ca.crt",
+        },
+      },
+      { service: "http_status:404" },
+    ];
+    await writeIngress(w.client, store, { account: ACCOUNT, generation, target: open });
+    const before = puts(w);
+    w.lines.length = 0;
+    await w.run();
+    expect(puts(w)).toBe(before);
+    expect(w.lines).toContain("ingress: opened at publish, as the installation wrote it");
+  });
+});
+
+describe("the ledger (ADR 0109 §5): exactly its format, written atomically, failing closed", () => {
+  function ledger(): Ledger {
+    const value = emptyLedger({ installation: INSTALLATION, account: ACCOUNT, zone: ZONE });
+    const nonce = "0123456789abcdef0123456789abcdef";
+    value.generations.push({
+      generation: 1,
+      primary: nonce,
+      tunnels: [
+        {
+          nonce,
+          name: tunnelName(INSTALLATION, nonce),
+          intended: "2026-12-15T12:00:00.000Z",
+          state: "confirmed",
+          id: "11111111-2222-4333-8444-555555555555",
+        },
+      ],
+      ingress: {
+        state: "confirmed",
+        rules: [{ service: "http_status:404" }],
+        previous: null,
+        version: 1,
+      },
+      records: [
+        {
+          nonce: "fedcba9876543210fedcba9876543210",
+          hostname: "church.installer.test",
+          comment: recordComment(INSTALLATION, "fedcba9876543210fedcba9876543210"),
+          intended: "2026-12-15T12:01:00.000Z",
+          state: "intended",
+          id: null,
+        },
+      ],
+    });
+    return value;
+  }
+
+  it("round-trips, mode 600, leaving no temporary file", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "ekklesia-ledger-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const file = path.join(directory, "ledger");
+    await writeLedger(file, ledger());
+    expect(
+      await readLedger(file, { installation: INSTALLATION, account: ACCOUNT, zone: ZONE }),
+    ).toEqual(ledger());
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(await readdir(directory)).toEqual(["ledger"]);
+    expect(recordComment(INSTALLATION, "fedcba9876543210fedcba9876543210")).toHaveLength(78);
+  });
+
+  it("refuses anything but exactly its format", () => {
+    const cases: [string, (l: Ledger) => void][] = [
+      ["an unknown key", (l) => Object.assign(l, { extra: 1 })],
+      ["another version", (l) => Object.assign(l, { version: 2 })],
+      [
+        "a name not the attempt's",
+        (l) => Object.assign(nth(nth(l.generations).tunnels), { name: "other" }),
+      ],
+      [
+        "a confirmed attempt with no id",
+        (l) => Object.assign(nth(nth(l.generations).tunnels), { id: null }),
+      ],
+      [
+        "an intended attempt with an id",
+        (l) => Object.assign(nth(nth(l.generations).records), { id: "a".repeat(32) }),
+      ],
+      [
+        "a primary that is not confirmed",
+        (l) => Object.assign(nth(nth(l.generations).tunnels), { state: "unresolved" }),
+      ],
+      [
+        "a state it does not know",
+        (l) => Object.assign(nth(nth(l.generations).tunnels), { state: "adopted" }),
+      ],
+      [
+        "a repeated nonce",
+        (l) => {
+          const nonce = nth(nth(l.generations).tunnels).nonce;
+          Object.assign(nth(nth(l.generations).records), {
+            nonce,
+            comment: recordComment(INSTALLATION, nonce),
+          });
+        },
+      ],
+      [
+        "generations out of order",
+        (l) => l.generations.push({ ...structuredClone(nth(l.generations)), generation: 1 }),
+      ],
+      ["a token-like key", (l) => Object.assign(nth(l.generations), { token: "x" })],
+    ];
+    for (const [name, damage] of cases) {
+      const value = ledger();
+      damage(value);
+      expect(() => validateLedger(value), name).toThrow();
+    }
+    expect(() =>
+      validateLedger(ledger(), { installation: "11111111-2222-3333-4444-555555555555" }),
+    ).toThrow();
+  });
+
+  it("fails closed on a damaged, oversized or linked ledger, and stops before any remote change", async () => {
+    const w = await world();
+    const damage: [string, () => Promise<void>][] = [
+      ["damaged", () => writeFile(w.options.ledger, "{not json")],
+      ["oversized", () => writeFile(w.options.ledger, " ".repeat(300_000))],
+      [
+        "linked",
+        async () => {
+          const target = `${w.options.ledger}.target`;
+          await writeLedger(
+            target,
+            emptyLedger({ installation: INSTALLATION, account: ACCOUNT, zone: ZONE }),
+          );
+          await symlink(target, w.options.ledger);
+        },
+      ],
+      [
+        "another installation's",
+        () =>
+          writeLedger(
+            w.options.ledger,
+            emptyLedger({
+              installation: "11111111-2222-3333-4444-555555555555",
+              account: ACCOUNT,
+              zone: ZONE,
+            }),
+          ),
+      ],
+    ];
+    for (const [name, make] of damage) {
+      await rm(w.options.ledger, { force: true });
+      await make();
+      const error = await stopped(w.run());
+      expect(error.kind, name).toBe("ledger");
+      expect(posts(w) + puts(w), name).toBe(0);
+    }
+    await rm(w.options.ledger, { force: true });
+    const missing = await stopped(
+      runPhase({ ...w.options, fresh: false }, w.client, { say: () => {} }),
+    );
+    expect(missing.message).toBe(
+      "the tunnel's Cloudflare ledger is missing: nothing is changed at Cloudflare.",
+    );
+  });
+
+  it("refuses a staging directory others can read", async () => {
+    const w = await world();
+    await chmod(w.options.staging ?? "", 0o755);
+    const error = await stopped(w.run());
+    expect(error.message).toBe("the staging directory is not a directory of its owner's alone.");
+  });
+});
+
+describe("the client's arguments", () => {
+  const base = [
+    "provision",
+    "--installation",
+    INSTALLATION,
+    "--account",
+    ACCOUNT,
+    "--zone",
+    ZONE,
+    "--generation",
+    "1",
+    "--ledger",
+    "/etc/ekklesia/x/tunnel/cloudflare/ledger",
+    "--staging",
+    "/etc/ekklesia/x/tunnel/cloudflare/staging",
+    "--",
+    ...HOSTS,
+  ];
+
+  it("takes exactly its options, absolute paths, canonical and distinct host names", () => {
+    expect(parseArguments(base)).toMatchObject({
+      phase: "provision",
+      generation: 1,
+      hostnames: HOSTS,
+      fresh: false,
+    });
+    expect(parseArguments([...base.slice(0, 1), "--new", ...base.slice(1)])?.fresh).toBe(true);
+    const bad: string[][] = [
+      ["remove", ...base.slice(1)],
+      base.map((a) => (a === "1" ? "0" : a)),
+      base.map((a) => (a.startsWith("/etc") ? a.slice(1) : a)),
+      [...base, HOST],
+      [...base.slice(0, -1), "Church.installer.test"],
+      base.filter((_a, i) => i !== 11 && i !== 12),
+      [...base.slice(0, 1), "--other", "x", ...base.slice(1)],
+    ];
+    for (const argv of bad) expect(parseArguments(argv), argv.join(" ")).toBeNull();
+  });
+});
