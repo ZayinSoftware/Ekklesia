@@ -133,8 +133,8 @@ describe("who can start a release, and from where", () => {
   it("never abandons in a dry run: it refuses before anything is checked out or any token minted (#183)", async () => {
     const abandon = (await workflow()).jobs.abandon as Job;
     const at = abandon.steps.findIndex((step) => step.name === "Refuse a dry run");
-    // Right after the step that refuses while publishing is not enabled.
-    expect(at).toBe(1);
+    // The job's first step.
+    expect(at).toBe(0);
     const refuse = abandon.steps[at] as Step;
     expect(refuse.if).toBe("${{ inputs.dry_run }}");
     const checkout = abandon.steps.findIndex((step) => step.uses?.startsWith("actions/checkout"));
@@ -1071,66 +1071,32 @@ describe("who may release", () => {
   });
 });
 
-describe("while publishing is not enabled on GitHub", () => {
-  /** A step's script, run as a job runs it, with `env` as its environment. */
-  const runStep = (step: Step, env: Record<string, string>) =>
-    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run ?? ""], {
-      encoding: "utf8",
-      env: { PATH: process.env.PATH ?? "", ...env },
-    });
+describe("publishing is enabled (ADR 0108 §16)", () => {
+  it("no longer refuses every run: no step says publishing is not enabled", async () => {
+    const text = await workflowText();
+    expect(text).not.toMatch(/publishing is not enabled/iu);
+    for (const [name, job] of Object.entries((await workflow()).jobs)) {
+      for (const step of job.steps) {
+        expect(step.name, name).not.toBe("Publishing is not enabled on GitHub yet");
+      }
+    }
+  });
 
-  it("guards the first step of every job that starts a run, before anything is checked out", async () => {
+  it("starts each run by checking it out, or, for abandon, by refusing a dry run", async () => {
     const { jobs } = await workflow();
     const starting = Object.entries(jobs).filter(([, job]) => job.needs === undefined);
     expect(starting.map(([name]) => name)).toEqual(["prepare", "abandon"]);
-    for (const [name, job] of starting) {
-      expect(job.steps[0]?.name, name).toBe("Publishing is not enabled on GitHub yet");
-      // Always run: whether it refuses is decided by the script, never by a condition that skips it.
-      expect(job.steps[0]?.if, name).toBeUndefined();
-      expect(job.steps[0]?.run, name).toContain("exit 1");
-    }
+    expect((jobs.prepare as Job).steps[0]?.uses?.split("@")[0]).toBe("actions/checkout");
+    expect((jobs.abandon as Job).steps[0]?.name).toBe("Refuse a dry run");
   });
 
-  it("lets only a dry run through prepare, and refuses every other value (ADR 0108 §16)", async () => {
-    const prepare = (await workflow()).jobs.prepare as Job;
-    const guard = prepare.steps[0] as Step;
-    expect(guard.env).toEqual({ RELEASE_DRY_RUN: "${{ inputs.dry_run }}" });
-    // GitHub writes a ticked boolean input as "true": only that passes.
-    const passed = runStep(guard, { RELEASE_DRY_RUN: "true" });
-    expect(passed.status).toBe(0);
-    expect(passed.stdout).not.toContain("::error::");
-    // An unticked box, a missing input, and anything GitHub would not write all refuse, so a real
-    // run never passes, whatever reaches the step.
-    for (const value of ["false", "", " true", "TRUE", "1", "yes", "true\n", "false true"]) {
-      const refused = runStep(guard, { RELEASE_DRY_RUN: value });
-      expect(refused.status, JSON.stringify(value)).not.toBe(0);
-      expect(refused.stdout, JSON.stringify(value)).toContain(
-        "::error::publishing is not enabled on GitHub yet",
-      );
-    }
-    const unset = runStep(guard, {});
-    expect(unset.status).not.toBe(0);
-  });
-
-  it("plans the run the guard let through as a dry run, which never reaches publish", async () => {
+  it("still never takes a dry run past prepare", async () => {
     const { jobs } = await workflow();
     const plan = (jobs.prepare as Job).steps.find((step) => step.id === "plan") as Step;
-    // The same input the guard read: the tool takes "true" for a dry run, and a dry run's plan
-    // writes mode `dry-run`, which publish (and so every later job) never runs on.
     expect(plan.env?.RELEASE_DRY_RUN).toBe("${{ inputs.dry_run }}");
     expect(jobs.publish?.if).toContain("needs.prepare.outputs.mode == 'release'");
     for (const name of ["verify", "authorize", "finalize"]) {
       expect(jobs[name]?.needs, name).toContain("publish");
-    }
-  });
-
-  it("refuses every abandon run, whatever its inputs", async () => {
-    const abandon = (await workflow()).jobs.abandon as Job;
-    const guard = abandon.steps[0] as Step;
-    for (const value of ["true", "false", ""]) {
-      const refused = runStep(guard, { RELEASE_DRY_RUN: value });
-      expect(refused.status, value).not.toBe(0);
-      expect(refused.stdout, value).toContain("::error::publishing is not enabled on GitHub yet");
     }
   });
 });

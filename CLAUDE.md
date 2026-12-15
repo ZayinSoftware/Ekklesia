@@ -93,7 +93,8 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   `https://github.com/ZayinSoftware/Ekklesia.git` (this one), `ZayinSoftware/Signage`, and
   `ZayinSoftware/Ekklesia-Module-Template` (ADR 0105). A local clone may be behind the server:
   `git fetch --prune --tags` and branch from `origin/main`, never from whatever is checked out.
-  Publishing is disabled until GitHub-native publishing is ready (ADR 0105 §3).
+  Publishing happens only through the `Release Ekklesia` workflow, started by a listed maintainer
+  (ADR 0108).
 - One branch per PR, off an up-to-date `origin/main`. Never commit or push directly to `main`, never
   merge a PR, and never change branch-protection settings. `main` merges only through its merge
   queue (ADR 0110). Add a PR to the queue only as ADR 0110 §4 allows: the maintainer has approved its
