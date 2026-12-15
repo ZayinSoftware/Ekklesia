@@ -85,8 +85,9 @@ const base = (recorded = "") =>
     // Unprivileged, as CI runs it: ownership is the host's, never what these tests prove.
     "chown() { :; }",
     'ensure_directory() { mkdir -p -- "$3"; chmod "$1" -- "$3"; }',
-    // stat's owner, as root would see the files these tests make.
-    'stat() { command stat "$@" | sed -E "s/^$(id -u) /0 /"; }',
+    // stat's owner, as root would see the files these tests make: the first field that is this user's
+    // id, at the start (`%u %a`) or between bars (the credential check's `%F|%u|…`).
+    'stat() { command stat "$@" | sed -E "s/(^|[|])$(id -u)([ |])/\\10\\2/"; }',
     recorded ? `printf '%b\\n' ${JSON.stringify(recorded)} >"$etc_directory/network"` : "",
   ].join("\n");
 
