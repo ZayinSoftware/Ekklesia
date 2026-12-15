@@ -100,13 +100,14 @@ describe("CI starts every job at once", () => {
       "deploy-smoke",
       "infrastructure-smoke",
       "image-build",
-      "storage-encryption",
+      "storage-part",
     ];
     expect(dependencies).toEqual({
       ...Object.fromEntries(verdictOnly.map((id) => [id, ["queue-reuse"]])),
       "package-publication": ["queue-reuse", "package-release"],
       // It takes the verdict through the parts it judges.
       installer: ["installer-part"],
+      "storage-encryption": ["storage-part"],
     });
   });
 

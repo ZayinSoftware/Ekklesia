@@ -2,7 +2,7 @@
 # Proves the installer's backup destination (ADR 0102 §11, ADR 0103 §1 and §4; slice S6a) on a real
 # kernel, with real systemd and mount.cifs, against two disposable SMB 3 servers in containers: one
 # that requires encryption, and one that offers none. CI runs it as root on a disposable runner
-# (`storage-encryption`): it writes systemd units and mounts shares while it runs, so never run it on
+# (`storage-part`, in two parts): it writes systemd units and mounts shares while it runs, so never run it on
 # a host anyone uses.
 #
 #   sudo bash scripts/test-backup-share-host.sh
@@ -122,12 +122,33 @@
 #      takes over. The same command against the live share, which holds a run after an earlier T, stops
 #      before anything.
 #
+# The suite has two parts, which CI runs as parallel jobs (`storage-part`), each on its own runner: as
+# one job it neared its time limit (#245). `proof` runs sections 1 to 14. `takeover` runs sections 1 to
+# 12 again, which make the installation, its backups and anchors that a takeover starts from, then 15
+# on. Sections 13 and 14 leave nothing that 15 on use: the runs 13 adds are never complete, 14
+# discards its instance, and the backup service 13 stops is stopped by 15's fence in any case.
+# EKKLESIA_BACKUP_SHARE_PART names one; unset, or `all`, runs every section in one run, in order:
+#
+#   sudo EKKLESIA_BACKUP_SHARE_PART=takeover bash scripts/test-backup-share-host.sh
+#
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
 # mount.cifs (cifs-utils), jq, and a kernel with the cifs file system.
 
 set -Eeuo pipefail
 export LC_ALL=C
+
+part="${EKKLESIA_BACKUP_SHARE_PART:-all}"
+case "$part" in
+all | proof | takeover) ;;
+*)
+  echo "test-backup-share-host: EKKLESIA_BACKUP_SHARE_PART must be all, proof or takeover." >&2
+  exit 2
+  ;;
+esac
+# runs_part <part>: whether this run proves that part. Its blocks below are deliberately not indented,
+# so the sections inside them keep their lines. What is in no block runs in every part.
+runs_part() { [[ "$part" == all || "$part" == "$1" ]]; }
 
 repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 installer="$repository_root/deploy/ekklesia-install"
@@ -1145,6 +1166,8 @@ fi
 [[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the check left its anchors copies behind."
 pass "the weekly check verifies the quiesced run by the anchors, and, once something is checkpointed after it, finds the expected truncation and names its range"
 
+if runs_part proof; then
+
 # 13. A restore's plan (ADR 0102 §15; slice S8-1). Two runs newer than the quiesced one are added
 # through the service, neither complete: one with a database part alone, and one with all three parts
 # whose manifest names a files snapshot that is not its own. Then the backup service is stopped: the
@@ -1469,6 +1492,8 @@ output="$(bash "$installer" discard --answers "$work/restore.answers" --confirm 
   fail "discarding the proof restore touched A."
 pass "a proof restore is never restored again or installed; discard removes it, its data and Accounts, and leaves A untouched"
 
+fi # proof
+
 # Removing the service and the mount leaves the repositories on the share. A's are section 15's fence's.
 installer other //127.0.0.1/backups 'remove_backup_service && remove_backup_mount "$(recorded_backup unit)"' >/dev/null 2>&1 ||
   fail "instance other's backup service or mount could not be removed."
@@ -1477,6 +1502,8 @@ installer other //127.0.0.1/backups 'remove_backup_service && remove_backup_moun
 docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server/ekklesia/config ||
   fail "removing the service changed the share's repositories."
 pass "removing the backup service and the mount leaves the repositories on the share"
+
+if runs_part takeover; then
 
 # 15. A takeover (ADR 0102 §15; slices S8-4b, S8-4b2 and S12-3), as disaster recovery. The old host (A)
 # is fenced by the real command: every container of its own and of its backup service stopped, never
@@ -2127,3 +2154,4 @@ output="$(on_recovered_host restore --plan --mode takeover --compromised-from "$
   fail "the compromise recovery did not refuse a share holding a run after T: ${output}"
 [[ ! -e "$recovered_root/state/planned" && ! -e "$recovered_root/etc/planned" ]] || fail "the refused plan left something of instance planned."
 pass "a compromise recovery refuses a share that holds a run made at or after T, the share not the snapshot from before it"
+fi # takeover
