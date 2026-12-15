@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import {
   chmod,
   mkdir,
@@ -11,6 +12,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { type Client, createClient, LIMITS } from "../deploy/scripts/cloudflare-api.mjs";
 import {
@@ -714,9 +717,6 @@ describe("publication (ADR 0109 §6 publish step, §9): the ingress opened, then
   });
 
   it("says what the ledger records with no token and no remote call (status)", async () => {
-    expect(ledgerStatus(null, { generation: 1, hostnames: HOSTS })).toEqual([
-      "tunnel: not provisioned",
-    ]);
     const w = await provisioned();
     const ledger = (await readLedger(w.options.ledger)) as Ledger;
     expect(ledgerStatus(ledger, w.options)).toEqual([
@@ -726,6 +726,85 @@ describe("publication (ADR 0109 §6 publish step, §9): the ingress opened, then
       `record ${nth(HOSTS, 1)}: not published`,
       "published: 0 of 2 host names",
     ]);
+    // This generation recorded, no tunnel of it confirmed: positive evidence that nothing is routed.
+    const unconfirmed = structuredClone(ledger);
+    Object.assign(nth(unconfirmed.generations), { primary: null });
+    expect(ledgerStatus(unconfirmed, w.options)).toEqual(["tunnel: not provisioned"]);
+  });
+
+  it("never reads a missing ledger, or one without this generation, as nothing made (status)", async () => {
+    const w = await provisioned();
+    const ledger = (await readLedger(w.options.ledger)) as Ledger;
+    const statusOf = (value: Ledger | null, generation: number) => {
+      try {
+        return ledgerStatus(value, { generation, hostnames: HOSTS });
+      } catch (error) {
+        expect(error).toBeInstanceOf(Stop);
+        return `stopped (${(error as Stop).kind}): ${(error as Stop).message}`;
+      }
+    };
+    expect(statusOf(null, 1)).toBe(
+      "stopped (ledger): the tunnel's Cloudflare ledger is missing, so what was made at Cloudflare is not known: a missing ledger is lost state, not proof that nothing was made.",
+    );
+    // The journal names a generation the ledger has not recorded yet, or an earlier one.
+    expect(statusOf(ledger, 2)).toBe(
+      "stopped (ledger): the ledger records generation 1 last, not generation 2, the journal's, so what this generation made at Cloudflare is not known.",
+    );
+    const later = structuredClone(ledger);
+    Object.assign(nth(later.generations), { generation: 3 });
+    expect(statusOf(later, 2)).toBe(
+      "stopped (ledger): the ledger records generation 3 last, not generation 2, the journal's, so what this generation made at Cloudflare is not known.",
+    );
+    expect(statusOf({ ...ledger, generations: [] }, 1)).toBe(
+      "stopped (ledger): the ledger records no generation, not generation 1, the journal's, so what this generation made at Cloudflare is not known.",
+    );
+  });
+
+  it("stops the status phase, status 1, on a missing ledger and on another generation, apart from a damaged one", async () => {
+    const w = await provisioned();
+    const script = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "deploy",
+      "scripts",
+      "cloudflare-tunnel.mjs",
+    );
+    const status = async (generation: string) => {
+      const argv = ["status", "--installation", INSTALLATION, "--account", ACCOUNT];
+      argv.push("--zone", ZONE, "--generation", generation, "--ledger", w.options.ledger);
+      try {
+        const { stdout } = await promisify(execFile)(
+          process.execPath,
+          [script, ...argv, "--", ...HOSTS],
+          { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+        );
+        return { code: 0, stdout };
+      } catch (error) {
+        const failure = error as { code?: number; stdout?: string };
+        return { code: failure.code ?? -1, stdout: failure.stdout ?? "" };
+      }
+    };
+    expect(await status("1")).toEqual({
+      code: 0,
+      stdout: `tunnel ${w.primary}: provisioned\ningress: closed\nrecord ${HOST}: not published\nrecord ${nth(HOSTS, 1)}: not published\npublished: 0 of 2 host names\n`,
+    });
+    const mismatch = await status("2");
+    expect(mismatch.code).toBe(1);
+    expect(mismatch.stdout).toBe(
+      "stopped (ledger): the ledger records generation 1 last, not generation 2, the journal's, so what this generation made at Cloudflare is not known.\n",
+    );
+    await writeFile(w.options.ledger, "{");
+    const damaged = await status("1");
+    expect(damaged.code).toBe(1);
+    expect(damaged.stdout).toBe(
+      "stopped (ledger): the tunnel's Cloudflare ledger is damaged or not this installation's (the ledger is not JSON).\n",
+    );
+    await rm(w.options.ledger);
+    const missing = await status("1");
+    expect(missing.code).toBe(1);
+    expect(missing.stdout).toBe(
+      "stopped (ledger): the tunnel's Cloudflare ledger is missing, so what was made at Cloudflare is not known: a missing ledger is lost state, not proof that nothing was made.\n",
+    );
   });
 });
 

@@ -808,12 +808,28 @@ export async function publish(client, store, options, { say, ...hooks }) {
  * was made (its id recorded) is published, whether or not a run read it back yet: it is public. One
  * whose creation's outcome is not known (sent, its answer lost or its run killed) may be: it is said
  * as such, never as absent, and counted as not published until a run with the token binds it.
+ *
+ * Only the ledger's own record of this generation says anything. A missing ledger is lost state, not
+ * proof that nothing was made, and a ledger whose latest generation is another records nothing of this
+ * one: both stop (ledger), and what is at Cloudflare is not known. `tunnel: not provisioned` is said
+ * only when the ledger records this generation and no tunnel of it confirmed: nothing of it is routed.
  */
 export function ledgerStatus(ledger, { generation: number, hostnames }) {
-  const generation = ledger?.generations.at(-1);
-  if (!generation || generation.generation !== number || generation.primary === null) {
-    return ["tunnel: not provisioned"];
+  if (ledger === null) {
+    throw new Stop(
+      "the tunnel's Cloudflare ledger is missing, so what was made at Cloudflare is not known: a missing ledger is lost state, not proof that nothing was made.",
+      "ledger",
+    );
   }
+  const generation = ledger.generations.at(-1);
+  if (!generation || generation.generation !== number) {
+    const latest = generation ? `generation ${generation.generation} last` : "no generation";
+    throw new Stop(
+      `the ledger records ${latest}, not generation ${number}, the journal's, so what this generation made at Cloudflare is not known.`,
+      "ledger",
+    );
+  }
+  if (generation.primary === null) return ["tunnel: not provisioned"];
   const primary = generation.tunnels.find((attempt) => attempt.nonce === generation.primary);
   const lines = [
     `tunnel ${primary.id}: ${primary.state === "removed" ? "removed" : "provisioned"}`,
@@ -1038,6 +1054,10 @@ async function main(argv) {
       for (const line of ledgerStatus(ledger, options)) say(line);
       return 0;
     } catch (error) {
+      if (error instanceof Stop) {
+        say(`stopped (${error.kind}): ${error.message}`);
+        return 1;
+      }
       if (!isLedgerError(error)) throw error;
       say(
         `stopped (ledger): the tunnel's Cloudflare ledger is damaged or not this installation's (${error.message}).`,

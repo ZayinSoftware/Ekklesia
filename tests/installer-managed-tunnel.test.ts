@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
+import { emptyLedger, tunnelName } from "../deploy/scripts/cloudflare-ledger.mjs";
 
 /**
  * PROXY=tunnel with TUNNEL=managed (ADR 0109 §2, §3, §6; slice S3c part 2), with Docker and the host
@@ -694,6 +695,112 @@ describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the
     expect(unreadable.output).toBe(
       `${connected}what is published at Cloudflare is UNKNOWN: the tunnel's ledger could not be read (stopped (ledger): the ledger is not JSON)\n`,
     );
+  });
+
+  it("reads a missing ledger, or one whose latest generation is not the journal's, as unknown, never as nothing published", async () => {
+    // The real client's status phase, run by node where the installer runs its container.
+    const realClient = [
+      "docker() {",
+      '  local client="" ledger="" argument arguments=()',
+      "  while (($#)); do",
+      '    case "$1" in',
+      '    -v) case "$2" in',
+      '        *:/client/cloudflare-tunnel.mjs:ro) client="${2%:/client/cloudflare-tunnel.mjs:ro}" ;;',
+      '        *:/cloudflare:ro) ledger="${2%:/cloudflare:ro}/ledger" ;;',
+      "        esac",
+      "        shift 2 ;;",
+      "    /client/cloudflare-tunnel.mjs) shift; break ;;",
+      "    *) shift ;;",
+      "    esac",
+      "  done",
+      '  for argument in "$@"; do [[ "$argument" == /cloudflare/ledger ]] && argument="$ledger"; arguments+=("$argument"); done',
+      '  node "$client" "${arguments[@]}"',
+      "}",
+    ].join("\n");
+    const nonce = "0123456789abcdef0123456789abcdef";
+    const ledger = emptyLedger({ installation: INSTALLATION, account: ACCOUNT, zone: ZONE });
+    ledger.generations.push({
+      generation: 1,
+      primary: nonce,
+      tunnels: [
+        {
+          nonce,
+          name: tunnelName(INSTALLATION, nonce),
+          intended: "2026-12-15T12:00:00.000Z",
+          state: "confirmed",
+          id: TUNNEL,
+        },
+      ],
+      ingress: {
+        state: "confirmed",
+        rules: [{ service: "http_status:404" }],
+        previous: null,
+        version: 1,
+      },
+      records: [],
+    });
+    const written = [
+      'mkdir -p "$(cloudflare_directory)"',
+      `printf '%s' '${JSON.stringify(ledger)}' >"$(cloudflare_ledger)"`,
+    ].join("\n");
+    const run = (prepare: string, generation: number) =>
+      withInstaller(
+        [
+          base,
+          realClient,
+          prepare,
+          `journal_get() { case "$1" in generation) echo ${generation} ;; *) echo managed ;; esac; }`,
+          'say_managed_publication "    "; echo ---; managed_status_words; echo; echo ---; act_publish',
+        ].join("\n"),
+      );
+    // Its own generation recorded, its routes closed and no record made: nothing published.
+    const recorded = await run(written, 1);
+    const [summary, words] = recorded.output.split("---\n");
+    expect(summary).toBe(
+      "    Nothing is public: the tunnel's routes at Cloudflare hold the catch-all rule alone until publish.\n",
+    );
+    expect(words).toBe(
+      "nothing published at Cloudflare, as the tunnel's ledger records (its routes the catch-all rule alone, no record made; not re-read there)\n",
+    );
+    expect(recorded.code).toBe(4);
+    const unknown = (reason: string) => ({
+      summary: `    (stopped (ledger): ${reason}).\n`,
+      words: `what is published at Cloudflare is UNKNOWN: the tunnel's ledger could not be read (stopped (ledger): ${reason})\n`,
+      died: `could not be read (stopped (ledger): ${reason}), so what is published at Cloudflare is unknown. This run publishes nothing, and nothing was changed at Cloudflare.`,
+    });
+    const cases: [string, string, number, string][] = [
+      [
+        "a ledger without the journal's generation",
+        written,
+        2,
+        "the ledger records generation 1 last, not generation 2, the journal's, so what this generation made at Cloudflare is not known.",
+      ],
+      [
+        "a missing ledger",
+        'mkdir -p "$(cloudflare_directory)"',
+        1,
+        "the tunnel's Cloudflare ledger is missing, so what was made at Cloudflare is not known: a missing ledger is lost state, not proof that nothing was made.",
+      ],
+      [
+        "a damaged ledger",
+        'mkdir -p "$(cloudflare_directory)"; printf "{" >"$(cloudflare_ledger)"',
+        1,
+        "the tunnel's Cloudflare ledger is damaged or not this installation's (the ledger is not JSON).",
+      ],
+    ];
+    for (const [name, prepare, generation, reason] of cases) {
+      const result = await run(prepare, generation);
+      const [said, status, rest] = result.output.split("---\n");
+      const expected = unknown(reason);
+      expect(said, name).toMatch(
+        /^ {4}What is published at Cloudflare is unknown: the tunnel's ledger \(\S+\/etc\/main\/tunnel\/cloudflare\/ledger\) could not be read\n/u,
+      );
+      expect(said, name).toContain(expected.summary);
+      expect(status, name).toBe(expected.words);
+      expect(result.code, name).toBe(1);
+      expect(rest, name).toContain(expected.died);
+      expect(result.output, name).not.toMatch(/Nothing is public|nothing published/u);
+    }
   });
 
   it("reads the recorded host names, account and zone for status, which resolves no answers", async () => {
