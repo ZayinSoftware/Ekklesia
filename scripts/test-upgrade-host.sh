@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves the installer's upgrade (ADR 0102 §5, slices S9-2 and S9-2b) for real on one host: real
+# Proves the installer's upgrade and its rollback (ADR 0102 §5, slices S9-2, S9-2b and S9-3) for real on one host: real
 # systemd, a real SMB 3 backup share, real releases verified on a disposable GitHub, real images and a
 # real Core migration. CI runs it as root on a disposable runner (the `installer-part (upgrade)` leg):
 # it writes systemd units, mounts a share and changes the host's Docker while it runs, so never run it
@@ -25,13 +25,20 @@
 #      - after the restore point, before the hand-over (the database not changed yet);
 #      - in the target's switch, with the installed release's image kept and the target's not yet in
 #        its place;
-#      - before provisioning, the first step that writes to PostgreSQL here: status says the database
-#        is being changed;
-#      - after the migration is applied, before its step is recorded;
-#      - after the upgrade's history line, and again just before the journal is removed, when the
-#        installation's installer is already the target's;
+#      - with the switch finished, before the image step: status offers the rollback too, which the
+#        target's installer refuses; ROLLED BACK by release 0.9.30's installer, the database not changed
+#        yet: its image and record put back and its own install run starting it again, the target's
+#        image kept for the next plan, the history recording the rollback;
+#      - upgraded again, from a new restore point: before provisioning, the first step that writes to
+#        PostgreSQL here: status says the database is being changed;
+#      - after the migration is applied, before its step is recorded: ROLLED BACK by restoring the
+#        restore point in place, attended (R and R′ typed): the migration's index gone, release 0.9.30
+#        running, what the upgrade left kept aside, then removed with --remove-replaced;
+#      - upgraded again, from a third restore point: after the upgrade's history line, and again just
+#        before the journal is removed, when the installation's installer is already the target's;
 #   5. the end: release 0.9.31 runs with its migration applied (its index is in the database), Doctor
-#      passes, its writers run, the restore point is the run the history names (once), the installer
+#      passes, its writers run, the restore point is the run the history names (once, after the two
+#      rollbacks), the installer
 #      is the kept checkout of 0.9.31, the previous and upgrade images and everything the upgrade kept
 #      are gone, and a plan finds nothing newer.
 #
@@ -190,9 +197,15 @@ pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's C
 
 # in_test_network <command...>: as on this host, but in a mount namespace of its own whose /etc/hosts
 # is the test's: the installer, and everything it starts on this host, reach the test's GitHub by
-# GitHub's names. Mounts this host makes (the share, by systemd) still reach it; its own reach nothing.
+# GitHub's names. Mounts this host makes (the share, by systemd) still reach it. The mount that holds
+# /etc/hosts is made a slave before the test's file is bound over it, so that binding never reaches
+# this host; every other mount keeps its propagation, so the share a restore mounts itself, under the
+# shared mount the test makes of the state root's .restore (for the rollback in place), reaches this
+# host and its Docker daemon, as it would without the namespace.
 in_test_network() {
-  unshare --mount --propagation slave sh -c 'mount --bind "$0" /etc/hosts && exec "$@"' "$work/hosts" "$@"
+  unshare --mount --propagation unchanged sh -c '
+    mount --make-slave "$(findmnt -n -o TARGET --target /etc/hosts)" && mount --bind "$0" /etc/hosts && exec "$@"' \
+    "$work/hosts" "$@"
 }
 
 # run_installer <name> <expected status> <command...>: in the test's network, with `input` (a file,
@@ -209,6 +222,7 @@ run_installer() {
     status=0
     output="$(in_test_network "$@" 2>&1 <"$input")" || status=$?
     printf '%s\n' "$output" >"$work/runs/$(printf '%03d' "$runs")-${name}.log"
+    ! grep -qwF -- "$github_address" /etc/hosts || fail "${name}: the test's hosts file reached this host's /etc/hosts."
     [[ "$status" == 1 && "$output" == *"another run of the installer holds instance ${instance}'s lock."* ]] || break
     ((attempt < 5)) || break
     sleep 5
@@ -336,6 +350,21 @@ next_command() {
   next="$(sed -n 's/^Upgrade: .*To go on: sudo //p' <<<"$output")"
   [[ -n "$next" ]] || fail "status names no command to go on with the upgrade."
 }
+# rollback_command: the one command status names to roll the upgrade under way back.
+rollback_command() {
+  run_installer status 0 "$installed_with" status --answers "$saved"
+  rollback="$(sed -n 's/^Roll back: *sudo //p' <<<"$output")"
+  [[ "$rollback" == "${installed_with} rollback --instance ${instance} --answers ${saved}" ]] ||
+    fail "status names ${rollback:-no command} to roll the upgrade back, not release ${older}'s installer."
+}
+index_present() { # index_present: release 0.9.31's migration's index is in the database
+  local postgres
+  postgres="$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" \
+    --filter label=com.docker.compose.service=postgres --filter status=running)"
+  [[ -n "$postgres" ]] || fail "PostgreSQL is not running."
+  [[ "$(docker exec "$postgres" sh -c 'exec psql --no-psqlrc -Atq --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -c "$1"' sql \
+    "SELECT count(*) FROM pg_indexes WHERE indexname = 'ekklesia_core_verification_upgrade_proof_idx'")" == 1 ]]
+}
 container_running() { # container_running <service>: the instance's service has a running container
   [[ -n "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" \
     --filter "label=com.docker.compose.service=$1" --filter status=running)" ]]
@@ -379,26 +408,118 @@ expect_output "the hand-over" "==> Release ${newer}'s installer goes on with the
   fail "the switch did not stop with release ${older}'s image kept and release ${newer}'s not yet in its place."
 pass "release ${older}'s installer hands over to the kept checkout of ${newer}, which stops in its switch with release ${older}'s image kept as -previous"
 
-step "The target's installer: the switch finished, killed before provisioning"
-# shellcheck disable=SC2086
-run_installer provision-killed 137 env EKKLESIA_INSTALL_FAULT=provision:before \
+step "The target's installer: the switch finished, killed before its image step"
+run_installer image-killed 137 env EKKLESIA_INSTALL_FAULT=image:before \
   "$kept/deploy/ekklesia-install" upgrade --instance "$instance" --answers "$saved"
+[[ "$(image_version "$image_tag")" == "$newer" && "$(image_version "${image_tag}-previous")" == "$older" ]] ||
+  fail "the switch was not finished."
+grep -qx "version=${newer}" "$etc_directory/composition" || fail "the composition record does not name release ${newer}."
+[[ "$(journal step)" == install ]] || fail "the journal marks the database's change before any step that writes to it."
+next_command
+expect_output "status" "the database is not changed yet"
+rollback_command
+run_installer rollback-target-refused 1 "$kept/deploy/ekklesia-install" rollback --instance "$instance" --answers "$saved" --confirm "$instance"
+expect_output "the target's rollback" "only that release's installer rolls it back. Run: sudo ${installed_with} rollback"
+pass "the target's installer finishes the switch; status offers the rollback with release ${older}'s installer, and the target's refuses it"
+
+step "Rolled back, the database not changed yet: release ${older} starts again"
+# shellcheck disable=SC2086 # the command status names, word by word
+run_installer rolled-back-restart 0 $rollback --confirm "$instance"
+for expected in "the upgrade has not changed its database, so release ${older} starts again" \
+  "Release ${older}'s image is ${image_tag} again, and its composition the installation's." "Result: READY" \
+  "Release ${newer}'s image is kept as ${image_tag}-upgrade" "Rolled back: release ${newer}, to release ${older}"; do
+  expect_output "the rollback" "$expected"
+done
+[[ ! -e "$state_directory/upgrade" && ! -e "$state_directory/quiesced" && ! -e "$kept" ]] ||
+  fail "the rollback left the journal, the quiesced file or release ${newer}'s checkout."
+[[ "$(image_version "$image_tag")" == "$older" && "$(image_version "${image_tag}-upgrade")" == "$newer" ]] ||
+  fail "the rollback did not put release ${older}'s image back, with release ${newer}'s kept as -upgrade."
+! docker image inspect "${image_tag}-previous" >/dev/null 2>&1 || fail "the rollback left ${image_tag}-previous."
+grep -qx "version=${older}" "$etc_directory/composition" || fail "the composition record does not name release ${older}."
+[[ "$(grep -c "^rollback .* ${older} ${newer} ${restore_run} restart\$" "$state_directory/history")" == 1 ]] ||
+  fail "the history does not name the rollback once."
+! index_present || fail "release ${newer}'s migration is in the database after a rollback before the database changed."
+for service in api audit; do container_running "$service" || fail "the ${service} service is not running."; done
+run_installer status-rolled-back 0 "$installed_with" status --answers "$saved"
+expect_output "status" "Build:         release ${older}, commit ${older_commit}"
+[[ "$output" != *"Upgrade:"* ]] || fail "status still says an upgrade is under way."
+pass "rolled back with the command status named: release ${older}'s image and record back, its install run's Doctor passing, its writers running, release ${newer}'s image kept for the next plan, the history recording it"
+
+step "Upgraded again, from a new restore point: killed before provisioning"
+run_installer provision-killed 137 env EKKLESIA_INSTALL_FAULT=provision:before \
+  "$installed_with" upgrade --instance "$instance" --answers "$saved" --confirm "$instance"
+expect_output "the plan" "Release ${newer}'s image: built by an earlier plan, as ${image_tag}-upgrade."
+[[ "$(journal run)" != "$restore_run" ]] || fail "the upgrade began again from the earlier restore point."
+restore_run="$(journal run)"
 [[ "$(image_version "$image_tag")" == "$newer" && "$(image_version "${image_tag}-previous")" == "$older" ]] ||
   fail "the switch was not finished."
 [[ "$(journal step)" == database ]] || fail "the journal does not mark the database's change before provisioning."
 next_command
 expect_output "status" "release ${newer}'s installer is changing the database, from restore point run ${restore_run}"
-pass "run with the target's installer, it finishes the switch and marks the database's change before provisioning runs"
+pass "upgraded again, from restore point ${restore_run}, with the image the first plan built: the switch done, the database's change marked before provisioning runs"
 
 step "Run again: the migration is applied, and the run killed before its step is recorded"
 # shellcheck disable=SC2086
 run_installer migrations-killed 137 env EKKLESIA_INSTALL_FAULT=migrations:after $next
 expect_output "the migrations" "[pending] core:${migration}"
+index_present || fail "release ${newer}'s migration is not in the database."
 pass "the confirmed migration is applied, and the run stops before the step is recorded"
 
-step "Run again: killed after the upgrade's history line, then just before the journal is removed"
-# shellcheck disable=SC2086
-run_installer history-killed 137 env EKKLESIA_INSTALL_FAULT=upgrade:history $next
+step "Rolled back, the database changed: its restore point restored in place, attended"
+rollback_command
+# The restore mounts the share itself at the state root's .restore/<instance>, and the Docker daemon
+# must see that mount (a restore checks it does): .restore is a shared mount, so the mount the
+# installer makes in its namespace (in_test_network) reaches this host. cleanup unmounts both.
+install -d -m 700 -o root -g root "$state_root/.restore"
+mount --bind "$state_root/.restore" "$state_root/.restore" && mount --make-shared "$state_root/.restore" ||
+  fail "the state root's .restore could not be made a shared mount."
+# Attended: R and R′ typed, at a terminal stood in for by files, as the install's recovery step was.
+printf '%s\n' "${values[0]}" "${values[1]}" >"$work/typed"
+: >"$work/terminal"
+input="$work/typed"
+# shellcheck disable=SC2016 # expanded by the inner shell
+run_installer rolled-back-in-place 0 bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
+  recovery_attended() { :; }; recovery_terminal_path="$3/terminal"
+  shift 3; main "$@"' bash "$work/installer.sh" "$release_src" "$work" rollback --instance "$instance" --answers "$saved" --confirm "$instance"
+input=/dev/null
+for expected in "the upgrade has begun to change its database, so release ${older} starts again with its restore point, backup run ${restore_run}, restored in place" \
+  "Release ${older}'s image is ${image_tag} again, and its composition the installation's." \
+  "in-place-set-aside: every service stopped" "Result: READY" \
+  "Leaving isolation: instance ${instance}, restored in place from run ${restore_run} and verified isolated" \
+  "Restored: run ${restore_run}" "What the upgrade left is kept aside: the database " \
+  "Rolled back: release ${newer}, to release ${older}"; do
+  [[ "$output$(cat "$work/terminal")" == *"$expected"* ]] || {
+    printf '%s\n' "$output" | tail -n 60 >&2
+    fail "the rollback in place does not say: ${expected}"
+  }
+done
+for value in "${values[0]}" "${values[1]}"; do
+  [[ "$output" != *"$value"* ]] || fail "R or R′ reached the rollback's output."
+  ! grep -rqF --exclude-dir=.backup -- "$value" "$etc_root" "$state_root" || fail "R or R′ was written to the installation's files."
+done
+[[ ! -e "$state_directory/upgrade" && ! -e "$state_directory/quiesced" && ! -e "$kept" ]] ||
+  fail "the rollback left the journal, the quiesced file or release ${newer}'s checkout."
+[[ "$(image_version "$image_tag")" == "$older" ]] || fail "the rollback did not put release ${older}'s image back."
+! index_present || fail "release ${newer}'s migration is still in the database after the restore point was restored."
+grep -qx 'result=restored' "$state_directory/in-place/record" && grep -q '^upgrade-rollback=.' "$state_directory/in-place/record" ||
+  fail "the in-place restore is not recorded as the rollback's, restored: $(cat "$state_directory/in-place/record")"
+[[ "$(grep -c "^rollback .* ${older} ${newer} ${restore_run} in-place\$" "$state_directory/history")" == 1 ]] ||
+  fail "the history does not name the rollback in place once."
+replaced="$(sed -n 's/^replaced=//p' "$state_directory/in-place/record")"
+docker volume inspect "ekklesia-${instance}_object-storage-data-replaced-${replaced}" >/dev/null 2>&1 &&
+  [[ -d "$state_directory/modules.replaced-${replaced}" ]] || fail "what the upgrade left is not kept aside."
+for service in api audit; do container_running "$service" || fail "the ${service} service is not running."; done
+run_installer remove-replaced 0 "$installed_with" restore --mode in-place --answers "$saved" --remove-replaced --confirm "$instance"
+! docker volume inspect "ekklesia-${instance}_object-storage-data-replaced-${replaced}" >/dev/null 2>&1 ||
+  fail "--remove-replaced left what the upgrade left."
+pass "rolled back once the database had changed: restore point ${restore_run} restored in place with R and R′ typed, checked and out of isolation, the migration's index gone, release ${older} running, what the upgrade left kept aside until --remove-replaced"
+
+step "Upgraded again, from a third restore point: killed after its history line, then just before the journal is removed"
+run_installer history-killed 137 env EKKLESIA_INSTALL_FAULT=upgrade:history \
+  "$installed_with" upgrade --instance "$instance" --answers "$saved" --confirm "$instance"
+[[ "$(journal run)" != "$restore_run" ]] || fail "the upgrade began again from the earlier restore point."
+restore_run="$(journal run)"
+
 # Its install run's Doctor, with the audit's and the event log's protections required.
 expect_output "Doctor" "Result: READY"
 [[ "$(grep -c "^upgrade .* ${older} ${newer} ${restore_run}\$" "$state_directory/history")" == 1 ]] ||
@@ -431,6 +552,7 @@ done
 [[ "$(find "$state_directory/releases" -mindepth 1 -maxdepth 1 -printf '%f\n')" == "$newer" ]] ||
   fail "the kept releases are not ${newer} alone."
 [[ "$(grep -c '^upgrade ' "$state_directory/history")" == 1 ]] || fail "the history names more than one upgrade."
+[[ "$(grep -c '^rollback ' "$state_directory/history")" == 2 ]] || fail "the history does not name the two rollbacks."
 for tag in "${image_tag}-previous" "${image_tag}-upgrade"; do
   ! docker image inspect "$tag" >/dev/null 2>&1 || fail "the upgrade left ${tag}."
 done
