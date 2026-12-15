@@ -16670,9 +16670,11 @@ in_place_prepare() {
   restore_isolating=1
 }
 
-# in_place_proxy_overlay <file>: the overlay that connects the installation to its proxy or tunnel.
+# in_place_proxy_overlay <file>: the overlay that connects the installation to its proxy or tunnel, or
+# publishes its managed proxy (PROXY=caddy, whose ports and `public` network an isolated restore never has).
 in_place_proxy_overlay() {
-  [[ "$1" == "$(overlay_file existing)" || "$1" == "$(overlay_file other)" || "$1" == "$(overlay_file tunnel)" ]]
+  [[ "$1" == "$(overlay_file existing)" || "$1" == "$(overlay_file other)" || "$1" == "$(overlay_file tunnel)" ||
+    "$1" == "$(overlay_file caddy)" ]]
 }
 
 # in_place_isolated_arguments: the Compose files of an in-place restore under way: the installation's

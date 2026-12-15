@@ -577,6 +577,18 @@ describe("the overlay of PROXY=caddy", () => {
     expect(backedUp).not.toContain("managed-proxy");
     expect(backedUp).not.toContain("managed-proxy.yaml");
   });
+
+  it("leaves an in-place restore under way with the rest of the proxies' overlays, so nothing is published while it is isolated", async () => {
+    const result = await written(
+      'compose_args=(--file base.yaml --file "$(overlay_file caddy)" --file "$(overlay_file other)"); add_isolation_overlay() { compose_args+=(--file isolation.yaml); }; in_place_isolated_arguments; printf "%s\\n" "${compose_args[@]}"',
+    );
+    expect(result.output.trim().split("\n")).toEqual([
+      "--file",
+      "base.yaml",
+      "--file",
+      "isolation.yaml",
+    ]);
+  });
 });
 
 describe("the publication check's expected set (ADR 0112 §2, amending ADR 0104 §9)", () => {
