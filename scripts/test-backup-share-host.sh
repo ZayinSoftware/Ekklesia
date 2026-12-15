@@ -2,7 +2,7 @@
 # Proves the installer's backup destination (ADR 0102 §11, ADR 0103 §1 and §4; slice S6a) on a real
 # kernel, with real systemd and mount.cifs, against two disposable SMB 3 servers in containers: one
 # that requires encryption, and one that offers none. CI runs it as root on a disposable runner
-# (`storage-encryption`): it writes systemd units and mounts shares while it runs, so never run it on
+# (`storage-part`, in two parts): it writes systemd units and mounts shares while it runs, so never run it on
 # a host anyone uses.
 #
 #   sudo bash scripts/test-backup-share-host.sh
@@ -111,6 +111,24 @@
 #      accepted, the unattended keys unchanged; no
 #      new password reaches the output or the server's log; and C's next backup, made with every new
 #      credential, is a whole run, its anchors go on, and status shows the rotation.
+#  17. a compromise recovery (S12-5a), from a snapshot of the share the share's server makes and shares
+#      read-only, as a storage server's from before T is: the real `restore --mode takeover
+#      --compromised-from T` on a third host's roots (R, R′ and the live key's line typed, never K; the
+#      snapshot confirmed) restores the live installation's last run, which holds a session and a sign-in
+#      link, checked against every anchors copy; makes a new signing key, the live one never on that
+#      host; records the live one as suspect from T in the audit service with the copies as evidence,
+#      which Doctor applies; ends that session and link and replaces the owner's password; and ends
+#      verified, isolated, which this release's install never takes over. The same command against the
+#      live share, which holds a run after an earlier T, stops before anything.
+#
+# The suite has two parts, which CI runs as parallel jobs (`storage-part`), each on its own runner: as
+# one job it neared its time limit (#245). `proof` runs sections 1 to 14. `takeover` runs sections 1 to
+# 12 again, which make the installation, its backups and anchors that a takeover starts from, then 15
+# on. Sections 13 and 14 leave nothing that 15 on use: the runs 13 adds are never complete, 14
+# discards its instance, and the backup service 13 stops is stopped by 15's fence in any case.
+# EKKLESIA_BACKUP_SHARE_PART names one; unset, or `all`, runs every section in one run, in order:
+#
+#   sudo EKKLESIA_BACKUP_SHARE_PART=takeover bash scripts/test-backup-share-host.sh
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
@@ -118,6 +136,18 @@
 
 set -Eeuo pipefail
 export LC_ALL=C
+
+part="${EKKLESIA_BACKUP_SHARE_PART:-all}"
+case "$part" in
+all | proof | takeover) ;;
+*)
+  echo "test-backup-share-host: EKKLESIA_BACKUP_SHARE_PART must be all, proof or takeover." >&2
+  exit 2
+  ;;
+esac
+# runs_part <part>: whether this run proves that part. Its blocks below are deliberately not indented,
+# so the sections inside them keep their lines. What is in no block runs in every part.
+runs_part() { [[ "$part" == all || "$part" == "$1" ]]; }
 
 repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 installer="$repository_root/deploy/ekklesia-install"
@@ -154,8 +184,8 @@ cleanup() {
   docker volume rm ekklesia-service_postgres-data ekklesia-service_object-storage-data >/dev/null 2>&1 || true
   docker network rm ekklesia-service_data ekklesia-service_storage ekklesia-service_egress >/dev/null 2>&1 || true
   docker image rm ekklesia-service:development-0f3c2a1b >/dev/null 2>&1 || true
-  # Section 14's restored instance, and section 15's taken over.
-  for project in ekklesia-restored ekklesia-taken; do
+  # Section 14's restored instance, section 15's taken over, and section 17's recovered.
+  for project in ekklesia-restored ekklesia-taken ekklesia-recovered; do
     for kind in ps volume network; do
       case "$kind" in
       ps) docker ps --all --quiet --filter "label=com.docker.compose.project=${project}" | xargs -r docker rm -f >/dev/null 2>&1 || true ;;
@@ -189,16 +219,20 @@ trap cleanup EXIT
 
 docker build -q -t "$image" -f "$repository_root/scripts/backup-share-server.Dockerfile" "$repository_root/scripts" >/dev/null
 
-# start_server <name> <address> <server smb encrypt>: one share, `backups`, writable by one account.
+# start_server <name> <address> <server smb encrypt>: one share, `backups`, writable by one account,
+# and `snapshot`, read-only and empty until section 17 copies the share into it, as a storage server
+# shares a snapshot. Both are defined from the start: a server process already serving this host's
+# connection (the kernel's client shares one between mounts) never learns of a share added later.
 start_server() {
   docker run -d --name "$1" -p "$2:445:445" -e "SHARE_PASSWORD=${password}" -e "ENCRYPT=$3" "$image" sh -ec '
     adduser -D -H -u 1500 backup
     printf "%s\n%s\n" "$SHARE_PASSWORD" "$SHARE_PASSWORD" | smbpasswd -a -s backup >/dev/null
-    mkdir -p /srv/backups && chown backup /srv/backups
+    mkdir -p /srv/backups /srv/snapshot && chown backup /srv/backups
     printf "%s\n" "[global]" "server role = standalone server" "server min protocol = SMB3" \
       "server smb encrypt = $ENCRYPT" "map to guest = never" "disable netbios = yes" "smb ports = 445" \
       "load printers = no" "printing = bsd" "printcap name = /dev/null" "disable spoolss = yes" \
-      "[backups]" "path = /srv/backups" "read only = no" "valid users = backup" >/etc/samba/smb.conf
+      "[backups]" "path = /srv/backups" "read only = no" "valid users = backup" \
+      "[snapshot]" "path = /srv/snapshot" "read only = yes" "valid users = backup" >/etc/samba/smb.conf
     exec smbd --foreground --no-process-group --debug-stdout' >/dev/null
   local waited=0
   until bash -c "</dev/tcp/$2/445" 2>/dev/null; do
@@ -1131,6 +1165,8 @@ fi
 [[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the check left its anchors copies behind."
 pass "the weekly check verifies the quiesced run by the anchors, and, once something is checkpointed after it, finds the expected truncation and names its range"
 
+if runs_part proof; then
+
 # 13. A restore's plan (ADR 0102 §15; slice S8-1). Two runs newer than the quiesced one are added
 # through the service, neither complete: one with a database part alone, and one with all three parts
 # whose manifest names a files snapshot that is not its own. Then the backup service is stopped: the
@@ -1455,6 +1491,8 @@ output="$(bash "$installer" discard --answers "$work/restore.answers" --confirm 
   fail "discarding the proof restore touched A."
 pass "a proof restore is never restored again or installed; discard removes it, its data and Accounts, and leaves A untouched"
 
+fi # proof
+
 # Removing the service and the mount leaves the repositories on the share. A's are section 15's fence's.
 installer other //127.0.0.1/backups 'remove_backup_service && remove_backup_mount "$(recorded_backup unit)"' >/dev/null 2>&1 ||
   fail "instance other's backup service or mount could not be removed."
@@ -1463,6 +1501,8 @@ installer other //127.0.0.1/backups 'remove_backup_service && remove_backup_moun
 docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server/ekklesia/config ||
   fail "removing the service changed the share's repositories."
 pass "removing the backup service and the mount leaves the repositories on the share"
+
+if runs_part takeover; then
 
 # 15. A takeover (ADR 0102 §15; slices S8-4b, S8-4b2 and S12-3), as disaster recovery. The old host (A)
 # is fenced by the real command: every container of its own and of its backup service stopped, never
@@ -1813,3 +1853,121 @@ output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.a
 output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
 [[ "$output" == *"Credentials:   last replaced at "* ]] || fail "status does not show the rotation: ${output}"
 pass "after the rotation, C's backup is a whole run made with every new credential, its anchors go on, and status shows when its credentials were replaced"
+
+# 17. A compromise recovery (ADR 0102 §15; slice S12-5a). C, the live installation, is taken to be
+# compromised from T. Its last run holds a session and a sign-in link, as an attacker's could be. The
+# share's server makes a snapshot of the share and shares it read-only, as a storage server's snapshot
+# from before T is; T is just after it. On a third host (D, instance `recovered`, roots of its own), the
+# real `restore --mode takeover --compromised-from T` reads that snapshot: R, R′ and the live key's line
+# typed, never K, and the snapshot confirmed. It restores C's last run, checked against every anchors
+# copy; makes a new signing key, the live one never on D; records the live one as suspect from T in the
+# audit service, with the copies as evidence, which Doctor applies; ends every session and link and
+# replaces every password; and ends verified, isolated, which this release's install never takes over.
+# instance_sql <roots> <instance> <SQL>: on an instance's database, as its owner role, through Compose.
+instance_sql() {
+  bash -c '
+    source "$1"; instance="$3"; project="ekklesia-$3"
+    install_id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b
+    etc_root="$2/etc"; state_root="$2/state"
+    etc_directory="$etc_root/$instance"; state_directory="$state_root/$instance"; lock_file="$etc_root/.$instance.lock"
+    checkout="$4"; scripts_directory="$4/deploy/scripts"
+    exec {operator_input}</dev/null
+    eval "$5"
+    [[ ! -f "$(isolation_file)" ]] || add_isolation_overlay
+    read -r owner name <<<"$(owner_role_and_database)"
+    compose exec -T postgres psql --no-psqlrc --tuples-only --no-align --quiet --username "$owner" --dbname "$name" \
+      --command "$6"' bash "$work/installer.sh" "$1" "$2" "$repository_root" "$installation" "$3"
+}
+instance_sql "$taken_root" taken "INSERT INTO ekklesia_core_session (id, expires_at, token, created_at, updated_at, user_id)
+    SELECT 'compromise-session', now() + interval '1 day', 'compromise-token', now(), now(), id FROM ekklesia_core_user LIMIT 1;
+  INSERT INTO ekklesia_core_verification (id, identifier, value, expires_at, created_at, updated_at)
+    VALUES ('compromise-link', 'email-verification:compromise', 'compromise', now() + interval '1 hour', now(), now())" \
+  >"$work/compromise-seed.log" 2>&1 || fail "C could not be given a session and a link: $(cat "$work/compromise-seed.log")"
+taken_password="$(instance_sql "$taken_root" taken "SELECT password FROM ekklesia_core_account WHERE provider_id = 'credential'")"
+[[ -n "$taken_password" ]] || fail "C's owner has no password credential."
+before_last_run="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+sleep 1
+output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's last backup failed: ${output}"
+compromised_run="$(sed -n 's/^run=//p' "$taken_state/backup-status")"
+[[ "$output" == *"Backed up: run ${compromised_run}, complete and checked"* ]] || fail "C's last backup did not complete: ${output}"
+docker exec "${servers[0]}" cp -a /srv/backups/. /srv/snapshot/ || fail "the share's server could not make its snapshot."
+sleep 2
+compromised_from="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+old_fingerprint="$(cut -d ' ' -f 2 <<<"$audit_key_line")"
+
+recovered_root="$work/recovered-host"
+install -d -m 755 "$recovered_root/etc" "$recovered_root/state"
+printf 'FROM %s\n' "$ekklesia_image" | docker build --quiet --label "org.ekklesia.install.id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b" \
+  --label org.ekklesia.install.instance=recovered --label org.ekklesia.install.project=ekklesia-recovered \
+  --label org.ekklesia.build=development --label org.opencontainers.image.version= \
+  --label "org.opencontainers.image.revision=$(git -c safe.directory="$repository_root" -C "$repository_root" rev-parse HEAD)" \
+  --tag "ekklesia-recovered:development-0f3c2a1b" - >/dev/null || fail "D's image could not be labelled."
+printf 'INSTANCE=recovered\nETC_ROOT=%s\nSTATE_ROOT=%s\nRESTORE_SHARE=//127.0.0.1/snapshot\nRESTORE_SHARE_CREDENTIALS=%s\nRESTORE_COMPUTER=church-server\nHOSTNAME=ekklesia.example.org\nSTORAGE_HOSTNAME=storage.ekklesia.example.org\n' \
+  "$recovered_root/etc" "$recovered_root/state" "$work/share-rotated.credentials" >"$work/recovered.answers"
+# on_recovered_host <arguments...>: the real command on D's host, its operator at a terminal stood in for
+# by files.
+on_recovered_host() {
+  bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
+    recovery_attended() { :; }; recovery_terminal_path="$3"
+    shift 3; main "$@"' bash "$work/installer.sh" "$repository_root" "$work/recovered-terminal" "$@" \
+    <"$work/recovered-typed" 2>&1
+}
+recovered_state="$recovered_root/state/recovered"
+recovered_etc="$recovered_root/etc/recovered"
+printf '%s\n' "${values[0]}" "${values[1]}" "$audit_key_line" recovered >"$work/recovered-typed"
+recovery_started="$(date +%s)"
+output="$(on_recovered_host restore --mode takeover --compromised-from "$compromised_from" --answers "$work/recovered.answers")" ||
+  fail "the compromise recovery failed: ${output}"
+terminal="$(cat "$work/recovered-terminal")"
+for expected in "A compromise recovery restores a backup from before ${compromised_from}" \
+  "==> [7/21] restore-audit-key: a new audit signing key, in place of the compromised host's, which is never restored" \
+  "suspect-key: the compromised host's signing key recorded as suspect from ${compromised_from}" \
+  "Ended 1 session of 1 account and removed " \
+  "Replaced the passwords of 1 account with ones nobody knows" "is recorded as suspect from" "Result: READY" \
+  "Acknowledged again in the audit service: 1 restore gap(s) an earlier restore acknowledged" \
+  "Run ${compromised_run}, from before ${compromised_from}, is restored whole as instance recovered, isolated" \
+  "Verified: run ${compromised_run}"; do
+  [[ "$output$terminal" == *"$expected"* ]] || fail "the compromise recovery did not say: ${expected}: ${output}"
+done
+[[ "$terminal" != *"Type K"* ]] || fail "the compromise recovery asked for K."
+# C's takeover acknowledged its gap on C's host; D's database carries that acknowledgement and D's
+# audit directory did not, until the restore made it again there, checked against its anchor (#240).
+[[ "$(find "$recovered_state/audit/acknowledged" -type f -name '*.json' | wc -l)" -ge 2 ]] ||
+  fail "D's audit directory holds no acknowledgement of C's takeover gap: $(ls -l "$recovered_state/audit/acknowledged" 2>&1)"
+grep -qx "compromised-from=${compromised_from}" "$recovered_state/restore" && grep -qx 'result=verified' "$recovered_state/restore" &&
+  grep -qx "run=${compromised_run}" "$recovered_state/restore" && grep -qx "suspect=${old_fingerprint}" "$recovered_state/restore" &&
+  ! grep -q '^keys-repository=' "$recovered_state/restore" ||
+  fail "the compromise recovery is not recorded as verified from before T: $(cat "$recovered_state/restore")"
+new_fingerprint="$(sed -n 's/^key=//p' "$recovered_state/restore")"
+[[ "$new_fingerprint" =~ ^[0-9a-f]{64}$ && "$new_fingerprint" != "$old_fingerprint" ]] ||
+  fail "D does not sign with a new key: ${new_fingerprint}"
+[[ "$(stat -c '%u:%g %a' "$recovered_etc/audit-key/signing-key.pem")" == "1000:1000 600" ]] &&
+  ! cmp -s "$recovered_etc/audit-key/signing-key.pem" "$work/etc/service/audit-key/signing-key.pem" ||
+  fail "D's signing key is not a new one, in the audit worker's form."
+! grep -rqF -- "$audit_key_body" "$recovered_root" || fail "the live signing key was written to D's files."
+jq -e --arg key "$old_fingerprint" '[.keys[].keyId] | index($key) != null' "$recovered_state/audit/suspect-keys.json" >/dev/null ||
+  fail "D's suspect-key marker does not name the live key."
+[[ "$(instance_sql "$recovered_root" recovered "SELECT (SELECT count(*) FROM ekklesia_core_session) || ' ' || (SELECT count(*) FROM ekklesia_core_verification)")" == "0 0" ]] ||
+  fail "D still holds a session or a sign-in link."
+recovered_password="$(instance_sql "$recovered_root" recovered "SELECT password FROM ekklesia_core_account WHERE provider_id = 'credential'")"
+[[ -n "$recovered_password" && "$recovered_password" != "$taken_password" ]] || fail "D's owner still has C's password."
+[[ -f "$recovered_etc/isolation.yaml" ]] || fail "D is not isolated."
+output="$(bash "$installer" status --answers "$work/recovered.answers" 2>&1)" || fail "status of D failed: ${output}"
+[[ "$output" == *"a compromise recovery from before ${compromised_from}, verified "* ]] || fail "status does not show D's compromise recovery: ${output}"
+cp "$work/recovered.answers" "$work/recovered-install.answers"
+printf 'BACKUP_SHARE=later\nPASSWORD_BREACH_CHECK=off\n' >>"$work/recovered-install.answers"
+output="$(bash "$installer" install --answers "$work/recovered-install.answers" 2>&1)" && fail "install took D over."
+[[ "$output" == *"instance recovered is a compromise recovery of run ${compromised_run}, verified and still isolated."* && -f "$recovered_etc/isolation.yaml" ]] ||
+  fail "install did not refuse D, isolated: ${output}"
+pass "a compromise recovery from the share's snapshot before T restores C's last run with a new signing key, records the live key as suspect with the anchors copies as evidence (applied by Doctor), ends every session and link, replaces every password, and stays isolated ($(($(date +%s) - recovery_started)) s)"
+
+# The live share holds C's last run, made after an earlier T: the same command, planned against it, stops.
+sed 's|^RESTORE_SHARE=.*|RESTORE_SHARE=//127.0.0.1/backups|; s|^INSTANCE=.*|INSTANCE=planned|' "$work/recovered.answers" >"$work/planned.answers"
+printf '%s\n' "${values[0]}" "${values[1]}" >"$work/recovered-typed"
+output="$(on_recovered_host restore --plan --mode takeover --compromised-from "$before_last_run" --answers "$work/planned.answers")" &&
+  fail "a compromise recovery from before ${before_last_run} took the live share."
+[[ "$output" == *"the share holds run ${compromised_run}, recorded at "*", at or after ${before_last_run} (--compromised-from)."* ]] ||
+  fail "the compromise recovery did not refuse a share holding a run after T: ${output}"
+[[ ! -e "$recovered_root/state/planned" && ! -e "$recovered_root/etc/planned" ]] || fail "the refused plan left something of instance planned."
+pass "a compromise recovery refuses a share that holds a run made at or after T, the share not the snapshot from before it"
+fi # takeover

@@ -1296,7 +1296,16 @@ with `PROXY=none` and `BACKUP_SHARE=later`, which a restore takes and refuses to
   as `restored-from-backup`, in the audit service, each checked against its anchor among the same
   copies. Anything else **stops the restore for good**: the instance is recorded as stopped, never
   started, never continued and never acknowledged; discard it and restore a run whose history agrees
-  with the anchors, or investigate. The whole report is in `logs/restore-check.log`. The result,
+  with the anchors, or investigate. Once the check passes, whatever its result, each gap an earlier
+  restore acknowledged is acknowledged again the same way when the database holds its
+  acknowledgement and this host has no marker of it (#240): a backup carries the database and never
+  the audit directory, so after a restore onto another host or as another instance Doctor would
+  count it for nothing. On the host that made them, nothing is acknowledged again. One that cannot
+  be checked against its anchor stops the restore, nothing started. Only a gap acknowledged as
+  `restored-from-backup` alone is made again: one an operator acknowledged as `investigated` or
+  `other` is named and left to an operator, and Doctor keeps the restore isolated until they
+  acknowledge it in the new instance's audit service. The whole report is in
+  `logs/restore-check.log`. The result,
   in `restore-check`, is bound to the inventory it was made against (`evidence=`): a restore
   continued later relies on it only while the inventory and every copy's bytes are unchanged. If they
   changed, the restore stops, nothing started, and is never checked again over other evidence:
@@ -1516,6 +1525,58 @@ that, after a compromise.
 it has it, it cannot verify the installation. The run lists each: your proxy (`PROXY=existing` reads
 the copy in the routes directory, and `PROXY=other` the routing endpoint's; reload it), and each proxy
 on another machine, which also needs pairing again.
+
+#### Recovering from a compromise
+
+When the host, or a credential on it, is suspected or known to be exposed from a time *T*, the
+installation is restored on a clean host from a backup made before *T*, and everything the attacker
+could have read or held is replaced (ADR 0102 §15, compromise recovery). A takeover restore with
+`--compromised-from` does the restore's part:
+
+```sh
+sudo deploy/ekklesia-install restore --mode takeover --compromised-from 2026-12-01T09:30Z --answers restore.env
+```
+
+Before you run it:
+
+1. **Cut the old host off for good.** Block its switch port or address; it is never reconnected.
+   Revoke its certificate for the installation's name, and move the name, a tunnel connector or any
+   ingress away from it. Keep its disks as evidence if you want them.
+2. **On the storage server:** change the share account's password, end every connection the old host
+   holds, and expose the newest snapshot from **before *T*** read-only, or roll the share back to it.
+   Point `RESTORE_SHARE` at it (or, if the snapshot can't be read, at a share holding the offsite
+   copy's version from before *T*), with `RESTORE_SHARE_CREDENTIALS` holding the new password.
+
+What it does, beyond a takeover's steps:
+
+- **"Before *T*" comes from the storage server.** A backup's own times are set by the host that made
+  it, which held the keys to add backups, so they cannot show what existed before *T*. The restore asks
+  you to confirm that the share is that snapshot and that the old host is cut off, by typing the
+  instance's name. It also stops before anything is made if the share holds any run, or any anchors
+  copy, recorded at or after *T*: that share is not the snapshot from before *T*, or *T* is wrong.
+  `--compromised-from` takes an ISO 8601 time with its zone, never one in the future, and continues
+  only from the same *T*.
+- **The signing key is replaced, never restored.** The keys repository is not read and K is not asked
+  for: K may have been typed on the old host. Instead you type the old key's
+  `ekklesia-audit-key-v1` line (or its fingerprint), which names the key to distrust. A new key is
+  made as `create-audit-key.sh` makes one, and its line is shown: keep it off the server, with the old
+  one.
+- **The old key is recorded as suspect from *T*,** after the history is checked against every anchors
+  copy, in the audit service (`audit-suspect-key.js`, ADR 0080 A8): every anchors copy read from the
+  snapshot is the evidence. A checkpoint the old key signed counts only where one of those copies holds
+  it, never by its own time; Doctor and `audit:verify` apply the marker
+  ([what it changes](../docs/development/security-audit.md#a-signing-key-suspected-exposed)).
+- **Every session ends, and every password is replaced** with one nobody knows, before anything
+  starts (`account-recovery.js --end-every-session`, then `--invalidate-passwords`, as the owner
+  role). Accounts and their sign-in methods stay: each person sets a new password through password
+  reset. The backup from before *T* held every password's hash too, so none of them is kept.
+- **The storage-encryption attestations** come back voided as a recovery's (`void-recovery`).
+
+It ends verified and isolated, and `status` shows it as a compromise recovery. **Taking it over is the
+next slice:** it replaces every credential the backup held (`rotate`), has the owner set a new password
+at the terminal, and makes new backup repositories under a new `BACKUP_COMPUTER`. Until then `install`
+refuses the instance and it stays isolated. The old repositories stay on the share, untouched, treated
+as readable by the attacker.
 
 #### Internal certificates
 
@@ -3870,6 +3931,7 @@ reports direct mode for an API that trusts its proxy. The running API's own valu
 | Export the audit (records `audit.export`) | `docker compose run --rm -T migrate node core/dist/cli/audit-export.js --out - --operator "<name>" > audit.jsonl` |
 | Verify an export anywhere, with no database | `node core/dist/cli/audit-verify-export.js audit.jsonl --public-key signing-key.pub --anchors <kept files>` |
 | Acknowledge a restore gap (records `audit.gap.acknowledge` and marks it in the audit directory; erases nothing; `restored-from-backup` only for an expected truncation) | `docker compose run --rm --no-deps audit node core/dist/cli/audit-acknowledge-gap.js --record <id> --reason restored-from-backup --operator "<name>"` |
+| Acknowledge again on this host every restore gap the database holds acknowledged with no marker here, as after a restore onto another host (each checked against its anchor among the files given; [#240](../docs/development/security-audit.md#restores)) | `docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-from-backup --operator "<name>" --anchors /kept/…` |
 | Mark a replaced signing key suspect after a compromise (records `audit.signing-key.suspect` and writes the marker in the audit directory; [what it changes](../docs/development/security-audit.md#a-signing-key-suspected-exposed)) | `docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-suspect-key.js --key <fingerprint> --from <time> --evidence /kept/… --operator "<name>"` |
 
 Every command reads installed modules from the same `EKKLESIA_MODULES_DIR` the API does. The plan,
