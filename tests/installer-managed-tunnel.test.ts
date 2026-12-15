@@ -465,10 +465,11 @@ describe("runs without the administrative token (ADR 0109 §6): no remote call, 
 });
 
 describe("a closed managed tunnel's runs (ADR 0109 §6's table): exit 4, naming tunnel-remove", () => {
-  const finish = (closed: string, tunnel: string) =>
+  const finish = (closed: string, tunnel: string, prepare = "") =>
     withInstaller(
       [
         setup,
+        prepare,
         `answers[TUNNEL]=${tunnel}; tunnel_closed=${closed}`,
         'mkdir -p "$etc_directory/tunnel/cloudflare"; echo "{}" >"$(cloudflare_ledger)"',
         "tunnel_journal_valid() { :; }; journal_get() { echo closing; }",
@@ -480,13 +481,73 @@ describe("a closed managed tunnel's runs (ADR 0109 §6's table): exit 4, naming 
     );
 
   it("exits 4 when its removal was begun or its fence was present, naming tunnel-remove", async () => {
-    const result = await finish("closed", "managed");
+    // Its removal begun: the routes closed at Cloudflare, one record still there.
+    const result = await finish(
+      "closed",
+      "managed",
+      "cloudflare_status() { printf '%s\\n' 'tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned' 'ingress: closed' 'record ekklesia.example.org: published' 'record storage.example.org: not published' 'published: 1 of 2 host names'; }",
+    );
     expect(result.code).toBe(4);
     expect(result.output).toContain(
-      "Finish its removal at Cloudflare with\nekklesia-install tunnel-remove and the administrative token",
+      "Finish its removal at\nCloudflare with ekklesia-install tunnel-remove and the administrative token",
     );
+    // What is still at Cloudflare comes from the ledger: nothing reaches the installation, but the
+    // record is not said to be gone.
+    expect(result.output).toContain(
+      "At Cloudflare, as the tunnel's ledger records (not re-read there):\n  tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned\n  ingress: closed\n  record ekklesia.example.org: published\n",
+    );
+    expect(result.output).not.toContain("nothing is published");
     expect(result.output).toContain("Cloudflare was not changed by this run.");
     expect(result.output).not.toContain("finished");
+
+    const unreadable = await finish(
+      "closed",
+      "managed",
+      "cloudflare_status() { echo 'stopped (ledger): the ledger is not JSON'; return 1; }",
+    );
+    expect(unreadable.code).toBe(4);
+    expect(unreadable.output).toMatch(
+      /What is at Cloudflare is unknown: the tunnel's ledger \(\S+\/tunnel\/cloudflare\/ledger\) could not be read\n\(stopped \(ledger\): the ledger is not JSON\)\.\n/u,
+    );
+  });
+
+  it("says in status what a closed managed tunnel left at Cloudflare, from the ledger", async () => {
+    const status = (lines: string[], exposure = "closing") =>
+      withInstaller(
+        [
+          setup,
+          'mkdir -p "$etc_directory/tunnel"; : >"$etc_directory/tunnel/journal"',
+          "tunnel_journal_valid() { :; }; fence_present() { :; }",
+          `journal_get() { case "$1" in kind) echo managed ;; generation) echo 1 ;; exposure) echo ${exposure} ;; esac; }`,
+          `cloudflare_status() { printf '%s\\n' ${lines.map((l) => JSON.stringify(l)).join(" ")}; }`,
+          "tunnel_status_words; echo",
+        ].join("\n"),
+      );
+    const closed =
+      "managed, generation 1: closed (closing); ekklesia-install tunnel-provision reopens it; ";
+    const left = await status([
+      "tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned",
+      "ingress: closed",
+      "record ekklesia.example.org: published",
+      "record storage.example.org: not published",
+      "published: 1 of 2 host names",
+    ]);
+    expect(left.output).toBe(
+      `${closed}still at Cloudflare, as the tunnel's ledger records (1 of 2 host names published, ingress: closed; not re-read there): ekklesia-install tunnel-remove, with the administrative token, takes it down\n`,
+    );
+    const removed = await status(
+      [
+        "tunnel 3f1c2a1b-0000-4000-8000-000000000001: removed",
+        "ingress: closed",
+        "record ekklesia.example.org: not published",
+        "record storage.example.org: not published",
+        "published: 0 of 2 host names",
+      ],
+      "removed",
+    );
+    expect(removed.output).toBe(
+      "managed, generation 1: closed (removed); ekklesia-install tunnel-provision reopens it; removed at Cloudflare, as the tunnel's ledger records (not re-read there)\n",
+    );
   });
 
   it("exits 0 once removed, and for an existing tunnel as ADR 0113 §6 says", async () => {

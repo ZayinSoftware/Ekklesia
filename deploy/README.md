@@ -3795,7 +3795,9 @@ the steps a run finished: nothing published yet, only partly published (the ledg
 names still to publish, which a run with the token finishes), or unknown, when the ledger cannot be read.
 A published tunnel's run without the token ends by saying that the state at Cloudflare was not re-read.
 `ekklesia-install status` reads the same ledger, with no token and no remote call: published, nothing
-published, PARTLY published with the host names still to publish, or UNKNOWN.
+published, PARTLY published with the host names still to publish, or UNKNOWN. For a tunnel closed here
+(its removal begun, or its fence present), status and the run's report say what the ledger records still
+at Cloudflare, which `tunnel-remove` with the token takes down, or that it was removed there.
 
 **Runs without the token** make no remote call:
 
