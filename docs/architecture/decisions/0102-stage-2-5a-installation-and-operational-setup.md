@@ -86,6 +86,26 @@
     and a restored backup checked against the anchors repository (S7-2, PR #157, `6e3c2f5`,
     [run 664](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48980181902)). **Slice S7,
     anchors, is complete.**
+  - slice **S8**, restore (§15, and §13's path), each pull request merged through the merge queue
+    with its run on that very commit passing:
+    - **S8-1**, a restore planned from the share alone (PR #159, `93ee2b2`,
+      [run 670](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49013680185));
+    - **S8-2**, a backup run rebuilt as a new instance: its object storage (PR #161, `e3a4980`,
+      [run 680](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49027388835)) and restore steps
+      1 to 6 (PR #162, `4674e13`, [run 687](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49047361480));
+    - **S8-3**, a proof restore checked against every anchor and started isolated (PR #163, `ea86ad6`,
+      [run 692](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49060926040));
+    - **S8-4**, the signing key proved by its fingerprint (PR #164, `27c790d`,
+      [run 698](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49106314656)), a takeover
+      verified isolated (PR #165, `f868c02`, [run 710](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49125121437)),
+      and its backups continuing in its run's repositories (PR #167, `37b1849`,
+      [run 717](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49138941624));
+    - **S8-5**, the in-place restore of a restore point (PR #234, `6c739fd`,
+      [run 882](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49555129227));
+    - and #240, an earlier restore's acknowledgement made again on a new host (PR #242, `d3cdbf0`,
+      [run 846](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49450115413)).
+
+    **Slice S8, restore, is complete.** The restore onto a second machine is proven at S11.
   - slice **S12**, recovery procedures (§15, decision C2), each pull request merged through the merge
     queue with its run on that very commit passing:
     - **S12-1**, ending every session and invalidating every password (PR #171, `7023adc`,
@@ -124,13 +144,6 @@
     - not started: S3b's managed proxy with HTTP-01, DNS-01 and the site CA for browsers, and
       **S3c**, the tunnel provisioned through Cloudflare's API ([0109](0109-api-managed-cloudflare-tunnel.md);
       its gate, guard and lease came with part 2b).
-  - slice **S8**, restore (§15): planning from the share alone (S8-1, PR #159, `93ee2b2`); a run
-    rebuilt as a new instance (S8-2, PRs #161, `e3a4980`, and #162, `4674e13`); checked against every
-    anchor and started isolated (S8-3, PR #163, `ea86ad6`); the signing key proved by its fingerprint
-    (S8-4a, PR #164, `27c790d`); a takeover, and its backups continuing (S8-4b, PRs #165, `f868c02`,
-    and #167, `37b1849`); an earlier restore's acknowledgement made again on a new host (#240, PR
-    #242, `d3cdbf0`). Each merged through the merge queue with its run on that commit passing. The
-    in-place restore is not merged yet.
   - slice **S9**, upgrade and rollback (§5): Doctor names a database that is behind its release
     instead of reading it as tampering (S9-0, #44, the former host's #285: PR #160, `932ad1b`); the
     plan (S9-1, PRs #214, `be037e5`, and #215, `90b850a`); the upgrade from a quiesced restore point,

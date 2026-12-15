@@ -867,9 +867,9 @@ It re-runs safely, recovers from an interruption at any step, and refuses to dis
 The interactive prompts are verified in the attended exit proof (S11). **Next is S3, proxy and TLS**, whose brief goes to the maintainer for architectural review first. It treats three Cloudflare capabilities as independent: connecting an existing tunnel, an API-managed dedicated tunnel, and DNS-01 certificates without a tunnel.
 
 *Progress, 2026-12-15 (Core ADR 0102's status names each pull request):*
-- **Complete:** slices **S4** (church identity and branding), **S5** (mail in the Dashboard), **S10** (storage encryption), **S6** (backups), **S7** (off-host anchors) and **S12** (recovery procedures: fencing, rotation, and planned, disaster and compromise recovery). Their real-host runs belong to S11.
+- **Complete:** slices **S4** (church identity and branding), **S5** (mail in the Dashboard), **S10** (storage encryption), **S6** (backups), **S7** (off-host anchors), **S8** (restore) and **S12** (recovery procedures: fencing, rotation, and planned, disaster and compromise recovery). Their real-host runs belong to S11.
 - **S3, proxy and TLS, is in progress.** S3a, the networking foundation, is complete: no proxy, an existing proxy, another TLS-terminating proxy, an existing Cloudflare Tunnel, a proxy on another machine, host names of their own, same and split origins, and private mode. So is S3b's first part, the internal certificates' renewal. The managed Caddy proxy with HTTP-01, DNS-01 and a private certificate authority for browsers (Core ADR 0112), and **S3c**, a dedicated tunnel provisioned through Cloudflare's API (Core ADR 0109), are not started.
-- **S8, restore, and S9, upgrade and rollback, are in progress.** The in-place restore and rollback remain.
+- **S9, upgrade and rollback, is in progress.** Rollback remains.
 - **S11**, the attended exit proof on real machines, comes last.
 
 ### Domain and reverse-proxy choices [2.5a]
