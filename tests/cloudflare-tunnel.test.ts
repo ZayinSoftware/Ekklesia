@@ -780,9 +780,11 @@ describe("removal (ADR 0109 §8): unpublished, then the tunnels deleted, reporte
 
   it("closes the ingress, deletes each record, then the tunnel, and changes nothing when run again", async () => {
     const w = await published();
+    const name = nth((await generationOf(w)).tunnels).name;
     expect(inventory(await w.ledger())).toEqual([
       `account ${ACCOUNT}`,
       `zone ${ZONE}`,
+      `tunnel name ${name}`,
       expect.stringMatching(
         /^generation 1: tunnel [0-9a-f-]{36} ekklesia-.* \(primary, confirmed\)$/u,
       ),
@@ -810,6 +812,7 @@ describe("removal (ADR 0109 §8): unpublished, then the tunnels deleted, reporte
     expect(inventory(await w.ledger())).toEqual([
       `account ${ACCOUNT}`,
       `zone ${ZONE}`,
+      `tunnel name ${name}`,
       "nothing left at Cloudflare that the installation made",
     ]);
     // Again: nothing to delete or write, and still complete.
@@ -916,6 +919,41 @@ describe("removal (ADR 0109 §8): unpublished, then the tunnels deleted, reporte
     await phase(w, "remove");
     expect(w.fake.tunnel(late.id).deleted_at).not.toBeNull();
     expect(w.lines.at(-1)).toMatch(/^removal: complete/u);
+  });
+
+  it("makes a new generation only once every earlier one is taken down, and names its tunnel then", async () => {
+    const w = await published();
+    const first = nth((await generationOf(w)).tunnels).name;
+    const provision = async () => {
+      Object.assign(w.options, {
+        phase: "provision",
+        generation: 2,
+        staging: path.dirname(w.options.ledger),
+      });
+      await w.run();
+    };
+    // Earlier tunnel and records still there: nothing is made, and the ledger keeps one generation.
+    const before = posts(w);
+    const error = await stopped(provision());
+    expect(error.kind).toBe("earlier");
+    expect(error.message).toContain("3 resource(s)");
+    expect(posts(w)).toBe(before);
+    expect((await w.ledger()).generations).toHaveLength(1);
+    // Taken down, the second generation gets its own primary; the first stays recorded, removed.
+    await phase(w, "unpublish");
+    await phase(w, "remove");
+    await provision();
+    const ledger = await w.ledger();
+    expect(ledger.generations.map((g) => g.generation)).toEqual([1, 2]);
+    const second = nth(nth(ledger.generations, 1).tunnels);
+    expect(second.name).not.toBe(first);
+    expect(second.state).toBe("confirmed");
+    expect(inventory(ledger)).toEqual([
+      `account ${ACCOUNT}`,
+      `zone ${ZONE}`,
+      `tunnel name ${second.name}`,
+      `generation 2: tunnel ${second.id} ${second.name} (primary, confirmed)`,
+    ]);
   });
 
   it("parses the removal phases, which take no connector, staging or --new", () => {

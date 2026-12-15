@@ -9,7 +9,8 @@
 //   check       read only: the zone belongs to the account, and every host name is in the zone (§2).
 //   provision   check, then the generation's primary tunnel (§4, §7), its closed ingress, the catch-all
 //               rule alone (§6 step 3), and the connector's token, written to the staging directory
-//               (§3), for the installer to store.
+//               (§3), for the installer to store. A new generation only once every earlier one's
+//               tunnels and records are confirmed removed (§8, reprovisioning).
 //   publish     check, then the primary read back, the connections endpoint showing exactly the
 //               installation's connector (--connector, §9), the ingress opened, one rule per host name
 //               then the catch-all (§6 publish step 3), and one proxied CNAME per host name, each after
@@ -25,8 +26,9 @@
 //               deleted by id, and every unresolved attempt looked up again. Done only when the ledger
 //               holds nothing that is not confirmed removed.
 //   inventory   the ledger alone, with no token and no remote call: everything made and not removed,
-//               and every unresolved attempt, by id and name: what tunnel-remove lists before its
-//               confirmation, and what discard's cleanup record holds (§8).
+//               and every unresolved attempt, by id and name, with the latest primary's name, which
+//               tunnel-remove, tunnel-provision and discard take as their confirmation: what they list
+//               before it, and what discard's cleanup record holds (§8).
 //
 // It prints one line per fact, in fixed words, and never a token, a response body or a header value.
 // Exit 0 when the phase is done, 1 when it stopped (a refusal, drift, an ambiguous or unresolved
@@ -163,6 +165,20 @@ function currentGeneration(ledger, number) {
   if (latest && latest.generation === number) return { generation: latest, added: false };
   if (latest && latest.generation > number) {
     throw new Stop("the ledger records a later generation than the journal.", "ledger");
+  }
+  // A new generation is made only once every earlier one is taken down (ADR 0109 §8, reprovisioning;
+  // Joey's C2-1): a tunnel or record made and not confirmed removed stops it. Unresolved attempts stay,
+  // and every removal looks them up again.
+  const left = ledger.generations.flatMap((earlier) =>
+    [...earlier.tunnels, ...earlier.records].filter(
+      (attempt) => attempt.state === "created" || attempt.state === "confirmed",
+    ),
+  );
+  if (left.length > 0) {
+    throw new Stop(
+      `an earlier generation still has ${left.length} resource(s) at Cloudflare that are not confirmed removed: a new generation is made only once they are (tunnel-provision takes them down first).`,
+      "earlier",
+    );
   }
   const generation = emptyGeneration(number);
   ledger.generations.push(generation);
@@ -1133,6 +1149,12 @@ function removalVerdict(say, ledger) {
 export function inventory(ledger) {
   if (ledger === null) return ["nothing recorded at Cloudflare"];
   const lines = [`account ${ledger.account}`, `zone ${ledger.zone}`];
+  // The name the commands that delete at Cloudflare take as their confirmation: the latest primary's.
+  const latest = ledger.generations
+    .map(primaryOf)
+    .filter((primary) => primary !== null)
+    .at(-1);
+  if (latest !== undefined) lines.push(`tunnel name ${latest.name}`);
   for (const generation of ledger.generations) {
     const primary = primaryOf(generation);
     for (const attempt of generation.tunnels) {
@@ -1159,7 +1181,9 @@ export function inventory(ledger) {
       }
     }
   }
-  if (lines.length === 2) lines.push("nothing left at Cloudflare that the installation made");
+  if (!lines.some((line) => line.startsWith("generation "))) {
+    lines.push("nothing left at Cloudflare that the installation made");
+  }
   return lines;
 }
 
