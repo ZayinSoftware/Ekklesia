@@ -5,6 +5,27 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Restoring an installation that was restored before, onto another host (#240)
+
+**For operators:** a restore of a backup taken by an installation that was itself restored before
+could not finish when it ran on another host or as another instance: its Doctor step failed with
+"audit.restore.detected … is acknowledged in the database only", and the restore stayed isolated.
+That covered a proof restore after a takeover, moving to a new host a second time, and a
+compromise recovery after a takeover. A backup carries the database but not the audit directory,
+where the earlier restore had also marked its acknowledgement, so the new host had no mark of it.
+
+The restore now makes each such acknowledgement again on its own host, in the audit service, right
+after its check against the anchors. Each is checked against its anchor among the same copies, as
+the restore's own are, and one that cannot be checked stops the restore before anything starts.
+Only an acknowledgement made as `restored-from-backup` is made again: a gap someone acknowledged as
+`investigated` or `other` is named in the restore's output and left for you to acknowledge in the
+new instance's audit service, and the restore stays isolated until you do. An in-place restore on
+the same host keeps its marks and makes none again. The same step is available
+by hand: `audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-from-backup --operator
+"<name>" --anchors <files>`, in the audit service.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Replacing an installation's credentials (ADR 0102 §15, slice S12-4)
 
 **For operators:** `ekklesia-install rotate --instance <name>` is new. It replaces, together and on the

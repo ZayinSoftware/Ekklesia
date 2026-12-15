@@ -22,7 +22,7 @@ import {
  * the check beside the anchors copies; leaving isolation by an install run, recorded `returning` before
  * it starts and `restored` only once it ends; `--put-back` until then, from wherever an earlier run of
  * it stopped, and never after; `--remove-replaced` only once restored. The real cluster, volumes, share,
- * anchors and audit worker are in scripts/test-backup-share-host.sh, section 18.
+ * anchors and audit worker are in scripts/test-backup-share-host.sh, section 17.
  */
 
 afterAll(removeScratch);

@@ -2,7 +2,7 @@
 # Proves the installer's backup destination (ADR 0102 §11, ADR 0103 §1 and §4; slice S6a) on a real
 # kernel, with real systemd and mount.cifs, against two disposable SMB 3 servers in containers: one
 # that requires encryption, and one that offers none. CI runs it as root on a disposable runner
-# (`storage-encryption`): it writes systemd units and mounts shares while it runs, so never run it on
+# (`storage-part`, in two parts): it writes systemd units and mounts shares while it runs, so never run it on
 # a host anyone uses.
 #
 #   sudo bash scripts/test-backup-share-host.sh
@@ -110,7 +110,7 @@
 #      object storage's old keys are refused, the new ones accepted, the unattended keys unchanged; no
 #      new password reaches the output or the server's log; and C's next backup, made with every new
 #      credential, is a whole run, its anchors go on, and status shows the rotation.
-#  18. an in-place restore (ADR 0102 §15, slice S8-5) of the new host's live installation onto itself,
+#  17. an in-place restore (ADR 0102 §15, slice S8-5) of the new host's live installation onto itself,
 #      from its newest complete run, by the real `restore --mode in-place` with R, R′ and the instance's
 #      name typed: every service stopped, its database, objects and module storage set aside and kept,
 #      the run restored isolated and checked against every anchors copy and the host's own checkpoint
@@ -120,12 +120,33 @@
 #      stopped by a fault once it has set the data aside, refuses backups until `--put-back` puts every
 #      part back: the row is there again, nothing is left aside, and backups go on.
 #
+# The suite has two parts, which CI runs as parallel jobs (`storage-part`), each on its own runner: as
+# one job it neared its time limit (#245). `proof` runs sections 1 to 14. `takeover` runs sections 1 to
+# 12 again, which make the installation, its backups and anchors that a takeover starts from, then 15
+# on. Sections 13 and 14 leave nothing that 15 on use: the runs 13 adds are never complete, 14
+# discards its instance, and the backup service 13 stops is stopped by 15's fence in any case.
+# EKKLESIA_BACKUP_SHARE_PART names one; unset, or `all`, runs every section in one run, in order:
+#
+#   sudo EKKLESIA_BACKUP_SHARE_PART=takeover bash scripts/test-backup-share-host.sh
+#
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
 # the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
 # mount.cifs (cifs-utils), jq, and a kernel with the cifs file system.
 
 set -Eeuo pipefail
 export LC_ALL=C
+
+part="${EKKLESIA_BACKUP_SHARE_PART:-all}"
+case "$part" in
+all | proof | takeover) ;;
+*)
+  echo "test-backup-share-host: EKKLESIA_BACKUP_SHARE_PART must be all, proof or takeover." >&2
+  exit 2
+  ;;
+esac
+# runs_part <part>: whether this run proves that part. Its blocks below are deliberately not indented,
+# so the sections inside them keep their lines. What is in no block runs in every part.
+runs_part() { [[ "$part" == all || "$part" == "$1" ]]; }
 
 repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 installer="$repository_root/deploy/ekklesia-install"
@@ -1139,6 +1160,8 @@ fi
 [[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the check left its anchors copies behind."
 pass "the weekly check verifies the quiesced run by the anchors, and, once something is checkpointed after it, finds the expected truncation and names its range"
 
+if runs_part proof; then
+
 # 13. A restore's plan (ADR 0102 §15; slice S8-1). Two runs newer than the quiesced one are added
 # through the service, neither complete: one with a database part alone, and one with all three parts
 # whose manifest names a files snapshot that is not its own. Then the backup service is stopped: the
@@ -1463,6 +1486,8 @@ output="$(bash "$installer" discard --answers "$work/restore.answers" --confirm 
   fail "discarding the proof restore touched A."
 pass "a proof restore is never restored again or installed; discard removes it, its data and Accounts, and leaves A untouched"
 
+fi # proof
+
 # Removing the service and the mount leaves the repositories on the share. A's are section 15's fence's.
 installer other //127.0.0.1/backups 'remove_backup_service && remove_backup_mount "$(recorded_backup unit)"' >/dev/null 2>&1 ||
   fail "instance other's backup service or mount could not be removed."
@@ -1471,6 +1496,8 @@ installer other //127.0.0.1/backups 'remove_backup_service && remove_backup_moun
 docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server/ekklesia/config ||
   fail "removing the service changed the share's repositories."
 pass "removing the backup service and the mount leaves the repositories on the share"
+
+if runs_part takeover; then
 
 # 15. A takeover (ADR 0102 §15; slices S8-4b, S8-4b2 and S12-3), as disaster recovery. The old host (A)
 # is fenced by the real command: every container of its own and of its backup service stopped, never
@@ -1812,7 +1839,7 @@ output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)
 [[ "$output" == *"Credentials:   last replaced at "* ]] || fail "status does not show the rotation: ${output}"
 pass "after the rotation, C's backup is a whole run made with every new credential, its anchors go on, and status shows when its credentials were replaced"
 
-# 18. An in-place restore (ADR 0102 §15; slice S8-5) of C, the live installation, onto itself, from its
+# 17. An in-place restore (ADR 0102 §15; slice S8-5) of C, the live installation, onto itself, from its
 # newest complete run, by the real `restore --mode in-place`: R and R′ typed, then the instance's name;
 # never K. Something is written after the run: a row in C's database, and an audit export, which the
 # audit worker checkpoints. Every service stops; C's database, objects and module storage are set aside
@@ -1973,3 +2000,4 @@ in_place_healthy || fail "C does not run every service, healthy, outside isolati
 output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup once put back failed: ${output}"
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup once put back did not complete: ${output}"
 pass "an in-place restore stopped after setting C's data aside refuses backups until --put-back puts every part back: the row written before it is there again, nothing is left aside, and C's backups go on"
+fi # takeover

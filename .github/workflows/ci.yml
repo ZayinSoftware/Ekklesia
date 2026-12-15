@@ -288,7 +288,7 @@ jobs:
         if: matrix.part != 'upgrade' && needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/test-installer.sh
 
-      # From Ubuntu's own archive alone, as `storage-encryption` installs it (#204).
+      # From Ubuntu's own archive alone, as `storage-part` installs it (#204).
       - name: Install the backup share's client (upgrade)
         if: matrix.part == 'upgrade' && needs.queue-reuse.outputs.reuse != 'true'
         run: |
@@ -785,13 +785,26 @@ jobs:
   # one that encrypts and one that does not, which it removes itself; then the backups made through
   # them, their anchors and checks, a restore's plan read from the share, a proof restore of one
   # into a second instance (slices S6 to S8-2b), which it removes too, and a takeover of it into a
-  # third (slice S8-4b2). Listed last. The backups alone made it 9 to 10 minutes long (#208), and the
-  # restores add more, so its limit is thirty: a slow runner takes half as long again.
-  storage-encryption:
+  # third (slice S8-4b2), with the recoveries that follow it. Listed last.
+  #
+  # As one job it took 19 to 25 minutes and grew with each recovery slice (#245), so the backup share's
+  # suite runs as two parts at once (tests/ci-storage-parts.test.ts): `proof`, with the
+  # storage-encryption check, runs its sections 1 to 14 (about 13 minutes); `takeover` runs sections 1
+  # to 12 again, which make what a takeover starts from, then the takeover and everything after it
+  # (about 20). No section is left out. The limit leaves room for a slow runner, which takes half as
+  # long again.
+  storage-part:
     needs: queue-reuse
     if: ${{ !cancelled() }}
+    name: storage-part (${{ matrix.part }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [proof, takeover]
+    env:
+      EKKLESIA_BACKUP_SHARE_PART: ${{ matrix.part }}
     steps:
       - name: Reuse the pull request run that passed on exactly these files
         if: needs.queue-reuse.outputs.reuse == 'true'
@@ -826,9 +839,25 @@ jobs:
           sudo apt-get "${apt_sources[@]}" install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs cifs-utils
 
       - name: Judge real encrypted, plain, layered and memory storage, swap, and Docker's storage
-        if: needs.queue-reuse.outputs.reuse != 'true'
+        if: matrix.part == 'proof' && needs.queue-reuse.outputs.reuse != 'true'
         run: sudo bash scripts/test-storage-encryption-host.sh
 
-      - name: Mount a real SMB 3 backup share only with encryption required, and read it back
+      - name: Mount a real SMB 3 backup share only with encryption required, and read it back (${{ matrix.part }})
         if: needs.queue-reuse.outputs.reuse != 'true'
-        run: sudo bash scripts/test-backup-share-host.sh
+        run: sudo --preserve-env=EKKLESIA_BACKUP_SHARE_PART bash scripts/test-backup-share-host.sh
+
+  # The storage suites' required check: it passes only when every part has. `always()`, not
+  # `!cancelled()`: a required check that is skipped counts as passing, so this job must run, and fail,
+  # whether a part failed, was cancelled, or never started.
+  storage-encryption:
+    needs: storage-part
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part of the storage suites passed
+        env:
+          PARTS: ${{ needs.storage-part.result }}
+        run: |
+          echo "storage-part: ${PARTS}"
+          [[ "$PARTS" == success ]]
