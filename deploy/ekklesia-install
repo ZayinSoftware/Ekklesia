@@ -14275,13 +14275,35 @@ restore_trust_whole() {
     [[ "$(stat -c '%u %a' -- "$(tls_directory)/object-storage.key" 2>/dev/null)" == "1000 600" ]]
 }
 
+# public_key_identity <file>: the SHA-256 of the public key of the certificate, or of the private key,
+# in <file>, in hex. Fails, printing nothing, when the file is missing or cannot be read as either.
+public_key_identity() {
+  local public digest
+  [[ -f "$1" ]] || return 1
+  public="$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null)" ||
+    public="$(openssl pkey -pubout -in "$1" 2>/dev/null)" || return 1
+  digest="$(set -o pipefail; openssl pkey -pubin -outform DER 2>/dev/null <<<"$public" | openssl dgst -sha256 -r 2>/dev/null)" ||
+    return 1
+  digest="${digest%% *}"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$digest"
+}
+
 # restore_new_trust: a compromise recovery's own CA and server certificates (act_restore_configuration),
-# whole as restore_trust_whole requires the run's, and neither the run's CA nor its key.
+# whole as restore_trust_whole requires the run's, and shown to be another CA than the run's: the new CA's
+# public key is neither the run's CA certificate's nor, where the run kept one, its key's. Each is read;
+# one that cannot be read shows nothing, so it fails as the run's own CA does.
 restore_new_trust() {
-  local run_tls
+  local run_tls new old
   run_tls="$(restore_staged_etc)/tls"
   restore_trust_whole || return 1
-  ! cmp -s -- "$run_tls/ca.crt" "$(tls_directory)/ca.crt" && ! cmp -s -- "$run_tls/ca.key" "$(tls_directory)/ca.key"
+  new="$(public_key_identity "$(tls_directory)/ca.crt")" || return 1
+  old="$(public_key_identity "$run_tls/ca.crt")" || return 1
+  [[ "$new" != "$old" ]] || return 1
+  if [[ -e "$run_tls/ca.key" || -L "$run_tls/ca.key" ]]; then
+    old="$(public_key_identity "$run_tls/ca.key")" || return 1
+    [[ "$new" != "$old" ]] || return 1
+  fi
 }
 
 # --- Step: restore-configuration (§15 step 1) ---
@@ -14305,7 +14327,7 @@ act_restore_configuration() {
       }
     fi
     restore_new_trust ||
-      die "instance ${instance}'s new installation CA and server certificates are not whole, or are run ${restore_chosen[run]}'s own. A compromise recovery never restores the run's trust, and keeps the new one only once its credentials name it: discard this instance and restore again. Nothing more was restored."
+      die "instance ${instance}'s new installation CA and server certificates are not whole, are run ${restore_chosen[run]}'s own, or could not be told apart from the run's (its CA certificate, or its key, could not be read). A compromise recovery never restores the run's trust, and keeps the new one only once its credentials name it: discard this instance and restore again. Nothing more was restored."
   else
     # Trust first (D6): the CA and the server certificates as the run had them, whole, or nothing.
     [[ -d "$etc/tls" && ! -L "$etc/tls" ]] || die "run ${restore_chosen[run]}'s configuration holds no TLS material; nothing was restored."
@@ -14386,7 +14408,7 @@ act_restore_configuration() {
 }
 
 verify_restore_configuration() {
-  local name file key
+  local name file key new old
   if [[ -n "$restore_compromised_from" ]]; then
     restore_new_trust || return 1
   else
@@ -14396,13 +14418,16 @@ verify_restore_configuration() {
   for name in "${ENV_FILES[@]}"; do
     [[ -f "$etc_directory/env/${name}.env" ]] || return 1
   done
-  # A compromise recovery holds none of the credentials the installer generated as the run had them.
+  # A compromise recovery holds none of the credentials the installer generated as the run had them:
+  # both values read, both present (every install holds each: verify_secrets), and different. A file
+  # that cannot be read, or a value missing on either side, shows nothing, so it fails.
   if [[ -n "$restore_compromised_from" ]]; then
     while read -r file key _; do
-      [[ -n "$(env_get "$etc_directory/env/${file}.env" "$key")" &&
-        "$(env_get "$etc_directory/env/${file}.env" "$key")" != "$(env_get "$(restore_staged_etc)/env/${file}.env" "$key")" ]] ||
-        return 1
+      new="$(env_get "$etc_directory/env/${file}.env" "$key" 2>/dev/null)" || return 1
+      old="$(env_get "$(restore_staged_etc)/env/${file}.env" "$key" 2>/dev/null)" || return 1
+      [[ -n "$new" && -n "$old" && "$new" != "$old" ]] || return 1
     done < <(printf '%s\n' "${GENERATED_CREDENTIALS[@]}")
+    new="" old=""
   fi
   cmp -s -- "$(restore_staged_etc)/composition" "$(composition_file)" &&
     cmp -s -- "$(restore_staged_etc)/modules" "$(modules_file)" || return 1
