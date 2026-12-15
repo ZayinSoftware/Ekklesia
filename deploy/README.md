@@ -1537,6 +1537,15 @@ What it does, beyond a takeover's steps:
   copy, recorded at or after *T*: that share is not the snapshot from before *T*, or *T* is wrong.
   `--compromised-from` takes an ISO 8601 time with its zone, never one in the future, and continues
   only from the same *T*.
+- **Every credential the installer generated is made new, never restored,** as `rotate` replaces
+  them: the identity secret (so a cookie the old host signed is refused), each database role's
+  password (provisioned on the new cluster), object storage's keys, and the backup's own credentials,
+  which a takeover makes new anyway. The rest of the env files comes back as the run had it: settings,
+  the mail relay's password and module secrets. The restore lists those at its end, with the tunnel's
+  and a DNS provider's tokens: change each where it is kept before the installation serves again.
+- **The installation CA and its server certificates are made new,** as an install makes them
+  (`init-tls.sh`), never the run's: the CA's key was on the old host. A proxy of your own that
+  verifies the installation (`PROXY=existing` or `other`) must trust the new `ca.crt` instead.
 - **The signing key is replaced, never restored.** The keys repository is not read and K is not asked
   for: K may have been typed on the old host. Instead you type the old key's
   `ekklesia-audit-key-v1` line (or its fingerprint), which names the key to distrust. A new key is
@@ -1554,9 +1563,9 @@ What it does, beyond a takeover's steps:
 - **The storage-encryption attestations** come back voided as a recovery's (`void-recovery`).
 
 It ends verified and isolated, and `status` shows it as a compromise recovery. **Taking it over is the
-next slice:** it replaces every credential the backup held (`rotate`), has the owner set a new password
-at the terminal, and makes new backup repositories under a new `BACKUP_COMPUTER`. Until then `install`
-refuses the instance and it stays isolated. The old repositories stay on the share, untouched, treated
+next slice:** it has the owner set a new password at the terminal, and makes new backup repositories
+under a new `BACKUP_COMPUTER`, with new recovery keys. Until then `install` refuses the instance and it
+stays isolated. The old repositories stay on the share, untouched, treated
 as readable by the attacker.
 
 #### Internal certificates
