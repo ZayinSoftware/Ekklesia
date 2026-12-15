@@ -5,6 +5,17 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Password-reset links are stored only as hashes (ADR 0121)
+
+**For operators. Migration `core:0027_password_reset_stored_hashed` is applied by `pnpm
+migrations:apply`**, as every migration is. From then on, a password-reset link is kept in the
+database only as a SHA-256 hash of its token, so neither the table nor a copy of it, such as a backup,
+holds a link that works. A link sent before the upgrade still works until it expires, within the hour.
+The migration changes no row: it lets the security audit's record of a reset request recognize the new
+stored form, and Doctor's audit integrity check expects that. Nothing to do.
+
+No API, permission, or module contract changes.
+
 ## Verifying a release no longer ends without a word, now and then (#238)
 
 **For operators:** the installer could, rarely, stop just after `Verifying release <version> from

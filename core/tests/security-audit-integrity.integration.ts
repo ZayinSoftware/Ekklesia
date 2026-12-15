@@ -103,7 +103,12 @@ const releasedSql = (async () =>
   // Migration 0021 replaces 0012's capture function for grants (task 17a), and 0023 replaces it
   // again for relationship grants (task 18c).
   (await readFile(path.join(coreMigrationsDirectory, "0021_grant_expiry_change.sql"), "utf8")) +
-  (await readFile(path.join(coreMigrationsDirectory, "0023_relationship_grants.sql"), "utf8")))();
+  (await readFile(path.join(coreMigrationsDirectory, "0023_relationship_grants.sql"), "utf8")) +
+  // Migration 0027 creates the reset-request capture again, for both stored forms (ADR 0121 §3).
+  (await readFile(
+    path.join(coreMigrationsDirectory, "0027_password_reset_stored_hashed.sql"),
+    "utf8",
+  )))();
 
 /**
  * `url` and `pool` are the runtime role, so every check reads as the API and Doctor do (ADR 0084).
@@ -361,10 +366,12 @@ const linkHashes = async (audit: Installation) =>
 /** The migration's own statement for a trigger, recreated and set ENABLE ALWAYS. */
 async function restoreTrigger(audit: Installation, name: string): Promise<void> {
   const trigger = EXPECTED_SECURITY_AUDIT_TRIGGERS.find((expected) => expected.name === name);
-  const statement = new RegExp(
-    `CREATE (?:CONSTRAINT )?TRIGGER "${name}" [\\s\\S]*?\\(\\);`,
-    "u",
-  ).exec(await releasedSql)?.[0];
+  // The release's newest definition: migration 0027 creates the reset-request capture again.
+  const statement = [
+    ...(await releasedSql).matchAll(
+      new RegExp(`CREATE (?:CONSTRAINT )?TRIGGER "${name}" [\\s\\S]*?\\(\\);`, "gu"),
+    ),
+  ].at(-1)?.[0];
   if (trigger === undefined || statement === undefined) {
     throw new HarnessError("No released statement for that trigger.");
   }
@@ -759,6 +766,17 @@ describe("a trigger changed but keeping its name and function", () => {
       "ekklesia_core_verification_audit_capture",
       `INSERT INTO ekklesia_core_verification (id, identifier, value, expires_at, created_at, updated_at)
        VALUES ('v-1', 'reset-password:token', '${VICTIM}', now() + interval '1 hour', now(), now())`,
+    ],
+    [
+      "condition: the reset-request capture put back as it was before reset links were stored hashed (ADR 0121 §3)",
+      `DROP TRIGGER ekklesia_core_verification_audit_capture ON ekklesia_core_verification;
+       CREATE CONSTRAINT TRIGGER ekklesia_core_verification_audit_capture AFTER INSERT ON ekklesia_core_verification
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.identifier LIKE 'reset-password:%')
+         EXECUTE FUNCTION ekklesia_core_security_audit_capture_verification();
+       ALTER TABLE ekklesia_core_verification ENABLE ALWAYS TRIGGER ekklesia_core_verification_audit_capture;`,
+      "ekklesia_core_verification_audit_capture",
+      `INSERT INTO ekklesia_core_verification (id, identifier, value, expires_at, created_at, updated_at)
+       VALUES ('v-1', 'reset-password-sha256:Zm9yLXRoZS1pbnRlZ3JpdHktdGVzdC1vbmx5', '${VICTIM}', now() + interval '1 hour', now(), now())`,
     ],
     [
       "arguments: the link refusal given an argument",

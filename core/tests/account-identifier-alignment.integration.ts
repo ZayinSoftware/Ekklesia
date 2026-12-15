@@ -45,6 +45,7 @@ import {
   createBootstrapIdentityCreator,
   createIdentityDrizzleDatabase,
 } from "../src/identity/index.js";
+import { NEWEST_CORE_MIGRATION_TAG } from "../src/migrations/core-source.js";
 import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
@@ -700,6 +701,15 @@ describe.each(
       acl: expect.not.stringMatching(/(^|[{,])=|runtime|sealer/u),
       prosecdef: false,
     });
+  });
+
+  it("then takes the rest of this release's migrations, as an upgrade does, since the checks below describe this release", async () => {
+    // What 0024 itself changed is measured above. The integrity check expects this release's
+    // definitions, and a later migration changes one of them: 0027's reset-request capture (ADR 0121).
+    const result = await migrate(url, undefined, true);
+    expect(result.applied.length).toBeGreaterThan(0);
+    expect(result.applied.every((m) => m.moduleId === "core")).toBe(true);
+    expect(result.applied.at(-1)?.identity).toBe(`core:${NEWEST_CORE_MIGRATION_TAG}`);
   });
 
   it("keeps every check passing: integrity, the event log, the database roles' privileges and owner rights, and the audit's verification", async () => {

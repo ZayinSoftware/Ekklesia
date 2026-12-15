@@ -98,11 +98,42 @@ describe("Better Auth owns every token", () => {
     }
   });
 
-  it("never hashes, stores, or compares a token itself", async () => {
+  it("never stores or compares a token itself, and hashes one only in the one function ADR 0121 allows", async () => {
+    const hashing: string[] = [];
     for (const file of await readTypeScriptFiles(path.join("core", "src", "identity"))) {
       const code = withoutComments(file.text);
-      expect(code, file.path).not.toContain("createHash");
+      if (code.includes("createHash")) {
+        hashing.push(path.relative(repositoryRoot, file.path));
+      }
       expect(code, file.path).not.toContain("timingSafeEqual");
+    }
+    // ADR 0121 §2: the form Better Auth stores a reset link in, handed to Better Auth through its
+    // own option. Better Auth still makes, expires, finds, consumes, and deletes every token.
+    expect(hashing).toEqual([path.join("core", "src", "identity", "reset-token.ts")]);
+    const resetToken = withoutComments(
+      await readFile(
+        path.join(repositoryRoot, "core", "src", "identity", "reset-token.ts"),
+        "utf8",
+      ),
+    );
+    expect(resetToken.split("createHash(").length - 1).toBe(1);
+  });
+
+  it("gives every Better Auth instance in Core the same verification options (ADR 0121 §1)", async () => {
+    const instances = (await readTypeScriptFiles(path.join("core", "src"))).filter((file) =>
+      withoutComments(file.text).includes("betterAuth("),
+    );
+    expect(instances.map((file) => path.relative(repositoryRoot, file.path)).sort()).toEqual(
+      [
+        path.join("core", "src", "identity", "bootstrap-identity.ts"),
+        path.join("core", "src", "identity", "owner-password-reset.ts"),
+        path.join("core", "src", "identity", "runtime.ts"),
+      ].sort(),
+    );
+    for (const file of instances) {
+      expect(withoutComments(file.text), file.path).toContain(
+        "verification: identityVerificationOptions()",
+      );
     }
   });
 

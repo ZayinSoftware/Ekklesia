@@ -279,7 +279,7 @@ describe("accounts created under Better Auth 1.6.23 keep working after the upgra
     ).toEqual([]);
   });
 
-  it("completes a password reset from a link issued by 1.6.23, and revokes that person's sessions", async () => {
+  it("completes a password reset from a link issued by 1.6.23, once, until it expires, and revokes that person's sessions", async () => {
     const artifacts = await legacy();
     const { origin, url } = await installation();
     const email = `legacy-${randomUUID()}@example.test`;
@@ -290,20 +290,44 @@ describe("accounts created under Better Auth 1.6.23 keep working after the upgra
     });
     await insertLegacySession(url, account.id, artifacts.sessionToken);
     const resetToken = randomBytes(12).toString("hex");
+    const expiredToken = randomBytes(12).toString("hex");
     // 1.6.23's own storage for a reset link: identifier `reset-password:<token>`, value = user id.
-    await query(
-      url,
-      `insert into ekklesia_core_verification (id, identifier, value, expires_at, created_at, updated_at)
-       values ($1, $2, $3, now() + interval '1 hour', now(), now())`,
-      [randomBytes(16).toString("hex"), `reset-password:${resetToken}`, account.id],
-    );
+    // The installed release stores a new one hashed (ADR 0121) and still finds one stored this way.
+    for (const [token, expires] of [
+      [resetToken, "now() + interval '1 hour'"],
+      [expiredToken, "now() - interval '1 minute'"],
+    ] as const) {
+      await query(
+        url,
+        `insert into ekklesia_core_verification (id, identifier, value, expires_at, created_at, updated_at)
+         values ($1, $2, $3, ${expires}, now(), now())`,
+        [randomBytes(16).toString("hex"), `reset-password:${token}`, account.id],
+      );
+    }
     const newPassword = "an entirely new passphrase after the upgrade";
+
+    const expired = await post(origin, "/api/auth/reset-password", {
+      newPassword,
+      token: expiredToken,
+    });
+    expect(expired.status).toBe(400);
+    expect(await expired.json()).toMatchObject({ code: "INVALID_TOKEN" });
 
     const reset = await post(origin, "/api/auth/reset-password", {
       newPassword,
       token: resetToken,
     });
     expect(reset.status).toBe(200);
+    const replay = await post(origin, "/api/auth/reset-password", {
+      newPassword: "and yet another passphrase after the upgrade",
+      token: resetToken,
+    });
+    expect(replay.status).toBe(400);
+    expect(
+      await query(url, "select 1 from ekklesia_core_verification where identifier = $1", [
+        `reset-password:${resetToken}`,
+      ]),
+    ).toEqual([]);
 
     expect(
       (

@@ -155,6 +155,7 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0024_account_identifier_alignment",
       "core:0025_installation_identity_branding",
       "core:0026_security_audit_mail_applied",
+      "core:0027_password_reset_stored_hashed",
     ]);
     await applyModuleMigrations({
       aggregate,

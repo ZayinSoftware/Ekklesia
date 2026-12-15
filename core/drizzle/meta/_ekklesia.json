@@ -163,6 +163,12 @@
       "destructive": {
         "mode": "none"
       }
+    },
+    {
+      "tag": "0027_password_reset_stored_hashed",
+      "destructive": {
+        "mode": "none"
+      }
     }
   ]
 }
