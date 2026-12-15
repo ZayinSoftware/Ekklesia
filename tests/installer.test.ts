@@ -409,15 +409,11 @@ describe("the account fence (deploy/scripts/account-fence.sh)", () => {
 });
 
 describe("the installer refuses before it needs root", () => {
-  it("says a later slice's command is not in this release", async () => {
-    // `fence` and `maintenance keys` are S12-3's (tests/installer-fence.test.ts,
-    // tests/installer-backup-keys.test.ts); `keys` alone is no command. `upgrade` is S9-1's and
-    // S9-2's, and `rollback` S9-3's (tests/installer-upgrade.test.ts), below.
-    for (const command of ["rotate"]) {
-      const result = await run([command]);
-      expect(result.code, command).toBe(64);
-      expect(result.output).toContain(`'${command}' is not in this release of the installer`);
-    }
+  it("takes `keys` alone as no command", async () => {
+    // Every command of ADR 0102's slices is in this release now: `fence` and `maintenance keys` are
+    // S12-3's (tests/installer-fence.test.ts, tests/installer-backup-keys.test.ts), `rotate` S12-4's
+    // (tests/installer-rotate.test.ts), `upgrade` S9-1's and S9-2's, and `rollback` S9-3's
+    // (tests/installer-upgrade.test.ts), below. `keys` alone is no command.
     const keys = await run(["keys"]);
     expect(keys.code).toBe(64);
     expect(keys.output).toContain(

@@ -15,7 +15,7 @@
 # scripts/lib/installer-test-host.sh.
 #
 # What it proves (ADR 0102 S1's acceptance, and the owner's S1b list):
-#   - refusals before anything is made: unknown or malformed answers, a command not in this release,
+#   - refusals before anything is made: unknown or malformed answers, a rollback with nothing to roll back,
 #     Compose older than 2.24 (with a stub CLI reporting each version), a checkout with uncommitted
 #     changes, and a directory, volume or backup service network the installer did not create (it
 #     never adopts one);
@@ -437,13 +437,11 @@ network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this inst
 network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
 pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed, private, unnamed, for another path or without its token file"
-installer rotate 64 rotate --answers "${stage}/answers/d.env"
-expect_output "rotate" "'rotate' is not in this release"
 installer upgrade 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
 expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]"
 installer rollback 1 rollback --answers "${stage}/answers/d.env"
 expect_output "rollback" "there is nothing to roll back"
-pass "a command from a later slice says it is not in this release, an upgrade's plan takes no confirmation, and a rollback needs an upgrade under way"
+pass "an upgrade's plan takes no confirmation, and a rollback needs an upgrade under way"
 
 for version in v2.23.3 2.23.3 1.29.2; do
   output="$(host stub-docker "compose-version=${version}" clock=unreadable -- install \
@@ -2332,6 +2330,38 @@ hrun jq -e '.composition.kind == "development"
 pass "the record is valid JSON: a development composition, every step done but the pending owner and the publish step that waits for it, one install in its history"
 host secrets-absent "${etc_root}/${a}" "${stage}/superuser-a" "${stage}/runs" "${stage}/answers" \
   "${state_root}/${a}" "${etc_root}/${a}/compose.env" "${etc_root}/${a}/resources.yaml"
+
+step "Rotation on instance A: every generated credential replaced together, the old ones refused (S12-4)"
+# rotate's answers file names the instance and its roots alone: it takes no install answer.
+printf 'INSTANCE=%s\nETC_ROOT=%s\nSTATE_ROOT=%s\n' "$a" "$etc_root" "$state_root" | put "${stage}/answers/a-rotate.env"
+hrun mkdir -m 700 "${stage}/a-before-rotation"
+hrun cp -a "${etc_root}/${a}/env" "${stage}/a-before-rotation/env"
+installer a-rotate-unconfirmed 1 rotate --answers "${stage}/answers/a-rotate.env"
+expect_output "no name typed" "needs the instance's name typed"
+installer a-rotate-install-answers 1 rotate --answers "${stage}/answers/a.env" --confirm "$a"
+expect_output "an install's answers" "rotate reads only BACKUP_SHARE_CREDENTIALS from an answers file"
+hrun diff -r "${stage}/a-before-rotation/env" "${etc_root}/${a}/env" >/dev/null || fail "a refused rotation changed A's env files."
+pass "rotate needs the instance's name typed, and takes no install answer; refused, it changes nothing"
+# Killed with the new roles' passwords provisioned and nothing restarted yet: the rotation is committed,
+# everything else refuses the instance, and the next rotate finishes it with the same set.
+fault=rotate:provisioned
+installer a-rotate-killed 137 rotate --answers "${stage}/answers/a-rotate.env" --confirm "$a"
+fault=""
+installer a-install-mid-rotation 1 install --answers "${stage}/answers/a.env"
+expect_output "an install during a rotation" "credentials are being replaced (since"
+installer a-rotate-finished 0 rotate --answers "${stage}/answers/a-rotate.env"
+expect_output "the rotation finished" "did not finish. Finishing it:"
+expect_output "the rotation finished" "Rotated: instance ${a}'s credentials are new, its services run with them, and Doctor passed."
+hrun test ! -e "${state_root}/${a}/rotate" -a ! -e "${etc_root}/${a}/rotate" || fail "the rotation left its journal or its staging."
+pass "a rotation killed after it provisioned the roles refuses an install, and the next rotate finishes it: Doctor passes"
+host rotated "${etc_root}/${a}" "$a" "${stage}/a-before-rotation/env"
+host superuser-password "${etc_root}/${a}" "$a"
+installer a-after-rotation 3 install --answers "${stage}/answers/a.env"
+pass "an install run after the rotation verifies every step with the new credentials, and generates none"
+host secrets-absent "${etc_root}/${a}" "${stage}/superuser-a" "${stage}/runs" "${stage}/answers" \
+  "${state_root}/${a}" "${etc_root}/${a}/compose.env" "${etc_root}/${a}/resources.yaml"
+host secrets-absent "${stage}/a-before-rotation" "${stage}/superuser-a" "${stage}/runs" "${stage}/answers" \
+  "${state_root}/${a}" "${etc_root}/${a}/compose.env" "${etc_root}/${a}/resources.yaml" "${etc_root}/${a}/env"
 
 answers_for "$b" "LIMIT_API_MEMORY=1G"$'\n' | sed 's/^HOSTNAME=.*/HOSTNAME=elsewhere.installer.test/' |
   put "${stage}/answers/b-renamed.env"

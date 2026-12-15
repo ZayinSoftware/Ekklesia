@@ -223,7 +223,7 @@ describe("restore in place: what holds the instance until it ends", () => {
     expect(outcome.output).toContain("is damaged; nothing was changed.");
   });
 
-  it("is refused itself where a fence or an upgrade under way holds the instance", async () => {
+  it("is refused itself where a fence, an upgrade or a rotation under way holds the instance", async () => {
     const installation = await Installation.create();
     await writeFile(path.join(installation.work, "state/fenced"), "at=2026-12-14T18:00:00Z\n");
     let outcome = await installation.run(
@@ -244,6 +244,12 @@ describe("restore in place: what holds the instance until it ends", () => {
     );
     expect(outcome.code).toBe(1);
     expect(outcome.output).toContain("instance main is being upgraded");
+    // A rotation under way: the credentials in place may be part old, part new.
+    await writeFile(path.join(installation.work, "state/rotate"), "started=2026-12-14T19:00:00Z\n");
+    outcome = await installation.run([SETUP, "in_place_target_check"].join("\n"));
+    expect(outcome.code).toBe(1);
+    expect(outcome.output).toContain("instance main's credentials are being replaced");
+    expect(await installation.read("calls")).toBeUndefined();
   });
 });
 
