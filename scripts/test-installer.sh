@@ -2955,14 +2955,15 @@ v_hosts="${v}.installer.test storage.${v}.installer.test"
 v_routing="ekklesia-${v}-routing-1"
 v_site_ca="${etc_root}/${v}/routing/site-ca"
 v_site="${etc_root}/${v}/routing/site"
+# Q keeps its address, and P its own: V is given a third (add_listen_address, in Q's section).
+v_ip=10.254.0.22
+add_listen_address "$v_ip"
 v_answers() { # v_answers <PRIVATE> [<CERTIFICATES>]
-  answers_for "$v" "PROXY=caddy"$'\n'"CERTIFICATES=${2:-private-ca}"$'\n'"LISTEN_ADDRESS=${managed_ip}"$'\n'"PRIVATE=$1"$'\n'
+  answers_for "$v" "PROXY=caddy"$'\n'"CERTIFICATES=${2:-private-ca}"$'\n'"LISTEN_ADDRESS=${v_ip}"$'\n'"PRIVATE=$1"$'\n'
 }
 v_answers yes | put "${stage}/answers/v.env"
 v_answers no | put "${stage}/answers/v-public.env"
 v_answers yes dns-01 | put "${stage}/answers/v-dns.env"
-# Q is done, and its listener holds ports 80 and 443 on the address V is given.
-docker stop --time 10 "$q_routing" >/dev/null || fail "Q's routing service could not be stopped."
 
 installer v-public 1 install --answers "${stage}/answers/v-public.env"
 expect_output "private-ca on a public path" "CERTIFICATES=private-ca is for private installations alone (PRIVATE=yes, ADR 0112 §3a)"
@@ -2970,7 +2971,7 @@ hrun test ! -e "${etc_root}/${v}" || fail "a refused private-ca install made a d
 pass "private-ca is refused on a public path, before anything is made"
 
 installer v-install 3 install --answers "${stage}/answers/v.env"
-expect_output "V" "ingress: the managed proxy, published on ${managed_ip} ports 80 and 443 alone, answering nothing until publish (private-ca)"
+expect_output "V" "ingress: the managed proxy, published on ${v_ip} ports 80 and 443 alone, answering nothing until publish (private-ca)"
 expect_output "V" "The site CA was made, for the installation's host names alone (ADR 0112 §3a)."
 expect_output "V" "site: in place. The sites are not published yet; the routing service serves it from publish on."
 expect_output "V" "Closed until the initial owner exists: nothing answers on port 80 or 443."
@@ -3004,9 +3005,9 @@ pass "V, its owner pending, exits 3; its site CA is its own, constrained critica
 
 # Before publish: nothing answers on either port, and the routing service alone publishes.
 for name in $v_hosts; do
-  code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${name}" "http://${managed_ip}/" || true)"
+  code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${name}" "http://${v_ip}/" || true)"
   [[ "$code" == 000 ]] || fail "before publish, port 80 answered ${name} with ${code}."
-  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${managed_ip}" "https://${name}/"; then
+  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${v_ip}" "https://${name}/"; then
     fail "before publish, something answered HTTPS for ${name} on 443."
   fi
 done
@@ -3044,18 +3045,18 @@ pass "site-ca export writes V's site CA's public certificate alone, readable, an
 v_password="$(openssl rand -hex 24)"
 installer_with_password v-publish 0 "$v_password" install --answers "${stage}/answers/v.env"
 expect_output "V published" "The site certificate, from the site CA, checked by name, chain, issuer and date:"
-expect_output "V published" "Through the listener, ${managed_ip}:443:"
+expect_output "V published" "Through the listener, ${v_ip}:443:"
 expect_output "V published" "Local readiness: verified through the listener, by the installation's host names."
-expect_output "V published" "The sites are open on ${managed_ip}, ports 80 and 443."
+expect_output "V published" "The sites are open on ${v_ip}, ports 80 and 443."
 v_served() { # v_served <host name>: `<status> <HTTP version>` of the API's readiness, verified against the export
   hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
-    --cacert "${stage}/v-site-ca.crt" --resolve "${1}:443:${managed_ip}" "https://${1}/api/v1/health/ready" || true
+    --cacert "${stage}/v-site-ca.crt" --resolve "${1}:443:${v_ip}" "https://${1}/api/v1/health/ready" || true
 }
 [[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") through the listener."
 for name in $v_hosts; do
-  redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${managed_ip}/" || true)"
+  redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${v_ip}/" || true)"
   [[ "$redirect" == "308 https://${name}/" ]] || fail "port 80 answered ${name} with ${redirect}, not a redirect to HTTPS."
-  if hrun curl -s --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${managed_ip}" "https://${name}/"; then
+  if hrun curl -s --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${v_ip}" "https://${name}/"; then
     fail "${name}'s certificate verified with the public roots alone."
   fi
 done
@@ -3075,7 +3076,7 @@ pass "a re-run of V verifies every step again and changes nothing; a run naming 
 host plant-leaf "$v_site_ca" "$v_site" site 0 -300 90 $v_hosts
 v_serial() {
   hrun sh -c 'openssl s_client -connect "$1:443" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -serial 2>/dev/null' \
-    serial "$managed_ip" "$1"
+    serial "$v_ip" "$1"
 }
 v_old_serial="$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")"
 installer v-renew 0 maintenance certificates --answers "${stage}/answers/v.env"
