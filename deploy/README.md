@@ -888,11 +888,14 @@ successful run carried forward. **A failed run never stops the installation.**
 the Compose files under `compose/`, the TLS material under `tls/` (the installation CA and the
 certificates: trust state is backed up), the proxy's and routing's files (`ingress.yaml`,
 `routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`,
-`storage-encryption.verifications` and the overlay; and from `<STATE_ROOT>/<instance>/`, the
-installation record and Dashboard mail's `mail/mail.json` when no change of it is under way (ADR 0107
-§6). **Never:** the audit signing key's directory (`audit-key/`, which has its own repository), the
-backup's own credentials (`backup/`), the tunnel's connector token (`env/tunnel.env`), and DNS-01
-tokens (`routing/dns/`). The run stops if any of those is in what it staged. So the data repository
+`storage-encryption.verifications` and the overlay; with a tunnel the installer made, its journal and
+Cloudflare ledger (`tunnel/journal`, `tunnel/cloudflare/ledger`: neither holds a credential, ADR 0123);
+and from `<STATE_ROOT>/<instance>/`, the installation record and Dashboard mail's `mail/mail.json`
+when no change of it is under way (ADR 0107 §6). **Never:** the audit signing key's directory
+(`audit-key/`, which has its own repository), the backup's own credentials (`backup/`), the tunnel's
+connector token (`env/tunnel.env`, `tunnel/connector/`), its clearance and fence (`tunnel/state/`), the
+exposure gate's configuration (`tunnel/gate/`) and the Cloudflare client's staging
+(`tunnel/cloudflare/staging/`), and DNS-01 tokens (`routing/dns/`). The run stops if any of those is in what it staged. So the data repository
 holds every other installation secret, which is why its recovery key R is kept off this host.
 
 **Plaintext on the way.** The objects and configuration pass through
@@ -1375,6 +1378,17 @@ differences, and then `install` takes it over.
   keys REST password. Write each down twice and type it back, as at enrollment; then destroy the old
   copies, which hold the same keys. Without a terminal, the install run changes nothing, isolation
   included (or set `BACKUP_SHARE=later` to set backups up later).
+- **A tunnel the installer made** (`TUNNEL=managed`) comes back closed. The restore puts back its
+  journal and Cloudflare ledger, with the fence, and records the account and zone they were made in:
+  never its connector's token or clearance (ADR 0123). The journal stays bound to the old host, so no
+  connector starts and nothing calls Cloudflare. Take it over with `PROXY=tunnel` and `TUNNEL=managed`
+  (the account and zone are the ledger's; others are refused before it leaves isolation): the run takes
+  over everything else, says the tunnel waits, and exits 4. Then stop the old host's installation if it
+  still runs, and bind the tunnel here with `tunnel-provision`, the administrative token and the
+  tunnel's name: it takes down at Cloudflare what the old host's generation made (its tunnel only once
+  Cloudflare lists no connector of it), then makes a new one here. An install run with the token then
+  publishes it ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). A proof restore never
+  puts the tunnel back.
 - **The old host's keys** stay in the repositories: `status` lists each as a key the record does not
   name. The share's new password is what keeps the old host out until you remove them, at a terminal,
   once the old host is fenced ([Removing an old host's keys](#removing-an-old-hosts-keys)).
@@ -3802,7 +3816,8 @@ the state at Cloudflare was not re-read.
 | Provisioned, the initial owner in place, not published or only partly | 4 at `publish`, naming the host names that remain: waiting for the administrative token |
 | Published | 0: the local parts checked, Cloudflare not re-read |
 | Closed (its fence present) | 0, as an existing tunnel's |
-| On a host that does not match its binding | 1 |
+| Taken over from a backup, still bound to the old host (below) | 4, naming `tunnel-provision`: every other step runs, and the takeover completes |
+| On a host that does not match its binding otherwise (a clone) | 1 |
 
 **Removing it: `tunnel-remove`.** It needs `CLOUDFLARE_API_TOKEN_FILE` in the answers, and the tunnel's
 name typed (or `--confirm <name>`) once it has listed, from the ledger, everything it deletes: the
@@ -3840,6 +3855,12 @@ closed until the next install run with the token publishes them. On a restored o
 `tunnel-provision` binds the tunnel here: stop the installation it came from first, since its tunnel is
 deleted only once Cloudflare lists no connector of it.
 
+**After a takeover.** A backup holds the journal and the ledger, never the connector's token, the
+clearance or the fence, and a takeover puts them back closed and still bound to the old host
+([Taking over](#taking-over), ADR 0123). Its install runs exit 4 until `tunnel-provision` binds the
+tunnel here, as above: the old generation is taken down at Cloudflare, so its DNS records no longer
+stand in the way of the new one's. Nothing needs deleting in the dashboard.
+
 **Discard** never changes anything at Cloudflare, and never forgets what is there. While the ledger
 records anything there not confirmed removed, or an attempt whose outcome is not known, discard is
 refused, listing it and naming `tunnel-remove`. To leave it there instead, give
@@ -3848,6 +3869,8 @@ anything, a cleanup record, `<ETC_ROOT>/.cloudflare-cleanup/<instance>-<installa
 600), holding the account and zone, every tunnel and record by id and name with its last known state,
 and the attempts to search for (by name, or by the record's comment). It holds no credential, survives
 the discard, and its path is printed. Delete what it lists in the dashboard when it is no longer needed.
+A copy restored or cloned onto this host, whose tunnel is still bound to the host it came from, is
+discarded without either: what its ledger lists is that installation's, which may still use it.
 
 ### Fixed addresses on `edge`
 
