@@ -250,6 +250,7 @@ sudo deploy/ekklesia-install confirm backup-storage --instance main --protection
   --state confirmed --by "A. Operator" --note "Two disks, mirrored"
 sudo deploy/ekklesia-install maintenance certificates --instance main   # the daily task
 sudo deploy/ekklesia-install ca-rotate --instance main   # attended; see Internal certificates
+sudo deploy/ekklesia-install rotate --instance main      # new credentials; see Replacing credentials
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
 sudo deploy/ekklesia-install tunnel-remove --instance main             # PROXY=tunnel: close it here
 sudo deploy/ekklesia-install tunnel-provision --answers provision.env  # PROXY=tunnel: a new token
@@ -1493,6 +1494,69 @@ backup share (`BACKUP_SHARE`) with the share account it already has, under its o
 - **`--remove-replaced`**, once it is restored and you are satisfied, removes what was kept aside, for
   good, after you type the instance's name. Until then nothing is put back: the installation has
   written to the restored data since. A later in-place restore waits until it is removed.
+
+#### Replacing credentials
+
+`rotate` replaces every credential the installer generated and keeps on this host, on the live
+installation, together (ADR 0102 §15). Use it when one may have been copied: someone who held this
+host's configuration and should no longer, a lost copy of it, or a host that was looked into. It asks
+you to type the instance's name (`--confirm <name>` in a script):
+
+```sh
+sudo deploy/ekklesia-install rotate --instance main
+sudo deploy/ekklesia-install rotate --answers rotate.env   # with the share account's new password
+```
+
+It replaces:
+
+- **the identity secret** (`EKKLESIA_IDENTITY_SECRET`): every sign-in cookie made with the old one is
+  refused, so **everyone signs in again**;
+- **the database roles' passwords** (runtime, sealer, backup and owner), provisioned again.
+  PostgreSQL starts again, which ends every session the old passwords opened;
+- **object storage's keys** and the backup's own storage identity, which object storage reads as it
+  starts again, keeping no other;
+- with backups, **the backup service's two REST passwords**, its server started again and each
+  repository opened with them; and, when you give it, **the share account's new password**: change it
+  on the share's server first, then put `BACKUP_SHARE_CREDENTIALS=<file>` (a file like the one the
+  install took) in an answers file of its own, which may also name `INSTANCE`, `ETC_ROOT` and
+  `STATE_ROOT` and nothing else. The share is mounted again with it. The same password as before is
+  refused.
+
+What else the env files hold stays as it is: settings, the mail relay's password, module secrets.
+
+- **It checks first, and changes nothing if anything is wrong:** the install finished (Doctor passed),
+  the instance is not fenced or being restored, its services are running and healthy, and its
+  credentials have the shape this installer writes.
+- **It stages the new set first,** in `<ETC_ROOT>/<instance>/rotate`, root's alone, and commits it in a
+  journal, `<STATE_ROOT>/<instance>/rotate`. Until then nothing in service has changed. From then on,
+  `install`, `configure`, `backup`, `maintenance`, `tunnel-provision`, `ca-rotate`, `proxy-client`
+  (all but `list`) and `upgrade` refuse the instance until the rotation ends. `fence` and `discard`
+  don't.
+- **Then, in order,** it stops api and audit, writes the new files, provisions the roles, starts
+  PostgreSQL and object storage again, then api and audit, starts the backup service again with its
+  new passwords (mounting the share again first when you gave its new password), and runs Doctor.
+  The services are down for a minute or two. It holds the anchors' lock, so no anchors copy runs
+  meanwhile.
+- **The share is mounted again only through this installation's own mount unit,** as it wrote it, and
+  only over its own share: that is checked before the new password is staged, and again before every
+  restart. The rotation ends only when both repositories open with the new passwords **and** are the
+  ones this installation made, by the identifiers it recorded: a share holding other repositories
+  stops it, committed, until the right share is mounted and it is run again.
+- **Interrupted, run it again.** It finishes the same set without asking again: every act repeats
+  safely. If the staged set is gone or changed, it stages a new one and applies that whole. If the
+  share refused its new password, run it again with the right file. `status` shows a rotation that
+  didn't finish, and when the credentials were last replaced.
+- **A backup made before the rotation** holds the old credentials in its copy of the configuration,
+  beside the database as it was then. A restore from it brings both back together; run `rotate` again
+  afterwards if the old ones may have been copied.
+
+It doesn't change what this host doesn't hold alone, and lists each at the end, with where to change
+it: the share account's password (unless you gave it), the mail relay's password (**Settings →
+Email**, or `EKKLESIA_SMTP_PASSWORD`), module secrets, the tunnel's token (in Cloudflare, then
+`tunnel-provision`), and a DNS provider's token. Nor the recovery keys R, R′ and K, or each
+repository's unattended key: every key of a restic repository opens its one master key, so a new key
+keeps out nothing that a copied old key opens with the repository's data. Only new repositories do
+that, after a compromise. Nor the internal certificate authorities: those come with a later slice.
 
 #### Internal certificates
 

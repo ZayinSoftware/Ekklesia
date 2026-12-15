@@ -104,6 +104,12 @@
 #      host's keys. The real `maintenance keys` on the new host, with R, R′ and the instance's name
 #      typed (S12-3b), removes them: they then open neither repository, R, R′ and the new host's own
 #      keys still do, status names none, and its backups and anchors go on.
+#  16. rotation (ADR 0102 §15, slice S12-4) on C: the share account's password changed on its server,
+#      the real `rotate`, given the new one, replaces every credential the installer generated; the
+#      share is mounted again with it; the old REST password, the backup's old storage identity and
+#      object storage's old keys are refused, the new ones accepted, the unattended keys unchanged; no
+#      new password reaches the output or the server's log; and C's next backup, made with every new
+#      credential, is a whole run, its anchors go on, and status shows the rotation.
 #  18. an in-place restore (ADR 0102 §15, slice S8-5) of the new host's live installation onto itself,
 #      from its newest complete run, by the real `restore --mode in-place` with R, R′ and the instance's
 #      name typed: every service stopped, its database, objects and module storage set aside and kept,
@@ -1708,6 +1714,103 @@ output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)
 output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
   fail "C's anchors tick failed after the old keys' removal: ${output}"
 pass "maintenance keys on C, with R, R′ and the instance's name, removes the old host's keys: they open nothing, and C's backups and anchors go on ($(($(date +%s) - keys_started)) s)"
+
+# 16. Rotation (ADR 0102 §15; slice S12-4) on C, the live installation with backups. The share account's
+# password is changed on the share's server, then the real `rotate`, given the new one, replaces every
+# credential the installer generated: the share is mounted again with the new password; the backup
+# service's old REST password, the backup's old storage identity and object storage's old keys are
+# refused, the new ones accepted; C's next backup, made with every new credential (the backup role's
+# password, the storage identity, the REST password, the share's), is a whole run, and its anchors go on.
+# on_taken <script>: the installer's own functions, on C's roots.
+on_taken() {
+  bash -c '
+    source "$1"; work="$2"; instance=taken; project=ekklesia-taken
+    install_id=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b
+    etc_root="$work/new-host/etc"; state_root="$work/new-host/state"
+    etc_directory="$etc_root/$instance"; state_directory="$state_root/$instance"; lock_file="$etc_root/.$instance.lock"
+    checkout="$3"; scripts_directory="$3/deploy/scripts"
+    exec {operator_input}</dev/null
+    eval "$4"' bash "$work/installer.sh" "$work" "$repository_root" "$1"
+}
+install -d -m 700 "$work/taken-before-rotation"
+cp -a "$taken_etc/env" "$taken_etc/backup/credentials" "$work/taken-before-rotation/"
+rotated_password="$(openssl rand -hex 24)"
+printf '%s\n%s\n' "$rotated_password" "$rotated_password" | docker exec -i "${servers[0]}" smbpasswd -s backup >/dev/null ||
+  fail "the share account's password could not be changed again."
+printf 'username=backup\npassword=%s\n' "$rotated_password" >"$work/share-rotated.credentials"
+chmod 600 "$work/share-rotated.credentials"
+printf 'INSTANCE=taken\nETC_ROOT=%s\nSTATE_ROOT=%s\nBACKUP_SHARE_CREDENTIALS=%s\n' "$taken_root/etc" "$taken_root/state" \
+  "$work/share-rotated.credentials" >"$work/taken-rotate.answers"
+rotate_started="$(date +%s)"
+# C's 15-minute tick may hold its lock for a moment: rotate then refuses at once, and is run again.
+for attempt in 1 2 3; do
+  rotate_output="$(bash "$installer" rotate --answers "$work/taken-rotate.answers" --confirm taken 2>&1)" && break
+  [[ "$rotate_output" == *"holds instance taken's lock"* && "$attempt" -lt 3 ]] || fail "rotate failed on C: ${rotate_output}"
+  sleep 5
+done
+for expected in "The backup share is mounted again, with the share account's new credentials." \
+  "The backup service started again with its new passwords; both repositories open with them, and are this installation's." \
+  "Rotated: instance taken's credentials are new, its services run with them, and Doctor passed."; do
+  [[ "$rotate_output" == *"$expected"* ]] || fail "rotate did not say: ${expected}: ${rotate_output}"
+done
+cmp -s "$work/share-rotated.credentials" "$taken_etc/backup/share.credentials" || fail "C's copy of the share's credentials is not the new one."
+[[ -n "$(findmnt -rn -t cifs -o TARGET | grep -Fx -- "$taken_root/state/.backup/taken" || true)" ]] ||
+  fail "C's share is not mounted after the rotation."
+for file in env/ekklesia.env env/audit.env env/backup.env env/migrations.env env/object-storage.env \
+  credentials/storage/credentials credentials/data/repository credentials/anchors/repository; do
+  case "$file" in
+  env/*) now="$taken_etc/$file" ;;
+  *) now="$taken_etc/backup/$file" ;;
+  esac
+  ! cmp -s "$work/taken-before-rotation/$file" "$now" || fail "rotate left ${file} as it was."
+done
+cmp -s "$work/taken-before-rotation/credentials/data/key" "$taken_etc/backup/credentials/data/key" ||
+  fail "rotate changed the data repository's unattended key, which a new one would not protect."
+# The data repository's old REST password is refused by the service; its new one reaches it.
+probe="$work/rotation-probe"
+install -d -m 700 "$probe"
+reach() {
+  on_taken "backup_compose --profile client run --rm --no-deps -T --volume \"$probe:/credentials:ro\" --entrypoint timeout restic 30 restic --no-cache cat config" 2>&1
+}
+cp "$work/taken-before-rotation/credentials/data/repository" "$probe/repository"
+cp "$taken_etc/backup/credentials/data/key" "$probe/key"
+output="$(reach)" && fail "the data repository's old REST password still reaches it."
+[[ "$output" == *401* ]] || fail "the old REST password was refused for another reason: ${output}"
+cp "$taken_etc/backup/credentials/data/repository" "$probe/repository"
+output="$(reach)" || fail "the data repository's new REST password was refused: ${output}"
+# Object storage refuses the backup's old storage identity and the API's old keys; the new identity reads.
+# export_with <credentials file>: the export, through C's object storage, with that key pair.
+export_with() {
+  local export="$work/rotation-export-$RANDOM"
+  install -d -m 700 -o 1000 -g 1000 "$export"
+  install -m 400 -o 1000 -g 1000 "$1" "$export.credentials"
+  docker run --rm --network ekklesia-taken_storage --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --env-file "$taken_etc/env/ekklesia.env" --env NODE_EXTRA_CA_CERTS=/run/ekklesia/tls/ca.crt \
+    --env EKKLESIA_BACKUP_STORAGE_CREDENTIALS_FILE=/run/ekklesia/backup/credentials \
+    --volume "$taken_etc/tls/ca.crt:/run/ekklesia/tls/ca.crt:ro" \
+    --volume "$export.credentials:/run/ekklesia/backup/credentials:ro" \
+    --volume "$export:/export" --entrypoint node "$taken_image" core/dist/cli/storage-export.js --to /export >/dev/null 2>&1
+}
+sed -n 's/^S3_ACCESS_KEY=//p; s/^S3_SECRET_KEY=//p' "$work/taken-before-rotation/env/ekklesia.env" >"$work/old-api-storage.credentials"
+export_with "$work/taken-before-rotation/credentials/storage/credentials" &&
+  fail "object storage still accepts the backup's old storage identity."
+export_with "$work/old-api-storage.credentials" && fail "object storage still accepts the API's old keys."
+export_with "$taken_etc/backup/credentials/storage/credentials" ||
+  fail "object storage refused the backup's new storage identity."
+logs="$(docker logs "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-taken_backup --filter label=com.docker.compose.service=rest-server)" 2>&1)"
+for value in "$rotated_password" "$(sed -n 's#^rest:https://[^:]*:\([0-9a-f]*\)@.*#\1#p' "$taken_etc/backup/credentials/data/repository")"; do
+  [[ ${#value} -ge 32 && "$rotate_output" != *"$value"* && "$logs" != *"$value"* ]] ||
+    fail "a new password reached rotate's output or the backup server's log."
+done
+pass "rotate on C, given the share's new password, replaces every generated credential: the share mounted again with it; the old REST password, storage identity and keys refused, the new accepted ($(($(date +%s) - rotate_started)) s)"
+
+output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup failed after the rotation: ${output}"
+[[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup did not complete after the rotation: ${output}"
+output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
+  fail "C's anchors tick failed after the rotation: ${output}"
+output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
+[[ "$output" == *"Credentials:   last replaced at "* ]] || fail "status does not show the rotation: ${output}"
+pass "after the rotation, C's backup is a whole run made with every new credential, its anchors go on, and status shows when its credentials were replaced"
 
 # 18. An in-place restore (ADR 0102 §15; slice S8-5) of C, the live installation, onto itself, from its
 # newest complete run, by the real `restore --mode in-place`: R and R′ typed, then the instance's name;

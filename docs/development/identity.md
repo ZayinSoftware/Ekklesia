@@ -779,7 +779,7 @@ docker compose run --rm migrations node core/dist/cli/account-recovery.js --inva
   command and is a sign-in after it: each takes every Account's user row `FOR UPDATE`, in identifier
   order, as deactivation takes one (ADR 0088 §4).
 - **Replacing the identity secret** (`EKKLESIA_IDENTITY_SECRET`) is the installer's step, not these
-  commands'. A cookie signed under the old secret is refused once the API starts with the new one,
+  commands': `ekklesia-install rotate` (deploy/README.md, "Replacing credentials"). A cookie signed under the old secret is refused once the API starts with the new one,
   even while its session row still exists (`apps/api/tests/recovery-credentials.integration.ts`).
 - **Each run is recorded** (see [the security audit](security-audit.md)). A failure changes nothing.
 
