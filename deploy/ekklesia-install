@@ -185,6 +185,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install maintenance anchors [--answers FILE] [--instance NAME]
        ekklesia-install maintenance keys [--answers FILE] [--instance NAME]
        ekklesia-install restore --answers FILE --mode proof|takeover|in-place [--run RUN] [--plan]
+       ekklesia-install restore --answers FILE --mode takeover --compromised-from TIME [--run RUN] [--plan]
        ekklesia-install upgrade --plan [--answers FILE] [--instance NAME] [--to VERSION]
        ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME]
@@ -13297,6 +13298,10 @@ restore_r_prime=""
 restore_k=""
 restore_line_fingerprint=""
 restore_line_public=""
+# A compromise recovery's T (--compromised-from), in UTC as a backup writes its times: a takeover from
+# before T, the old signing key never restored but marked suspect, every session and password ended
+# (ADR 0102 §15, compromise recovery). Empty for any other restore.
+restore_compromised_from=""
 restore_problem=""
 restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
@@ -13558,9 +13563,13 @@ restore_key() {
 # off the server when the key was made, typed or pasted at the terminal; or its fingerprint alone. Sets
 # restore_line_fingerprint, and restore_line_public when the line names the key. Neither is a secret.
 restore_key_line() {
-  local typed
+  local typed whose="the audit signing key's line"
   local -a words=()
-  typed="$(recovery_ask "Type or paste the audit signing key's line, kept off the server when the key was made (ekklesia-audit-key-v1 <fingerprint> <public key>), or its fingerprint alone: ")"
+  # In a compromise recovery, the key the compromised host signed with: the one recorded as suspect,
+  # never restored.
+  [[ -z "$restore_compromised_from" ]] ||
+    whose="the line of the audit signing key the compromised host signed with, which is recorded as suspect and never restored"
+  typed="$(recovery_ask "Type or paste ${whose}, kept off the server when the key was made (ekklesia-audit-key-v1 <fingerprint> <public key>), or its fingerprint alone: ")"
   read -r -a words <<<"$typed" || true
   if [[ "${words[0]:-}" == ekklesia-audit-key-v1 ]]; then
     restore_line_fingerprint="${words[1]:-}"
@@ -13588,6 +13597,61 @@ restore_confirm_fenced() {
   typed="$(recovery_ask "Type the instance's name, ${instance}, to confirm the old host is fenced: ")"
   [[ "$typed" == "$instance" ]] ||
     die "the old host's fencing was not confirmed (the name typed is not ${instance}); nothing was changed."
+}
+
+# restore_confirm_compromise: a compromise recovery's own confirmation (§15, compromise recovery), in
+# place of the fencing one. What the share holds is relied on as written before T, and only the storage
+# server can establish that, not restic, whose times the compromised host set: the share must be the
+# server's newest snapshot from before T, rolled back to or read from. The installer cannot see the
+# storage server, so the operator confirms it, typing the instance's name, before anything is made.
+restore_confirm_compromise() {
+  local typed
+  recovery_show "" "A compromise recovery restores a backup from before ${restore_compromised_from}, when the host or a credential on it" \
+    "is first suspected to be exposed, and makes this host the installation with a new signing key, every" \
+    "session ended and every password replaced. What the share holds is relied on as written before then," \
+    "which only the storage server can establish (ADR 0102 §15, compromise recovery). Before anything of it is made:" \
+    "  - RESTORE_SHARE is the storage server's newest snapshot from before ${restore_compromised_from}: the share rolled back" \
+    "    to it, or the snapshot shared read-only (or the offsite copy's version from before then, put on a share);" \
+    "  - the share account's password changed on the storage server, RESTORE_SHARE_CREDENTIALS holding the new one," \
+    "    and every connection the old host holds to the share ended there;" \
+    "  - the old host cut off from the network for good, never reconnected; its certificate for the name revoked;" \
+    "  - nothing of the installation served by it any more: its DNS name, tunnel connector or ingress gone or moved." ""
+  typed="$(recovery_ask "Type the instance's name, ${instance}, to confirm the share is that snapshot and the old host is cut off: ")"
+  [[ "$typed" == "$instance" ]] ||
+    die "the compromise recovery was not confirmed (the name typed is not ${instance}); nothing was changed."
+}
+
+# restore_compromise_moment: --compromised-from, an ISO 8601 time with its zone, made UTC as a backup
+# writes its times (YYYY-MM-DDTHH:MM:SSZ), so that every time on the share compares with it as text. A
+# fraction of a second is dropped, which makes T earlier, never later. T is never in the future.
+restore_compromise_moment() {
+  local given="$restore_compromised_from" seconds
+  [[ -n "$given" ]] || return 0
+  [[ "$given" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9]{2}(:?[0-9]{2})?)$ ]] &&
+    seconds="$(date -u -d "$given" +%s 2>/dev/null)" && [[ "$seconds" =~ ^[0-9]+$ ]] ||
+    die "--compromised-from must be an ISO 8601 time with its zone: when the host, or a credential on it, is first suspected to be exposed (2026-12-01T09:30Z, say). Nothing was read."
+  ((seconds <= $(date -u +%s))) ||
+    die "--compromised-from is in the future: it is when the exposure is first suspected. Nothing was read."
+  restore_compromised_from="$(date -u -d "@${seconds}" +%Y-%m-%dT%H:%M:%SZ)"
+}
+
+# restore_before_compromise: in a compromise recovery, step 0's check that the share holds nothing
+# recorded at or after T: no run (by its id's start, and a complete one's completion) and no anchors
+# copy. A share that is the storage server's snapshot from before T holds none; one that does is not
+# that snapshot, or T is wrong, and the restore stops before anything is chosen or made. The times are
+# the client's, so this proves nothing of a share that holds none: that rests on the snapshot.
+restore_before_compromise() {
+  local run moment word
+  local -a words=()
+  for run in "${!restore_found[@]}"; do
+    moment="${run:0:4}-${run:4:2}-${run:6:2}T${run:9:2}:${run:11:2}:${run:13:2}Z"
+    read -r -a words <<<"${restore_complete[$run]-}"
+    for word in "${words[@]}"; do
+      [[ "$word" != completed=* ]] || moment="${word#completed=}"
+    done
+    [[ "$moment" < "$restore_compromised_from" ]] ||
+      die "the share holds run ${run}, recorded at ${moment}, at or after ${restore_compromised_from} (--compromised-from). The storage server's snapshot from before then holds nothing written after it, so the share is not that snapshot, or the time is wrong. Check RESTORE_SHARE and --compromised-from; nothing was changed."
+  done
 }
 
 # restore_runs <mode> <argument>: deploy/scripts/backup-runs.mjs, as the prune runs it (backup_runs),
@@ -13713,6 +13777,7 @@ restore_choose_run() {
   local run
   local -a candidates=()
   restore_snapshots_listed
+  [[ -z "$restore_compromised_from" ]] || restore_before_compromise
   if [[ -n "$restore_run" ]]; then
     [[ -n "${restore_found[$restore_run]-}" ]] ||
       die "the data repository holds no run ${restore_run} of computer $(restore_computer); nothing was changed."
@@ -13759,6 +13824,8 @@ restore_read_anchors() {
     [[ -n "$word" ]] || continue
     [[ "$word" == copy && "$id" =~ ^[0-9a-f]{64}$ && "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
       die "the anchors repository's copies could not be read whole; nothing was changed."
+    [[ -z "$restore_compromised_from" || "$at" < "$restore_compromised_from" ]] ||
+      die "the anchors repository holds copy ${id:0:8}, made at ${at}, at or after ${restore_compromised_from} (--compromised-from). The storage server's snapshot from before then holds nothing written after it, so the share is not that snapshot, or the time is wrong. Check RESTORE_SHARE and --compromised-from; nothing was changed."
     if ((copies == 0)); then
       restore_chosen[anchors-newest]="$id"
       restore_chosen[anchors-newest-at]="$at"
@@ -13799,7 +13866,9 @@ restore_show_plan() {
   say "  Database     snapshot ${restore_chosen[database]:0:8}: its dump read whole, ${restore_chosen[entries]} entries, as its manifest counted"
   say "  Files        snapshot ${restore_chosen[files]:0:8}: ${restore_chosen[files-count]} files (objects, configuration and module storage), as its manifest counted; ${mail}"
   say "  Anchors      ${anchors}"
-  if [[ "$restore_mode" != in-place ]]; then
+  if [[ -n "$restore_compromised_from" ]]; then
+    say "  Keys         the keys repository is never read: the signing key it holds is the compromised host's. Without --plan, the restore asks for that key's line, to record it as suspect, and makes a new key"
+  elif [[ "$restore_mode" != in-place ]]; then
     if [[ -f "$(restore_repository_directory "$(restore_computer)-keys")/config" ]]; then
       say "  Keys         a keys repository is there: without --plan, the restore asks for K (record 2) and the audit signing key's line kept when the key was made, and proves the key's copy by its fingerprint"
     else
@@ -13814,7 +13883,11 @@ restore_show_plan() {
     say "A proof restore would rebuild it here as instance ${instance}, isolated (no outbound network, no mail, no backups, nothing published), check its audit history against every anchor, and never leave isolation: this machine is wiped afterwards."
     ;;
   takeover)
-    say "A takeover would rebuild it here as instance ${instance}, isolated, and leave isolation only once its audit history agrees with the anchors, Doctor reports READY, and the old host is fenced; it then backs up through a new backup service."
+    if [[ -n "$restore_compromised_from" ]]; then
+      say "A compromise recovery would rebuild it here as instance ${instance}, isolated, from before ${restore_compromised_from}: nothing on the share is recorded at or after then. It would check its audit history against every anchor, make a new signing key and record the old one as suspect from then, with these copies as the evidence of its checkpoints from before then, end every session and replace every password, before anything of it starts."
+    else
+      say "A takeover would rebuild it here as instance ${instance}, isolated, and leave isolation only once its audit history agrees with the anchors, Doctor reports READY, and the old host is fenced; it then backs up through a new backup service."
+    fi
     ;;
   in-place)
     say "An in-place restore would replace instance ${instance}'s database and files with this run's, keeping the replaced database under another name until you confirm."
@@ -13822,7 +13895,13 @@ restore_show_plan() {
   esac
   case "$restore_mode" in
   proof) say "Nothing was changed: this is a plan. Without --plan, the proof restore rebuilds this run as instance ${instance}, checks it against every anchors copy, and starts it isolated." ;;
-  takeover) say "Nothing was changed: this is a plan. Without --plan, the takeover asks you to confirm the old host is fenced, rebuilds this run as instance ${instance}, checks it against every anchors copy, and starts it isolated; ekklesia-install install then takes it over." ;;
+  takeover)
+    if [[ -n "$restore_compromised_from" ]]; then
+      say "Nothing was changed: this is a plan. Without --plan, the compromise recovery asks you to confirm the share is the storage server's snapshot from before ${restore_compromised_from} and the old host is cut off, then restores this run as instance ${instance}, isolated."
+    else
+      say "Nothing was changed: this is a plan. Without --plan, the takeover asks you to confirm the old host is fenced, rebuilds this run as instance ${instance}, checks it against every anchors copy, and starts it isolated; ekklesia-install install then takes it over."
+    fi
+    ;;
   in-place) say "Nothing was changed: this is a plan. An in-place restore comes with a later slice of ADR 0102 §15." ;;
   esac
   say "Restore plan: run ${restore_chosen[run]}"
@@ -13902,6 +13981,8 @@ readonly RESTORE_STEPS=(directories restore-configuration image modules tls secr
   restore-anchors)
 # After the share is unmounted.
 readonly RESTORE_ISOLATED_STEPS=(restore-check services doctor)
+# A compromise recovery's own, after the check and before anything starts.
+readonly RESTORE_COMPROMISE_STEPS=(suspect-key sessions)
 restore_resuming=0
 step_total=""
 
@@ -13919,16 +14000,20 @@ restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 # them or as the record already named them: a takeover's backups continue only in those
 # (backup_takeover_run, takeover_repository_check).
 write_restore_record() {
-  local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories=""
+  local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories="" compromised="$restore_compromised_from"
   [[ -n "$computer" || ! -f "$(restore_record_file)" ]] || computer="$(recorded_restore computer)"
+  # A compromise recovery's T, kept by every later record of the restore, the install run's included.
+  [[ -n "$compromised" || ! -f "$(restore_record_file)" ]] || compromised="$(recorded_restore compromised-from)"
   for repository in "${RESTORE_REPOSITORIES[@]}"; do
     identity="${restore_identities[$repository]-}"
     [[ -n "$identity" || ! -f "$(restore_record_file)" ]] || identity="$(recorded_restore "${repository}-repository")"
     [[ -z "$identity" ]] || repositories+="${repository}-repository=${identity}"$'\n'
   done
   {
-    printf 'mode=%s\nrun=%s\ninstallation=%s\ncomputer=%s\n%sresult=%s\nat=%s\n' "$restore_mode" "${restore_chosen[run]}" \
-      "$install_id" "$computer" "$repositories" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'mode=%s\nrun=%s\ninstallation=%s\ncomputer=%s\n%s' "$restore_mode" "${restore_chosen[run]}" \
+      "$install_id" "$computer" "$repositories"
+    [[ -z "$compromised" ]] || printf 'compromised-from=%s\n' "$compromised"
+    printf 'result=%s\nat=%s\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     shift
     (($# == 0)) || printf '%s\n' "$@"
   } | write_file "$(restore_record_file)" 600 root:root
@@ -13941,6 +14026,10 @@ refuse_restored_instance() {
   case "$(recorded_restore result)" in
   taken-over) return 0 ;;
   verified)
+    # A compromise recovery is taken over only once every credential it restored is replaced and its
+    # backups go to new repositories, which this release of the installer does not do yet.
+    [[ -z "$(recorded_restore compromised-from)" ]] ||
+      die "instance ${instance} is a compromise recovery of run $(recorded_restore run), verified and still isolated. Taking it over replaces every credential it restored and makes new backup repositories first, which is not in this release of the installer: it comes with a later slice of ADR 0102 §15. It stays isolated; nothing was changed."
     # A verified takeover leaves isolation by an install run alone (restore_leave_isolation).
     [[ "${1:-}" != install ]] || return 0
     die "instance ${instance} is a takeover of run $(recorded_restore run), verified and still isolated: ekklesia-install install --answers <file> takes it over, leaving isolation. This command would start it outside isolation; nothing was changed."
@@ -13981,7 +14070,13 @@ restore_status() {
   in-progress) line+=": interrupted; run the restore again to continue it" ;;
   stopped) line+=": STOPPED, isolated; its audit history does not agree with the anchors ($(recorded_restore reason))" ;;
   proved) line+=": proved $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies, the signing key's copy proved (fingerprint $(recorded_restore key | cut -c 1-16)…); isolated for good. Wipe it $(recorded_restore wipe)" ;;
-  verified) line+=": verified $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies, the signing key restored (fingerprint $(recorded_restore key | cut -c 1-16)…); isolated until an install run takes it over" ;;
+  verified)
+    if [[ -n "$(recorded_restore compromised-from)" ]]; then
+      line+=": a compromise recovery from before $(recorded_restore compromised-from), verified $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies; a new signing key (fingerprint $(recorded_restore key | cut -c 1-16)…), the old one ($(recorded_restore suspect | cut -c 1-16)…) recorded as suspect; every session ended and every password replaced; isolated"
+    else
+      line+=": verified $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies, the signing key restored (fingerprint $(recorded_restore key | cut -c 1-16)…); isolated until an install run takes it over"
+    fi
+    ;;
   taking-over) line+=": being taken over since $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies: the install run taking it over did not finish, so it is not yet the live installation; run ekklesia-install install --answers <file> again to finish it" ;;
   taken-over) line+=": taken over $(recorded_restore at), checked $(recorded_restore checked) against $(recorded_restore anchors) anchors copies; the live installation" ;;
   *) line+=": $(recorded_restore result)" ;;
@@ -14004,6 +14099,12 @@ restore_resume_check() {
     die "instance ${instance} was already restored from run $(recorded_restore run); it is never restored again. To restore again, discard it first."
   [[ "$(recorded_restore mode)" == "$restore_mode" ]] ||
     die "instance ${instance} is being restored in $(recorded_restore mode) mode; a restore continues in the mode it began in. Nothing was changed."
+  # A compromise recovery continues as one, from the same T; an ordinary takeover never becomes one.
+  if [[ "$(recorded_restore compromised-from)" != "$restore_compromised_from" ]]; then
+    [[ -n "$(recorded_restore compromised-from)" ]] ||
+      die "instance ${instance} is being restored as an ordinary takeover, which a restore continues as it began. A compromise recovery is a restore of its own: discard this instance first (ekklesia-install discard --instance ${instance}). Nothing was changed."
+    die "instance ${instance} is being restored in a compromise recovery from before $(recorded_restore compromised-from), which a restore continues as it began: give --compromised-from $(recorded_restore compromised-from) again. Nothing was changed."
+  fi
   recorded_run="$(recorded_restore run)"
   [[ -z "$restore_run" || "$restore_run" == "$recorded_run" ]] ||
     die "instance ${instance} is being restored from run ${recorded_run}; a restore continues from the run it began with (give --run ${recorded_run}, or no --run). Nothing was changed."
@@ -14235,10 +14336,15 @@ act_restore_configuration() {
   rm -rf -- "${state_directory:?}/modules"
   install -d -m 755 -o root -g root -- "$storage"
   cp -a -- "$(restore_staged modules)/." "$storage/"
-  # The storage-encryption verifications, voided for good as soon as they are back (#101).
+  # The storage-encryption verifications, voided for good as soon as they are back (#101): as a
+  # recovery's in a compromise recovery, a restore's otherwise.
   if [[ -f "$etc/storage-encryption.verifications" && ! -L "$etc/storage-encryption.verifications" ]]; then
     copy_if_changed "$etc/storage-encryption.verifications" "$(storage_verifications_file)" 600 root:root
-    void_storage_attestations restore
+    if [[ -n "$restore_compromised_from" ]]; then
+      void_storage_attestations recovery
+    else
+      void_storage_attestations restore
+    fi
   fi
 }
 
@@ -14580,10 +14686,101 @@ restore_key_directory_listing() {
   directory_entries "$1"
 }
 
-inputs_restore_audit_key() { printf 'key %s %s' "$restore_mode" "${restore_chosen[run]}" | digest_of; }
+inputs_restore_audit_key() {
+  if [[ -n "$restore_compromised_from" ]]; then
+    printf 'key %s %s compromised-from %s suspect %s' "$restore_mode" "${restore_chosen[run]}" "$restore_compromised_from" \
+      "$restore_line_fingerprint" | digest_of
+  else
+    printf 'key %s %s' "$restore_mode" "${restore_chosen[run]}" | digest_of
+  fi
+}
+
+# --- A compromise recovery's signing key (§15: "Replace the exposed signing key") ---
+# The key the compromised host signed with is never restored, and the keys repository is never read: a
+# new key is made in its place, as an install run makes one (create-audit-key.sh), and its line is shown
+# to keep off the server. The old key, named by the line the operator typed, is recorded as suspect once
+# the history is checked (the suspect-key step). The restore's key record keeps both fingerprints, and
+# the old key's public half when the line named it: the evidence its checkpoints are checked with.
+
+restore_suspect_public_file() { printf '%s/restore-suspect-key.pem.pub' "$state_directory"; }
+# restore_suspect_public_pem: the public half the line typed names, as Core reads a public key file.
+restore_suspect_public_pem() {
+  printf -- '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA%s\n-----END PUBLIC KEY-----\n' "$restore_line_public"
+}
+
+# restore_new_key_held: the new key's directory as an earlier pass left it: nothing, or a key with or
+# without its public half (create-audit-key.sh writes the key first). Sets held_private and held_public;
+# fails on anything else.
+restore_new_key_held() {
+  local entry held
+  held_private=0 held_public=0
+  held="$(restore_key_directory_listing "$1")" || return 1
+  while IFS= read -r -d / entry; do
+    case "$entry" in
+    signing-key.pem) held_private=1 ;;
+    signing-key.pem.pub) held_public=1 ;;
+    *) return 1 ;;
+    esac
+  done <<<"$held"
+}
+
+act_restore_new_audit_key() {
+  local directory="$etc_directory/audit-key" held_private held_public
+  restore_new_key_held "$directory" ||
+    die "${directory} holds files a compromise recovery did not put there, or could not be listed; nothing more was changed."
+  ((held_private || !held_public)) ||
+    die "${directory} holds a public key without its signing key, which a compromise recovery never leaves; nothing more was changed. Discard this instance and restore again."
+  if ((!held_private)); then
+    say "    A new audit signing key, in place of the compromised host's. Its fingerprint and public key follow: keep that line OFF this server, with the old key's (deploy/README.md)."
+    without_lock sh "$scripts_directory/create-audit-key.sh" "$directory" "$image_tag" ||
+      die "create-audit-key.sh failed; nothing more was changed. Run the restore again to continue it."
+  fi
+  restore_key_identity <"$directory/signing-key.pem" ||
+    die "${directory}/signing-key.pem is not an Ed25519 signing key; nothing more was changed. Discard this instance and restore again."
+  [[ "$restore_key_fingerprint" != "$restore_line_fingerprint" ]] ||
+    die "${directory} holds the suspect key itself (fingerprint ${restore_line_fingerprint:0:16}…), which a compromise recovery never restores; nothing more was changed. Discard this instance and restore again."
+  # Its public half, as create-audit-key.sh leaves one, if an interruption came between the two files.
+  ((held_public)) || [[ -f "$directory/signing-key.pem.pub" ]] || restore_key_public_into "$directory"
+  restore_key_public_matches "$directory/signing-key.pem.pub" ||
+    die "${directory} holds a public key that is not its signing key's; nothing more was changed. Discard this instance and restore again."
+  restore_key_owned "$directory"
+  if [[ -n "$restore_line_public" ]]; then
+    restore_suspect_public_pem | write_file "$(restore_suspect_public_file)" 644 root:root
+  else
+    rm -f -- "$(restore_suspect_public_file)"
+  fi
+  printf 'fingerprint=%s\nsuspect=%s\nat=%s\n' "$restore_key_fingerprint" "$restore_line_fingerprint" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_key_file)" 600 root:root
+  say "    The new key (fingerprint ${restore_key_fingerprint:0:16}…) signs this installation's checkpoints from now on; the old one (${restore_line_fingerprint:0:16}…) is never restored, and is recorded as suspect once the history is checked."
+}
+
+# verify_restore_new_audit_key: the key made, as create-audit-key.sh leaves one, the one recorded, and
+# never the suspect key named by the line typed in this run, which must be the one recorded.
+verify_restore_new_audit_key() {
+  local directory="$etc_directory/audit-key" held_private held_public recorded
+  restore_new_key_held "$directory" && ((held_private && held_public)) || return 1
+  recorded="$(marker_get "$(restore_key_file)" fingerprint)"
+  [[ "$recorded" =~ ^[0-9a-f]{64}$ && "$(marker_get "$(restore_key_file)" suspect)" == "$restore_line_fingerprint" ]] ||
+    return 1
+  # The suspect key's public half kept exactly when the line typed in this run names one.
+  if [[ -n "$restore_line_public" ]]; then
+    [[ -f "$(restore_suspect_public_file)" && ! -L "$(restore_suspect_public_file)" &&
+      "$(cat -- "$(restore_suspect_public_file)" && printf x)" == "$(restore_suspect_public_pem && printf x)" ]] || return 1
+  else
+    [[ ! -e "$(restore_suspect_public_file)" && ! -L "$(restore_suspect_public_file)" ]] || return 1
+  fi
+  verify_audit_key && restore_key_identity <"$directory/signing-key.pem" &&
+    [[ "$restore_key_fingerprint" == "$recorded" && "$recorded" != "$restore_line_fingerprint" ]] &&
+    restore_key_public_matches "$directory/signing-key.pem.pub" &&
+    [[ "$(stat -c '%u %a' -- "$directory/signing-key.pem.pub" 2>/dev/null)" == "1000 644" ]]
+}
 
 act_restore_audit_key() {
   local directory="$etc_directory/audit-key" held
+  if [[ -n "$restore_compromised_from" ]]; then
+    act_restore_new_audit_key
+    return 0
+  fi
   held="$(restore_key_directory_listing "$directory")" || {
     [[ "$restore_mode" != proof ]] ||
       die "${directory} could not be listed, so whether it holds an audit signing key is not known: a proof restore never holds one. Nothing more was changed."
@@ -14655,6 +14852,10 @@ restore_key_repository_bound() {
 # takeover's holds that key and its public half, as create-audit-key.sh leaves them.
 verify_restore_audit_key() {
   local directory="$etc_directory/audit-key" held recorded bound identity
+  if [[ -n "$restore_compromised_from" ]]; then
+    verify_restore_new_audit_key
+    return
+  fi
   held="$(restore_key_directory_listing "$directory")" || return 1
   recorded="$(marker_get "$(restore_key_file)" fingerprint)" &&
     restore_key_snapshot="$(marker_get "$(restore_key_file)" snapshot)" &&
@@ -14882,6 +15083,95 @@ verify_restore_check() {
     [[ "$(marker_get "$(restore_check_file)" evidence)" == "$evidence" ]]
 }
 
+# --- Step: suspect-key (a compromise recovery's: §15 "Replace the exposed signing key") ---
+# The compromised host's key, named by the line typed, recorded as suspect from T in the audit service,
+# which alone writes the audit directory (audit-suspect-key.js, ADR 0080 A8's necessary part): the
+# marker there, and audit.signing-key.suspect in the audit. Its evidence is every anchors copy the
+# restore read from the share, the storage server's snapshot from before T, and checked the history
+# against: a checkpoint of that key is relied on only where one of them holds it byte for byte, never
+# by its own time. The line's public half, when it named one, is given too. Before anything starts, and
+# after the new key is in place: the command refuses the key a server signs with.
+
+restore_suspect_file() { printf '%s/restore-suspect' "$state_directory"; }
+readonly RESTORE_SUSPECT_PUBLIC_PATH=/var/lib/ekklesia/restore-suspect-key.pem.pub
+
+inputs_suspect_key() {
+  printf 'suspect %s %s %s' "${restore_chosen[run]}" "$restore_compromised_from" "$restore_line_fingerprint" | digest_of
+}
+
+act_suspect_key() {
+  local directory evidence id digest output status=0 log="$state_directory/logs/restore-suspect-key.log"
+  local -a files=() volumes=() public=()
+  directory="$(restore_anchors_directory)"
+  evidence="$(restore_check_evidence)" ||
+    die "the anchors copies kept with instance ${instance} (${directory}) do not match the record of what was read from the share; nothing of the restore was started. Discard it (ekklesia-install discard --instance ${instance}), then restore again."
+  while read -r id digest; do
+    files+=(--evidence "${RESTORE_ANCHORS_PATH}/${id}.json")
+  done <"$directory/copies"
+  volumes=(--volume "${directory}:${RESTORE_ANCHORS_PATH}:ro")
+  if [[ -f "$(restore_suspect_public_file)" ]]; then
+    volumes+=(--volume "$(restore_suspect_public_file):${RESTORE_SUSPECT_PUBLIC_PATH}:ro")
+    public=(--public-key "$RESTORE_SUSPECT_PUBLIC_PATH")
+  fi
+  say "    Key ${restore_line_fingerprint:0:16}… recorded as suspect from ${restore_compromised_from}, with all $((${#files[@]} / 2)) anchors copies as evidence, in the audit service."
+  output="$(compose run --rm --no-deps -T "${volumes[@]}" audit node core/dist/cli/audit-suspect-key.js \
+    --key "$restore_line_fingerprint" --from "$restore_compromised_from" --operator "$(restore_operator)" \
+    "${files[@]}" "${public[@]}" 2>&1)" || status=$?
+  printf '%s\n' "$output" | write_file "$log" 600 root:root
+  if ((status != 0)); then
+    printf '%s\n' "$output" | tail -n 5 | sed 's/^/    /' >&2
+    die "the compromised host's signing key could not be recorded as suspect (the report is in ${log}); nothing of the restore was started. Run the restore again to try again."
+  fi
+  # The evidence is still what was given, then the result bound to it.
+  [[ "$(restore_check_evidence)" == "$evidence" ]] ||
+    die "the anchors copies kept with instance ${instance} changed while they were given as evidence; nothing of the restore was started. Discard it (ekklesia-install discard --instance ${instance}), then restore again."
+  printf 'key=%s\nfrom=%s\nevidence=%s\nat=%s\n' "$restore_line_fingerprint" "$restore_compromised_from" "$evidence" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_suspect_file)" 600 root:root
+}
+
+# verify_suspect_key: recorded for the key and T of this run, against exactly the evidence kept now, and
+# the audit directory's marker names the key.
+verify_suspect_key() {
+  local evidence
+  [[ "$(marker_get "$(restore_suspect_file)" key)" == "$restore_line_fingerprint" &&
+    "$(marker_get "$(restore_suspect_file)" from)" == "$restore_compromised_from" ]] &&
+    evidence="$(restore_check_evidence)" &&
+    [[ "$(marker_get "$(restore_suspect_file)" evidence)" == "$evidence" ]] &&
+    [[ -f "$state_directory/audit/suspect-keys.json" && ! -L "$state_directory/audit/suspect-keys.json" ]] &&
+    grep -qF -- "$restore_line_fingerprint" "$state_directory/audit/suspect-keys.json"
+}
+
+# --- Step: sessions (a compromise recovery's: §15 "Invalidate every session", "Hashes") ---
+# Every session and every outstanding verification and reset token ended, then every password
+# credential's hash replaced with one of a random value nobody keeps, each with its audit records in its
+# own transaction (account-recovery.js, as the owner role, in `migrations`): the attacker could read the
+# database, the backup from before T included. Accounts and their sign-in methods stay, so each person
+# sets a new password through reset. Before the API starts.
+
+restore_sessions_file() { printf '%s/restore-sessions' "$state_directory"; }
+
+inputs_sessions() { printf 'sessions %s %s' "${restore_chosen[run]}" "$restore_compromised_from" | digest_of; }
+
+act_sessions() {
+  local mode output status log="$state_directory/logs/restore-sessions.log" report=""
+  for mode in end-every-session invalidate-passwords; do
+    status=0
+    output="$(compose run --rm --no-deps -T migrations node core/dist/cli/account-recovery.js "--${mode}" \
+      --reason recovery 2>&1)" || status=$?
+    report+="${output}"$'\n'
+    if ((status != 0)); then
+      printf '%s' "$report" | write_file "$log" 600 root:root
+      printf '%s\n' "$output" | tail -n 5 | sed 's/^/    /' >&2
+      die "${mode} did not complete (the report is in ${log}); nothing of the restore was started. Run the restore again to try again."
+    fi
+    printf '%s\n' "$output" | tail -n 1 | sed 's/^/    /'
+  done
+  printf '%s' "$report" | write_file "$log" 600 root:root
+  printf 'result=ended\nat=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$(restore_sessions_file)" 600 root:root
+}
+
+verify_sessions() { [[ "$(marker_get "$(restore_sessions_file)" result)" == ended ]]; }
+
 # restore_now: steps 1 to 6, and the anchors, with R and R′ held; the share stays mounted until they are
 # done.
 restore_now() {
@@ -14906,6 +15196,7 @@ restore_now() {
   fi
   step_number=0
   step_total=$((${#RESTORE_STEPS[@]} + ${#RESTORE_ISOLATED_STEPS[@]}))
+  [[ -z "$restore_compromised_from" ]] || step_total=$((step_total + ${#RESTORE_COMPROMISE_STEPS[@]}))
   restore_isolating=1
   # Held from here to just after the directories step, where the host names are recorded.
   take_hostnames_lock
@@ -14922,7 +15213,9 @@ restore_now() {
     tls) run_step "$step" "the run's CA and server certificates, kept (init-tls.sh)" ;;
     secrets) run_step "$step" "the run's credentials and env files, restored, never generated" ;;
     restore-audit-key)
-      if [[ "$restore_mode" == proof ]]; then
+      if [[ -n "$restore_compromised_from" ]]; then
+        run_step "$step" "a new audit signing key, in place of the compromised host's, which is never restored (create-audit-key.sh)"
+      elif [[ "$restore_mode" == proof ]]; then
         run_step "$step" "the keys repository's copy of the audit signing key, read with K and proved by its fingerprint; a proof never starts a signer with it"
       else
         run_step "$step" "the keys repository's copy of the audit signing key, read with K, proved by its fingerprint, and restored"
@@ -14948,7 +15241,13 @@ restore_isolated() {
   doctor_refusal_note=": the restore stays isolated, and running it again checks again"
   for step in "${RESTORE_ISOLATED_STEPS[@]}"; do
     case "$step" in
-    restore-check) run_step "$step" "run ${restore_chosen[run]}'s audit history, against every anchors copy, before anything starts" ;;
+    restore-check)
+      run_step "$step" "run ${restore_chosen[run]}'s audit history, against every anchors copy, before anything starts"
+      if [[ -n "$restore_compromised_from" ]]; then
+        run_step suspect-key "the compromised host's signing key recorded as suspect from ${restore_compromised_from}, every anchors copy the evidence of its checkpoints from before then (audit-suspect-key, in audit)"
+        run_step sessions "every session ended and every password replaced with one nobody knows (account-recovery.js, as the owner role)"
+      fi
+      ;;
     services) run_step "$step" "starting every service, isolated: no outbound network, no mail, no backups, the audit worker without a key" ;;
     doctor)
       current_step=""
@@ -14967,6 +15266,9 @@ restore_isolated() {
     write_restore_record proved "checked=${checked}" "anchors=$(marker_get "$(restore_check_file)" anchors)" \
       "key=$(marker_get "$(restore_key_file)" fingerprint)" \
       "wipe=once the proof is accepted: ekklesia-install discard --instance ${instance}"
+  elif [[ -n "$restore_compromised_from" ]]; then
+    write_restore_record verified "checked=${checked}" "anchors=$(marker_get "$(restore_check_file)" anchors)" \
+      "key=$(marker_get "$(restore_key_file)" fingerprint)" "suspect=$(marker_get "$(restore_key_file)" suspect)"
   else
     write_restore_record verified "checked=${checked}" "anchors=$(marker_get "$(restore_check_file)" anchors)" \
       "key=$(marker_get "$(restore_key_file)" fingerprint)"
@@ -14981,6 +15283,12 @@ restore_isolated() {
   *) words="it agrees with the anchors, which hold nothing of its newest links (an unanchored tail)" ;;
   esac
   say ""
+  if [[ -n "$restore_compromised_from" ]]; then
+    say "Run ${restore_chosen[run]}, from before ${restore_compromised_from}, is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; a new signing key in place of the compromised host's, which is recorded as suspect from then; every session ended and every password replaced with one nobody knows; and Doctor reports READY."
+    say "It stays isolated. Taking it over replaces every credential it restored and makes new backup repositories first, which is not in this release of the installer: it comes with a later slice of ADR 0102 §15."
+    say "Verified: run ${restore_chosen[run]}"
+    return 0
+  fi
   say "Run ${restore_chosen[run]} is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; the keys repository's copy of its signing key proved by its fingerprint; and Doctor reports READY."
   if [[ "$restore_mode" == proof ]]; then
     say "A proof restore never leaves isolation: no outbound network, no mail, no backups, nothing published. Its data is real: once the proof is accepted, wipe it (ekklesia-install discard --instance ${instance}); its record says so."
@@ -15029,7 +15337,12 @@ restore_mounted() {
   restore_r="$restore_key_value"
   restore_key R′ "the anchors repository's recovery key" 1
   restore_r_prime="$restore_key_value"
-  if ((!restore_plan)) && [[ "$restore_mode" != in-place ]]; then
+  if ((!restore_plan)) && [[ -n "$restore_compromised_from" ]]; then
+    # The keys repository is never read: the key it holds is the suspect one, and K may have been typed
+    # on the compromised host. The line names the key that is recorded as suspect.
+    restore_key_line
+    restore_confirm_compromise
+  elif ((!restore_plan)) && [[ "$restore_mode" != in-place ]]; then
     restore_key K "the keys repository's key" 2
     restore_k="$restore_key_value"
     restore_key_line
@@ -15061,6 +15374,7 @@ command_restore() {
   require_root
   [[ "$-" != *x* ]] ||
     die "a restore never runs with shell tracing on (it would write R to its trace); run it again without it. Nothing was read."
+  restore_compromise_moment
   take_lock
   restore_target_check
   resolve_restore_answers
@@ -17513,6 +17827,11 @@ main() {
       restore_run="$2"
       shift
       ;;
+    --compromised-from)
+      [[ "$command" == restore && $# -ge 2 && -n "$2" && -z "$restore_compromised_from" ]] || usage
+      restore_compromised_from="$2"
+      shift
+      ;;
     --plan)
       case "$command" in
       restore) restore_plan=1 ;;
@@ -17531,6 +17850,7 @@ main() {
   done
   if [[ "$command" == restore ]]; then
     [[ -n "$restore_mode" && -n "$answers_file" ]] || usage
+    [[ -z "$restore_compromised_from" || "$restore_mode" == takeover ]] || usage
     if ((!restore_plan)) && [[ "$restore_mode" == in-place ]]; then
       printf "ekklesia-install: an in-place restore is not in this release of the installer; it comes with a later slice of ADR 0102 §15. --plan shows what one would take, and changes nothing.\n" >&2
       exit 64

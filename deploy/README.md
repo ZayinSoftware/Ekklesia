@@ -1507,6 +1507,58 @@ repository's unattended key: every key of a restic repository opens its one mast
 keeps out nothing that a copied old key opens with the repository's data. Only new repositories do
 that, after a compromise. Nor the internal certificate authorities: those come with a later slice.
 
+#### Recovering from a compromise
+
+When the host, or a credential on it, is suspected or known to be exposed from a time *T*, the
+installation is restored on a clean host from a backup made before *T*, and everything the attacker
+could have read or held is replaced (ADR 0102 §15, compromise recovery). A takeover restore with
+`--compromised-from` does the restore's part:
+
+```sh
+sudo deploy/ekklesia-install restore --mode takeover --compromised-from 2026-12-01T09:30Z --answers restore.env
+```
+
+Before you run it:
+
+1. **Cut the old host off for good.** Block its switch port or address; it is never reconnected.
+   Revoke its certificate for the installation's name, and move the name, a tunnel connector or any
+   ingress away from it. Keep its disks as evidence if you want them.
+2. **On the storage server:** change the share account's password, end every connection the old host
+   holds, and expose the newest snapshot from **before *T*** read-only, or roll the share back to it.
+   Point `RESTORE_SHARE` at it (or, if the snapshot can't be read, at a share holding the offsite
+   copy's version from before *T*), with `RESTORE_SHARE_CREDENTIALS` holding the new password.
+
+What it does, beyond a takeover's steps:
+
+- **"Before *T*" comes from the storage server.** A backup's own times are set by the host that made
+  it, which held the keys to add backups, so they cannot show what existed before *T*. The restore asks
+  you to confirm that the share is that snapshot and that the old host is cut off, by typing the
+  instance's name. It also stops before anything is made if the share holds any run, or any anchors
+  copy, recorded at or after *T*: that share is not the snapshot from before *T*, or *T* is wrong.
+  `--compromised-from` takes an ISO 8601 time with its zone, never one in the future, and continues
+  only from the same *T*.
+- **The signing key is replaced, never restored.** The keys repository is not read and K is not asked
+  for: K may have been typed on the old host. Instead you type the old key's
+  `ekklesia-audit-key-v1` line (or its fingerprint), which names the key to distrust. A new key is
+  made as `create-audit-key.sh` makes one, and its line is shown: keep it off the server, with the old
+  one.
+- **The old key is recorded as suspect from *T*,** after the history is checked against every anchors
+  copy, in the audit service (`audit-suspect-key.js`, ADR 0080 A8): every anchors copy read from the
+  snapshot is the evidence. A checkpoint the old key signed counts only where one of those copies holds
+  it, never by its own time; Doctor and `audit:verify` apply the marker
+  ([what it changes](../docs/development/security-audit.md#a-signing-key-suspected-exposed)).
+- **Every session ends, and every password is replaced** with one nobody knows, before anything
+  starts (`account-recovery.js --end-every-session`, then `--invalidate-passwords`, as the owner
+  role). Accounts and their sign-in methods stay: each person sets a new password through password
+  reset. The backup from before *T* held every password's hash too, so none of them is kept.
+- **The storage-encryption attestations** come back voided as a recovery's (`void-recovery`).
+
+It ends verified and isolated, and `status` shows it as a compromise recovery. **Taking it over is the
+next slice:** it replaces every credential the backup held (`rotate`), has the owner set a new password
+at the terminal, and makes new backup repositories under a new `BACKUP_COMPUTER`. Until then `install`
+refuses the instance and it stays isolated. The old repositories stay on the share, untouched, treated
+as readable by the attacker.
+
 #### Internal certificates
 
 The installation's own CA, in `<ETC_ROOT>/<instance>/tls/`, signs the database's and object storage's
