@@ -890,8 +890,11 @@ the Compose files under `compose/`, the TLS material under `tls/` (the installat
 certificates: trust state is backed up), the proxy's and routing's files (`ingress.yaml`,
 `routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`,
 `storage-encryption.verifications` and the overlay; with a tunnel the installer made, its journal and
-Cloudflare ledger (`tunnel/journal`, `tunnel/cloudflare/ledger`: neither holds a credential, ADR 0123);
-and from `<STATE_ROOT>/<instance>/`, the installation record and Dashboard mail's `mail/mail.json`
+Cloudflare ledger (`tunnel/journal`, `tunnel/cloudflare/ledger`: neither holds a credential, ADR 0123),
+the staged ledger proved one a takeover can work from, or the run stops with no manifest: a damaged
+journal, a missing ledger (lost state, not an unprovisioned tunnel) or a ledger the Cloudflare client
+refuses (not this installation's, account or zone, or not recording the journal's generation or the one
+before it) would otherwise be taken over as if nothing had been made at Cloudflare; and from `<STATE_ROOT>/<instance>/`, the installation record and Dashboard mail's `mail/mail.json`
 when no change of it is under way (ADR 0107 §6). **Never:** the audit signing key's directory
 (`audit-key/`, which has its own repository), the backup's own credentials (`backup/`), the tunnel's
 connector token (`env/tunnel.env`, `tunnel/connector/`), its clearance and fence (`tunnel/state/`), the
@@ -1381,7 +1384,9 @@ differences, and then `install` takes it over.
   included (or set `BACKUP_SHARE=later` to set backups up later).
 - **A tunnel the installer made** (`TUNNEL=managed`) comes back closed. The restore puts back its
   journal and Cloudflare ledger, with the fence, and records the account and zone they were made in:
-  never its connector's token or clearance (ADR 0123). The journal stays bound to the old host, so no
+  never its connector's token or clearance (ADR 0123). Its restore check proves the ledger one
+  `tunnel-provision` can work from, as a backup does, before anything starts; a ledger that fails it
+  stops the restore. The journal stays bound to the old host, so no
   connector starts and nothing calls Cloudflare. Take it over with `PROXY=tunnel` and `TUNNEL=managed`
   (the account and zone are the ledger's; others are refused before it leaves isolation): the run takes
   over everything else, says the tunnel waits, and exits 4. Then stop the old host's installation if it

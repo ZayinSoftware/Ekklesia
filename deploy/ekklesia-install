@@ -3901,22 +3901,37 @@ managed_connector=""
 cloudflare_status() { cloudflare_ledger_read status "$(journal_get generation)"; }
 
 # cloudflare_ledger_read <status|inventory> <generation> [host name...]: the client's phases that read
-# the ledger alone: mounted read-only, on no network, with no token and no capability. Nothing is asked
-# of Cloudflare. The host names are the installation's unless given.
+# the ledger alone, in the account and zone of the answers. The host names are the installation's
+# unless given.
 cloudflare_ledger_read() {
-  local phase="$1" generation="$2" module mounts=() hostnames=()
+  local phase="$1" generation="$2" hostnames=()
   shift 2
   if (($# > 0)); then hostnames=("$@"); else mapfile -t hostnames < <(installation_hostnames); fi
+  cloudflare_ledger_client "$(cloudflare_directory)" "${answers[CLOUDFLARE_ACCOUNT_ID]}" \
+    "${answers[CLOUDFLARE_ZONE_ID]}" "$phase" --generation "$generation" -- "${hostnames[@]}"
+}
+
+# cloudflare_ledger_client <directory> <account> <zone> <phase> <argument>...: a phase of the client that
+# reads the ledger alone, <directory>/ledger, mounted read-only, on no network, with no token and no
+# capability. Nothing is asked of Cloudflare.
+cloudflare_ledger_client() {
+  local directory="$1" account="$2" zone="$3" phase="$4" module mounts=()
+  shift 4
   for module in "${CLOUDFLARE_SCRIPTS[@]}"; do
     mounts+=(-v "${scripts_directory}/${module}:/client/${module}:ro")
   done
   docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true --user 0:0 --label "${ID_LABEL}=${install_id}" \
-    --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" -v "$(cloudflare_directory):/cloudflare:ro" \
+    --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" -v "${directory}:/cloudflare:ro" \
     --entrypoint node "$image_tag" /client/cloudflare-tunnel.mjs "$phase" --installation "$install_id" \
-    --account "${answers[CLOUDFLARE_ACCOUNT_ID]}" --zone "${answers[CLOUDFLARE_ZONE_ID]}" \
-    --generation "$generation" --ledger /cloudflare/ledger -- "${hostnames[@]}" </dev/null 2>/dev/null
+    --account "$account" --zone "$zone" --ledger /cloudflare/ledger "$@" </dev/null 2>/dev/null
 }
+
+# managed_ledger_check <directory> <account> <zone> <generation>: whether <directory>/ledger is a recovery
+# state tunnel-provision can work from with the journal's generation (cloudflare-tunnel.mjs verify,
+# ADR 0123 §2, §3): there, exactly its format, this installation's in that account and zone, recording
+# that generation or the one before it as its latest. Its line; on failure, the reason as the last line.
+managed_ledger_check() { cloudflare_ledger_client "$1" "$2" "$3" verify --generation "$4"; }
 
 # managed_published <status lines>: whether they record this generation published: its ingress open,
 # and every host name's record made.
@@ -13056,18 +13071,32 @@ stage_configuration() {
 }
 
 # stage_managed_tunnel <the staged etc>: a managed tunnel's journal and Cloudflare ledger (ADR 0123 §2),
-# both or neither, once the journal is a valid managed one: a takeover puts them back, so that
-# tunnel-provision can take down at Cloudflare what the installation made there. Neither holds a
-# credential. C1's journal is not backed up: C1 has nothing at Cloudflare the installation made.
+# both: a takeover puts them back, so that tunnel-provision can take down at Cloudflare what the
+# installation made there. Neither holds a credential. C1's journal is not backed up (C1 has nothing at
+# Cloudflare the installation made), nor anything of a managed tunnel not provisioned yet (no journal).
+# The staged copy is proved usable before the run goes on: a managed journal damaged or not this
+# installation's, a missing ledger (lost state, not an unprovisioned tunnel) or a ledger the client's
+# verify phase refuses stops the run, its manifest unwritten. A backup that left them out would be taken
+# over as if nothing had been made at Cloudflare.
 stage_managed_tunnel() {
-  local to="$1"
-  [[ -f "$(tunnel_journal)" && ! -L "$(tunnel_journal)" && -f "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]] &&
-    tunnel_journal_valid && [[ "$(journal_get kind)" == managed && "$(journal_get installation)" == "$install_id" ]] ||
+  local to="$1" output
+  [[ -e "$(tunnel_journal)" || -L "$(tunnel_journal)" ]] || return 0
+  if [[ "$(recorded_network tunnel)" != managed ]]; then
+    ! { tunnel_journal_valid && [[ "$(journal_get kind)" == managed ]]; } || die "instance ${instance}'s tunnel journal ($(tunnel_journal)) is a managed tunnel's, but its network answers do not say TUNNEL=managed, so its state at Cloudflare could not be backed up as a takeover needs it (ADR 0123 §2). The run is incomplete: no manifest was written."
     return 0
+  fi
+  [[ -f "$(tunnel_journal)" && ! -L "$(tunnel_journal)" ]] && tunnel_journal_valid &&
+    [[ "$(journal_get kind)" == managed && "$(journal_get installation)" == "$install_id" ]] ||
+    die "instance ${instance}'s tunnel journal ($(tunnel_journal)) is damaged, or not this installation's managed tunnel's, so its state at Cloudflare could not be backed up as a takeover needs it (ADR 0123 §2). The run is incomplete: no manifest was written."
+  [[ -f "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]] ||
+    die "instance ${instance}'s tunnel journal ($(tunnel_journal)) is here, but its Cloudflare ledger ($(cloudflare_ledger)) is missing: lost state, not proof that nothing was made. A backup without it could not be taken over as ADR 0123 §2 needs: tunnel-provision could not take down at Cloudflare what the installation made there. Put the ledger back from a copy of the instance's configuration; no backup completes until then. The run is incomplete: no manifest was written."
   ensure_directory 700 root:root "$to/tunnel"
   ensure_directory 700 root:root "$to/tunnel/cloudflare"
   cp -p -- "$(tunnel_journal)" "$to/tunnel/journal"
   cp -p -- "$(cloudflare_ledger)" "$to/tunnel/cloudflare/ledger"
+  output="$(managed_ledger_check "$to/tunnel/cloudflare" "$(recorded_network cloudflare-account)" \
+    "$(recorded_network cloudflare-zone)" "$(journal_get generation)")" ||
+    die "instance ${instance}'s tunnel ledger ($(cloudflare_ledger)) is not one a takeover could work from ($(tail -n 1 <<<"${output:-the reader did not run}")), so its state at Cloudflare could not be backed up (ADR 0123 §2). The run is incomplete: no manifest was written."
 }
 
 # backup_manifest <run> <started> <database snapshot> <entries> <files snapshot> <files> <mail>: the
@@ -15577,6 +15606,19 @@ restore_managed_tunnel() {
     "$(printf 'run=%s\naccount=%s\nzone=%s' "${restore_chosen[run]}" "$account" "$zone")"
 }
 
+# restored_ledger_check: the tunnel ledger a takeover put back with its journal is one tunnel-provision can
+# work from (managed_ledger_check, ADR 0123 §3): this installation's, in the account and zone the run was
+# made in, recording the journal's generation or the one before it. A copy of the bytes alone proves
+# none of that. Checked at restore-check, once the installation's image is there and before anything of
+# the restore starts or it is recorded as verified; a ledger that fails it stops the restore.
+restored_ledger_check() {
+  local output
+  output="$(managed_ledger_check "$(cloudflare_directory)" "$(marker_get "$(cloudflare_restored_file)" account)" \
+    "$(marker_get "$(cloudflare_restored_file)" zone)" "$(journal_get generation)")" ||
+    die "run ${restore_chosen[run]}'s tunnel ledger, put back with its journal, is not one tunnel-provision could work from ($(tail -n 1 <<<"${output:-the reader did not run}")), so the run cannot be taken over (ADR 0123 §3); nothing of the restore was started. Discard it and restore another run."
+  say "    The tunnel's ledger, put back with its journal: ${output#ledger: }; in the account and zone run ${restore_chosen[run]} was made in."
+}
+
 # restored_managed_tunnel_verified: what restore_managed_tunnel put back is the run's, fenced.
 restored_managed_tunnel_verified() {
   local etc
@@ -16273,6 +16315,8 @@ act_restore_check() {
   local directory id digest evidence recorded output status=0 classification reasons log="$state_directory/logs/restore-check.log" checked acknowledged earlier left
   local host="" copies
   local -a files=() anchors=() gaps=()
+  # A takeover's tunnel ledger first: here the installation's image is there to read it with.
+  [[ "$restore_mode" != takeover || ! -f "$(cloudflare_restored_file)" ]] || restored_ledger_check
   directory="$(restore_anchors_directory)"
   evidence="$(restore_check_evidence)" ||
     die "the anchors copies kept with instance ${instance} (${directory}) do not match the record of what was read from the share; nothing of the restore was started. $(restore_start_over)"

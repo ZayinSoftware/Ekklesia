@@ -77,6 +77,53 @@ const setup = [
   asRoot,
 ].join("\n");
 
+/** Docker stubbed to run the real Cloudflare client's ledger-only phases with node, its mounts mapped. */
+const realClient = [
+  "docker() {",
+  '  local client="" ledger="" argument arguments=()',
+  "  while (($#)); do",
+  '    case "$1" in',
+  '    -v) case "$2" in',
+  '        *:/client/cloudflare-tunnel.mjs:ro) client="${2%:/client/cloudflare-tunnel.mjs:ro}" ;;',
+  '        *:/cloudflare:ro) ledger="${2%:/cloudflare:ro}/ledger" ;;',
+  "        esac",
+  "        shift 2 ;;",
+  "    /client/cloudflare-tunnel.mjs) shift; break ;;",
+  "    *) shift ;;",
+  "    esac",
+  "  done",
+  '  for argument in "$@"; do [[ "$argument" == /cloudflare/ledger ]] && argument="$ledger"; arguments+=("$argument"); done',
+  '  node "$client" "${arguments[@]}"',
+  "}",
+].join("\n");
+
+/** A real ledger, as the client writes it: one generation, its primary confirmed, its routes closed. */
+function ledgerJson({ generation = 1, installation = INSTALLATION } = {}): string {
+  const nonce = "0123456789abcdef0123456789abcdef";
+  const ledger = emptyLedger({ installation, account: ACCOUNT, zone: ZONE });
+  ledger.generations.push({
+    generation,
+    primary: nonce,
+    tunnels: [
+      {
+        nonce,
+        name: tunnelName(installation, nonce),
+        intended: "2026-12-15T12:00:00.000Z",
+        state: "confirmed",
+        id: "3f1c2a1b-0000-4000-8000-000000000001",
+      },
+    ],
+    ingress: {
+      state: "confirmed",
+      rules: [{ service: "http_status:404" }],
+      previous: null,
+      version: 1,
+    },
+    records: [],
+  });
+  return JSON.stringify(ledger);
+}
+
 describe("the answers of TUNNEL=managed (ADR 0109 §2)", () => {
   const resolve = (answersScript: string, recorded = "") =>
     withInstaller(
@@ -814,49 +861,9 @@ describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the
 
   it("reads a missing ledger, or one whose latest generation is not the journal's, as unknown, never as nothing published", async () => {
     // The real client's status phase, run by node where the installer runs its container.
-    const realClient = [
-      "docker() {",
-      '  local client="" ledger="" argument arguments=()',
-      "  while (($#)); do",
-      '    case "$1" in',
-      '    -v) case "$2" in',
-      '        *:/client/cloudflare-tunnel.mjs:ro) client="${2%:/client/cloudflare-tunnel.mjs:ro}" ;;',
-      '        *:/cloudflare:ro) ledger="${2%:/cloudflare:ro}/ledger" ;;',
-      "        esac",
-      "        shift 2 ;;",
-      "    /client/cloudflare-tunnel.mjs) shift; break ;;",
-      "    *) shift ;;",
-      "    esac",
-      "  done",
-      '  for argument in "$@"; do [[ "$argument" == /cloudflare/ledger ]] && argument="$ledger"; arguments+=("$argument"); done',
-      '  node "$client" "${arguments[@]}"',
-      "}",
-    ].join("\n");
-    const nonce = "0123456789abcdef0123456789abcdef";
-    const ledger = emptyLedger({ installation: INSTALLATION, account: ACCOUNT, zone: ZONE });
-    ledger.generations.push({
-      generation: 1,
-      primary: nonce,
-      tunnels: [
-        {
-          nonce,
-          name: tunnelName(INSTALLATION, nonce),
-          intended: "2026-12-15T12:00:00.000Z",
-          state: "confirmed",
-          id: TUNNEL,
-        },
-      ],
-      ingress: {
-        state: "confirmed",
-        rules: [{ service: "http_status:404" }],
-        previous: null,
-        version: 1,
-      },
-      records: [],
-    });
     const written = [
       'mkdir -p "$(cloudflare_directory)"',
-      `printf '%s' '${JSON.stringify(ledger)}' >"$(cloudflare_ledger)"`,
+      `printf '%s' '${ledgerJson()}' >"$(cloudflare_ledger)"`,
     ].join("\n");
     const run = (prepare: string, generation: number) =>
       withInstaller(
@@ -1625,7 +1632,8 @@ describe("backups and takeovers of a managed tunnel (ADR 0123; Joey's C2-1)", ()
     setup,
     'mkdir -p "$etc_directory/tunnel/cloudflare/staging" "$etc_directory/tunnel/connector" "$etc_directory/tunnel/state" "$etc_directory/tunnel/gate"',
     `write_journal 1 cleared 2026-12-15T17:00:00Z - ${JSON.stringify(BINDING)}`,
-    `printf '{"format":"ekklesia-cloudflare-ledger"}\\n' >"$etc_directory/tunnel/cloudflare/ledger"`,
+    `printf '%s' '${ledgerJson()}' >"$etc_directory/tunnel/cloudflare/ledger"`,
+    realClient,
     'echo token >"$etc_directory/tunnel/connector/token"',
     'echo staged >"$etc_directory/tunnel/cloudflare/staging/token"',
     'echo cleared >"$etc_directory/tunnel/state/clear"; echo fenced >"$etc_directory/tunnel/state/fence"',
@@ -1646,14 +1654,67 @@ describe("backups and takeovers of a managed tunnel (ADR 0123; Joey's C2-1)", ()
         "",
       ].join("\n"),
     );
-    // C1's journal, a damaged one, or a journal without its ledger: neither is backed up.
+    // C1's journal, and a managed tunnel not provisioned yet (no journal): nothing of it, and the run goes on.
     for (const change of [
-      `answers[TUNNEL]=existing; write_journal 1 cleared - - ${JSON.stringify(BINDING)}`,
-      'echo damaged >>"$etc_directory/tunnel/journal"',
-      'rm "$etc_directory/tunnel/cloudflare/ledger"',
+      `sed -i "s/^tunnel=managed$/tunnel=existing/" "$etc_directory/network"; answers[TUNNEL]=existing; write_journal 1 cleared - - ${JSON.stringify(BINDING)}`,
+      'rm "$etc_directory/tunnel/journal" "$etc_directory/tunnel/cloudflare/ledger"',
     ]) {
       const left = await withInstaller([installed, change, stage].join("\n"));
+      expect(left, change).toMatchObject({ code: 0 });
       expect(left.output, change).not.toContain("tunnel/");
+    }
+    // The journal of tunnel-provision stopped after it bound generation 2, before the ledger recorded it.
+    const bound = await withInstaller(
+      [installed, `write_journal 2 closed - - ${JSON.stringify(BINDING)}`, stage].join("\n"),
+    );
+    expect(bound, bound.output).toMatchObject({ code: 0 });
+    expect(bound.output).toContain("./etc/tunnel/cloudflare/ledger\n");
+  });
+
+  it("stops the run, its manifest unwritten, unless the staged journal and ledger are a usable recovery state", async () => {
+    const lost = "is not one a takeover could work from (stopped (ledger): ";
+    const foreign = "the tunnel's Cloudflare ledger is damaged or not this installation's";
+    const cases: [string, string, string][] = [
+      [
+        "a damaged journal",
+        'echo damaged >>"$etc_directory/tunnel/journal"',
+        "tunnel journal (WORK/etc/main/tunnel/journal) is damaged, or not this installation's managed tunnel's, so its state at Cloudflare could not be backed up as a takeover needs it (ADR 0123 §2). The run is incomplete: no manifest was written.",
+      ],
+      [
+        "a missing ledger",
+        'rm "$etc_directory/tunnel/cloudflare/ledger"',
+        "Cloudflare ledger (WORK/etc/main/tunnel/cloudflare/ledger) is missing: lost state, not proof that nothing was made.",
+      ],
+      [
+        "a malformed ledger",
+        'printf "{" >"$etc_directory/tunnel/cloudflare/ledger"',
+        `${lost}${foreign} (the ledger is not JSON).)`,
+      ],
+      [
+        "another installation's ledger",
+        `printf '%s' '${ledgerJson({ installation: "11111111-2222-4333-8444-555555555555" })}' >"$etc_directory/tunnel/cloudflare/ledger"`,
+        `${lost}${foreign} (the ledger's installation).)`,
+      ],
+      [
+        "a ledger of another account",
+        'sed -i "s/^cloudflare-account=.*/cloudflare-account=fedcba9876543210fedcba9876543210/" "$etc_directory/network"',
+        `${lost}${foreign} (the ledger's account).)`,
+      ],
+      [
+        "a ledger without the journal's generation",
+        `write_journal 3 cleared 2026-12-15T17:00:00Z - ${JSON.stringify(BINDING)}`,
+        `${lost}the ledger records generation 1 last, not the journal's generation 3 or the one before it.)`,
+      ],
+      [
+        "a staged copy that is not what was checked",
+        'cp() { command cp "$@"; [[ "${*: -1}" != */tunnel/cloudflare/ledger ]] || echo damaged >"${*: -1}"; }',
+        `${lost}${foreign} (the ledger is not JSON).)`,
+      ],
+    ];
+    for (const [name, change, message] of cases) {
+      const refused = await withInstaller([installed, change, stage].join("\n"));
+      expect(refused.code, name).toBe(1);
+      expect(refused.output.replaceAll(/\/\S*\/(etc\/main)/gu, "WORK/$1"), name).toContain(message);
     }
     // Whatever puts them there, the token and the tunnel's state never stay in the staged copy.
     const guarded = await withInstaller(
@@ -1756,6 +1817,60 @@ describe("backups and takeovers of a managed tunnel (ADR 0123; Joey's C2-1)", ()
       expect(refused.code, change).toBe(1);
       expect(refused.output).toContain(message);
     }
+  });
+
+  it("proves the ledger it put back usable at restore-check, before anything starts, or stops the restore", async () => {
+    const check = (change: string) =>
+      withInstaller(
+        [
+          staged,
+          'restore_managed_tunnel "$WORK/out/etc" >/dev/null',
+          change,
+          "restored_ledger_check",
+        ].join("\n"),
+      );
+    const usable = await check("");
+    expect(usable, usable.output).toMatchObject({ code: 0 });
+    expect(usable.output).toBe(
+      `    The tunnel's ledger, put back with its journal: this installation's, its latest generation 1, the journal's 1; in the account and zone run ${RUN} was made in.\n`,
+    );
+    const foreign = "the tunnel's Cloudflare ledger is damaged or not this installation's";
+    const cases: [string, string, string][] = [
+      [
+        "a malformed ledger",
+        'printf "{" >"$(cloudflare_ledger)"',
+        `${foreign} (the ledger is not JSON).`,
+      ],
+      [
+        "another installation's ledger",
+        `printf '%s' '${ledgerJson({ installation: "11111111-2222-4333-8444-555555555555" })}' >"$(cloudflare_ledger)"`,
+        `${foreign} (the ledger's installation).`,
+      ],
+      [
+        "a ledger of another zone than the run's",
+        'sed -i "s/^zone=.*/zone=ffeeddccbbaa99887766554433221100/" "$(cloudflare_restored_file)"',
+        `${foreign} (the ledger's zone).`,
+      ],
+      [
+        "a ledger of a later generation than the journal's",
+        `printf '%s' '${ledgerJson({ generation: 3 })}' >"$(cloudflare_ledger)"`,
+        "the ledger records generation 3 last, not the journal's generation 1 or the one before it.",
+      ],
+    ];
+    for (const [name, change, reason] of cases) {
+      const refused = await check(change);
+      expect(refused.code, name).toBe(1);
+      expect(refused.output, name).toContain(
+        `run ${RUN}'s tunnel ledger, put back with its journal, is not one tunnel-provision could work from (stopped (ledger): ${reason}), so the run cannot be taken over (ADR 0123 §3); nothing of the restore was started.`,
+      );
+    }
+    // A takeover's restore-check runs it first; a proof or in-place restore has no ledger put back.
+    const code = await installer();
+    const act = code.slice(code.indexOf("act_restore_check() {"));
+    const firstStep = act.slice(0, act.indexOf("restore_anchors_directory"));
+    expect(firstStep).toContain(
+      '[[ "$restore_mode" != takeover || ! -f "$(cloudflare_restored_file)" ]] || restored_ledger_check',
+    );
   });
 
   // The takeover's install run: the restored record and the restore's own, the journal bound elsewhere.
