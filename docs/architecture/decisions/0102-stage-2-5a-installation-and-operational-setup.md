@@ -64,9 +64,82 @@
       merged as `16e8f58` ([run 228](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47533251176)).
       **Slice S5, mail in the Dashboard, is complete.** Host-configured mail stays supported (0107
       §1, D5); whether it is retired later is B9.
+  - slice **S6**, backups (§11, §12, as [0103](0103-backup-responsibility-boundary.md) amends them),
+    in eight pull requests, each merged through the merge queue with its run on that very commit
+    passing:
+    - **S6a**, the destination and its keys: the encrypted share, the operator's storage records and
+      Doctor's `backup.storage` (PR #127, merged as `7cfa455`, [run 535](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48303482444));
+      the backup service and its repositories (PR #131, `a8d3475`, [run 542](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48327246324));
+      the recovery keys, the two recovery records and the keys repository (PR #134, `3ed7593`,
+      [run 557](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48374040675));
+    - **S6b**, the job: one online run closed by a manifest (PR #137, `3ce3925`,
+      [run 568](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48420879084)); the nightly
+      run and Doctor's `backup.recent` (PR #141, `4f89cc6`, [run 584](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48461632119));
+    - **S6c**, the weekly check that the newest backup restores (PR #142, `54ae992`,
+      [run 593](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48560894046)); the quiesced
+      backup (PR #143, `b22f00e`, [run 637](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48794971627));
+      attended pruning by whole runs (PR #146, `7cfe028`, [run 649](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48908360869)).
 
-  #337 is resolved (PR #340, merged as `aa3410b`). #331 must be resolved before S8. S3 is in
-  progress ([0104](0104-installer-networking-proxy-paths-and-exposure.md)). The rest is not started.
+    **Slice S6, backups, is complete.** The real share is used at S11.
+  - slice **S7**, off-host anchors (§14): each new checkpoint copied off the host every five minutes
+    (S7-1, PR #147, `8b47998`, [run 660](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48972749975)),
+    and a restored backup checked against the anchors repository (S7-2, PR #157, `6e3c2f5`,
+    [run 664](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48980181902)). **Slice S7,
+    anchors, is complete.**
+  - slice **S12**, recovery procedures (§15, decision C2), each pull request merged through the merge
+    queue with its run on that very commit passing:
+    - **S12-1**, ending every session and invalidating every password (PR #171, `7023adc`,
+      [run 605](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48668097146)), and an
+      owner's password reset at the terminal, as [0117](0117-owner-password-reset-at-the-terminal.md)
+      amends §15 (PR #177, `cda4a47`, [run 622](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48697043197));
+    - **S12-2**, ADR 0080 A8's marker of a suspect signing key (PR #174, `10a56f9`,
+      [run 613](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48680307681));
+    - **S12-3**, `fence` (PR #172, `a4a767e`, [run 727](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49157628842))
+      and removing an old host's backup keys (PR #173, `1bef095`, [run 731](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49171937837));
+    - **S12-4**, `rotate`: the generated credentials (PR #223, `50cadb6`,
+      [run 835](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49430672336)) and the
+      certificate authorities (PR #224, `fa8a586`, [run 873](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49534883180));
+    - **S12-5**, compromise recovery: the restore (PR #227, `d7eb62e`,
+      [run 861](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49462864195)), new credentials
+      and a new CA (PR #243, `d93058e`, [run 872](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49534612245)),
+      and the takeover at a terminal (PR #246, `6a3e79d`, [run 879](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49542072549)).
+
+    **Slice S12, recovery procedures, is complete.** A restore and a recovery each void every
+    storage-encryption attestation (#101). Running a recovery for real stays with S11.
+
+  **In progress:**
+  - slice **S3**, proxy and TLS (§7, as [0104](0104-installer-networking-proxy-paths-and-exposure.md),
+    [0112](0112-certificate-management-managed-proxy-and-dns-01.md),
+    [0113](0113-existing-cloudflare-tunnel-c1.md) and [0114](0114-remote-proxy-source-check-and-verification.md)
+    amend and detail it):
+    - **S3a**, the networking foundation, is complete: part 1, `PROXY=none` and `PROXY=existing`,
+      same and split origins, host names of their own and private mode (PR #359 on the former host);
+      part 2a, the installation's routing service and `PROXY=other` (PR #99, `6145ed4`,
+      [run 167](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47459739746)); part 2b, an
+      existing tunnel (C1) behind 0109's exposure gate (PR #132, `4f22392`, the queue's
+      [run 412](https://github.com/ZayinSoftware/Ekklesia/actions/runs/47933721040)); part 2c, a
+      proxy on another machine (PR #140, `ff9eb79`, the queue's [run 502](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48059507918));
+    - **S3b** part 1, the internal certificates renewed and the installation CA rotated (PR #135,
+      `3aa1830`, [run 528](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48227476368));
+    - not started: S3b's managed proxy with HTTP-01, DNS-01 and the site CA for browsers, and
+      **S3c**, the tunnel provisioned through Cloudflare's API ([0109](0109-api-managed-cloudflare-tunnel.md);
+      its gate, guard and lease came with part 2b).
+  - slice **S8**, restore (§15): planning from the share alone (S8-1, PR #159, `93ee2b2`); a run
+    rebuilt as a new instance (S8-2, PRs #161, `e3a4980`, and #162, `4674e13`); checked against every
+    anchor and started isolated (S8-3, PR #163, `ea86ad6`); the signing key proved by its fingerprint
+    (S8-4a, PR #164, `27c790d`); a takeover, and its backups continuing (S8-4b, PRs #165, `f868c02`,
+    and #167, `37b1849`); an earlier restore's acknowledgement made again on a new host (#240, PR
+    #242, `d3cdbf0`). Each merged through the merge queue with its run on that commit passing. The
+    in-place restore is not merged yet.
+  - slice **S9**, upgrade and rollback (§5): Doctor names a database that is behind its release
+    instead of reading it as tampering (S9-0, #44, the former host's #285: PR #160, `932ad1b`); the
+    plan (S9-1, PRs #214, `be037e5`, and #215, `90b850a`); the upgrade from a quiesced restore point,
+    and its proof on a host (S9-2, PRs #222, `6470faa`, and #225, `9048bf6`). Each merged through
+    the merge queue with its run on that commit passing. Rollback is not merged yet.
+
+  #337 is resolved (PR #340, merged as `aa3410b`), and so is #59, the former host's #331, which S8
+  needed (PR #123, merged as `e84124a`). Of the *Fixes* row, #289 (#45 on GitHub) is resolved by PR
+  #221, merged as `08ea36b`. S11, the attended exit proof, is not started.
   - **Conditionally approved on independent review (2026-11-30),** with decisions **A1–A7**
     approved as recommended:
     - A1: ADR 0046 revised in place, and accepted with this ADR (this pull request revises it);
