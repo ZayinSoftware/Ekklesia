@@ -99,6 +99,8 @@ describe("the installer suite's parts", () => {
     // Its own part too: with it, the builder part took about 26 minutes and alone set how long CI
     // took. It makes H again there, as the remote part does.
     expect(partOf("An existing Cloudflare Tunnel")).toBe("tunnel");
+    // Its own instance, P, in the remote part, which had minutes to spare (ADR 0112, S3b-2).
+    expect(partOf("The managed proxy (ADR 0112)")).toBe("remote");
   });
 
   it("make H in the tunnel and remote parts when the builder part, which makes it, has not run", async () => {
