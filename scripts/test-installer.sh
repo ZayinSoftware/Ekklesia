@@ -428,8 +428,7 @@ network_refusal() {
 }
 network_refusal caddy "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer" PROXY=caddy
 network_refusal tunnel-kind "TUNNEL is required" PROXY=tunnel PRIVATE=no
-network_refusal tunnel-managed "TUNNEL=managed, a tunnel the installer provisions through Cloudflare's API, comes with a later part of the installer" \
-  PROXY=tunnel TUNNEL=managed PRIVATE=no
+network_refusal tunnel-managed "CLOUDFLARE_ACCOUNT_ID is required" PROXY=tunnel TUNNEL=managed PRIVATE=no
 network_refusal tunnel-private "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes" \
   PROXY=tunnel TUNNEL=existing PRIVATE=yes
 network_refusal tunnel-elsewhere "TUNNEL is only for PROXY=tunnel." PROXY=existing TUNNEL=existing
@@ -447,7 +446,7 @@ network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this inst
   PROXY=existing PRIVATE=no "PUBLIC_HOSTNAMES=${d}.installer.test"
 network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
-pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed, private, unnamed, for another path or without its token file"
+pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed without its Cloudflare account, private, unnamed, for another path or without its token file"
 installer rollback 64 rollback --answers "${stage}/answers/d.env"
 expect_output "rollback" "'rollback' is not in this release"
 installer upgrade 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
