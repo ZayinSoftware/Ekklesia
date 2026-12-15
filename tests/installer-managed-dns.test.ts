@@ -348,6 +348,26 @@ describe("DNS_TOKEN_FILE", () => {
     }
   });
 
+  it("takes a prefixed token of up to 256 characters after its prefix, and no longer", async () => {
+    expect((await check(await tokenFile(`cfat_${"a".repeat(256)}\n`))).output).toContain(
+      "ACCEPTED",
+    );
+    const longer = await check(await tokenFile(`cfat_${"a".repeat(257)}\n`));
+    expect(longer.output).toContain("not one line holding a Cloudflare API token");
+  });
+
+  it("keeps every repeat count in its form within 255, as BusyBox's and musl's grep require", async () => {
+    const installerSource = await readFile(installerFile, "utf8");
+    // The installer suite's harness runs the installer with BusyBox grep, which refuses a larger one
+    // ("Invalid contents of {}") and so refused every token.
+    const form = /^readonly DNS_TOKEN_FORM='([^']+)'$/mu.exec(installerSource)?.[1] ?? "";
+    expect(form).not.toBe("");
+    for (const [, low, high] of form.matchAll(/\{(\d+)(?:,(\d*))?\}/gu)) {
+      expect(Number(low)).toBeLessThanOrEqual(255);
+      if (high) expect(Number(high)).toBeLessThanOrEqual(255);
+    }
+  });
+
   it("refuses anything else, and never says what the file held", async () => {
     const cases: [string, string][] = [
       ["", "the file is empty"],

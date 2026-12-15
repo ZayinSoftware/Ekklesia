@@ -5908,8 +5908,9 @@ maintenance_public_certificates_hourly() {
 readonly DNS_TOKEN_ANSWER=DNS_TOKEN_FILE
 readonly DNS_TOKEN_MAX_BYTES=512
 # A Cloudflare API token as caddy-dns/cloudflare v0.2.4 accepts it before it starts: the older form, or
-# the prefixed one. The module's error for any other value names the value.
-readonly DNS_TOKEN_FORM='[A-Za-z0-9_-]{35,50}|cf(ut|at)_[A-Za-z0-9_-]{32,256}'
+# the prefixed one, of 32 to 256 characters after its prefix. The module's error for any other value
+# names the value. No repeat count above 255, the most some grep allows (BusyBox's, musl's).
+readonly DNS_TOKEN_FORM='[A-Za-z0-9_-]{35,50}|cf(ut|at)_[A-Za-z0-9_-]{32,255}[A-Za-z0-9_-]?'
 readonly DNS_BUILD_DIRECTORY=deploy/caddy-dns
 readonly DNS_TOKEN_CONTAINER_DIRECTORY=/run/ekklesia-dns
 readonly DNS_TREE_LABEL=org.ekklesia.install.routing-dns-tree
