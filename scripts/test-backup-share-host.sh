@@ -114,8 +114,9 @@
 #      read-only, as a storage server's from before T is: the real `restore --mode takeover
 #      --compromised-from T` on a third host's roots (R, R′ and the live key's line typed, never K; the
 #      snapshot confirmed) restores the live installation's last run, which holds a session and a sign-in
-#      link, checked against every anchors copy; makes a new signing key, the live one never on that
-#      host; records the live one as suspect from T in the audit service with the copies as evidence,
+#      link, checked against every anchors copy; makes every credential the installer generated new, and
+#      a new CA (C's runtime password and storage keys refused by D's services, D's accepted); makes a
+#      new signing key, the live one never on that host; records the live one as suspect from T in the audit service with the copies as evidence,
 #      which Doctor applies; ends that session and link and replaces the owner's password; and ends
 #      verified, isolated, which this release's install never takes over. The same command against the
 #      live share, which holds a run after an earlier T, stops before anything.
@@ -1822,7 +1823,8 @@ pass "after the rotation, C's backup is a whole run made with every new credenti
 # from before T is; T is just after it. On a third host (D, instance `recovered`, roots of its own), the
 # real `restore --mode takeover --compromised-from T` reads that snapshot: R, R′ and the live key's line
 # typed, never K, and the snapshot confirmed. It restores C's last run, checked against every anchors
-# copy; makes a new signing key, the live one never on D; records the live one as suspect from T in the
+# copy; makes every credential the installer generated new, and a new CA, C's refused by D's services
+# (S12-5b); makes a new signing key, the live one never on D; records the live one as suspect from T in the
 # audit service, with the copies as evidence, which Doctor applies; ends every session and link and
 # replaces every password; and ends verified, isolated, which this release's install never takes over.
 # instance_sql <roots> <instance> <SQL>: on an instance's database, as its owner role, through Compose.
@@ -1914,6 +1916,53 @@ jq -e --arg key "$old_fingerprint" '[.keys[].keyId] | index($key) != null' "$rec
 recovered_password="$(instance_sql "$recovered_root" recovered "SELECT password FROM ekklesia_core_account WHERE provider_id = 'credential'")"
 [[ -n "$recovered_password" && "$recovered_password" != "$taken_password" ]] || fail "D's owner still has C's password."
 [[ -f "$recovered_etc/isolation.yaml" ]] || fail "D is not isolated."
+# Every credential the installer generated is new on D, and so is its CA (S12-5b): C's last run held C's,
+# which the restore never put back. C's runtime password and storage keys are refused by D's services,
+# D's own accepted, and D's database certificate verifies only against D's CA.
+for credential in "ekklesia DATABASE_URL" "ekklesia EKKLESIA_IDENTITY_SECRET" "ekklesia S3_ACCESS_KEY" \
+  "ekklesia S3_SECRET_KEY" "audit EKKLESIA_SEALER_DATABASE_URL" "backup EKKLESIA_BACKUP_DATABASE_URL" \
+  "migrations EKKLESIA_MIGRATION_DATABASE_URL" "object-storage AWS_ACCESS_KEY_ID" "object-storage AWS_SECRET_ACCESS_KEY"; do
+  read -r file key <<<"$credential"
+  old_value="$(sed -n "s/^${key}=//p" "$taken_etc/env/${file}.env")"
+  new_value="$(sed -n "s/^${key}=//p" "$recovered_etc/env/${file}.env")"
+  [[ -n "$old_value" && -n "$new_value" && "$old_value" != "$new_value" ]] || fail "D's ${file}.env holds C's ${key}, or none."
+done
+! cmp -s "$taken_etc/tls/ca.crt" "$recovered_etc/tls/ca.crt" && ! cmp -s "$taken_etc/tls/ca.key" "$recovered_etc/tls/ca.key" ||
+  fail "D's installation CA is C's."
+openssl verify -CAfile "$recovered_etc/tls/ca.crt" "$recovered_etc/tls/postgres.crt" >/dev/null 2>&1 &&
+  ! openssl verify -CAfile "$taken_etc/tls/ca.crt" "$recovered_etc/tls/postgres.crt" >/dev/null 2>&1 ||
+  fail "D's database certificate is not issued by D's new CA alone."
+# runtime_reaches <env file>: whether the runtime role, with that file's password, reaches D's database
+# over TLS, as a client on the network does (pg_hba: hostssl, scram-sha-256). The password goes through
+# standard input, never an argument.
+runtime_reaches() {
+  local url
+  url="$(sed -n 's/^DATABASE_URL=//p' "$1")"
+  sed 's#^postgres[a-z]*://[^:]*:\([^@]*\)@.*#\1#' <<<"$url" |
+    docker exec -i "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-recovered --filter label=com.docker.compose.service=postgres)" \
+      sh -c 'read -r PGPASSWORD; export PGPASSWORD; exec psql --no-psqlrc -Atq "host=127.0.0.1 sslmode=require user=$1 dbname=$2" --command "SELECT 1"' \
+      sh "$(sed 's#^postgres[a-z]*://\([^:]*\):.*#\1#' <<<"$url")" "$(sed 's#^.*/\([^/?]*\)\(?.*\)\{0,1\}$#\1#' <<<"$url")" 2>&1
+}
+output="$(runtime_reaches "$taken_etc/env/ekklesia.env")" && fail "D's database accepts C's runtime password."
+[[ "$output" == *"password authentication failed"* ]] || fail "C's runtime password was refused by D's database for another reason: ${output}"
+output="$(runtime_reaches "$recovered_etc/env/ekklesia.env")" || fail "D's database refuses D's own runtime password: ${output}"
+# recovered_export_with <credentials file>: the export, through D's object storage, with that key pair.
+recovered_export_with() {
+  local export="$work/recovered-export-$RANDOM"
+  install -d -m 700 -o 1000 -g 1000 "$export"
+  install -m 400 -o 1000 -g 1000 "$1" "$export.credentials"
+  docker run --rm --network ekklesia-recovered_storage --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --env-file "$recovered_etc/env/ekklesia.env" --env NODE_EXTRA_CA_CERTS=/run/ekklesia/tls/ca.crt \
+    --env EKKLESIA_BACKUP_STORAGE_CREDENTIALS_FILE=/run/ekklesia/backup/credentials \
+    --volume "$recovered_etc/tls/ca.crt:/run/ekklesia/tls/ca.crt:ro" \
+    --volume "$export.credentials:/run/ekklesia/backup/credentials:ro" \
+    --volume "$export:/export" --entrypoint node "ekklesia-recovered:development-0f3c2a1b" core/dist/cli/storage-export.js --to /export 2>&1
+}
+sed -n 's/^S3_ACCESS_KEY=//p; s/^S3_SECRET_KEY=//p' "$taken_etc/env/ekklesia.env" >"$work/taken-api-storage.credentials"
+sed -n 's/^S3_ACCESS_KEY=//p; s/^S3_SECRET_KEY=//p' "$recovered_etc/env/ekklesia.env" >"$work/recovered-api-storage.credentials"
+output="$(recovered_export_with "$work/taken-api-storage.credentials")" && fail "D's object storage accepts C's keys."
+output="$(recovered_export_with "$work/recovered-api-storage.credentials")" || fail "D's object storage refuses D's own keys: ${output}"
+rm -f "$work/taken-api-storage.credentials" "$work/recovered-api-storage.credentials"
 output="$(bash "$installer" status --answers "$work/recovered.answers" 2>&1)" || fail "status of D failed: ${output}"
 [[ "$output" == *"a compromise recovery from before ${compromised_from}, verified "* ]] || fail "status does not show D's compromise recovery: ${output}"
 cp "$work/recovered.answers" "$work/recovered-install.answers"
@@ -1921,7 +1970,7 @@ printf 'BACKUP_SHARE=later\nPASSWORD_BREACH_CHECK=off\n' >>"$work/recovered-inst
 output="$(bash "$installer" install --answers "$work/recovered-install.answers" 2>&1)" && fail "install took D over."
 [[ "$output" == *"instance recovered is a compromise recovery of run ${compromised_run}, verified and still isolated."* && -f "$recovered_etc/isolation.yaml" ]] ||
   fail "install did not refuse D, isolated: ${output}"
-pass "a compromise recovery from the share's snapshot before T restores C's last run with a new signing key, records the live key as suspect with the anchors copies as evidence (applied by Doctor), ends every session and link, replaces every password, and stays isolated ($(($(date +%s) - recovery_started)) s)"
+pass "a compromise recovery from the share's snapshot before T restores C's last run with new credentials and a new CA (C's refused), a new signing key, records the live key as suspect with the anchors copies as evidence (applied by Doctor), ends every session and link, replaces every password, and stays isolated ($(($(date +%s) - recovery_started)) s)"
 
 # The live share holds C's last run, made after an earlier T: the same command, planned against it, stops.
 sed 's|^RESTORE_SHARE=.*|RESTORE_SHARE=//127.0.0.1/backups|; s|^INSTANCE=.*|INSTANCE=planned|' "$work/recovered.answers" >"$work/planned.answers"
