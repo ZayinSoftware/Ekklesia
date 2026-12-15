@@ -513,7 +513,7 @@ describe("runs with the administrative token (ADR 0109 §6): Cloudflare read bac
 });
 
 describe("what stays refused until later parts of S3c", () => {
-  it("refuses discard while the ledger records what is at Cloudflare, before anything is closed", async () => {
+  it("refuses discard while the ledger records what is at Cloudflare, or is missing beside the journal, before anything is closed", async () => {
     const refused = await withInstaller(
       [
         setup,
@@ -525,8 +525,23 @@ describe("what stays refused until later parts of S3c", () => {
     expect(refused.output).toContain(
       "Discard never changes anything at Cloudflare, and never forgets it: remove the tunnel first with ekklesia-install tunnel-remove",
     );
+    // Never provisioned: no journal, no ledger.
     const none = await withInstaller([setup, "refuse_managed_discard && echo allowed"].join("\n"));
     expect(none.output).toBe("allowed\n");
+    // Its journal here and its ledger missing: lost state, never taken as nothing made.
+    const lost = await withInstaller(
+      [
+        setup,
+        'mkdir -p "$etc_directory/tunnel"; echo kind=managed >"$etc_directory/tunnel/journal"',
+        "refuse_managed_discard && echo allowed",
+      ].join("\n"),
+    );
+    expect(lost.code).toBe(1);
+    expect(lost.output).not.toContain("allowed");
+    expect(lost.output).toMatch(
+      /tunnel journal \(\S+\/tunnel\/journal\) is here, but its Cloudflare ledger \(\S+\/tunnel\/cloudflare\/ledger\) is missing, so what was made at Cloudflare cannot be known/u,
+    );
+    expect(lost.output).toContain("Nothing was removed.");
     const code = await installer();
     const discard = code.slice(code.indexOf("command_discard() {"));
     expect(discard.indexOf("refuse_managed_discard")).toBeGreaterThan(0);

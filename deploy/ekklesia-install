@@ -3711,10 +3711,14 @@ cloudflare_failed() {
 
 # refuse_managed_discard: discard never changes anything at Cloudflare, and never forgets what is there
 # (ADR 0109 §8): while a managed tunnel's ledger records what was made there, it is refused before
-# anything is closed or removed.
+# anything is closed or removed. A missing ledger beside the tunnel's journal is lost state, as
+# provisioning treats it, never evidence that nothing was made: refused too, keeping everything here.
 refuse_managed_discard() {
   [[ "$(recorded_network proxy)" == tunnel && "$(recorded_network tunnel)" == managed ]] || return 0
-  [[ -e "$(cloudflare_ledger)" || -L "$(cloudflare_ledger)" ]] || return 0
+  if [[ ! -e "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]]; then
+    [[ -e "$(tunnel_journal)" || -L "$(tunnel_journal)" ]] || return 0
+    die "instance ${instance}'s tunnel journal ($(tunnel_journal)) is here, but its Cloudflare ledger ($(cloudflare_ledger)) is missing, so what was made at Cloudflare cannot be known: a missing ledger is lost state, not proof that nothing was made. Discard never forgets what is at Cloudflare: put the ledger back from a copy of the instance's configuration, then discard again. Nothing was removed."
+  fi
   die "instance ${instance}'s tunnel was made at Cloudflare, and its ledger ($(cloudflare_ledger)) records what is there. Discard never changes anything at Cloudflare, and never forgets it: remove the tunnel first with ekklesia-install tunnel-remove, which comes with a later part of the installer (ADR 0102 S3c, ADR 0109 §8). Nothing was removed."
 }
 

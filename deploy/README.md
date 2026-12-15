@@ -3756,7 +3756,8 @@ the guard, the exposure gate, the clearance and the fence holds for it too.
 **This part of the installer provisions it:** the tunnel, with its routes closed, and its connector.
 Publishing its host names (the routes and the DNS records), and removing it at Cloudflare, come with
 later parts. Until then an install with the owner in place stops at `publish`, and `tunnel-remove`,
-`tunnel-provision` and `discard` refuse it, changing nothing.
+`tunnel-provision` and `discard` refuse it, changing nothing. `discard` is refused too when the tunnel's
+journal is here but its ledger is missing: that is lost state, never taken to mean nothing was made.
 
 **Before the first install:**
 - `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID`, from the zone's overview page in Cloudflare's
