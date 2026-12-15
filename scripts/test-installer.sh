@@ -2988,7 +2988,9 @@ done
 # The site CA's key: in its file alone, in no container, configuration, record or log.
 v_key_line="$(hrun sed -n '2p' "${v_site_ca}/ca.key")"
 [[ ${#v_key_line} -ge 40 ]] || fail "V's site CA key could not be read for the check."
-[[ "$(hrun grep -rlF -D skip -- "$v_key_line" "${etc_root}/${v}" "${state_root}/${v}" "${stage}/runs")" == "${v_site_ca}/ca.key" ]] ||
+# Regular files alone (the harness's grep is BusyBox's: no -D), so a socket or pipe is never read.
+[[ "$(hrun find "${etc_root}/${v}" "${state_root}/${v}" "${stage}/runs" -type f -exec grep -lF -- "$v_key_line" {} +)" == \
+  "${v_site_ca}/ca.key" ]] ||
   fail "V's site CA key is written somewhere other than its own file."
 for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${v}"); do
   mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}>{{.Destination}}:{{.RW}} {{end}}' "$id")"
