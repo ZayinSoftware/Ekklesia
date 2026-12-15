@@ -819,6 +819,56 @@ describe("what a verified release is said to be", () => {
   });
 });
 
+describe("a reader that stops at its first match never meets a closed pipe (#238)", () => {
+  // Bash writes a pipe one line at a time. A reader that stops early, fed that way, can leave the next
+  // line a closed pipe: SIGPIPE, which pipefail and errexit turn into the installer ending with status
+  // 141 and no word. A value longer than a pipe's buffer makes that certain, not a race.
+  const long = 'long="$(seq 1 100000 | sed "s/^/filler=/")"';
+
+  it("reads a release check's field and an asset's digest at the head of a long result", async () => {
+    const digest = "d".repeat(64);
+    const { code, output } = await withInstaller(
+      [
+        "set -Eeuo pipefail",
+        long,
+        `checked="$(printf 'version=1.2.3\\nasset= deploy.tar.gz\\nasset=deploy.tar.gz ${digest}\\n%s' "$long")"`,
+        'version="$(field_of "$checked" version)"',
+        'digest="$(verified_digest "$checked" deploy.tar.gz)"',
+        'printf "AFTER %s %s\\n" "$version" "$digest"',
+      ].join("\n"),
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain(`AFTER 1.2.3 ${digest}`);
+  });
+
+  it("reads the builder's mark at the head of a long environment", async () => {
+    // Run in the shell itself, as errexit holds it: the installer's own callers read it through a
+    // command substitution, where errexit does not reach, so this one was latent.
+    const { code, output } = await withInstaller(
+      [
+        "set -Eeuo pipefail",
+        long,
+        'etc_root="$WORK/etc"; builder_name=ekklesia',
+        'docker() { case "$1" in ps) builder_container ;; inspect) printf "EKKLESIA_INSTALL_BUILDER=%s\\n%s\\n" "$etc_root" "$long" ;; esac; }',
+        'builder_state >"$WORK/state"',
+        'printf "AFTER %s\\n" "$(cat "$WORK/state")"',
+      ].join("\n"),
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain("AFTER ours");
+  });
+
+  it("feeds no reader that stops early from printf or echo through a pipe", async () => {
+    const early = (await installerCode()).split("\n").filter((line) => {
+      const piped = /\b(?:printf|echo)\b[^|]*\|([^|]*)/u.exec(line);
+      if (piped === null) return false;
+      const reader = (piped[1] ?? "").replace(/END\s*\{[^}]*\}/gu, "");
+      return /\bhead\b|\bgrep\s+-[a-zA-Z]*[qm]|\bexit\b/u.test(reader);
+    });
+    expect(early).toEqual([]);
+  });
+});
+
 describe("the kept release verifier and trust state fail closed (ADR 0108 §18)", () => {
   const setup = [
     'etc_root="$WORK/etc" state_root="$WORK/state" instance=t',
