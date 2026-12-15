@@ -3917,7 +3917,7 @@ managed_connector_wait() {
 publish_managed_tunnel() {
   local fd="$1" status=0
   managed_path_open ||
-    die "the tunnel's path is not open here: the installation does not answer through the exposure gate. Nothing is published, and nothing was changed at Cloudflare; run the installer again."
+    die "the tunnel's path is not open here: the installation does not answer through the exposure gate. This run publishes nothing, and nothing was changed at Cloudflare; run the installer again."
   managed_connector_wait
   say "    At Cloudflare, with the administrative token (account ${answers[CLOUDFLARE_ACCOUNT_ID]}, zone ${answers[CLOUDFLARE_ZONE_ID]}):"
   cloudflare_client publish "$fd" --generation "$(journal_get generation)" --ledger /cloudflare/ledger \
@@ -5135,7 +5135,7 @@ managed_status_words() {
   case "$(managed_publication "$managed_status")" in
   published) printf "published at Cloudflare, as the tunnel's ledger records (%s; not re-read there)" \
     "$(tail -n 1 <<<"$managed_status")" ;;
-  none) printf "nothing published: the tunnel's ledger records its routes at Cloudflare holding the catch-all rule alone until publish" ;;
+  none) printf "nothing published at Cloudflare, as the tunnel's ledger records (its routes the catch-all rule alone, no record made; not re-read there)" ;;
   partial) printf "PARTLY published at Cloudflare, as the tunnel's ledger records (%s published, %s; not re-read there); still to publish: %s. An install run with the administrative token finishes it" \
     "$(sed -n 's/^published: //p' <<<"$managed_status")" "$(grep '^ingress: ' <<<"$managed_status" || true)" \
     "$(managed_remaining "$managed_status")" ;;

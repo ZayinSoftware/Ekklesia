@@ -675,7 +675,7 @@ describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the
       `${statusStub(ledgerLines(false, false))}; step_recorded_inputs() { echo recorded; }`,
     );
     expect(none.output).toBe(
-      `${connected}nothing published: the tunnel's ledger records its routes at Cloudflare holding the catch-all rule alone until publish\n`,
+      `${connected}nothing published at Cloudflare, as the tunnel's ledger records (its routes the catch-all rule alone, no record made; not re-read there)\n`,
     );
     // No publish record (the run was killed part way), and one record made at Cloudflare.
     const partial = await status(
