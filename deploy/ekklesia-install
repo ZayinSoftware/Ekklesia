@@ -30,7 +30,7 @@
 # container carries BUILD_CPUS and BUILD_MEMORY, with no swap. Backups begin with their destination
 # (BACKUP_SHARE, slice S6a): an SMB 3 share mounted with encryption required. An upgrade to a newer
 # release begins with the installed release's installer, and ends with the new release's (ADR 0102
-# §5, "Upgrade" below); its rollback comes with a later slice.
+# §5, "Upgrade" below); while it is under way, the installed release's installer rolls it back.
 #
 # It is a host-side orchestrator and adds no mechanism of its own. Every action is one of:
 #   - the reference deployment's scripts: init-tls.sh, gen-secrets.sh, create-audit-key.sh,
@@ -191,6 +191,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install restore --mode in-place [--answers FILE] [--instance NAME] --remove-replaced [--confirm NAME]
        ekklesia-install upgrade --plan [--answers FILE] [--instance NAME] [--to VERSION]
        ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]
+       ekklesia-install rollback [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --confirm NAME
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --finish --confirm NAME
@@ -4745,6 +4746,8 @@ readonly MANAGED_EVENTS_FILE=/data/ekklesia/certificate-events.log
 # restarts with the sites.
 readonly MANAGED_ISSUE_WAIT_SECONDS=180
 readonly MANAGED_READY_WAIT_SECONDS=90
+# How long a diagnostic said after a wait has ended may take: best-effort, never the wait over again.
+readonly MANAGED_DIAGNOSTIC_SECONDS=10
 
 managed_proxy() { [[ "${answers[PROXY]:-$(recorded_network proxy)}" == caddy ]]; }
 managed_directory() { printf '%s/managed-proxy' "$etc_directory"; }
@@ -5254,12 +5257,66 @@ refuse_used_listen_address() {
 
 # --- Certificates: from storage, through the listener, and their events (ADR 0112 §2, §6) -----------
 
-# acme_check <stored|served> <arguments...>: acme-check.mjs, from the installation's own image, against
-# the checkout's endpoint. `stored` reads the routing service's storage through a throwaway container on
-# the ACME volume, read-only and without a network; `served` connects from this host's network to the
-# listener. With private-ca (S3b-4), against the site CA alone: `stored` reads the site certificate's
-# file, and only the CA's certificate is mounted, never its key.
+# acme_check <stored|served> <arguments...>: acme-check.mjs's result (acme_check_run), complete for
+# exactly the host names it was given (check_complete_lines): a check cut off by its deadline, or one
+# that printed less or other than a line per name, never counts as a result for the names it left out.
+# Exit 0 only when the check did, with every name's line well-formed.
 acme_check() {
+  local mode="$1" output status=0
+  local -a hosts=("${@:2}")
+  [[ "$mode" != served ]] || hosts=("${@:4}")
+  output="$(acme_check_run "$@")" || status=$?
+  output="$(check_complete_lines "$output" "${hosts[@]}")"
+  printf '%s\n' "$output"
+  if ((status == 0)) && grep -q ' unverified$' <<<"$output"; then
+    status=1
+  fi
+  return "$status"
+}
+
+# check_complete_lines <check output> <host name>...: one line for each host name, in their order: its
+# line from the check when the check gave exactly one, of acme-check.mjs's fixed form; otherwise
+# `failed <host name> unverified`. Lines for any other name are left out.
+check_complete_lines() {
+  local output="$1" host state name first second extra found count
+  local moment='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+  local reasons='^(missing|unreadable|names|chain|issuer|not-yet-valid|refused|timeout|handshake)$'
+  shift
+  for host in "$@"; do
+    found=""
+    count=0
+    while read -r state name first second extra; do
+      [[ -n "$name" && "$name" == "$host" ]] || continue
+      count=$((count + 1))
+      found=""
+      [[ -z "$extra" ]] || continue
+      case "$state" in
+      valid | warning | error | expired)
+        if [[ "$first" =~ $moment && "$second" =~ $moment ]]; then
+          found="${state} ${host} ${first} ${second}"
+        fi
+        ;;
+      failed)
+        if [[ -z "$second" && "$first" =~ $reasons ]]; then
+          found="failed ${host} ${first}"
+        fi
+        ;;
+      esac
+    done <<<"$output"
+    if ((count == 1)) && [[ -n "$found" ]]; then
+      printf '%s\n' "$found"
+    else
+      printf 'failed %s unverified\n' "$host"
+    fi
+  done
+}
+
+# acme_check_run <stored|served> <arguments...>: acme-check.mjs, from the installation's own image,
+# against the checkout's endpoint. `stored` reads the routing service's storage through a throwaway
+# container on the ACME volume, read-only and without a network; `served` connects from this host's
+# network to the listener. With private-ca (S3b-4), against the site CA alone: `stored` reads the site
+# certificate's file, and only the CA's certificate is mounted, never its key.
+acme_check_run() {
   local mode="$1" staged status=0
   shift
   # The endpoint at the path it has in the checkout, below /check, so its test roots, named relative to
@@ -5419,6 +5476,7 @@ managed_check_words() {
   not-yet-valid) printf 'its certificate is not valid yet (is this host'"'"'s clock right?)' ;;
   refused) printf 'the listener refused the connection' ;;
   timeout) printf 'the listener did not answer in time' ;;
+  unverified) printf 'NOT verified: the check did not finish for it' ;;
   *) printf 'its certificate could not be read' ;;
   esac
 }
@@ -5494,7 +5552,9 @@ act_managed_publish() {
     say "    Waiting for the certificates the routing service is obtaining (up to ${MANAGED_ISSUE_WAIT_SECONDS} seconds)."
     if ! output="$(managed_wait_issued)"; then
       say_certificates "      " "$output"
-      say_failures "      "
+      # The routing service's own attempts, best-effort: the wait has used its time, so these get a
+      # short bound of their own, and say nothing when its storage cannot be read in it.
+      docker_deadline="$(deadline_now "$MANAGED_DIAGNOSTIC_SECONDS")" say_failures "      "
       die "not every host name has its certificate yet, so nothing was opened: until publish only certificate challenges are answered. The routing service keeps trying on its own; run the installer again once DNS sends the host names here and port 80 reaches $(listen_address)."
     fi
     say "    The certificates as the routing service stored them, checked by name, chain, issuer and date:"
@@ -5532,18 +5592,15 @@ restart_managed_routing() {
 
 # managed_served_lines [seconds]: what the listener presents for each host name, waited for a moment
 # (30 seconds, by the clock, every probe within the time left): Caddy answers on 443 shortly after it is
-# healthy, once it has loaded the certificates it stored. A check that ends with no answer at all is,
-# for each host name, the listener not answering in time: never storage's result instead.
+# healthy, once it has loaded the certificates it stored. A name the check did not finish for is
+# unverified (acme_check): never storage's result instead.
 managed_served_lines() {
-  local output deadline host
+  local output deadline
   deadline="$(deadline_now "${1:-30}")"
   while :; do
     # shellcheck disable=SC2046 # one argument per host name
     output="$(docker_deadline="$deadline" acme_check served "$(listen_address)" 443 $(leaf_hostnames))" || true
-    if [[ -z "$output" ]]; then
-      output="$(for host in $(leaf_hostnames); do printf 'failed %s timeout\n' "$host"; done)"
-    fi
-    grep -qE '^failed [^ ]+ (refused|timeout|handshake)$' <<<"$output" || break
+    grep -qE '^failed [^ ]+ (refused|timeout|handshake|unverified)$' <<<"$output" || break
     deadline_left "$deadline" 2 || break
     without_lock sleep 2
   done
@@ -7327,6 +7384,7 @@ remove_run_files() {
   if [[ -n "$verify_incoming" && -d "$verify_incoming" ]]; then rm -rf -- "$verify_incoming"; fi
   # An upgrade's target installer that stopped says what goes on with it, whatever stopped it.
   if ((upgrading && status != 0)); then upgrade_stopped_note; fi
+  if ((rolling_back && status != 0)) && rollback_begun; then rollback_stopped_note; fi
 }
 
 # The Node image deploy/Dockerfile pins by digest (its first stage's); status 1 unless it names one.
@@ -17115,6 +17173,8 @@ act_restore_check() {
     reasons="$(sed -n '/^  Restore classification: STOP\./,/^Restore check: stop$/s/^    //p' <<<"$output" | paste -sd ' ' -)"
     write_restore_record stopped "reason=${reasons:-see ${log}}"
     if [[ "$restore_mode" == in-place ]]; then
+      rollback_in_place_begun &&
+        die "run ${restore_chosen[run]}'s audit history does not agree with the anchors (above; the whole report is in ${log}). The rollback stops here, isolated: nothing of the restore was started, it never will be, and no acknowledgement is offered (ADR 0102 §15). Investigate: what the upgrade left is kept aside, and the installer does not put it back."
       die "run ${restore_chosen[run]}'s audit history does not agree with the anchors (above; the whole report is in ${log}). The restore stops here, isolated: nothing of it was started, it never will be, and no acknowledgement is offered (ADR 0102 §15). Put the data it replaced back ($(in_place_next_command --put-back)), and restore a run whose history agrees with the anchors, or investigate."
     fi
     die "run ${restore_chosen[run]}'s audit history does not agree with the anchors (above; the whole report is in ${log}). The restore stops here, isolated: nothing of it was started, it never will be, and no acknowledgement is offered (ADR 0102 §15). Discard it and restore a run whose history agrees with the anchors, or investigate."
@@ -17463,7 +17523,7 @@ restore_isolated() {
 #     (refuse_in_place_instance), and status says where it stands and the one command that goes on.
 
 # What every result of an in-place restore keeps from the one before, unless given again.
-readonly IN_PLACE_CARRIED=(replaced started checked anchors restored replaced-removed)
+readonly IN_PLACE_CARRIED=(replaced started checked anchors restored replaced-removed upgrade-rollback)
 readonly RESTORE_IN_PLACE_STEPS=(compose in-place-set-aside data-services cluster-isolation provision
   restore-database restore-objects in-place-modules migrations superuser-password restore-anchors)
 # 1 while this run is the in-place restore itself (or its --put-back or --remove-replaced), which
@@ -17514,16 +17574,34 @@ in_place_holding() {
 # the last install run was made by (the installation's composition's).
 in_place_next_command() {
   local installer
+  # An upgrade's rollback restores in place through itself: its command goes on with it. What the
+  # restore replaced is removed with the restore's own command, once the rollback has ended.
+  if rollback_in_place_begun && [[ "${1-}" != --remove-replaced ]]; then
+    rollback_next_command
+    return 0
+  fi
   installer="$(marker_get "$(installed_with_file)" installer)"
   printf 'sudo %s restore --mode in-place --instance %s' "${installer:-ekklesia-install}" "$instance"
   [[ "$etc_root" == /etc/ekklesia && "$state_root" == /var/lib/ekklesia ]] || printf ' --answers %s' "$(saved_answers_file)"
   (($# == 0)) || printf ' %s' "$@"
 }
 
+# in_place_go_on_words: what goes on with an in-place restore that stopped part-way: the restore again,
+# or putting back what it replaced; during a rollback, the rollback again.
+in_place_go_on_words() {
+  if rollback_in_place_begun; then
+    printf 'Run the rollback again to go on: %s.' "$(rollback_next_command)"
+  else
+    printf 'Run the restore again to go on, or put it back: %s.' "$(in_place_next_command --put-back)"
+  fi
+}
+
 # restore_start_over: what a restore that cannot go on is to do. A proof's or a takeover's instance is
 # discarded and made again; an in-place restore puts back what it replaced first.
 restore_start_over() {
-  if [[ "$restore_mode" == in-place ]]; then
+  if [[ "$restore_mode" == in-place ]] && rollback_in_place_begun; then
+    printf 'The rollback cannot go on with it: investigate. What the upgrade left is kept aside, and ekklesia-install status says where the rollback stands.'
+  elif [[ "$restore_mode" == in-place ]]; then
     printf 'Put back what it replaced (%s), then restore again.' "$(in_place_next_command --put-back)"
   else
     printf 'Discard it (ekklesia-install discard --instance %s), then restore again.' "$instance"
@@ -17534,11 +17612,23 @@ restore_start_over() {
 in_place_status_words() {
   local run
   run="$(recorded_in_place run)"
+  if rollback_in_place_under_way && [[ "$(recorded_in_place result)" != stopped ]]; then
+    printf 'of run %s, the restore point of the upgrade being rolled back (%s): to finish the rollback: %s' \
+      "$run" "$(recorded_in_place result)" "$(rollback_next_command)"
+    return 0
+  fi
   case "$(recorded_in_place result)" in
   in-progress) printf 'of run %s, begun %s and not finished: its data is set aside or being restored, and it is stopped or isolated. To go on: %s; to put back what it replaced instead: %s' \
     "$run" "$(recorded_in_place started)" "$(in_place_next_command)" "$(in_place_next_command --put-back)" ;;
-  stopped) printf 'of run %s STOPPED: its audit history does not agree with the anchors (%s). It stays isolated and never starts outside isolation (ADR 0102 §15). Put back what it replaced: %s; or investigate' \
-    "$run" "$(recorded_in_place reason)" "$(in_place_next_command --put-back)" ;;
+  stopped)
+    if rollback_in_place_under_way; then
+      printf 'of run %s, the restore point of the upgrade being rolled back, STOPPED: its audit history does not agree with the anchors (%s). It stays isolated and never starts outside isolation (ADR 0102 §15): investigate. What the upgrade left is kept aside, and is not put back by the installer' \
+        "$run" "$(recorded_in_place reason)"
+    else
+      printf 'of run %s STOPPED: its audit history does not agree with the anchors (%s). It stays isolated and never starts outside isolation (ADR 0102 §15). Put back what it replaced: %s; or investigate' \
+        "$run" "$(recorded_in_place reason)" "$(in_place_next_command --put-back)"
+    fi
+    ;;
   verified | returning) printf 'of run %s, verified isolated, leaving isolation: the install run doing it did not finish. To go on: %s' \
     "$run" "$(in_place_next_command)" ;;
   putting-back) printf 'of run %s, being put back: that did not finish. To go on: %s' "$run" "$(in_place_next_command --put-back)" ;;
@@ -17587,6 +17677,8 @@ in_place_target_check() {
     ;;
   verified | returning) in_place_returning=1 ;;
   stopped)
+    ! rollback_in_place_begun ||
+      die "instance ${instance}'s rollback restored its restore point, run $(recorded_in_place run), in place, and that restore STOPPED: its audit history does not agree with the anchors ($(recorded_in_place reason)). A stopped restore is never continued, and stays isolated (ADR 0102 §15): investigate. What the upgrade left is kept aside, and the installer does not put it back. Nothing was changed."
     die "instance ${instance}'s in-place restore of run $(recorded_in_place run) STOPPED: its audit history does not agree with the anchors ($(recorded_in_place reason)). A stopped restore is never continued: put back what it replaced ($(in_place_next_command --put-back)), or investigate. Nothing was changed."
     ;;
   putting-back)
@@ -17604,6 +17696,10 @@ in_place_target_check() {
 # in_place_answers: the installation's own answers, the saved ones beneath those --answers gives; then
 # an install run's, as they are resolved before anything is read. Nothing is changed.
 in_place_answers() {
+  if ((rolling_back)); then
+    rollback_answers
+    return 0
+  fi
   upgrade_answers_file="$in_place_answers_file"
   load_saved_answers
   resolve_install_answers
@@ -17630,14 +17726,24 @@ in_place_prepare() {
   done
   restore_composition_matches ||
     die "run ${restore_chosen[run]} was made by $(restore_staged_composition_description), and this installer's checkout is $(composition_description): run the installer from the run's own commit. Nothing was changed."
-  [[ -f "$etc/modules" ]] && cmp -s -- "$etc/modules" "$(modules_file)" ||
-    die "run ${restore_chosen[run]}'s modules record is not instance ${instance}'s now (${etc_directory}/modules). An in-place restore keeps the installation's modules, so it restores only a run made with them. Nothing was changed."
+  in_place_modules_check "$etc"
   resolve_modules
   refuse_foreign_resources
   refuse_interrupted_configure
   answers[PROXY]=none
   in_place_isolated_arguments
   restore_isolating=1
+}
+
+# in_place_modules_check <staged etc>: the run's modules record is the installation's. A rollback's
+# restore point is the installation as it was before the upgrade: its record is the one the
+# installation goes back to, whatever the newer release's install run wrote, and is put in place.
+in_place_modules_check() {
+  if ((rolling_back)) && [[ -f "$1/modules" ]] && ! cmp -s -- "$1/modules" "$(modules_file)"; then
+    write_file "$(modules_file)" 644 root:root <"$1/modules"
+  fi
+  [[ -f "$1/modules" ]] && cmp -s -- "$1/modules" "$(modules_file)" ||
+    die "run ${restore_chosen[run]}'s modules record is not instance ${instance}'s now (${etc_directory}/modules). An in-place restore keeps the installation's modules, so it restores only a run made with them. Nothing was changed."
 }
 
 # in_place_proxy_overlay <file>: the overlay that connects the installation to its proxy or tunnel, or
@@ -17760,7 +17866,7 @@ act_in_place_set_aside() {
   say "    Every service of instance ${instance} stops: nothing writes to it while its data is set aside."
   compose down --remove-orphans >"$log" 2>&1 || {
     tail -n 5 -- "$log" | sed 's/^/    /' >&2
-    die "instance ${instance}'s services could not be stopped (above); none of its data was set aside. Run the restore again to go on, or put it back: $(in_place_next_command --put-back)."
+    die "instance ${instance}'s services could not be stopped (above); none of its data was set aside. $(in_place_go_on_words)"
   }
   if [[ "$(in_place_progress_get audit)" != kept ]]; then
     rm -rf -- "$(in_place_audit_before).part"
@@ -17782,7 +17888,7 @@ act_in_place_set_aside() {
   compose_up in-place-postgres postgres || die "postgres did not become healthy, so the database could not be set aside."
   if [[ "$(in_place_progress_get database)" != kept ]]; then
     set_aside_database set-aside >/dev/null 2>&1 ||
-      die "the database could not be set aside as $(in_place_kept_database), with a new, empty one in its place. Run the restore again to go on, or put it back: $(in_place_next_command --put-back)."
+      die "the database could not be set aside as $(in_place_kept_database), with a new, empty one in its place. $(in_place_go_on_words)"
     # The new database's roles and privileges, before anything is restored into it: the provision step
     # finds the cluster's roles there already, and would not make them again.
     act_provision
@@ -17799,7 +17905,7 @@ act_in_place_set_aside() {
     docker volume create --label "${COMPOSE_PROJECT_LABEL}=${project}" --label "${ID_LABEL}=${install_id}" \
       --label "${INSTANCE_LABEL}=${instance}" "$volume" >/dev/null &&
       in_place_volume_copy "${project}_object-storage-data" "$volume" ||
-      die "object storage's volume could not be copied whole into ${volume}; nothing of it was emptied. Run the restore again to go on, or put it back: $(in_place_next_command --put-back)."
+      die "object storage's volume could not be copied whole into ${volume}; nothing of it was emptied. $(in_place_go_on_words)"
     in_place_progress objects copied
     ;;
   esac
@@ -17807,7 +17913,7 @@ act_in_place_set_aside() {
     # Recorded before it begins: a volume emptied in part is never taken for one left as it was.
     in_place_progress objects emptying
     in_place_volume_empty "${project}_object-storage-data" ||
-      die "object storage's volume could not be emptied (its copy is ${volume}). Run the restore again to go on, or put it back: $(in_place_next_command --put-back)."
+      die "object storage's volume could not be emptied (its copy is ${volume}). $(in_place_go_on_words)"
     in_place_progress objects emptied
     say "    The objects: copied whole into the volume ${volume}, compared, then emptied where they were."
   fi
@@ -17881,11 +17987,17 @@ in_place_now() {
     say "Instance ${instance} (installation ${install_id}): continuing its in-place restore from run ${restore_chosen[run]}, checking every step, and finishing any that is not done."
   else
     in_place_room_check
-    in_place_confirm
+    # A rollback was confirmed before it changed anything, with what it loses (command_rollback).
+    ((rolling_back)) || in_place_confirm
     # A finished in-place restore's evidence is kept, under its own id.
     [[ ! -e "$(in_place_directory)" ]] || mv -T -- "$(in_place_directory)" "$(in_place_directory).$(recorded_in_place replaced)"
     install -d -m 700 -o root -g root -- "$(in_place_directory)"
-    write_restore_record in-progress "replaced=$(openssl rand -hex 4)" "started=$(now_moment)"
+    if ((rolling_back)); then
+      write_restore_record in-progress "replaced=$(openssl rand -hex 4)" "started=$(now_moment)" \
+        "upgrade-rollback=$(recorded_upgrade started)"
+    else
+      write_restore_record in-progress "replaced=$(openssl rand -hex 4)" "started=$(now_moment)"
+    fi
     say "Restoring run ${restore_chosen[run]} in place as instance ${instance} (installation ${install_id}): $(composition_description)."
   fi
   step_number=0
@@ -17955,8 +18067,11 @@ in_place_return() {
   write_record
   say ""
   say "Instance ${instance} is restored in place from run ${restore_chosen[run]}, and is the live installation again: $(composition_description)."
-  say "What it replaced is kept aside: the database $(in_place_kept_database), the volume $(in_place_kept_volume) and $(in_place_kept_modules)."
-  say "Once you are satisfied with the restored installation, remove it: $(in_place_next_command --remove-replaced)"
+  # A rollback's end says what it kept aside (rollback_finish).
+  if ((!rolling_back)); then
+    say "What it replaced is kept aside: the database $(in_place_kept_database), the volume $(in_place_kept_volume) and $(in_place_kept_modules)."
+    say "Once you are satisfied with the restored installation, remove it: $(in_place_next_command --remove-replaced)"
+  fi
   say "Restored: run ${restore_chosen[run]}"
 }
 
@@ -18162,12 +18277,18 @@ restore_mounted() {
 }
 
 command_restore() {
-  local status
   require_root
   [[ "$-" != *x* ]] ||
     die "a restore never runs with shell tracing on (it would write R to its trace); run it again without it. Nothing was read."
   restore_compromise_moment
   take_lock
+  restore_attended
+}
+
+# restore_attended: the restore, the instance's lock held: its own command's, or a rollback's restore of
+# its upgrade's restore point in place (restore_mode and restore_run set by it).
+restore_attended() {
+  local status
   restore_target_check
   if [[ "$restore_mode" == in-place ]] && ((!restore_plan)); then
     in_place_answers
@@ -18212,6 +18333,8 @@ command_restore() {
   set -e
   restore_end || status=1
   trap - EXIT INT TERM HUP
+  # A rollback's restore: whatever stops the rest says what goes on with it.
+  ((!rolling_back)) || trap remove_run_files EXIT
   exec {recovery_terminal}>&-
   ((status == 0)) || exit 1
   # In place, verified isolated: it leaves isolation by an install run with its own answers.
@@ -18659,6 +18782,7 @@ command_status() {
   fencing) say "Fenced:        INTERRUPTED at $(recorded_fence at): run ekklesia-install fence again to finish it" ;;
   esac
   ! upgrade_under_way || say "Upgrade:       UNDER WAY, $(upgrade_status_words)"
+  rollback_begun || ! rollback_possible || say "Roll back:     $(rollback_next_command)"
   if [[ -f "$(rotate_journal)" ]]; then
     say "Credentials:   being replaced since $(recorded_rotation started), INTERRUPTED: run ekklesia-install rotate again to finish it; until then nothing else starts or changes the instance"
   elif rotated="$(sed -n 's/^rotate //p' -- "$state_directory/history" 2>/dev/null | tail -n 1)" && [[ -n "$rotated" ]]; then
@@ -20001,6 +20125,11 @@ upgrade_readiness() {
   else
     upgrade_blocked+=("Its install is not finished:${pending} still to do. Run its install again with its installer (the owner's password, and the backups' recovery keys, are given at a terminal).")
   fi
+  # A rollback past the database restores the restore point in place, which keeps aside what it
+  # replaces: an earlier in-place restore's kept data is removed first.
+  if in_place_holding; then
+    upgrade_blocked+=("What its in-place restore of run $(recorded_in_place run) replaced is still kept aside, and rolling an upgrade back may restore in place again: once you are satisfied with the restored installation, remove it first ($(in_place_next_command --remove-replaced)).")
+  fi
   if backup_configured; then
     upgrade_ready+=("Its backups are set up: the upgrade starts from a restore point, a backup of everything, checked.")
   else
@@ -20211,6 +20340,8 @@ command_upgrade() {
   # An upgrade under way goes on, wherever it stopped; only one whose restore point was interrupted
   # starts over, here, with its plan.
   if upgrade_under_way; then
+    ! rollback_begun ||
+      die "instance ${instance}'s upgrade to release $(recorded_upgrade to) is being rolled back, and a rollback is never undone by the upgrade: run the rollback again to finish it: $(rollback_next_command). Then upgrade again, if you choose. Nothing was changed."
     ((upgrade_plan == 0)) ||
       die "instance ${instance} is being upgraded, from release $(recorded_upgrade from) to release $(recorded_upgrade to): a plan is made only before an upgrade begins. Run the upgrade again to go on: $(upgrade_next_command). Nothing was changed."
     upgrade_resume
@@ -20343,8 +20474,12 @@ upgrade_next_command() {
 # refuse_upgrading_instance: nothing but the upgrade itself (and fence, and discard) starts or changes
 # an instance being upgraded.
 refuse_upgrading_instance() {
+  ((!rolling_back)) || return 0
   upgrade_under_way || return 0
-  die "instance ${instance} is being upgraded, from release $(recorded_upgrade from) to release $(recorded_upgrade to), and nothing else starts or changes it until the upgrade ends: this command was refused, and nothing was changed. Run the upgrade again to go on: $(upgrade_next_command)."
+  if rollback_begun; then
+    die "instance ${instance}'s upgrade from release $(recorded_upgrade from) to release $(recorded_upgrade to) is being rolled back, and nothing else starts or changes it until the rollback ends: this command was refused, and nothing was changed. Run the rollback again to finish it: $(rollback_next_command)."
+  fi
+  die "instance ${instance} is being upgraded, from release $(recorded_upgrade from) to release $(recorded_upgrade to), and nothing else starts or changes it until the upgrade ends: this command was refused, and nothing was changed. Run the upgrade again to go on: $(upgrade_next_command)$(! rollback_possible || printf '; or roll it back: %s' "$(rollback_next_command)")."
 }
 
 # upgrade_status_words: where the upgrade under way stands, for status.
@@ -20352,6 +20487,11 @@ upgrade_status_words() {
   local to
   to="$(recorded_upgrade to)"
   printf 'from release %s to release %s, begun %s; ' "$(recorded_upgrade from)" "$to" "$(recorded_upgrade started)"
+  if rollback_begun; then
+    printf 'being rolled back to release %s (%s), from restore point run %s, since %s. To finish it: %s' \
+      "$(recorded_upgrade from)" "$(rollback_way_words)" "$(recorded_upgrade run)" "$(recorded_upgrade rollback)" "$(rollback_next_command)"
+    return 0
+  fi
   case "$(recorded_upgrade step)" in
   restore-point) printf 'it was taking its restore point, and may have the Dashboard and its API stopped' ;;
   install) printf 'release %s'"'"'s installer is starting it, from restore point run %s; the database is not changed yet' "$to" "$(recorded_upgrade run)" ;;
@@ -20455,20 +20595,30 @@ upgrade_begin() {
   upgrade_hand_off
 }
 
+# upgrade_journal_check: the journal names where its upgrade stands, and a rollback's way if one began.
+upgrade_journal_check() {
+  local step from_revision to_revision
+  step="$(recorded_upgrade step)"
+  from_revision="$(recorded_upgrade from-revision)" to_revision="$(recorded_upgrade to-revision)"
+  [[ "$step" =~ ^(restore-point|install|database)$ && "$from_revision" =~ ^[0-9a-f]{40}$ &&
+    "$to_revision" =~ ^[0-9a-f]{40}$ && "$from_revision" != "$to_revision" ]] &&
+    valid_answer RELEASE "$(recorded_upgrade from)" >/dev/null && valid_answer RELEASE "$(recorded_upgrade to)" >/dev/null &&
+    [[ "$step" == restore-point || "$(recorded_upgrade run)" =~ $RESTORE_RUN_PATTERN ]] &&
+    [[ -n "$(recorded_upgrade started)" ]] &&
+    { ! rollback_begun || [[ "$(recorded_upgrade rollback-way)" =~ ^(restart|in-place)$ ]]; } ||
+    die "instance ${instance}'s upgrade journal ($(upgrade_journal_file)) is damaged, so where its upgrade stands is not known; nothing was changed."
+}
+
 # upgrade_resume: `upgrade` with an upgrade under way. The journal says how far it got, and this
 # installer's commit whose installer this is: the installed release's, which goes on with the restore
 # point and hands over, or the target's, which goes on from there. Returns only when an interrupted
 # restore point has been undone, for the upgrade to begin again.
 upgrade_resume() {
   local step from to from_revision to_revision
+  upgrade_journal_check
   step="$(recorded_upgrade step)"
   from="$(recorded_upgrade from)" to="$(recorded_upgrade to)"
   from_revision="$(recorded_upgrade from-revision)" to_revision="$(recorded_upgrade to-revision)"
-  [[ "$step" =~ ^(restore-point|install|database)$ && "$from_revision" =~ ^[0-9a-f]{40}$ &&
-    "$to_revision" =~ ^[0-9a-f]{40}$ && "$from_revision" != "$to_revision" ]] &&
-    valid_answer RELEASE "$from" >/dev/null && valid_answer RELEASE "$to" >/dev/null &&
-    [[ "$step" == restore-point || "$(recorded_upgrade run)" =~ $RESTORE_RUN_PATTERN ]] ||
-    die "instance ${instance}'s upgrade journal ($(upgrade_journal_file)) is damaged, so where its upgrade stands is not known; nothing was changed."
   [[ -z "$upgrade_to" || "$upgrade_to" == "$to" ]] ||
     die "instance ${instance} is being upgraded to release ${to}: --to may name only that release. Nothing was changed."
   source_revision="$(installer_revision)" || exit 1
@@ -20587,6 +20737,8 @@ upgrade_target_run() {
 upgrade_stopped_note() {
   printf 'ekklesia-install: the upgrade of instance %s to release %s has not ended (ekklesia-install status says where it stands). Once what is said above is put right, run it again to go on: %s\n' \
     "$instance" "$(recorded_upgrade to)" "$(upgrade_next_command)" >&2
+  ! rollback_possible ||
+    printf 'ekklesia-install: or roll it back to release %s: %s\n' "$(recorded_upgrade from)" "$(rollback_next_command)" >&2
 }
 
 # upgrade_composition_check: in place of refuse_unintended_upgrade, for the target's install run: the
@@ -20665,8 +20817,7 @@ upgrade_migrations_confirmed() {
 upgrade_finish() {
   local history="$state_directory/history" from to run kept content=""
   from="$(recorded_upgrade from)" to="$(recorded_upgrade to)" run="$(recorded_upgrade run)"
-  if ! FROM="$from" TO="$to" RUN="$run" awk '$1 == "upgrade" && $3 == ENVIRON["FROM"] && $4 == ENVIRON["TO"] &&
-    $5 == ENVIRON["RUN"] { found = 1 } END { exit !found }' "$history" 2>/dev/null; then
+  if ! history_records upgrade; then
     [[ ! -f "$history" ]] || content="$(cat -- "$history")"$'\n'
     printf '%supgrade %s %s %s %s\n' "$content" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$from" "$to" "$run" |
       write_file "$history" 600 root:root
@@ -20692,6 +20843,271 @@ upgrade_finish() {
   say "Its installer is now release ${to}'s, checked out at $(kept_release_directory "$to"):"
   say "  sudo $(kept_release_directory "$to")/deploy/ekklesia-install status --instance ${instance}"
   report_readiness
+}
+
+# --- Rolling an upgrade back (ADR 0102 §5, slice S9-3) ---------------------------------------------
+# `ekklesia-install rollback [--instance NAME] [--answers FILE] [--confirm NAME]` undoes an upgrade that
+# has not ended, while its journal says it is under way and the instance's history does not record it
+# yet. Only the installed release's installer rolls it back (the release the upgrade is from): its
+# commit is the journal's from-revision. Once confirmed (the instance's name, typed at a terminal or
+# given with --confirm), the journal records the rollback, and its way, before anything is changed;
+# from then on the upgrade never goes on, and the rollback, run again, goes on with the same way:
+#   - restart, while the journal says the database is not changed yet (the restore point, or the
+#     target's install run before its first step that can write to PostgreSQL): the installed release's
+#     image and composition put back as the installation's, if the target's run had switched them, and
+#     an install run of the installed release, with its saved answers, starts it again as it was;
+#   - in-place, from the first such step on: the same switch back, then the restore point (the journal's
+#     run) restored in place (slice S8-5), attended at a terminal with R and R′ from recovery record 1,
+#     and checked against the anchors; its own install run takes it out of isolation. What the upgrade
+#     left is kept aside as any in-place restore keeps what it replaces, until --remove-replaced.
+# Then the instance's history records the rollback, and what only the upgrade needed is removed: its
+# journal last. The target's image is kept as <image>-upgrade, which an upgrade to it uses again.
+
+rolling_back=0
+rollback_answers_file=""
+rollback_answers_done=0
+
+rollback_begun() { [[ -n "$(recorded_upgrade rollback)" ]]; }
+rollback_in_place_begun() { upgrade_under_way && [[ "$(recorded_upgrade rollback-way)" == in-place ]]; }
+# The in-place restore under way is the rollback's own, by the upgrade it rolls back.
+rollback_in_place_under_way() {
+  rollback_in_place_begun && [[ -f "$(in_place_record_file)" ]] &&
+    [[ "$(recorded_in_place upgrade-rollback)" == "$(recorded_upgrade started)" ]]
+}
+
+# history_records upgrade|rollback: the instance's history has the line that ends the upgrade under
+# way, or the rollback its journal records (`<kind> <at> <from> <to> <run>...`; the run `-` while the
+# journal names none). A rollback's <at> is the moment its journal records it begun, and must match
+# too: two attempts at the same upgrade, each stopped before its restore point, both name run `-`.
+history_records() {
+  local run at=""
+  run="$(recorded_upgrade run)"
+  [[ "$1" != rollback ]] || at="$(recorded_upgrade rollback)"
+  KIND="$1" AT="$at" FROM="$(recorded_upgrade from)" TO="$(recorded_upgrade to)" RUN="${run:--}" \
+    awk '$1 == ENVIRON["KIND"] && (ENVIRON["KIND"] != "rollback" || $2 == ENVIRON["AT"]) &&
+        $3 == ENVIRON["FROM"] && $4 == ENVIRON["TO"] && $5 == ENVIRON["RUN"] { found = 1 }
+      END { exit !found }' "$state_directory/history" 2>/dev/null
+}
+
+# rollback_possible: an upgrade under way that its history does not record as done yet.
+rollback_possible() { upgrade_under_way && ! history_records upgrade; }
+
+# rollback_next_command: the command that rolls back the upgrade under way: the installed release's
+# installer, as its last install run recorded it (the upgrade's target records itself only once the
+# upgrade is recorded as done).
+rollback_next_command() {
+  local installer
+  installer="$(marker_get "$(installed_with_file)" installer)"
+  printf 'sudo %s rollback --instance %s' "${installer:-<release $(recorded_upgrade from)\'s deploy/ekklesia-install>}" "$instance"
+  [[ "$etc_root" == /etc/ekklesia && "$state_root" == /var/lib/ekklesia ]] || printf ' --answers %s' "$(saved_answers_file)"
+}
+
+rollback_way_words() {
+  case "$(recorded_upgrade rollback-way)" in
+  restart) printf 'its database was not changed: release %s starts again' "$(recorded_upgrade from)" ;;
+  in-place) printf 'its database was changed: its restore point is restored in place' ;;
+  *) printf 'by a way its journal does not name' ;;
+  esac
+}
+
+# rollback_stopped_note: after a rollback stopped.
+rollback_stopped_note() {
+  printf 'ekklesia-install: the rollback of instance %s'"'"'s upgrade to release %s has not ended (ekklesia-install status says where it stands). Once what is said above is put right, run it again to go on: %s\n' \
+    "$instance" "$(recorded_upgrade to)" "$(rollback_next_command)" >&2
+}
+
+# rollback_answers: the installed release's install run's answers: the saved ones, beneath those
+# --answers gives, the composition the installed release's (the record, switched back), and the consent
+# to a prerelease if it was installed as one. Resolved once.
+rollback_answers() {
+  ((!rollback_answers_done)) || return 0
+  upgrade_answers_file="$rollback_answers_file"
+  load_saved_answers
+  composition_kind=release
+  answers[COMPOSITION]=release
+  [[ "$(recorded_upgrade from-installed-as-prerelease)" != true ]] || answers[PRERELEASE]=yes
+  resolve_install_answers
+  rollback_answers_done=1
+}
+
+# rollback_switch_back: the installed release's image under the installation's tag again, and its
+# composition recorded, each only if the target's install run had switched it (upgrade_switch), and the
+# image step's record its composition's, if that run had recorded its own. The target's image is kept
+# as <image>-upgrade.
+rollback_switch_back() {
+  local from from_revision to to_revision repository inputs recorded
+  from="$(recorded_upgrade from)" from_revision="$(recorded_upgrade from-revision)"
+  to="$(recorded_upgrade to)" to_revision="$(recorded_upgrade to-revision)"
+  if image_is "$image_tag" "$to" "$to_revision"; then
+    image_is "$(previous_image_tag)" "$from" "$from_revision" ||
+      die "release ${from}'s image is not kept as $(previous_image_tag), so it could not be started again; nothing more was changed. ekklesia-install status says where the rollback stands."
+    docker tag "$image_tag" "$(upgrade_image_tag)" >/dev/null ||
+      die "release ${to}'s image could not be kept as $(upgrade_image_tag); nothing more was changed."
+    fault_point rollback-switch kept
+    docker tag "$(previous_image_tag)" "$image_tag" >/dev/null && image_is "$image_tag" "$from" "$from_revision" ||
+      die "release ${from}'s image could not be tagged as ${image_tag} again; nothing more was changed."
+    fault_point rollback-switch tagged
+  elif ! image_is "$image_tag" "$from" "$from_revision"; then
+    die "the image ${image_tag} is neither release ${from}'s nor release ${to}'s; nothing more was changed. ekklesia-install status says where the rollback stands."
+  fi
+  repository="$(recorded_composition repository)"
+  [[ -n "$repository" ]] || die "instance ${instance}'s composition record names no release repository; nothing more was changed."
+  # The image step's record too, once the target's install run recorded its own: the image under the
+  # installation's tag is the installed release's again, and that release's own install run refuses an
+  # image step recorded for another composition (refuse_unintended_upgrade).
+  inputs="$(
+    composition_kind=release source_revision="$from_revision" release_version="$from"
+    release_manifest_sha256="$(recorded_upgrade from-manifest-sha256)" release_repository="$repository"
+    inputs_image
+  )"
+  recorded="$(step_recorded_inputs image 2>/dev/null || true)"
+  [[ -z "$recorded" || "$recorded" == "$inputs" ]] || mark_step image "$inputs"
+  [[ "$(recorded_composition revision)" != "$from_revision" ]] || return 0
+  {
+    composition_kind=release source_revision="$from_revision" release_version="$from"
+    release_manifest_sha256="$(recorded_upgrade from-manifest-sha256)" release_repository="$repository"
+    release_prerelease="$(recorded_upgrade from-installed-as-prerelease)"
+    composition_content
+  } | write_file "$(composition_file)" 600 root:root
+  say "    Release ${from}'s image is ${image_tag} again, and its composition the installation's."
+}
+
+# rollback_restart: the rollback of an upgrade that has not changed the database: the installed
+# release, switched back, starts again by its own install run.
+rollback_restart() {
+  say "==> Rolling back instance ${instance}'s upgrade to release $(recorded_upgrade to): release $(recorded_upgrade from) starts again."
+  rollback_switch_back
+  install_run
+  ((!owner_pending && !backup_recovery_pending)) ||
+    die "release $(recorded_upgrade from) runs again, but its install run left a step that needs a terminal pending, so the rollback has not ended: run it again at a terminal: $(rollback_next_command)."
+}
+
+# rollback_in_place: the rollback of an upgrade that has changed the database: switched back, then its
+# restore point restored in place, as the restore's own command does it (restore_attended).
+rollback_in_place() {
+  local run
+  run="$(recorded_upgrade run)"
+  # A restore that ended, and the rollback with it, but for the record of it.
+  if rollback_in_place_under_way && [[ "$(recorded_in_place result)" == restored ]]; then
+    return 0
+  fi
+  say "==> Rolling back instance ${instance}'s upgrade to release $(recorded_upgrade to): release $(recorded_upgrade from), with its restore point, run ${run}, restored in place."
+  rollback_switch_back
+  restore_mode=in-place
+  restore_run="$run"
+  restore_attended
+}
+
+# rollback_confirm <way>: what the rollback does, and the instance's name typed or given with
+# --confirm, before the journal records it.
+rollback_confirm() {
+  local from to run
+  from="$(recorded_upgrade from)" to="$(recorded_upgrade to)" run="$(recorded_upgrade run)"
+  say ""
+  if [[ "$1" == restart ]]; then
+    say "Rolling back instance ${instance}'s upgrade to release ${to}: the upgrade has not changed its database, so release ${from} starts again, with its data as it is."
+  else
+    say "Rolling back instance ${instance}'s upgrade to release ${to}: the upgrade has begun to change its database, so release ${from} starts again with its restore point, backup run ${run}, restored in place:"
+    say "  - everything recorded since run ${run} was taken is lost from it; the upgrade stopped the Dashboard and its API then;"
+    say "  - what the upgrade left is kept aside, never deleted by the rollback, until you remove it with --remove-replaced;"
+    say "  - it is attended: R and R′ from recovery record 1 are typed at this terminal."
+  fi
+  say "A rollback is never undone: the upgrade does not go on once it is confirmed (you may upgrade again afterwards)."
+  confirm_instance "Rolling back instance ${instance}'s upgrade to release ${to}"
+}
+
+# rollback_finish: the rollback's end: its history line, the record, and what only the upgrade needed
+# removed, its journal last.
+rollback_finish() {
+  local history="$state_directory/history" from from_revision to run way kept content=""
+  from="$(recorded_upgrade from)" to="$(recorded_upgrade to)" run="$(recorded_upgrade run)"
+  from_revision="$(recorded_upgrade from-revision)" way="$(recorded_upgrade rollback-way)"
+  if ! history_records rollback; then
+    # Stopped while it took its restore point, an upgrade names no run. The line's moment is the one
+    # the journal recorded when the rollback began, which history_records knows it by.
+    [[ ! -f "$history" ]] || content="$(cat -- "$history")"$'\n'
+    printf '%srollback %s %s %s %s %s\n' "$content" "$(recorded_upgrade rollback)" "$from" "$to" "${run:--}" "$way" |
+      write_file "$history" 600 root:root
+  fi
+  fault_point rollback history
+  write_record
+  if docker image inspect "$(previous_image_tag)" >/dev/null 2>&1; then
+    if [[ "$(image_id "$(previous_image_tag)")" == "$(image_id "$image_tag")" ]]; then
+      docker image rm "$(previous_image_tag)" >/dev/null 2>&1 ||
+        note "the tag $(previous_image_tag) could not be removed; remove it with: docker image rm $(previous_image_tag)"
+    else
+      note "the image $(previous_image_tag) is not the one ${image_tag} names; it was left as it is."
+    fi
+  fi
+  rm -f -- "$(quiesced_file)" "$(upgrade_answers_copy)"
+  for kept in "$(kept_release_directory "$to")" "${state_directory}/releases/.${to}.incoming"; do
+    if [[ -e "$kept" || -L "$kept" ]]; then rm -rf -- "$kept"; fi
+  done
+  fault_point rollback finished
+  rm -f -- "$(upgrade_journal_file)"
+  sync -- "$state_directory"
+  say ""
+  say "Instance ${instance}'s upgrade to release ${to} is rolled back: it runs release ${from} again (commit ${from_revision})."
+  if [[ "$way" == in-place ]]; then
+    say "Its restore point, backup run ${run}, was restored in place. What the upgrade left is kept aside: the database $(in_place_kept_database), the volume $(in_place_kept_volume) and $(in_place_kept_modules)."
+    say "Once you are satisfied with the installation, remove it: $(in_place_next_command --remove-replaced)"
+  fi
+  ! docker image inspect "$(upgrade_image_tag)" >/dev/null 2>&1 ||
+    say "Release ${to}'s image is kept as $(upgrade_image_tag), which an upgrade to it uses again; to remove it: docker image rm $(upgrade_image_tag)"
+  say "Rolled back: release ${to}, to release ${from}"
+  report_readiness
+}
+
+command_rollback() {
+  local way
+  require_root
+  [[ "$-" != *x* ]] ||
+    die "a rollback never runs with shell tracing on (restoring in place, it would write R to its trace); run it again without it. Nothing was changed."
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}; there is nothing to roll back."
+  upgrade_under_way ||
+    die "instance ${instance} has no upgrade under way, so there is nothing to roll back. An upgrade that has ended is not rolled back, and an in-place restore does not undo it: that restores only a run made by the release the installation runs now. Nothing was changed."
+  upgrade_journal_check
+  ! history_records upgrade ||
+    die "instance ${instance}'s upgrade to release $(recorded_upgrade to) is recorded as done, and only its last steps are left: it is no longer rolled back. Run the upgrade again to finish it: $(upgrade_next_command). Nothing was changed."
+  source_revision="$(installer_revision)" || exit 1
+  [[ "$source_revision" == "$(recorded_upgrade from-revision)" ]] ||
+    die "this installer is commit ${source_revision}, and instance ${instance} is being upgraded from release $(recorded_upgrade from) (commit $(recorded_upgrade from-revision)): only that release's installer rolls it back. Run: $(rollback_next_command). Nothing was changed."
+  if rollback_begun; then
+    way="$(recorded_upgrade rollback-way)"
+  elif [[ "$(recorded_upgrade step)" == database ]]; then
+    way=in-place
+  else
+    way=restart
+  fi
+  rolling_back=1
+  # Once the journal records it, whatever stops the rollback says what goes on with it.
+  trap remove_run_files EXIT
+  [[ "$way" != in-place ]] || in_place_command=1
+  # A rotation and an upgrade never begin while the other is under way (each refuses the other), so
+  # the rotation refused here would be one whose record was left some other way.
+  refuse_fenced_instance
+  refuse_rotating_instance
+  if [[ "$way" == in-place ]] && { ! rollback_in_place_under_way || [[ "$(recorded_in_place result)" == in-progress ]]; }; then
+    recovery_attended ||
+      die "this rollback restores the upgrade's restore point in place, which is attended: it asks for R and R′ from recovery record 1, which are never kept on a host. Run it at a terminal; nothing was changed."
+  fi
+  rollback_answers
+  if ! rollback_begun; then
+    rollback_confirm "$way"
+    upgrade_journal_set rollback "$(now_moment)" rollback-way "$way"
+  else
+    say "Instance ${instance}: going on with the rollback of its upgrade to release $(recorded_upgrade to), begun $(recorded_upgrade rollback)."
+  fi
+  fault_point rollback begun
+  if [[ "$way" == restart ]]; then
+    rollback_restart
+  else
+    rollback_in_place
+  fi
+  rollback_finish
 }
 
 upgrade_to=""
@@ -20805,11 +21221,7 @@ main() {
     subject="$1"
     shift
     ;;
-  fence | upgrade | rotate) ;;
-  rollback)
-    printf "ekklesia-install: '%s' is not in this release of the installer; it comes with a later slice of ADR 0102.\n" "$command" >&2
-    exit 64
-    ;;
+  fence | upgrade | rollback | rotate) ;;
   -h | --help | help) usage 0 ;;
   *) usage ;;
   esac
@@ -20857,8 +21269,9 @@ main() {
       ;;
     --confirm)
       [[ "$command" == discard || "$command" == fence || "$command" == rotate || "$command" == tunnel-remove ||
-        "$command" == tunnel-provision || "$command" == ca-rotate || "$command" == upgrade || "$command" == restore ||
-        "$proxy_client_action" == revoke || "$proxy_client_action" == confirm ]] && [[ $# -ge 2 ]] || usage
+        "$command" == tunnel-provision || "$command" == ca-rotate || "$command" == upgrade || "$command" == rollback ||
+        "$command" == restore || "$proxy_client_action" == revoke || "$proxy_client_action" == confirm ]] &&
+        [[ $# -ge 2 ]] || usage
       confirm_name="$2"
       rotate_confirm="$2"
       shift
@@ -20997,6 +21410,7 @@ main() {
       die "--to must name a release version, such as 0.3.0 or 0.3.0-rc.1."
     upgrade_answers_file="$answers_file"
   fi
+  [[ "$command" != rollback ]] || rollback_answers_file="$answers_file"
   [[ -z "$answers_file" ]] || load_answers "$answers_file"
   if [[ "$command" == verify-release ]]; then
     [[ -n "$release_option" ]] || usage
@@ -21027,6 +21441,7 @@ main() {
   maintenance) command_maintenance ;;
   restore) command_restore ;;
   upgrade) command_upgrade ;;
+  rollback) command_rollback ;;
   ca-rotate) command_ca_rotate ;;
   site-ca)
     [[ -n "$site_ca_out" ]] || usage
