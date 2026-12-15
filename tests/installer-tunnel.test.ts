@@ -231,9 +231,9 @@ describe("the networking answers of PROXY=tunnel (ADR 0104 §2, §6, §9; ADR 01
       "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes (ADR 0104 §9).",
     ],
     [
-      "a managed tunnel, which S3c brings",
+      "a connector token file for a managed tunnel, whose token comes from Cloudflare's API",
       `${tunnel}; answers[TUNNEL]=managed`,
-      "TUNNEL=managed, a tunnel the installer provisions through Cloudflare's API, comes with a later part of the installer (ADR 0102 S3c, ADR 0109).",
+      "TUNNEL_TOKEN_FILE is only for TUNNEL=existing: a managed tunnel's connector token comes from Cloudflare's API.",
     ],
     [
       "a tunnel kind it does not know",
@@ -569,12 +569,21 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
     expect(install).toMatch(
       /publish\)\n\s+refuse_compromise_unwhole "Nothing is published"\n\s+if \(\(owner_pending\)\); then\n\s+skip_step "\$step" "not yet: nothing is published before the initial owner exists"\n\s+elif \[\[ -n "\$tunnel_closed" \]\]; then/u,
     );
-    // The clearance is written in one place, called only by publish and tunnel-provision.
+    // The clearance is written in one place, called only by publish and tunnel-provision, and, for a
+    // managed tunnel alone, whose routes at Cloudflare stay closed until publish, by its tunnel step
+    // (ADR 0109 §6 step 4).
     const callers = [...code.matchAll(/^\s+write_clearance$/gmu)];
-    expect(callers).toHaveLength(2);
+    expect(callers).toHaveLength(3);
     const publish = code.slice(code.indexOf("act_publish() {"), code.indexOf("verify_publish() {"));
     expect(publish).toContain("write_clearance");
     expect(publish).toContain("! fence_present");
+    const tunnel = code.slice(code.indexOf("act_tunnel() {"), code.indexOf("verify_tunnel() {"));
+    expect(tunnel).toMatch(
+      /elif \[\[ -z "\$tunnel_closed" \]\]; then\n(\s+#.*\n)*\s+if managed_path_open; then\n(.*\n){1,3}\s+else\n\s+write_clearance\n/u,
+    );
+    expect(tunnel.indexOf("if ! managed_tunnel; then")).toBeLessThan(
+      tunnel.indexOf("write_clearance"),
+    );
     const provision = code.slice(
       code.indexOf("command_tunnel_provision() {"),
       code.indexOf("stored_token_is() {"),

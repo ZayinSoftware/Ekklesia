@@ -61,8 +61,11 @@
 # acts, in the middle of its first file write (written, not yet renamed), or after it acted but before
 # it was recorded. Also secrets:staged and secrets:committed (either side of the record that commits
 # the credential set), discard:fenced, the tunnel's local close (tunnel-close:fenced, :cleared,
-# :closing and :stopped), tunnel-remove:token, tunnel-provision:generation, :stored and :cleared, and
-# rotate:staged, :committed, :stopped, :files, :provisioned, :services, :trust, :backup, :recorded and :ended.
+# :closing and :stopped), tunnel-remove:token, tunnel-provision:generation, :stored and :cleared,
+# rotate:staged, :committed, :stopped, :files, :provisioned, :services, :trust, :backup, :recorded and :ended,
+# and tunnel:provisioned (a managed tunnel's client finished, its connector token not yet stored).
+# EKKLESIA_INSTALL_FAULT=cloudflare:<point> kills a managed tunnel's API client at one of its own points
+# instead (deploy/scripts/cloudflare-tunnel.mjs), such as cloudflare:tunnel:answered.
 # It exists only for the installer's own tests (scripts/test-installer.sh); never set it on an installation.
 
 set -Eeuo pipefail
@@ -92,6 +95,10 @@ readonly RECORD_FORMAT=1
 # The exit status of an install that left the installation healthy, but an attended step pending: its
 # initial owner, or its backups' recovery keys.
 readonly OWNER_PENDING_STATUS=3
+# The exit status of an install run that stopped before any change at Cloudflare because a managed
+# tunnel's next part needs the administrative token, which Ekklesia never keeps (ADR 0109 §6, "Runs
+# without the token").
+readonly ADMIN_TOKEN_WAITING_STATUS=4
 readonly ID_LABEL="org.ekklesia.install.id"
 readonly INSTANCE_LABEL="org.ekklesia.install.instance"
 readonly PROJECT_LABEL="org.ekklesia.install.project"
@@ -327,7 +334,7 @@ answer_known() {
   OWNER_EMAIL | RECOVERY_OWNER_EMAIL | PASSWORD_BREACH_CHECK | MODULE_CA_FILE) return 0 ;;
   PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
-  TUNNEL | "$TUNNEL_TOKEN_ANSWER") return 0 ;;
+  TUNNEL | "$TUNNEL_TOKEN_ANSWER" | CLOUDFLARE_ACCOUNT_ID | CLOUDFLARE_ZONE_ID | "$CLOUDFLARE_TOKEN_ANSWER") return 0 ;;
   MODULE_[1-9]) return 0 ;;
   BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS | BACKUP_COMPUTER | BACKUP_TIME | BACKUP_WARN_HOURS | BACKUP_CHECK) return 0 ;;
   BACKUP_KEEP_DAILY | BACKUP_KEEP_WEEKLY | BACKUP_KEEP_MONTHLY | BACKUP_KEEP_UPGRADE_DAYS) return 0 ;;
@@ -588,7 +595,13 @@ valid_answer() {
       return 1
     }
     ;;
-  RELEASE_CA_FILE | MODULE_CA_FILE | PROXY_CA_FILE | BACKUP_SHARE_CREDENTIALS | RESTORE_SHARE_CREDENTIALS | "$TUNNEL_TOKEN_ANSWER")
+  CLOUDFLARE_ACCOUNT_ID | CLOUDFLARE_ZONE_ID)
+    [[ "$value" =~ ^[0-9a-f]{32}$ ]] || {
+      echo "${key} must be Cloudflare's identifier for it: 32 lower-case hexadecimal characters, as Cloudflare's dashboard shows it."
+      return 1
+    }
+    ;;
+  RELEASE_CA_FILE | MODULE_CA_FILE | PROXY_CA_FILE | BACKUP_SHARE_CREDENTIALS | RESTORE_SHARE_CREDENTIALS | "$TUNNEL_TOKEN_ANSWER" | "$CLOUDFLARE_TOKEN_ANSWER")
     valid_root "$value" || {
       echo "${key} must be an absolute file path without . or .. components."
       return 1
@@ -897,6 +910,7 @@ resolve_network_answers() {
   else
     [[ -z "${answers[TUNNEL]+set}" ]] || die "TUNNEL is only for PROXY=tunnel."
     [[ -z "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]] || die "${TUNNEL_TOKEN_ANSWER} is only for PROXY=tunnel."
+    refuse_cloudflare_answers "PROXY=tunnel with TUNNEL=managed"
   fi
   # The host names the installation was recorded with stay its own: a later run with others is refused.
   recorded_hostnames="$(recorded_network hostnames)"
@@ -1128,6 +1142,10 @@ write_network() {
   ! remote_enabled ||
     content+=$'\n'"proxy-listen=${answers[PROXY_LISTEN]}"$'\n'"proxy-clients=${answers[PROXY_CLIENTS]}"$'\n'"remote-subnet=${3-}"
   [[ "${answers[PROXY]}" != tunnel ]] || content+=$'\n'"tunnel=${answers[TUNNEL]}"$'\n'"tunnel-subnet=${2-}"
+  # And only a managed tunnel its Cloudflare account and zone, given explicitly, never discovered (ADR
+  # 0109 §2).
+  ! managed_tunnel ||
+    content+=$'\n'"cloudflare-account=${answers[CLOUDFLARE_ACCOUNT_ID]}"$'\n'"cloudflare-zone=${answers[CLOUDFLARE_ZONE_ID]}"
   write_if_changed "$(network_file)" 600 root:root "$content"
 }
 
@@ -3367,9 +3385,16 @@ command_proxy_client() {
 # by the connector's user alone, and renews a health lease, only while it has itself evaluated the path
 # open and this host matches the journal's binding. The gate (tunnel-gate.mjs) admits a connection only
 # while the path is open and the lease is current, and ends every connection the moment it is not; its
-# init (lease-enforcer.sh) kills it when its event loop stops beating. The clearance is written at
-# `publish`, after Doctor's required checks and the verified initial owner (C1-1), so no token reaches the
-# connector before then.
+# init (lease-enforcer.sh) kills it when its event loop stops beating. An existing tunnel's clearance is
+# written at `publish`, after Doctor's required checks and the verified initial owner (C1-1), so no token
+# reaches its connector before then: its routes are live in Cloudflare's dashboard already.
+#
+# A managed tunnel (C2, ADR 0109) is the installation's own, made through Cloudflare's API with an
+# administrative token the operator gives for the run and Ekklesia never keeps. Its routes at Cloudflare
+# are closed, the catch-all rule alone, until `publish` opens them, so its clearance is written at
+# `tunnel` (ADR 0109 §6 step 4) and the connector connects with nothing to route. Its work at Cloudflare
+# is cloudflare-tunnel.mjs's, one phase per short-lived container; what it made is in its ledger,
+# tunnel/cloudflare/ledger (root's, 600), which the guard never reads.
 
 # C1-2: the name of the connector token's answer, in this one place.
 readonly TUNNEL_TOKEN_ANSWER=TUNNEL_TOKEN_FILE
@@ -3389,6 +3414,11 @@ readonly TUNNEL_JOURNAL_KEYS=(format version kind installation generation bindin
   binding-state exposure cleared-at fenced-at)
 readonly HOST_MACHINE_ID=/etc/machine-id
 readonly HOST_PRODUCT_UUID=/sys/class/dmi/id/product_uuid
+# C2: the administrative token's answer, in this one place, and the most a token file may hold.
+readonly CLOUDFLARE_TOKEN_ANSWER=CLOUDFLARE_API_TOKEN_FILE
+readonly CLOUDFLARE_TOKEN_MAX_BYTES=512
+# The API client's modules, mounted read-only from this installer's own source (ADR 0109 §3).
+readonly CLOUDFLARE_SCRIPTS=(cloudflare-tunnel.mjs cloudflare-api.mjs cloudflare-ledger.mjs cloudflare-endpoint.mjs)
 
 # Set before any step (tunnel_preflight): `removed` when tunnel-remove completed, `closed` when the run
 # found the fence, or a removal begun, and completed the local close. Either way the connector is never
@@ -3403,6 +3433,10 @@ tunnel_state_directory() { printf '%s/state' "$(tunnel_directory)"; }
 tunnel_token_file() { printf '%s/connector/token' "$(tunnel_directory)"; }
 tunnel_gate_config() { printf '%s/gate/config' "$(tunnel_directory)"; }
 tunnel_scripts_directory() { printf '%s/compose/tunnel' "$etc_directory"; }
+cloudflare_directory() { printf '%s/cloudflare' "$(tunnel_directory)"; }
+cloudflare_ledger() { printf '%s/ledger' "$(cloudflare_directory)"; }
+cloudflare_staging() { printf '%s/staging' "$(cloudflare_directory)"; }
+managed_tunnel() { [[ "${answers[PROXY]:-}" == tunnel && "${answers[TUNNEL]:-}" == managed ]]; }
 tunnel_network() { printf '%s_tunnel' "$project"; }
 tunnel_token_volume() { printf '%s_tunnel-token' "$project"; }
 tunnel_lease_volume() { printf '%s_tunnel-lease' "$project"; }
@@ -3428,10 +3462,11 @@ connector_image() {
 
 # --- Answers -----------------------------------------------------------------------------------------
 
-# resolve_tunnel_answer: TUNNEL, recorded like every networking answer. Only `existing` (C1) is built;
-# `managed` (C2) is S3c's. A tunnel is a public path, so private mode refuses it (ADR 0104 §9).
+# resolve_tunnel_answer: TUNNEL, recorded like every networking answer: `existing` (C1, ADR 0113) or
+# `managed` (C2, ADR 0109). A tunnel is a public path, so private mode refuses it (ADR 0104 §9). A managed
+# tunnel's account and zone are recorded too, and never change.
 resolve_tunnel_answer() {
-  local recorded
+  local recorded entry key
   recorded="$(recorded_network tunnel)"
   if [[ -n "${answers[TUNNEL]+set}" ]]; then
     answer TUNNEL ""
@@ -3440,12 +3475,40 @@ resolve_tunnel_answer() {
   elif [[ -n "$recorded" ]]; then
     answers[TUNNEL]="$recorded"
   else
-    answer TUNNEL "The tunnel: existing, one you made in Cloudflare's dashboard"
+    answer TUNNEL "The tunnel: existing, one you made in Cloudflare's dashboard; or managed, one the installer makes through Cloudflare's API"
   fi
-  [[ "${answers[TUNNEL]}" == existing ]] ||
-    die "TUNNEL=managed, a tunnel the installer provisions through Cloudflare's API, comes with a later part of the installer (ADR 0102 S3c, ADR 0109). Choose TUNNEL=existing; nothing was changed."
   [[ "${answers[PRIVATE]}" == no ]] ||
     die "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes (ADR 0104 §9). Install with PRIVATE=no, and PUBLIC_HOSTNAMES naming exactly its host names; nothing was changed."
+  if [[ "${answers[TUNNEL]}" != managed ]]; then
+    refuse_cloudflare_answers "TUNNEL=managed"
+    return 0
+  fi
+  [[ -z "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]] ||
+    die "${TUNNEL_TOKEN_ANSWER} is only for TUNNEL=existing: a managed tunnel's connector token comes from Cloudflare's API. Nothing was changed."
+  for entry in CLOUDFLARE_ACCOUNT_ID:cloudflare-account:"Your Cloudflare account's id" \
+    CLOUDFLARE_ZONE_ID:cloudflare-zone:"The id of the Cloudflare zone holding this installation's host names"; do
+    IFS=: read -r key recorded <<<"${entry%:*}"
+    recorded="$(recorded_network "$recorded")"
+    if [[ -n "${answers[$key]+set}" ]]; then
+      answer "$key" ""
+      # Until something was made at Cloudflare (no ledger yet), a mistyped id can still be corrected.
+      [[ -z "$recorded" || "$recorded" == "${answers[$key]}" ]] ||
+        [[ ! -e "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]] ||
+        die "${key} differs from what instance ${instance} was installed with (${recorded}), and its tunnel was made there; an install run never moves it to another account or zone. Nothing was changed."
+    elif [[ -n "$recorded" ]]; then
+      answers[$key]="$recorded"
+    else
+      answer "$key" "${entry##*:}"
+    fi
+  done
+}
+
+# refuse_cloudflare_answers <what they are for>: the managed tunnel's answers, given for another path.
+refuse_cloudflare_answers() {
+  local key
+  for key in CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_ZONE_ID "$CLOUDFLARE_TOKEN_ANSWER"; do
+    [[ -z "${answers[$key]+set}" ]] || die "${key} is only for ${1}. Nothing was changed."
+  done
 }
 
 # resolve_tunnel_token: the connector token's file, checked before anything is made (ADR 0113 §2). It is
@@ -3453,6 +3516,10 @@ resolve_tunnel_answer() {
 # it changes nothing; given another, it is refused, naming tunnel-provision. Once the tunnel's journal
 # exists, only tunnel-provision connects a token. The content is never read into the shell.
 resolve_tunnel_token() {
+  if managed_tunnel; then
+    resolve_admin_token
+    return 0
+  fi
   if [[ -z "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]]; then
     [[ -f "$(tunnel_token_file)" || -e "$(tunnel_journal)" ]] ||
       die "${TUNNEL_TOKEN_ANSWER} is required: the path of a file, root's and mode 600, holding your tunnel's connector token (deploy/README.md, \"An existing Cloudflare Tunnel\"). Nothing was changed."
@@ -3524,19 +3591,20 @@ with_credential_file() {
   return "$status"
 }
 
-# check_connector_token <descriptor>: what a connector token is: not empty, at most
+# check_connector_token <descriptor>: what a connector token is (`token_source`, when set, names where it
+# came from; otherwise the answer's file): not empty, at most
 # TUNNEL_TOKEN_MAX_BYTES, one line of base64 and token characters. Measured through the descriptor; the
 # content stays in the pipes between the tools.
 check_connector_token() {
-  local fd="$1" size others lines
+  local fd="$1" size others lines source="${token_source:-$TUNNEL_TOKEN_ANSWER}"
   size="$(stat -L -c '%s' "/proc/self/fd/${fd}")" || return 1
-  ((size > 0)) || die "${TUNNEL_TOKEN_ANSWER} is refused: the file is empty. Nothing was changed."
+  ((size > 0)) || die "${source} is refused: the file is empty. Nothing was changed."
   ((size <= TUNNEL_TOKEN_MAX_BYTES)) ||
-    die "${TUNNEL_TOKEN_ANSWER} is refused: the file is larger than ${TUNNEL_TOKEN_MAX_BYTES} bytes, more than a connector token. Nothing was changed."
+    die "${source} is refused: the file is larger than ${TUNNEL_TOKEN_MAX_BYTES} bytes, more than a connector token. Nothing was changed."
   others="$(LC_ALL=C tr -d 'A-Za-z0-9+/=_.\n-' <"/proc/self/fd/${fd}" | wc -c)"
   lines="$(LC_ALL=C tr -cd '\n' <"/proc/self/fd/${fd}" | wc -c)"
   ((others == 0 && lines <= 1)) ||
-    die "${TUNNEL_TOKEN_ANSWER} is refused: the file is not one line holding a connector token (the token Cloudflare's dashboard shows for the tunnel). Nothing was changed."
+    die "${source} is refused: the file is not one line holding a connector token (the token Cloudflare's dashboard shows for the tunnel). Nothing was changed."
 }
 
 # refuse_another_token <descriptor>: an ordinary run never replaces the stored token (ADR 0113 §2).
@@ -3566,6 +3634,163 @@ store_tunnel_token() {
   write_file "$(tunnel_token_file)" 400 root:root <"/proc/self/fd/${fd}"
   say "    The connector token is stored, root's and readable by root alone, in $(tunnel_token_file)."
   say "    Your own file, ${answers[$TUNNEL_TOKEN_ANSWER]}, is never deleted by the installer: you may delete it now."
+}
+
+# --- The administrative token (ADR 0109 §3): a managed tunnel's, given for the run alone ---------------
+
+# resolve_admin_token: a managed tunnel's administrative token file, when given, checked before anything
+# is made (ADR 0109 §2-§3), as every credential file is, and its content measured, never read into the
+# shell. Without it a run makes no remote call: the tunnel step then says what it waits for.
+resolve_admin_token() {
+  [[ -n "${answers[$CLOUDFLARE_TOKEN_ANSWER]+set}" ]] || return 0
+  answer "$CLOUDFLARE_TOKEN_ANSWER" ""
+  with_credential_file "${answers[$CLOUDFLARE_TOKEN_ANSWER]}" "$CLOUDFLARE_TOKEN_ANSWER" check_admin_token
+}
+
+# check_admin_token <descriptor>: what the API client takes as a token: one line of 20 to 256 letters,
+# digits, hyphens and underscores. Measured through the descriptor; the content stays in the pipes.
+check_admin_token() {
+  local fd="$1" size others lines characters
+  size="$(stat -L -c '%s' "/proc/self/fd/${fd}")" || return 1
+  ((size > 0)) || die "${CLOUDFLARE_TOKEN_ANSWER} is refused: the file is empty. Nothing was changed."
+  ((size <= CLOUDFLARE_TOKEN_MAX_BYTES)) ||
+    die "${CLOUDFLARE_TOKEN_ANSWER} is refused: the file is larger than ${CLOUDFLARE_TOKEN_MAX_BYTES} bytes, more than an API token. Nothing was changed."
+  others="$(LC_ALL=C tr -d 'A-Za-z0-9_\n-' <"/proc/self/fd/${fd}" | wc -c)"
+  lines="$(LC_ALL=C tr -cd '\n' <"/proc/self/fd/${fd}" | wc -c)"
+  characters="$(LC_ALL=C tr -d '\n' <"/proc/self/fd/${fd}" | wc -c)"
+  # At most one newline, and that one last.
+  ((others == 0 && characters >= 20 && characters <= 256)) &&
+    { ((lines == 0)) || { ((lines == 1)) && [[ "$(LC_ALL=C tail -c 1 "/proc/self/fd/${fd}" | wc -l)" == 1 ]]; }; } ||
+    die "${CLOUDFLARE_TOKEN_ANSWER} is refused: the file is not one line holding a Cloudflare API token (deploy/README.md, \"A tunnel the installer makes\"). Nothing was changed."
+}
+
+# --- The API client (ADR 0109 §3): one phase per short-lived container --------------------------------
+
+# cloudflare_client <phase> <descriptor> [options...]: cloudflare-tunnel.mjs, run once, in a throwaway
+# container of the installation's image: its modules mounted read-only from this installer's source; as
+# root, for the ledger and staging directory alone (root's, 700), with every capability dropped, a
+# read-only root and no new privileges; on Docker's default bridge, for its HTTPS calls, and on no
+# network of the installation's; with no Docker socket, no secret but the token, and nothing passed in
+# its environment. The token reaches it on standard input alone, read through the descriptor. Its lines
+# are said, indented; it prints a token never. Status 0 done, 1 stopped, anything else it could not run.
+cloudflare_client() {
+  local phase="$1" fd="$2" module mounts=() fault=() status=0
+  shift 2
+  for module in "${CLOUDFLARE_SCRIPTS[@]}"; do
+    mounts+=(-v "${scripts_directory}/${module}:/client/${module}:ro")
+  done
+  # Tests only: a kill of the client at one of its own points (cloudflare-tunnel.mjs), as fault_point
+  # kills the installer.
+  if [[ "${EKKLESIA_INSTALL_FAULT:-}" == cloudflare:* ]]; then
+    fault=(--fault "${EKKLESIA_INSTALL_FAULT#cloudflare:}")
+  fi
+  # shellcheck disable=SC2046 # one argument per host name
+  # --init: the client is never the container's first process, so it can end itself at a test's fault
+  # point (a namespace's init ignores its own SIGKILL).
+  docker run --rm --interactive --init --pull never --network bridge --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --user 0:0 --label "${ID_LABEL}=${install_id}" \
+    --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" -v "$(cloudflare_directory):/cloudflare" \
+    --entrypoint node "$image_tag" /client/cloudflare-tunnel.mjs "$phase" --installation "$install_id" \
+    --account "${answers[CLOUDFLARE_ACCOUNT_ID]}" --zone "${answers[CLOUDFLARE_ZONE_ID]}" "$@" "${fault[@]}" \
+    -- $(installation_hostnames) <"/proc/self/fd/${fd}" 2>/dev/null | sed 's/^/      /' || status="${PIPESTATUS[0]}"
+  return "$status"
+}
+
+# cloudflare_failed <status> <what>: a client that stopped or could not run ends the run; nothing more is
+# changed at Cloudflare, and nothing local that depends on it.
+cloudflare_failed() {
+  case "$1" in
+  1) die "${2} stopped at Cloudflare (see above). Nothing more was changed there; run the installer again once that is resolved." ;;
+  2) die "${2}: the API client refused to start (see above). Nothing was changed at Cloudflare." ;;
+  *) die "${2}: the API client did not finish (status ${1}). What it began is in the tunnel's ledger, and the next run with the token resumes it." ;;
+  esac
+}
+
+# --- Provisioning a managed tunnel (ADR 0109 §6 steps 1-4, §7) -----------------------------------------
+
+# refuse_managed_discard: discard never changes anything at Cloudflare, and never forgets what is there
+# (ADR 0109 §8): while a managed tunnel's ledger records what was made there, it is refused before
+# anything is closed or removed.
+refuse_managed_discard() {
+  [[ "$(recorded_network proxy)" == tunnel && "$(recorded_network tunnel)" == managed ]] || return 0
+  [[ -e "$(cloudflare_ledger)" || -L "$(cloudflare_ledger)" ]] || return 0
+  die "instance ${instance}'s tunnel was made at Cloudflare, and its ledger ($(cloudflare_ledger)) records what is there. Discard never changes anything at Cloudflare, and never forgets it: remove the tunnel first with ekklesia-install tunnel-remove, which comes with a later part of the installer (ADR 0102 S3c, ADR 0109 §8). Nothing was removed."
+}
+
+ensure_cloudflare_directories() {
+  local directory
+  for directory in "$(cloudflare_directory)" "$(cloudflare_staging)"; do
+    [[ ! -L "$directory" ]] || die "${directory} is a link; the installer never follows one."
+    [[ -d "$directory" ]] || install -d -m 700 -o root -g root -- "$directory"
+    chmod 700 -- "$directory"
+  done
+}
+
+# managed_provisioned: whether this generation's tunnel was provisioned at Cloudflare, by what this host
+# recorded: the journal is written only once provisioning has completed, and the connector's token,
+# which is fetched last, is stored.
+managed_provisioned() {
+  [[ -f "$(tunnel_journal)" && -f "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]] &&
+    [[ -f "$(tunnel_token_file)" || -n "$tunnel_closed" ]]
+}
+
+# wait_for_admin_token <what waits>: the run stops before any remote change, saying what needs the
+# administrative token (exit status 4, ADR 0109 §6).
+wait_for_admin_token() {
+  say ""
+  say "Instance ${instance}'s tunnel ${1}, which needs Cloudflare's administrative token. Run the installer"
+  say "again with ${CLOUDFLARE_TOKEN_ANSWER} naming a file that holds it, root's and mode 600 (deploy/README.md,"
+  say "\"A tunnel the installer makes\"). Nothing was changed at Cloudflare; a later run resumes from here."
+  exit "$ADMIN_TOKEN_WAITING_STATUS"
+}
+
+# cloudflare_read_back: 1 once this run has read the tunnel back at Cloudflare (verify_tunnel).
+cloudflare_read_back=0
+
+# provision_managed_tunnel <descriptor>: the zone checked, then the generation's primary tunnel, its
+# closed ingress and its connector's token, at Cloudflare (cloudflare-tunnel.mjs provision); then the
+# token stored as C1 stores one. A first provisioning makes the ledger, and only when neither it nor the
+# journal exists: once either does, a missing ledger stops the run (ADR 0109 §5), so nothing made at
+# Cloudflare is forgotten and made again. The journal follows, once provisioning has completed.
+provision_managed_tunnel() {
+  local fd="$1" generation=1 fresh=() status=0
+  ensure_cloudflare_directories
+  if [[ -f "$(tunnel_journal)" ]]; then
+    generation="$(journal_get generation)"
+  elif [[ ! -e "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]]; then
+    fresh=(--new)
+  fi
+  rm -f -- "$(cloudflare_staging)/token" "$(cloudflare_staging)/token.next"
+  say "    At Cloudflare, with the administrative token (account ${answers[CLOUDFLARE_ACCOUNT_ID]}, zone ${answers[CLOUDFLARE_ZONE_ID]}):"
+  cloudflare_client provision "$fd" --generation "$generation" --ledger /cloudflare/ledger \
+    --staging /cloudflare/staging "${fresh[@]}" || status=$?
+  ((status == 0)) || cloudflare_failed "$status" "the tunnel's provisioning"
+  fault_point tunnel provisioned
+  store_managed_token
+  cloudflare_read_back=1
+}
+
+# store_managed_token: the connector token the client wrote to the staging directory, checked as C1's
+# is, then stored as C1's: root's, 400, atomically. A token other than the one stored is never swapped
+# in by an install run (ADR 0113 §2's rule, for C2 too). The staged copy is removed either way.
+store_managed_token() {
+  local staged
+  staged="$(cloudflare_staging)/token"
+  [[ -f "$staged" && ! -L "$staged" ]] ||
+    die "the API client wrote no connector token. Nothing more was changed; run the installer again."
+  if [[ -f "$(tunnel_token_file)" ]]; then
+    if ! cmp -s -- "$staged" "$(tunnel_token_file)"; then
+      rm -f -- "$staged"
+      die "Cloudflare gives this tunnel another connector token than the one stored: it was rotated outside the installation. An install run never replaces it: replace it with ekklesia-install tunnel-provision. Nothing more was changed."
+    fi
+  else
+    local token_source="the connector token Cloudflare gave"
+    with_credential_file "$staged" "$token_source" check_connector_token
+    write_file "$(tunnel_token_file)" 400 root:root <"$staged"
+    say "    The connector token from Cloudflare is stored, root's and readable by root alone, in $(tunnel_token_file)."
+  fi
+  rm -f -- "$staged"
+  sync -- "$(cloudflare_staging)"
 }
 
 # --- The journal, the clearance, the fence and the gate's configuration ------------------------------
@@ -3822,6 +4047,15 @@ close_tunnel() {
 }
 
 say_cloudflare_untouched() {
+  if [[ "${answers[TUNNEL]:-}" == managed ]]; then
+    if [[ -e "$(cloudflare_ledger)" ]]; then
+      say "Cloudflare was not changed: the tunnel the installer made there, its routes closed, stays in your account,"
+      say "recorded in the tunnel's ledger ($(cloudflare_ledger))."
+    else
+      say "Cloudflare was not changed: nothing was made there for this installation."
+    fi
+    return 0
+  fi
   say "Cloudflare was not changed: your tunnel and its routes remain in your Cloudflare account. Delete the"
   say "tunnel there, or rotate its token, when it is no longer needed (deploy/README.md, \"An existing Cloudflare Tunnel\")."
 }
@@ -4215,7 +4449,9 @@ say_origin_settings() {
 # nothing, and verifies.
 
 tunnel_step_description() {
-  if [[ "${answers[PROXY]}" == tunnel ]]; then
+  if managed_tunnel; then
+    printf "your tunnel at Cloudflare, its routes closed until publish, its connector's token, its journal and the exposure gate"
+  elif [[ "${answers[PROXY]}" == tunnel ]]; then
     printf "your Cloudflare Tunnel's connector token, its journal and the exposure gate, closed until publish"
   else
     printf 'no tunnel (PROXY=%s): nothing to do' "${answers[PROXY]}"
@@ -4229,6 +4465,7 @@ inputs_tunnel() {
   fi
   {
     printf 'tunnel %s %s\n' "${answers[TUNNEL]}" "$(recorded_network tunnel-subnet)"
+    ! managed_tunnel || printf 'cloudflare %s %s\n' "${answers[CLOUDFLARE_ACCOUNT_ID]}" "${answers[CLOUDFLARE_ZONE_ID]}"
     installation_hostnames
   } | digest_of
 }
@@ -4237,7 +4474,19 @@ act_tunnel() {
   local binding output
   [[ "${answers[PROXY]}" == tunnel ]] || return 0
   ensure_tunnel_directories
-  if [[ -n "${answers[$TUNNEL_TOKEN_ANSWER]:-}" ]]; then
+  if managed_tunnel; then
+    # A closed or removed tunnel makes no remote call: only tunnel-provision reopens it (ADR 0109 §8).
+    if [[ -n "$tunnel_closed" ]]; then
+      :
+    elif [[ -n "${answers[$CLOUDFLARE_TOKEN_ANSWER]:-}" ]]; then
+      with_credential_file "${answers[$CLOUDFLARE_TOKEN_ANSWER]}" "$CLOUDFLARE_TOKEN_ANSWER" provision_managed_tunnel
+    elif managed_provisioned; then
+      say "    Provisioned at Cloudflare by an earlier run. Not read back there: no administrative token was given, so no"
+      say "    remote call is made."
+    else
+      wait_for_admin_token "is not provisioned at Cloudflare yet, or its provisioning was interrupted"
+    fi
+  elif [[ -n "${answers[$TUNNEL_TOKEN_ANSWER]:-}" ]]; then
     with_credential_file "${answers[$TUNNEL_TOKEN_ANSWER]}" "$TUNNEL_TOKEN_ANSWER" store_tunnel_token
   fi
   if [[ ! -e "$(tunnel_journal)" ]]; then
@@ -4255,8 +4504,29 @@ act_tunnel() {
     sed 's/^/      /' <<<"$output"
     die "the routing service's tunnel listener did not answer the exposure gate as it must (see above)."
   fi
-  say "    The path stays closed: no clearance is written until publish."
-  say_origin_settings
+  if ! managed_tunnel; then
+    say "    The path stays closed: no clearance is written until publish."
+    say_origin_settings
+  elif [[ -z "$tunnel_closed" ]]; then
+    # C2: Cloudflare's routes hold the catch-all rule alone until publish, so the connector may connect
+    # now (ADR 0109 §6 steps 4-7): nothing reaches the installation through it until then. A path an
+    # earlier run opened is left as it is: its connector is not restarted.
+    if managed_path_open; then
+      say "    The path is open, as an earlier run opened it: the connector keeps its token, and the installation"
+      say "    answers through the exposure gate."
+    else
+      write_clearance
+      open_tunnel_path
+    fi
+    say "    Nothing is public: the tunnel's routes at Cloudflare hold the catch-all rule alone until publish."
+  fi
+}
+
+# managed_path_open: a managed tunnel's path, open as far as the installation goes: cleared for this
+# generation, no fence, the connector holding its token, and the installation answering through the gate.
+managed_path_open() {
+  clearance_valid && ! fence_present && [[ "$(journal_get exposure)" == cleared ]] &&
+    [[ "$(token_copy_state)" == present ]] && tunnel_ingress_check "$(tunnel_network)" "$(gate_address)" >/dev/null
 }
 
 verify_tunnel() {
@@ -4266,7 +4536,15 @@ verify_tunnel() {
     [[ "$(cat -- "$(tunnel_gate_config)" 2>/dev/null)" == "$(gate_config_content "$(journal_get generation)")" ]] &&
     { [[ -n "$tunnel_closed" ]] || [[ -f "$(tunnel_token_file)" && ! -L "$(tunnel_token_file)" &&
       "$(stat -c '%u %a' -- "$(tunnel_token_file)")" == "0 400" ]]; } &&
-    check_tunnel_listener >/dev/null
+    check_tunnel_listener >/dev/null || return 1
+  managed_tunnel || return 0
+  # C2: what it made at Cloudflare recorded, and, unless closed, its path open as far as the installation
+  # goes. A run given the administrative token reads Cloudflare back at this step whatever was recorded
+  # (ADR 0109 §6: every change is re-checked on the next run), so the step is verified only once it has.
+  [[ -f "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]] &&
+    [[ "$(journal_get kind)" == managed ]] &&
+    { [[ -n "$tunnel_closed" ]] || managed_path_open; } &&
+    { [[ -n "$tunnel_closed" || -z "${answers[$CLOUDFLARE_TOKEN_ANSWER]:-}" ]] || ((cloudflare_read_back)); }
 }
 
 # --- Step: publish (ADR 0109 §12; ADR 0113 §1) --------------------------------------------------------
@@ -4348,6 +4626,12 @@ act_publish() {
   [[ "${answers[PROXY]}" == tunnel ]] || return 0
   ! fence_present ||
     die "the tunnel is fenced, so nothing is published. Reopen it with ekklesia-install tunnel-provision."
+  if managed_tunnel; then
+    # Publication opens the routes at Cloudflare and makes the DNS records (ADR 0109 §6): S3c's next part.
+    [[ -n "${answers[$CLOUDFLARE_TOKEN_ANSWER]:-}" ]] ||
+      wait_for_admin_token "is provisioned but not published: none of its host names is public yet"
+    die "publishing a managed tunnel's host names at Cloudflare comes with a later part of the installer (ADR 0102 S3c, ADR 0109 §6). Nothing is public: the tunnel's routes at Cloudflare hold the catch-all rule alone."
+  fi
   write_clearance
   open_tunnel_path
 }
@@ -4361,6 +4645,9 @@ verify_publish() {
     return
   fi
   [[ "${answers[PROXY]}" == tunnel ]] || return 0
+  # A managed tunnel's path is open from its tunnel step; it is published only once its routes and DNS
+  # records are, which S3c's next part does. Until then this step is never verified for it.
+  ! managed_tunnel || return 1
   clearance_valid && ! fence_present && [[ "$(journal_get exposure)" == cleared ]] &&
     [[ "$(token_copy_state)" == present ]] && [[ -n "$(tunnel_service_ids tunnel 2>/dev/null)" ]] &&
     tunnel_ingress_check "$(tunnel_network)" "$(gate_address)" >/dev/null
@@ -4413,6 +4700,10 @@ report_tunnel_readiness() {
     say_cloudflare_untouched
     return 0
   fi
+  if managed_tunnel; then
+    report_managed_readiness
+    return 0
+  fi
   if ((owner_pending)); then
     say "Local readiness: closed until the initial owner exists. The exposure gate refuses every connection, and the"
     say "connector has no token: nothing is published before the owner exists (ADR 0113 §1)."
@@ -4454,6 +4745,31 @@ report_tunnel_readiness() {
   say_origin_settings
 }
 
+# report_managed_readiness: ADR 0109 §11's four lines for a managed tunnel, which this part of the
+# installer provisions and never publishes: its connector connects at `tunnel`, with Cloudflare's routes
+# holding the catch-all rule alone.
+report_managed_readiness() {
+  local output waited=0
+  if output="$(tunnel_ingress_check "$(tunnel_network)" "$(gate_address)")"; then
+    say "Local readiness: verified through the exposure gate, where the tunnel's connector reaches the installation."
+  else
+    say "Local readiness: NOT verified through the exposure gate:"
+  fi
+  sed 's/^/  /' <<<"$output"
+  until output="$(tunnel_check "$(tunnel_network)" connector "$(connector_address)" "$TUNNEL_METRICS_PORT")"; do
+    ((tunnel_published_now && waited < TUNNEL_CONNECTOR_WAIT_SECONDS)) || break
+    without_lock sleep 2
+    waited=$((waited + 2))
+  done
+  if [[ "$output" == ok* ]]; then
+    say "Connector: ${output#ok }; from the connector itself. Cloudflare's own list of the tunnel's connectors is read when it is published."
+  else
+    say "Connector: not connected to Cloudflare yet (${output:-it could not be asked}); check its log: docker logs ${project}-tunnel-1."
+  fi
+  say "Public DNS and TLS: not checked: nothing is published yet. The tunnel's routes at Cloudflare hold the catch-all rule alone."
+  say "Independent external accessibility: unverified."
+}
+
 # --- tunnel-remove and tunnel-provision (ADR 0113 §3-§4): local, never at Cloudflare -------------------
 
 # tunnel_command_setup: what both commands need: this installation, with PROXY=tunnel recorded, its
@@ -4468,6 +4784,8 @@ tunnel_command_setup() {
     die "instance ${instance} has no tunnel (PROXY=$(recorded_network proxy)); nothing was changed."
   answers[PROXY]=tunnel
   answers[TUNNEL]="$(recorded_network tunnel)"
+  [[ "${answers[TUNNEL]}" != managed ]] ||
+    die "instance ${instance}'s tunnel was made at Cloudflare by the installer: removing and reprovisioning it there comes with a later part of the installer (ADR 0102 S3c, ADR 0109 §8). Nothing was changed."
   answers[ORIGINS]="$(recorded_network origins)"
   answers[PRIVATE]="$(recorded_network private)"
   recorded_hostname_answers
@@ -4596,6 +4914,9 @@ tunnel_status_words() {
   elif fence_present || [[ "$(journal_get exposure)" == closing || "$(journal_get exposure)" == removed ]]; then
     printf '%s, generation %s: closed (%s); ekklesia-install tunnel-provision reopens it' "$(journal_get kind)" \
       "$(journal_get generation)" "$(journal_get exposure)"
+  elif clearance_valid && [[ "$(journal_get kind)" == managed ]]; then
+    printf 'managed, generation %s: connected since %s, its routes at Cloudflare closed until publish' \
+      "$(journal_get generation)" "$(journal_get cleared-at)"
   elif clearance_valid; then
     printf '%s, generation %s: published (cleared %s)' "$(journal_get kind)" "$(journal_get generation)" "$(journal_get cleared-at)"
   else
@@ -16925,6 +17246,7 @@ command_discard() {
   refuse_foreign_directories
   # Every resource must carry this installation's id, the image included (it is kept, not removed).
   refuse_foreign_resources
+  refuse_managed_discard
   # The backup share's mount goes at the end, but is checked now: one discard would refuse to stop or
   # remove refuses the discard before anything is closed or removed (it is checked again just before
   # it is unmounted).
@@ -17923,7 +18245,7 @@ installed_with_file() { printf '%s/installed-with' "$etc_directory"; }
 # (the composition records it, and an upgrade names its own target), a restore's, a compromise
 # recovery's owner address, and the credential files a first run reads once (the share account's, the
 # tunnel's token).
-readonly ONE_RUN_ANSWERS=" CONFIRM_MIGRATIONS PRERELEASE RELEASE RESTORE_SHARE RESTORE_SHARE_CREDENTIALS RESTORE_COMPUTER RECOVERY_OWNER_EMAIL BACKUP_SHARE_CREDENTIALS ${TUNNEL_TOKEN_ANSWER} "
+readonly ONE_RUN_ANSWERS=" CONFIRM_MIGRATIONS PRERELEASE RELEASE RESTORE_SHARE RESTORE_SHARE_CREDENTIALS RESTORE_COMPUTER RECOVERY_OWNER_EMAIL BACKUP_SHARE_CREDENTIALS ${TUNNEL_TOKEN_ANSWER} ${CLOUDFLARE_TOKEN_ANSWER} "
 
 # write_saved_answers: once an install run has gone through its steps, the answers it was given, beside
 # the instance's name and roots, without the one-run answers; and the installer that ran it.

@@ -19,6 +19,7 @@
 //     fixed words. A response body, a header value or the token is never printed or logged.
 
 import { Agent, request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 
 /**
  * Variables that could change where a request goes or what it trusts. The installer passes none of
@@ -197,7 +198,9 @@ export function httpsTransport({ method, url, headers, body, timeoutMs, maxBytes
         ca,
         agent,
         rejectUnauthorized: true,
-        servername: url.hostname,
+        // A name is sent as the server name (SNI); an address, which only the installer suite's fake
+        // has, never is (RFC 6066). Either way the certificate must name the host.
+        servername: isIP(url.hostname) ? undefined : url.hostname,
         timeout: timeoutMs,
       },
       (response) => {

@@ -213,11 +213,12 @@ jobs:
   # itself and runs in a harness container that sees the daemon's paths (scripts/test-installer.sh).
   # The whole acceptance suite runs on every pull request, the migration-lock refusal and the
   # uninterrupted comparison install included. As one job it took 23 to 37 minutes and alone set how
-  # long CI took, so it runs as five parts at once, each on its own runner, each making every
-  # instance it uses. A sixth leg, `upgrade`, is the upgrade proved on its runner itself, as root
-  # (scripts/test-upgrade-host.sh, slice S9-2b): it needs real systemd and a real backup share, which
-  # the suite's harness container has neither of. `installer`, below, is the required check that
-  # stands for all of them.
+  # long CI took, so it runs as six parts at once, each on its own runner, each making every
+  # instance it uses; `managed`, a tunnel the installer makes, talks only to a fake of Cloudflare's
+  # API that it starts itself. A seventh leg, `upgrade`, is the upgrade proved on its runner itself,
+  # as root (scripts/test-upgrade-host.sh, slice S9-2b): it needs real systemd and a real backup
+  # share, which the suite's harness container has neither of. `installer`, below, is the required
+  # check that stands for all of them.
   installer-part:
     needs: queue-reuse
     if: ${{ !cancelled() }}
@@ -237,6 +238,8 @@ jobs:
             key: inst-b
           - part: tunnel
             key: inst-t
+          - part: managed
+            key: inst-n
           - part: releases
             key: inst-r
           - part: lifecycle
