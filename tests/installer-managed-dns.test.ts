@@ -147,6 +147,39 @@ describe("the routing service's DNS build", () => {
     expect(dockerfile).toContain("RUN setcap cap_net_bind_service=+ep /usr/bin/caddy");
   });
 
+  it("is built from the tree the commit installed holds at deploy/caddy-dns, and from nothing else", async () => {
+    // A real repository: the tree git names for the directory, and a commit where it is a file or absent.
+    const checkout = await temporary();
+    const git = (...args: string[]) =>
+      execFileAsync(
+        "git",
+        ["-c", "user.name=test", "-c", "user.email=test@example.org", "-C", checkout, ...args],
+        { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+      ).then((result) => result.stdout.trim());
+    await git("init", "--quiet");
+    const commit = async (message: string) => {
+      await git("add", "-A");
+      await git("commit", "--quiet", "--allow-empty", "-m", message);
+      return git("rev-parse", "HEAD");
+    };
+    await mkdir(path.join(checkout, "deploy", "caddy-dns"), { recursive: true });
+    await writeFile(path.join(checkout, "deploy", "caddy-dns", "Dockerfile"), "FROM scratch\n");
+    const withDirectory = await commit("the build directory");
+    const tree = await git("rev-parse", `${withDirectory}:deploy/caddy-dns`);
+    await rm(path.join(checkout, "deploy", "caddy-dns"), { recursive: true });
+    await writeFile(path.join(checkout, "deploy", "caddy-dns"), "not a directory\n");
+    const withFile = await commit("a file in its place");
+    await rm(path.join(checkout, "deploy", "caddy-dns"));
+    const without = await commit("none");
+    const lookUp = (revision: string) =>
+      withInstaller(
+        `checkout=${JSON.stringify(checkout)}; source_revision=${revision}\ndns_build_tree && echo " found"`,
+      );
+    expect(await lookUp(withDirectory)).toEqual({ code: 0, output: `${tree} found\n` });
+    expect((await lookUp(withFile)).code).toBe(1);
+    expect((await lookUp(without)).code).toBe(1);
+  });
+
   it("builds the Caddy version the image pins, with Cloudflare's module alone, every module in go.sum", async () => {
     const compose = await readFile(
       path.join(repositoryRoot, "deploy", "compose.proxy.yaml"),
