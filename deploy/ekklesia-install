@@ -13881,7 +13881,13 @@ restore_show_plan() {
 #     it is ever started, and the installer offers no acknowledgement (§15: restore another run whose
 #     history agrees with the anchors, or investigate). An expected truncation's gaps, each named by the
 #     check, are acknowledged in the `audit` service as restored-from-backup, each checked against its
-#     anchor among the same copies (slice S8a); verified and an unanchored tail need none.
+#     anchor among the same copies (slice S8a); verified and an unanchored tail need none. Whatever the
+#     result, every gap an earlier restore acknowledged that the database holds and this host has no
+#     marker of is acknowledged again there the same way (#240): a backup carries the database, never
+#     the audit directory, so Doctor would count it for nothing. On the host that made them, none is.
+#     Only one every earlier acknowledgement of which was restored-from-backup: one an operator
+#     acknowledged as investigated or other is named and left to an operator, and Doctor holds the
+#     restore isolated until then.
 #   - Then every service starts, isolated, and Doctor must report READY with the checks an installation
 #     needs; until it does, the restore stays in progress and isolated, and running it again checks
 #     again.
@@ -14839,7 +14845,7 @@ restore_check_evidence() {
 }
 
 act_restore_check() {
-  local directory id digest evidence recorded output status=0 classification reasons log="$state_directory/logs/restore-check.log" checked
+  local directory id digest evidence recorded output status=0 classification reasons log="$state_directory/logs/restore-check.log" checked acknowledged earlier left
   local host="" copies
   local -a files=() anchors=() gaps=()
   directory="$(restore_anchors_directory)"
@@ -14885,23 +14891,40 @@ act_restore_check() {
     ((${#gaps[@]} > 0)) ||
       die "the check found the expected truncation, but named no restore gap to acknowledge (the report is in ${log}); nothing of the restore was started. Run the restore again to check it again."
     say "    Acknowledging the ${#gaps[@]} restore gap(s) in the audit service, as restored-from-backup, each checked against its anchor among the same copies (§15 step 8)."
-    status=0
-    # shellcheck disable=SC2016
-    output="$(compose run --rm --no-deps -T --volume "${directory}:${RESTORE_ANCHORS_PATH}:ro" --entrypoint sh audit -ec '
-      operator="$1" count="$2"
-      shift 2
-      records=""
-      while [ "$count" -gt 0 ]; do records="$records $1"; shift; count=$((count - 1)); done
-      for record in $records; do
-        node core/dist/cli/audit-acknowledge-gap.js --record "$record" --reason restored-from-backup --operator "$operator" "$@"
-      done' sh "$(restore_operator)" "${#gaps[@]}" "${gaps[@]}" "${anchors[@]}" 2>&1)" || status=$?
-    printf '%s\n' "$output" | write_file "$state_directory/logs/restore-acknowledge.log" 600 root:root
-    checked="$({ grep -cE '^  Checked: the anchor (matches the database|holds nothing at or before the head)' <<<"$output" || true; })"
-    ((status == 0)) && [[ "$checked" == "${#gaps[@]}" ]] || {
-      printf '%s\n' "$output" | tail -n 5 | sed 's/^/    /' >&2
-      die "the restore gaps could not all be acknowledged, each checked against its anchor (the report is in ${state_directory}/logs/restore-acknowledge.log); nothing of the restore was started. Run the restore again to check it again."
-    }
   fi
+  # This restore's own gaps, then every gap an earlier restore acknowledged that the database holds
+  # and this host has no marker of (#240), each acknowledged where the audit directory is writable and
+  # checked against its anchor among the same copies. Whatever the result: a backup carries the
+  # database and never the audit directory, so after a restore onto another host or as another
+  # instance Doctor would count an earlier acknowledgement for nothing. On the host that made them,
+  # every one is marked, and nothing is recorded.
+  status=0
+  # shellcheck disable=SC2016
+  output="$(compose run --rm --no-deps -T --volume "${directory}:${RESTORE_ANCHORS_PATH}:ro" --entrypoint sh audit -ec '
+    operator="$1" count="$2"
+    shift 2
+    records=""
+    while [ "$count" -gt 0 ]; do records="$records $1"; shift; count=$((count - 1)); done
+    for record in $records; do
+      node core/dist/cli/audit-acknowledge-gap.js --record "$record" --reason restored-from-backup --operator "$operator" "$@"
+    done
+    node core/dist/cli/audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-from-backup --operator "$operator" "$@"' \
+    sh "$(restore_operator)" "${#gaps[@]}" "${gaps[@]}" "${anchors[@]}" 2>&1)" || status=$?
+  printf '%s\n' "$output" | write_file "$state_directory/logs/restore-acknowledge.log" 600 root:root
+  checked="$({ grep -cE '^  Checked: the anchor (matches the database|holds nothing at or before the head)' <<<"$output" || true; })"
+  acknowledged="$({ grep -cE '^Recorded audit\.gap\.acknowledge [0-9a-f-]+ for [0-9a-f-]+\.$' <<<"$output" || true; })"
+  ((status == 0)) && ((acknowledged >= ${#gaps[@]})) && [[ "$checked" == "$acknowledged" ]] || {
+    printf '%s\n' "$output" | tail -n 5 | sed 's/^/    /' >&2
+    die "the restore gaps could not all be acknowledged, each checked against its anchor (the report is in ${state_directory}/logs/restore-acknowledge.log); nothing of the restore was started. Run the restore again to check it again."
+  }
+  earlier=$((acknowledged - ${#gaps[@]}))
+  ((earlier == 0)) ||
+    say "    Acknowledged again in the audit service: ${earlier} restore gap(s) an earlier restore acknowledged, which a backup carries in the database but not on this host, each checked against its anchor among the same copies (#240)."
+  # One an operator acknowledged as investigated or other is never made again for them: named here,
+  # and Doctor, at the end, keeps the restore isolated until an operator acknowledges it.
+  while IFS= read -r left; do
+    say "    ${left}"
+  done < <(grep '^Left for an operator: ' <<<"$output" || true)
   # The evidence is still what was checked, then the result bound to it.
   [[ "$(restore_check_evidence)" == "$evidence" ]] ||
     die "the anchors copies kept with instance ${instance} changed while they were checked; nothing of the restore was started. $(restore_start_over)"

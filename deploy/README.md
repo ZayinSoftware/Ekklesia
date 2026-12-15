@@ -1297,7 +1297,16 @@ with `PROXY=none` and `BACKUP_SHARE=later`, which a restore takes and refuses to
   as `restored-from-backup`, in the audit service, each checked against its anchor among the same
   copies. Anything else **stops the restore for good**: the instance is recorded as stopped, never
   started, never continued and never acknowledged; discard it and restore a run whose history agrees
-  with the anchors, or investigate. The whole report is in `logs/restore-check.log`. The result,
+  with the anchors, or investigate. Once the check passes, whatever its result, each gap an earlier
+  restore acknowledged is acknowledged again the same way when the database holds its
+  acknowledgement and this host has no marker of it (#240): a backup carries the database and never
+  the audit directory, so after a restore onto another host or as another instance Doctor would
+  count it for nothing. On the host that made them, nothing is acknowledged again. One that cannot
+  be checked against its anchor stops the restore, nothing started. Only a gap acknowledged as
+  `restored-from-backup` alone is made again: one an operator acknowledged as `investigated` or
+  `other` is named and left to an operator, and Doctor keeps the restore isolated until they
+  acknowledge it in the new instance's audit service. The whole report is in
+  `logs/restore-check.log`. The result,
   in `restore-check`, is bound to the inventory it was made against (`evidence=`): a restore
   continued later relies on it only while the inventory and every copy's bytes are unchanged. If they
   changed, the restore stops, nothing started, and is never checked again over other evidence:
@@ -3911,6 +3920,7 @@ reports direct mode for an API that trusts its proxy. The running API's own valu
 | Export the audit (records `audit.export`) | `docker compose run --rm -T migrate node core/dist/cli/audit-export.js --out - --operator "<name>" > audit.jsonl` |
 | Verify an export anywhere, with no database | `node core/dist/cli/audit-verify-export.js audit.jsonl --public-key signing-key.pub --anchors <kept files>` |
 | Acknowledge a restore gap (records `audit.gap.acknowledge` and marks it in the audit directory; erases nothing; `restored-from-backup` only for an expected truncation) | `docker compose run --rm --no-deps audit node core/dist/cli/audit-acknowledge-gap.js --record <id> --reason restored-from-backup --operator "<name>"` |
+| Acknowledge again on this host every restore gap the database holds acknowledged with no marker here, as after a restore onto another host (each checked against its anchor among the files given; [#240](../docs/development/security-audit.md#restores)) | `docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-acknowledge-gap.js --acknowledged-elsewhere --reason restored-from-backup --operator "<name>" --anchors /kept/…` |
 | Mark a replaced signing key suspect after a compromise (records `audit.signing-key.suspect` and writes the marker in the audit directory; [what it changes](../docs/development/security-audit.md#a-signing-key-suspected-exposed)) | `docker compose run --rm --no-deps -v /path/to/kept:/kept:ro audit node core/dist/cli/audit-suspect-key.js --key <fingerprint> --from <time> --evidence /kept/… --operator "<name>"` |
 
 Every command reads installed modules from the same `EKKLESIA_MODULES_DIR` the API does. The plan,
