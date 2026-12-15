@@ -451,6 +451,63 @@ superuser-password)
   echo "ok   no superuser password in postgres.env, the container, or pg_authid; only the installation's database accepts its roles"
   ;;
 
+# rotated <etc directory> <instance> <env directory before>: after ekklesia-install rotate (S12-4), all
+# nine generated credentials in the env files are new, each database URL naming the same role, host and
+# database as before; PostgreSQL accepts each role's new password over TLS and refuses its old one; and
+# object storage accepts the new keys and refuses the old. <env directory before> is a root-only copy
+# of the env files from before. Every value reaches its container through a root-only file or standard
+# input, never an argument; nothing printed holds one.
+rotated)
+  etc="$1" instance="$2" before="$3"
+  value() { KEY="$2" awk 'index($0, ENVIRON["KEY"] "=") == 1 { print substr($0, length(ENVIRON["KEY"]) + 2); exit }' "$1"; }
+  shape() { sed 's|^\(postgresql://[^:/@]*:\)[^@]*@|\1@|' <<<"$1"; }
+  for entry in "ekklesia DATABASE_URL" "ekklesia EKKLESIA_IDENTITY_SECRET" "ekklesia S3_ACCESS_KEY" \
+    "ekklesia S3_SECRET_KEY" "audit EKKLESIA_SEALER_DATABASE_URL" "backup EKKLESIA_BACKUP_DATABASE_URL" \
+    "migrations EKKLESIA_MIGRATION_DATABASE_URL" "object-storage AWS_ACCESS_KEY_ID" "object-storage AWS_SECRET_ACCESS_KEY"; do
+    read -r file key <<<"$entry"
+    old="$(value "$before/${file}.env" "$key")" new="$(value "$etc/env/${file}.env" "$key")"
+    [[ -n "$old" && -n "$new" && "$old" != "$new" ]] || fail "${file}.env's ${key} was not replaced."
+    [[ "$key" != *_URL || "$(shape "$old")" == "$(shape "$new")" ]] ||
+      fail "${file}.env's ${key} names another role, host or database than before."
+  done
+  echo "ok   all nine generated credentials are new; each database URL names the role, host and database it did"
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "$work"' EXIT
+  for entry in "ekklesia DATABASE_URL" "audit EKKLESIA_SEALER_DATABASE_URL" "backup EKKLESIA_BACKUP_DATABASE_URL" \
+    "migrations EKKLESIA_MIGRATION_DATABASE_URL"; do
+    read -r file key <<<"$entry"
+    printf 'OLD_URL=%s\nNEW_URL=%s\n' "$(value "$before/${file}.env" "$key")" "$(value "$etc/env/${file}.env" "$key")" >"$work/urls.env"
+    docker run --rm "${label[@]}" --network "ekklesia-${instance}_data" --env-file "$work/urls.env" \
+      -v "$etc/tls/ca.crt:/run/ekklesia/ca.crt:ro" --entrypoint sh "$postgres_image" -ec '
+        tls="sslmode=verify-full&sslrootcert=/run/ekklesia/ca.crt"
+        [ "$(psql --no-psqlrc -Atc "SELECT 1" "${NEW_URL}?${tls}")" = 1 ]
+        if output="$(psql --no-psqlrc -Atc "SELECT 1" "${OLD_URL}?${tls}" 2>&1)"; then
+          echo "installer-test-host: the old password still connects." >&2
+          exit 1
+        fi
+        case "$output" in
+        *"password authentication failed"*) ;;
+        *) echo "installer-test-host: the old password failed for another reason." >&2; exit 1 ;;
+        esac' || fail "${key}: PostgreSQL does not accept the role's new password alone."
+    echo "ok   ${key}: PostgreSQL accepts the role's new password over TLS, and refuses its old one"
+  done
+  region="$(value "$etc/env/ekklesia.env" S3_REGION)"
+  # storage_status <env file> <access key name> <secret key name>: object storage's status for a signed
+  # listing of the buckets, the keys given to curl on its standard input.
+  storage_status() {
+    printf 'user = "%s:%s"\n' "$(value "$1" "$2")" "$(value "$1" "$3")" |
+      docker run --rm -i "${label[@]}" --network "ekklesia-${instance}_storage" \
+        -v "$etc/tls/ca.crt:/run/ekklesia/ca.crt:ro" --entrypoint curl "${EKKLESIA_TEST_PROJECT}:harness" \
+        --silent --output /dev/null --write-out '%{http_code}' --cacert /run/ekklesia/ca.crt \
+        --aws-sigv4 "aws:amz:${region:-us-east-1}:s3" --config - https://object-storage:8443/
+  }
+  status="$(storage_status "$etc/env/ekklesia.env" S3_ACCESS_KEY S3_SECRET_KEY)" || true
+  [[ "$status" == 200 ]] || fail "object storage answered ${status:-nothing} to the new keys, not 200."
+  status="$(storage_status "$before/ekklesia.env" S3_ACCESS_KEY S3_SECRET_KEY)" || true
+  [[ "$status" == 403 ]] || fail "object storage answered ${status:-nothing} to the old keys, not 403."
+  echo "ok   object storage accepts the new keys, and refuses the old ones (403)"
+  ;;
+
 # backup-credential-isolated <etc directory> <instance>: no container that runs Ekklesia's code holds it.
 backup-credential-isolated)
   etc="$1" instance="$2"
