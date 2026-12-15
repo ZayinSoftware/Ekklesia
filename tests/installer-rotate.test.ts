@@ -46,6 +46,10 @@ const ENV_SET = [
   'while read -r file key name; do printf "%s=%s\\n" "$key" "$(generated_secret "$secrets" "$name")" >>"$WORK/etc/env/$file.env"; done < <(printf "%s\\n" "${GENERATED_CREDENTIALS[@]}")',
   'printf "EKKLESIA_SMTP_PASSWORD=mail-relay-kept\\nEKKLESIA_MODULE_SECRET__EXAMPLE=module-kept\\nS3_ENDPOINT=http://object-storage:8333\\n" >>"$WORK/etc/env/ekklesia.env"',
   'printf "POSTGRES_USER=postgres\\nPOSTGRES_DB=ekklesia\\n" >>"$WORK/etc/env/postgres.env"',
+  // The installation CA and its server certificates, as init-tls.sh makes them (not as root: 77), and
+  // the database CA in each service's settings.
+  'sh "$scripts_directory/init-tls.sh" "$(tls_directory)" >/dev/null 2>&1 || [ $? -eq 77 ]',
+  'for file in ekklesia audit migrations; do printf "EKKLESIA_DATABASE_CA=%s\\n" "$(database_ca_value)" >>"$WORK/etc/env/$file.env"; done',
   'chmod 600 "$WORK"/etc/env/*.env',
 ].join("\n");
 
@@ -53,9 +57,14 @@ const ENV_SET = [
 const BACKUP_JOB =
   'ensure_backup_storage_identity && ensure_backup_identities && write_if_changed "$(backup_overlay_file)" 600 root:root "$(backup_overlay_content)"';
 
+/** The generated credentials in the env files, as one digest: everything but the database CA. */
+const CREDENTIAL_DIGEST =
+  'credential_digest() { (cd -- "$etc_directory/env" && for file in "${ENV_FILES[@]}"; do grep -v "^EKKLESIA_DATABASE_CA=" "$file.env"; done) | digest_of; }';
+
 /** What rotate calls, each logging that it ran; the backup service is the fake one. */
 const STUBS = [
   'scripts_directory="$checkout/deploy/scripts"; systemd_directory="$WORK/systemd"',
+  CREDENTIAL_DIGEST,
   'calls() { printf "%s\\n" "$*" >>"$WORK/calls"; }',
   "add_ingress_overlay() { :; }; add_backup_overlay() { :; }; refuse_foreign_resources() { :; }",
   "take_anchors_lock() { calls anchors-lock; }; release_anchors_lock() { calls anchors-unlock; }",
@@ -63,8 +72,15 @@ const STUBS = [
   'compose() { calls "compose $*"; }',
   'compose_up() { calls "up $*"; }',
   // Provisioned from the env files in place when it runs: the digest shows which set that was.
-  'act_provision() { calls "provision $(env_set_digest "$etc_directory/env")"; }',
+  'act_provision() { calls "provision $(credential_digest)"; }',
   "act_doctor() { calls doctor; }",
+  // The certificates' services: each serves the pair on its disk, and is verified as its clients
+  // verify it, by chain and name against the trust given (as in tests/installer-certificates.test.ts).
+  'install() { local a=(); while (($#)); do case "$1" in -o | -g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; command install "${a[@]}"; }',
+  'service_container() { printf "container-%s\\n" "$1"; }',
+  'restart_service() { calls "restart $1"; }',
+  "write_certificates_report() { :; }",
+  'verify_served() { local trust="${2:-$(tls_directory)/ca.crt}"; leaf_spec "$1"; calls "verify $1 against $(basename -- "$(dirname -- "$trust")")/$(basename -- "$trust")"; openssl verify -CAfile "$trust" -verify_hostname "${leaf_names[0]}" "$leaf_directory/$1.crt" >/dev/null 2>&1; }',
   // The backup service's own Compose, but for `stop`, which the fake Docker does not answer.
   'eval "fake_backup_compose() $(declare -f backup_compose | sed 1d)"',
   'backup_compose() { if [[ "$1" == stop ]]; then calls "backup-service stop"; rm -f "$WORK/fake/running-label"; else fake_backup_compose "$@"; fi; }',
@@ -83,6 +99,7 @@ async function rotatable(backups = true): Promise<Installation> {
     path.join(etc, "compose", "compose.yaml"),
   );
   await mkdir(path.join(installation.work, "state", "steps"), { recursive: true });
+  await mkdir(path.join(installation.work, "state", "logs"), { recursive: true });
   await writeFile(path.join(installation.work, "state", "steps", "doctor"), "inputs=sha256:x\n");
   const made = await installation.run(ENV_SET);
   expect(made.code, made.output).toBe(0);
@@ -92,6 +109,15 @@ async function rotatable(backups = true): Promise<Installation> {
     expect(service.code, service.output).toBe(0);
   }
   return installation;
+}
+
+/** An env file as staged or in service, but for the database CA, which follows tls/ca.crt as it is
+ * (rotate_env_content). */
+function credentials(content: string | undefined): string {
+  return (content ?? "")
+    .split("\n")
+    .filter((line) => !line.startsWith("EKKLESIA_DATABASE_CA="))
+    .join("\n");
 }
 
 /** env_get, for the tests. */
@@ -148,6 +174,9 @@ describe("rotate: every generated credential, replaced together", () => {
     const oldStorage = await installation.lines("etc/backup/credentials/storage/credentials");
     const oldOverlay = await installation.read("etc/backup-storage.yaml");
     const oldEntries = await installation.lines("etc/backup/service/htpasswd");
+    await installation.run(
+      'mkdir -p "$WORK/old-trust" && cp "$(tls_directory)/ca.crt" "$WORK/old-trust/installation.crt" && cp "$(tls_directory)/ca.key" "$WORK/old-trust/installation.key" && cp "$(backup_directory)/ca/ca.crt" "$WORK/old-trust/backup.crt"',
+    );
     const oldKeys = await Promise.all(
       ["data", "anchors"].map((repository) =>
         installation.read(`etc/backup/credentials/${repository}/key`),
@@ -161,7 +190,7 @@ describe("rotate: every generated credential, replaced together", () => {
     const result = await installation.run(ROTATE, NONE);
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain(
-      "Rotated: instance main's credentials are new, its services run with them, and Doctor passed.",
+      "Rotated: instance main's credentials and certificate authorities are new, its services run with them, and Doctor passed.",
     );
 
     const after = await envFiles(installation);
@@ -181,7 +210,7 @@ describe("rotate: every generated credential, replaced together", () => {
     );
     // Everything else in the env files is as it was: comments, settings, the mail relay's password and
     // module secrets (held elsewhere, and only listed), postgres.env whole.
-    const generatedKeys = new Set(GENERATED.map(([, key]) => key));
+    const generatedKeys = new Set([...GENERATED.map(([, key]) => key), "EKKLESIA_DATABASE_CA"]);
     const rest = (content: string) =>
       content.split("\n").filter((line) => !generatedKeys.has(line.split("=")[0] ?? ""));
     for (const file of ENV_FILES) {
@@ -231,8 +260,11 @@ describe("rotate: every generated credential, replaced together", () => {
     expect(reaches.output).toContain("REACHES");
 
     // In order: the anchors' lock; api and audit stopped; the files; the roles provisioned from the new
-    // set; postgres and object storage started again, then api and audit; Doctor.
-    const final = await installation.run('env_set_digest "$etc_directory/env"');
+    // set; postgres and object storage started again, then api and audit; the installation CA rotated
+    // with ca-rotate's phases and no overlap (the bundle given to api and audit, every server
+    // certificate reissued and verified against the new CA alone, then the new CA alone given to them);
+    // Doctor.
+    const final = await installation.run(`${CREDENTIAL_DIGEST}\ncredential_digest`);
     expect(await installation.lines("calls")).toEqual([
       "anchors-lock",
       "compose stop --timeout 60 api audit",
@@ -240,8 +272,65 @@ describe("rotate: every generated credential, replaced together", () => {
       `provision ${final.output.trim()}`,
       "up rotate --no-deps --force-recreate postgres object-storage",
       "up rotate --no-deps --force-recreate api audit",
+      "up ca-rotate --no-deps --force-recreate api audit",
+      "verify postgres against tls/ca.crt",
+      "verify object-storage against tls/ca.crt",
+      "restart postgres",
+      "verify postgres against tls/ca.crt",
+      "restart object-storage",
+      "verify object-storage against tls/ca.crt",
+      "verify postgres against rotation/ca.crt",
+      "verify object-storage against rotation/ca.crt",
+      "up ca-rotate --no-deps --force-recreate api audit",
+      "verify postgres against tls/ca.crt",
+      "verify object-storage against tls/ca.crt",
       "doctor",
       "anchors-unlock",
+    ]);
+
+    // The installation CA is a new one, alone in the trust and in every service's settings; each server
+    // certificate is the new CA's and no longer verifies against the old; the old CA and its key are
+    // archived, root-only; no rotation is left under way.
+    const trust = await installation.run(`
+      cmp -s "$(tls_directory)/ca.crt" "$WORK/old-trust/installation.crt" || echo NEW-CA
+      cmp -s "$(tls_directory)/ca.key" "$WORK/old-trust/installation.key" || echo NEW-KEY
+      echo "certificates=$(grep -c 'BEGIN CERTIFICATE' "$(tls_directory)/ca.crt")"
+      for file in ekklesia audit migrations; do
+        [[ "$(env_get "$etc_directory/env/$file.env" EKKLESIA_DATABASE_CA)" == "$(database_ca_value)" ]] && echo "$file=current"
+      done
+      for name in postgres object-storage; do
+        openssl verify -CAfile "$(tls_directory)/ca.crt" -verify_hostname "$name" "$(tls_directory)/$name.crt" >/dev/null 2>&1 && echo "$name=new"
+        openssl verify -CAfile "$WORK/old-trust/installation.crt" "$(tls_directory)/$name.crt" >/dev/null 2>&1 || echo "$name=refused-by-old"
+      done
+      cmp -s "$(ls -d "$(tls_directory)"/archive/*/)previous.crt" "$WORK/old-trust/installation.crt" && echo ARCHIVED
+      stat -c '%a' "$(ls -d "$(tls_directory)"/archive/*/)"
+      echo "phase=$(rotation_phase installation)"`);
+    expect(trust.output.trim().split("\n")).toEqual([
+      "NEW-CA",
+      "NEW-KEY",
+      "certificates=1",
+      "ekklesia=current",
+      "audit=current",
+      "migrations=current",
+      "postgres=new",
+      "postgres=refused-by-old",
+      "object-storage=new",
+      "object-storage=refused-by-old",
+      "ARCHIVED",
+      "700",
+      "phase=none",
+    ]);
+    // The backup service's CA is new, and its server's certificate is the new CA's alone.
+    const backupTrust = await installation.run(`
+      cmp -s "$(backup_directory)/ca/ca.crt" "$WORK/old-trust/backup.crt" || echo NEW-CA
+      openssl verify -CAfile "$(backup_directory)/ca/ca.crt" "$(backup_directory)/service/tls/server.crt" >/dev/null 2>&1 && echo server=new
+      openssl verify -CAfile "$WORK/old-trust/backup.crt" "$(backup_directory)/service/tls/server.crt" >/dev/null 2>&1 || echo server=refused-by-old
+      backup_ca_valid && backup_tls_valid && echo VALID`);
+    expect(backupTrust.output.trim().split("\n")).toEqual([
+      "NEW-CA",
+      "server=new",
+      "server=refused-by-old",
+      "VALID",
     ]);
 
     // Recorded in the history; the journal and the staging are gone.
@@ -282,6 +371,25 @@ describe("rotate: every generated credential, replaced together", () => {
     expect(calls.at(-1)).toBe("doctor");
     expect(await installation.exists("etc/backup")).toBe(false);
     expect(result.output).not.toContain("backup share");
+  });
+
+  it("names each verifier outside the installation that must take the new CA, and the proxies to pair again", async () => {
+    const installation = await rotatable(false);
+    const listed = await installation.run(
+      'recorded_network() { case "$1" in proxy) echo other ;; proxy-listen) echo 192.0.2.10:9443 ;; esac; }\nrotate_new_trust',
+    );
+    expect(listed.output).toContain("The installation CA is new: until each of these trusts");
+    expect(listed.output).toContain(
+      "your proxy on this host, which verifies the routing endpoint against",
+    );
+    expect(listed.output).toContain(
+      "each proxy on another machine, which verifies 192.0.2.10:9443 against the copy of",
+    );
+    expect(listed.output).toContain(
+      "paired again: for each, ekklesia-install proxy-client issue --name <name> --csr <request made on that machine>.",
+    );
+    // With nothing outside the installation that verifies it, nothing is listed.
+    expect((await installation.run("rotate_new_trust")).output).toBe("");
   });
 
   it("asks for the instance's name, and changes nothing without it", async () => {
@@ -332,6 +440,16 @@ describe("rotate: refused before anything is staged", () => {
       "share not mounted",
       ': >"$WORK/mountinfo"',
       "the backup share is not mounted with encryption required",
+    ],
+    [
+      "TLS material damaged",
+      'rm "$WORK/etc/tls/postgres.crt"',
+      "TLS material is not as it must be",
+    ],
+    [
+      "a renewal not verified yet",
+      ': >"$WORK/etc/tls/postgres.unverified"; : >"$WORK/etc/tls/postgres.renewal"',
+      "the renewal of postgres is not verified yet, so the CA cannot be rotated",
     ],
   ];
   for (const [name, setup, message] of cases) {
@@ -385,48 +503,49 @@ describe("rotate: interrupted, and finished by the next run", () => {
     expect(after).not.toBe(before.ekklesia);
   });
 
-  it("from the commit on, refuses every other command, and applies the committed set whatever point it stopped at", async () => {
-    for (const point of [
-      "committed",
-      "stopped",
-      "files",
-      "provisioned",
-      "services",
-      "backup",
-      "recorded",
-    ]) {
-      const installation = await rotatable();
-      const first = await installation.run(
-        `${STUBS}\nconfirm_name=main\nEKKLESIA_INSTALL_FAULT=rotate:${point} command_rotate`,
-        NONE,
-      );
-      expect(first.code, point).not.toBe(0);
-      expect(await installation.exists("state/rotate"), point).toBe(true);
-      const staged = await installation.read("etc/rotate/env/ekklesia.env");
-      const refused = await installation.run("refuse_rotating_instance && echo GOES-ON");
-      expect(refused.code, point).not.toBe(0);
-      expect(refused.output, point).toContain(
-        "instance main's credentials are being replaced (since ",
-      );
-      expect(refused.output, point).toContain("ekklesia-install rotate --instance main again");
-      expect(refused.output, point).not.toContain("GOES-ON");
-      // No name this time: the operator confirmed it once, and the rotation is committed.
-      const second = await installation.run(RESUME, NONE);
-      expect(second.code, `${point}: ${second.output}`).toBe(0);
-      expect(second.output, point).toContain("did not finish. Finishing it:");
-      expect(await installation.read("etc/env/ekklesia.env"), point).toBe(staged);
-      expect(await installation.exists("state/rotate"), point).toBe(false);
-      expect(await installation.exists("etc/rotate"), point).toBe(false);
-      expect(
-        (await installation.lines("state/history")).filter((line) => line.startsWith("rotate ")),
-        point,
-      ).toHaveLength(1);
-      expect(
-        (await installation.run("restic_reaches data && restic_reaches anchors && echo REACHES"))
-          .output,
-        point,
-      ).toContain("REACHES");
-    }
+  it.each([
+    "committed",
+    "stopped",
+    "files",
+    "provisioned",
+    "services",
+    "trust",
+    "backup",
+    "recorded",
+  ])("from the commit on, refuses every other command, and applies the committed set when it stopped at %s", async (point) => {
+    const installation = await rotatable();
+    const first = await installation.run(
+      `${STUBS}\nconfirm_name=main\nEKKLESIA_INSTALL_FAULT=rotate:${point} command_rotate`,
+      NONE,
+    );
+    expect(first.code, point).not.toBe(0);
+    expect(await installation.exists("state/rotate"), point).toBe(true);
+    const staged = await installation.read("etc/rotate/env/ekklesia.env");
+    const refused = await installation.run("refuse_rotating_instance && echo GOES-ON");
+    expect(refused.code, point).not.toBe(0);
+    expect(refused.output, point).toContain(
+      "instance main's credentials are being replaced (since ",
+    );
+    expect(refused.output, point).toContain("ekklesia-install rotate --instance main again");
+    expect(refused.output, point).not.toContain("GOES-ON");
+    // No name this time: the operator confirmed it once, and the rotation is committed.
+    const second = await installation.run(RESUME, NONE);
+    expect(second.code, `${point}: ${second.output}`).toBe(0);
+    expect(second.output, point).toContain("did not finish. Finishing it:");
+    expect(credentials(await installation.read("etc/env/ekklesia.env")), point).toBe(
+      credentials(staged),
+    );
+    expect(await installation.exists("state/rotate"), point).toBe(false);
+    expect(await installation.exists("etc/rotate"), point).toBe(false);
+    expect(
+      (await installation.lines("state/history")).filter((line) => line.startsWith("rotate ")),
+      point,
+    ).toHaveLength(1);
+    expect(
+      (await installation.run("restic_reaches data && restic_reaches anchors && echo REACHES"))
+        .output,
+      point,
+    ).toContain("REACHES");
   });
 
   it("ended with only its staging left, it is finished: the next rotation is a new one", async () => {
@@ -439,8 +558,8 @@ describe("rotate: interrupted, and finished by the next run", () => {
     );
     expect(first.code).not.toBe(0);
     expect(await installation.exists("state/rotate")).toBe(false);
-    expect(await installation.read("etc/env/ekklesia.env")).toBe(
-      await installation.read("etc/rotate/env/ekklesia.env"),
+    expect(credentials(await installation.read("etc/env/ekklesia.env"))).toBe(
+      credentials(await installation.read("etc/rotate/env/ekklesia.env")),
     );
     expect((await installation.run(RESUME, NONE)).code).not.toBe(0);
     const again = await installation.run(`${second}\n${ROTATE}`, NONE);
@@ -643,7 +762,7 @@ describe("rotate: the backup share account's new credentials", () => {
       "username=backup\npassword=Right-Passw0rd-2\n",
     );
     // The rest of the committed set is the one applied.
-    expect(await installation.read("etc/env/ekklesia.env")).toBe(staged);
+    expect(credentials(await installation.read("etc/env/ekklesia.env"))).toBe(credentials(staged));
   });
 
   it.each(

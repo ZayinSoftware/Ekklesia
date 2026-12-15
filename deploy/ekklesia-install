@@ -62,9 +62,8 @@
 # it was recorded. Also secrets:staged and secrets:committed (either side of the record that commits
 # the credential set), discard:fenced, the tunnel's local close (tunnel-close:fenced, :cleared,
 # :closing and :stopped), tunnel-remove:token, tunnel-provision:generation, :stored and :cleared, and
-# rotate:staged, :committed, :stopped, :files, :provisioned, :services, :backup, :recorded and :ended. It
-# exists only for the installer's own tests
-# (scripts/test-installer.sh); never set it on an installation.
+# rotate:staged, :committed, :stopped, :files, :provisioned, :services, :trust, :backup, :recorded and :ended.
+# It exists only for the installer's own tests (scripts/test-installer.sh); never set it on an installation.
 
 set -Eeuo pipefail
 umask 077
@@ -7475,6 +7474,11 @@ rotation_phase() {
 }
 
 rotation_words() {
+  # rotate's own rotation, without the overlap: rotate alone takes it on.
+  if [[ "$1" != none && -f "$(rotate_journal)" ]]; then
+    printf 'A rotation of the CA is under way, without the overlap, as part of replacing the credentials: run ekklesia-install rotate --instance <instance> again to finish it.'
+    return 0
+  fi
   case "$1" in
   begun) printf 'A rotation of the CA is under way: the new CA is trusted beside the old one; once every verifier outside the installation uses the bundle, confirm it (ekklesia-install ca-rotate --confirm <instance>).' ;;
   confirmed) printf 'A rotation of the CA was confirmed, and is reissuing the server certificates: run ekklesia-install ca-rotate --confirm <instance> again to finish that.' ;;
@@ -7556,19 +7560,19 @@ publish_installation_trust() {
   done
   if ((${#services[@]})); then
     compose_up ca-rotate --no-deps --force-recreate "${services[@]}" ||
-      die "the services that verify against the installation CA (${services[*]}) did not become healthy again with the new trust; run ekklesia-install ca-rotate again. Nothing else was changed."
+      die "the services that verify against the installation CA (${services[*]}) did not become healthy again with the new trust; run $(rotation_again) again. Nothing else was changed."
   fi
   # The tunnel's connector verifies the routing service against the CA file bound into it (ADR 0113,
   # D2.1): a restart binds the file as it now is. It has no health of its own to wait for: without a
   # token it exits, and Docker starts it again, until the path is opened.
   if [[ "${answers[PROXY]:-$(recorded_network proxy)}" == tunnel && -n "$(service_container tunnel)" ]]; then
     compose restart --timeout 30 tunnel >>"$(certificate_log)" 2>&1 ||
-      die "the tunnel's connector could not be restarted with the new trust; run ekklesia-install ca-rotate again. Nothing else was changed."
+      die "the tunnel's connector could not be restarted with the new trust; run $(rotation_again) again. Nothing else was changed."
     say "    The tunnel's connector restarted, with the new trust."
   fi
   verify_all_served installation "$(tls_directory)/ca.crt" || failed=1
   [[ -z "$failed" ]] ||
-    die "not every server verified by name and chain against the installation's trust; see $(certificate_log). Run ekklesia-install ca-rotate again once that is fixed."
+    die "not every server verified by name and chain against the installation's trust; see $(certificate_log). Run $(rotation_again) again once that is fixed."
 }
 
 # verify_all_served <ca> [CA file] [strict]: every running server that CA signs serves its certificate,
@@ -7631,6 +7635,17 @@ pending_renewals() {
 # bundle_of <certificate file>...: their certificates, in order, as one PEM file's content.
 bundle_of() { cat -- "$@"; }
 
+# rotation_again [<ca-rotate's arguments>]: the command that takes the rotation under way on from where
+# it stopped: `rotate`, while its journal is there (it rotates the CA without the overlap), else
+# ca-rotate with the arguments given.
+rotation_again() {
+  if [[ -f "$(rotate_journal)" ]]; then
+    printf 'ekklesia-install rotate --instance %s' "$instance"
+  else
+    printf 'ekklesia-install ca-rotate%s' "${1:+ $1}"
+  fi
+}
+
 # rotation_begin <ca>: the new CA beside the old, and the bundle of both given to every verifier.
 rotation_begin() {
   local authority="$1" directory rotation work line state signer_count
@@ -7681,8 +7696,12 @@ rotation_reissue() {
   ca_spec "$authority"
   directory="$ca_directory"
   rotation="$(rotation_directory)"
-  [[ -z "$(pending_renewals "$authority")" ]] ||
+  if [[ -n "$(pending_renewals "$authority")" ]]; then
+    # rotate verifies a pending renewal again as it starts (resume_certificate_replacements).
+    [[ -f "$(rotate_journal)" ]] &&
+      die "the renewal of $(pending_renewals "$authority" | paste -sd ' ' -) is not verified yet (see above): the rotation waits until it is. Once its service is running and healthy, run $(rotation_again) again, which verifies it first. Nothing more was changed."
     die "the renewal of $(pending_renewals "$authority" | paste -sd ' ' -) is not verified yet (see above): the rotation waits until it is. Run ekklesia-install maintenance certificates --instance ${instance} once its service is running and healthy, then ekklesia-install ca-rotate --confirm ${instance} again. Nothing more was changed."
+  fi
   ca_spec "$authority"
   [[ "$(rotation_phase "$authority")" == confirmed ]] || write_rotation_state confirmed
   # The new CA's key signs from here on. The old key is kept, root-only, until the rotation is finished.
@@ -7697,15 +7716,15 @@ rotation_reissue() {
     [[ "$state" == due ]] || continue
     say "    ${name}: reissuing it from the new CA."
     renew_leaf "$name" ||
-      die "${name} could not be reissued from the new CA; the rotation stays where it is, with the old CA still trusted. Fix what is reported above, and run ekklesia-install ca-rotate --confirm ${instance} again."
+      die "${name} could not be reissued from the new CA; the rotation stays where it is, with the old CA still trusted. Fix what is reported above, and run $(rotation_again "--confirm ${instance}") again."
   done
   for name in $(ca_leaves "$authority"); do
     read -r state reason _ <<<"$(leaf_check "$name")"
     [[ "$state" == valid ]] ||
-      die "${name} is not issued by the new CA as it must be (${reason}); run ekklesia-install ca-rotate --confirm ${instance} again."
+      die "${name} is not issued by the new CA as it must be (${reason}); run $(rotation_again "--confirm ${instance}") again."
   done
   verify_all_served "$authority" "$rotation/ca.crt" strict ||
-    die "not every server verifies by name and chain against the new CA alone; see $(certificate_log). Run ekklesia-install ca-rotate --confirm ${instance} again."
+    die "not every server verifies by name and chain against the new CA alone; see $(certificate_log). Run $(rotation_again "--confirm ${instance}") again."
   ca_spec "$authority"
   write_rotation_state reissued
 }
@@ -9718,6 +9737,15 @@ backup_tls_valid() {
     [[ "$names" == DNS:backup ]]
 }
 
+# new_backup_ca <directory>: a new CA for the backup service, ca.key and ca.crt, made in that directory
+# (which exists, root's alone): for its first (ensure_backup_tls), and for rotate.
+new_backup_ca() {
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$1/ca.key" \
+    -out "$1/ca.crt" -days 3650 -subj "/CN=Ekklesia ${instance} backup service CA" \
+    -addext basicConstraints=critical,CA:TRUE,pathlen:0 -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null ||
+    die "the backup service's CA could not be made."
+}
+
 # ensure_backup_tls: the backup service's own CA, and its server certificate for `backup`, issued
 # again when it nears its end. The CA's key stays in the configuration directory; only the certificate
 # reaches the clients, and only the server's own key the server. Each pair is written key first, and
@@ -9733,10 +9761,7 @@ ensure_backup_tls() {
   ensure_directory 700 root:root "$tls"
   if ! backup_ca_valid; then
     work="$(mktemp -d "$(backup_directory)/.ca.XXXXXX")"
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$work/ca.key" \
-      -out "$work/ca.crt" -days 3650 -subj "/CN=Ekklesia ${instance} backup service CA" \
-      -addext basicConstraints=critical,CA:TRUE,pathlen:0 -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null ||
-      die "the backup service's CA could not be made."
+    new_backup_ca "$work"
     write_file "$ca/ca.key" 600 root:root <"$work/ca.key"
     write_file "$ca/ca.crt" 644 root:root <"$work/ca.crt"
     rm -rf -- "${work:?}"
@@ -16235,26 +16260,34 @@ command_fence() {
 #     storage reads as it starts again;
 #   - with backups, the backup service's two unattended REST passwords (data and anchors), its server
 #     started again; and, when BACKUP_SHARE_CREDENTIALS names a file (the share account's new password,
-#     changed on the share's server first), the share account's credentials, mounted again with them.
+#     changed on the share's server first), the share account's credentials, mounted again with them;
+#   - the certificate authorities and every certificate they issued (ADR 0102 §15, "the private CA and
+#     its certificates"; ADR 0112 §8, "Compromise"): the installation CA, with ca-rotate's mechanism
+#     and none of its overlap (rotate_installation_ca); with backups, the backup service's own CA and
+#     its server's certificate; with a listener for proxies on other machines, its client CA, every
+#     certificate it issued revoked, so each proxy is paired again (rotate_client_ca).
 # Nothing held elsewhere is changed; the run ends with a list of each, and where it is changed: the
 # share account's password, the mail relay's, module secrets, the tunnel's token, a DNS token, and the
-# recovery keys. Nor the repositories' unattended keys: every restic key opens the repository's one
-# master key, so a new key keeps out nothing that a copied old key with the repository's data opens
-# (a compromise recovery makes new repositories). Nor the certificate authorities and their keys,
-# which a later slice of S12 rotates.
+# recovery keys; and the verifiers outside the installation that trust its CA are listed, to take the
+# new one. Nor the repositories' unattended keys: every restic key opens the repository's one master
+# key, so a new key keeps out nothing that a copied old key with the repository's data opens (a
+# compromise recovery makes new repositories).
 #
 # One transition, checked, committed, then applied:
 #   1. checked: the install finished (Doctor passed), the instance is not fenced and not being restored,
 #      its services are healthy, and its credentials have the shape this installer generates;
 #   2. staged: the new set, in <ETC_ROOT>/<instance>/rotate, root's alone: the env files whole, the
-#      backup storage identity, the repository URLs, and the share's new credentials. Until the set is
-#      committed nothing in service has changed, and the next run discards it and stages another;
+#      backup storage identity, the repository URLs, the share's new credentials, and the new CAs.
+#      Until the set is committed nothing in service has changed, and the next run discards it and
+#      stages another;
 #   3. committed: the journal <STATE_ROOT>/<instance>/rotate, naming the staged set's digest. From then
 #      until the rotation ends, every other command that would start or change the instance refuses
 #      (refuse_rotating_instance; fence and discard do not), and each run of rotate applies that set;
 #   4. applied: api and audit stopped; the files written; the roles provisioned; postgres and object
-#      storage started again, then api and audit; the backup service's passwords, its share mounted
-#      again when given new credentials, and each repository opened with them; then Doctor;
+#      storage started again, then api and audit; the installation CA rotated and every server
+#      certificate issued again, and the client CA replaced; the backup service's CA, certificate and
+#      passwords, its share mounted again when given new credentials, and each repository opened with
+#      them; then Doctor;
 #   5. ended: the history line, then the journal removed, then the staging.
 # Interrupted anywhere, rotate run again finishes it: each act repeats safely. A staged set that is gone
 # or changed after the commit is staged again whole, and the new one applied: every act takes the
@@ -16282,6 +16315,7 @@ rotate_staged_names() {
   printf 'backup/storage\n'
   for repository in "${BACKUP_REPOSITORIES[@]}"; do printf 'backup/%s\n' "$repository"; done
   printf 'backup/share.credentials\n'
+  for file in installation backup client; do printf 'trust/%s/ca.key\ntrust/%s/ca.crt\n' "$file" "$file"; done
 }
 
 # rotate_staged_digest: each staged file's name and content, in rotate_staged_names's order.
@@ -16302,6 +16336,10 @@ rotate_commit() {
 
 # rotation_backups: the instance backs up, so its backup credentials are part of the set.
 rotation_backups() { backup_configured; }
+
+# rotation_remote: the instance has a listener for proxies on other machines, so its client CA is part
+# of the set.
+rotation_remote() { [[ -n "$(recorded_network proxy-listen)" ]]; }
 
 # credential_shape <value>: a database URL with its password taken out; anything else, as it is.
 credential_shape() {
@@ -16337,7 +16375,7 @@ rotate_answers() {
 # shape gen-secrets.sh gives them (rotate changes nothing else in the env files), and the services
 # that hold them are healthy: a rotation starts only from an installation that works.
 rotate_ready() {
-  local env="$etc_directory/env" secrets file key name current repository
+  local env="$etc_directory/env" secrets file key name current repository problems
   [[ -n "$(step_recorded_inputs doctor)" ]] ||
     die "instance ${instance}'s install has not finished (Doctor has not passed for it): finish it with ekklesia-install install first. Nothing was changed."
   [[ -f "$etc_directory/compose/compose.yaml" ]] && cmp -s -- "$checkout/deploy/compose.yaml" "$etc_directory/compose/compose.yaml" ||
@@ -16359,6 +16397,15 @@ rotate_ready() {
     die "ekklesia.env and object-storage.env hold different storage keys, so the installation does not work as it is. Nothing was changed."
   healthy api audit postgres object-storage ||
     die "instance ${instance}'s services are not all running and healthy (api, audit, postgres, object storage). A rotation starts only from an installation that works: run ekklesia-install install to bring it back first. Nothing was changed."
+  # The certificates as a rotation of the CA needs them: none damaged, and no renewal waiting to be
+  # verified. A ca-rotate under way is no obstacle: rotate sets it aside (rotate_installation_ca).
+  problems="$(damaged_material)"
+  [[ -z "$problems" ]] ||
+    die "instance ${instance}'s TLS material is not as it must be (${problems//$'\n'/; }), so its CA cannot be rotated from it: see ekklesia-install maintenance certificates --instance ${instance}. Nothing was changed."
+  [[ -z "$(pending_renewals installation)" ]] ||
+    die "the renewal of $(pending_renewals installation | paste -sd ' ' -) is not verified yet, so the CA cannot be rotated: run ekklesia-install maintenance certificates --instance ${instance} once its service is running and healthy, then rotate. Nothing was changed."
+  ! rotation_remote || client_ca_ready ||
+    die "the client CA of the listener for proxies on other machines ($(client_ca_directory)) is not as it must be: run ekklesia-install install to finish it first. Nothing was changed."
   rotation_backups || return 0
   [[ -f "$(backup_storage_credentials_file)" && -f "$(backup_identities_file)" && -f "$(backup_overlay_file)" &&
     -f "$(backup_directory)/service/htpasswd" ]] ||
@@ -16404,6 +16451,21 @@ rotate_stage() {
     [[ -z "${answers[BACKUP_SHARE_CREDENTIALS]-}" ]] ||
       cp -- "${answers[BACKUP_SHARE_CREDENTIALS]}" "$staging/backup/share.credentials"
   fi
+  # The new CAs, each made as its first was: the installation's, the backup service's, the client CA.
+  ensure_directory 700 root:root "$staging/trust"
+  ca_spec installation
+  without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$staging/trust/installation" \
+    "${ca_common_name} $(date -u +%Y-%m-%d)" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
+    die "a new installation CA could not be made (see $(certificate_log)); nothing in service was changed."
+  if rotation_backups; then
+    ensure_directory 700 root:root "$staging/trust/backup"
+    new_backup_ca "$staging/trust/backup"
+  fi
+  if rotation_remote; then
+    ensure_directory 700 root:root "$staging/trust/client"
+    without_lock sh "$scripts_directory/client-certificate.sh" ca "$staging/trust/client" "$instance" >>"$(certificate_log)" 2>&1 ||
+      die "a new client CA for proxies on other machines could not be made (see $(certificate_log)); nothing in service was changed."
+  fi
   rotate_staged_names | while IFS= read -r name; do
     [[ -f "$staging/$name" ]] || continue
     chmod 600 -- "$staging/$name"
@@ -16427,6 +16489,142 @@ rotate_htpasswd() {
   ensure_backup_htpasswd
 }
 
+# rotate_env_content <file>: the staged env file as it goes into service: as staged, but for the
+# database CA, which follows tls/ca.crt as it is now, since rotate_installation_ca changes it in the
+# files in service, and this act may be repeated after it.
+rotate_env_content() {
+  local staged
+  staged="$(rotate_staging)/env/$1.env"
+  if [[ -n "$(env_get "$staged" EKKLESIA_DATABASE_CA)" ]]; then
+    env_set EKKLESIA_DATABASE_CA "$(database_ca_value)" <"$staged"
+  else
+    cat -- "$staged"
+  fi
+}
+
+# rotation_supersede: a rotation of the installation CA that is not rotate's own staged one (a
+# ca-rotate under way, or one an earlier staged set began) set aside, archived root-only as it is: the
+# CA it was bringing in was on this host too. What is trusted and what signs stay as they are; rotate's
+# own rotation then begins beside whatever is trusted now.
+rotation_supersede() {
+  local rotation archive destination
+  ca_spec installation
+  rotation="$(rotation_directory)"
+  archive="$ca_directory/archive"
+  [[ -d "$archive" ]] || install -d -m 700 -o root -g root -- "$archive"
+  destination="${archive}/$(rotation_get begun | tr -d ':-')-superseded"
+  [[ ! -e "$destination" ]] || destination+="-$(date -u +%s)"
+  chmod 700 "$rotation"
+  mv -T -- "$rotation" "$destination"
+  sync -- "$ca_directory" "$archive"
+  say "    The rotation of the installation CA that was under way is set aside, archived root-only in ${destination}: the CA it was bringing in was on this host too."
+}
+
+# rotate_installation_ca: the staged CA in the installation CA's place, with ca-rotate's mechanism and
+# none of its overlap (ADR 0112 §8, "Compromise"): begun (the staged CA trusted beside what is trusted
+# now, everywhere the installation controls), reissued (every server certificate issued again from the
+# staged CA, and verified against it alone), finished (the old CA out of every bundle, then archived
+# root-only), in one run and with no confirmation between: the old CA stays trusted only until the
+# certificates that replace its own are in service. The verifiers outside the installation are listed
+# at the end (rotate_held_elsewhere), to take the new CA.
+rotate_installation_ca() {
+  local staged directory rotation next work phase
+  staged="$(rotate_staging)/trust/installation"
+  tls_acted=1
+  resume_certificate_replacements
+  ca_spec installation
+  directory="$ca_directory"
+  rotation="$(rotation_directory)"
+  next="$(certificate_fingerprint "$staged/ca.crt")"
+  [[ -n "$next" ]] || die "the staged installation CA cannot be read. The rotation is committed; run ekklesia-install rotate again to finish it."
+  [[ ! -d "$rotation" || "$(rotation_get next)" == "$next" ]] || rotation_supersede
+  ca_spec installation
+  if [[ ! -d "$rotation" ]]; then
+    # Done already: the staged CA alone is trusted, and signs.
+    if cmp -s -- "$staged/ca.crt" "$directory/ca.crt" && cmp -s -- "$staged/ca.key" "$directory/ca.key"; then
+      return 0
+    fi
+    work="${directory}/.rotation.installing"
+    if [[ -e "$work" || -L "$work" ]]; then
+      [[ -d "$work" && ! -L "$work" ]] || die "${work} is not a directory this installer made."
+      rm -rf -- "${work:?}"
+    fi
+    install -d -m 700 -o root -g root -- "$work"
+    write_file "$work/ca.key" 600 root:root <"$staged/ca.key"
+    write_file "$work/ca.crt" 644 root:root <"$staged/ca.crt"
+    cp -- "$directory/ca.crt" "$work/previous.crt"
+    printf 'begun=%s\nprevious=%s\nnext=%s\nphase=begun\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      "$(certificate_fingerprint "$work/previous.crt")" "$next" | write_file "$work/state" 600 root:root
+    sync -- "$work"/*
+    mv -T -- "$work" "$rotation"
+    sync -- "$directory"
+    say "    The new installation CA is in place beside the one in use."
+  fi
+  # Each phase called plainly, so errexit holds inside it.
+  phase="$(rotation_phase installation)"
+  if [[ "$phase" == begun ]]; then
+    rotation_begin installation
+  fi
+  if [[ "$phase" == begun || "$phase" == confirmed ]]; then
+    rotation_reissue installation
+  fi
+  rotation_finish installation
+}
+
+# rotate_client_ca: the listener for proxies on other machines (ADR 0114) closed; every certificate its
+# client CA issued revoked, and any key made here deleted; the staged client CA in its place, the old
+# one archived root-only. It stays closed until a proxy is paired again (proxy-client issue), which
+# opens it when everything else allows it, as it does today.
+rotate_client_ca() {
+  local staged directory archive entry
+  staged="$(rotate_staging)/trust/client"
+  [[ -f "$staged/ca.crt" ]] ||
+    die "the staged set holds no client CA for the listener for proxies on other machines. The rotation is committed; run ekklesia-install rotate again to finish it."
+  directory="$(client_ca_directory)"
+  answers[PROXY_LISTEN]="$(recorded_network proxy-listen)"
+  if ! cmp -s -- "$staged/ca.crt" "$directory/ca.crt" || ! cmp -s -- "$staged/ca.key" "$directory/ca.key"; then
+    close_remote
+    wait_remote_closed ||
+      die "after closed was written, the listener for proxies on other machines still accepted on ${answers[PROXY_LISTEN]} ${REMOTE_CLOSE_WAIT_SECONDS} seconds later: the gate is not enforced. The rotation is committed; run ekklesia-install rotate again to finish it once that is fixed."
+    lapse_pins active probe verify
+    archive="$(routing_directory)/client-ca.archive/$(recorded_rotation started | tr -d ':-')"
+    if [[ ! -e "$archive" && -d "$directory" ]]; then
+      ensure_directory 700 root:root "$(routing_directory)/client-ca.archive"
+      mv -T -- "$directory" "$archive"
+      sync -- "$(routing_directory)/client-ca.archive" "$(routing_directory)"
+    fi
+    ensure_directory 700 root:root "$directory"
+    write_file "$directory/ca.key" 600 root:root <"$staged/ca.key"
+    write_file "$directory/ca.crt" 644 root:root <"$staged/ca.crt"
+    say "    The listener for proxies on other machines is closed, every certificate its client CA issued is revoked, and a new client CA takes its place."
+  fi
+  # The listener's configuration: the new CA's certificate, and the pins of the active certificates,
+  # which are none until a proxy is paired again. Its caddy.json depends on neither.
+  [[ -d "$(remote_source_directory)/pins" ]] || return 0
+  copy_if_changed "$directory/ca.crt" "$(remote_source_directory)/client-ca.crt" 600 root:root
+  for entry in "$(remote_source_directory)/pins"/* "$(remote_source_directory)/pins"/.[!.]*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    rm -rf -- "$entry"
+  done
+  sync -- "$(remote_source_directory)/pins"
+}
+
+# rotate_backup_ca: the staged CA in the backup service's CA's place, and its server's certificate
+# issued again from it (ensure_backup_tls). Its only verifiers are the backup service's own clients,
+# which read its certificate as they start.
+rotate_backup_ca() {
+  local staged ca
+  staged="$(rotate_staging)/trust/backup"
+  ca="$(backup_directory)/ca"
+  [[ -f "$staged/ca.crt" && -f "$staged/ca.key" ]] ||
+    die "the staged set holds no CA for the backup service. The rotation is committed; run ekklesia-install rotate again to finish it."
+  if ! cmp -s -- "$staged/ca.crt" "$ca/ca.crt" || ! cmp -s -- "$staged/ca.key" "$ca/ca.key"; then
+    write_file "$ca/ca.key" 600 root:root <"$staged/ca.key"
+    write_file "$ca/ca.crt" 644 root:root <"$staged/ca.crt"
+  fi
+  ensure_backup_tls
+}
+
 # rotate_apply: the committed set, into service. Every act repeats safely, so a run that finishes an
 # interrupted one does them all again.
 rotate_apply() {
@@ -16438,7 +16636,8 @@ rotate_apply() {
   say "    api and audit are stopped while the credentials change."
   fault_point rotate stopped
   for file in "${ENV_FILES[@]}"; do
-    copy_if_changed "$staging/env/${file}.env" "$env/${file}.env" 600 root:root
+    rotate_env_content "$file" | cmp -s -- - "$env/${file}.env" ||
+      rotate_env_content "$file" | write_file "$env/${file}.env" 600 root:root
   done
   # The set in service, as the secrets step's commit names it.
   write_if_changed "$(committed_marker)" 600 root:root "staging=$(env_set_digest "$env")"
@@ -16468,6 +16667,11 @@ rotate_apply() {
     die "api and audit did not become healthy with the new credentials. The rotation is committed; run ekklesia-install rotate again to finish it."
   say "    PostgreSQL, object storage, api and audit started again with them: every earlier session ended."
   fault_point rotate services
+  # The certificate authorities, with the new credentials in service.
+  rotate_installation_ca
+  say "    The installation CA is new, every server certificate is issued by it, and only it is trusted."
+  ! rotation_remote || rotate_client_ca
+  fault_point rotate trust
   if rotation_backups; then
     if [[ -f "$staging/backup/share.credentials" ]]; then
       # Checked again on every run that would restart it: the unit may have changed since the commit.
@@ -16482,6 +16686,7 @@ rotate_apply() {
     fi
     [[ "$(check_backup_transport)" == encrypted ]] ||
       die "the backup share is not mounted with encryption required, so the backup service was not started again. The rotation is committed; mount it (systemctl restart $(recorded_backup unit)), then run ekklesia-install rotate again to finish it."
+    rotate_backup_ca
     rotate_htpasswd
     write_if_changed "$(backup_directory)/resources.yaml" 644 root:root "$(backup_resources_content)"
     backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" --force-recreate rest-server >/dev/null 2>&1 ||
@@ -16497,7 +16702,7 @@ rotate_apply() {
       [[ "$id" =~ ^[0-9a-f]{64}$ && "$id" == "$(recorded_repository "$repository")" ]] ||
         die "the ${repository} repository at $(backup_repository_path "$repository") is not the one this installation made: its identifier differs from the recorded one, or could not be read, though its new credentials open it. Nothing is backed up there. The rotation is committed; mount the share that holds this installation's repositories, then run ekklesia-install rotate again to finish it."
     done
-    say "    The backup service started again with its new passwords; both repositories open with them, and are this installation's."
+    say "    The backup service started again with its new CA, certificate and passwords; both repositories open with them, and are this installation's."
   fi
   fault_point rotate backup
   act_doctor
@@ -16553,6 +16758,23 @@ rotate_held_elsewhere() {
   [[ "$(recorded_network proxy)" != tunnel ]] ||
     say "  - The tunnel's token: rotate it in Cloudflare, then ekklesia-install tunnel-provision --answers FILE."
   say "  - A DNS provider token, if a proxy's certificates use one: at the DNS provider."
+  rotate_new_trust
+}
+
+# rotate_new_trust: who outside the installation trusted its old CAs, and must take the new ones now.
+rotate_new_trust() {
+  local verifier
+  ca_spec installation
+  if [[ -n "$(installation_external_verifiers)" ]]; then
+    say "The installation CA is new: until each of these trusts ${ca_directory}/ca.crt as it is now, it cannot verify the installation."
+    while IFS= read -r verifier; do
+      [[ -z "$verifier" ]] || say "  - ${verifier}"
+    done < <(installation_external_verifiers)
+  fi
+  if rotation_remote; then
+    say "Every certificate of a proxy on another machine is revoked, and the listener for them stays closed until one is"
+    say "paired again: for each, ekklesia-install proxy-client issue --name <name> --csr <request made on that machine>."
+  fi
 }
 
 command_rotate() {
@@ -16570,6 +16792,11 @@ command_rotate() {
   add_backup_overlay
   refuse_foreign_resources
   ! rotation_backups || answers[BACKUP_SHARE]="$(recorded_backup share)"
+  # The host names, as recorded: with them, a rotation of the CA keeps the secrets step's record current
+  # (publish_installation_trust), so the next install run verifies it again instead of acting.
+  answers[ORIGINS]="$(recorded_network origins)"
+  [[ -n "${answers[ORIGINS]}" ]] || answers[ORIGINS]=same
+  recorded_hostname_answers
   # The share account's new credentials are staged and committed only for this installation's own
   # mount unit, whether the rotation begins now or takes them in place of the staged ones.
   [[ -z "${answers[BACKUP_SHARE_CREDENTIALS]-}" ]] || check_backup_unit_ours "nothing was changed."
@@ -16590,7 +16817,7 @@ command_rotate() {
     fi
   else
     rotate_ready
-    confirm_instance "This replaces every credential instance ${instance}'s installer generated: the identity secret (everyone signs in again), the database roles' passwords, object storage's keys and the backup service's passwords. Its services stop and start again, for a minute or two"
+    confirm_instance "This replaces every credential instance ${instance}'s installer generated: the identity secret (everyone signs in again), the database roles' passwords, object storage's keys, the backup service's passwords, and its certificate authorities, with every certificate they issued (each proxy on another machine is paired again). Its services stop and start again, for a few minutes"
     say "Replacing instance ${instance}'s credentials (installation ${install_id}):"
     rotate_stage
     fault_point rotate staged
@@ -16605,7 +16832,7 @@ command_rotate() {
   rotate_apply
   rotate_end
   ! rotation_backups || release_anchors_lock
-  say "Rotated: instance ${instance}'s credentials are new, its services run with them, and Doctor passed."
+  say "Rotated: instance ${instance}'s credentials and certificate authorities are new, its services run with them, and Doctor passed."
   rotate_held_elsewhere
 }
 

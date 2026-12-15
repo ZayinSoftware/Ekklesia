@@ -105,9 +105,10 @@
 #      typed (S12-3b), removes them: they then open neither repository, R, R′ and the new host's own
 #      keys still do, status names none, and its backups and anchors go on.
 #  16. rotation (ADR 0102 §15, slice S12-4) on C: the share account's password changed on its server,
-#      the real `rotate`, given the new one, replaces every credential the installer generated; the
-#      share is mounted again with it; the old REST password, the backup's old storage identity and
-#      object storage's old keys are refused, the new ones accepted, the unattended keys unchanged; no
+#      the real `rotate`, given the new one, replaces every credential the installer generated and both
+#      CAs; the share is mounted again with it; the old REST password, the backup's old storage
+#      identity, object storage's old keys and the backup service's old CA are refused, the new ones
+#      accepted, the unattended keys unchanged; no
 #      new password reaches the output or the server's log; and C's next backup, made with every new
 #      credential, is a whole run, its anchors go on, and status shows the rotation.
 #  17. a compromise recovery (S12-5a), from a snapshot of the share the share's server makes and shares
@@ -1767,6 +1768,8 @@ on_taken() {
 }
 install -d -m 700 "$work/taken-before-rotation"
 cp -a "$taken_etc/env" "$taken_etc/backup/credentials" "$work/taken-before-rotation/"
+cp "$taken_etc/tls/ca.crt" "$work/taken-before-rotation/installation-ca.crt"
+cp "$taken_etc/backup/ca/ca.crt" "$work/taken-before-rotation/backup-ca.crt"
 rotated_password="$(openssl rand -hex 24)"
 printf '%s\n%s\n' "$rotated_password" "$rotated_password" | docker exec -i "${servers[0]}" smbpasswd -s backup >/dev/null ||
   fail "the share account's password could not be changed again."
@@ -1782,8 +1785,9 @@ for attempt in 1 2 3; do
   sleep 5
 done
 for expected in "The backup share is mounted again, with the share account's new credentials." \
-  "The backup service started again with its new passwords; both repositories open with them, and are this installation's." \
-  "Rotated: instance taken's credentials are new, its services run with them, and Doctor passed."; do
+  "The installation CA is new, every server certificate is issued by it, and only it is trusted." \
+  "The backup service started again with its new CA, certificate and passwords; both repositories open with them, and are this installation's." \
+  "Rotated: instance taken's credentials and certificate authorities are new, its services run with them, and Doctor passed."; do
   [[ "$rotate_output" == *"$expected"* ]] || fail "rotate did not say: ${expected}: ${rotate_output}"
 done
 cmp -s "$work/share-rotated.credentials" "$taken_etc/backup/share.credentials" || fail "C's copy of the share's credentials is not the new one."
@@ -1802,8 +1806,9 @@ cmp -s "$work/taken-before-rotation/credentials/data/key" "$taken_etc/backup/cre
 # The data repository's old REST password is refused by the service; its new one reaches it.
 probe="$work/rotation-probe"
 install -d -m 700 "$probe"
+# reach [<restic client's extra options>]: the data repository's config, through the backup service.
 reach() {
-  on_taken "backup_compose --profile client run --rm --no-deps -T --volume \"$probe:/credentials:ro\" --entrypoint timeout restic 30 restic --no-cache cat config" 2>&1
+  on_taken "backup_compose --profile client run --rm --no-deps -T --volume \"$probe:/credentials:ro\" ${1-} --entrypoint timeout restic 30 restic --no-cache cat config" 2>&1
 }
 cp "$work/taken-before-rotation/credentials/data/repository" "$probe/repository"
 cp "$taken_etc/backup/credentials/data/key" "$probe/key"
@@ -1811,6 +1816,12 @@ output="$(reach)" && fail "the data repository's old REST password still reaches
 [[ "$output" == *401* ]] || fail "the old REST password was refused for another reason: ${output}"
 cp "$taken_etc/backup/credentials/data/repository" "$probe/repository"
 output="$(reach)" || fail "the data repository's new REST password was refused: ${output}"
+# The backup service's CA is new: a client that trusts only the old one refuses the server.
+! cmp -s "$work/taken-before-rotation/backup-ca.crt" "$taken_etc/backup/ca/ca.crt" || fail "the backup service's CA is the one from before."
+! cmp -s "$work/taken-before-rotation/installation-ca.crt" "$taken_etc/tls/ca.crt" || fail "C's installation CA is the one from before."
+cp "$work/taken-before-rotation/backup-ca.crt" "$probe/old-ca.crt"
+output="$(reach "--env RESTIC_CACERT=/credentials/old-ca.crt")" && fail "the backup service still verifies against its old CA."
+[[ "$output" == *x509* || "$output" == *certificate* ]] || fail "the old CA's client failed for another reason: ${output}"
 # Object storage refuses the backup's old storage identity and the API's old keys; the new identity reads.
 # export_with <credentials file>: the export, through C's object storage, with that key pair.
 export_with() {
@@ -1835,7 +1846,7 @@ for value in "$rotated_password" "$(sed -n 's#^rest:https://[^:]*:\([0-9a-f]*\)@
   [[ ${#value} -ge 32 && "$rotate_output" != *"$value"* && "$logs" != *"$value"* ]] ||
     fail "a new password reached rotate's output or the backup server's log."
 done
-pass "rotate on C, given the share's new password, replaces every generated credential: the share mounted again with it; the old REST password, storage identity and keys refused, the new accepted ($(($(date +%s) - rotate_started)) s)"
+pass "rotate on C, given the share's new password, replaces every generated credential and both CAs: the share mounted again with it; the old REST password, storage identity, keys and backup CA refused, the new accepted ($(($(date +%s) - rotate_started)) s)"
 
 output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup failed after the rotation: ${output}"
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup did not complete after the rotation: ${output}"
