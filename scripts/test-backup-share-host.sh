@@ -1893,7 +1893,22 @@ in_place_healthy() {
   done
 }
 
-output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup before the in-place restore failed: ${output}"
+# when_taken_free <command> <arguments...>: the command, run again while it is refused only because
+# C's lock is held. C's own timers tick beside the test on real systemd: the anchors' tick, every 5
+# minutes, holds the lock a moment to write the report, and the 15-minute one while it runs.
+when_taken_free() {
+  local output status attempt
+  for attempt in $(seq 1 60); do
+    status=0
+    output="$("$@" 2>&1)" || status=$?
+    ((status != 0)) && [[ "$output" == *"another run of the installer holds instance taken's lock."* ]] || break
+    sleep 5
+  done
+  printf '%s' "$output"
+  return "$status"
+}
+
+output="$(when_taken_free bash "$installer" backup --answers "$work/taken-install.answers")" || fail "C's backup before the in-place restore failed: ${output}"
 in_place_run="$(sed -n 's/^run=//p' "$taken_state/backup-status")"
 [[ "$output" == *"Backed up: run ${in_place_run}, complete and checked"* ]] || fail "C's backup before the in-place restore did not complete: ${output}"
 in_place_write_marker || fail "a row could not be written to C's database after its run."
@@ -1916,7 +1931,7 @@ retained_before=0
 printf '%s\n' "${values[0]}" "${values[1]}" taken >"$work/taken-typed"
 : >"$work/taken-terminal"
 in_place_started="$(date +%s)"
-output="$(on_new_host restore --mode in-place --answers "$work/in-place.answers")" || fail "the in-place restore failed: ${output}"
+output="$(when_taken_free on_new_host restore --mode in-place --answers "$work/in-place.answers")" || fail "the in-place restore failed: ${output}"
 for expected in "An in-place restore replaces instance taken's data with run ${in_place_run}'s" \
   "in-place-set-aside: every service stopped; the database, the objects, module storage and the audit worker's state kept aside" \
   "The database: kept as ekklesia_replaced_" "The objects: copied whole into the volume ekklesia-taken_object-storage-data-replaced-" \
@@ -1950,13 +1965,13 @@ output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)
 [[ "$output" == *"In place:      restore of run ${in_place_run}, restored "* &&
   "$output" == *"What it replaced is kept aside (database ekklesia_replaced_${replaced}, "* ]] ||
   fail "status does not say C was restored in place, and what is kept aside: ${output}"
-output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup after the in-place restore failed: ${output}"
+output="$(when_taken_free bash "$installer" backup --answers "$work/taken-install.answers")" || fail "C's backup after the in-place restore failed: ${output}"
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup after the in-place restore did not complete: ${output}"
 output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
   fail "C's anchors tick after the in-place restore failed: ${output}"
 pass "an in-place restore sets C's data aside, restores its run isolated, checks it against every anchors copy and C's own checkpoint file, acknowledges what was lost, and leaves isolation by an install run: the row written after the run is gone, and C's backups and anchors go on ($(($(date +%s) - in_place_started)) s)"
 
-output="$(on_new_host restore --mode in-place --answers "$work/in-place.answers" --remove-replaced --confirm taken)" ||
+output="$(when_taken_free on_new_host restore --mode in-place --answers "$work/in-place.answers" --remove-replaced --confirm taken)" ||
   fail "--remove-replaced failed: ${output}"
 [[ "$output" == *"Removed what instance taken's in-place restore of run ${in_place_run} replaced. The restored installation is unchanged."* ]] ||
   fail "--remove-replaced did not say it removed what was kept aside: ${output}"
@@ -1969,7 +1984,7 @@ pass "--remove-replaced, with the instance's name, removes what the in-place res
 
 in_place_write_marker || fail "a row could not be written to C's database again."
 printf '%s\n' "${values[0]}" "${values[1]}" taken >"$work/taken-typed"
-output="$(EKKLESIA_INSTALL_FAULT=in-place-set-aside:after on_new_host restore --mode in-place --answers "$work/in-place.answers")" &&
+output="$(EKKLESIA_INSTALL_FAULT=in-place-set-aside:after when_taken_free on_new_host restore --mode in-place --answers "$work/in-place.answers")" &&
   fail "the in-place restore stopped by a fault did not stop: ${output}"
 grep -qx 'result=in-progress' "$in_place_record" || fail "the stopped in-place restore is not recorded in progress: $(cat "$in_place_record")"
 # It restores the newest complete run, C's backup after the first in-place restore.
@@ -1979,10 +1994,10 @@ stopped_run="$(sed -n 's/^run=//p' "$in_place_record")"
 [[ -d "$taken_state/in-place.${replaced}" ]] || fail "the first in-place restore's evidence was not kept under its own id."
 replaced="$(sed -n 's/^replaced=//p' "$in_place_record")"
 [[ "$(in_place_databases "$replaced")" == "database=1 kept=1" ]] || fail "the stopped restore did not set the database aside."
-output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" && fail "a backup ran while C was being restored in place."
+output="$(when_taken_free bash "$installer" backup --answers "$work/taken-install.answers")" && fail "a backup ran while C was being restored in place."
 [[ "$output" == *"instance taken is being restored in place, of run ${stopped_run}, begun "* ]] ||
   fail "backup did not refuse C while it is being restored in place: ${output}"
-output="$(on_new_host restore --mode in-place --answers "$work/in-place.answers" --put-back --confirm taken)" || fail "--put-back failed: ${output}"
+output="$(when_taken_free on_new_host restore --mode in-place --answers "$work/in-place.answers" --put-back --confirm taken)" || fail "--put-back failed: ${output}"
 for expected in "Putting back instance taken's data, as it was before its in-place restore of run ${stopped_run}:" \
   "The database: as it was before the restore; the run's removed." "The objects: back where they were." \
   "Module storage: back where it was." "Put back: run ${stopped_run}"; do
@@ -1997,7 +2012,7 @@ grep -qx 'result=put-back' "$in_place_record" || fail "putting back is not recor
   fail "--put-back left module storage aside, or the interrupted restore's staging or mount."
 [[ -z "$(findmnt -rn -o TARGET | grep -F -- "$taken_root/state/.restore" || true)" ]] || fail "the interrupted restore's mount of the share is still there."
 in_place_healthy || fail "C does not run every service, healthy, outside isolation, once put back."
-output="$(bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup once put back failed: ${output}"
+output="$(when_taken_free bash "$installer" backup --answers "$work/taken-install.answers")" || fail "C's backup once put back failed: ${output}"
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup once put back did not complete: ${output}"
 pass "an in-place restore stopped after setting C's data aside refuses backups until --put-back puts every part back: the row written before it is there again, nothing is left aside, and C's backups go on"
 fi # takeover
