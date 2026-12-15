@@ -2456,8 +2456,10 @@ for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=e
     "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$id")" == '{}' ]] ||
     fail "$(docker inspect --format '{{.Name}}' "$id") publishes a port."
 done
-[[ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.SecurityOpt}}' "$p_routing")" == \
-  'true [ALL] [NET_BIND_SERVICE] [no-new-privileges:true]' ]] || fail "P's routing service is not read-only, with only its binary's capability."
+# Docker names an added capability with or without its CAP_ prefix, by version (as the tunnel's guard).
+p_facts="$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.SecurityOpt}}' "$p_routing")"
+[[ "$p_facts" =~ ^true\ \[ALL\]\ \[(CAP_)?NET_BIND_SERVICE\]\ \[no-new-privileges:true\]$ ]] ||
+  fail "P's routing service is not read-only, with only its binary's capability: ${p_facts}."
 [[ "$(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Destination}} {{end}}{{end}}' "$p_routing")" == "/data " ]] ||
   fail "P's routing service writes somewhere other than its ACME volume: $(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Destination}} {{end}}{{end}}' "$p_routing")."
 hrun test ! -e "${etc_root}/${p}/managed-proxy/published" || fail "P was published before its owner existed."
