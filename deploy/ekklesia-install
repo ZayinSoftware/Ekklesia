@@ -5967,7 +5967,7 @@ same_dns_token() { cmp -s -- "/proc/self/fd/$1" "$(dns_token_file)"; }
 # file replaces the stored token when it differs: written to a temporary name, synced, renamed, the
 # directory synced (write_file), with a new generation. Without one, the stored token stays.
 store_dns_token() {
-  ensure_directory 755 root:root "$(routing_directory)"
+  ensure_directory 700 root:root "$(routing_directory)"
   ensure_directory 700 root:root "$(dns_token_directory)"
   if [[ -n "${answers[$DNS_TOKEN_ANSWER]+set}" ]]; then
     with_credential_file "${answers[$DNS_TOKEN_ANSWER]}" "$DNS_TOKEN_ANSWER" replace_dns_token
