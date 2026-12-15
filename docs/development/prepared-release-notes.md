@@ -171,9 +171,13 @@ repository is never read and the old signing key never restored: a new key is ma
 named by the line you kept when it was made, is recorded as suspect from that time, with every anchors
 copy from the snapshot as the evidence of its earlier checkpoints. Every session and sign-in link ends
 and every password is replaced with one nobody knows, before anything starts; each person sets a new
-one through password reset. It ends verified and isolated (deploy/README.md, "Recovering from a
-compromise"). Taking such an instance over, with every restored credential replaced and new backup
-repositories, comes with the next slice: until then `install` refuses it.
+one through password reset. Every credential the installer generated (the identity secret, the
+database roles' passwords, object storage's keys) is made new instead of restored, and so are the
+installation CA and its certificates; the restore then lists what the host does not hold alone (the
+mail relay's password, module secrets, a tunnel's or a DNS provider's token) to change where each is
+kept. It ends verified and isolated (deploy/README.md, "Recovering from a compromise"). Taking such
+an instance over, with the owner's new password set at the terminal and new backup repositories,
+comes with the next slice: until then `install` refuses it.
 
 *For the maintainer:* publish this together with that next slice (S12-5b), which completes the
 procedure.
