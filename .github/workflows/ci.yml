@@ -117,7 +117,10 @@ jobs:
     needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # This job takes 10 to 12 minutes, most of them the root test suite. On a busy runner it took 14 to
+    # 15 and more, and a 15-minute limit cancelled runs whose every test passed (issue #244). The limit
+    # leaves room for a runner half as slow again; no coverage is reduced for time.
+    timeout-minutes: 25
     steps:
       - name: Reuse the pull request run that passed on exactly these files
         if: needs.queue-reuse.outputs.reuse == 'true'
