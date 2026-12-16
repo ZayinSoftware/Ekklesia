@@ -958,14 +958,17 @@ was, without waiting for it to become healthy, which it was not before. A paused
 stopped: the run refuses, before anything stops, until it is unpaused or stopped.
 
 **A stop is checked, not assumed.** Docker has been seen to report a writer running again right
-after it said the writer stopped (issue #231). So, once the writers are stopped, the run waits two
-seconds and looks again. A writer it stopped that did not stop, or is running or restarting again, is
-stopped again (the audit worker once its sealer has sealed what is unsealed), up to three stops in
-all; the run says so, naming each of its live containers, whether it is the service's own or a
-`docker compose run` one, when it started, and how often its restart policy restarted it. Then, if it
-is still live, the run fails with the same details and nothing is backed up. A writer the run did not
-stop that is found running fails the run at once. Nothing is copied until every writer is found
-stopped.
+after it said the writer stopped (issue #231). So, after each writer's stop, the run waits two
+seconds and looks again, before it touches the next writer. One that did not stop, or is running or
+restarting again, is stopped again (the audit worker once its sealer has sealed what is unsealed), up
+to three stops in all; the run says so, naming each of its live containers, whether it is the
+service's own or a `docker compose run` one, when it started, and how often its restart policy
+restarted it. Then, if it is still live, the run fails with the same details and nothing is backed up.
+So the API is found stopped before the audit worker seals its last records and stops, and what an
+API that ran again wrote is sealed and covered by the worker's final checkpoint. The run fails at
+once, with nothing backed up, when a writer is found paused after its stop, when the API is found
+running again once the audit worker has stopped (what it wrote then could not be sealed), and when a
+writer the run did not stop is found running. Nothing is copied until every writer is found stopped.
 
 **The fence.** From the moment every writer is stopped until the manifest is written, the run
 follows Docker's events for the installation's containers. If any starts, restarts or is unpaused,

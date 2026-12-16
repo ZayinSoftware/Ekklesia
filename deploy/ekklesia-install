@@ -14595,14 +14595,16 @@ backup_ready() {
 # is, in `<STATE_ROOT>/<instance>/quiesced`: should the run itself be killed, the next tick, or the
 # next backup, starts them again.
 # A stop that succeeded is not taken for a stopped writer (#231): Docker has been seen to report a
-# writer running again right after `compose stop` said it stopped. So the run gives Docker a moment
-# (QUIESCE_SETTLE_SECONDS), then looks again. A writer it stopped that a stop did not stop, or that is
-# live again, is stopped again, the audit worker once its sealer has sealed what is unsealed, up to
-# QUIESCE_STOP_ATTEMPTS stops in all; then the run fails, as it always has, naming each of its live
-# containers, and whether Docker's restart policy restarted it, so the cause can be told apart. A
-# writer the run did not stop that is found live fails the run at once. Nothing is copied before the
-# writers are found stopped, so a writer that ran in between changes nothing the run copies; what the
-# API wrote then and nothing sealed fails the run later (quiesced_audit_covered).
+# writer running again right after `compose stop` said it stopped. So each writer's stop is confirmed
+# before the next writer is touched (quiesce_stop): the run gives Docker a moment
+# (QUIESCE_SETTLE_SECONDS), then looks again. A writer that a stop did not stop, or that is running or
+# restarting again, is stopped again (the audit worker once its sealer has sealed what is unsealed),
+# up to QUIESCE_STOP_ATTEMPTS stops; then the run fails, as it always has, naming each of the writer's
+# live containers, and whether Docker's restart policy restarted it, so the cause can be told apart.
+# So the API is stopped for good before the audit worker seals its last: an API that ran again after
+# its first stop wrote nothing the worker's final checkpoint misses. One found live again once a
+# writer after it has stopped, or found paused, fails the run at once, as does a writer the run did not
+# stop that is found live: what the API wrote after the worker's last seal could not be sealed.
 # The fence, from the moment every writer is stopped until the manifest is written (review of #143):
 # Docker's events are followed for every container of the installation's project that starts,
 # restarts or is unpaused (`docker compose run` and `up`, `docker start`, a restart policy), however
@@ -14747,12 +14749,59 @@ end_quiesce_watch() {
   fi
 }
 
+# writer_live <writer> <state>: dies for a writer found live once it was stopped, naming its live
+# containers (#231).
+writer_live() {
+  local containers
+  containers="$(live_writer_containers "$1")"
+  die "$(writer_title "$1") could not be stopped, or started again (it is ${2}${containers:+: ${containers}}); nothing was backed up, and what was stopped is started again."
+}
+
+# quiesce_stop <run> <writer> [<writer stopped before it>...]: stops a writer, and confirms it stays
+# stopped, and that every writer stopped before it still is, or dies (#231).
+quiesce_stop() {
+  local run="$1" service="$2" attempt state="" failed="" containers="" earlier
+  for ((attempt = 1; ; attempt++)); do
+    # The audit worker's final checkpoint covers only what its sealer has sealed, and its sealer
+    # finishes the pass it is in, no more: what the API wrote last is sealed first.
+    [[ "$service" != audit ]] || wait_audit_sealed
+    if ((attempt == 1)); then
+      say "Quiesced backup ${run}: stopping $(writer_title "$service")."
+    elif [[ -n "$failed" ]]; then
+      say "Quiesced backup ${run}: $(writer_title "$service") did not stop; stopping it again."
+    else
+      say "Quiesced backup ${run}: $(writer_title "$service") is ${state} again after it was stopped (${containers:-Docker named no container}); stopping it again."
+    fi
+    failed=""
+    compose stop --timeout "$QUIESCE_STOP_SECONDS" "$service" >/dev/null 2>&1 || failed=1
+    # Docker is given a moment to start it again.
+    without_lock sleep "$QUIESCE_SETTLE_SECONDS"
+    for earlier in "${@:3}"; do
+      state="$(writer_state "$earlier")" ||
+        die "Docker could not say whether $(writer_title "$earlier") is stopped; nothing was backed up, and what was stopped is started again."
+      [[ "$state" == stopped ]] || writer_live "$earlier" "$state"
+    done
+    state="$(writer_state "$service")" ||
+      die "Docker could not say whether $(writer_title "$service") is stopped; nothing was backed up, and what was stopped is started again."
+    case "$state" in
+    stopped) return 0 ;;
+    paused)
+      die "$(writer_title "$service") is paused, which is not stopped: a quiesced backup never takes it for stopped, nor unpauses it. Nothing was backed up, and what was stopped is started again."
+      ;;
+    esac
+    containers="$(live_writer_containers "$service")"
+    ((attempt < QUIESCE_STOP_ATTEMPTS)) || break
+  done
+  [[ -z "$failed" ]] ||
+    die "$(writer_title "$service") could not be stopped; nothing was backed up, and what was stopped is started again."
+  writer_live "$service" "$state"
+}
+
 # quiesce_writers <run> <staging>: inside the run, after backup_ready. Dies, before or after stopping
 # anything, when a writer cannot be stopped or a one-shot service runs; the run's caller starts again
 # whatever the record names. Once every writer is stopped, the fence's watch starts.
 quiesce_writers() {
-  local run="$1" service running state stopped=() restarting=() pending=() watched=0
-  local -A stops=() failed=() found=() containers=()
+  local run="$1" service running state stopped=() restarting=() confirmed=()
   running="$(one_shot_running)" || die "Docker could not list the installation's one-shot services; nothing was stopped or backed up."
   [[ -z "$running" ]] ||
     die "the one-shot service ${running} is running; a quiesced backup waits until it has ended. Nothing was stopped or backed up."
@@ -14770,52 +14819,19 @@ quiesce_writers() {
   # Recorded first: whatever stops this run, what it stopped is started again.
   printf 'run=%s\nstopped=%s\nrestarting=%s\n' "$run" "${stopped[*]}" "${restarting[*]}" |
     write_file "$(quiesced_file)" 600 root:root
-  pending=("${stopped[@]}")
-  while :; do
-    for service in "${pending[@]}"; do
-      # The audit worker's final checkpoint covers only what its sealer has sealed, and its sealer
-      # finishes the pass it is in, no more: what the API wrote last is sealed first.
-      [[ "$service" != audit ]] || wait_audit_sealed
-      if ((${stops[$service]:-0} == 0)); then
-        say "Quiesced backup ${run}: stopping $(writer_title "$service")."
-      elif [[ -n "${failed[$service]-}" ]]; then
-        say "Quiesced backup ${run}: $(writer_title "$service") did not stop; stopping it again."
-      else
-        say "Quiesced backup ${run}: $(writer_title "$service") is ${found[$service]} again after it was stopped (${containers[$service]:-Docker named no container}); stopping it again."
-      fi
-      stops[$service]=$((${stops[$service]:-0} + 1))
-      failed[$service]=""
-      # A writer that did not stop is stopped again before any after it in §5's order.
-      compose stop --timeout "$QUIESCE_STOP_SECONDS" "$service" >/dev/null 2>&1 || {
-        failed[$service]=1
-        break
-      }
-    done
-    ((watched)) || fault_point backup quiesced
-    # From here until the manifest, any container of the installation that starts fails the run.
-    start_quiesce_watch "$2/.starts"
-    watched=1
-    # Docker is given a moment to start a writer again; then whatever started before the watch did,
-    # or since, and still runs, is seen here.
-    without_lock sleep "$QUIESCE_SETTLE_SECONDS"
-    pending=()
-    for service in api audit; do
-      state="$(writer_state "$service")" ||
-        die "Docker could not say whether $(writer_title "$service") is stopped; nothing was backed up."
-      [[ "$state" != stopped ]] || continue
-      found[$service]="$state"
-      containers[$service]="$(live_writer_containers "$service")"
-      # Only what this run stops is stopped again, and only so many times.
-      if [[ " ${stopped[*]} " == *" ${service} "* ]] && ((${stops[$service]:-0} < QUIESCE_STOP_ATTEMPTS)); then
-        pending+=("$service")
-        continue
-      fi
-      [[ -z "${failed[$service]-}" ]] ||
-        die "$(writer_title "$service") could not be stopped; nothing was backed up, and what was stopped is started again."
-      die "$(writer_title "$service") could not be stopped, or started again (it is ${state}${containers[$service]:+: ${containers[$service]}}); nothing was backed up, and what was stopped is started again."
-    done
-    ((${#pending[@]})) || break
-    stop_quiesce_watch
+  # In §5's order, each confirmed stopped before the next is touched.
+  for service in "${stopped[@]}"; do
+    quiesce_stop "$run" "$service" "${confirmed[@]}"
+    confirmed+=("$service")
+  done
+  fault_point backup quiesced
+  # From here until the manifest, any container of the installation that starts fails the run.
+  start_quiesce_watch "$2/.starts"
+  # And whatever started before the watch did, and still runs, is seen here.
+  for service in api audit; do
+    state="$(writer_state "$service")" ||
+      die "Docker could not say whether $(writer_title "$service") is stopped; nothing was backed up."
+    [[ "$state" == stopped ]] || writer_live "$service" "$state"
   done
   running="$(one_shot_running)" || die "Docker could not list the installation's one-shot services; nothing was backed up."
   [[ -z "$running" ]] ||

@@ -14,11 +14,14 @@ reported the service running again right after it said the service stopped. The 
 nothing up and started the services again, so nothing was at risk, but an upgrade stopped before it
 began and had to be run again.
 
-The run now waits two seconds after it stops the services and looks again. One that did not stop,
-or is running again, is stopped again, up to three stops, and the run says so, naming the container,
-whether it is the service's own or a `docker compose run` one, when it started and how often Docker
-restarted it. Only if it is still running after that does the run refuse, as before, with the same
-details. Nothing is copied until every service the run stopped is found stopped.
+The run now waits two seconds after it stops each service and looks again, before it stops the next.
+One that did not stop, or is running again, is stopped again, up to three stops, and the run says so,
+naming the container, whether it is the service's own or a `docker compose run` one, when it started
+and how often Docker restarted it. Only if it is still running after that does the run refuse, as
+before, with the same details. The API is found stopped before the audit worker seals its last
+records and stops, so what the API wrote if it ran again is still sealed; if the API runs again
+after that, or a service is paused, the run refuses at once. Nothing is copied until every service
+the run stopped is found stopped.
 
 No migration, and no API, permission, or module contract changes.
 
