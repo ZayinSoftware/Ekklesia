@@ -62,7 +62,12 @@
 #     cleanup record with LEAVE_CLOUDFLARE_RESOURCES; tunnel-remove needing the token and the tunnel's
 #     name, stopping before the tunnel while a connector is listed (closing, nothing disconnected), then
 #     complete, and no remote call after; tunnel-provision making generation 2 at Cloudflare once the
-#     first is taken down, then published, its records naming the new tunnel alone;
+#     first is taken down, then published, its records naming the new tunnel alone; a cloned host (its
+#     state directory copied) given no token, install and tunnel-remove refused with no remote call,
+#     and tunnel-provision deleting no tunnel while the original's connector is listed, then binding
+#     the clone with generation 3; tunnel-remove killed at each point after the fence, then the gate,
+#     the routing service, the guard, the connector and Docker restarted, the path staying closed; and a
+#     binding to another host refusing the connector its token, also after Docker restarted;
 #   - a proxy on another machine (PROXY_LISTEN, ADR 0104 §13, ADR 0114), with stand-in sources holding
 #     TEST-ONLY documentation addresses inside the test's own containers, never a firewall change: the
 #     refusals of ADR 0114 §2; one binding on exactly PROXY_LISTEN; closed until the attended check;
@@ -2617,18 +2622,8 @@ leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null || true' \
 [[ -z "$leaks" ]] || fail "the administrative token appears in ${leaks//$'\n'/, }."
 pass "tunnel-provision makes a new generation at Cloudflare once the earlier one is taken down, its routes closed and the path open here; the next run with the token publishes it, its records naming the new tunnel alone"
 
-# The fence holds across restarts (ADR 0109 §10): tunnel-remove killed at each point of its local close,
-# before it contacts Cloudflare, then the gate, the routing service, the guard and the connector
-# restarted one at a time, and then Docker itself, with no installer run. At each, the connector gets
-# no token and the gate refuses. Before the fence is written nothing is closed, so the points are those
-# after it. The stand-in, which holds the connector's address, is gone first, and N's own connector runs
-# again, as Docker restarts it all along with the fake's token, which cloudflared refuses (above). Put
-# back by hand between points: the fence removed, the clearance and the journal restored. Docker's
-# restart also ends the Cloudflare fake, which nothing after this needs.
-n_state="${etc_root}/${n}/tunnel/state"
-n_tunnel_name="$(cf_get '.tunnels[] | select(.deleted_at == null) | .name')"
-docker rm --force "${project}-n-connector" >/dev/null
-docker start "$(n_container tunnel)" >/dev/null || fail "N's connector could not be started again once the stand-in was gone."
+# n_refuses: N's gate refuses a connection. n_token_copy: the connector's token as its volume holds it,
+# owner, mode and size, or `absent`.
 n_refuses() {
   docker run --rm --network "ekklesia-${n}_tunnel" --read-only --cap-drop ALL "${label[@]}" \
     -v "${stage}/src/deploy/scripts:/check:ro" --entrypoint node "$n_image" \
@@ -2638,6 +2633,74 @@ n_token_copy() {
   docker run --rm --network none "${label[@]}" -v "ekklesia-${n}_tunnel-token:/volume:ro" --entrypoint sh "$postgres_image" \
     -c 'if [ -e /volume/token ]; then stat -c "%u %a %s" /volume/token; else echo absent; fi'
 }
+
+# A cloned host (ADR 0109 §7 and §10, ADR 0123 §5). N's state directory is copied as a copy of the
+# host's disk leaves it: the same path, but another directory (another inode), the one the journal is
+# not bound to. Its guard, started again as the clone's boot starts it, gives the connector no token,
+# and the gate refuses. On the clone, install and tunnel-remove are refused and status says why, none of
+# them reaching Cloudflare. tunnel-provision then binds it here. While Cloudflare still lists the
+# original's connector (the stand-in), it closes the routes and deletes the records, never the tunnel,
+# and makes no new one. Once the original is stopped, it takes the earlier generation down and makes
+# generation 3, bound to the clone's directory, and the path opens. The original's directory is kept
+# beside it (`.original`), where N's other services still write until Docker restarts them below.
+n_tunnel_name="$(cf_get '.tunnels[] | select(.deleted_at == null) | .name')"
+n_bound_state="$(hrun sed -n 's/^binding-state=//p' "$n_journal")"
+hrun sh -c 'mv "$1" "$1.original" && cp -a "$1.original" "$1"' clone "${state_root}/${n}" ||
+  fail "N's state directory could not be copied."
+[[ "$(hrun stat -c %i "${state_root}/${n}")" != "$n_bound_state" ]] ||
+  fail "the copy of N's state directory is the directory the journal is bound to."
+docker restart "$(n_container tunnel-guard)" >/dev/null || fail "N's guard could not be started again on the clone."
+for attempt in $(seq 1 30); do
+  n_refuses && [[ "$(n_token_copy)" == absent ]] && break
+  ((attempt < 30)) || fail "N's guard gave the clone's connector a token, or its gate is open."
+  sleep 1
+done
+requests="$(cf_get .requests)"
+installer n-clone-install 1 install --answers "${stage}/answers/n.env"
+expect_output "N, cloned" "it was restored or cloned here. The guard gives the connector no token, no connector is started, and Cloudflare is not called. ekklesia-install tunnel-provision binds it here"
+installer n-clone-remove 1 tunnel-remove --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, cloned, tunnel-remove" "so removal is refused here (ADR 0109 §10)"
+installer n-clone-status 0 status --answers "${stage}/answers/n-run.env"
+expect_output "N's status, cloned" "managed, generation 2: bound to another host (restored or cloned here), so closed; ekklesia-install tunnel-provision binds it here"
+[[ "$(cf_get .requests)" == "$requests" ]] || fail "a run on the clone reached the Cloudflare fake."
+n_refuses && [[ "$(n_token_copy)" == absent ]] || fail "N's path opened on the clone."
+# The original still runs: its connector, the stand-in, is the one Cloudflare lists.
+installer n-clone-provision-live 1 tunnel-provision --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, cloned, tunnel-provision" "it was restored or"
+expect_output "N, cloned, tunnel-provision" "connectors are still connected (${n_connector} on tunnel ${n_tunnel} ${n_tunnel_name})"
+expect_output "N, cloned, tunnel-provision" "the earlier generation is not taken down at Cloudflare (see above), so no new one is made."
+[[ "$(cf_get '[.tunnels[] | select(.deleted_at == null) | .id] | join(" ")')" == "$n_tunnel" ]] ||
+  fail "tunnel-provision on the clone deleted the original's tunnel, or made another, while its connector was listed."
+[[ "$(cf_get ".tunnels[] | select(.id == \"${n_tunnel}\") | .status")" == healthy ]] ||
+  fail "tunnel-provision on the clone disconnected the original's connector."
+[[ "$(cf tunnel "{\"id\":\"${n_tunnel}\"}" | hrun jq -c .config)" == '{"ingress":[{"service":"http_status:404"}]}' &&
+  "$(cf_records | hrun jq length)" == 0 ]] || fail "tunnel-provision on the clone left the original's routes or records."
+n_refuses && [[ "$(n_token_copy)" == absent ]] || fail "N's path opened on the clone while the original's tunnel stays."
+# The original stopped: its connector gone from Cloudflare's list, and from the connector's address.
+docker rm --force "${project}-n-connector" >/dev/null
+cf disconnect "{\"id\":\"${n_tunnel}\",\"connector\":\"${n_connector}\"}" >/dev/null
+installer n-clone-provision 0 tunnel-provision --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, cloned, tunnel-provision again" "Reprovisioned: generation 3 is open here."
+[[ "$(cf_get '[.tunnels[] | select(.deleted_at == null)] | length')" == 1 &&
+  "$(cf_get '.tunnels[] | select(.deleted_at == null) | .id')" != "$n_tunnel" ]] ||
+  fail "tunnel-provision on the clone did not replace the original's tunnel with one new tunnel."
+n_tunnel="$(cf_get '.tunnels[] | select(.deleted_at == null) | .id')"
+n_tunnel_name="$(cf_get '.tunnels[] | select(.deleted_at == null) | .name')"
+[[ "$(cf tunnel "{\"id\":\"${n_tunnel}\"}" | hrun jq -r .token)" == "$(hrun cat "${etc_root}/${n}/tunnel/connector/token")" ]] ||
+  fail "the clone's stored connector token is not its new tunnel's."
+[[ "$(hrun sed -n 's/^generation=//p;s/^exposure=//p;s/^binding-state=//p' "$n_journal" | paste -sd ' ' -)" == "3 $(hrun stat -c %i "${state_root}/${n}") cleared" ]] ||
+  fail "N's journal is not generation 3, cleared, bound to the clone's state directory."
+n_ready || fail "N's path is not open on the clone after tunnel-provision."
+pass "a cloned host: no token and the gate refuses; install and tunnel-remove refused and no call to Cloudflare; tunnel-provision deletes no tunnel while the original's connector is listed, then binds the clone with generation 3 once it is gone"
+
+# The fence holds across restarts (ADR 0109 §10): tunnel-remove killed at each point of its local close,
+# before it contacts Cloudflare, then the gate, the routing service, the guard and the connector
+# restarted one at a time, and then Docker itself, with no installer run. At each, the connector gets
+# no token and the gate refuses. Before the fence is written nothing is closed, so the points are those
+# after it. N's own connector runs, as Docker restarts it all along with the fake's token, which
+# cloudflared refuses (above). Put back by hand between points: the fence removed, the clearance and the
+# journal restored. Docker's restart also ends the Cloudflare fake, which nothing after this needs.
+n_state="${etc_root}/${n}/tunnel/state"
 # n_closed <what>: the gate refuses and the connector's token volume is empty, now and 3 s later, longer
 # than the guard's cycle, with the fence in place.
 n_closed() {
