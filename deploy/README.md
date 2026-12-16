@@ -965,6 +965,19 @@ A writer is live when its container runs, or when its restart policy is restarti
 was, without waiting for it to become healthy, which it was not before. A paused writer is not
 stopped: the run refuses, before anything stops, until it is unpaused or stopped.
 
+**A stop is checked, not assumed.** Docker has been seen to report a writer running again right
+after it said the writer stopped (issue #231). So, after each writer's stop, the run waits two
+seconds and looks again, before it touches the next writer. One that did not stop, or is running or
+restarting again, is stopped again (the audit worker once its sealer has sealed what is unsealed), up
+to three stops in all; the run says so, naming each of its live containers, whether it is the
+service's own or a `docker compose run` one, when it started, and how often its restart policy
+restarted it. Then, if it is still live, the run fails with the same details and nothing is backed up.
+So the API is found stopped before the audit worker seals its last records and stops, and what an
+API that ran again wrote is sealed and covered by the worker's final checkpoint. The run fails at
+once, with nothing backed up, when a writer is found paused after its stop, when the API is found
+running again once the audit worker has stopped (what it wrote then could not be sealed), and when a
+writer the run did not stop is found running. Nothing is copied until every writer is found stopped.
+
 **The fence.** From the moment every writer is stopped until the manifest is written, the run
 follows Docker's events for the installation's containers. If any starts, restarts or is unpaused,
 however briefly (a `docker compose run` or `up`, a `docker start`, a restart policy), the copy may
