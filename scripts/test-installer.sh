@@ -1590,8 +1590,17 @@ t_download="$(S3_ACCESS_KEY="$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/$
 # own connections are counted: see tunnel-streams.mjs). Prints the time it took. `guard-fence` is
 # `guard`, and where the command left a fence, every connection must also have ended within the first
 # bound, 2 s, of the fence's writing, its modification time: it prints both times, `-` for no fence.
+# t_gate_logs: the gate's and the guard's latest lines, with Docker's times, for a failure's evidence.
+# They name states and reasons, never a token.
+t_gate_logs() {
+  local service
+  for service in tunnel-gate tunnel-guard; do
+    echo "--- ${service}, $(docker inspect --format 'restarted {{.RestartCount}} times, started {{.State.StartedAt}}' "$(t_container "$service")" 2>&1), latest lines:" >&2
+    docker logs --timestamps --tail 25 "$(t_container "$service")" >&2 2>&1 || true
+  done
+}
 t_measure() {
-  local name="$1" bound="$2" from="$3" holder="${project}-t-hold" scope=all applied log ended start took count fenced
+  local name="$1" bound="$2" from="$3" holder="${project}-t-hold" scope=all applied log ended start took count fenced none
   shift 3
   [[ "$from" != restarts ]] || scope=gate
   docker rm --force "$holder" >/dev/null 2>&1 || true
@@ -1621,12 +1630,22 @@ t_measure() {
     done
     grep -q '^renewed ' <<<"$log" || {
       printf '%s\n' "$log" >&2
+      t_gate_logs
       fail "${name}: the guard's lease was not seen renewed before it failed."
     }
   fi
+  # Nothing has ended the connections yet: an ending before the command's would be measured as its.
+  none='^connections 0 0 '
+  [[ "$scope" != gate ]] || none='^connections 0 '
+  ! grep -q "$none" <<<"$(docker logs "$holder" 2>&1)" || {
+    docker logs "$holder" >&2
+    t_gate_logs
+    fail "${name}: the connections through T's gate ended before the path was closed."
+  }
   applied="$("$@")" || fail "${name}: T's path could not be closed."
   [[ "$(docker wait "$holder")" == 0 ]] || {
     docker logs "$holder" >&2
+    t_gate_logs
     fail "${name}: the connections through T's gate did not end."
   }
   log="$(docker logs "$holder" 2>&1)"
@@ -1636,13 +1655,17 @@ t_measure() {
     start="$(awk -v ended="$ended" '$1 == "renewed" && $2 <= ended { last = $2 } END { print last }' <<<"$log")"
     [[ -n "$start" ]] || {
       printf '%s\n' "$log" >&2
+      t_gate_logs
       fail "${name}: the guard's lease was never seen renewed."
     }
   else
     start="${applied##*$'\n'}"
   fi
   took=$((ended - start))
-  ((took >= 0 && took <= bound)) || fail "${name}: the connections through the gate ended ${took} ms after it, beyond ${bound} ms."
+  ((took >= 0 && took <= bound)) || {
+    t_gate_logs
+    fail "${name}: the connections through the gate ended ${took} ms after it, beyond ${bound} ms."
+  }
   [[ "$from" == reopens || "$from" == restarts ]] || t_refuses || fail "${name}: T's gate admitted a new connection."
   if [[ "$from" == guard-fence ]]; then
     # The file's modification time comes from the kernel's coarse clock, at most a tick behind the one
