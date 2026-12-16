@@ -582,6 +582,44 @@ describe("the stored token", () => {
     ]);
   });
 
+  it("is replaced so that a run cut off between its two writes still starts the routing service again, with the same file given", async () => {
+    // A replacement writes the token and a new generation. The run is killed at the second of the two
+    // writes, whichever comes first, and run again with the same replacement file: the routing service,
+    // made with the first token's generation, must not count as reading the token stored.
+    const result = await withInstaller(
+      [
+        base(RECORDED_DNS),
+        `printf '%s\\n' ${JSON.stringify(TOKEN)} >"$WORK/first"; printf '%s\\n' ${JSON.stringify(OTHER_TOKEN)} >"$WORK/other"`,
+        'chmod 600 "$WORK/first" "$WORK/other"',
+        'answers[DNS_TOKEN_FILE]="$WORK/first"; store_dns_token >/dev/null',
+        'running="$(dns_generation)"',
+        "service_container() { printf 'c0ffee\\n'; }",
+        `docker() { [[ "$1 $2 $4" == "inspect --format c0ffee" ]] && printf '%s\\n' "$running"; }`,
+        "dns_token_running && echo RUNNING-FIRST",
+        'eval "$(declare -f write_file | sed "1s/^write_file/written_file/")"',
+        "write_file() {",
+        '  case "$1" in',
+        '    "$(dns_token_file)" | "$(dns_generation_file)")',
+        '      printf x >>"$WORK/writes"',
+        '      if [[ "$(cat "$WORK/writes")" == xx ]]; then kill -KILL "$run"; exit 1; fi ;;',
+        "  esac",
+        '  written_file "$@"',
+        "}",
+        '( run=$BASHPID; answers[DNS_TOKEN_FILE]="$WORK/other"; store_dns_token >/dev/null ) || echo CUT-OFF',
+        'eval "$(declare -f written_file | sed "1s/^written_file/write_file/")"',
+        'answers[DNS_TOKEN_FILE]="$WORK/other"; store_dns_token >/dev/null',
+        'cmp -s "$(dns_token_file)" "$WORK/other" && echo REPLACED',
+        "dns_token_running || echo STARTS-AGAIN",
+      ].join("\n"),
+    );
+    expect(result.output).toContain("RUNNING-FIRST");
+    expect(result.output).toContain("CUT-OFF");
+    expect(result.output).toContain("REPLACED");
+    expect(result.output).toContain("STARTS-AGAIN");
+    expect(result.output).not.toContain(TOKEN);
+    expect(result.output).not.toContain(OTHER_TOKEN);
+  });
+
   it("is never in a backup", async () => {
     const installer = await readFile(installerFile, "utf8");
     expect(installer).toMatch(/^readonly BACKUP_NEVER=\(.*\brouting\/dns\b.*\)$/mu);
