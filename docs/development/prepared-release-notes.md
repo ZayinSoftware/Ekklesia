@@ -5,6 +5,23 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## A quiesced backup no longer refuses when a stopped service is found running (#231)
+
+**For operators:** a quiesced backup (`backup --quiesced`, and every upgrade's restore point) could,
+now and then, refuse with "the audit worker could not be stopped, or started again (it is running)",
+or "the API (and every module with it) could not be stopped", though nothing had started it: Docker
+reported the service running again right after it said the service stopped. The run then backed
+nothing up and started the services again, so nothing was at risk, but an upgrade stopped before it
+began and had to be run again.
+
+The run now waits two seconds after it stops the services and looks again. One that did not stop,
+or is running again, is stopped again, up to three stops, and the run says so, naming the container,
+whether it is the service's own or a `docker compose run` one, when it started and how often Docker
+restarted it. Only if it is still running after that does the run refuse, as before, with the same
+details. Nothing is copied until every service the run stopped is found stopped.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Password-reset links are stored only as hashes (ADR 0121)
 
 **For operators. Migration `core:0027_password_reset_stored_hashed` is applied by `pnpm
