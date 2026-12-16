@@ -2592,12 +2592,14 @@ pass "tunnel-provision makes a new generation at Cloudflare once the earlier one
 # before it contacts Cloudflare, then the gate, the routing service, the guard and the connector
 # restarted one at a time, and then Docker itself, with no installer run. At each, the connector gets
 # no token and the gate refuses. Before the fence is written nothing is closed, so the points are those
-# after it. Restarted, the connector runs again, as Docker restarts it all along with the fake's token,
-# which cloudflared refuses (above). Put back by hand between points: the fence removed, the clearance
-# and the journal restored. Docker's restart also ends the Cloudflare fake and the stand-in, which
-# nothing after this needs.
+# after it. The stand-in, which holds the connector's address, is gone first, and N's own connector runs
+# again, as Docker restarts it all along with the fake's token, which cloudflared refuses (above). Put
+# back by hand between points: the fence removed, the clearance and the journal restored. Docker's
+# restart also ends the Cloudflare fake, which nothing after this needs.
 n_state="${etc_root}/${n}/tunnel/state"
 n_tunnel_name="$(cf_get '.tunnels[] | select(.deleted_at == null) | .name')"
+docker rm --force "${project}-n-connector" >/dev/null
+docker start "$(n_container tunnel)" >/dev/null || fail "N's connector could not be started again once the stand-in was gone."
 n_refuses() {
   docker run --rm --network "ekklesia-${n}_tunnel" --read-only --cap-drop ALL "${label[@]}" \
     -v "${stage}/src/deploy/scripts:/check:ro" --entrypoint node "$n_image" \
@@ -2675,7 +2677,7 @@ hrun cp -p "${stage}/n-saved-journal" "$n_journal"
 instance_healthy_again "$n"
 n_wait_open "bound to its host again"
 pass "bound to another host, the guard gives the connector no token and the gate refuses, also after Docker restarted; bound to its own again, the path opens"
-docker rm --force "${project}-cloudflare" "${project}-n-connector" >/dev/null
+docker rm --force "${project}-cloudflare" >/dev/null
 harness_checkout="${stage}/src"
 harness_mounts=()
 
