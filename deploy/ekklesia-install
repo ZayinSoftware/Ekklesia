@@ -7376,17 +7376,33 @@ ensure_site_authority() {
   say "    once, after checking its fingerprint: ekklesia-install site-ca export --instance ${instance} --out FILE."
 }
 
-# publish_site_trust, site_external_verifiers: the site CA's part in §8's rotation, which comes with slice
-# S3b-4b. Its verifiers are the members' devices.
+# publish_site_trust, site_external_verifiers: the site CA's part in §8's rotation (slice S3b-4b). Nothing
+# in the installation trusts the site CA but the installer's own checks (acme-check.mjs --site), which
+# read <site-ca>/ca.crt as it is: the old CA and the new while a rotation is under way. So publishing its
+# trust is verifying the site certificate, served once the sites are published, against that file. Its
+# verifiers outside the installation are the members' devices: each is given the new CA by `site-ca
+# export`, which gives the new one while a rotation is under way (site_ca_to_trust).
 publish_site_trust() {
-  die "rotating the site CA comes with a later part of the installer (ADR 0112 §8, slice S3b-4b). Nothing was changed."
+  verify_all_served site "$(site_ca_directory)/ca.crt" ||
+    die "the site certificate is not served as it must be, verified by name and chain against the site CA's trust; see $(certificate_log). Run $(rotation_again) again once that is fixed."
 }
 site_external_verifiers() {
-  printf '%s\n' "every device that trusts the site CA: give each the new one (ekklesia-install site-ca export), checking its fingerprint"
+  printf '%s\n' "every device that trusts the site CA"
 }
 
-# site_fingerprint: the site CA's SHA-256 fingerprint, as a device shows it (colon-separated hex).
+# site_fingerprint: the site CA's SHA-256 fingerprint, as a device shows it (colon-separated hex): the
+# one that signs, the first in ca.crt.
 site_fingerprint() { certificate_fingerprint "$(site_ca_directory)/ca.crt"; }
+
+# site_ca_to_trust: the site CA a device is to trust now: the new one while a rotation is under way (it
+# is made at the rotation's begin, before anything is issued from it), else the one in use.
+site_ca_to_trust() {
+  if [[ -f "$(site_ca_directory)/rotation/ca.crt" ]]; then
+    printf '%s/rotation/ca.crt' "$(site_ca_directory)"
+  else
+    printf '%s/ca.crt' "$(site_ca_directory)"
+  fi
+}
 
 # site_certificate_lines: the published Caddyfile's sites, each serving the site certificate (§3a).
 site_certificate_lines() {
@@ -7407,6 +7423,9 @@ site_words() {
   valid | keyless)
     printf 'Site CA: ends %s; SHA-256 fingerprint %s. Each device trusts it once, after checking that fingerprint: ekklesia-install site-ca export.' \
       "$end" "$(site_fingerprint)"
+    [[ "$(site_ca_to_trust)" == "$(site_ca_directory)/ca.crt" ]] ||
+      printf ' Its rotation is under way: each device is to trust the new site CA too, SHA-256 fingerprint %s (site-ca export gives it).' \
+        "$(certificate_fingerprint "$(site_ca_to_trust)")"
     ;;
   *) printf 'Site CA: MISSING or damaged: restore %s from a backup.' "$(site_ca_directory)" ;;
   esac
@@ -7439,7 +7458,7 @@ command_site_ca_export() {
     ;;
   esac
   temporary="$(mktemp "${directory}/.site-ca.XXXXXXXX")" || die "--out's directory cannot be written. Nothing was written."
-  if ! openssl x509 -in "$(site_ca_directory)/ca.crt" -outform PEM -out "$temporary" 2>/dev/null; then
+  if ! openssl x509 -in "$(site_ca_to_trust)" -outform PEM -out "$temporary" 2>/dev/null; then
     rm -f -- "$temporary"
     die "the site CA's certificate could not be read. Nothing was written."
   fi
@@ -7447,9 +7466,15 @@ command_site_ca_export() {
   sync -- "$temporary"
   mv -fT -- "$temporary" "$out"
   sync -- "$directory"
-  say "Wrote instance ${instance}'s site CA certificate to ${out}: the public certificate alone, never its key."
+  if [[ "$(site_ca_to_trust)" != "$(site_ca_directory)/ca.crt" ]]; then
+    say "A rotation of instance ${instance}'s site CA is under way: wrote the NEW site CA's certificate to ${out}, the"
+    say "public certificate alone, never its key. Each device trusts it beside the old one, which it keeps until the"
+    say "rotation is finished (deploy/README.md, \"Rotating the site CA\")."
+  else
+    say "Wrote instance ${instance}'s site CA certificate to ${out}: the public certificate alone, never its key."
+  fi
   say "Its SHA-256 fingerprint, to check on each device before trusting it:"
-  say "  $(site_fingerprint)"
+  say "  $(certificate_fingerprint "$(site_ca_to_trust)")"
   say "Trust it for websites only, and only once the fingerprint matches (deploy/README.md, \"Certificates from the"
   say "installation's own site CA\"). Every device that trusts it must trust its successor when it is rotated."
 }
@@ -9600,9 +9625,11 @@ leaf_hostnames() {
 # messages call it, the common name of its next certificate, the names it is constrained to (none for
 # a CA only the installation's own services trust), how long its rotation keeps the old CA trusted, the
 # function that gives its trust to every verifier the installation controls, and the one that lists
-# its verifiers outside it. The browser-facing site CA (ADR 0112 §3a) is the second, with
-# CERTIFICATES=private-ca: constrained to the installation's host names, its verifiers the members'
-# devices. Its rotation comes with slice S3b-4b.
+# its verifiers outside it, and the command that rotates it. The browser-facing site CA (ADR 0112 §3a) is
+# the second, with CERTIFICATES=private-ca: constrained to the installation's host names, its verifiers
+# the members' devices. Its overlap is until the operator confirms that every device trusts the new CA
+# (§8): nothing in the installation needs the old one once the site certificate is reissued, so it may be
+# finished at once.
 ca_spec() {
   case "$1" in
   installation)
@@ -9613,15 +9640,17 @@ ca_spec() {
     ca_overlap_seconds=$ROTATION_OVERLAP_SECONDS
     ca_publish=publish_installation_trust
     ca_verifiers=installation_external_verifiers
+    ca_rotate_command="ekklesia-install ca-rotate"
     ;;
   site)
     ca_directory="$(site_ca_directory)"
     ca_title="the site CA"
     ca_common_name="$(site_ca_common_name)"
     mapfile -t ca_permitted < <(leaf_hostnames)
-    ca_overlap_seconds=$ROTATION_OVERLAP_SECONDS
+    ca_overlap_seconds=0
     ca_publish=publish_site_trust
     ca_verifiers=site_external_verifiers
+    ca_rotate_command="ekklesia-install ca-rotate --site"
     ;;
   *) die "ca_spec: no CA named $1." ;;
   esac
@@ -10230,7 +10259,7 @@ authority_summary() {
   else
     printf 'ok %s ends on %s, in %s days.' "$title" "$end" "$days"
   fi
-  [[ "$phase" == none ]] || printf ' %s' "$(rotation_words "$phase")"
+  [[ "$phase" == none ]] || printf ' %s' "$(rotation_words "$phase" "$authority")"
 }
 
 # report_certificates: the CA's end, and any renewal that failed, as a run, status and the daily
@@ -10473,17 +10502,24 @@ rotation_phase() {
   esac
 }
 
+# rotation_words <phase> [<ca>]: a rotation under way, as status and every report say it, for the
+# installation CA unless another is named.
 rotation_words() {
+  local command="ekklesia-install ca-rotate" who="every verifier outside the installation uses the bundle"
+  if [[ "${2:-installation}" == site ]]; then
+    command="ekklesia-install ca-rotate --site"
+    who="every device trusts the new site CA (ekklesia-install site-ca export gives it)"
+  fi
   # rotate's own rotation, without the overlap: rotate alone takes it on.
   if [[ "$1" != none && -f "$(rotate_journal)" ]]; then
     printf 'A rotation of the CA is under way, without the overlap, as part of replacing the credentials: run ekklesia-install rotate --instance <instance> again to finish it.'
     return 0
   fi
   case "$1" in
-  begun) printf 'A rotation of the CA is under way: the new CA is trusted beside the old one; once every verifier outside the installation uses the bundle, confirm it (ekklesia-install ca-rotate --confirm <instance>).' ;;
-  confirmed) printf 'A rotation of the CA was confirmed, and is reissuing the server certificates: run ekklesia-install ca-rotate --confirm <instance> again to finish that.' ;;
-  reissued) printf 'A rotation of the CA has reissued every server certificate; the old CA is still trusted until it is finished (ekklesia-install ca-rotate --finish --confirm <instance>).' ;;
-  finishing) printf 'A rotation of the CA was finishing: run ekklesia-install ca-rotate --finish --confirm <instance> again to complete it.' ;;
+  begun) printf 'A rotation of the CA is under way: the new CA is trusted beside the old one; once %s, confirm it (%s --confirm <instance>).' "$who" "$command" ;;
+  confirmed) printf 'A rotation of the CA was confirmed, and is reissuing the server certificates: run %s --confirm <instance> again to finish that.' "$command" ;;
+  reissued) printf 'A rotation of the CA has reissued every server certificate; the old CA is still trusted until it is finished (%s --finish --confirm <instance>).' "$command" ;;
+  finishing) printf 'A rotation of the CA was finishing: run %s --finish --confirm <instance> again to complete it.' "$command" ;;
   esac
 }
 
@@ -10590,9 +10626,22 @@ verify_all_served() {
       failed=1
       continue
     fi
+    # The site certificate before publish (private-ca): nothing serves it, so nothing can need a CA it
+    # is not issued by, and publish checks it through the listener (ADR 0112 §2, §4).
+    if [[ "$name" == site ]] && ! managed_published; then
+      say "    site: not served until the sites are published, where it is checked through the listener."
+      continue
+    fi
     remote=none
     [[ -z "$strict" ]] || remote="$(remote_listener_state "$name")"
     if [[ -z "$(service_container "$leaf_service")" ]]; then
+      # Once the sites are published, the site certificate is what every device is served: a step that
+      # ends trust verifies it served, and the routing service not running is no such verification.
+      if [[ -n "$strict" && "$name" == site ]]; then
+        note "site: the routing service is not running, so what the sites serve cannot be verified; start it (an install run does) first."
+        failed=1
+        continue
+      fi
       if [[ "$remote" != none && "$remote" != holds ]]; then
         note "${name}: routing-remote, the listener for proxies on other machines, $(remote_listener_words "$remote")."
         failed=1
@@ -10638,12 +10687,12 @@ bundle_of() { cat -- "$@"; }
 
 # rotation_again [<ca-rotate's arguments>]: the command that takes the rotation under way on from where
 # it stopped: `rotate`, while its journal is there (it rotates the CA without the overlap), else
-# ca-rotate with the arguments given.
+# ca-rotate with the arguments given, and --site for the site CA's.
 rotation_again() {
   if [[ -f "$(rotate_journal)" ]]; then
     printf 'ekklesia-install rotate --instance %s' "$instance"
   else
-    printf 'ekklesia-install ca-rotate%s' "${1:+ $1}"
+    printf 'ekklesia-install ca-rotate%s%s' "$([[ "${rotate_ca:-installation}" != site ]] || printf ' --site')" "${1:+ $1}"
   fi
 }
 
@@ -10762,13 +10811,13 @@ rotation_finish() {
 # command_ca_rotate: the attended rotation of the CA rotate_ca names, phase by phase (above).
 command_ca_rotate() {
   local authority="$rotate_ca" phase reissued remaining verifier
-  [[ "$authority" != site ]] ||
-    die "rotating the site CA comes with a later part of the installer (ADR 0112 §8, slice S3b-4b). Nothing was changed."
   require_root
   take_lock
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
     die "no installation named ${instance} under ${etc_root}."
+  [[ "$authority" != site || "$(recorded_network certificates)" == private-ca ]] ||
+    die "instance ${instance} does not use CERTIFICATES=private-ca, so it has no site CA to rotate (ADR 0112 §3a). Nothing was changed."
   refuse_fenced_instance
   refuse_upgrading_instance
   refuse_rotating_instance
@@ -10784,13 +10833,13 @@ command_ca_rotate() {
   if ((rotate_finish)); then
     case "$phase" in
     none) die "no rotation of ${ca_title} is under way; nothing was changed." ;;
-    begun | confirmed) die "the rotation is not confirmed and reissued yet, so the old CA cannot leave the trust: confirm it first (ekklesia-install ca-rotate --confirm ${instance}). Nothing was changed." ;;
+    begun | confirmed) die "the rotation is not confirmed and reissued yet, so the old CA cannot leave the trust: confirm it first (${ca_rotate_command} --confirm ${instance}). Nothing was changed." ;;
     esac
     [[ -n "$rotate_confirm" ]] ||
       die "finishing removes the old CA from every verifier's trust: type the instance's name (--confirm ${instance}). Nothing was changed."
     if [[ "$phase" == reissued ]]; then
       reissued="$(date -u -d "$(rotation_get reissued)" +%s 2>/dev/null)" || reissued=""
-      [[ -n "$reissued" ]] || die "the rotation's record has no time of its reissue; run ekklesia-install ca-rotate --confirm ${instance} again."
+      [[ -n "$reissued" ]] || die "the rotation's record has no time of its reissue; run ${ca_rotate_command} --confirm ${instance} again."
       remaining=$((reissued + ca_overlap_seconds - $(date -u +%s)))
       ((remaining <= 0)) ||
         die "the old CA stays trusted for $((ca_overlap_seconds / 3600)) hours after the reissue, until $(date -u -d "@$((reissued + ca_overlap_seconds))" +%Y-%m-%dT%H:%M:%SZ). Finish it after that; nothing was changed."
@@ -10811,27 +10860,47 @@ command_ca_rotate() {
   fi
   if [[ -n "$rotate_confirm" ]]; then
     case "$phase" in
-    none) die "no rotation of ${ca_title} is under way to confirm: begin one with ekklesia-install ca-rotate. Nothing was changed." ;;
-    reissued | finishing) die "this rotation is already confirmed and reissued; finish it with ekklesia-install ca-rotate --finish --confirm ${instance}." ;;
+    none) die "no rotation of ${ca_title} is under way to confirm: begin one with ${ca_rotate_command}. Nothing was changed." ;;
+    reissued | finishing) die "this rotation is already confirmed and reissued; finish it with ${ca_rotate_command} --finish --confirm ${instance}." ;;
     esac
-    say "Confirmed: every verifier outside the installation uses the trust bundle. Reissuing every server certificate from the new CA."
+    if [[ "$authority" == site ]]; then
+      say "Confirmed: every device that trusts the site CA trusts the new one too. Reissuing the site certificate from it."
+    else
+      say "Confirmed: every verifier outside the installation uses the trust bundle. Reissuing every server certificate from the new CA."
+    fi
     rotation_reissue "$authority"
     ca_spec "$authority"
     reissued="$(date -u -d "$(rotation_get reissued)" +%s)"
     say ""
-    say "Every server certificate is issued by the new CA, and verified by name and chain. The old CA stays trusted"
-    say "until $(date -u -d "@$((reissued + ca_overlap_seconds))" +%Y-%m-%dT%H:%M:%SZ) at least; after that, finish the rotation:"
-    say "  ekklesia-install ca-rotate --instance ${instance} --finish --confirm ${instance}"
+    if ((ca_overlap_seconds == 0)); then
+      say "Every server certificate is issued by the new CA, and verified by name and chain. Nothing needs the old CA"
+      say "any more: finish the rotation now, which takes the old CA out of the installation's trust and archives it:"
+    else
+      say "Every server certificate is issued by the new CA, and verified by name and chain. The old CA stays trusted"
+      say "until $(date -u -d "@$((reissued + ca_overlap_seconds))" +%Y-%m-%dT%H:%M:%SZ) at least; after that, finish the rotation:"
+    fi
+    say "  ${ca_rotate_command} --instance ${instance} --finish --confirm ${instance}"
     return 0
   fi
   case "$phase" in
-  confirmed) die "this rotation was confirmed and is reissuing the server certificates: run ekklesia-install ca-rotate --confirm ${instance} again to finish that." ;;
-  reissued | finishing) die "this rotation has reissued every server certificate: finish it with ekklesia-install ca-rotate --finish --confirm ${instance}." ;;
+  confirmed) die "this rotation was confirmed and is reissuing the server certificates: run ${ca_rotate_command} --confirm ${instance} again to finish that." ;;
+  reissued | finishing) die "this rotation has reissued every server certificate: finish it with ${ca_rotate_command} --finish --confirm ${instance}." ;;
   esac
   say "Beginning a rotation of instance ${instance}'s ${ca_title#the } (ADR 0112 §8)."
   rotation_begin "$authority"
   ca_spec "$authority"
   say ""
+  if [[ "$authority" == site ]]; then
+    say "The new site CA is made, beside the old one, which still signs the site certificate. Before that certificate"
+    say "is reissued from the new CA, every device that trusts the site CA must trust the new one too. This writes the"
+    say "new CA's public certificate, and says its fingerprint:"
+    say "  ekklesia-install site-ca export --instance ${instance} --out FILE"
+    say "Give it to each device, check the fingerprint there, and trust it as the old one is trusted, keeping the old"
+    say "one until the rotation is finished (deploy/README.md, \"Rotating the site CA\"). Then confirm that every device"
+    say "trusts it, by typing the instance's name:"
+    say "  ${ca_rotate_command} --instance ${instance} --confirm ${instance}"
+    return 0
+  fi
   say "The new CA is trusted beside the old one everywhere the installation controls, and every server still"
   say "verifies by name and chain. Before the certificates are reissued, give the bundle,"
   say "${ca_directory}/ca.crt, to every verifier outside the installation:"
@@ -10841,7 +10910,7 @@ command_ca_rotate() {
     while IFS= read -r verifier; do say "  ${verifier}"; done < <("$ca_verifiers")
   fi
   say "Then confirm that each of them uses it, by typing the instance's name:"
-  say "  ekklesia-install ca-rotate --instance ${instance} --confirm ${instance}"
+  say "  ${ca_rotate_command} --instance ${instance} --confirm ${instance}"
 }
 
 # --- Daily certificate maintenance (ADR 0112 §6, §8) ---------------------------------------------
