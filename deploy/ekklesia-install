@@ -10034,6 +10034,13 @@ verify_all_served() {
     remote=none
     [[ -z "$strict" ]] || remote="$(remote_listener_state "$name")"
     if [[ -z "$(service_container "$leaf_service")" ]]; then
+      # Once the sites are published, the site certificate is what every device is served: a step that
+      # ends trust verifies it served, and the routing service not running is no such verification.
+      if [[ -n "$strict" && "$name" == site ]]; then
+        note "site: the routing service is not running, so what the sites serve cannot be verified; start it (an install run does) first."
+        failed=1
+        continue
+      fi
       if [[ "$remote" != none && "$remote" != holds ]]; then
         note "${name}: routing-remote, the listener for proxies on other machines, $(remote_listener_words "$remote")."
         failed=1

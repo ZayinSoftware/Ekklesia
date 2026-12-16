@@ -832,10 +832,36 @@ describe("ca-rotate --site", () => {
     expect(reissued.code).toBe(0);
     expect(reissued.stdout).toMatch(/^valid ekklesia\.example\.org /u);
 
-    // Finish: at once (the overlap was the devices'), the new CA alone, the old one archived.
-    const finish = await step(
-      "rotate_finish=1; rotate_confirm=main; command_ca_rotate\nrotation_phase site; echo",
+    // Published, with the routing service not running: finishing would end the old CA's trust without
+    // verifying what the sites serve, so it is refused, and changes nothing.
+    const stopped = await step(
+      [
+        'mkdir -p "$(managed_directory)"; : >"$(managed_published_file)"',
+        "service_container() { :; }",
+        "( rotate_finish=1; rotate_confirm=main; command_ca_rotate ) || echo REFUSED",
+        "rotation_phase site; echo",
+      ].join("\n"),
     );
+    expect(stopped.output).toContain(
+      "site: the routing service is not running, so what the sites serve cannot be verified",
+    );
+    expect(stopped.output).toContain("REFUSED\nreissued\n");
+    expect(stopped.output).toContain("so the old CA stays trusted.");
+    expect(await count(path.join(ca, "ca.crt"))).toBe(2);
+    expect((await stat(path.join(ca, "rotation", "ca.crt"))).isFile()).toBe(true);
+
+    // Finish, with the routing service running again and serving the new CA's certificate: at once (the
+    // overlap was the devices'), the new CA alone, the old one archived.
+    const finish = await step(
+      [
+        "service_container() { [[ $1 == routing ]] && printf 'c0ffee\\n'; }",
+        'verify_served() { printf "served %s against %s\\n" "$1" "${2#"$(site_ca_directory)/"}"; [[ $1 == site ]]; }',
+        "rotate_finish=1; rotate_confirm=main; command_ca_rotate",
+        "rotation_phase site; echo",
+      ].join("\n"),
+    );
+    // Verified served against the new CA alone before the old one left the trust.
+    expect(finish.output).toContain("served site against rotation/ca.crt");
     expect(finish.code).toBe(0);
     expect(finish.output).toContain(
       "every device that trusts the site CA: it may now drop the old CA, and must keep the new one.",
