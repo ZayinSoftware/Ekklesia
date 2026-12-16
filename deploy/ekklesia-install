@@ -11,6 +11,7 @@
 #   sudo deploy/ekklesia-install confirm backup-storage [--instance NAME] --protection ID --state confirmed|absent --by NAME --note TEXT
 #   sudo deploy/ekklesia-install maintenance certificates [--instance NAME] [--reissue NAME]
 #   sudo deploy/ekklesia-install ca-rotate [--instance NAME] [--confirm NAME] [--finish]
+#   sudo deploy/ekklesia-install site-ca export --out FILE [--instance NAME]
 #   sudo deploy/ekklesia-install rotate [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
@@ -201,6 +202,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME]
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --confirm NAME
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --finish --confirm NAME
+       ekklesia-install site-ca export --out FILE [--answers FILE] [--instance NAME]
        ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
        ekklesia-install proxy-client issue|renew --name PROXY (--csr FILE | --generate-key)
@@ -5292,6 +5294,9 @@ readonly MANAGED_ISSUE_WAIT_SECONDS=180
 readonly MANAGED_READY_WAIT_SECONDS=90
 # How long a diagnostic said after a wait has ended may take: best-effort, never the wait over again.
 readonly MANAGED_DIAGNOSTIC_SECONDS=10
+# How long one check of a certificate that exists already may take: its container's start and the
+# check itself (private-ca's site certificate, at publish).
+readonly MANAGED_CHECK_SECONDS=30
 
 managed_proxy() { [[ "${answers[PROXY]:-$(recorded_network proxy)}" == caddy ]]; }
 managed_directory() { printf '%s/managed-proxy' "$etc_directory"; }
@@ -5356,7 +5361,7 @@ managed_hostnames_json() {
 # DNS-01 (S3b-3), nothing listens on port 80 either. The certificate events go to the ACME volume,
 # where the installer reads them.
 managed_challenge_content() {
-  local roots="" interval="" challenge policies name first=1
+  local roots="" interval="" challenge policies name first=1 tls_app
   [[ -z "$(acme_endpoint directory-roots)" ]] ||
     roots=", \"trusted_roots_pem_files\": [\"${MANAGED_CONTAINER_DIRECTORY}/directory-roots.pem\"]"
   [[ -z "$(acme_endpoint renew-interval)" ]] || interval=", \"renew_interval\": \"$(acme_endpoint renew-interval)\""
@@ -5392,6 +5397,18 @@ managed_challenge_content() {
       done
     fi
   fi
+  tls_app=",
+    \"tls\": {
+      \"certificates\": {\"automate\": $(managed_hostnames_json)},
+      \"automation\": {
+        \"policies\": [${policies}]${interval}
+      }
+    }"
+  # private-ca (S3b-4): no challenge and no certificate automation at all; nothing is ever obtained.
+  if managed_private_ca; then
+    challenge=""
+    tls_app=""
+  fi
   cat <<JSON
 {
   "admin": {"disabled": true, "config": {"persist": false}},
@@ -5407,13 +5424,7 @@ managed_challenge_content() {
         "routes": [{"handle": [{"handler": "static_response", "status_code": 200, "body": "ok"}]}],
         "automatic_https": {"disable": true}
       }${challenge}
-    }},
-    "tls": {
-      "certificates": {"automate": $(managed_hostnames_json)},
-      "automation": {
-        "policies": [${policies}]${interval}
-      }
-    }
+    }}${tls_app}
   }
 }
 JSON
@@ -5429,21 +5440,30 @@ managed_caddyfile_content() {
   printf '# Written by ekklesia-install for instance %s, from deploy/%s at %s.\n' "$instance" "${example##*/}" "$source_revision"
   printf '# Regenerated on every run; do not edit. The managed proxy of PROXY=caddy, once published (ADR 0112).\n'
   printf '{\n'
-  printf '\t# No administration endpoint, and the configuration is this file alone. One issuer, explicitly:\n'
-  printf '\t# the ACME endpoint of this checkout (%s), with no fallback to another CA and no\n' "$ACME_ENDPOINT_FILE"
-  printf '\t# contact address. %s is the one challenge.\n' "$(managed_dns && echo DNS-01 || echo HTTP-01)"
-  printf '\tadmin off\n\tpersist_config off\n'
-  printf '\tcert_issuer acme %s {\n' "$(acme_endpoint directory)"
-  if managed_dns; then
-    # DNS-01 is the one challenge: the provider's module reads its token through the placeholder.
-    dns_issuer_lines $'\t\t'
+  if managed_private_ca; then
+    # private-ca (S3b-4): no issuer at all. Every site serves the site certificate, from the site CA,
+    # and Caddy obtains nothing; port 80 still redirects to HTTPS.
+    printf '\t# No administration endpoint, and the configuration is this file alone. No issuer: every site\n'
+    printf '\t# serves the site certificate, from the site CA (CERTIFICATES=private-ca), and nothing is ever\n'
+    printf '\t# obtained from any CA.\n'
+    printf '\tadmin off\n\tpersist_config off\n\tauto_https disable_certs\n'
   else
-    printf '\t\tdisable_tlsalpn_challenge\n'
-    [[ -z "$(acme_endpoint directory-roots)" ]] ||
-      printf '\t\ttrusted_roots %s/directory-roots.pem\n' "$MANAGED_CONTAINER_DIRECTORY"
+    printf '\t# No administration endpoint, and the configuration is this file alone. One issuer, explicitly:\n'
+    printf '\t# the ACME endpoint of this checkout (%s), with no fallback to another CA and no\n' "$ACME_ENDPOINT_FILE"
+    printf '\t# contact address. %s is the one challenge.\n' "$(managed_dns && echo DNS-01 || echo HTTP-01)"
+    printf '\tadmin off\n\tpersist_config off\n'
+    printf '\tcert_issuer acme %s {\n' "$(acme_endpoint directory)"
+    if managed_dns; then
+      # DNS-01 is the one challenge: the provider's module reads its token through the placeholder.
+      dns_issuer_lines $'\t\t'
+    else
+      printf '\t\tdisable_tlsalpn_challenge\n'
+      [[ -z "$(acme_endpoint directory-roots)" ]] ||
+        printf '\t\ttrusted_roots %s/directory-roots.pem\n' "$MANAGED_CONTAINER_DIRECTORY"
+    fi
+    printf '\t}\n'
+    [[ -z "$(acme_endpoint renew-interval)" ]] || printf '\trenew_interval %s\n' "$(acme_endpoint renew-interval)"
   fi
-  printf '\t}\n'
-  [[ -z "$(acme_endpoint renew-interval)" ]] || printf '\trenew_interval %s\n' "$(acme_endpoint renew-interval)"
   printf '\n\tservers {\n'
   printf '\t\t# No forwarding header is trusted from any peer (ADR 0112 §2): the client address is the\n'
   printf "\t\t# TCP peer's. HTTP/1.1 and HTTP/2 over TLS: no HTTP/3 (UDP) listener.\n"
@@ -5461,6 +5481,8 @@ http://127.0.0.1:2020 {
 HEALTH
   if managed_dns; then
     caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | dns_site_issuers
+  elif managed_private_ca; then
+    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines
   else
     caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt
   fi
@@ -5543,7 +5565,7 @@ services:
       org.ekklesia.install.routing: "$(managed_digest)"$(! managed_dns || printf '\n      org.ekklesia.install.dns-token: "%s"' "$(dns_generation)")
     entrypoint: ["sh", "-c", "$(managed_start)"]
     volumes:
-$(tunnel_bind "$(managed_directory)" "$MANAGED_CONTAINER_DIRECTORY")$(! managed_dns || printf '\n%s' "$(tunnel_bind "$(dns_token_directory)" "$DNS_TOKEN_CONTAINER_DIRECTORY")")
+$(tunnel_bind "$(managed_directory)" "$MANAGED_CONTAINER_DIRECTORY")$(! managed_dns || printf '\n%s' "$(tunnel_bind "$(dns_token_directory)" "$DNS_TOKEN_CONTAINER_DIRECTORY")")$(! managed_private_ca || printf '\n%s' "$(tunnel_bind "$(site_directory)" "$SITE_CONTAINER_DIRECTORY")")
       - ${etc_directory}/tls/ca.crt:/etc/caddy/ekklesia-ca.crt:ro
       - acme-data:/data
     ports:
@@ -5676,11 +5698,12 @@ resolve_managed_answers() {
   case "${answers[CERTIFICATES]}" in
   http-01)
     [[ "${answers[PRIVATE]}" == no ]] ||
-      die "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses (ADR 0102 §7, ADR 0112 §1). With PRIVATE=yes choose dns-01; private-ca comes with a later part of the installer (ADR 0112, S3b-4). Nothing was changed."
+      die "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses (ADR 0102 §7, ADR 0112 §1). With PRIVATE=yes choose dns-01 or private-ca. Nothing was changed."
     ;;
   dns-01) resolve_dns_answers ;;
   private-ca)
-    die "CERTIFICATES=private-ca comes with a later part of the installer (ADR 0112, slice S3b-4). Choose http-01 or dns-01; nothing was changed."
+    [[ "${answers[PRIVATE]}" == yes ]] ||
+      die "CERTIFICATES=private-ca is for private installations alone (PRIVATE=yes, ADR 0112 §3a): a public path keeps publicly trusted certificates, so choose http-01 or dns-01. Nothing was changed."
     ;;
   esac
   if [[ "${answers[CERTIFICATES]}" != dns-01 ]]; then
@@ -5844,16 +5867,22 @@ check_complete_lines() {
 # acme_check_run <stored|served> <arguments...>: acme-check.mjs, from the installation's own image,
 # against the checkout's endpoint. `stored` reads the routing service's storage through a throwaway
 # container on the ACME volume, read-only and without a network; `served` connects from this host's
-# network to the listener.
+# network to the listener. With private-ca (S3b-4), against the site CA alone: `stored` reads the site
+# certificate's file, and only the CA's certificate is mounted, never its key.
 acme_check_run() {
   local mode="$1" staged status=0
   shift
   # The endpoint at the path it has in the checkout, below /check, so its test roots, named relative to
   # the checkout, are found where they are mounted.
   local -a mounts=(-v "$scripts_directory/acme-check.mjs:/check/scripts/acme-check.mjs:ro"
-    -v "$checkout/$ACME_ENDPOINT_FILE:/check/${ACME_ENDPOINT_FILE}:ro")
+    -v "$checkout/$ACME_ENDPOINT_FILE:/check/${ACME_ENDPOINT_FILE}:ro") site=()
   [[ -z "$(acme_endpoint public-roots)" ]] ||
     mounts+=(-v "$checkout/$(acme_endpoint public-roots):/check/$(acme_endpoint public-roots):ro")
+  if managed_private_ca; then
+    [[ -f "$(site_ca_directory)/ca.crt" ]] || return 2
+    mounts+=(-v "$(site_ca_directory)/ca.crt:/check/site-ca.crt:ro")
+    site=(--site /check/site-ca.crt)
+  fi
   if [[ "$mode" == stored ]]; then
     # The certificates are public; the image's user reads them. Staged where the daemon sees the same
     # path as this run (beside the installation's configuration, as probe_docker_view stages its probe),
@@ -5867,13 +5896,13 @@ acme_check_run() {
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
       --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" \
       -v "$staged:/check/certificates:ro" --entrypoint node "$image_tag" /check/scripts/acme-check.mjs \
-      /check/${ACME_ENDPOINT_FILE} stored /check/certificates "$@" 2>/dev/null || status=$?
+      "${site[@]}" /check/${ACME_ENDPOINT_FILE} stored /check/certificates "$@" 2>/dev/null || status=$?
     rm -rf -- "$staged"
     return "$status"
   fi
   docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" \
-    --entrypoint node "$image_tag" /check/scripts/acme-check.mjs /check/${ACME_ENDPOINT_FILE} served "$@" 2>/dev/null
+    --entrypoint node "$image_tag" /check/scripts/acme-check.mjs "${site[@]}" /check/${ACME_ENDPOINT_FILE} served "$@" 2>/dev/null
 }
 
 # managed_volume_read <command...>: a command in a throwaway container from the routing image, on the
@@ -5886,8 +5915,16 @@ managed_volume_read() {
 
 # managed_stored_certificates <directory>: each host name's certificate chain as the routing service
 # stored it, copied to <directory>/<host name>.crt (never a key). A host name with none yet has no file.
+# With private-ca, the site certificate, which is every host name's.
 managed_stored_certificates() {
   local directory="$1" name key
+  if managed_private_ca; then
+    [[ -f "$(site_directory)/site.crt" ]] || return 0
+    for name in $(leaf_hostnames); do
+      cp -- "$(site_directory)/site.crt" "$directory/${name}.crt" && chmod 644 "$directory/${name}.crt" || return 1
+    done
+    return 0
+  fi
   key="$(acme_storage_key)"
   volume_exists "$(managed_volume)" || return 0
   for name in $(leaf_hostnames); do
@@ -6057,15 +6094,27 @@ managed_wait_issued() {
 
 act_managed_publish() {
   local output
-  say "    Waiting for the certificates the routing service is obtaining (up to ${MANAGED_ISSUE_WAIT_SECONDS} seconds)."
-  if ! output="$(managed_wait_issued)"; then
-    say_certificates "      " "$output"
-    # The routing service's own attempts, best-effort: the wait has used its time, so these get a short
-    # bound of their own, and say nothing when its storage cannot be read in it.
-    docker_deadline="$(deadline_now "$MANAGED_DIAGNOSTIC_SECONDS")" say_failures "      "
-    die "not every host name has its certificate yet, so nothing was opened: until publish only certificate challenges are answered. The routing service keeps trying on its own; run the installer again once DNS sends the host names here and port 80 reaches $(listen_address)."
+  if managed_private_ca; then
+    # The site certificate exists already (the tls step issued it): nothing is being obtained, so
+    # nothing is waited for, but the one check is given the time it takes.
+    # shellcheck disable=SC2046 # one argument per host name
+    output="$(docker_deadline="$(deadline_now "$MANAGED_CHECK_SECONDS")" acme_check stored $(leaf_hostnames))" || true
+    if ! managed_issued "$output"; then
+      say_certificates "      " "$output"
+      die "the site certificate is not as it must be (see above), so nothing was opened. ekklesia-install maintenance certificates --instance ${instance} issues it again from the site CA; then run the installer again."
+    fi
+    say "    The site certificate, from the site CA, checked by name, chain, issuer and date:"
+  else
+    say "    Waiting for the certificates the routing service is obtaining (up to ${MANAGED_ISSUE_WAIT_SECONDS} seconds)."
+    if ! output="$(managed_wait_issued)"; then
+      say_certificates "      " "$output"
+      # The routing service's own attempts, best-effort: the wait has used its time, so these get a
+      # short bound of their own, and say nothing when its storage cannot be read in it.
+      docker_deadline="$(deadline_now "$MANAGED_DIAGNOSTIC_SECONDS")" say_failures "      "
+      die "not every host name has its certificate yet, so nothing was opened: until publish only certificate challenges are answered. The routing service keeps trying on its own; run the installer again once DNS sends the host names here and port 80 reaches $(listen_address)."
+    fi
+    say "    The certificates as the routing service stored them, checked by name, chain, issuer and date:"
   fi
-  say "    The certificates as the routing service stored them, checked by name, chain, issuer and date:"
   say_certificates "      " "$output"
   # The marker is the authorization (§4). Written once: a later run that opens the sites again keeps
   # the moment they were first published.
@@ -6132,8 +6181,13 @@ managed_check_served() {
   fi
 }
 
-# managed_test_roots: the endpoint's test roots, as a path on this host, or nothing (production).
+# managed_test_roots: the endpoint's test roots, as a path on this host, or nothing (production). With
+# private-ca, the site CA's certificate: the one trust its sites are verified with.
 managed_test_roots() {
+  if managed_private_ca; then
+    printf '%s/ca.crt' "$(site_ca_directory)"
+    return 0
+  fi
   [[ -z "$(acme_endpoint public-roots)" ]] || printf '%s/%s' "$checkout" "$(acme_endpoint public-roots)"
 }
 
@@ -6155,7 +6209,9 @@ managed_client_address_words() {
 }
 
 managed_ca_words() {
-  if [[ "$(acme_endpoint directory)" == https://acme-v02.api.letsencrypt.org/* ]]; then
+  if managed_private_ca; then
+    printf "the installation's own site CA (CERTIFICATES=private-ca), which each device trusts once its fingerprint is checked"
+  elif [[ "$(acme_endpoint directory)" == https://acme-v02.api.letsencrypt.org/* ]]; then
     printf "Let's Encrypt"
   else
     printf "the checkout's test CA, %s" "$(acme_endpoint directory)"
@@ -6167,7 +6223,9 @@ report_managed_readiness() {
   say "The managed proxy serves the installation on $(listen_address), TCP ports 80 and 443 alone, with certificates"
   say "from $(managed_ca_words)."
   if ! managed_published; then
-    if managed_dns; then
+    if managed_private_ca; then
+      say "Closed until $( ((owner_pending)) && echo "the initial owner exists" || echo publish): nothing answers on port 80 or 443."
+    elif managed_dns; then
       say "Closed until $( ((owner_pending)) && echo "the initial owner exists" || echo publish): nothing answers on port 80 or 443; the certificates come through DNS-01."
     elif ((owner_pending)); then
       say "Closed until the initial owner exists: port 80 answers only certificate challenges, and nothing answers on 443."
@@ -6176,7 +6234,11 @@ report_managed_readiness() {
     fi
     # shellcheck disable=SC2046 # one argument per host name
     output="$(acme_check stored $(leaf_hostnames))" || true
-    say "Certificates, as the routing service stored them:"
+    if managed_private_ca; then
+      say "The site certificate, from the site CA:"
+    else
+      say "Certificates, as the routing service stored them:"
+    fi
   else
     output="$(managed_served_lines)"
     say "Certificates, through the listener:"
@@ -6184,6 +6246,7 @@ report_managed_readiness() {
   say_certificates "  " "$output"
   say_failures "  "
   ! managed_dns || say "$(dns_words)"
+  ! managed_private_ca || say "$(site_words)"
   say "Client addresses: $(managed_client_address_words)."
   managed_record_events || true
   refresh_managed_report "$output"
@@ -6210,6 +6273,8 @@ managed_status_words() {
     printf 'on %s, TCP ports 80 and 443: published since %s' "$(listen_address)" "$(marker_get "$(managed_published_file)" published-at)"
   elif managed_dns; then
     printf 'on %s, TCP ports 80 and 443: closed until publish (DNS-01: nothing answers)' "$(listen_address)"
+  elif managed_private_ca; then
+    printf 'on %s, TCP ports 80 and 443: closed until publish (private-ca: nothing answers)' "$(listen_address)"
   else
     printf 'on %s, TCP ports 80 and 443: closed until publish (certificate challenges only)' "$(listen_address)"
   fi
@@ -6254,6 +6319,7 @@ status_managed() {
   say_certificates "               " "$output"
   say_failures "               "
   ! managed_dns || say "               $(dns_words)"
+  ! managed_private_ca || say "               $(site_words)"
   say "               $(managed_client_address_words)."
 }
 
@@ -6861,6 +6927,153 @@ dns_site_issuers() {
   done
 }
 
+# --- The managed proxy's private CA (ADR 0112 §3a, §7, §8; slice S3b-4) ----------------------------
+# CERTIFICATES=private-ca, with PRIVATE=yes alone: browsers reach the installation over HTTPS with no
+# public DNS and no outside CA. The installation makes a CA of its own for them, the **site CA**, never
+# the installation CA that signs the database's, object storage's and the routing hops' certificates.
+#   - The site CA (<ETC_ROOT>/<instance>/routing/site-ca/) is made once, by the tls step of the first
+#     install, with a critical Name Constraints extension permitting exactly the installation's host
+#     names (server-certificate.sh new-authority). Its key is root's, 600, in a 700 directory: used by
+#     the installer alone to issue the site certificate, never mounted into a container, never
+#     exported, never printed. Once made, it is never made again: missing or damaged, the run stops and
+#     names the backup to restore it from, because every device that trusts it would have to trust a
+#     new one (§8's rotation, slice S3b-4b, is the one way to replace it).
+#   - The site certificate (routing/site/site.crt, .key) is for exactly the host names, for at most
+#     SITE_CERTIFICATE_DAYS days and never past the site CA's end: §8's leaf renewal (`site` in
+#     internal_leaves) issues it, renews it in the last third of its life, restarts the routing service
+#     and verifies it through the listener, by name and against the site CA alone.
+#   - The routing service reads routing/site/ alone, read-only; it never sees routing/site-ca/. No ACME
+#     issuer is configured at all, and Caddy obtains nothing: nothing falls back to another mode.
+#   - Before publish nothing answers on port 80 or 443 (there are no challenges). At publish the sites
+#     open with the site certificate, and port 80 redirects to HTTPS.
+#   - Devices get the CA by `ekklesia-install site-ca export --out FILE`, which writes its public
+#     certificate alone and prints its SHA-256 fingerprint here, to check on each device before
+#     trusting it (deploy/README.md, "Certificates from the installation's own site CA").
+#   - Backups keep routing/site-ca/ and routing/site/ (BACKUP_CONFIGURATION_DIRECTORIES holds routing;
+#     only routing/dns is never kept): losing the site CA would mean re-trusting every device (§7).
+
+# The longest a site certificate lasts: within every major platform's limit for a certificate from a
+# root the user installed (ADR 0112 §3a).
+readonly SITE_CERTIFICATE_DAYS=397
+readonly SITE_CONTAINER_DIRECTORY=/etc/caddy/site
+
+managed_private_ca() { managed_proxy && [[ "${answers[CERTIFICATES]:-$(recorded_network certificates)}" == private-ca ]]; }
+site_ca_directory() { printf '%s/site-ca' "$(routing_directory)"; }
+site_directory() { printf '%s/site' "$(routing_directory)"; }
+# The site CA's name, as a member's device shows it among its trusted certificates: the installation's
+# first host name, never the product's (ADR 0046). A CA's name is made with fitted_common_name, which a
+# long host name needs.
+site_ca_common_name() {
+  local names
+  mapfile -t names < <(leaf_hostnames)
+  printf 'Site CA for %s' "${names[0]}"
+}
+
+# fitted_common_name <name> [<suffix>]: the name, then the suffix, within the 64 characters a
+# certificate's common name may hold (RFC 5280's ub-common-name; OpenSSL refuses more). A name that
+# leaves no room is cut at its end, behind "...". A host name may hold 253: the CA's constraints, never
+# its name, say exactly which names it covers.
+fitted_common_name() {
+  local name="$1" suffix="${2:-}" room
+  room=$((64 - ${#suffix}))
+  ((${#name} <= room)) || name="${name:0:room-3}..."
+  printf '%s%s' "$name" "$suffix"
+}
+
+# ensure_site_authority: the site CA, made by the first install's tls step; nothing when it exists.
+# Interrupted, the next run finishes it from the key already made (new-authority never replaces a
+# certificate). A recorded tls step with no site CA stopped earlier (damaged_material).
+ensure_site_authority() {
+  ensure_directory 700 root:root "$(routing_directory)"
+  ensure_directory 700 root:root "$(site_directory)"
+  ca_spec site
+  [[ ! -e "$ca_directory/ca.crt" ]] || return 0
+  ensure_directory 700 root:root "$ca_directory"
+  certificate_script new-authority "$ca_directory" "$(fitted_common_name "$ca_common_name")" "${ca_permitted[@]}" \
+    >>"$(certificate_log)" 2>&1 ||
+    die "the site CA could not be made (see $(certificate_log)); nothing in service was changed."
+  say "    The site CA was made, for the installation's host names alone (ADR 0112 §3a). Each device trusts it"
+  say "    once, after checking its fingerprint: ekklesia-install site-ca export --instance ${instance} --out FILE."
+}
+
+# publish_site_trust, site_external_verifiers: the site CA's part in §8's rotation, which comes with slice
+# S3b-4b. Its verifiers are the members' devices.
+publish_site_trust() {
+  die "rotating the site CA comes with a later part of the installer (ADR 0112 §8, slice S3b-4b). Nothing was changed."
+}
+site_external_verifiers() {
+  printf '%s\n' "every device that trusts the site CA: give each the new one (ekklesia-install site-ca export), checking its fingerprint"
+}
+
+# site_fingerprint: the site CA's SHA-256 fingerprint, as a device shows it (colon-separated hex).
+site_fingerprint() { certificate_fingerprint "$(site_ca_directory)/ca.crt"; }
+
+# site_certificate_lines: the published Caddyfile's sites, each serving the site certificate (§3a).
+site_certificate_lines() {
+  local line
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    [[ ! "$line" =~ ^[a-z0-9][a-z0-9.-]*\ \{$ ]] ||
+      printf '\ttls %s/site.crt %s/site.key\n' "$SITE_CONTAINER_DIRECTORY" "$SITE_CONTAINER_DIRECTORY"
+  done
+}
+
+# site_words: the site CA as every report says it: its end, and the fingerprint devices check.
+site_words() {
+  local line state end
+  line="$(authority_check site)" || line="damaged unreadable-certificate"
+  read -r state _ _ end _ <<<"$line"
+  case "$state" in
+  valid | keyless)
+    printf 'Site CA: ends %s; SHA-256 fingerprint %s. Each device trusts it once, after checking that fingerprint: ekklesia-install site-ca export.' \
+      "$end" "$(site_fingerprint)"
+    ;;
+  *) printf 'Site CA: MISSING or damaged: restore %s from a backup.' "$(site_ca_directory)" ;;
+  esac
+}
+
+# command_site_ca_export: the site CA's public certificate, written to --out, and its fingerprint said
+# here, where the operator reads it to check on each device (§3a). Never its key: the certificate is
+# read and written again by openssl, so nothing but a certificate can reach the file.
+command_site_ca_export() {
+  local out="$site_ca_out" directory temporary line state
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  [[ "$(recorded_network certificates)" == private-ca ]] ||
+    die "instance ${instance} does not use CERTIFICATES=private-ca, so it has no site CA (ADR 0112 §3a). Nothing was written."
+  line="$(authority_check site)" || line="damaged unreadable-certificate"
+  read -r state _ <<<"$line"
+  [[ "$state" == valid || "$state" == keyless ]] ||
+    die "instance ${instance}'s site CA is missing or damaged; restore $(site_ca_directory) from a backup. Nothing was written."
+  [[ "$out" == /* ]] || out="$PWD/$out"
+  directory="$(dirname -- "$out")"
+  [[ -d "$directory" && ! -L "$directory" ]] || die "--out must name a file in a directory that exists. Nothing was written."
+  [[ ! -L "$out" ]] && [[ ! -e "$out" || -f "$out" ]] ||
+    die "--out names something other than a regular file. Nothing was written."
+  case "$(realpath -m -- "$out")/" in
+  "$(realpath -m -- "$etc_directory")"/* | "$(realpath -m -- "$state_directory")"/*)
+    die "--out names a file inside the installation's own directories; write it somewhere the device can be given it from. Nothing was written."
+    ;;
+  esac
+  temporary="$(mktemp "${directory}/.site-ca.XXXXXXXX")" || die "--out's directory cannot be written. Nothing was written."
+  if ! openssl x509 -in "$(site_ca_directory)/ca.crt" -outform PEM -out "$temporary" 2>/dev/null; then
+    rm -f -- "$temporary"
+    die "the site CA's certificate could not be read. Nothing was written."
+  fi
+  chmod 644 "$temporary"
+  sync -- "$temporary"
+  mv -fT -- "$temporary" "$out"
+  sync -- "$directory"
+  say "Wrote instance ${instance}'s site CA certificate to ${out}: the public certificate alone, never its key."
+  say "Its SHA-256 fingerprint, to check on each device before trusting it:"
+  say "  $(site_fingerprint)"
+  say "Trust it for websites only, and only once the fingerprint matches (deploy/README.md, \"Certificates from the"
+  say "installation's own site CA\"). Every device that trusts it must trust its successor when it is rotated."
+}
+
 # --- Step: ingress ---------------------------------------------------------------------------------
 # For every path: nothing of the installation publishes a port or uses the host's network (ADR 0102
 # §7; a database or infrastructure endpoint is never published). For PROXY=existing: the proxy's
@@ -6880,6 +7093,8 @@ ingress_description() {
     printf "the routing service's tunnel listener, which only the exposure gate reaches, and nothing published"
   elif [[ "${answers[PROXY]}" == caddy ]] && managed_dns; then
     printf "the managed proxy, published on %s ports 80 and 443 alone, answering nothing until publish (DNS-01)" "$(listen_address)"
+  elif [[ "${answers[PROXY]}" == caddy ]] && managed_private_ca; then
+    printf "the managed proxy, published on %s ports 80 and 443 alone, answering nothing until publish (private-ca)" "$(listen_address)"
   elif [[ "${answers[PROXY]}" == caddy ]]; then
     printf "the managed proxy, published on %s ports 80 and 443 alone, answering only certificate challenges until publish" "$(listen_address)"
   else
@@ -8979,10 +9194,12 @@ has_routing_service() {
   case "${answers[PROXY]:-$(recorded_network proxy)}" in other | tunnel) return 0 ;; *) return 1 ;; esac
 }
 
-# internal_leaves: the installation's server certificates, by name.
+# internal_leaves: the installation's server certificates, by name. With CERTIFICATES=private-ca, the
+# site certificate too (ADR 0112 §3a): §8's renewal is its lifecycle, from the site CA.
 internal_leaves() {
   printf '%s\n' postgres object-storage
   if has_routing_service; then printf '%s\n' routing; fi
+  if managed_private_ca; then printf '%s\n' site; fi
 }
 
 # leaf_hostnames: the routing certificate's names: the installation's host names, as recorded right
@@ -9003,8 +9220,9 @@ leaf_hostnames() {
 # messages call it, the common name of its next certificate, the names it is constrained to (none for
 # a CA only the installation's own services trust), how long its rotation keeps the old CA trusted, the
 # function that gives its trust to every verifier the installation controls, and the one that lists
-# its verifiers outside it. The installation CA is the only one today; the browser-facing site CA
-# (ADR 0112 §3a) joins it with its own.
+# its verifiers outside it. The browser-facing site CA (ADR 0112 §3a) is the second, with
+# CERTIFICATES=private-ca: constrained to the installation's host names, its verifiers the members'
+# devices. Its rotation comes with slice S3b-4b.
 ca_spec() {
   case "$1" in
   installation)
@@ -9015,6 +9233,15 @@ ca_spec() {
     ca_overlap_seconds=$ROTATION_OVERLAP_SECONDS
     ca_publish=publish_installation_trust
     ca_verifiers=installation_external_verifiers
+    ;;
+  site)
+    ca_directory="$(site_ca_directory)"
+    ca_title="the site CA"
+    ca_common_name="$(site_ca_common_name)"
+    mapfile -t ca_permitted < <(leaf_hostnames)
+    ca_overlap_seconds=$ROTATION_OVERLAP_SECONDS
+    ca_publish=publish_site_trust
+    ca_verifiers=site_external_verifiers
     ;;
   *) die "ca_spec: no CA named $1." ;;
   esac
@@ -9048,6 +9275,16 @@ leaf_spec() {
     leaf_service=routing
     leaf_common_name="Ekklesia routing service"
     mapfile -t leaf_names < <(leaf_hostnames)
+    leaf_owner=0
+    ;;
+  site)
+    leaf_ca=site
+    leaf_days=$SITE_CERTIFICATE_DAYS
+    leaf_directory="$(site_directory)"
+    leaf_service=routing
+    mapfile -t leaf_names < <(leaf_hostnames)
+    # Browsers read its host names, never this: a name past a certificate's 64 characters is cut.
+    leaf_common_name="$(fitted_common_name "${leaf_names[0]}")"
     leaf_owner=0
     ;;
   *) die "leaf_spec: no certificate named $1." ;;
@@ -9261,15 +9498,21 @@ certificate_fingerprint() {
 }
 
 # verify_served <name> [CA file]: the service serves exactly the certificate on disk, verified by name
-# and chain against the installation's trust (tls/ca.crt, or the file given) and nothing else, from
-# where its clients connect: the database and object storage from the API's own network, the routing
-# service through its socket (PROXY=other) or, with PROXY=tunnel, at its tunnel listener from where the
-# exposure gate stands (as check_tunnel_listener does). Status 2 when it cannot be checked now (the API
-# or the exposure gate is not running, or the installation's image is gone).
+# and chain against the trust of the CA that signs it (its ca.crt, or the file given) and nothing else,
+# from where its clients connect: the database and object storage from the API's own network, the
+# routing service through its socket (PROXY=other) or, with PROXY=tunnel, at its tunnel listener from
+# where the exposure gate stands (as check_tunnel_listener does), and the site certificate (private-ca)
+# at the managed proxy's listener, from this host's network, as a member's device reaches it. Status 2
+# when it cannot be checked now (the API or the exposure gate is not running, the sites are not
+# published, or the installation's image is gone).
 verify_served() {
-  local name="$1" trust="${2:-$(tls_directory)/ca.crt}" expected target output api
+  local name="$1" trust="${2-}" expected target output api
   local network=() user=() mounts=()
   leaf_spec "$name"
+  if [[ -z "$trust" ]]; then
+    ca_spec "$leaf_ca"
+    trust="$ca_directory/ca.crt"
+  fi
   expected="$(certificate_fingerprint "$leaf_directory/$name.crt")"
   [[ -n "$expected" ]] || return 1
   docker image inspect "$image_tag" >/dev/null 2>&1 || return 2
@@ -9296,6 +9539,11 @@ verify_served() {
       target="socket:/check/endpoint/${ROUTING_SOCKET_NAME}:${leaf_names[0]}"
     fi
     ;;
+  site)
+    managed_published || return 2
+    network=(--network host)
+    target="tls:$(listen_address):443:${leaf_names[0]}"
+    ;;
   esac
   output="$(docker run --rm "${network[@]}" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" "${user[@]}" \
@@ -9316,6 +9564,14 @@ verify_served() {
 activate_leaf() {
   local name="$1" mode="${2-}" container status=0
   leaf_spec "$name"
+  # The site certificate before publish (private-ca): nothing serves it until the sites open (ADR 0112
+  # §2, §4), so there is nothing to restart, and publish checks it through the listener.
+  if [[ "$name" == site ]] && ! managed_published; then
+    settle_leaf "$name"
+    say "    site: in place. The sites are not published yet; the routing service serves it from publish on."
+    clear_certificate_failure "$name"
+    return 0
+  fi
   container="$(service_container "$leaf_service")"
   if [[ -z "$container" ]]; then
     if ! serve_remote_listener "$name"; then
@@ -9459,6 +9715,14 @@ damaged_material() {
       printf '%s'"'"'s certificate or key (%s/%s.crt, .key) is missing or cannot be read (%s). Restore both from a backup of %s; or, since the installation CA is intact, have a new pair issued from it: ekklesia-install maintenance certificates --instance %s --reissue %s\n' \
         "$name" "$directory" "$name" "$reason" "$directory" "$instance" "$name"
   done
+  # The site CA (private-ca): every device that trusts it would have to trust a new one, so it is never
+  # made again here either; only §8's rotation replaces it.
+  managed_private_ca || return 0
+  line="$(authority_check site)" || line="damaged unreadable-certificate"
+  read -r state reason _ <<<"$line"
+  [[ "$state" != damaged ]] ||
+    printf "the site CA (%s/ca.crt, ca.key) is missing, cannot be read, or its key is not its certificate's (%s). Restore it from a backup of %s: a new one would have to be trusted again by every device\n" \
+      "$(site_ca_directory)" "$reason" "$(site_ca_directory)"
 }
 
 # restored_trust_problems: for a restore (ADR 0112 §7; S8 runs it once the configuration directory is
@@ -9480,6 +9744,19 @@ restored_trust_problems() {
     return 0
     ;;
   esac
+  # The site CA (private-ca), which every member's device trusts: restored, never made again (§3a, §7).
+  if managed_private_ca; then
+    line="$(authority_check site)" || line="damaged unreadable-certificate"
+    read -r state reason _ <<<"$line"
+    case "$state" in
+    valid) ;;
+    keyless) printf "the site CA's key (routing/site-ca/ca.key) was not restored: the site certificate cannot be renewed\n" ;;
+    *)
+      printf 'the site CA was not restored whole (%s)\n' "$reason"
+      return 0
+      ;;
+    esac
+  fi
   for name in $(internal_leaves); do
     line="$(leaf_check "$name")" || line="damaged unreadable-certificate"
     read -r state reason _ <<<"$line"
@@ -9491,22 +9768,25 @@ restored_trust_problems() {
   done
 }
 
-# renew_due_certificates: every leaf checked, and each one due renewed. The routing service's is issued
-# again when missing or damaged too: it is never part of any setting, and the CA is its only trust.
+# renew_due_certificates: every leaf checked, and each one due renewed. The routing service's and the
+# site certificate are issued again when missing or damaged too: neither is part of any setting, and
+# the CA that signs each is its only trust.
 renew_due_certificates() {
   local name line state reason
   for name in $(internal_leaves); do
     line="$(leaf_check "$name")" || line="damaged unreadable-certificate"
     read -r state reason _ <<<"$line"
+    leaf_spec "$name"
+    ca_spec "$leaf_ca"
     case "$state" in
     valid) clear_certificate_failure "$name" ;;
     due)
-      say "    ${name}: $(due_words "$reason"); renewing it from the installation CA."
+      say "    ${name}: $(due_words "$reason"); renewing it from ${ca_title}."
       renew_leaf "$name" || true
       ;;
     damaged)
-      if [[ "$name" == routing ]]; then
-        say "    routing: no usable certificate (${reason}); issuing one from the installation CA."
+      if [[ "$name" == routing || "$name" == site ]]; then
+        say "    ${name}: no usable certificate (${reason}); issuing one from ${ca_title}."
         renew_leaf "$name" || true
       fi
       ;;
@@ -9520,43 +9800,55 @@ due_words() {
   last-third) printf 'less than a third of its lifetime is left' ;;
   beyond-authority) printf 'it would outlive the CA that signs it' ;;
   key-mismatch) printf 'it is not for its key' ;;
-  untrusted) printf 'it does not chain to the installation CA' ;;
+  untrusted) printf 'it does not chain to the CA that signs it' ;;
   issuer) printf 'the CA that signs is now another' ;;
   names) printf 'its names are not the ones it must have' ;;
   *) printf 'due' ;;
   esac
 }
 
-# authority_summary: the CA's state, as `<level> <sentence>`, the level ok, warning or error.
+# authority_summary [ca]: a CA's state, the installation CA unless another is named, as `<level>
+# <sentence>`, the level ok, warning or error.
 authority_summary() {
-  local line state reason end days phase
-  line="$(authority_check)" || line="damaged unreadable-certificate - - 0"
+  local authority="${1:-installation}" line state reason end days phase title rotate leaf_most what
+  ca_spec "$authority"
+  title="${ca_title^}"
+  rotate="ekklesia-install ca-rotate"
+  leaf_most=$SERVER_CERTIFICATE_DAYS
+  what="server certificates are now issued only up to then"
+  if [[ "$authority" == site ]]; then
+    rotate="ekklesia-install ca-rotate --site"
+    leaf_most=$SITE_CERTIFICATE_DAYS
+    what="the site certificate is now issued only up to then"
+  fi
+  line="$(authority_check "$authority")" || line="damaged unreadable-certificate - - 0"
   read -r state reason _ end _ <<<"$line"
-  phase="$(rotation_phase)"
+  phase="$(rotation_phase "$authority")"
+  ca_spec "$authority"
   case "$state" in
   damaged)
-    printf 'error The installation CA is damaged (%s): no certificate can be renewed.' "$reason"
+    printf 'error %s is damaged (%s): no certificate can be renewed.' "$title" "$reason"
     return 0
     ;;
   keyless)
-    printf "warning The installation CA's key (ca.key) is not in %s: no certificate can be renewed until it is back." "$(tls_directory)"
+    printf "warning %s's key (ca.key) is not in %s: no certificate can be renewed until it is back." "$title" "$ca_directory"
     return 0
     ;;
   esac
   days="$(days_until "$end")" || {
-    printf 'error The installation CA'"'"'s end date could not be read.'
+    printf "error %s's end date could not be read." "$title"
     return 0
   }
   if ((days < 0)); then
-    printf 'error The installation CA ended on %s. Rotate it: ekklesia-install ca-rotate.' "$end"
+    printf 'error %s ended on %s. Rotate it: %s.' "$title" "$end" "$rotate"
   elif ((days < CA_ERROR_DAYS)); then
-    printf 'error The installation CA ends on %s, in %s days. Rotate it now: ekklesia-install ca-rotate.' "$end" "$days"
+    printf 'error %s ends on %s, in %s days. Rotate it now: %s.' "$title" "$end" "$days" "$rotate"
   elif ((days < CA_WARNING_DAYS)); then
-    printf 'warning The installation CA ends on %s, in %s days. Rotate it before then: ekklesia-install ca-rotate.' "$end" "$days"
-  elif ((days < SERVER_CERTIFICATE_DAYS)); then
-    printf 'ok The installation CA ends on %s, in %s days; server certificates are now issued only up to then, and its rotation is due before it.' "$end" "$days"
+    printf 'warning %s ends on %s, in %s days. Rotate it before then: %s.' "$title" "$end" "$days" "$rotate"
+  elif ((days < leaf_most)); then
+    printf 'ok %s ends on %s, in %s days; %s, and its rotation is due before it.' "$title" "$end" "$days" "$what"
   else
-    printf 'ok The installation CA ends on %s, in %s days.' "$end" "$days"
+    printf 'ok %s ends on %s, in %s days.' "$title" "$end" "$days"
   fi
   [[ "$phase" == none ]] || printf ' %s' "$(rotation_words "$phase")"
 }
@@ -9564,15 +9856,17 @@ authority_summary() {
 # report_certificates: the CA's end, and any renewal that failed, as a run, status and the daily
 # task say them.
 report_certificates() {
-  local summary level name reason at
-  summary="$(authority_summary)"
-  level="${summary%% *}"
-  case "$level" in
-  error) say "    ERROR: ${summary#* }" ;;
-  warning) say "    WARNING: ${summary#* }" ;;
-  *) say "    ${summary#* }" ;;
-  esac
-  [[ "$level" != error ]] || certificate_problems=1
+  local summary level name reason at authority
+  for authority in installation $(! managed_private_ca || echo site); do
+    summary="$(authority_summary "$authority")"
+    level="${summary%% *}"
+    case "$level" in
+    error) say "    ERROR: ${summary#* }" ;;
+    warning) say "    WARNING: ${summary#* }" ;;
+    *) say "    ${summary#* }" ;;
+    esac
+    [[ "$level" != error ]] || certificate_problems=1
+  done
   if [[ -f "$(certificate_failure_file)" ]]; then
     read -r name reason at <"$(certificate_failure_file)"
     if [[ "$reason" == unverified ]]; then
@@ -9603,7 +9897,17 @@ certificates_section() {
   printf '"authority":{"state":"%s"' "$state"
   [[ "$state" == valid ]] || printf ',"reason":"%s"' "$reason"
   [[ "$start" == - || "$end" == - ]] || printf ',"notBefore":"%s","notAfter":"%s"' "$start" "$end"
-  printf ',"rotation":"%s"},"servers":[' "$(rotation_phase)"
+  printf ',"rotation":"%s"}' "$(rotation_phase)"
+  # The site CA (private-ca, ADR 0112 §3a), reported as the installation CA is.
+  if managed_private_ca; then
+    line="$(authority_check site 2>/dev/null)" || line="damaged unreadable-certificate - - 0"
+    read -r state reason start end _ <<<"$line"
+    printf ',"siteAuthority":{"state":"%s"' "$state"
+    [[ "$state" == valid ]] || printf ',"reason":"%s"' "$reason"
+    [[ "$start" == - || "$end" == - ]] || printf ',"notBefore":"%s","notAfter":"%s"' "$start" "$end"
+    printf ',"rotation":"%s"}' "$(rotation_phase site)"
+  fi
+  printf ',"servers":['
   for name in $(internal_leaves); do
     line="$(leaf_check "$name" 2>/dev/null)" || line="damaged unreadable-certificate - -"
     read -r state reason start end <<<"$line"
@@ -9617,7 +9921,7 @@ certificates_section() {
   printf ']'
   if [[ -f "$(certificate_failure_file)" ]]; then
     read -r name reason at <"$(certificate_failure_file)"
-    if [[ "$name" =~ ^(postgres|object-storage|routing)$ && "$reason" =~ ^(refused|authority-key|issue)$ &&
+    if [[ "$name" =~ ^(postgres|object-storage|routing|site)$ && "$reason" =~ ^(refused|authority-key|issue)$ &&
       "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
       printf ',"renewalFailure":{"id":"%s","reason":"%s","at":"%s"}' "$name" "$reason" "$at"
     fi
@@ -9669,6 +9973,14 @@ inputs_tls() {
       # A proxy on another machine adds the client CA; without one, the inputs are what they were.
       ! remote_enabled || file_digest "$scripts_directory/client-certificate.sh"
     } | digest_of
+  elif managed_private_ca; then
+    # The site CA, constrained to the host names, and the site certificate for exactly them (§3a).
+    {
+      file_digest "$scripts_directory/init-tls.sh"
+      file_digest "$scripts_directory/server-certificate.sh"
+      printf 'site-ca\n'
+      installation_hostnames
+    } | digest_of
   else
     { file_digest "$scripts_directory/init-tls.sh"; file_digest "$scripts_directory/server-certificate.sh"; } | digest_of
   fi
@@ -9690,6 +10002,7 @@ act_tls() {
     die "init-tls.sh failed."
   }
   ! has_routing_service || ensure_directory 700 root:root "$(routing_directory)"
+  ! managed_private_ca || ensure_site_authority
   renew_due_certificates
   report_certificates
   ! remote_enabled || ensure_client_ca
@@ -9705,6 +10018,11 @@ verify_tls() {
   [[ "$(stat -c '%u %a' -- "$(tls_directory)/object-storage.key")" == "1000 600" ]] || return 1
   if has_routing_service; then
     [[ "$(stat -c '%u %a' -- "$(routing_directory)/routing.key" 2>/dev/null)" == "0 600" ]] || return 1
+  fi
+  if managed_private_ca; then
+    [[ "$(stat -c '%u %a' -- "$(site_ca_directory)/ca.key" 2>/dev/null)" == "0 600" ]] || return 1
+    [[ "$(stat -c '%u %a' -- "$(site_ca_directory)" 2>/dev/null)" == "0 700" ]] || return 1
+    [[ "$(stat -c '%u %a' -- "$(site_directory)/site.key" 2>/dev/null)" == "0 600" ]] || return 1
   fi
   for name in $(internal_leaves); do
     leaf_spec "$name"
@@ -9970,7 +10288,7 @@ rotation_begin() {
     fi
     install -d -m 700 -o root -g root -- "$work"
     without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$work" \
-      "${ca_common_name} $(date -u +%Y-%m-%d)" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
+      "$(fitted_common_name "$ca_common_name" " $(date -u +%Y-%m-%d)")" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
       die "the new CA could not be made."
     cp -- "$directory/ca.crt" "$work/previous.crt"
     {
@@ -10064,6 +10382,8 @@ rotation_finish() {
 # command_ca_rotate: the attended rotation of the CA rotate_ca names, phase by phase (above).
 command_ca_rotate() {
   local authority="$rotate_ca" phase reissued remaining verifier
+  [[ "$authority" != site ]] ||
+    die "rotating the site CA comes with a later part of the installer (ADR 0112 §8, slice S3b-4b). Nothing was changed."
   require_root
   take_lock
   set_installation_id "$(installation_id)"
@@ -10176,7 +10496,9 @@ maintenance_certificates() {
     *" ${reissue} "*) ;;
     *) die "--reissue names one of this installation's server certificates: $(internal_leaves | tr '\n' ' ')" ;;
     esac
-    say "    ${reissue}: issuing a new key and certificate from the installation CA, as asked."
+    leaf_spec "$reissue"
+    ca_spec "$leaf_ca"
+    say "    ${reissue}: issuing a new key and certificate from ${ca_title}, as asked."
     renew_leaf "$reissue" || true
   fi
   problems="$(damaged_material)"
@@ -19728,7 +20050,7 @@ rotate_stage() {
   ensure_directory 700 root:root "$staging/trust"
   ca_spec installation
   without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$staging/trust/installation" \
-    "${ca_common_name} $(date -u +%Y-%m-%d)" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
+    "$(fitted_common_name "$ca_common_name" " $(date -u +%Y-%m-%d)")" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
     die "a new installation CA could not be made (see $(certificate_log)); nothing in service was changed."
   if rotation_backups; then
     ensure_directory 700 root:root "$staging/trust/backup"
@@ -21576,6 +21898,10 @@ main() {
   shift
   case "$command" in
   install | status | discard | configure | tunnel-remove | tunnel-provision | verify-release | ca-rotate) ;;
+  site-ca)
+    [[ "${1-}" == export ]] || usage
+    shift
+    ;;
   proxy-client)
     proxy_client_action="${1-}"
     case "$proxy_client_action" in
@@ -21618,6 +21944,7 @@ main() {
   in_place_action=""
   rotate_finish=0
   rotate_ca=installation
+  site_ca_out=""
   while (($# > 0)); do
     option="$1"
     case "$option" in
@@ -21651,6 +21978,15 @@ main() {
     --finish)
       [[ "$command" == ca-rotate ]] || usage
       rotate_finish=1
+      ;;
+    --site)
+      [[ "$command" == ca-rotate ]] || usage
+      rotate_ca=site
+      ;;
+    --out)
+      [[ "$command" == site-ca && $# -ge 2 && -n "$2" ]] || usage
+      site_ca_out="$2"
+      shift
       ;;
     --reissue)
       [[ "$command" == maintenance && "$maintenance_subject" == certificates && $# -ge 2 ]] || usage
@@ -21806,6 +22142,10 @@ main() {
   upgrade) command_upgrade ;;
   rollback) command_rollback ;;
   ca-rotate) command_ca_rotate ;;
+  site-ca)
+    [[ -n "$site_ca_out" ]] || usage
+    command_site_ca_export
+    ;;
   tunnel-remove) command_tunnel_remove ;;
   tunnel-provision)
     [[ -n "$answers_file" ]] || usage

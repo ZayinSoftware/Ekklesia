@@ -79,7 +79,14 @@
 #     token file's checks, an invalid replacement changing nothing, a token the provider refuses named
 #     at once while the certificates keep serving, a corrected one renewing them; nothing on port 80 or
 #     443 before publish; the token in the routing service alone and in no log; the build recorded; and
-#     the production build (Cloudflare's module) checked offline with a dummy token.
+#     the production build (Cloudflare's module) checked offline with a dummy token;
+#   - its own site CA (CERTIFICATES=private-ca), in private mode, never any outside CA: refused on a
+#     public path; the site CA name-constrained, critically, to exactly the host names, OpenSSL refusing
+#     a certificate from it for another name; its key in no container, configuration, record or log;
+#     nothing on port 80 or 443 before publish; `site-ca export` writing the public certificate alone,
+#     with its fingerprint; the sites served with the site certificate, verified against the exported
+#     CA alone; a re-run changing nothing; the site certificate renewed and served again; and another
+#     mode refused.
 
 set -Eeuo pipefail
 
@@ -149,11 +156,12 @@ t="${base}-t"
 u="${base}-u"
 # PROXY=tunnel with a tunnel the installer makes (ADR 0109), against a fake of Cloudflare's API.
 n="${base}-n"
-# PROXY=caddy's two, the managed proxy with certificates from a test ACME server (ADR 0112): P by
-# HTTP-01, Q by DNS-01.
+# PROXY=caddy's three, the managed proxy (ADR 0112): P by HTTP-01 and Q by DNS-01, from a test ACME
+# server; V by its own site CA (private-ca).
 p="${base}-p"
 q="${base}-q"
-instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$q" "$r" "$t" "$u" "$x" "$y")
+v="${base}-v"
+instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$q" "$r" "$t" "$u" "$v" "$x" "$y")
 # The builders the installer creates (named, so a CI sweep finds them by this run's prefix): the shared
 # one, one too small to build with, and one a test plants without the installer's mark.
 builder="${project}-b"
@@ -460,8 +468,8 @@ network_refusal caddy-certificates "CERTIFICATES is required" PROXY=caddy PRIVAT
 network_refusal caddy-private "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses" \
   PROXY=caddy CERTIFICATES=http-01
 network_refusal caddy-dns "DNS_PROVIDER is required" PROXY=caddy CERTIFICATES=dns-01
-network_refusal caddy-private-ca "CERTIFICATES=private-ca comes with a later part of the installer (ADR 0112, slice S3b-4)" \
-  PROXY=caddy CERTIFICATES=private-ca
+network_refusal caddy-private-ca "CERTIFICATES=private-ca is for private installations alone (PRIVATE=yes, ADR 0112 §3a)" \
+  PROXY=caddy CERTIFICATES=private-ca PRIVATE=no "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
 network_refusal caddy-elsewhere "CERTIFICATES is only for PROXY=caddy" PROXY=existing CERTIFICATES=http-01
 network_refusal caddy-address-elsewhere "LISTEN_ADDRESS is only for PROXY=caddy" PROXY=existing LISTEN_ADDRESS=192.0.2.10
 network_refusal tunnel-kind "TUNNEL is required" PROXY=tunnel PRIVATE=no
@@ -3359,6 +3367,158 @@ if timeout 60 docker run --rm --network none "${label[@]}" --read-only --tmpfs /
 fi
 docker image rm --force "$dns_production" >/dev/null
 pass "the production DNS build is Caddy ${caddy_version%%-*} with Cloudflare's module alone and its binary's one capability; it reads a dummy token through {file.*}, never logs it, and refuses to start with one of the wrong form"
+
+# --- Networking: the managed proxy's own site CA (CERTIFICATES=private-ca; ADR 0112 §3a, slice S3b-4) ---
+
+step "The managed proxy with its own site CA (ADR 0112 §3a): private mode, name-constrained, exported with its fingerprint, renewed"
+# Nothing here reaches any CA: V is installed from the commit under test, whose ACME endpoint is Let's
+# Encrypt's, and private-ca configures no issuer at all. V's host names resolve nowhere: every request
+# below names LISTEN_ADDRESS itself.
+harness_checkout="${stage}/src"
+v_hosts="${v}.installer.test storage.${v}.installer.test"
+v_routing="ekklesia-${v}-routing-1"
+v_site_ca="${etc_root}/${v}/routing/site-ca"
+v_site="${etc_root}/${v}/routing/site"
+# Q keeps its address, and P its own: V is given a third (add_listen_address, in Q's section).
+v_ip=10.254.0.22
+add_listen_address "$v_ip"
+v_answers() { # v_answers <PRIVATE> [<CERTIFICATES>]
+  # A public path is authorized as an operator would, so that only CERTIFICATES can refuse it.
+  local public=""
+  [[ "$1" != no ]] || public="PUBLIC_HOSTNAMES=${v_hosts}"$'\n'
+  answers_for "$v" "PROXY=caddy"$'\n'"CERTIFICATES=${2:-private-ca}"$'\n'"LISTEN_ADDRESS=${v_ip}"$'\n'"PRIVATE=$1"$'\n'"${public}"
+}
+v_answers yes | put "${stage}/answers/v.env"
+v_answers no | put "${stage}/answers/v-public.env"
+v_answers yes dns-01 | put "${stage}/answers/v-dns.env"
+
+installer v-public 1 install --answers "${stage}/answers/v-public.env"
+expect_output "private-ca on a public path" "CERTIFICATES=private-ca is for private installations alone (PRIVATE=yes, ADR 0112 §3a)"
+hrun test ! -e "${etc_root}/${v}" || fail "a refused private-ca install made a directory."
+pass "private-ca is refused on a public path, before anything is made"
+
+installer v-install 3 install --answers "${stage}/answers/v.env"
+expect_output "V" "ingress: the managed proxy, published on ${v_ip} ports 80 and 443 alone, answering nothing until publish (private-ca)"
+expect_output "V" "The site CA was made, for the installation's host names alone (ADR 0112 §3a)."
+expect_output "V" "site: in place. The sites are not published yet; the routing service serves it from publish on."
+expect_output "V" "Closed until the initial owner exists: nothing answers on port 80 or 443."
+expect_output "V" "The site certificate, from the site CA:"
+v_fingerprint="$(hrun openssl x509 -noout -fingerprint -sha256 -in "${v_site_ca}/ca.crt" | sed 's/^[^=]*=//')"
+[[ "$v_fingerprint" =~ ^([0-9A-F]{2}:){31}[0-9A-F]{2}$ ]] || fail "V's site CA has no fingerprint."
+expect_output "V" "SHA-256 fingerprint ${v_fingerprint}."
+for name in $v_hosts; do expect_output "V" " ${name}: valid until"; done
+# The site CA: its own, critically constrained to exactly V's host names, its key root's alone.
+v_text="$(hrun openssl x509 -noout -text -in "${v_site_ca}/ca.crt")"
+# Named for its first host name, cut at its end behind "..." to the 64 characters a certificate's name
+# holds: CI's instance names are long enough to need it.
+v_ca_name="Site CA for ${v}.installer.test"
+((${#v_ca_name} <= 64)) || v_ca_name="${v_ca_name:0:61}..."
+[[ "$(sed -n 's/^ *Subject: CN *= *//p' <<<"$v_text")" == "$v_ca_name" ]] || fail "V's site CA is not named ${v_ca_name}."
+# Its last extension: the lines from it to the signature, which name each permitted subtree.
+v_constraints="$(sed -n '/X509v3 Name Constraints: critical/,/Signature Algorithm/p' <<<"$v_text" | sed '1d;$d;s/^ *//' | paste -sd ' ' -)"
+[[ "$v_constraints" == "Permitted: DNS:${v}.installer.test DNS:storage.${v}.installer.test" ]] ||
+  fail "V's site CA is not constrained, critically, to exactly its host names: ${v_constraints:-none}."
+[[ "$(hrun stat -c '%u %a' "$v_site_ca" "${v_site_ca}/ca.key" "${v_site}/site.key")" == $'0 700\n0 600\n0 600' ]] ||
+  fail "V's site CA and site key are not root's alone."
+! hrun cmp -s "${v_site_ca}/ca.crt" "${etc_root}/${v}/tls/ca.crt" || fail "V's site CA is its installation CA."
+hrun openssl verify -CAfile "${v_site_ca}/ca.crt" "${v_site}/site.crt" >/dev/null || fail "V's site certificate does not chain to its site CA."
+! hrun openssl verify -CAfile "${etc_root}/${v}/tls/ca.crt" "${v_site}/site.crt" >/dev/null 2>&1 ||
+  fail "V's site certificate verifies against its installation CA."
+# TEST-ONLY: a certificate the site CA signs for another name, which a device that trusts it refuses.
+hrun sh -c 'set -e; cd "$(mktemp -d)"
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout other.key -subj /CN=bank.example.com -out other.csr 2>/dev/null
+  printf "subjectAltName = DNS:bank.example.com\nbasicConstraints = CA:FALSE\nextendedKeyUsage = serverAuth\n" >ext
+  openssl x509 -req -in other.csr -CA "$1/ca.crt" -CAkey "$1/ca.key" -set_serial 4242 -days 2 -extfile ext -out other.crt 2>/dev/null
+  if openssl verify -CAfile "$1/ca.crt" other.crt >result 2>&1; then exit 1; fi
+  grep -q "permitted subtree violation" result' constraint "$v_site_ca" ||
+  fail "OpenSSL did not refuse a certificate from V's site CA for another name."
+pass "V, its owner pending, exits 3; its site CA is its own, constrained critically to exactly its host names, and OpenSSL refuses one it signs for another name"
+
+# Before publish: nothing answers on either port, and the routing service alone publishes.
+for name in $v_hosts; do
+  code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${name}" "http://${v_ip}/" || true)"
+  [[ "$code" == 000 ]] || fail "before publish, port 80 answered ${name} with ${code}."
+  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${v_ip}" "https://${name}/"; then
+    fail "before publish, something answered HTTPS for ${name} on 443."
+  fi
+done
+# The site CA's key: in its file alone, in no container, configuration, record or log.
+v_key_line="$(hrun sed -n '2p' "${v_site_ca}/ca.key")"
+[[ ${#v_key_line} -ge 40 ]] || fail "V's site CA key could not be read for the check."
+# Regular files alone (the harness's grep is BusyBox's: no -D), so a socket or pipe is never read.
+[[ "$(hrun find "${etc_root}/${v}" "${state_root}/${v}" "${stage}/runs" -type f -exec grep -lF -- "$v_key_line" {} +)" == \
+  "${v_site_ca}/ca.key" ]] ||
+  fail "V's site CA key is written somewhere other than its own file."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${v}"); do
+  mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}>{{.Destination}}:{{.RW}} {{end}}' "$id")"
+  [[ "$mounts" != *"/routing/site-ca"* ]] || fail "$(docker inspect --format '{{.Name}}' "$id") is given V's site CA: ${mounts}."
+  if [[ "$(docker inspect --format '{{.Name}}' "$id")" == "/${v_routing}" ]]; then
+    [[ "$mounts" == *"${v_site}>/etc/caddy/site:false "* ]] || fail "V's routing service does not read its site certificate read-only: ${mounts}."
+  fi
+  ! output_has_text "$v_key_line" docker inspect "$id" || fail "$(docker inspect --format '{{.Name}}' "$id")'s configuration holds V's site CA key."
+  ! output_has_text "$v_key_line" docker logs "$id" || fail "$(docker inspect --format '{{.Name}}' "$id") logged V's site CA key."
+done
+! hrun grep -qE 'acme|cert_issuer' "${etc_root}/${v}/managed-proxy/Caddyfile" || fail "V's published configuration names an ACME issuer."
+pass "before publish nothing answers on V's ports 80 and 443; the site CA's key is in its own file alone, never in a container, configuration or log, and no issuer is configured"
+
+# site-ca export: the public certificate alone, and its fingerprint on this terminal.
+installer v-export 0 site-ca export --answers "${stage}/answers/v.env" --out "${stage}/v-site-ca.crt"
+expect_output "site-ca export" "the public certificate alone, never its key."
+expect_output "site-ca export" "  ${v_fingerprint}"
+[[ "$(hrun stat -c '%a' "${stage}/v-site-ca.crt")" == 644 ]] || fail "the exported site CA is not readable."
+! hrun grep -q 'PRIVATE KEY' "${stage}/v-site-ca.crt" || fail "the export holds a key."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${stage}/v-site-ca.crt")" == 1 ]] || fail "the export holds other than one certificate."
+[[ "$(hrun openssl x509 -noout -fingerprint -sha256 -in "${stage}/v-site-ca.crt" | sed 's/^[^=]*=//')" == "$v_fingerprint" ]] ||
+  fail "the export is not V's site CA."
+pass "site-ca export writes V's site CA's public certificate alone, readable, and says its fingerprint here"
+
+# Publish, verified against the exported site CA alone; no public root trusts it.
+v_password="$(openssl rand -hex 24)"
+installer_with_password v-publish 0 "$v_password" install --answers "${stage}/answers/v.env"
+expect_output "V published" "The site certificate, from the site CA, checked by name, chain, issuer and date:"
+expect_output "V published" "Through the listener, ${v_ip}:443:"
+expect_output "V published" "Local readiness: verified through the listener, by the installation's host names."
+expect_output "V published" "The sites are open on ${v_ip}, ports 80 and 443."
+v_served() { # v_served <host name>: `<status> <HTTP version>` of the API's readiness, verified against the export
+  hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
+    --cacert "${stage}/v-site-ca.crt" --resolve "${1}:443:${v_ip}" "https://${1}/api/v1/health/ready" || true
+}
+[[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") through the listener."
+for name in $v_hosts; do
+  redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${v_ip}/" || true)"
+  [[ "$redirect" == "308 https://${name}/" ]] || fail "port 80 answered ${name} with ${redirect}, not a redirect to HTTPS."
+  if hrun curl -s --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${v_ip}" "https://${name}/"; then
+    fail "${name}'s certificate verified with the public roots alone."
+  fi
+done
+pass "publish opens V's sites with the site certificate, verified against the exported site CA alone over HTTP/2, port 80 redirecting"
+
+# A re-run changes nothing; another mode is refused.
+v_before="$(instance_state "$v")"
+installer v-again 0 install --answers "${stage}/answers/v.env"
+expect_verified_again "V again" "doctor"
+diff <(printf '%s\n' "$v_before") <(printf '%s\n' "$(instance_state "$v")") >&2 || fail "V's re-run changed something."
+installer v-dns 1 install --answers "${stage}/answers/v-dns.env"
+expect_output "another mode" "CERTIFICATES differs from what instance ${v} was installed with (private-ca)"
+pass "a re-run of V verifies every step again and changes nothing; a run naming another mode is refused"
+
+# Renewal: a TEST-ONLY site certificate in its last third, planted from V's own site CA, is renewed by the
+# daily task from the site CA, the routing service restarted, and the new one served and verified.
+host plant-leaf "$v_site_ca" "$v_site" site 0 -300 90 $v_hosts
+v_serial() {
+  hrun sh -c 'openssl s_client -connect "$1:443" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -serial 2>/dev/null' \
+    serial "$v_ip" "$1"
+}
+v_old_serial="$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")"
+installer v-renew 0 maintenance certificates --answers "${stage}/answers/v.env"
+expect_output "V's renewal" "site: less than a third of its lifetime is left; renewing it from the site CA."
+expect_output "V's renewal" "site: renewed; routing restarted and serves it, verified by name and chain."
+v_new_serial="$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")"
+[[ "$v_new_serial" != "$v_old_serial" ]] || fail "V's site certificate was not renewed."
+[[ "$(v_serial "${v}.installer.test")" == "$v_new_serial" ]] || fail "V's listener does not serve the renewed site certificate."
+[[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") after the renewal."
+hrun openssl verify -CAfile "${stage}/v-site-ca.crt" "${v_site}/site.crt" >/dev/null || fail "V's renewed certificate is not from its site CA."
+pass "V's site certificate, in its last third, is renewed from the site CA, the routing service restarted, and the new one served and verified"
 
 fi # remote
 if runs_part lifecycle; then
