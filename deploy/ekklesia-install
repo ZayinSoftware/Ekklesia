@@ -6003,15 +6003,21 @@ dns_provider_module() {
 # dns_build_tree: the build directory's tree in the commit installed: what the image is built from,
 # and so its name. Nothing, and a failure, when the commit holds no such directory. (In <rev>:<path>
 # everything after the colon is the path, so a ^{tree} there would name another path: the object's type
-# is asked for instead.)
+# is asked for instead.) A command that installs nothing, and so has no commit (status, maintenance),
+# judges the build recorded, whatever the checkout it runs from holds.
 dns_build_tree_cached=""
 dns_build_tree() {
   local object
   if [[ -z "$dns_build_tree_cached" ]]; then
-    object="$(without_lock git -c safe.directory="$checkout" -C "$checkout" rev-parse --verify --quiet \
-      "${source_revision}:${DNS_BUILD_DIRECTORY}" 2>/dev/null)" || return 1
-    [[ "$(without_lock git -c safe.directory="$checkout" -C "$checkout" cat-file -t "$object" 2>/dev/null)" == tree ]] ||
-      return 1
+    if [[ -z "${source_revision:-}" ]]; then
+      object="$(marker_get "$(dns_image_record)" tree 2>/dev/null)" || return 1
+      [[ "$object" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 1
+    else
+      object="$(without_lock git -c safe.directory="$checkout" -C "$checkout" rev-parse --verify --quiet \
+        "${source_revision}:${DNS_BUILD_DIRECTORY}" 2>/dev/null)" || return 1
+      [[ "$(without_lock git -c safe.directory="$checkout" -C "$checkout" cat-file -t "$object" 2>/dev/null)" == tree ]] ||
+        return 1
+    fi
     dns_build_tree_cached="$object"
   fi
   printf '%s' "$dns_build_tree_cached"
@@ -6122,6 +6128,18 @@ replace_dns_token() {
 # new_dns_generation: a random value, unrelated to the token, that the routing service's container
 # carries as a label: a new one recreates it, so it reads the token it was given.
 new_dns_generation() { openssl rand -hex 16 | write_file "$(dns_generation_file)" 600 root:root; }
+
+# dns_token_running: the running routing service was made with the stored token's generation, so it
+# reads the token stored. The compose step's inputs leave the generation out (inputs_managed), so the
+# services step's do too: this is what makes that step start the service again, and Compose then
+# makes it anew for its new label, after store_dns_token stored another token.
+dns_token_running() {
+  local id generation
+  generation="$(dns_generation)"
+  id="$(service_container routing)"
+  [[ -n "$generation" && -n "$id" ]] &&
+    [[ "$(docker inspect --format '{{index .Config.Labels "org.ekklesia.install.dns-token"}}' "$id" 2>/dev/null)" == "$generation" ]]
+}
 
 # --- The build (ADR 0112 §1) ---
 
@@ -10350,6 +10368,7 @@ act_services() {
 verify_services() {
   healthy api audit postgres object-storage &&
     { [[ "${answers[PROXY]}" != other && "${answers[PROXY]}" != caddy ]] || healthy routing; } &&
+    { ! managed_dns || dns_token_running; } &&
     { ! remote_enabled || healthy routing-remote; } &&
     { [[ "${answers[PROXY]}" != tunnel ]] || verify_tunnel_services; }
 }

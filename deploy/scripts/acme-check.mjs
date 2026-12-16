@@ -46,6 +46,7 @@ const ENDPOINT_KEYS = new Set([
   "directory-roots",
   "public-roots",
   "renew-interval",
+  "dns-resolvers",
 ]);
 
 /**
