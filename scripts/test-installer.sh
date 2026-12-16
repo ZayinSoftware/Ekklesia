@@ -67,7 +67,13 @@
 #     interrupted; this host refused at the handshake through the published port; held connections
 #     ended within 3 s of closed, a hung guard and a killed enforcer (measured and printed); a re-run
 #     changing nothing; restarts; revocation; V1's Docker version and networking changes; and a renewal
-#     of the routing service's certificate served by the listener too before it counts as done.
+#     of the routing service's certificate served by the listener too before it counts as done;
+#   - the managed proxy (PROXY=caddy, ADR 0112), against Pebble and its DNS stand-in on this runner, never
+#     Let's Encrypt or a real domain, from a test source whose ACME endpoint names them: LISTEN_ADDRESS'
+#     refusals, a port already held among them; before publish only challenges on port 80 and nothing on
+#     443, a failed attempt named in plain words; publish waiting for the certificates and checking them
+#     from storage and through the listener; a re-run changing nothing; renewal without a restart; and
+#     an expired certificate kept in service as it is.
 
 set -Eeuo pipefail
 
@@ -87,7 +93,8 @@ source "$repository_root/scripts/lib/listing.sh"
 #   tunnel     an existing Cloudflare Tunnel (T and U, and H, made again here when the builder part
 #              does not run);
 #   managed    a tunnel the installer makes (N), against a fake of Cloudflare's API;
-#   remote     a proxy on another machine (H, made again here when the builder part does not run);
+#   remote     a proxy on another machine (H, made again here when the builder part does not run),
+#              and the managed proxy (P);
 #   releases   a disposable GitHub, release composition (R), first modules and first use (M), and
 #              networking (X, Y and M through their proxies).
 # EKKLESIA_INSTALLER_PART names one; unset, or `all`, runs every part in one run, in the order below.
@@ -136,7 +143,9 @@ t="${base}-t"
 u="${base}-u"
 # PROXY=tunnel with a tunnel the installer makes (ADR 0109), against a fake of Cloudflare's API.
 n="${base}-n"
-instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$r" "$t" "$u" "$x" "$y")
+# PROXY=caddy's one, the managed proxy with certificates from a test ACME server (ADR 0112).
+p="${base}-p"
+instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$r" "$t" "$u" "$x" "$y")
 # The builders the installer creates (named, so a CI sweep finds them by this run's prefix): the shared
 # one, one too small to build with, and one a test plants without the installer's mark.
 builder="${project}-b"
@@ -431,7 +440,14 @@ network_refusal() {
   expect_output "$name" "$text"
   hrun test ! -e "${etc_root}/${d}" || fail "the refused ${name} install made a directory."
 }
-network_refusal caddy "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer" PROXY=caddy
+network_refusal caddy-certificates "CERTIFICATES is required" PROXY=caddy PRIVATE=no \
+  "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
+network_refusal caddy-private "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses" \
+  PROXY=caddy CERTIFICATES=http-01
+network_refusal caddy-dns "CERTIFICATES=dns-01 comes with a later part of the installer (ADR 0112, slice S3b-3)" \
+  PROXY=caddy CERTIFICATES=dns-01
+network_refusal caddy-elsewhere "CERTIFICATES is only for PROXY=caddy" PROXY=existing CERTIFICATES=http-01
+network_refusal caddy-address-elsewhere "LISTEN_ADDRESS is only for PROXY=caddy" PROXY=existing LISTEN_ADDRESS=192.0.2.10
 network_refusal tunnel-kind "TUNNEL is required" PROXY=tunnel PRIVATE=no
 network_refusal tunnel-managed "CLOUDFLARE_ACCOUNT_ID is required" PROXY=tunnel TUNNEL=managed PRIVATE=no
 network_refusal tunnel-private "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes" \
@@ -451,7 +467,7 @@ network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this inst
   PROXY=existing PRIVATE=no "PUBLIC_HOSTNAMES=${d}.installer.test"
 network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
-pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed without its Cloudflare account, private, unnamed, for another path or without its token file"
+pass "networking answers are refused before anything is made: the managed proxy without its CERTIFICATES, with HTTP-01 in private mode, with DNS-01 (a later part), or its answers for another path; a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed without its Cloudflare account, private, unnamed, for another path or without its token file"
 installer upgrade 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
 expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]"
 installer rollback 1 rollback --answers "${stage}/answers/d.env"
@@ -2696,6 +2712,250 @@ for _ in $(seq 1 20); do remote_listening && break; sleep 0.5; done
 host_refused || fail "this host was not refused at the handshake after the rotation."
 docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
 pass "paired again from a new request, edge2 connects with its new certificate, verifying the new installation CA; its old certificate is refused"
+
+fi # remote
+if runs_part remote; then
+
+# --- Networking: the managed proxy (PROXY=caddy, CERTIFICATES=http-01; ADR 0112, slice S3b-2) ------
+
+step "The managed proxy (ADR 0112): certificates from a test ACME server, only challenges before publish, the sites on LISTEN_ADDRESS once published"
+# In the remote part, which had minutes to spare. Nothing here reaches Let's Encrypt, a DNS provider or
+# a real domain. Pebble, Let's Encrypt's test ACME server, and its DNS stand-in pebble-challtestsrv,
+# both pinned by digest, run on this runner alone: the stand-in answers the test's own host names
+# (*.installer.test) with this host's address, and Pebble validates HTTP-01 there. The installation
+# reaches Pebble only because P is installed from the suite's test source: a clone of the commit under
+# test with one more commit, which replaces the ACME endpoint (deploy/acme-endpoint.conf) with one
+# naming Pebble, its TEST-ONLY roots, and a short renewal check (ADR 0112 §9, as ADR 0109 §10). The
+# image never reads either file (.dockerignore), so P builds from the commit's cached layers. Pebble's
+# certificates live ${pebble_validity} seconds, so renewal and expiry are seen within the test.
+pebble_image="ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef"
+challtestsrv_image="ghcr.io/letsencrypt/pebble-challtestsrv:2.10.3@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c"
+pebble_validity=150
+managed_caddy_image="$(sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]]*\)$/\1/p' deploy/compose.proxy.yaml)"
+[[ "$managed_caddy_image" == caddy:*@sha256:* ]] || fail "compose.proxy.yaml's pinned Caddy image was not found."
+# This host's own address towards other machines: LISTEN_ADDRESS. PRIVATE=no allows a private one, as
+# for a host behind its router's port forwarding.
+managed_ip="$(hrun ip -o -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+[[ "$managed_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "this host's IPv4 address towards other machines was not found."
+p_hosts="${p}.installer.test storage.${p}.installer.test"
+p_routing="ekklesia-${p}-routing-1"
+acme_files="${stage}/acme"
+managed_src="${stage}/managed-src"
+
+# Pebble's own HTTPS listener: a TEST-ONLY CA and a certificate for this host's address, which is how
+# the routing service reaches Pebble's directory (published on this host's address alone).
+hrun install -d -m 755 "$acme_files"
+hrun sh -c 'cd "$1" && umask 022 &&
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout directory-ca.key -out directory-ca.crt \
+    -days 2 -subj "/CN=TEST-ONLY ACME directory CA" -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign" 2>/dev/null &&
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout pebble.key -out pebble.csr \
+    -subj "/CN=TEST-ONLY Pebble" 2>/dev/null &&
+  printf "subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n" "$2" >pebble.ext &&
+  openssl x509 -req -in pebble.csr -CA directory-ca.crt -CAkey directory-ca.key -out pebble.crt -days 2 \
+    -extfile pebble.ext 2>/dev/null && chmod 644 pebble.key' acme "$acme_files" "$managed_ip" ||
+  fail "Pebble's TEST-ONLY certificate could not be made."
+printf '{"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000",
+  "certificate": "/acme/pebble.crt", "privateKey": "/acme/pebble.key", "httpPort": 80, "tlsPort": 443,
+  "ocspResponderURL": "", "externalAccountBindingRequired": false, "retryAfter": {"authz": 1, "order": 1},
+  "profiles": {"default": {"description": "TEST-ONLY, short-lived", "validityPeriod": %s}}}}\n' "$pebble_validity" |
+  hrun sh -c 'umask 022; cat >"$1"' put "${acme_files}/pebble.json"
+acme_network="${project}-acme"
+docker network create "${label[@]}" "$acme_network" >/dev/null || fail "the ACME test network could not be made."
+docker run -d --name "${project}-challtestsrv" "${label[@]}" --network "$acme_network" "$challtestsrv_image" \
+  -defaultIPv4 "$managed_ip" -defaultIPv6 "" -dnsserver :8053 -http01 "" -https01 "" -tlsalpn01 "" -doh "" \
+  -management :8055 >/dev/null || fail "pebble-challtestsrv could not be started."
+dns_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${acme_network}\").IPAddress}}" "${project}-challtestsrv")"
+docker run -d --name "${project}-pebble" "${label[@]}" --network "$acme_network" \
+  -p "${managed_ip}:14000:14000" -p "${managed_ip}:15000:15000" \
+  -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 -v "${acme_files}:/acme:ro" "$pebble_image" \
+  -config /acme/pebble.json -dnsserver "${dns_ip}:8053" >/dev/null || fail "Pebble could not be started."
+for _ in $(seq 1 60); do
+  hrun curl -sf --noproxy '*' --cacert "${acme_files}/directory-ca.crt" -o "${acme_files}/public-root.pem" \
+    "https://${managed_ip}:15000/roots/0" && break
+  sleep 1
+done
+hrun grep -q 'BEGIN CERTIFICATE' "${acme_files}/public-root.pem" || fail "Pebble's TEST-ONLY issuing root could not be read."
+# challtestsrv_a <host> [address]: what the stand-in answers for a host name; without an address, its default.
+challtestsrv_a() {
+  if (($# > 1)); then
+    hrun curl -sf --noproxy '*' -X POST -d "{\"host\":\"$1.\",\"addresses\":[\"$2\"]}" "http://${dns_ip}:8055/add-a" >/dev/null
+  else
+    hrun curl -sf --noproxy '*' -X POST -d "{\"host\":\"$1.\"}" "http://${dns_ip}:8055/clear-a" >/dev/null
+  fi
+}
+
+# The test source: the commit under test, and one more commit replacing the endpoint.
+hrun cp -a "${stage}/src" "$managed_src"
+hrun install -d -m 755 "${managed_src}/deploy/acme-endpoint.test"
+hrun cp "${acme_files}/directory-ca.crt" "${managed_src}/deploy/acme-endpoint.test/directory-roots.pem"
+hrun cp "${acme_files}/public-root.pem" "${managed_src}/deploy/acme-endpoint.test/public-roots.pem"
+printf '%s\n' "# TEST-ONLY: the installer suite's test source (scripts/test-installer.sh), never a release's." \
+  "directory=https://${managed_ip}:14000/dir" "issuer=CN=Pebble Intermediate CA*" \
+  "directory-roots=deploy/acme-endpoint.test/directory-roots.pem" \
+  "public-roots=deploy/acme-endpoint.test/public-roots.pem" "renew-interval=10s" |
+  hrun sh -c 'umask 022; cat >"$1"' put "${managed_src}/deploy/acme-endpoint.conf"
+hrun git -c safe.directory="$managed_src" -C "$managed_src" add -A
+hrun git -c safe.directory="$managed_src" -C "$managed_src" -c user.name=test -c user.email=test@installer.test \
+  commit --quiet -m "TEST-ONLY: the ACME endpoint names Pebble"
+managed_revision="$(hrun git -c safe.directory="$managed_src" -C "$managed_src" rev-parse HEAD)"
+harness_checkout="$managed_src"
+
+p_answers() { # p_answers [extra lines]
+  answers_for "$p" "PROXY=caddy"$'\n'"CERTIFICATES=http-01"$'\n'"LISTEN_ADDRESS=${managed_ip}"$'\n'"PRIVATE=no"$'\n'"PUBLIC_HOSTNAMES=${p_hosts}"$'\n'"${1:-}"
+}
+p_answers | put "${stage}/answers/p.env"
+
+# Refused before anything is made: an address not this host's, the wildcard, and an address whose port
+# 80 something on this host already holds.
+for refusal in "192.0.2.99|LISTEN_ADDRESS, 192.0.2.99, is not one of this host's addresses" \
+  "0.0.0.0|never 0.0.0.0"; do
+  p_answers | sed "s/^LISTEN_ADDRESS=.*/LISTEN_ADDRESS=${refusal%%|*}/" | put "${stage}/answers/p-refused.env"
+  installer p-refused 1 install --answers "${stage}/answers/p-refused.env"
+  expect_output "LISTEN_ADDRESS=${refusal%%|*}" "${refusal#*|}"
+done
+docker run -d --name "${project}-taken" "${label[@]}" --network host --entrypoint caddy "$managed_caddy_image" \
+  respond --listen "${managed_ip}:80" taken >/dev/null || fail "the stand-in on port 80 could not be started."
+for _ in $(seq 1 40); do hrun ss -Hltn | grep -qF " ${managed_ip}:80 " && break; sleep 0.5; done
+installer p-taken 1 install --answers "${stage}/answers/p.env"
+expect_output "a taken port 80" "something on this host already listens on ${managed_ip}:80"
+docker rm --force "${project}-taken" >/dev/null
+hrun test ! -e "${etc_root}/${p}" || fail "a refused PROXY=caddy install made a directory."
+pass "LISTEN_ADDRESS naming another host's address or 0.0.0.0, or one whose port 80 is already held on this host, is refused before anything is made"
+
+# P, its owner pending. Its storage host name points at an address where nothing answers on port 80,
+# so that name's first attempt fails, as a misdirected DNS record would make it.
+challtestsrv_a "storage.${p}.installer.test" "$dns_ip"
+installer p-install 3 install --answers "${stage}/answers/p.env"
+expect_output "P" "ingress: the managed proxy, published on ${managed_ip} ports 80 and 443 alone, answering only certificate challenges until publish"
+expect_output "P" "publish: not yet: nothing is published before the initial owner exists"
+expect_output "P" "Closed until the initial owner exists: port 80 answers only certificate challenges, and nothing answers on 443."
+expect_output "P" "Client addresses: client addresses unverified: audit attribution reduced."
+p_image="$(image_of "$p")"
+[[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$p_image")" == "$managed_revision" ]] ||
+  fail "P's image was not built from the test source."
+# The storage name's failure, in plain words, once the routing service has tried (at once, as it starts).
+for _ in $(seq 1 30); do
+  installer p-status 0 status --answers "${stage}/answers/p.env"
+  grep -qF "storage.${p}.installer.test: its last attempt failed: the CA could not connect to this host on port 80 for it" <<<"$output" &&
+    grep -qF "${p}.installer.test: valid until" <<<"$output" && break
+  sleep 2
+done
+expect_output "P's status" "Managed proxy: on ${managed_ip}, TCP ports 80 and 443: closed until publish (certificate challenges only)"
+expect_output "P's status" "${p}.installer.test: valid until"
+expect_output "P's status" "storage.${p}.installer.test: its last attempt failed: the CA could not connect to this host on port 80 for it"
+expect_output "P's status" "client addresses unverified: audit attribution reduced"
+grep -qF "${dns_ip}" <<<"$output" && fail "P's status repeats the address from the CA's answer."
+pass "P, its owner pending, exits 3; its first certificate is obtained before publish, and its storage name's failed attempt is named in plain words"
+
+# Before publish: port 80 answers nothing but challenges, nothing answers on 443, and the routing
+# service alone publishes, exactly TCP 80 and 443 on LISTEN_ADDRESS.
+for path in / /api/v1/health/ready /.well-known/acme-challenge/unknown; do
+  code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${p}.installer.test" "http://${managed_ip}${path}" || true)"
+  [[ "$code" == 000 ]] || fail "before publish, port 80 answered ${path} with ${code}."
+done
+for name in $p_hosts; do
+  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${managed_ip}" "https://${name}/"; then
+    fail "before publish, something answered HTTPS for ${name} on 443."
+  fi
+done
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$p_routing")" == \
+  "{\"443/tcp\":[{\"HostIp\":\"${managed_ip}\",\"HostPort\":\"443\"}],\"80/tcp\":[{\"HostIp\":\"${managed_ip}\",\"HostPort\":\"80\"}]}" ]] ||
+  fail "P's routing service publishes $(docker inspect --format '{{json .HostConfig.PortBindings}}' "$p_routing")."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${p}"); do
+  [[ "$(docker inspect --format '{{.Name}}' "$id")" == "/${p_routing}" ||
+    "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$id")" == '{}' ]] ||
+    fail "$(docker inspect --format '{{.Name}}' "$id") publishes a port."
+done
+# Docker names an added capability with or without its CAP_ prefix, by version (as the tunnel's guard).
+p_facts="$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.SecurityOpt}}' "$p_routing")"
+[[ "$p_facts" =~ ^true\ \[ALL\]\ \[(CAP_)?NET_BIND_SERVICE\]\ \[no-new-privileges:true\]$ ]] ||
+  fail "P's routing service is not read-only, with only its binary's capability: ${p_facts}."
+[[ "$(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Destination}} {{end}}{{end}}' "$p_routing")" == "/data " ]] ||
+  fail "P's routing service writes somewhere other than its ACME volume: $(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Destination}} {{end}}{{end}}' "$p_routing")."
+hrun test ! -e "${etc_root}/${p}/managed-proxy/published" || fail "P was published before its owner existed."
+pass "before publish, port 80 answers only challenges, nothing answers on 443, and only the routing service publishes: TCP 80 and 443 on ${managed_ip}, read-only, writing only its ACME volume"
+
+# Publish, once the storage name is directed here again. The suite restarts the routing service, so it
+# tries again now rather than at its next back-off: the installer itself never does.
+challtestsrv_a "storage.${p}.installer.test"
+docker restart --time 10 "$p_routing" >/dev/null
+p_password="$(openssl rand -hex 24)"
+installer_with_password p-publish 0 "$p_password" install --answers "${stage}/answers/p.env"
+expect_output "P published" "publish: opening the managed proxy's sites, once its certificates are checked"
+expect_output "P published" "The certificates as the routing service stored them, checked by name, chain, issuer and date:"
+expect_output "P published" "Through the listener, ${managed_ip}:443:"
+expect_output "P published" "Local readiness: verified through the listener, by the installation's host names."
+expect_output "P published" "The sites are open on ${managed_ip}, ports 80 and 443."
+expect_output "P published" "Not verified externally: from this host, by the installation's host names."
+[[ "$(hrun stat -c '%u %a' "${etc_root}/${p}/managed-proxy/published")" == "0 644" ]] || fail "P's published marker is not root's, mode 644."
+for name in $p_hosts; do
+  redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${managed_ip}/" || true)"
+  [[ "$redirect" == "308 https://${name}/" ]] || fail "port 80 answered ${name} with ${redirect}, not a redirect to HTTPS."
+done
+served="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
+  --cacert "${managed_src}/deploy/acme-endpoint.test/public-roots.pem" --resolve "${p}.installer.test:443:${managed_ip}" \
+  "https://${p}.installer.test/api/v1/health/ready" || true)"
+[[ "$served" == "200 2" ]] || fail "the API's readiness through the listener answered ${served}, not 200 over HTTP/2."
+pass "publish waits for both certificates, checks them from storage and again through the listener, then serves the sites over HTTP/2 with Pebble's chain verified, port 80 redirecting"
+
+# A re-run changes nothing, and restarts nothing.
+p_before="$(instance_state "$p")"
+installer p-again 0 install --answers "${stage}/answers/p.env"
+expect_verified_again "P again" "doctor"
+p_after="$(instance_state "$p")"
+diff <(printf '%s\n' "$p_before") <(printf '%s\n' "$p_after") >&2 || fail "P's re-run changed something."
+pass "a re-run of P verifies every step again, the published sites included, and changes nothing"
+
+# Renewal, with no restart: the routing service replaces each certificate before it expires, and serves
+# the new one as it is.
+p_serial() {
+  hrun sh -c 'openssl s_client -connect "$1:443" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -serial 2>/dev/null' \
+    serial "$managed_ip" "$1"
+}
+p_started="$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$p_routing")"
+first_serial="$(p_serial "${p}.installer.test")"
+[[ "$first_serial" == serial=* ]] || fail "P's listener presented no certificate."
+renewed=""
+for _ in $(seq 1 $((pebble_validity / 2 + 30))); do
+  renewed="$(p_serial "${p}.installer.test")"
+  [[ "$renewed" == serial=* && "$renewed" != "$first_serial" ]] && break
+  sleep 2
+done
+[[ "$renewed" != "$first_serial" ]] || fail "P's certificate was not renewed within its ${pebble_validity}-second lifetime."
+[[ "$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$p_routing")" == "$p_started" ]] ||
+  fail "P's routing service restarted to renew."
+docker run --rm --network none "${label[@]}" -v "ekklesia-${p}_acme-data:/data:ro" --entrypoint grep "$postgres_image" \
+  -q '"msg":"certificate renewed successfully"' /data/ekklesia/certificate-events.log ||
+  fail "P's routing service recorded no renewal."
+pass "the routing service renews P's certificates before they expire, and serves the new ones without a restart"
+
+# Expiry never weakens TLS (§6): with the CA gone, a certificate expires and stays in service as it
+# is; the sites are never served over plain HTTP, or with another certificate, instead.
+docker stop --time 5 "${project}-pebble" >/dev/null
+expired=""
+for _ in $(seq 1 $((pebble_validity + 30))); do
+  if hrun sh -c 'openssl s_client -connect "$1:443" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -checkend 0 >/dev/null 2>&1' \
+    check "$managed_ip" "${p}.installer.test"; then
+    sleep 2
+  else
+    expired=1
+    break
+  fi
+done
+[[ -n "$expired" ]] || fail "P's certificate did not expire with the CA gone."
+[[ "$(p_serial "${p}.installer.test")" == serial=* ]] || fail "P's listener stopped presenting its expired certificate."
+code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 \
+  --cacert "${managed_src}/deploy/acme-endpoint.test/public-roots.pem" --resolve "${p}.installer.test:443:${managed_ip}" \
+  "https://${p}.installer.test/" || true)"
+[[ "$code" == 000 ]] || fail "a client verifying P's expired certificate was answered (${code})."
+redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${p}.installer.test" "http://${managed_ip}/" || true)"
+[[ "$redirect" == "308 https://${p}.installer.test/" ]] || fail "with its certificate expired, port 80 answered ${redirect}, not a redirect."
+installer p-expired-status 0 status --answers "${stage}/answers/p.env"
+expect_output "P expired" "${p}.installer.test: EXPIRED on"
+expect_output "P expired" "${p}.installer.test: its last attempt failed: the CA could not be reached from this host."
+pass "with the CA gone, P's certificate expires and stays in service as it is, port 80 still redirects, and status says EXPIRED and why"
+harness_checkout="${stage}/src"
 
 fi # remote
 if runs_part lifecycle; then
