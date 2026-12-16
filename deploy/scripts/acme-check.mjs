@@ -124,11 +124,18 @@ export function datesState(notBefore, notAfter, now) {
   return "valid";
 }
 
-/** Whether a certificate's names are exactly the expected host names, each once, nothing else. */
+/** Whether a certificate's names are exactly the expected host names, each once, nothing else: the
+ * complete set, compared both ways, and no name repeated (a repeat must not stand in for one missing). */
 export function namesAre(leaf, hosts) {
   const names = (leaf.subjectAltName ?? "").split(", ").filter((name) => name !== "");
+  const given = new Set(names);
   const wanted = new Set(hosts.map((host) => `DNS:${host}`));
-  return names.length === wanted.size && names.every((name) => wanted.has(name));
+  return (
+    given.size === names.length &&
+    given.size === wanted.size &&
+    [...wanted].every((name) => given.has(name)) &&
+    [...given].every((name) => wanted.has(name))
+  );
 }
 
 /**

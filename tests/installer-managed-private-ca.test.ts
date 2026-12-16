@@ -8,6 +8,7 @@ import { connect, createServer } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
+import { namesAre } from "../deploy/scripts/acme-check.mjs";
 
 /**
  * CERTIFICATES=private-ca, the managed proxy's own site CA (ADR 0112 §3a, §7, §8; slice S3b-4), with
@@ -566,6 +567,90 @@ describe("acme-check.mjs with the site CA", () => {
     ]);
     expect(keyed.code).toBe(2);
     expect(keyed.stdout).toBe("failed the site CA's certificate could not be read\n");
+  });
+
+  it("finds every host name in the site certificate exactly once: one named twice for another it lacks fails", async () => {
+    // As the names alone: the complete set, in any order, and nothing named twice, missing or extra.
+    const leaf = (names: string) => ({ subjectAltName: names }) as unknown as X509Certificate;
+    const [first = "", second = ""] = HOSTS;
+    expect(namesAre(leaf(`DNS:${first}, DNS:${second}`), HOSTS)).toBe(true);
+    expect(namesAre(leaf(`DNS:${second}, DNS:${first}`), HOSTS)).toBe(true);
+    expect(namesAre(leaf(`DNS:${first}`), [first])).toBe(true);
+    expect(namesAre(leaf(`DNS:${first}, DNS:${first}`), HOSTS)).toBe(false);
+    expect(namesAre(leaf(`DNS:${second}, DNS:${second}`), HOSTS)).toBe(false);
+    expect(namesAre(leaf(`DNS:${first}, DNS:${first}`), [first])).toBe(false);
+    expect(namesAre(leaf(`DNS:${first}`), HOSTS)).toBe(false);
+    expect(namesAre(leaf(`DNS:${first}, DNS:other.example.org`), HOSTS)).toBe(false);
+    expect(namesAre(leaf(`DNS:${first}, DNS:${second}, DNS:other.example.org`), HOSTS)).toBe(false);
+    expect(namesAre(leaf(""), HOSTS)).toBe(false);
+
+    // As the stored check judges it before publish: a certificate the site CA itself signed, within its
+    // constraints, naming the first host name twice and the second not at all, fails for both.
+    const result = await withInstaller([base(), stubs, made].join("\n"));
+    const authority = path.join(result.work, "etc", "main", "routing", "site-ca");
+    const work = await temporary();
+    const file = (name: string) => path.join(work, name);
+    await writeFile(
+      file("ext.cnf"),
+      `subjectAltName = DNS:${first}, DNS:${first}\nbasicConstraints = CA:FALSE\nextendedKeyUsage = serverAuth\n`,
+    );
+    await openssl(
+      "req",
+      "-new",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-nodes",
+      "-keyout",
+      file("twice.key"),
+      "-out",
+      file("twice.csr"),
+      "-subj",
+      `/CN=${first}`,
+    );
+    await openssl(
+      "x509",
+      "-req",
+      "-in",
+      file("twice.csr"),
+      "-CA",
+      path.join(authority, "ca.crt"),
+      "-CAkey",
+      path.join(authority, "ca.key"),
+      "-set_serial",
+      "7",
+      "-days",
+      "30",
+      "-extfile",
+      file("ext.cnf"),
+      "-out",
+      file("twice.crt"),
+    );
+    expect(new X509Certificate(await readFile(file("twice.crt"))).subjectAltName).toBe(
+      `DNS:${first}, DNS:${first}`,
+    );
+    const stored = await temporary();
+    for (const host of HOSTS) {
+      await writeFile(path.join(stored, `${host}.crt`), await readFile(file("twice.crt")));
+    }
+    const judged = await execFileAsync("node", [
+      checkScript,
+      "--site",
+      path.join(authority, "ca.crt"),
+      await endpoint(),
+      "stored",
+      stored,
+      ...HOSTS,
+    ]).then(
+      ({ stdout }) => ({ code: 0, stdout }),
+      (error: { code?: number; stdout?: string }) => ({
+        code: error.code ?? 1,
+        stdout: error.stdout ?? "",
+      }),
+    );
+    expect(judged.code).toBe(1);
+    expect(judged.stdout).toBe(`failed ${first} names\nfailed ${second} names\n`);
   });
 });
 
