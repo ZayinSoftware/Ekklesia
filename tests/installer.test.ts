@@ -305,6 +305,14 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
 });
 
 describe("the installer keeps what it must never make again", () => {
+  it("defines each of its functions once: a later definition would silently replace the earlier one", async () => {
+    const names = [...(await installer()).matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gmu)].map(
+      (match) => match[1],
+    );
+    expect(names.length).toBeGreaterThan(100);
+    expect(names.filter((name, index) => names.indexOf(name) !== index)).toEqual([]);
+  });
+
   it("never redirects its own error output away for good (`exec … 2>/dev/null`)", async () => {
     expect(await installerCode()).not.toMatch(/^\s*exec\s[^\n]*2>\/dev\/null/mu);
   });

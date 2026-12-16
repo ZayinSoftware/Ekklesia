@@ -114,6 +114,9 @@ const no = (reason: string): Verdict => ({ alreadyPassed: false, reason });
 /** A workflow command's message, escaped as GitHub reads it: a line break can never start a command. */
 export const commandMessage = (text: string) =>
   text.replace(/%/gu, "%25").replace(/\r/gu, "%0D").replace(/\n/gu, "%0A");
+/** A workflow command's property, such as a title: also no `:` or `,`, which would end it. */
+export const commandProperty = (text: string) =>
+  commandMessage(text).replace(/:/gu, "%3A").replace(/,/gu, "%2C");
 const workflowPath = (run: RunJson) => run.path.replace(/@.*$/u, "");
 /** A GitHub time as milliseconds, or NaN, which every comparison refuses. */
 const at = (time: string | null | undefined) => (typeof time === "string" ? Date.parse(time) : NaN);
@@ -312,7 +315,7 @@ export async function main(): Promise<void> {
     : reuse
       ? "Already passed on these files"
       : "Would reuse (report only), running every job";
-  console.log(`::notice title=${title}::${commandMessage(verdict.reason)}`);
+  console.log(`::notice title=${commandProperty(title)}::${commandMessage(verdict.reason)}`);
   const output = variable("GITHUB_OUTPUT");
   if (output !== undefined) {
     await appendFile(

@@ -349,7 +349,7 @@ before the first install, naming the same mirror. The installer itself is unchan
 workstation, the builders pull from Docker Hub. `tests/ci-docker-hub-mirror.test.ts` holds every Docker
 job to the step.
 
-**The merge queue may reuse a pull request run that passed on the same files** (ADR 0120). Every CI
+**The merge queue reuses a pull request run that passed on the same files** (ADR 0120). Every CI
 run starts with `queue-reuse`. In a merge queue run it runs `scripts/ci-already-passed.ts`, which
 decides from GitHub's own records alone whether the newest pull request run of `ci.yml` on the pull
 request's head tested exactly the queue commit's files: the head contains the queue's base, no other
@@ -358,12 +358,12 @@ since, the run started after GitHub's first record of the head arriving, and eve
 passed, every required check among them. Nothing a run says about
 itself counts. A release's pull request evidence (ADR 0071, #207) reads the same records through the
 same function, `pullRequestRunIntoMain` in `scripts/release-github.ts`. Its `QUEUE_REUSE` setting is
-`report` for now: every job runs in full, and the job's notice says which run it would have reused,
-or why it would run everything. With `reuse`, every other job would run one step that names that run
-and report success under its own name; switching is a reviewed change carrying the comparison of the
-noted verdicts with real queue runs (ADR 0120 §5). A pull request's run and `main`'s push run always
-run everything. `tests/ci-already-passed.test.ts` holds the workflow to that wiring (every step
-guarded, no job skipped, `installer` still `always()`, `report` pinned) and proves the decision
+`reuse`: when the files match, every other job runs one step that names that run and reports success
+under its own name. It was `report` first, running every job and noting what it would have reused,
+until 28 live queue verdicts had been compared with real queue runs (ADR 0120 §5); setting it back to
+`report` turns reuse off, in a reviewed change like any other. A pull request's run and `main`'s push
+run always run everything. `tests/ci-already-passed.test.ts` holds the workflow to that wiring (every
+step guarded, no job skipped, `installer` still `always()`, the setting pinned) and proves the decision
 against a stubbed GitHub, every way it must decline included. To see what a queue run decided, open
 its `queue-reuse` job.
 
@@ -2070,17 +2070,18 @@ These need Docker and build images locally; nothing is pushed or published.
     It leaves nothing behind but the lock file after interruptions at four points, and refuses once
     an owner exists.
 
-  CI runs the suite in five parts at once, one `installer-part` job each, on its own runner:
+  CI runs the suite in six parts at once, one `installer-part` job each, on its own runner:
   `lifecycle` (the refusals, instance A killed at every step, B beside it, credentials and limits,
   discard, and the damaged installation), `builder` (the image builder, and a proxy on this host
-  with its certificates), `tunnel` (an existing Cloudflare Tunnel), `remote` (a proxy on another
-  machine), and `releases` (release composition, first modules, first use, and networking). Each
-  part makes every instance it uses.
+  with its certificates), `tunnel` (an existing Cloudflare Tunnel), `managed` (a tunnel the
+  installer makes, through a TEST-ONLY fake of Cloudflare's API that the part starts, never
+  Cloudflare), `remote` (a proxy on another machine), and `releases` (release composition, first
+  modules, first use, and networking). Each part makes every instance it uses.
   The required check is `installer`, which passes only when every part has, so branch
   protection names one check. `EKKLESIA_INSTALLER_PART=builder pnpm test:installer` runs one part;
   without it, every part runs in one go, as CI ran it before the split. Each part prints its
   duration and its number of installer runs, and the parts' runs add up to one full run's, but for
-  H's install, which `tunnel` and `remote` each make again when they run without `builder`. A sixth
+  H's install, which `tunnel` and `remote` each make again when they run without `builder`. A seventh
   leg, `upgrade`, runs `scripts/test-upgrade-host.sh` (below) instead of a part of the suite.
 
   It prints the services' memory peaks under their limits.
