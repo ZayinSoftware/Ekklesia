@@ -2703,6 +2703,18 @@ for token in q-token q-token-refused q-token-malformed q-token-readable; do
   q_answers "$token" | put "${stage}/answers/${token/token/answers}.env"
 done
 q_answers q-token "$managed_ip" | put "${stage}/answers/q-answers-shared.env"
+# q_diagnose: before Q's certificates fail a check, what the suite could not see in its last lines: the
+# managed proxy's section of the last status, and the routing service's last warnings and errors, either
+# token masked.
+q_diagnose() {
+  local logs
+  echo "test-installer: Q's managed proxy, as its last status shows it:" >&2
+  sed -n '/^Managed proxy:/,/^$/p' <<<"$output" >&2
+  logs="$(docker logs --tail 300 "$q_routing" 2>&1 || true)"
+  echo "test-installer: the last warnings and errors of Q's routing service:" >&2
+  grep -E '"level":"(warn|error)"' <<<"$logs" | tail -n 15 | cut -c1-700 |
+    sed -e "s/${q_token}/<token>/g" -e "s/${q_refused_token}/<token>/g" >&2 || true
+}
 # q_token_absent <description>: no output of the last run holds either token.
 q_token_absent() {
   if grep -qF -e "$q_token" -e "$q_refused_token" <<<"$output"; then fail "$1 repeated a token."; fi
@@ -2737,6 +2749,7 @@ for _ in $(seq 1 45); do
   sleep 2
 done
 expect_output "Q's status" "Managed proxy: on ${q_ip}, TCP ports 80 and 443: closed until publish (DNS-01: nothing answers)"
+grep -qF " ${q}.installer.test: valid until" <<<"$output" || q_diagnose
 expect_output "Q's status" " ${q}.installer.test: valid until"
 expect_output "Q's status" "storage.${q}.installer.test: its last attempt failed: the CA did not find the challenge's TXT record: check that the token reaches the zone, and that _acme-challenge.<host name> is a CNAME to _acme-challenge.<host name>.${challenge_domain}."
 pass "Q, its owner pending, exits 3; its host name's certificate comes through the delegated challenge zone, and its storage name's missing CNAME is named in plain words"
