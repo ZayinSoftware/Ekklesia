@@ -18,6 +18,10 @@
 //   node acme-check.mjs <endpoint file> served <address> <port> <host name>...
 //       what the listener at <address>:<port> presents for that name (SNI), its chain verified by the
 //       handshake itself (§2, "checked again through the listener").
+//   node acme-check.mjs --site <CA file> <endpoint file> stored|served ...
+//       CERTIFICATES=private-ca (§3a; slice S3b-4): the site certificate, judged against the site CA
+//       alone. Its chain to that CA and no other root, its issuer that CA's subject, and its names
+//       exactly the host names given, all of them, since one site certificate serves every host name.
 //
 // One line per host name: `<state> <host name> <not before> <not after>`, the state valid, warning,
 // error or expired, or `failed <host name> <reason>`, the reason a fixed word (missing, unreadable,
@@ -120,14 +124,34 @@ export function datesState(notBefore, notAfter, now) {
   return "valid";
 }
 
+/** Whether a certificate's names are exactly the expected host names, each once, nothing else: the
+ * complete set, compared both ways, and no name repeated (a repeat must not stand in for one missing). */
+export function namesAre(leaf, hosts) {
+  const names = (leaf.subjectAltName ?? "").split(", ").filter((name) => name !== "");
+  const given = new Set(names);
+  const wanted = new Set(hosts.map((host) => `DNS:${host}`));
+  return (
+    given.size === names.length &&
+    given.size === wanted.size &&
+    [...wanted].every((name) => given.has(name)) &&
+    [...given].every((name) => wanted.has(name))
+  );
+}
+
 /**
  * Judges one certificate for one host name: names, issuer and dates; its chain is judged by the caller
- * (`chained`), offline from storage or by the handshake. Returns the line to print.
+ * (`chained`), offline from storage or by the handshake. Returns the line to print. With `site` (the
+ * site CA's certificate and every host name, private-ca), the names must be all of them, and the issuer
+ * that CA's subject.
  */
-export function judge(host, leaf, chained, issuer, now) {
-  const names = (leaf.subjectAltName ?? "").split(", ").filter((name) => name !== "");
-  if (names.length !== 1 || names[0] !== `DNS:${host}`) return `failed ${host} names`;
-  if (!issuerMatches(leaf.issuer, issuer)) return `failed ${host} issuer`;
+export function judge(host, leaf, chained, issuer, now, site) {
+  if (site === undefined) {
+    if (!namesAre(leaf, [host])) return `failed ${host} names`;
+    if (!issuerMatches(leaf.issuer, issuer)) return `failed ${host} issuer`;
+  } else {
+    if (!namesAre(leaf, site.hosts)) return `failed ${host} names`;
+    if (leaf.issuer !== site.authority.subject) return `failed ${host} issuer`;
+  }
   const notBefore = Date.parse(leaf.validFrom);
   const notAfter = Date.parse(leaf.validTo);
   const state = datesState(notBefore, notAfter, now);
@@ -139,7 +163,7 @@ export function judge(host, leaf, chained, issuer, now) {
   return `${state} ${host} ${iso(notBefore)} ${iso(notAfter)}`;
 }
 
-function stored(endpoint, roots, directory, host, now) {
+function stored(endpoint, roots, directory, host, now, site) {
   let pem;
   try {
     pem = readFileSync(path.join(directory, `${host}.crt`), "utf8");
@@ -156,10 +180,11 @@ function stored(endpoint, roots, directory, host, now) {
     chainsTo(leaf, intermediates, rootCertificatesRead, now),
     endpoint.issuer,
     now,
+    site,
   );
 }
 
-function served(endpoint, testRoots, address, port, host) {
+function served(endpoint, testRoots, address, port, host, site) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (line) => {
@@ -189,7 +214,7 @@ function served(endpoint, testRoots, address, port, host) {
       } catch {
         return finish(`failed ${host} unreadable`);
       }
-      finish(judge(host, leaf, socket.authorized, endpoint.issuer, Date.now()));
+      finish(judge(host, leaf, socket.authorized, endpoint.issuer, Date.now(), site));
     });
     socket.once("error", (error) =>
       finish(
@@ -200,7 +225,13 @@ function served(endpoint, testRoots, address, port, host) {
 }
 
 async function main(argv) {
-  const [endpointFile, mode, ...rest] = argv;
+  let siteFile;
+  let args = argv;
+  if (args[0] === "--site") {
+    siteFile = args[1];
+    args = args.slice(2);
+  }
+  const [endpointFile, mode, ...rest] = args;
   let endpoint = null;
   try {
     endpoint = parseEndpoint(readFileSync(endpointFile, "utf8"));
@@ -223,7 +254,25 @@ async function main(argv) {
       return 2;
     }
   }
-  const roots = testRoots === undefined ? [...rootCertificates] : [testRoots];
+  let roots = testRoots === undefined ? [...rootCertificates] : [testRoots];
+  // private-ca: the site CA is the one root, for storage and the handshake alike; never a public one.
+  let site;
+  if (siteFile !== undefined) {
+    let pem;
+    try {
+      pem = readFileSync(siteFile, "utf8");
+    } catch {
+      pem = "";
+    }
+    const read = certificates(pem);
+    if (read === null || read.length !== 1 || !read[0].ca) {
+      console.log("failed the site CA's certificate could not be read");
+      return 2;
+    }
+    roots = [pem];
+    testRoots = pem;
+    site = { authority: read[0], hosts: [] };
+  }
   let lines;
   if (
     mode === "stored" &&
@@ -232,7 +281,8 @@ async function main(argv) {
   ) {
     const [directory, ...hosts] = rest;
     const now = Date.now();
-    lines = hosts.map((host) => stored(endpoint, roots, directory, host, now));
+    if (site !== undefined) site.hosts = hosts;
+    lines = hosts.map((host) => stored(endpoint, roots, directory, host, now, site));
   } else if (
     mode === "served" &&
     rest.length >= 3 &&
@@ -241,12 +291,13 @@ async function main(argv) {
     rest.slice(2).every((name) => HOST_NAME.test(name))
   ) {
     const [address, port, ...hosts] = rest;
+    if (site !== undefined) site.hosts = hosts;
     lines = [];
     for (const host of hosts)
-      lines.push(await served(endpoint, testRoots, address, Number(port), host));
+      lines.push(await served(endpoint, testRoots, address, Number(port), host, site));
   } else {
     console.log(
-      "failed usage: acme-check.mjs <endpoint file> stored <directory> <host name>... | served <address> <port> <host name>...",
+      "failed usage: acme-check.mjs [--site <CA file>] <endpoint file> stored <directory> <host name>... | served <address> <port> <host name>...",
     );
     return 2;
   }
