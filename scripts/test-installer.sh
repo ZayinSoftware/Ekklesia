@@ -2972,7 +2972,10 @@ v_site="${etc_root}/${v}/routing/site"
 v_ip=10.254.0.22
 add_listen_address "$v_ip"
 v_answers() { # v_answers <PRIVATE> [<CERTIFICATES>]
-  answers_for "$v" "PROXY=caddy"$'\n'"CERTIFICATES=${2:-private-ca}"$'\n'"LISTEN_ADDRESS=${v_ip}"$'\n'"PRIVATE=$1"$'\n'
+  # A public path is authorized as an operator would, so that only CERTIFICATES can refuse it.
+  local public=""
+  [[ "$1" != no ]] || public="PUBLIC_HOSTNAMES=${v_hosts}"$'\n'
+  answers_for "$v" "PROXY=caddy"$'\n'"CERTIFICATES=${2:-private-ca}"$'\n'"LISTEN_ADDRESS=${v_ip}"$'\n'"PRIVATE=$1"$'\n'"${public}"
 }
 v_answers yes | put "${stage}/answers/v.env"
 v_answers no | put "${stage}/answers/v-public.env"
