@@ -1759,12 +1759,13 @@ done
 pass "the gate, the guard, the routing service and the connector each restarted: the path opens again through the gate"
 
 # Guard failure and an interrupted installer together (ADR 0109 §10): tunnel-remove killed at each point
-# of its local close, from before the fence is written to before the connector stops, with the guard
-# killed or hung before the run and after it. Every connection ends within the second bound of the
-# lease's last renewal, and within the first of the fence where one was written; a new one is refused.
-# Then the guard runs again, with no installer run: the path stays closed wherever the fence was
-# written, and opens again where the run was killed before it. Between cases the state is put back by
-# hand, as it was before the run: the fence removed, the clearance and the journal restored.
+# of its local close, from before the fence is written to after the connector stopped, before the run
+# reads the closed state back, with the guard killed or hung before the run and after it. Every
+# connection ends within the second bound of the lease's last renewal, and within the first of the
+# fence where one was written; a new one is refused. Then the guard runs again, with no installer run:
+# the path stays closed wherever the fence was written, and opens again where the run was killed before
+# it. Between cases the state is put back by hand, as it was before the run: the fence removed, the
+# clearance and the journal restored, and the connector started again where the run stopped it.
 hrun cp -p "${t_state}/clear" "${stage}/t-saved/matrix-clear"
 hrun cp -p "${etc_root}/${t}/tunnel/journal" "${stage}/t-saved/matrix-journal"
 # t_guard_fails <killed|hung>: the guard killed, which Docker does not undo, or stopped as a hang is.
@@ -1809,7 +1810,7 @@ t_stays_closed() {
   t_refuses && [[ "$(t_token_copy)" == absent ]] || fail "${1}: the path opened again once the guard ran, though the fence was written."
   hrun test -f "${t_state}/fence" || fail "${1}: the fence is gone."
 }
-for point in start fenced cleared closing; do
+for point in start fenced cleared closing stopped; do
   for guard in killed hung; do
     for order in before after; do
       name="the guard ${guard} ${order} tunnel-remove, killed at tunnel-close:${point}"
@@ -1822,8 +1823,13 @@ for point in start fenced cleared closing; do
         continue
       fi
       t_stays_closed "$name"
+      if [[ "$point" == stopped ]]; then
+        [[ "$(docker inspect --format '{{.State.Running}}' "$(t_container tunnel)")" == false ]] ||
+          fail "${name}: T's connector runs again, with no installer run."
+      fi
       hrun sh -c 'cp -p "$2/matrix-journal" "$1/journal" && cp -p "$2/matrix-clear" "$1/state/clear" && rm -f "$1/state/fence"' \
         put-back "${etc_root}/${t}/tunnel" "${stage}/t-saved"
+      [[ "$point" != stopped ]] || docker start "$(t_container tunnel)" >/dev/null || fail "${name}: T's connector could not be started again."
       t_wait_open "${name}, put back"
     done
   done
