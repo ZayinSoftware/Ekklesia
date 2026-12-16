@@ -1581,15 +1581,17 @@ t_download="$(S3_ACCESS_KEY="$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/$
   --entrypoint node "$t_image" /check/tunnel-streams.mjs prepare)" ||
   fail "the download's object could not be put in T's object storage (${t_download})."
 [[ "$t_download" == /* ]] || fail "the download's object has no signed path."
-# t_measure <name> <bound in ms> <closed|guard|reopens|restarts> <close command...>: two keep-alive
-# sessions and a download read slowly, held through T's gate from where the connector stands
+# t_measure <name> <bound in ms> <closed|guard|guard-fence|reopens|restarts> <close command...>: two
+# keep-alive sessions and a download read slowly, held through T's gate from where the connector stands
 # (scripts/lib/tunnel-streams.mjs); then the command closes the path, printing the moment it did as its
 # last line. Every connection must end within the bound, counted from that moment or, for `guard`,
 # from the lease's last renewal; then a new one is refused, unless the path reopens by itself
 # (`reopens`: tunnel-provision; `restarts`: Docker starting a gate its watchdog ended, where the gate's
-# own connections are counted: see tunnel-streams.mjs). Prints the time it took.
+# own connections are counted: see tunnel-streams.mjs). Prints the time it took. `guard-fence` is
+# `guard`, and where the command left a fence, every connection must also have ended within the first
+# bound, 2 s, of the fence's writing, its modification time: it prints both times, `-` for no fence.
 t_measure() {
-  local name="$1" bound="$2" from="$3" holder="${project}-t-hold" scope=all applied log ended start took count
+  local name="$1" bound="$2" from="$3" holder="${project}-t-hold" scope=all applied log ended start took count fenced
   shift 3
   [[ "$from" != restarts ]] || scope=gate
   docker rm --force "$holder" >/dev/null 2>&1 || true
@@ -1610,7 +1612,7 @@ t_measure() {
   }
   count="$(sed -n 's/^established [0-9]* //p' <<<"$log")"
   ((count >= 6)) || fail "${name}: only ${count} connections were established through the gate."
-  if [[ "$from" == guard ]]; then
+  if [[ "$from" == guard* ]]; then
     # Counted from the lease's last renewal: the holder sees one (every 2 s) before the guard fails.
     for _ in $(seq 1 40); do
       log="$(docker logs "$holder" 2>&1)"
@@ -1630,7 +1632,7 @@ t_measure() {
   log="$(docker logs "$holder" 2>&1)"
   docker rm --force "$holder" >/dev/null
   ended="$(sed -n 's/^ended //p' <<<"$log")"
-  if [[ "$from" == guard ]]; then
+  if [[ "$from" == guard* ]]; then
     start="$(awk -v ended="$ended" '$1 == "renewed" && $2 <= ended { last = $2 } END { print last }' <<<"$log")"
     [[ -n "$start" ]] || {
       printf '%s\n' "$log" >&2
@@ -1642,6 +1644,18 @@ t_measure() {
   took=$((ended - start))
   ((took >= 0 && took <= bound)) || fail "${name}: the connections through the gate ended ${took} ms after it, beyond ${bound} ms."
   [[ "$from" == reopens || "$from" == restarts ]] || t_refuses || fail "${name}: T's gate admitted a new connection."
+  if [[ "$from" == guard-fence ]]; then
+    # The file's modification time comes from the kernel's coarse clock, at most a tick behind the one
+    # the holder reads, and it is set before the rename that makes the fence count: never later than
+    # the closing.
+    fenced="$(hrun sh -c 'if [ -e "$1" ]; then date -r "$1" +%s%3N; fi' fence "${t_state}/fence")"
+    if [[ -n "$fenced" ]]; then
+      fenced=$((ended - fenced))
+      ((fenced <= 2000)) || fail "${name}: the connections through the gate ended ${fenced} ms after the fence was written, beyond 2000 ms."
+    fi
+    echo "$took ${fenced:--}"
+    return 0
+  fi
   echo "$took"
 }
 # t_close <script>: as root, on T's state directory ($1) and a place to keep what it moves ($2). Prints
@@ -1743,6 +1757,78 @@ for service in tunnel-gate tunnel-guard routing tunnel; do
   t_wait_open "${service} restarted"
 done
 pass "the gate, the guard, the routing service and the connector each restarted: the path opens again through the gate"
+
+# Guard failure and an interrupted installer together (ADR 0109 §10): tunnel-remove killed at each point
+# of its local close, from before the fence is written to before the connector stops, with the guard
+# killed or hung before the run and after it. Every connection ends within the second bound of the
+# lease's last renewal, and within the first of the fence where one was written; a new one is refused.
+# Then the guard runs again, with no installer run: the path stays closed wherever the fence was
+# written, and opens again where the run was killed before it. Between cases the state is put back by
+# hand, as it was before the run: the fence removed, the clearance and the journal restored.
+hrun cp -p "${t_state}/clear" "${stage}/t-saved/matrix-clear"
+hrun cp -p "${etc_root}/${t}/tunnel/journal" "${stage}/t-saved/matrix-journal"
+# t_guard_fails <killed|hung>: the guard killed, which Docker does not undo, or stopped as a hang is.
+t_guard_fails() {
+  if [[ "$1" == killed ]]; then
+    docker kill "$(t_container tunnel-guard)" >/dev/null
+  else
+    t_signal tunnel-guard STOP >/dev/null
+  fi
+}
+t_guard_back() {
+  if [[ "$1" == killed ]]; then
+    docker start "$(t_container tunnel-guard)" >/dev/null
+  else
+    t_signal tunnel-guard CONT >/dev/null
+  fi || fail "T's guard could not be started again."
+}
+# t_killed_run <command> <fault> <answers>: the installer command, killed at that fault point.
+t_killed_run() {
+  local status=0 log="${stage}/runs/t-killed-${2/:/-}.log"
+  fault="$2"
+  hrun bash -c 'deploy/ekklesia-install "$1" --answers "$2" --confirm "$3" >"$4" 2>&1' \
+    killed "$1" "$3" "$t" "$log" || status=$?
+  fault=""
+  [[ "$status" == 137 ]] && hrun grep -qF "fault injected at $2" "$log"
+}
+# t_guard_and_run <killed|hung> <before|after> <command> <fault> <answers>: both, in that order; then the
+# moment, which guard-fence does not count from.
+t_guard_and_run() {
+  if [[ "$2" == before ]]; then
+    t_guard_fails "$1" && t_killed_run "$3" "$4" "$5"
+  else
+    t_killed_run "$3" "$4" "$5" && t_guard_fails "$1"
+  fi || return 1
+  date +%s%3N
+}
+# t_stays_closed <name>: the guard running again, the path stays closed: the gate refuses, and the
+# connector's token is taken away and stays away.
+t_stays_closed() {
+  t_wait_closed "$1"
+  sleep 4
+  t_refuses && [[ "$(t_token_copy)" == absent ]] || fail "${1}: the path opened again once the guard ran, though the fence was written."
+  hrun test -f "${t_state}/fence" || fail "${1}: the fence is gone."
+}
+for point in start fenced cleared closing; do
+  for guard in killed hung; do
+    for order in before after; do
+      name="the guard ${guard} ${order} tunnel-remove, killed at tunnel-close:${point}"
+      took="$(t_measure "$name" 12000 guard-fence t_guard_and_run "$guard" "$order" tunnel-remove "tunnel-close:${point}" "${stage}/answers/t-run.env")"
+      echo "     ${name}: every connection ended ${took% *} ms after the lease's last renewal$([[ "${took#* }" == - ]] || echo ", ${took#* } ms after the fence")"
+      t_guard_back "$guard"
+      if [[ "$point" == start ]]; then
+        [[ "${took#* }" == - ]] || fail "${name}: a fence was written."
+        t_wait_open "${name}, the guard running again"
+        continue
+      fi
+      t_stays_closed "$name"
+      hrun sh -c 'cp -p "$2/matrix-journal" "$1/journal" && cp -p "$2/matrix-clear" "$1/state/clear" && rm -f "$1/state/fence"' \
+        put-back "${etc_root}/${t}/tunnel" "${stage}/t-saved"
+      t_wait_open "${name}, put back"
+    done
+  done
+done
+pass "tunnel-remove killed at each point of its local close, with the guard killed or hung before it or after it: every connection ends within 12 s of the lease's last renewal and 2 s of the fence, and a new one is refused; the guard running again, the path stays closed wherever the fence was written"
 
 # The host binding (ADR 0109 §7), changed in the test's own journal edit, as a restore or clone to
 # another host leaves it: the guard closes the path, and an install run starts no connector, changes
@@ -1849,6 +1935,76 @@ installer t-reprovision 0 tunnel-provision --answers "${stage}/answers/t.env" --
   fail "T's journal is not at generation 4 after two provisions begun."
 t_wait_open "provisioned again"
 pass "tunnel-provision interrupted after writing its clearance leaves the fence and the path closed; run again, it opens the path"
+
+# install and tunnel-remove started together (ADR 0109 §10): one holds the instance's lock and finishes
+# as it would alone; the other is refused, changing nothing. Whichever wins, T is open again after.
+statuses="$(hrun bash -c '
+  deploy/ekklesia-install install --answers "$1" >"$3/t-together-install.log" 2>&1 &
+  install=$!
+  deploy/ekklesia-install tunnel-remove --answers "$1" --confirm "$2" >"$3/t-together-remove.log" 2>&1 &
+  remove=$!
+  wait "$install"
+  installed=$?
+  wait "$remove"
+  echo "${installed} $?"' together "${stage}/answers/t-run.env" "$t" "${stage}/runs")"
+t_lock="another run of the installer holds instance ${t}'s lock"
+case "$statuses" in
+"0 1")
+  hrun grep -qF "$t_lock" "${stage}/runs/t-together-remove.log" || fail "tunnel-remove, started with install, failed for another reason than the lock."
+  hrun test -f "${etc_root}/${t}/tunnel/connector/token" -a ! -e "${t_state}/fence" || fail "the refused tunnel-remove changed T."
+  t_ready || fail "T's path closed though tunnel-remove was refused."
+  echo "     started together, install held the lock, and tunnel-remove was refused"
+  ;;
+"1 0")
+  hrun grep -qF "$t_lock" "${stage}/runs/t-together-install.log" || fail "install, started with tunnel-remove, failed for another reason than the lock."
+  hrun grep -qF "Removed: the stored token is deleted" "${stage}/runs/t-together-remove.log" || fail "tunnel-remove, started with install, did not finish."
+  t_wait_closed "removed, install refused"
+  installer t-provision-together 0 tunnel-provision --answers "${stage}/answers/t.env" --confirm "$t"
+  t_wait_open "provisioned after tunnel-remove held the lock"
+  echo "     started together, tunnel-remove held the lock, and install was refused"
+  ;;
+*)
+  hrun tail -n 5 "${stage}/runs/t-together-install.log" "${stage}/runs/t-together-remove.log" >&2 || true
+  fail "install and tunnel-remove started together exited ${statuses}, not one of them refused for the lock."
+  ;;
+esac
+pass "install and tunnel-remove started together: one holds the instance's lock and finishes, and the other is refused, changing nothing"
+
+# Guard failure and an interrupted tunnel-provision together (ADR 0109 §10), as for tunnel-remove above:
+# killed at each of its points (the generation begun; the token and the gate's configuration stored;
+# the clearance written), with the guard killed or hung before the run and after it. Its local close,
+# the one above, comes first, so the fence is written at each: every connection ends within the first
+# bound of it, and the guard running again, the path stays closed. Between cases the state is put back
+# by hand, as it was before the run: the journal, the gate's configuration and the clearance restored,
+# the fence removed, and the connector the run stopped started again. After the last, tunnel-provision
+# run again finishes, and opens the path.
+for file in journal gate/config state/clear; do
+  hrun cp -p "${etc_root}/${t}/tunnel/${file}" "${stage}/t-saved/provision-${file##*/}"
+done
+cases=0
+for point in generation stored cleared; do
+  for guard in killed hung; do
+    for order in before after; do
+      cases=$((cases + 1))
+      name="the guard ${guard} ${order} tunnel-provision, killed at ${point}"
+      took="$(t_measure "$name" 12000 guard-fence t_guard_and_run "$guard" "$order" tunnel-provision "tunnel-provision:${point}" "${stage}/answers/t.env")"
+      [[ "${took#* }" != - ]] || fail "${name}: no fence was written."
+      echo "     ${name}: every connection ended ${took% *} ms after the lease's last renewal, ${took#* } ms after the fence"
+      t_guard_back "$guard"
+      t_stays_closed "$name"
+      ((cases < 12)) || break 3
+      hrun sh -c 'cp -p "$2/provision-journal" "$1/journal" && cp -p "$2/provision-config" "$1/gate/config" &&
+        cp -p "$2/provision-clear" "$1/state/clear" && cmp -s "$3" "$1/connector/token" && rm -f "$1/state/fence"' \
+        put-back "${etc_root}/${t}/tunnel" "${stage}/t-saved" "${t_files}/token-1" || fail "${name}: T's state could not be put back, or its token changed."
+      docker start "$(t_container tunnel)" >/dev/null || fail "${name}: T's connector could not be started again."
+      t_wait_open "${name}, put back"
+    done
+  done
+done
+installer t-provision-after-faults 0 tunnel-provision --answers "${stage}/answers/t.env" --confirm "$t"
+expect_output "tunnel-provision, after the interrupted ones" "Reprovisioned: generation"
+t_wait_open "provisioned after the interrupted runs"
+pass "tunnel-provision killed at each of its points, with the guard killed or hung before it or after it: every connection ends within 2 s of the fence and 12 s of the lease's last renewal, and a new one is refused; the guard running again, the path stays closed; run again, tunnel-provision opens it"
 
 # An installation from before part 2b (H, PROXY=other): it never recorded the steps tunnel and
 # publish. The next run takes them, changing nothing, and recreates no container.
