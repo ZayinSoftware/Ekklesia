@@ -385,7 +385,7 @@ secret.
 | --- | --- | --- |
 | `INSTANCE` | The instance's name: its Compose project is `ekklesia-<name>`, its directories `<ETC_ROOT>/<name>` and `<STATE_ROOT>/<name>` | asked |
 | `HOSTNAME`, `STORAGE_HOSTNAME` | The installation's host name, which is the API's and, unless `ORIGINS=split`, the Dashboard's; and object storage's own. Each must be this installation's alone under the root. An install run never changes them | asked |
-| `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)); or `tunnel`, a Cloudflare Tunnel ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). `caddy` comes with a later part of the installer. Recorded | `none` |
+| `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)); `tunnel`, a Cloudflare Tunnel ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)); or `caddy`, the installation's own proxy, with certificates it obtains itself ([The managed proxy](#the-managed-proxy)). Recorded | `none` |
 | `TUNNEL` | With `PROXY=tunnel`: `existing`, a tunnel you made in Cloudflare's dashboard; or `managed`, one the installer makes through Cloudflare's API ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). Recorded | asked with `tunnel` |
 | `TUNNEL_TOKEN_FILE` | With `PROXY=tunnel`: the path of a file holding the tunnel's connector token, root's, mode 600 or stricter, with one link, named directly (not through a link). Needed at the first install, and by `tunnel-provision`; a later install run needs none, and refuses another token. The installer copies it and never deletes your file | asked at the first install with `tunnel` |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | With `TUNNEL=managed`: your Cloudflare account's id, and the id of the zone that holds every one of the installation's host names, 32 hexadecimal characters each, as Cloudflare's dashboard shows them. Given, never discovered. Recorded; an install run never changes them | asked with `managed` |
@@ -399,6 +399,8 @@ secret.
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
 | `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
 | `PROXY_LISTEN` | With `PROXY=other`, for reverse proxies on other machines: `<IPv4 address>:<port>`, an address of this host's own, where the installation's one published listener answers ([A proxy on another machine](#a-proxy-on-another-machine)). With `PRIVATE=yes`, a private address. IPv6 is deferred. Recorded; an install run never changes it | none |
+| `CERTIFICATES` | With `PROXY=caddy`: how its certificates are obtained, chosen explicitly. `http-01`: from Let's Encrypt, which reaches this host on port 80, so public only (`PRIVATE=no`). `dns-01` and `private-ca` come with later parts of the installer. Recorded; an install run never changes it | asked with `caddy` |
+| `LISTEN_ADDRESS` | With `PROXY=caddy`: the one IPv4 address of this host's own it listens on, TCP ports 80 and 443. Never `0.0.0.0` or a host name, never in a Docker network; with `PRIVATE=yes`, a private one. A private address is allowed with `PRIVATE=no`, for a host behind its router's port forwarding. IPv6 is deferred. Recorded; an install run never changes it | asked with `caddy` |
 | `PROXY_CLIENTS` | With `PROXY_LISTEN`: those proxies' own IPv4 addresses, separated by commas, at most 16. Exact addresses only: never this host's, a Docker network's or a gateway's, nor a loopback, link-local, multicast or broadcast one. Recorded; an install run never changes it | asked with `PROXY_LISTEN` |
 | `ETC_ROOT`, `STATE_ROOT` | Where the instances' directories go | `/etc/ekklesia`, `/var/lib/ekklesia` |
 | `CONFIRM_MIGRATIONS` | `yes` applies the migration plan it has just shown; `no` stops there. Without it, it asks. | asked |
@@ -2259,6 +2261,9 @@ them; one that omits them uses the recorded ones.
   through an exposure gate that keeps it closed until the installation is ready and its initial owner
   exists. Nothing is published, and Cloudflare is never called
   ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)).
+- **`PROXY=caddy`: the managed proxy.** The same routing service serves the installation itself, on
+  `LISTEN_ADDRESS` ports 80 and 443, with certificates it obtains from Let's Encrypt. Until `publish`
+  it answers only certificate challenges ([The managed proxy](#the-managed-proxy)).
 - **`ORIGINS=split`** serves the Dashboard on `DASHBOARD_HOSTNAME` and the API on `HOSTNAME`
   ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). The installer sets the
   identity settings ADR 0045 asks for.
@@ -3960,6 +3965,84 @@ path uses the second ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tu
 verification is never turned off. An installation that also serves local displays should give the
 same hostnames a LAN path to the proxy (split-horizon DNS), so displays do not depend on the
 Internet link.
+
+### The managed proxy
+
+`PROXY=caddy` makes the installation its own reverse proxy (ADR 0112): its routing service, the one
+every other path uses (ADR 0104 §12), serves the installation's host names on one address of this
+host, `LISTEN_ADDRESS`, TCP ports 80 and 443 alone, with certificates it obtains and renews itself.
+Nothing else of the installation is published. With `CERTIFICATES=http-01` the certificates come from
+Let's Encrypt, which must reach this host on port 80, so the installation is public: `PRIVATE=no`,
+and `PUBLIC_HOSTNAMES` naming exactly its host names. For a private installation, `dns-01` and
+`private-ca` come with later parts of the installer.
+
+```text
+INSTANCE=main
+HOSTNAME=ekklesia.example.org
+STORAGE_HOSTNAME=storage.example.org
+PROXY=caddy
+CERTIFICATES=http-01
+LISTEN_ADDRESS=192.168.1.10
+PRIVATE=no
+PUBLIC_HOSTNAMES=ekklesia.example.org storage.example.org
+```
+
+**Before the first install:** both host names (three with split origins) resolve, in public DNS, to
+the address that reaches this host, and TCP ports 80 and 443 there reach `LISTEN_ADDRESS`, directly
+or through your router's port forwarding. Nothing else on this host may listen on `LISTEN_ADDRESS`
+port 80 or 443, nor on every address: the first install refuses, and says what it found. Two
+installations under one root cannot share the address: it is claimed under the root's lock, like
+the host names. A rootless Docker daemon is refused: it relays every published connection, so every
+visitor would seem to come from one address.
+
+**Before `publish`, only certificate challenges.** The routing service starts with the other
+services and begins obtaining the certificates at once. Port 80 answers only Let's Encrypt's
+challenges and drops every other request; nothing answers on 443, and no page of the installation is
+reachable. Doctor's required checks and the initial owner come first, as on every path. The `publish`
+step then waits, up to three minutes, for every certificate, and checks each as the routing service
+stored it: exactly its host name, a chain to the public roots, Let's Encrypt as its issuer, and its
+dates. Only then does it write `<ETC_ROOT>/<instance>/managed-proxy/published`, restart the routing
+service with the sites, and check each certificate again through the listener, with the
+installation's own answers. Port 80 then redirects to HTTPS. When a certificate is missing, the run
+says why, in plain words, from the routing service's own record of its attempts (DNS not pointing
+here, port 80 not reaching it, a rate limit), and stops with nothing opened. The routing service keeps
+trying on its own schedule, and is never restarted to hurry it, which would only spend attempts; run
+the installer again once DNS and the ports are right.
+
+**Renewal** is the routing service's own, with no restart: Caddy renews each certificate when Let's
+Encrypt's renewal information says to, or when a third of its lifetime remains, and puts it in service
+as it is. Every install run and `status` list each certificate's state:
+- **valid**, with its end date;
+- **warning** once less than a third of its lifetime remains;
+- **error** under 7 days, or once expired.
+
+An expired certificate stays in service as it is until a renewal succeeds: the installation is never
+served over plain HTTP, or with an unverified certificate, instead. Each host name whose last attempt
+failed is named, with why. The installation report, Doctor and an hourly check of renewal failures
+come with the next part of the installer.
+
+**What the routing service runs with:**
+- One CA, explicitly: Let's Encrypt's production directory, from `deploy/acme-endpoint.conf` in the
+  checkout. There is no fallback to another CA, and no contact address is sent. HTTP-01 is the one
+  challenge (TLS-ALPN is off).
+- No administration endpoint, and its configuration is its two files alone, in
+  `<ETC_ROOT>/<instance>/managed-proxy/`: `challenge.json` before publish, and `Caddyfile`, the routes
+  of `Caddyfile.example` (or `Caddyfile.split.example`), once published. HTTP/1.1 and HTTP/2 only: no
+  HTTP/3, so nothing on UDP.
+- A read-only container with no capability beyond the one its binary carries. Its one writable place
+  is the volume `ekklesia-<instance>_acme-data`, which holds Let's Encrypt's account key, the
+  certificates and their keys, and its record of each attempt. It is replaceable, and never backed up
+  (ADR 0112 §7): a restored installation obtains new certificates, and its published marker is not
+  restored either, so it stays closed until its own `publish`.
+- A network of its own, `ekklesia-<instance>_public`, through which its ports are published and it
+  reaches Let's Encrypt. Nothing else of the installation is on it.
+
+**Client addresses.** Every visitor reaches the routing service through Docker's publication, and it
+trusts no forwarding header from anyone: the client address is the connection's own. Docker may
+replace that with a gateway's address for some paths (ADR 0114 found local connections arrive that
+way). Until the attended check from another machine has passed for this listener, which a later part
+of the installer adds, every run and `status` say *client addresses unverified: audit attribution
+reduced*. Rate limiting stays on all the while, never loosened because addresses may be shared.
 
 ### DNS-01
 

@@ -101,6 +101,8 @@ describe("the installer suite's parts", () => {
     expect(partOf("An existing Cloudflare Tunnel")).toBe("tunnel");
     // Its own part: it builds its own instance's image, and talks to its own fake of Cloudflare's API.
     expect(partOf("A tunnel the installer makes")).toBe("managed");
+    // Its own instance, P, in the remote part, which had minutes to spare (ADR 0112, S3b-2).
+    expect(partOf("The managed proxy (ADR 0112)")).toBe("remote");
   });
 
   it("make H in the tunnel and remote parts when the builder part, which makes it, has not run", async () => {

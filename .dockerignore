@@ -28,3 +28,10 @@
 .idea
 **/*.log
 **/.DS_Store
+
+# The managed proxy's ACME endpoint (ADR 0112 §3): the installer reads it from the checkout, and the
+# image never does. The installer suite's test source replaces it, with its test roots beside it in
+# deploy/acme-endpoint.test/, so that source builds from the same cached layers as the commit under
+# test (scripts/test-installer.sh).
+/deploy/acme-endpoint.conf
+/deploy/acme-endpoint.test
