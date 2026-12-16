@@ -914,12 +914,20 @@ function primaryOf(generation) {
 }
 
 /**
- * deleteBounded: a deletion, read back by id. Gone (or, for a tunnel, marked deleted) is removed;
- * an answer that was lost is read back, and the deletion retried within ATTEMPTS_PER_RUN (§8,
- * "Ambiguous outcomes"). `read` returns null when the resource is gone.
+ * deleteBounded: a deletion by id, of a resource just read back (`remote`). Every attempt is checked
+ * first, the retries after a lost answer included: `drift(resource)` names why the resource read last
+ * is no longer as the installation made it, or is null. Drift is never deleted (§8): the deletion stops
+ * there, and the resource stays. Gone (or, for a tunnel, marked deleted) is removed; an answer that was
+ * lost is read back, and the deletion retried within ATTEMPTS_PER_RUN (§8, "Ambiguous outcomes").
+ * `read` returns null when the resource is gone. The outcome: `removed`, `drift` with its reason, or
+ * `remains`, still there after every attempt.
  */
-async function deleteBounded(store, attempt, { read, remove, gone, fault, point }) {
+async function deleteBounded(store, attempt, { remote, read, remove, gone, drift, fault, point }) {
+  let current = remote;
   for (let round = 0; round < ATTEMPTS_PER_RUN; round += 1) {
+    const reason = await drift(current);
+    if (reason !== null) return { outcome: "drift", reason };
+    if (round === 0) fault(`${point}:intended`);
     try {
       await remove();
     } catch (error) {
@@ -931,16 +939,33 @@ async function deleteBounded(store, attempt, { read, remove, gone, fault, point 
       }
     }
     fault(`${point}:answered`);
-    const back = await read();
-    if (back === null || gone(back)) {
+    current = await read();
+    if (current === null || gone(current)) {
       attempt.state = "removed";
       await store.save();
       fault(`${point}:removed`);
-      return true;
+      return { outcome: "removed" };
     }
   }
-  return false;
+  return { outcome: "remains" };
 }
+
+/** reportDeletion: deleteBounded's outcome, in the report and said. */
+function reportDeletion(report, say, label, { outcome, reason }) {
+  if (outcome === "removed") {
+    report.removed.push(label);
+    say(`${label}: deleted`);
+  } else if (outcome === "drift") {
+    report.remains.push(`${label}: ${reason}, so it was not deleted`);
+    say(`${label}: left as it is (drift)`);
+  } else {
+    report.remains.push(`${label}: still there after ${ATTEMPTS_PER_RUN} deletions`);
+    say(`${label}: still there`);
+  }
+}
+
+/** The reason a resource read back is not as the installation made it. */
+const CHANGED = "no longer as the installation made it (drift)";
 
 /**
  * unpublish: §8 steps 2 and 3, for every generation the ledger records: each primary's ingress closed
@@ -1002,30 +1027,16 @@ export async function unpublish(client, store, options, { say, fault = () => {} 
         say(`${recordLabel(attempt)}: already gone`);
         continue;
       }
-      if (!expectedRecord(remote, attempt, target)) {
-        report.remains.push(
-          `${recordLabel(attempt)}: no longer as the installation made it (drift), so it was not deleted`,
-        );
-        say(`${recordLabel(attempt)}: left as it is (drift)`);
-        continue;
-      }
-      fault("record-delete:intended");
-      const deleted = await deleteBounded(store, attempt, {
+      const outcome = await deleteBounded(store, attempt, {
+        remote,
         read: () => readRecord(client, zone, attempt.id),
         remove: () => client.deleteRecord(zone, attempt.id),
         gone: () => false,
+        drift: (record) => (expectedRecord(record, attempt, target) ? null : CHANGED),
         fault,
         point: "record-delete",
       });
-      if (deleted) {
-        report.removed.push(recordLabel(attempt));
-        say(`${recordLabel(attempt)}: deleted`);
-      } else {
-        report.remains.push(
-          `${recordLabel(attempt)}: still there after ${ATTEMPTS_PER_RUN} deletions`,
-        );
-        say(`${recordLabel(attempt)}: still there`);
-      }
+      reportDeletion(report, say, recordLabel(attempt), outcome);
     }
   }
   return report;
@@ -1152,39 +1163,22 @@ export async function removeTunnels(client, store, options, hooks) {
       say(`${tunnelLabel(attempt)}: already gone`);
       continue;
     }
-    if (remote.id !== attempt.id || !expectedTunnel(remote, attempt)) {
-      report.remains.push(
-        `${tunnelLabel(attempt)}: no longer as the installation made it (drift), so it was not deleted`,
-      );
-      say(`${tunnelLabel(attempt)}: left as it is (drift)`);
-      continue;
-    }
     const generation = generationOf.get(attempt);
-    if (primaryOf(generation) === attempt) {
-      const drift = await ingressDrift(client, account, generation);
-      if (drift !== null) {
-        report.remains.push(`${tunnelLabel(attempt)}: ${drift}, so it was not deleted`);
-        say(`${tunnelLabel(attempt)}: left as it is (drift)`);
-        continue;
-      }
-    }
-    fault("tunnel-delete:intended");
-    const deleted = await deleteBounded(store, attempt, {
+    const primary = primaryOf(generation) === attempt;
+    const outcome = await deleteBounded(store, attempt, {
+      remote,
       read: () => readBack(client, account, attempt),
       remove: () => client.deleteTunnel(account, attempt.id),
       gone: (back) => back.deletedAt !== null,
+      // The tunnel as made, and a primary's ingress as unpublish closed it, before every attempt.
+      drift: async (tunnel) => {
+        if (tunnel.id !== attempt.id || !expectedTunnel(tunnel, attempt)) return CHANGED;
+        return primary ? await ingressDrift(client, account, generation) : null;
+      },
       fault,
       point: "tunnel-delete",
     });
-    if (deleted) {
-      report.removed.push(tunnelLabel(attempt));
-      say(`${tunnelLabel(attempt)}: deleted`);
-    } else {
-      report.remains.push(
-        `${tunnelLabel(attempt)}: still there after ${ATTEMPTS_PER_RUN} deletions`,
-      );
-      say(`${tunnelLabel(attempt)}: still there`);
-    }
+    reportDeletion(report, say, tunnelLabel(attempt), outcome);
   }
   return report;
 }

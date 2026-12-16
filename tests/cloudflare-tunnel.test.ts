@@ -835,8 +835,15 @@ describe("removal (ADR 0109 §8): unpublished, then the tunnels deleted, reporte
     return Object.assign(w, { primary });
   }
 
-  /** One removal phase, with a clock that moves only when the phase waits. */
-  async function phase(w: World, name: "unpublish" | "remove", kill?: string) {
+  /**
+   * One removal phase, with a clock that moves only when the phase waits. `kill` names the fault point
+   * that kills it, or is called at every fault point.
+   */
+  async function phase(
+    w: World,
+    name: "unpublish" | "remove",
+    kill?: string | ((point: string) => void),
+  ) {
     let clock = 0;
     let waits = 0;
     w.options.phase = name;
@@ -848,7 +855,8 @@ describe("removal (ADR 0109 §8): unpublished, then the tunnels deleted, reporte
       },
       now: () => clock,
       fault: (point) => {
-        if (point === kill) throw new Killed(point);
+        if (typeof kill === "function") kill(point);
+        else if (point === kill) throw new Killed(point);
       },
     });
     return waits;
@@ -1051,6 +1059,87 @@ describe("removal (ADR 0109 §8): unpublished, then the tunnels deleted, reporte
     await phase(w, "remove");
     expect(w.lines).toContain(`tunnel ${w.primary} ${name}: already gone`);
     expect(w.lines.at(-1)).toMatch(/^removal: complete/u);
+  });
+
+  it("checks a resource again before every retried deletion, and leaves one that changed between attempts", async () => {
+    // A record: its deletion's answer is ambiguous (502, not applied), and it is changed before the
+    // retry. The retry reads it as drift and leaves it; the other record is deleted.
+    const records = await published();
+    const [first, second] = [nth(records.fake.records(ZONE)), nth(records.fake.records(ZONE), 1)];
+    records.fake.inject({ status: 502 }, { method: "DELETE", path: `${RECORDS}/${first.id}` });
+    let changed = false;
+    await phase(records, "unpublish", (point) => {
+      if (point === "record-delete:answered" && !changed) {
+        changed = true;
+        records.fake.changeRecord(ZONE, first.id, { content: "elsewhere.example" });
+      }
+    });
+    expect(changed).toBe(true);
+    expect(records.fake.records(ZONE).map((r) => r.id)).toEqual([first.id]);
+    expect(nth(records.fake.records(ZONE)).content).toBe("elsewhere.example");
+    expect(records.fake.records(ZONE).some((r) => r.id === second.id)).toBe(false);
+    expect(records.lines).toContain(
+      `remains: record ${first.id} at ${HOST}: no longer as the installation made it (drift), so it was not deleted`,
+    );
+    const deletesOfFirst = records.fake.requests.filter(
+      (r) => r.method === "DELETE" && r.path.endsWith(first.id),
+    );
+    expect(deletesOfFirst).toHaveLength(1);
+
+    // The primary: its deletion's answer is ambiguous, and its ingress is changed before the retry.
+    const tunnel = await published();
+    const name = nth((await generationOf(tunnel)).tunnels).name;
+    await phase(tunnel, "unpublish");
+    tunnel.fake.inject(
+      { status: 502 },
+      { method: "DELETE", path: `/accounts/${ACCOUNT}/cfd_tunnel/${tunnel.primary}` },
+    );
+    let opened = false;
+    const error = await stopped(
+      phase(tunnel, "remove", (point) => {
+        if (point === "tunnel-delete:answered" && !opened) {
+          opened = true;
+          tunnel.fake.setConfiguration(tunnel.primary, {
+            ingress: [
+              { hostname: "elsewhere.installer.test", service: "http://192.0.2.20:80" },
+              { service: "http_status:404" },
+            ],
+          });
+        }
+      }),
+    );
+    expect(opened).toBe(true);
+    expect(error.kind).toBe("incomplete");
+    expect(tunnel.fake.tunnel(tunnel.primary).deleted_at).toBeNull();
+    expect(tunnel.lines).toContain(
+      `remains: tunnel ${tunnel.primary} ${name}: its ingress is no longer the closed one the installation wrote (drift), so it was not deleted`,
+    );
+    expect(
+      tunnel.fake.requests.filter((r) => r.method === "DELETE" && r.path.endsWith(tunnel.primary)),
+    ).toHaveLength(1);
+
+    // A tunnel renamed between attempts: the same.
+    const renamed = await published();
+    await phase(renamed, "unpublish");
+    renamed.fake.inject(
+      { status: 502 },
+      { method: "DELETE", path: `/accounts/${ACCOUNT}/cfd_tunnel/${renamed.primary}` },
+    );
+    let moved = false;
+    await stopped(
+      phase(renamed, "remove", (point) => {
+        if (point === "tunnel-delete:answered" && !moved) {
+          moved = true;
+          renamed.fake.changeTunnel(renamed.primary, { name: "renamed" });
+        }
+      }),
+    );
+    expect(renamed.fake.tunnel(renamed.primary).deleted_at).toBeNull();
+    expect(renamed.lines).toContainEqual(
+      expect.stringMatching(
+        /no longer as the installation made it \(drift\), so it was not deleted$/u,
+      ),
+    );
   });
 
   it("keeps a primary whose ingress changed after the routes were closed", async () => {

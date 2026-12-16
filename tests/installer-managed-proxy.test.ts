@@ -13,6 +13,7 @@ import {
   chainsTo,
   datesState,
   ERROR_WITHIN_MS,
+  errorWithin,
   issuerMatches,
   judge,
   parseEndpoint,
@@ -119,6 +120,32 @@ describe("the ACME endpoint", () => {
       directory: LETS_ENCRYPT,
       issuer: "O=Let's Encrypt",
     });
+  });
+
+  it("has the same keys for the installer and for the certificate check, the DNS test server's included", async () => {
+    // The check reads the endpoint file itself: a key the installer takes and the check refuses makes
+    // every check of that checkout fail, and every name read as not verified.
+    const installer = await readFile(installerFile, "utf8");
+    const listed = /\|\(([a-z|-]+)\)=\.\+\)\$' "\$file"/u.exec(installer)?.[1];
+    expect(listed).toBeDefined();
+    const keys = (listed ?? "").split("|").sort();
+    expect(keys).toContain("dns-resolvers");
+    const values = Object.fromEntries(
+      keys.map((key) => [
+        key,
+        key === "directory"
+          ? "https://192.0.2.1:14001/dir"
+          : key === "issuer"
+            ? "CN=Pebble Intermediate CA*"
+            : key === "renew-interval"
+              ? "10s"
+              : key === "dns-resolvers"
+                ? "192.0.2.1:5353"
+                : `deploy/acme-endpoint.test/${key}.pem`,
+      ]),
+    );
+    const text = keys.map((key) => `${key}=${values[key]}`).join("\n");
+    expect(parseEndpoint(text)).toEqual(values);
   });
 
   it("is read from the checkout alone: the installer names no directory of its own, and reads no answer or environment for it", async () => {
@@ -288,10 +315,10 @@ describe("what PROXY=caddy may be given (ADR 0112 §1, §2), refused before anyt
       "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses",
     ],
     [
-      "DNS-01, which comes later",
+      "DNS-01 without its provider",
       "answers[CERTIFICATES]=dns-01; answers[LISTEN_ADDRESS]=192.168.1.10",
       "no",
-      "CERTIFICATES=dns-01 comes with a later part of the installer (ADR 0112, slice S3b-3)",
+      "DNS_PROVIDER is required",
     ],
     [
       "private-ca, which comes later",
@@ -889,6 +916,22 @@ describe("acme-check.mjs", () => {
     expect(datesState(0, 45 * DAY, 39 * DAY)).toBe("error");
   });
 
+  it("errs 7 days before the end at every lifetime §6 names, and at the same share (7 in 45) of a shorter one", () => {
+    for (const days of [90, 64, 45]) expect(errorWithin(days * DAY)).toBe(ERROR_WITHIN_MS);
+    expect(errorWithin(6 * DAY)).toBeCloseTo((6 * DAY * 7) / 45);
+    // Regression (#261's installer suite): Pebble's 150-second certificates were an error, so a
+    // published installation's Doctor said NOT READY from the moment each one was issued, and a re-run
+    // stopped at the doctor step. A fresh short-lived certificate is valid, then a warning, then an
+    // error only near its end.
+    const short = 150_000;
+    expect(datesState(0, short, 1_000)).toBe("valid");
+    expect(datesState(0, short, 110_000)).toBe("warning");
+    expect(datesState(0, short, 130_000)).toBe("error");
+    // A six-day certificate: valid when issued, an error in its last 22.4 hours.
+    expect(datesState(0, 6 * DAY, DAY)).toBe("valid");
+    expect(datesState(0, 6 * DAY, 5 * DAY + 2 * 60 * 60 * 1000)).toBe("error");
+  });
+
   it("matches the issuer by one of its attributes, or by its prefix", () => {
     const issuer = "C=US\nO=Let's Encrypt\nCN=R11";
     expect(issuerMatches(issuer, "O=Let's Encrypt")).toBe(true);
@@ -1042,6 +1085,220 @@ describe("acme-check.mjs", () => {
       code: 2,
       output: "failed the ACME endpoint file could not be read\n",
     });
+  });
+});
+
+// --- Renewal failures, as they occur, and the report (ADR 0112 §6; slice S3b-2b) --------------------
+
+describe("the hourly task and the report's managed proxy section", () => {
+  // managed_events' own lines, oldest first, as the stub replays them from $WORK/events.
+  const run = (events: string[], fn: string, lines = "") =>
+    withInstaller(
+      [
+        base(RECORDED),
+        managedAnswers,
+        `printf '%b' ${JSON.stringify(events.map((line) => `${line}\n`).join(""))} >"$WORK/events"`,
+        `printf '%b' ${JSON.stringify(lines)} >"$WORK/lines"`,
+        "volume_exists() { return 0; }",
+        'managed_events() { awk -v since="${1:-0}" \'$1 + 0 > since + 0\' "$WORK/events"; }',
+        'managed_check_lines() { cat "$WORK/lines"; }',
+        // The report itself is proved in core (managed-proxy-check.test.ts); here, that it is written.
+        'write_certificates_report() { echo "report written" >>"$WORK/reports"; }',
+        "say() { printf '%s\\n' \"$*\"; }",
+        fn,
+      ].join("\n"),
+    );
+  const VALID = [
+    "valid ekklesia.example.org 2026-12-01T00:00:00Z 2027-03-01T00:00:00Z",
+    "valid storage.example.org 2026-12-01T00:00:00Z 2027-03-01T00:00:00Z",
+    "",
+  ].join("\n");
+  const state =
+    'cat "$state_directory/managed-proxy/failures"; echo "cursor $(managed_events_value cursor)"';
+
+  it("keeps each host name's newest failure until it is obtained or renewed, from a cursor, the same when read again", async () => {
+    const events = [
+      "1797300000.5 ekklesia.example.org obtained",
+      "1797300001.25 storage.example.org failed connection",
+      "1797300004 ekklesia.example.org renewed",
+      "1797300005 ekklesia.example.org failed rate-limited",
+    ];
+    const once = await run(events, `managed_record_events; ${state}`);
+    expect(once.code, once.output).toBe(0);
+    expect(once.output).toBe(
+      [
+        "ekklesia.example.org rate-limited 2026-12-15T02:00:05Z",
+        "storage.example.org connection 2026-12-15T02:00:01Z",
+        "cursor 1797300005",
+        "",
+      ].join("\n"),
+    );
+    const twice = await run(events, `managed_record_events; managed_record_events; ${state}`);
+    expect(twice.output).toBe(once.output);
+    const healed = await run(
+      [...events, "1797300100 storage.example.org obtained"],
+      `managed_record_events; ${state}`,
+    );
+    expect(healed.output).toBe(
+      "ekklesia.example.org rate-limited 2026-12-15T02:00:05Z\ncursor 1797300100\n",
+    );
+  });
+
+  it("reports each failure once, when it occurs, and needs nobody for valid certificates", async () => {
+    const events = ["1797300001 storage.example.org failed unauthorized"];
+    const first = await run(
+      events,
+      'maintenance_public_certificates; echo "problems=$public_certificate_problems"; maintenance_public_certificates; echo "problems=$public_certificate_problems"',
+      VALID,
+    );
+    expect(first.code, first.output).toBe(0);
+    const [before, after] = first.output.split("problems=1\n");
+    expect(before).toContain(
+      "storage.example.org: an attempt at 2026-12-15T02:00:01Z to obtain or renew its certificate failed: the CA reached a server for the name that did not give this installation's answer",
+    );
+    expect(before).toContain("Public certificates need the operator");
+    // The same failure, read again an hour later, is not reported twice.
+    expect(after).not.toContain("an attempt at");
+    expect(after).toContain("problems=0");
+    expect(after).toContain("Public certificates: nothing needs the operator.");
+    // A later attempt that fails is a new failure.
+    const again = await run(
+      events,
+      'maintenance_public_certificates >/dev/null; printf "%s\\n" "1797303601 storage.example.org failed unauthorized" >>"$WORK/events"; maintenance_public_certificates; echo "problems=$public_certificate_problems"',
+      VALID,
+    );
+    expect(again.output).toContain("storage.example.org: an attempt at 2026-12-15T03:00:01Z");
+    expect(again.output).not.toContain("an attempt at 2026-12-15T02:00:01Z");
+    expect(again.output).toContain("problems=1");
+  });
+
+  it("reports a failure that a success followed before the hour, and every failure of one host name, even when status read them first", async () => {
+    const events = [
+      "1797300001 storage.example.org failed connection",
+      "1797300002 ekklesia.example.org failed dns",
+      "1797300003 ekklesia.example.org failed rate-limited",
+      "1797300004 storage.example.org obtained",
+    ];
+    const hourly = 'maintenance_public_certificates; echo "problems=$public_certificate_problems"';
+    // In one batch, read by the hourly task itself; and read by status (a record) before it.
+    for (const before of ["", "managed_record_events; "]) {
+      const result = await run(events, `${before}${hourly}; ${state}; ${hourly}`, VALID);
+      expect(result.code, result.output).toBe(0);
+      const [first = "", second = ""] = result.output.split(/^problems=1\n/mu);
+      for (const reported of [
+        "storage.example.org: an attempt at 2026-12-15T02:00:01Z to obtain or renew its certificate failed: the CA could not connect",
+        "ekklesia.example.org: an attempt at 2026-12-15T02:00:02Z to obtain or renew its certificate failed: the CA could not look the name up in DNS",
+        "ekklesia.example.org: an attempt at 2026-12-15T02:00:03Z to obtain or renew its certificate failed: the CA's rate limit was reached",
+      ]) {
+        expect(first, before).toContain(reported);
+      }
+      // The current problem is another thing: storage's certificate was obtained since.
+      expect(second, before).toMatch(
+        /^ekklesia\.example\.org rate-limited 2026-12-15T02:00:03Z\ncursor 1797300004\n/u,
+      );
+      // Reported once: the next hour has nothing to say of them.
+      expect(second, before).not.toContain("an attempt at");
+      expect(second, before).toContain("problems=0");
+    }
+  });
+
+  it("keeps at most the newest unreported failures, and says how many earlier ones it let go", async () => {
+    const events = Array.from(
+      { length: 1003 },
+      (_, index) => `${1797300000 + index} storage.example.org failed connection`,
+    );
+    const result = await run(
+      events,
+      [
+        "managed_record_events; managed_unreported | wc -l; managed_unreported | head -n 1",
+        'hour="$(maintenance_public_certificates)"; grep -c "an attempt at" <<<"$hour"; grep "earlier failed" <<<"$hour"',
+        "maintenance_public_certificates >/dev/null; managed_unreported | wc -l; managed_events_value dropped; echo",
+      ].join("\n"),
+      VALID,
+    );
+    expect(result.code, result.output).toBe(0);
+    const lines = result.output.split("\n").map((line) => line.trim());
+    expect(lines.slice(0, 5)).toEqual([
+      "1000",
+      "1797300003 storage.example.org connection",
+      "1000",
+      "ekklesia-install: 3 earlier failed attempts are not listed: more than 1000 came before this report.",
+      // Reported: nothing is left, and nothing is counted as let go.
+      "0",
+    ]);
+    expect(lines[5]).toBe("0");
+  });
+
+  it("needs someone for a certificate under 7 days or expired, and once published for one not served; a warning needs nobody", async () => {
+    const cases: [string, string, number][] = [
+      ["warning ekklesia.example.org 2026-09-01T00:00:00Z 2026-12-30T00:00:00Z", "", 0],
+      ["error ekklesia.example.org 2026-09-20T00:00:00Z 2026-12-19T00:00:00Z", "", 1],
+      ["expired ekklesia.example.org 2026-09-01T00:00:00Z 2026-12-01T00:00:00Z", "", 1],
+      ["failed ekklesia.example.org missing", "", 0],
+      ["failed ekklesia.example.org missing", "published", 1],
+      ["failed ekklesia.example.org names", "", 1],
+    ];
+    for (const [line, published, problems] of cases) {
+      const result = await run(
+        [],
+        `${published ? 'mkdir -p "$(managed_directory)"; echo published-at=x >"$(managed_published_file)"; ' : ""}maintenance_public_certificates >/dev/null; echo "problems=$public_certificate_problems"`,
+        `${line}\n`,
+      );
+      expect(result.output, line).toContain(`problems=${problems}`);
+    }
+  });
+
+  it("runs once an hour from maintenance due, its outcome kept for status", async () => {
+    const result = await run(
+      [],
+      [
+        'maintenance_record() { printf \'%s=%s\\n\' "$1" "$2" >>"$WORK/maintenance"; }',
+        'marker_get() { awk -F= -v key="$2" \'$1 == key { value = $2 } END { print value }\' "$WORK/maintenance" 2>/dev/null; }',
+        "maintenance_failed=0",
+        "maintenance_public_certificates_hourly >/dev/null",
+        "maintenance_public_certificates_hourly >/dev/null",
+        'cat "$WORK/maintenance"; cat "$WORK/reports"',
+      ].join("\n"),
+      VALID,
+    );
+    expect(result.code, result.output).toBe(0);
+    const recorded = result.output.split("\n").filter((line) => line.startsWith("public-"));
+    expect(recorded).toHaveLength(3);
+    expect(recorded[0]).toMatch(/^public-certificates-hour=\d{4}-\d{2}-\d{2}T\d{2}$/u);
+    expect(recorded[2]).toMatch(/^public-certificates-result=\d{4}-\d{2}-\d{2}T\d{2} ok$/u);
+    expect(result.output.match(/report written/gu)).toHaveLength(1);
+  });
+
+  it("is in the report only for the managed proxy, after the certificates and before the remote proxy's", async () => {
+    const result = await withInstaller(
+      [
+        base(RECORDED),
+        managedAnswers,
+        'backup_section() { printf \'{"destination":"not-configured"}\'; }',
+        'tls_directory() { printf "%s/none" "$WORK"; }',
+        "remote_report_section() { printf '{\"x\":1}'; }",
+        'mkdir -p "$(managed_state_directory)"',
+        `printf '%s' '{"inspectedAt":"2026-12-15T12:00:00Z","phase":"published","clientAddresses":"unverified","sites":[]}' >"$(managed_section_file)"`,
+        'report_content "{\\"format\\":\\"r\\",\\"version\\":1}"; echo',
+        "sed -i 's/^proxy=caddy$/proxy=other/' \"$etc_directory/network\"",
+        'report_content "{\\"format\\":\\"r\\",\\"version\\":1}"',
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    const [managed, other] = result.output.split("\n");
+    expect(Object.keys(JSON.parse(managed ?? ""))).toEqual([
+      "format",
+      "version",
+      "backups",
+      "managedProxy",
+      "remoteProxy",
+    ]);
+    expect(Object.keys(JSON.parse(other ?? ""))).toEqual([
+      "format",
+      "version",
+      "backups",
+      "remoteProxy",
+    ]);
   });
 });
 
