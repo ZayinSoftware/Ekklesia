@@ -944,18 +944,25 @@ async function deleteBounded(store, attempt, { read, remove, gone, fault, point 
  * to the catch-all rule alone, read back; then every record the installation made deleted by id, each
  * first read back with its expected properties. A record whose creation's outcome is unknown is looked
  * up again by its comment, and deleted once bound. A resource no longer as the installation made it is
- * never deleted: removal goes on with the others, and reports it. Nothing is ever disconnected.
+ * never deleted: removal goes on with the others, and reports it. An ingress left as it is (drift)
+ * keeps its tunnel too: `remove` deletes a primary only once its ingress is confirmed closed (§8).
+ * Nothing is ever disconnected.
+ *
+ * A primary already removed took its ingress with it, so only its ingress is skipped: the records made
+ * for it can outlive it (one unresolved, or still there, when the tunnel was deleted), and every run
+ * reconciles them again, by the primary's id the ledger keeps.
  */
 export async function unpublish(client, store, options, { say, fault = () => {} }) {
   const { account, zone } = options;
   const report = removalReport();
   for (const generation of store.ledger.generations) {
     const primary = primaryOf(generation);
-    if (primary === null || primary.state === "removed") continue;
-    // 2. The ingress closed, read back.
+    // No primary, no record: a generation's records are made only for its primary (the ledger's check).
+    if (primary === null) continue;
+    // 2. The ingress closed, read back, while the primary is there.
     const opened =
       generation.ingress !== null && !sameRules(generation.ingress.rules, CLOSED_RULES);
-    if (opened || generation.ingress?.state !== "confirmed") {
+    if (primary.state !== "removed" && (opened || generation.ingress?.state !== "confirmed")) {
       try {
         await confirm(client, store, account, primary);
         await writeIngress(client, store, {
@@ -967,7 +974,9 @@ export async function unpublish(client, store, options, { say, fault = () => {} 
         say(`ingress of ${tunnelLabel(primary)}: closed, the catch-all rule alone`);
       } catch (error) {
         if (!(error instanceof Stop) || error.kind !== "drift") throw error;
-        report.remains.push(`ingress of ${tunnelLabel(primary)}: ${error.message}`);
+        report.remains.push(
+          `ingress of ${tunnelLabel(primary)}: ${error.message} The tunnel is kept, not deleted.`,
+        );
         say(`ingress of ${tunnelLabel(primary)}: left as it is (drift)`);
       }
     }
@@ -1048,12 +1057,41 @@ async function bindRecordAttempt(client, store, { zone, generation, attempt, tar
 }
 
 /**
+ * ingressDrift: why a primary's ingress is not as `unpublish` leaves it, or null when it is: the
+ * ledger's confirmed closed ingress, and the tunnel's configuration read back equal to it (the closed
+ * rules, the version written, nothing else). A tunnel whose ingress drifted is kept, so the drift is
+ * never deleted with it (§8), and removal stays incomplete until a later run closes it.
+ */
+async function ingressDrift(client, account, generation) {
+  const recorded = generation.ingress;
+  if (recorded?.state !== "confirmed" || !sameRules(recorded.rules, CLOSED_RULES)) {
+    return "its ingress was not confirmed closed (drift, reported when the routes were closed)";
+  }
+  let remote;
+  try {
+    remote = await client.getConfiguration(account, primaryOf(generation).id);
+  } catch (error) {
+    throw stopFrom(error);
+  }
+  if (
+    remote.otherSettings ||
+    !sameRules(remote.rules, CLOSED_RULES) ||
+    (recorded.version !== null && remote.version !== null && remote.version !== recorded.version)
+  ) {
+    return "its ingress is no longer the closed one the installation wrote (drift)";
+  }
+  return null;
+}
+
+/**
  * removeTunnels: §8 steps 5 to 7, once the installer stopped and removed its own connector. The
  * connections endpoint must list no connector for any tunnel the installation made, within a bounded
  * wait; one that remains, a replica the installation did not start included, stops removal before any
  * tunnel is deleted, and is reported, never disconnected. Then every tunnel made, the primaries and the
- * spares of every generation, deleted by id and read back; then every attempt still unresolved looked
- * up again: found, it is removed too; otherwise it stays in the ledger, and is reported.
+ * spares of every generation, deleted by id and read back, except one no longer as the installation
+ * made it, or a primary whose ingress drifted (ingressDrift): those are kept, and reported. Then every
+ * attempt still unresolved looked up again: found, it is removed too; otherwise it stays in the ledger,
+ * and is reported.
  */
 export async function removeTunnels(client, store, options, hooks) {
   const { account } = options;
@@ -1069,9 +1107,14 @@ export async function removeTunnels(client, store, options, hooks) {
       if (!found) report.unresolved.push(`tunnel attempt ${attempt.name}`);
     }
   }
-  const made = store.ledger.generations.flatMap((generation) =>
-    generation.tunnels.filter((a) => a.state === "created" || a.state === "confirmed"),
-  );
+  const generationOf = new Map();
+  const made = store.ledger.generations.flatMap((generation) => {
+    const tunnels = generation.tunnels.filter(
+      (a) => a.state === "created" || a.state === "confirmed",
+    );
+    for (const attempt of tunnels) generationOf.set(attempt, generation);
+    return tunnels;
+  });
   // 5. No connector, within the bound.
   const deadline = now() + CONNECTORS_GONE_WAIT_MS;
   for (;;) {
@@ -1113,6 +1156,15 @@ export async function removeTunnels(client, store, options, hooks) {
       say(`${tunnelLabel(attempt)}: left as it is (drift)`);
       continue;
     }
+    const generation = generationOf.get(attempt);
+    if (primaryOf(generation) === attempt) {
+      const drift = await ingressDrift(client, account, generation);
+      if (drift !== null) {
+        report.remains.push(`${tunnelLabel(attempt)}: ${drift}, so it was not deleted`);
+        say(`${tunnelLabel(attempt)}: left as it is (drift)`);
+        continue;
+      }
+    }
     fault("tunnel-delete:intended");
     const deleted = await deleteBounded(store, attempt, {
       read: () => readBack(client, account, attempt),
@@ -1142,15 +1194,17 @@ function sayFindings(say, report) {
 }
 
 /**
- * removalVerdict: complete only when the ledger holds nothing made that is not confirmed removed, and
- * no attempt whose outcome is unknown (§8, "The report"), whatever earlier phases or runs did. A Stop
- * otherwise, so the installer keeps the tunnel `closing`, and the next run with the token resumes.
+ * removalVerdict: complete only when the ledger holds nothing made that is not confirmed removed, no
+ * attempt whose outcome is unknown, and this run found nothing left as it is or unresolved (§8, "The
+ * report"), whatever earlier phases or runs did. A Stop otherwise, so the installer keeps the tunnel
+ * `closing`, and the next run with the token resumes.
  */
-function removalVerdict(say, ledger) {
+function removalVerdict(say, ledger, report) {
   const left = inventory(ledger).filter((line) => line.startsWith("generation "));
-  if (left.length > 0) {
+  const findings = report.remains.length + report.unresolved.length;
+  if (left.length > 0 || findings > 0) {
     throw new Stop(
-      `removal is not complete: ${left.length} resource(s) or attempt(s) remain in the ledger (above). Nothing was disconnected or overwritten; run tunnel-remove again with the token.`,
+      `removal is not complete: ${left.length} resource(s) or attempt(s) remain in the ledger, and this run left ${findings} as they are or unresolved (above). Nothing was disconnected or overwritten; run tunnel-remove again with the token.`,
       "incomplete",
     );
   }
@@ -1339,8 +1393,9 @@ export async function runPhase(options, client, { say, ...hooks }) {
   }
   if (options.phase === "remove") {
     const store = await loadLedger({ ...options, fresh: false });
-    sayFindings(say, await removeTunnels(client, store, options, { say, ...hooks }));
-    removalVerdict(say, store.ledger);
+    const report = await removeTunnels(client, store, options, { say, ...hooks });
+    sayFindings(say, report);
+    removalVerdict(say, store.ledger, report);
     return;
   }
 

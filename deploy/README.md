@@ -3879,13 +3879,19 @@ each by id and name, and every attempt whose outcome is not known. Then, in orde
    still listed (a copy of the token running somewhere else included) stops removal before any tunnel is
    deleted: Ekklesia never disconnects a connector. Stop it where it runs, then run `tunnel-remove`
    again.
-6. It deletes every tunnel it made, by id.
+6. It deletes every tunnel it made, by id. The tunnel's own routes are read back first: one whose
+   routes could not be closed, or changed since, is kept.
 7. It looks up every attempt whose outcome is not known again; one found is deleted too.
 
 A resource changed outside the installation (drift) is never deleted: removal goes on with the others
-and lists it. Removal is complete only when the ledger holds nothing that is not confirmed removed,
-and no unresolved attempt: until then the tunnel stays closed here (`closing`), the command exits 1
-listing what is left, and running it again with the token resumes. Once complete, the journal records
+and lists it. Routes changed outside the installation keep their tunnel too, since deleting the tunnel
+would delete them. Removal is complete only when the ledger holds nothing that is not confirmed
+removed, no unresolved attempt, and the run left nothing as it is: until then the tunnel stays closed
+here (`closing`), the command exits 1 listing what is left, and running it again with the token
+resumes. Every run goes through every generation again, the DNS records of a tunnel already deleted
+included, so a record left by an earlier run, or one that appears late, is still deleted. A record put
+back as the installation made it is deleted by the next run, and anything deleted at Cloudflare by
+whoever looks after the account is found gone. Once complete, the journal records
 it removed, and a later install run makes no remote call and starts no connector. Deleting a DNS record
 does not prove traffic has stopped: resolvers may keep it for its time to live. `tunnel-remove` is
 refused on a host the tunnel is not bound to (a restored or cloned installation): the installation it
