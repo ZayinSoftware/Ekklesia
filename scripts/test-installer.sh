@@ -58,7 +58,11 @@
 #     refused, changing nothing; a publication killed part way reported as 1 of 2 and resumed; the
 #     routes one rule per host name to the gate over verified HTTPS, one proxied CNAME per host name;
 #     re-runs reading it back with the token and saying Cloudflare was not re-read without it; a record
-#     changed outside it refused as drift; and discard and tunnel-remove refused until S3c's last part;
+#     changed outside it refused as drift; discard refused while the ledger records the tunnel, and its
+#     cleanup record with LEAVE_CLOUDFLARE_RESOURCES; tunnel-remove needing the token and the tunnel's
+#     name, stopping before the tunnel while a connector is listed (closing, nothing disconnected), then
+#     complete, and no remote call after; tunnel-provision making generation 2 at Cloudflare once the
+#     first is taken down, then published, its records naming the new tunnel alone;
 #   - a proxy on another machine (PROXY_LISTEN, ADR 0104 §13, ADR 0114), with stand-in sources holding
 #     TEST-ONLY documentation addresses inside the test's own containers, never a firewall change: the
 #     refusals of ADR 0114 §2; one binding on exactly PROXY_LISTEN; closed until the attended check;
@@ -1876,7 +1880,7 @@ if runs_part managed; then
 
 # --- Networking: a tunnel the installer makes (PROXY=tunnel, TUNNEL=managed) -----------------------
 
-step "A tunnel the installer makes (ADR 0109): provisioned, then published, through a disposable Cloudflare API"
+step "A tunnel the installer makes (ADR 0109): provisioned, published, removed and reprovisioned, through a disposable Cloudflare API"
 # Nothing real: no Cloudflare account, token or DNS. The installer's API client talks to a fake of
 # Cloudflare's API (scripts/lib/cloudflare-fake-server.mjs), TEST-ONLY, in a container of its own on
 # Docker's default bridge, where the client's container is too. The installer runs from a copy of the
@@ -2085,6 +2089,36 @@ cf change-tunnel "{\"id\":\"${n_tunnel}\",\"changes\":{\"name\":\"${n_tunnel_nam
 installer n-drift-gone 3 install --answers "${stage}/answers/n.env"
 pass "a tunnel renamed outside the installation is drift: the run with the token stops, changing nothing at Cloudflare and closing nothing here; put back, the next run goes on"
 
+# Discard never changes anything at Cloudflare, and never forgets it (ADR 0109 §8): refused while the
+# ledger records the tunnel, listing it and naming tunnel-remove; with LEAVE_CLOUDFLARE_RESOURCES naming
+# the tunnel, its cleanup record is written, root's, outside the instance's directories, before anything
+# is removed. N has no owner yet, so the discard would go on: it is killed just after the record.
+changes="$(cf_get .changes)"
+installer n-discard 1 discard --answers "${stage}/answers/n-run.env" --confirm "$n"
+expect_output "N, discard" "      generation 1: tunnel ${n_tunnel} ${n_tunnel_name} (primary, confirmed)"
+expect_output "N, discard" "remove it first with ekklesia-install tunnel-remove"
+n_answers "$cf_zone" "LEAVE_CLOUDFLARE_RESOURCES=${n}"$'\n' | put "${stage}/answers/n-leave-another.env"
+installer n-discard-another-name 1 discard --answers "${stage}/answers/n-leave-another.env" --confirm "$n"
+expect_output "N, discard, another name" "LEAVE_CLOUDFLARE_RESOURCES must be the tunnel's name, ${n_tunnel_name}."
+n_answers "$cf_zone" "LEAVE_CLOUDFLARE_RESOURCES=${n_tunnel_name}"$'\n' | put "${stage}/answers/n-leave.env"
+installer n-install-leave 1 install --answers "${stage}/answers/n-leave.env"
+expect_output "N, install with LEAVE_CLOUDFLARE_RESOURCES" "LEAVE_CLOUDFLARE_RESOURCES is only for discard."
+fault=discard:recorded
+installer n-discard-recorded 137 discard --answers "${stage}/answers/n-leave.env" --confirm "$n"
+fault=""
+expect_output "N, discard, the tunnel left" "is recorded in ${etc_root}/.cloudflare-cleanup/${n}-"
+n_cleanup="${etc_root}/.cloudflare-cleanup/${n}-$(hrun sed -n 's/^installation=//p' "$n_journal")"
+[[ "$(hrun stat -c '%u:%g %a' "${etc_root}/.cloudflare-cleanup" "$n_cleanup")" == $'0:0 700\n0:0 600' ]] ||
+  fail "N's cleanup record, or its directory, is not root's alone."
+for line in "account ${cf_account}" "zone ${cf_zone}" "generation 1: tunnel ${n_tunnel} ${n_tunnel_name} (primary, confirmed)"; do
+  hrun grep -qxF "$line" "$n_cleanup" || fail "N's cleanup record lacks: ${line}."
+done
+hrun grep -qF "$n_admin" "$n_cleanup" && fail "N's cleanup record holds the administrative token."
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a discard changed something at the Cloudflare fake."
+n_ready || fail "a refused or interrupted discard closed N's path."
+hrun rm -r "${etc_root}/.cloudflare-cleanup"
+pass "discard is refused while the ledger records the tunnel, listing it and naming tunnel-remove; LEAVE_CLOUDFLARE_RESOURCES must name the tunnel, and is for discard alone; with it, the cleanup record (account, zone, the tunnel by id and name) is written root's, 600, outside the instance, before anything is removed; Cloudflare is never changed"
+
 # The administrative token is in no output, record, answers, state, log, argument or environment; the
 # connector token only in its stored file.
 leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null || true' \
@@ -2129,17 +2163,21 @@ pass "without a connected connector, nothing is published, and nothing is change
 
 # A stand-in connector in the connector's place (its address on N's tunnel network), answering /ready as
 # cloudflared does, with a connector id of its own, which the fake lists as connected to N's tunnel.
-docker stop "$(n_container tunnel)" >/dev/null || fail "N's connector could not be stopped."
-n_connector="$(cat /proc/sys/kernel/random/uuid)"
-docker run --detach --name "${project}-n-connector" "${label[@]}" --network "ekklesia-${n}_tunnel" \
-  --ip "${n_prefix}.125" --read-only --cap-drop ALL --security-opt no-new-privileges --user 65532:65532 \
-  --entrypoint node "$node_image" -e '
-    const id = process.argv[1];
-    require("node:http").createServer((request, response) => {
-      response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify({ status: 200, readyConnections: 2, connectorId: id }));
-    }).listen(20241, "0.0.0.0");' "$n_connector" >/dev/null || fail "N's stand-in connector could not be started."
-cf connect "{\"id\":\"${n_tunnel}\",\"connector\":\"${n_connector}\"}" >/dev/null
+# n_stand_in <tunnel id>: N's connector stopped, the stand-in in its place, and `n_connector` its id.
+n_stand_in() {
+  docker stop "$(n_container tunnel)" >/dev/null || fail "N's connector could not be stopped."
+  n_connector="$(cat /proc/sys/kernel/random/uuid)"
+  docker run --detach --name "${project}-n-connector" "${label[@]}" --network "ekklesia-${n}_tunnel" \
+    --ip "${n_prefix}.125" --read-only --cap-drop ALL --security-opt no-new-privileges --user 65532:65532 \
+    --entrypoint node "$node_image" -e '
+      const id = process.argv[1];
+      require("node:http").createServer((request, response) => {
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ status: 200, readyConnections: 2, connectorId: id }));
+      }).listen(20241, "0.0.0.0");' "$n_connector" >/dev/null || fail "N's stand-in connector could not be started."
+  cf connect "{\"id\":\"${1}\",\"connector\":\"${n_connector}\"}" >/dev/null
+}
+n_stand_in "$n_tunnel"
 
 # Another connector at Cloudflare is an unexpected replica: nothing is published, and it is never
 # disconnected by the installer.
@@ -2254,18 +2292,84 @@ leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null || true' \
   --format 'project={{.Label "com.docker.compose.project"}}' || fail "an API client's container was left behind."
 pass "publication's runs leave the administrative token nowhere, and no API client's or ledger reader's container behind"
 
-# Removing it at Cloudflare comes with a later part: discard and tunnel-remove refuse it.
+# tunnel-remove (ADR 0109 §8): the administrative token, and the tunnel's name typed after the listing
+# of everything it deletes. While Cloudflare lists a connector (the stand-in's, which the installer never
+# disconnects), removal closes the path here, closes the routes and deletes the records there, removes
+# the connector and its token here, then stops before deleting the tunnel: not complete, `closing`.
 changes="$(cf_get .changes)"
-installer n-discard 1 discard --answers "${stage}/answers/n-run.env" --confirm "$n"
-expect_output "N, discard" "Discard never changes anything at Cloudflare, and never forgets it"
-installer n-remove 1 tunnel-remove --answers "${stage}/answers/n-run.env" --confirm "$n"
-expect_output "N, tunnel-remove" "removing and reprovisioning it there comes with a later part of the installer"
-[[ "$(cf_get .changes)" == "$changes" ]] || fail "a refused discard or tunnel-remove changed something at the Cloudflare fake."
-n_ready || fail "a refused discard or tunnel-remove closed N's path."
+installer n-remove-no-token 1 tunnel-remove --answers "${stage}/answers/n-run.env" --confirm "$n_tunnel_name"
+expect_output "N, tunnel-remove without the token" "tunnel-remove needs Cloudflare's administrative token"
+installer n-remove-instance-name 1 tunnel-remove --answers "${stage}/answers/n.env" --confirm "$n"
+expect_output "N, tunnel-remove, the instance's name" "      tunnel name ${n_tunnel_name}"
+expect_output "N, tunnel-remove, the instance's name" "      generation 1: record "
+expect_output "N, tunnel-remove, the instance's name" "the name typed does not match; nothing was changed."
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a refused tunnel-remove changed something at the Cloudflare fake."
+n_ready || fail "a refused tunnel-remove closed N's path."
+installer n-remove-connected 1 tunnel-remove --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, tunnel-remove, a connector listed" "ingress of tunnel ${n_tunnel} ${n_tunnel_name}: closed, the catch-all rule alone"
+expect_output "N, tunnel-remove, a connector listed" "connectors are still connected (${n_connector} on tunnel ${n_tunnel} ${n_tunnel_name})"
+expect_output "N, tunnel-remove, a connector listed" "removal is not complete"
+[[ "$(cf_get '.tunnels[0].config | tojson')" == '{"ingress":[{"service":"http_status:404"}]}' ]] ||
+  fail "tunnel-remove did not close N's routes."
+[[ "$(cf_records | hrun jq length)" == 0 ]] || fail "tunnel-remove left N's records."
+[[ "$(cf_get '.tunnels[0].deleted_at')" == null && "$(cf_get '.tunnels[0].status')" == healthy ]] ||
+  fail "tunnel-remove deleted N's tunnel, or disconnected its connector, while Cloudflare listed one."
+[[ "$(hrun sed -n 's/^exposure=//p' "$n_journal")" == closing ]] || fail "N's unfinished removal is not closing."
+hrun test -e "${etc_root}/${n}/tunnel/state/fence" -a ! -e "${etc_root}/${n}/tunnel/connector/token" ||
+  fail "N's unfinished removal left no fence, or its connector's token."
+! listing_has_line "/$(n_container tunnel)" docker ps --all --format '/{{.Names}}' ||
+  fail "tunnel-remove left N's connector's container."
+n_ready && fail "N's path is open after tunnel-remove."
+pass "tunnel-remove needs the token and the tunnel's name, listed first; with a connector still listed at Cloudflare it closes the path here, the routes and records there, removes the connector here, and stops before deleting the tunnel, which disconnects nothing: closing, not complete"
+
+# The stand-in gone, and Cloudflare listing no connector: tunnel-remove again completes. Then it confirms
+# the removal without the token, and an install run, even with it, makes no remote call.
+docker rm --force "${project}-n-connector" >/dev/null
+cf disconnect "{\"id\":\"${n_tunnel}\",\"connector\":\"${n_connector}\"}" >/dev/null
+installer n-remove 0 tunnel-remove --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, tunnel-remove" "connectors: none connected"
+expect_output "N, tunnel-remove" "tunnel ${n_tunnel} ${n_tunnel_name}: deleted"
+expect_output "N, tunnel-remove" "removal: complete, everything the installation made at Cloudflare is confirmed removed"
+expect_output "N, tunnel-remove" "Deleting a DNS record does not prove traffic has stopped"
+[[ "$(cf_get '.tunnels[0].deleted_at')" != null ]] || fail "tunnel-remove did not delete N's tunnel."
+[[ "$(hrun sed -n 's/^exposure=//p' "$n_journal")" == removed ]] || fail "N's completed removal is not recorded."
+requests="$(cf_get .requests)"
+installer n-remove-again 0 tunnel-remove --answers "${stage}/answers/n-run.env"
+expect_output "N, tunnel-remove again" "Instance ${n}'s tunnel was already removed. Confirming it stays closed:"
+installer n-removed 0 install --answers "${stage}/answers/n.env"
+expect_output "N, removed" "Its tunnel was removed here (ekklesia-install tunnel-remove)"
+expect_output "N, removed" "Cloudflare was not changed by this run: tunnel-remove removed everything the installation made there."
+[[ "$(cf_get .requests)" == "$requests" ]] || fail "a run after N's removal reached the Cloudflare fake."
+! listing_has_line "/$(n_container tunnel)" docker ps --format '/{{.Names}}' ||
+  fail "an install run after N's removal started a connector."
+pass "once Cloudflare lists no connector, tunnel-remove deletes the tunnel and completes; again, it confirms the removal without the token; an install run then, even with the token, makes no remote call and no connector"
+
+# tunnel-provision (Joey's C2-1): every earlier generation taken down first (here, already), then a new
+# generation at Cloudflare, its routes closed until publish, and the path open here; published by the
+# next install run with the token, through a new stand-in.
+installer n-provision 0 tunnel-provision --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, tunnel-provision" "Reprovisioned: generation 2 is open here."
+[[ "$(cf_get '[.tunnels[] | select(.deleted_at == null)] | length')" == 1 ]] || fail "N's reprovisioning did not leave one tunnel."
+n_tunnel="$(cf_get '.tunnels[] | select(.deleted_at == null) | .id')"
+[[ "$(cf tunnel "{\"id\":\"${n_tunnel}\"}" | hrun jq -c .config)" == '{"ingress":[{"service":"http_status:404"}]}' ]] ||
+  fail "N's new tunnel's routes are not the catch-all rule alone."
+[[ "$(cf tunnel "{\"id\":\"${n_tunnel}\"}" | hrun jq -r .token)" == "$(hrun cat "${etc_root}/${n}/tunnel/connector/token")" ]] ||
+  fail "N's stored connector token is not its new tunnel's."
+[[ "$(hrun sed -n 's/^generation=//p;s/^exposure=//p' "$n_journal" | paste -sd ' ' -)" == "2 cleared" ]] ||
+  fail "N's journal is not generation 2, cleared."
+n_ready || fail "N's path is not open after tunnel-provision."
+n_stand_in "$n_tunnel"
+installer n-publish-2 0 install --answers "${stage}/answers/n.env"
+expect_output "N, generation 2, published" "published: 2 of 2 host names"
+[[ "$(cf_records | hrun jq -r 'map(.content) | unique | join(",")')" == "${n_tunnel}.cfargotunnel.com" && "$(cf_records | hrun jq length)" == 2 ]] ||
+  fail "N's records do not name its new tunnel alone."
+leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null || true' \
+  leaks "${stage}/runs" "${etc_root}/${n}" "${state_root}/${n}" "$n_admin")"
+[[ -z "$leaks" ]] || fail "the administrative token appears in ${leaks//$'\n'/, }."
 docker rm --force "${project}-cloudflare" "${project}-n-connector" >/dev/null
 harness_checkout="${stage}/src"
 harness_mounts=()
-pass "discard and tunnel-remove are refused until the later part, changing nothing at Cloudflare and closing nothing here"
+pass "tunnel-provision makes a new generation at Cloudflare once the earlier one is taken down, its routes closed and the path open here; the next run with the token publishes it, its records naming the new tunnel alone"
 
 fi # managed
 if runs_part remote; then

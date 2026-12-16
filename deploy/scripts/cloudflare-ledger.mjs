@@ -168,6 +168,12 @@ export function validateLedger(value, expected = {}) {
     }
     const ids = generation.tunnels.filter((t) => t.id !== null).map((t) => t.id);
     check(new Set(ids).size === ids.length, "a tunnel recorded twice");
+    // A record is made only for the generation's primary, and points at it: removal reconciles it by
+    // the primary's id, which the ledger keeps once the primary is removed.
+    check(
+      generation.primary !== null || generation.records.length === 0,
+      "a record with no primary",
+    );
     if (generation.primary !== null) {
       const primary = generation.tunnels.find((t) => t.nonce === generation.primary);
       // Selected only once confirmed; it stays recorded once removed.

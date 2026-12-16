@@ -255,6 +255,7 @@ sudo deploy/ekklesia-install rotate --instance main      # new credentials; see 
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
 sudo deploy/ekklesia-install tunnel-remove --instance main             # PROXY=tunnel: close it here
 sudo deploy/ekklesia-install tunnel-provision --answers provision.env  # PROXY=tunnel: a new token
+sudo deploy/ekklesia-install tunnel-remove --answers remove.env        # TUNNEL=managed: at Cloudflare too
 sudo deploy/ekklesia-install proxy-client issue --instance main --name edge1 --csr edge1.csr  # PROXY_LISTEN
 sudo deploy/ekklesia-install proxy-client verify-source --instance main  # attended, from other machines
 ```
@@ -389,6 +390,7 @@ secret.
 | `TUNNEL_TOKEN_FILE` | With `PROXY=tunnel`: the path of a file holding the tunnel's connector token, root's, mode 600 or stricter, with one link, named directly (not through a link). Needed at the first install, and by `tunnel-provision`; a later install run needs none, and refuses another token. The installer copies it and never deletes your file | asked at the first install with `tunnel` |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | With `TUNNEL=managed`: your Cloudflare account's id, and the id of the zone that holds every one of the installation's host names, 32 hexadecimal characters each, as Cloudflare's dashboard shows them. Given, never discovered. Recorded; an install run never changes them | asked with `managed` |
 | `CLOUDFLARE_API_TOKEN_FILE` | With `TUNNEL=managed`: the path of a file holding Cloudflare's administrative token, checked as `TUNNEL_TOKEN_FILE` is. Read for the run alone, never kept: needed by every run that changes something at Cloudflare. A run without it makes no remote call | none |
+| `LEAVE_CLOUDFLARE_RESOURCES` | For `discard` alone, with `TUNNEL=managed`: the tunnel's name, as discard lists it, to discard the installation while what it made at Cloudflare stays there, recorded in a cleanup record first ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). Refused by every other command. Never kept | none |
 | `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
 | `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
 | `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. Recorded | `yes` |
@@ -1826,7 +1828,9 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
 - **With `PROXY=tunnel`, it closes the tunnel's path first,** before anything is removed, exactly as
   `tunnel-remove` does ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)): every
   connection through the tunnel ends. It never touches Cloudflare: your tunnel and its routes remain
-  in your account, to delete or rotate there.
+  in your account, to delete or rotate there. A tunnel the installer made is refused while its ledger
+  records anything at Cloudflare, unless `LEAVE_CLOUDFLARE_RESOURCES` names it, and its cleanup record
+  is then written first ([A tunnel the installer makes](#a-tunnel-the-installer-makes)).
 - **The nightly backup's timer is stopped and removed** before the backup service, when it is the
   installation's own.
 - **The backup service is removed and a backup share unmounted,** and its unit and empty mount point
@@ -3766,11 +3770,11 @@ public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the insta
 Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
 the guard, the exposure gate, the clearance and the fence holds for it too.
 
-**This part of the installer provisions and publishes it:** the tunnel, with its routes closed, and
-its connector, at `tunnel`; its routes and DNS records at `publish`. Removing it at Cloudflare comes
-with a later part: until then `tunnel-remove`, `tunnel-provision` and `discard` refuse it, changing
-nothing. `discard` is refused too when the tunnel's journal is here but its ledger is missing: that is
-lost state, never taken to mean nothing was made.
+**The installer provisions, publishes, removes and reprovisions it:** the tunnel, with its routes
+closed, and its connector, at `tunnel`; its routes and DNS records at `publish`; everything it made at
+Cloudflare taken down by `tunnel-remove`; a new tunnel by `tunnel-provision`. `discard` never changes
+anything at Cloudflare. `discard` is refused when the tunnel's
+journal is here but its ledger is missing: that is lost state, never taken to mean nothing was made.
 
 **Before the first install:**
 - `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID`, from the zone's overview page in Cloudflare's
@@ -3855,7 +3859,9 @@ Only the ledger's own record of the journal's generation says nothing is publish
 lost state, and a ledger whose latest generation is another records nothing of this one, so both are
 unknown, like a damaged one. A published tunnel's run without the token ends by saying that the state at Cloudflare was not re-read.
 `ekklesia-install status` reads the same ledger, with no token and no remote call: published, nothing
-published, PARTLY published with the host names still to publish, or UNKNOWN.
+published, PARTLY published with the host names still to publish, or UNKNOWN. For a tunnel closed here
+(its removal begun, or its fence present), status and the run's report say what the ledger records still
+at Cloudflare, which `tunnel-remove` with the token takes down, or that it was removed there.
 
 **Runs without the token** make no remote call:
 
@@ -3865,8 +3871,59 @@ published, PARTLY published with the host names still to publish, or UNKNOWN.
 | Provisioned, the initial owner pending | 3 |
 | Provisioned, the initial owner in place, not published or only partly | 4 at `publish`, naming the host names that remain: waiting for the administrative token |
 | Published | 0: the local parts checked, Cloudflare not re-read |
-| Closed (its fence present) | 0, as an existing tunnel's |
+| Closed: its removal begun (`closing`), or its fence present | 4, naming `tunnel-remove` (and `tunnel-provision`): the local close completed, no connector started, nothing published |
 | On a host that does not match its binding | 1 |
+
+**Removing it: `tunnel-remove`.** It needs `CLOUDFLARE_API_TOKEN_FILE` in the answers, and the tunnel's
+name typed (or `--confirm <name>`) once it has listed, from the ledger, everything it deletes: the
+account and zone, the tunnel's name (`tunnel name`), then every tunnel (spares included) and DNS record,
+each by id and name, and every attempt whose outcome is not known. Then, in order (ADR 0109 §8):
+1. It closes the path here, as an existing tunnel's `tunnel-remove` does: the fence, the clearance
+   removed, the connector stopped with no token, and the gate refusing.
+2. It closes the tunnel's routes at Cloudflare to the catch-all rule alone, read back.
+3. It deletes each DNS record the installation made, by id, after reading it back.
+4. It removes the connector's container and deletes its stored token here.
+5. It waits, for up to 30 seconds, until Cloudflare lists no connector for any tunnel it made. One
+   still listed (a copy of the token running somewhere else included) stops removal before any tunnel is
+   deleted: Ekklesia never disconnects a connector. Stop it where it runs, then run `tunnel-remove`
+   again.
+6. It deletes every tunnel it made, by id. The tunnel's own routes are read back first: one whose
+   routes could not be closed, or changed since, is kept.
+7. It looks up every attempt whose outcome is not known again; one found is deleted too.
+
+A resource changed outside the installation (drift) is never deleted: every deletion, a retry after a
+lost answer included, reads the resource back first, and removal goes on with the others and lists it. Routes changed outside the installation keep their tunnel too, since deleting the tunnel
+would delete them. Removal is complete only when the ledger holds nothing that is not confirmed
+removed, no unresolved attempt, and the run left nothing as it is: until then the tunnel stays closed
+here (`closing`), the command exits 1 listing what is left, and running it again with the token
+resumes. Every run goes through every generation again, the DNS records of a tunnel already deleted
+included, so a record left by an earlier run, or one that appears late, is still deleted. A record put
+back as the installation made it is deleted by the next run, and anything deleted at Cloudflare by
+whoever looks after the account is found gone. Once complete, the journal records
+it removed, and a later install run makes no remote call and starts no connector. Deleting a DNS record
+does not prove traffic has stopped: resolvers may keep it for its time to live. `tunnel-remove` is
+refused on a host the tunnel is not bound to (a restored or cloned installation): the installation it
+came from may still be served by it.
+
+**A new tunnel: `tunnel-provision`.** It needs `PUBLIC_HOSTNAMES`, `CLOUDFLARE_API_TOKEN_FILE` and the
+tunnel's name typed, and never `TUNNEL_TOKEN_FILE`. It closes the path here, takes every earlier
+generation down at Cloudflare in removal's order (steps 2 to 7 above), then makes a new generation: a
+new tunnel, its routes closed, its connector's token stored, the gate's configuration verified, and,
+once Doctor's required checks pass and the initial owner exists, the clearance, then the fence removed.
+It stops, the path closed, while anything earlier is left at Cloudflare; attempts whose outcome is not
+known stay in the ledger, and every `tunnel-remove` looks them up again. The routes at Cloudflare stay
+closed until the next install run with the token publishes them. On a restored or cloned host,
+`tunnel-provision` binds the tunnel here: stop the installation it came from first, since its tunnel is
+deleted only once Cloudflare lists no connector of it.
+
+**Discard** never changes anything at Cloudflare, and never forgets what is there. While the ledger
+records anything there not confirmed removed, or an attempt whose outcome is not known, discard is
+refused, listing it and naming `tunnel-remove`. To leave it there instead, give
+`LEAVE_CLOUDFLARE_RESOURCES=<the tunnel's name>` in the answers: discard then writes, before it removes
+anything, a cleanup record, `<ETC_ROOT>/.cloudflare-cleanup/<instance>-<installation id>` (root's, mode
+600), holding the account and zone, every tunnel and record by id and name with its last known state,
+and the attempts to search for (by name, or by the record's comment). It holds no credential, survives
+the discard, and its path is printed. Delete what it lists in the dashboard when it is no longer needed.
 
 ### Fixed addresses on `edge`
 
