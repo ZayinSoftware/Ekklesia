@@ -147,6 +147,21 @@ describe("the routing service's DNS build", () => {
     expect(dockerfile).toContain("RUN setcap cap_net_bind_service=+ep /usr/bin/caddy");
   });
 
+  it("lists the build's modules from its binary with that one capability, which it cannot run without", async () => {
+    // Docker as it answers for a binary with a file capability (setcap) that the container may not hold:
+    // it is not run at all. The real daemon, for the Dockerfile's build: "exec /usr/bin/caddy: operation
+    // not permitted", status 255.
+    const result = await withInstaller(
+      [
+        'instance=main; install_id=x; docker() { local all=0 bind=0; while (($#)); do case "$1" in --cap-drop) [[ "$2" == ALL ]] && all=1 ;; --cap-add) [[ "$2" == NET_BIND_SERVICE ]] && bind=1 ;; esac; shift; done',
+        '  if ((all && !bind)); then echo "exec /usr/bin/caddy: operation not permitted" >&2; return 255; fi',
+        "  printf 'dns.providers.cloudflare\\n\\n  Non-standard modules: 1\\n'; }",
+        'echo "[$(dns_image_modules ekklesia-main-routing-dns:0123456789ab)]"',
+      ].join("\n"),
+    );
+    expect(result).toEqual({ code: 0, output: "[dns.providers.cloudflare]\n" });
+  });
+
   it("is built from the tree the commit installed holds at deploy/caddy-dns, and from nothing else", async () => {
     // A real repository: the tree git names for the directory, and a commit where it is a file or absent.
     const checkout = await temporary();
