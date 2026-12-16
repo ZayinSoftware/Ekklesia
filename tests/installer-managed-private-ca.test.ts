@@ -1105,24 +1105,56 @@ describe("the site CA after a compromise", () => {
 });
 
 describe("the site CA at a takeover", () => {
-  const record = (result: string, mode = "takeover") =>
-    `printf 'mode=${mode}\\nrun=20261207T023005Z-3c3c3c3c\\nresult=${result}\\n' >"$(restore_record_file)"`;
+  // A takeover's record, as the restore leaves it: `site` is what it says of the site CA (site-ca=,
+  // restore_site_kind); an empty one names nothing of it, as a restore verified before it was kept.
+  const record = (result: string, mode = "takeover", site = "none") =>
+    `printf 'mode=${mode}\\nrun=20261207T023005Z-3c3c3c3c\\n${site ? `site-ca=${site}\\n` : ""}result=${result}\\nat=2026-12-07T03:00:00Z\\nkey=x\\n' >"$(restore_record_file)"`;
+  const tls = 'sh "$scripts_directory/init-tls.sh" "$(tls_directory)" >/dev/null 2>&1 || true';
 
-  it("is made by the install run taking over a run that had none, as a first install makes it", async () => {
+  it("is made by the install run taking over a run that had none, as a first install makes it, and its record then says so", async () => {
     const result = await withInstaller(
       [
         base(),
         stubs,
         // The restore's tls step is recorded, and the run it took over had no site CA.
         record("taking-over"),
-        'sh "$scripts_directory/init-tls.sh" "$(tls_directory)" >/dev/null 2>&1 || true',
+        tls,
         'damaged_material | grep "site CA" || echo no-site-damage',
         made,
         '[[ -f "$(site_ca_directory)/ca.crt" && -f "$(site_directory)/site.crt" ]] && echo made',
+        'cat "$(restore_record_file)"',
       ].join("\n"),
     );
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("no-site-damage\nmade\n");
+    // The rest of the record as it was: only what it says of the site CA changes.
+    expect(result.output).toMatch(
+      new RegExp(
+        `\\nmode=takeover\\nrun=20261207T023005Z-3c3c3c3c\\ninstallation=${INSTALLATION}\\ncomputer=\\nsite-ca=made\\nresult=taking-over\\nat=\\S+\\nchecked=\\nanchors=\\nkey=x\\n$`,
+        "u",
+      ),
+    );
+  });
+
+  it("finishes a site CA an interrupted takeover run began, from the key it made", async () => {
+    const result = await withInstaller(
+      [
+        base(),
+        stubs,
+        record("taking-over"),
+        tls,
+        // Interrupted after new-authority wrote the key, before the certificate.
+        'ca_spec site; mkdir -p "$ca_directory"',
+        'certificate_script new-authority "$ca_directory" "Site CA" ekklesia.example.org storage.example.org >/dev/null 2>&1',
+        'rm -- "$ca_directory/ca.crt"; openssl pkey -in "$ca_directory/ca.key" -pubout >"$WORK/began.pub"',
+        'damaged_material | grep "site CA" || echo no-site-damage',
+        made,
+        'openssl x509 -in "$(site_ca_directory)/ca.crt" -noout -pubkey | cmp -s - "$WORK/began.pub" && echo same-key',
+        "recorded_restore site-ca",
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("no-site-damage\nsame-key\nmade\n");
   });
 
   it.each([
@@ -1130,28 +1162,51 @@ describe("the site CA at a takeover", () => {
     ["verified", "proof"],
   ])("is never made again once lost from a %s %s", async (result, mode) => {
     const lost = await withInstaller(
-      [
-        base(),
-        stubs,
-        record(result, mode),
-        'sh "$scripts_directory/init-tls.sh" "$(tls_directory)" >/dev/null 2>&1 || true',
-        "damaged_material",
-      ].join("\n"),
+      [base(), stubs, record(result, mode), tls, "damaged_material"].join("\n"),
     );
     expect(lost.output).toContain("the site CA (");
   });
 
-  it("is never made again when a takeover's site CA, restored or made, is lost before it is taken over", async () => {
+  // Its whole directory gone, not only its files: the record, never the directory being missing, says
+  // whether a takeover may make one.
+  it.each([
+    ["verified", "restored", "restored by the restore"],
+    ["taking-over", "restored", "restored by the restore"],
+    ["verified", "new", "made new by a compromise recovery"],
+    ["taking-over", "new", "made new by a compromise recovery"],
+    ["taking-over", "made", "made by the install run taking it over"],
+    ["verified", "", "named nowhere in the record"],
+    ["taking-over", "", "named nowhere in the record"],
+  ])("is never made again when lost before a %s takeover finishes (site-ca=%s: %s)", async (result, site) => {
     const lost = await withInstaller(
       [
         base(),
         stubs,
-        record("verified"),
-        'mkdir -p "$(site_ca_directory)"',
-        'sh "$scripts_directory/init-tls.sh" "$(tls_directory)" >/dev/null 2>&1 || true',
+        record(result, "takeover", site),
+        tls,
+        'rm -rf -- "$(site_ca_directory)"',
         "damaged_material",
       ].join("\n"),
     );
     expect(lost.output).toContain("the site CA (");
+    expect(lost.output).toContain("Restore it from a backup of");
+  });
+
+  it("is never made again when the one the takeover made is lost before it finishes", async () => {
+    const result = await withInstaller(
+      [
+        base(),
+        stubs,
+        record("taking-over"),
+        tls,
+        made,
+        // The install run is interrupted, and the whole directory lost, before the takeover finishes.
+        'rm -rf -- "$(site_ca_directory)"',
+        'damaged_material | grep -c "the site CA (" || true',
+        "recorded_restore site-ca",
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("1\nmade\n");
   });
 });

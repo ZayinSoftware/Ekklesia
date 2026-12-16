@@ -1532,4 +1532,31 @@ mkdir -p "$scripts_directory" && cp "$checkout/deploy/scripts/server-certificate
         "'s own, or could not be told apart from the run's",
     );
   });
+  it("says in a takeover's record what it made of the site CA, read from the run's files by every run of it, and keeps that through every later result", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    await siteCa(installation);
+    const result = await installation.run(
+      [
+        TARGET,
+        `restore_mode=takeover; install_id=${INSTALLATION}`,
+        // A run of the restore, a continued one too, as it stages the run's files.
+        'kind() { local label="$1"; (restore_stage_files() { :; }; restore_prepare() { echo "${label}: ${restore_site_ca}"; exit 0; }; restore_now); }',
+        "kind run",
+        "restore_compromised_from=2026-12-07T00:00:00Z kind compromise",
+        `rm -r -- "$WORK/${STAGED}/configuration/etc/routing/site-ca"`,
+        "kind none",
+        // Kept by every later record, unless set again, as the install run taking it over sets it.
+        "restore_site_ca=restored; write_restore_record in-progress; restore_site_ca=",
+        'write_restore_record verified "key=x"; echo "verified: $(recorded_restore site-ca)"',
+        'write_restore_record taking-over "key=x"; echo "taking-over: $(recorded_restore site-ca)"',
+        'echo "lines: $(grep -c "^site-ca=" "$(restore_record_file)")"',
+      ].join("\n"),
+      { answers },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "run: restored\ncompromise: new\nnone: none\nverified: restored\ntaking-over: restored\nlines: 1\n",
+    );
+  });
 });

@@ -6940,7 +6940,9 @@ dns_site_issuers() {
 #     new one. §8's rotation replaces it: attended (`ca-rotate --site`), or after a compromise, at once,
 #     by `rotate` (rotate_authority site) or by a compromise recovery's restore (restore_site_trust).
 #   - A takeover restore puts the run's site CA back, whole, as the run had it (restore_site_trust); a
-#     takeover whose run had none makes one as a first install does (site_ca_first_at_takeover).
+#     takeover whose run had none makes one as a first install does (site_ca_first_at_takeover). Its
+#     record says which (site-ca=), so a site CA lost before the takeover finishes stops it, as any
+#     missing one does, and is never made again.
 #   - The site certificate (routing/site/site.crt, .key) is for exactly the host names, for at most
 #     SITE_CERTIFICATE_DAYS days and never past the site CA's end: §8's leaf renewal (`site` in
 #     internal_leaves) issues it, renews it in the last third of its life, restarts the routing service
@@ -6985,31 +6987,57 @@ fitted_common_name() {
 
 # ensure_site_authority: the site CA, made by the first install's tls step; nothing when it exists.
 # Interrupted, the next run finishes it from the key already made (new-authority never replaces a
-# certificate). A recorded tls step with no site CA stopped earlier (damaged_material).
+# certificate). A recorded tls step with no site CA stopped earlier (damaged_material). A takeover's
+# record says once it holds one (restore_site_made).
 ensure_site_authority() {
   ensure_directory 700 root:root "$(routing_directory)"
   ensure_directory 700 root:root "$(site_directory)"
   ca_spec site
-  [[ ! -e "$ca_directory/ca.crt" ]] || return 0
-  ensure_directory 700 root:root "$ca_directory"
-  certificate_script new-authority "$ca_directory" "$(fitted_common_name "$ca_common_name")" "${ca_permitted[@]}" \
-    >>"$(certificate_log)" 2>&1 ||
-    die "the site CA could not be made (see $(certificate_log)); nothing in service was changed."
-  say "    The site CA was made, for the installation's host names alone (ADR 0112 §3a). Each device trusts it"
-  say "    once, after checking its fingerprint: ekklesia-install site-ca export --instance ${instance} --out FILE."
+  if [[ ! -e "$ca_directory/ca.crt" ]]; then
+    ensure_directory 700 root:root "$ca_directory"
+    certificate_script new-authority "$ca_directory" "$(fitted_common_name "$ca_common_name")" "${ca_permitted[@]}" \
+      >>"$(certificate_log)" 2>&1 ||
+      die "the site CA could not be made (see $(certificate_log)); nothing in service was changed."
+    say "    The site CA was made, for the installation's host names alone (ADR 0112 §3a). Each device trusts it"
+    say "    once, after checking its fingerprint: ekklesia-install site-ca export --instance ${instance} --out FILE."
+  fi
+  restore_site_made
 }
 
-# site_ca_first_at_takeover: the instance is a takeover being taken over whose run had no site CA, and
-# none is here: restore_site_trust puts one in place (the run's, or a new one) whenever the run had one.
-# No device trusts a site CA of this installation yet, so the install run taking it over with
-# private-ca makes one, as a first install does, where it would otherwise be missing material.
+# site_ca_first_at_takeover: the instance is a takeover being taken over whose run had no site CA, by
+# its record (site-ca=none, restore_site_kind), and the CA's certificate is not here: no device trusts a
+# site CA of this installation yet, so the install run taking it over with private-ca makes one, as a
+# first install does, where it would otherwise be missing material; or finishes one an interrupted run
+# began from the key it made. Only the record says so, never the directory being missing: whatever put
+# a site CA in place, the restore (restored, or new in a compromise recovery) or this install run
+# (made), a missing one afterwards is missing material, and the run stops. A record that names nothing
+# of the site CA (a restore verified before it was kept) never lets one be made.
 site_ca_first_at_takeover() {
   [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover ]] || return 1
   case "$(recorded_restore result)" in
   verified | taking-over) ;;
   *) return 1 ;;
   esac
-  [[ ! -e "$(site_ca_directory)" && ! -L "$(site_ca_directory)" ]]
+  [[ "$(recorded_restore site-ca)" == none ]] || return 1
+  [[ ! -e "$(site_ca_directory)/ca.crt" && ! -L "$(site_ca_directory)/ca.crt" ]]
+}
+
+# restore_site_made: the install run taking over a takeover whose run had no site CA made one: its
+# record says so (site-ca=made) as soon as the CA's certificate is in place, and before anything can
+# give it to a device, so that from here a missing one stops every run as missing material
+# (site_ca_first_at_takeover).
+restore_site_made() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover && "$(recorded_restore site-ca)" == none ]] ||
+    return 0
+  case "$(recorded_restore result)" in
+  verified | taking-over) ;;
+  *) return 0 ;;
+  esac
+  [[ -f "$(site_ca_directory)/ca.crt" ]] || return 0
+  restore_mode=takeover
+  restore_chosen[run]="$(recorded_restore run)"
+  restore_site_ca=made
+  write_restore_record "$(recorded_restore result)" $(restore_carried_lines)
 }
 
 # publish_site_trust, site_external_verifiers: the site CA's part in §8's rotation (slice S3b-4b). Nothing
@@ -16108,6 +16136,9 @@ restore_line_public=""
 # before T, the old signing key never restored but marked suspect, every session and password ended
 # (ADR 0102 §15, compromise recovery). Empty for any other restore.
 restore_compromised_from=""
+# What a takeover's record says of the site CA (site-ca=, restore_site_kind, restore_site_made): kept by
+# every later record of the restore, the install run's included, unless set again.
+restore_site_ca=""
 restore_problem=""
 restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
@@ -16816,11 +16847,13 @@ restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 # what it set aside, and how it was checked, is kept from one result to the next unless given again.
 write_restore_record() {
   local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories="" record key line carried=""
-  local compromised="$restore_compromised_from"
+  local compromised="$restore_compromised_from" site="$restore_site_ca"
   record="$(restore_own_record)"
   [[ -n "$computer" || ! -f "$record" ]] || computer="$(marker_get "$record" computer)"
   # A compromise recovery's T, kept by every later record of the restore, the install run's included.
   [[ -n "$compromised" || ! -f "$record" ]] || compromised="$(marker_get "$record" compromised-from)"
+  # So is what it says of the site CA, until the install run taking it over makes one (restore_site_made).
+  [[ -n "$site" || ! -f "$record" ]] || site="$(marker_get "$record" site-ca)"
   for repository in "${RESTORE_REPOSITORIES[@]}"; do
     identity="${restore_identities[$repository]-}"
     [[ -n "$identity" || ! -f "$record" ]] || identity="$(marker_get "$record" "${repository}-repository")"
@@ -16839,6 +16872,7 @@ write_restore_record() {
     printf 'mode=%s\nrun=%s\ninstallation=%s\ncomputer=%s\n%s' "$restore_mode" "${restore_chosen[run]}" \
       "$install_id" "$computer" "$repositories"
     [[ -z "$compromised" ]] || printf 'compromised-from=%s\n' "$compromised"
+    [[ -z "$site" ]] || printf 'site-ca=%s\n' "$site"
     printf 'result=%s\nat=%s\n%s' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$carried"
     shift
     (($# == 0)) || printf '%s\n' "$@"
@@ -17152,7 +17186,7 @@ restore_new_trust() {
 # the run's (§8, "Compromise"; ADR 0102 §15): its key was on the compromised host. Made from nothing until
 # the credentials are committed, as the installation CA is; kept after. The site certificate is never
 # restored: the install run that takes the instance over issues it from the site CA in place. A run with
-# no site CA leaves none (site_ca_first_at_takeover).
+# no site CA leaves none (site_ca_first_at_takeover). The record says which (restore_site_kind).
 restore_site_trust() {
   local run_ca directory work
   run_ca="$(restore_staged_etc)/routing/site-ca"
@@ -17184,6 +17218,21 @@ restore_site_trust() {
     rm -rf -- "${directory:?}"
     die "run ${restore_chosen[run]}'s site CA is not whole (its key is missing or is not its certificate's, or is not root's alone). Every device trusts it, so a new one is never made silently: restore a run whose site CA is whole. Nothing more was restored."
   }
+}
+
+# restore_site_kind: what a restore makes of the site CA, as its record keeps it (site-ca=): `restored`
+# where the run had one, `new` where a compromise recovery makes another in its place (restore_site_trust),
+# and `none` where the run had none (site_ca_first_at_takeover). Read from the run's files, staged.
+restore_site_kind() {
+  local run_ca
+  run_ca="$(restore_staged_etc)/routing/site-ca"
+  if [[ ! -e "$run_ca" && ! -L "$run_ca" ]]; then
+    printf none
+  elif [[ -n "$restore_compromised_from" ]]; then
+    printf new
+  else
+    printf restored
+  fi
 }
 
 # restore_site_whole: the site CA in place is usable, its key its certificate's and root's alone.
@@ -18211,6 +18260,9 @@ restore_now() {
     done
   fi
   restore_stage_files
+  # Read from the run's files as each run of the restore stages them, so that every record it writes
+  # from here, its first included, says it.
+  restore_site_ca="$(restore_site_kind)"
   restore_prepare
   if ((restore_resuming)); then
     say "Instance ${instance} (installation ${install_id}): continuing its ${restore_mode} restore from run ${restore_chosen[run]}, checking every step, and finishing any that is not done."

@@ -1270,6 +1270,9 @@ with `PROXY=none` and `BACKUP_SHARE=later`, which a restore takes and refuses to
   whole or the restore stops (trust is never made again silently). The site certificate is not
   restored: the install run that takes the instance over issues it again from the site CA. A run with
   no site CA leaves none, and a takeover with `private-ca` then makes one, as a first install does.
+  The restore's record says which (`site-ca=` in `<STATE_ROOT>/<instance>/restore`): a site CA that
+  was restored, or made by the takeover, and is then lost before the takeover finishes stops it as any
+  missing site CA does, and is never made again.
   Only what this host's answers
   decide is set again: its host names and the settings made from them, and a superuser password for the
   new cluster alone, removed by its own step as an install run removes it. The storage-encryption
