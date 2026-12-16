@@ -6455,8 +6455,9 @@ dns_token_given_stored() {
 same_dns_token() { cmp -s -- "/proc/self/fd/$1" "$(dns_token_file)"; }
 
 # store_dns_token: in the compose step, before the overlay that starts the routing service. A given
-# file replaces the stored token when it differs: written to a temporary name, synced, renamed, the
-# directory synced (write_file), with a new generation. Without one, the stored token stays.
+# file replaces the stored token when it differs: a new generation first, then the token, each written
+# to a temporary name, synced, renamed, the directory synced (write_file). Without one, the stored
+# token stays.
 store_dns_token() {
   ensure_directory 700 root:root "$(routing_directory)"
   ensure_directory 700 root:root "$(dns_token_directory)"
@@ -6474,8 +6475,13 @@ replace_dns_token() {
   if dns_token_stored && cmp -s -- "/proc/self/fd/${fd}" "$(dns_token_file)"; then
     return 0
   fi
-  write_file "$(dns_token_file)" 400 root:root <"/proc/self/fd/${fd}"
+  # The generation first: a run cut off after it, before or during the token's write, leaves a
+  # generation the running routing service does not carry, so the next run starts the service again
+  # (dns_token_running), even when that run is given the same file and so writes nothing. Written the
+  # other way round, a run cut off between the two would leave the new token stored, the old
+  # generation still the running service's, and that service reading its earlier token.
   new_dns_generation
+  write_file "$(dns_token_file)" 400 root:root <"/proc/self/fd/${fd}"
   say "    The DNS token is stored, root's and readable by root alone, in $(dns_token_file); the routing service starts again with it."
   say "    Not checked: what the token may change, which only Cloudflare's API could say. It should hold Zone.Zone:Read and"
   say "    Zone.DNS:Edit on the one zone that answers the challenges, and nothing more (deploy/README.md, \"Certificates through DNS-01\")."
