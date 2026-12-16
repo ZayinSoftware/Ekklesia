@@ -115,3 +115,8 @@ export declare function removeTunnels(
   hooks: { say: (line: string) => void } & Hooks,
 ): Promise<RemovalReport>;
 export declare function inventory(ledger: Ledger | null): string[];
+/** Throws Stop (ledger) unless the ledger exists and records `generation`, or the one before it, last. */
+export declare function verifyLedger(
+  ledger: Ledger | null,
+  options: { generation: number },
+): string[];
