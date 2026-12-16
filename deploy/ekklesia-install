@@ -4777,7 +4777,7 @@ report_tunnel_readiness() {
     return 0
   fi
   if managed_tunnel; then
-    report_managed_readiness
+    report_managed_tunnel_readiness
     return 0
   fi
   if ((owner_pending)); then
@@ -4821,10 +4821,10 @@ report_tunnel_readiness() {
   say_origin_settings
 }
 
-# report_managed_readiness: ADR 0109 §11's four lines for a managed tunnel, which this part of the
+# report_managed_tunnel_readiness: ADR 0109 §11's four lines for a managed tunnel, which this part of the
 # installer provisions and never publishes: its connector connects at `tunnel`, with Cloudflare's routes
 # holding the catch-all rule alone.
-report_managed_readiness() {
+report_managed_tunnel_readiness() {
   local output waited=0
   if output="$(tunnel_ingress_check "$(tunnel_network)" "$(gate_address)")"; then
     say "Local readiness: verified through the exposure gate, where the tunnel's connector reaches the installation."
