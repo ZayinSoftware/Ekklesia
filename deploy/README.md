@@ -3883,8 +3883,8 @@ each by id and name, and every attempt whose outcome is not known. Then, in orde
    routes could not be closed, or changed since, is kept.
 7. It looks up every attempt whose outcome is not known again; one found is deleted too.
 
-A resource changed outside the installation (drift) is never deleted: removal goes on with the others
-and lists it. Routes changed outside the installation keep their tunnel too, since deleting the tunnel
+A resource changed outside the installation (drift) is never deleted: every deletion, a retry after a
+lost answer included, reads the resource back first, and removal goes on with the others and lists it. Routes changed outside the installation keep their tunnel too, since deleting the tunnel
 would delete them. Removal is complete only when the ledger holds nothing that is not confirmed
 removed, no unresolved attempt, and the run left nothing as it is: until then the tunnel stays closed
 here (`closing`), the command exits 1 listing what is left, and running it again with the token
