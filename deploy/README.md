@@ -3875,7 +3875,10 @@ they read into the installation report, and Doctor reads it there:
 
 **The hourly task** reads the routing service's certificate events (its own log, in its ACME volume,
 from where it last read) and reports each failed attempt **once, as it occurs**, not when a threshold is
-reached: its run fails, so its systemd unit shows the failure, and `status` keeps the outcome. It also
+reached: its run fails, so its systemd unit shows the failure, and `status` keeps the outcome. Every
+failed attempt is kept until the hourly task has reported it, so one that a success followed within the
+hour is still reported, and two attempts for one host name are two reports, whatever an install run or
+`status` read in between. At most the newest 1,000 wait; the report says how many earlier ones it let go. It also
 fails while a certificate is under 7 days from its end, expired, or not served as it must be. With
 backups, `maintenance due` runs it once an hour. Without backups, run
 `sudo deploy/ekklesia-install maintenance certificates --instance NAME` hourly from a timer of your own:
