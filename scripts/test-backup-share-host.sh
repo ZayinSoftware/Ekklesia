@@ -181,6 +181,29 @@ done
 modprobe cifs 2>/dev/null || true
 grep -qw cifs /proc/filesystems || fail "this kernel has no cifs file system."
 
+# stop_service <project> <service> <what>: the test's own stop of a service with a restart policy,
+# checked, not assumed (#231): Docker has been seen to report a container running again right after
+# `docker stop` said it stopped. Every running container of the service is stopped; after two seconds
+# it is looked for again. One found is described as Docker inspects it (one-off or not, since when,
+# and how often its restart policy restarted it, which a start by a command resets) and stopped
+# again, up to three stops; then the test fails, with the same description.
+stop_service() {
+  local labels=(--filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=$2")
+  local ids stops found=""
+  for stops in 1 2 3 4; do
+    ids="$(docker ps --quiet "${labels[@]}")"
+    [[ -n "$ids" ]] || return 0
+    # shellcheck disable=SC2086 # one ID a word
+    found="$(docker inspect --format '{{printf "%.12s" .ID}} {{.State.Status}} one-off={{with index .Config.Labels "com.docker.compose.oneoff"}}{{.}}{{else}}-{{end}} since {{.State.StartedAt}}, restarted {{.RestartCount}} time(s) by its restart policy' $ids | paste -sd ';' -)"
+    ((stops < 4)) || break
+    ((stops == 1)) || echo "test-backup-share-host: $3 is running again after it was stopped (${found}); stopping it again (#231)." >&2
+    # shellcheck disable=SC2086 # one ID a word
+    docker stop $ids >/dev/null || fail "$3 could not be stopped."
+    sleep 2
+  done
+  fail "$3 is still running: ${found}."
+}
+
 work="$(mktemp -d /var/tmp/ekklesia-backup-share.XXXXXX)"
 servers=(ekklesia-test-share-sealed ekklesia-test-share-plain)
 cleanup() {
@@ -443,7 +466,7 @@ gate_refuses() {
   [[ "$(docker logs "$server" 2>&1)" == *"/data is not the backup share mounted over SMB 3 with encryption required by the client"* ]] ||
     fail "the server stopped for another reason than its gate."
 }
-docker stop "$server" >/dev/null
+stop_service ekklesia-service_backup rest-server "the backup service"
 systemctl stop "$service_unit"
 ! findmnt -rn --mountpoint "$service_point" >/dev/null || fail "the share is still mounted."
 mkdir "$service_point/ekklesia-backups"
@@ -1197,10 +1220,7 @@ broken_database="$(printf 'not a dump' | add_part "$broken" database database.du
 printf '{"format":1,"run":"%s","kind":"online","installation":"0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b","instance":"service","composition":{"kind":"development","version":"","revision":"%s"},"startedAt":"2026-12-08T00:00:00Z","completedAt":"2026-12-08T00:01:00Z","parts":[{"part":"database","snapshot":"%s","holds":["database.dump"],"checks":[{"check":"pg_restore --list","entries":1}]},{"part":"files","snapshot":"%s","holds":["objects","configuration","modules"],"checks":[{"check":"files staged and backed up","files":1}],"mail":"none"}]}\n' \
   "$broken" "$(printf 'a%.0s' $(seq 40))" "$broken_database" "$missing_files" |
   add_part "$broken" manifest manifest.json | grep -q . || fail "a broken run's manifest could not be added."
-server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
-docker stop "$server" >/dev/null
-[[ -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)" ]] ||
-  fail "the backup service is still running."
+stop_service ekklesia-service_backup rest-server "the backup service"
 printf 'INSTANCE=restored\nETC_ROOT=%s\nSTATE_ROOT=%s\nRESTORE_SHARE=//127.0.0.1/backups\nRESTORE_SHARE_CREDENTIALS=%s\nRESTORE_COMPUTER=church-server\n' \
   "$work/etc" "$work/ekklesia-backup-share" "$work/share.credentials" >"$work/restore.answers"
 restore_point="$work/ekklesia-backup-share/.restore/restored"
