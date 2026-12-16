@@ -265,13 +265,15 @@ export const BACKUP_NOTE_MAX_LENGTH = 500;
 
 /**
  * The installation's own server certificates (ADR 0112 §8), each signed by its installation CA: the
- * database's, object storage's, and, with an operator's proxy, the routing service's. In the order
- * Doctor lists them.
+ * database's, object storage's, and, with an operator's proxy, the routing service's. With
+ * `CERTIFICATES=private-ca` (ADR 0112 §3a; slice S3b-4), the site certificate too, which the site CA
+ * signs and §8's renewal keeps. In the order Doctor lists them.
  */
 export const INTERNAL_CERTIFICATES = Object.freeze([
   "postgres",
   "object-storage",
   "routing",
+  "site",
 ] as const);
 export type InternalCertificateId = (typeof INTERNAL_CERTIFICATES)[number];
 /** The two every installation has; the routing service's exists only with an operator's proxy. */
@@ -379,6 +381,11 @@ export interface CertificatesSection {
   /** When the installer last read the certificates, RFC 3339 in UTC. */
   readonly inspectedAt: string;
   readonly authority: CertificateAuthorityRecord;
+  /**
+   * The site CA (`CERTIFICATES=private-ca`, ADR 0112 §3a): the browser-facing CA, separate from the
+   * installation CA, that signs the `site` certificate. Present exactly when that certificate is.
+   */
+  readonly siteAuthority?: CertificateAuthorityRecord | undefined;
   /** Each server certificate the installation has, once, in {@link INTERNAL_CERTIFICATES}' order. */
   readonly servers: readonly ServerCertificateRecord[];
   /** The last renewal that failed, kept until that certificate is renewed. */
@@ -812,14 +819,22 @@ function serverCertificate(value: unknown): ServerCertificateRecord {
 }
 
 function certificatesSection(value: unknown): CertificatesSection {
-  const section = exactObject(value, ["inspectedAt", "authority", "servers"], ["renewalFailure"]);
+  const section = exactObject(
+    value,
+    ["inspectedAt", "authority", "servers"],
+    ["renewalFailure", "siteAuthority"],
+  );
   const inspectedAt = timestamp(section.inspectedAt);
   const authority = certificateAuthority(section.authority);
+  const siteAuthority =
+    section.siteAuthority === undefined ? undefined : certificateAuthority(section.siteAuthority);
   if (!Array.isArray(section.servers)) invalid("structure");
   const servers = section.servers.map(serverCertificate);
   const seen = new Set(servers.map((entry) => entry.id));
   if (seen.size !== servers.length) invalid("certificates");
   if (REQUIRED_INTERNAL_CERTIFICATES.some((id) => !seen.has(id))) invalid("certificates");
+  // The site certificate and the site CA come together, with private-ca, or not at all.
+  if (seen.has("site") !== (siteAuthority !== undefined)) invalid("certificates");
   let renewalFailure: CertificateRenewalFailure | undefined;
   if (section.renewalFailure !== undefined) {
     const entry = exactObject(section.renewalFailure, ["id", "reason", "at"]);
@@ -841,6 +856,7 @@ function certificatesSection(value: unknown): CertificatesSection {
   return Object.freeze({
     inspectedAt,
     authority,
+    ...(siteAuthority === undefined ? {} : { siteAuthority }),
     servers: Object.freeze(
       [...servers].sort(
         (a, b) => INTERNAL_CERTIFICATES.indexOf(a.id) - INTERNAL_CERTIFICATES.indexOf(b.id),

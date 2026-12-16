@@ -18,10 +18,12 @@ export declare function datesState(
   notAfter: number,
   now: number,
 ): "not-yet-valid" | "expired" | "error" | "warning" | "valid";
+export declare function namesAre(leaf: X509Certificate, hosts: string[]): boolean;
 export declare function judge(
   host: string,
   leaf: X509Certificate,
   chained: boolean,
   issuer: string,
   now: number,
+  site?: { authority: X509Certificate; hosts: string[] },
 ): string;

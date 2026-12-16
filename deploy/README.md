@@ -397,7 +397,7 @@ secret.
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
 | `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
 | `PROXY_LISTEN` | With `PROXY=other`, for reverse proxies on other machines: `<IPv4 address>:<port>`, an address of this host's own, where the installation's one published listener answers ([A proxy on another machine](#a-proxy-on-another-machine)). With `PRIVATE=yes`, a private address. IPv6 is deferred. Recorded; an install run never changes it | none |
-| `CERTIFICATES` | With `PROXY=caddy`: how its certificates are obtained, chosen explicitly. `http-01`: from Let's Encrypt, which reaches this host on port 80, so public only (`PRIVATE=no`). `dns-01`: from Let's Encrypt, through a TXT record the DNS provider's API writes, public or private ([Certificates through DNS-01](#certificates-through-dns-01)). `private-ca` comes with a later part of the installer. Recorded; an install run never changes it | asked with `caddy` |
+| `CERTIFICATES` | With `PROXY=caddy`: how its certificates are obtained, chosen explicitly. `http-01`: from Let's Encrypt, which reaches this host on port 80, so public only (`PRIVATE=no`). `dns-01`: from Let's Encrypt, through a TXT record the DNS provider's API writes, public or private ([Certificates through DNS-01](#certificates-through-dns-01)). `private-ca`: from the installation's own site CA, which each device trusts once, private only (`PRIVATE=yes`) ([Certificates from the installation's own site CA](#certificates-from-the-installations-own-site-ca)). Recorded; an install run never changes it | asked with `caddy` |
 | `DNS_PROVIDER` | With `CERTIFICATES=dns-01`: the DNS provider whose API answers the challenges. `cloudflare`, the one reviewed. Recorded | asked with `dns-01` |
 | `DNS_TOKEN_FILE` | With `CERTIFICATES=dns-01`: a file, root's and mode 600, holding the provider's API token alone on one line. Stored as a copy; a run that gives another replaces it. Never deleted by the installer | asked while none is stored |
 | `DNS_CHALLENGE_DOMAIN` | With `CERTIFICATES=dns-01`, optional: a zone of its own where the challenges are answered, each host name's `_acme-challenge` a CNAME into it. Recorded with the first install; an install run never moves it | none |
@@ -3892,8 +3892,9 @@ Nothing else of the installation is published. With `CERTIFICATES=http-01` the c
 Let's Encrypt, which must reach this host on port 80, so the installation is public: `PRIVATE=no`,
 and `PUBLIC_HOSTNAMES` naming exactly its host names. With `CERTIFICATES=dns-01` they come from Let's
 Encrypt too, through the DNS provider's API, so the installation may be private
-([Certificates through DNS-01](#certificates-through-dns-01)). `private-ca` comes with a later part of
-the installer.
+([Certificates through DNS-01](#certificates-through-dns-01)). With `CERTIFICATES=private-ca` they come
+from the installation's own site CA, with no public DNS and no outside CA, for a private installation
+alone ([Certificates from the installation's own site CA](#certificates-from-the-installations-own-site-ca)).
 
 ```text
 INSTANCE=main
@@ -3965,7 +3966,8 @@ it also does the installation's own certificates' daily work, and exits 1 when s
 **What the routing service runs with:**
 - One CA, explicitly: Let's Encrypt's production directory, from `deploy/acme-endpoint.conf` in the
   checkout. There is no fallback to another CA, and no contact address is sent. The challenge chosen
-  is the one challenge: HTTP-01, or DNS-01 (TLS-ALPN is always off).
+  is the one challenge: HTTP-01, or DNS-01 (TLS-ALPN is always off). With `private-ca`, no ACME issuer
+  at all: the site CA's certificate is the one it serves, and it obtains nothing.
 - No administration endpoint, and its configuration is its two files alone, in
   `<ETC_ROOT>/<instance>/managed-proxy/`: `challenge.json` before publish, and `Caddyfile`, the routes
   of `Caddyfile.example` (or `Caddyfile.split.example`), once published. HTTP/1.1 and HTTP/2 only: no
@@ -4056,6 +4058,116 @@ or Let's Encrypt did not find the record (with delegation, check the CNAME).
 **Private mode's host names become public.** Let's Encrypt's certificates are logged in Certificate
 Transparency, so a private installation's host names are visible there, though nothing on them can be
 reached from outside.
+
+#### Certificates from the installation's own site CA
+
+`CERTIFICATES=private-ca` serves a private installation over HTTPS with no public DNS and no outside
+CA (ADR 0112 §3a). The installation makes a CA of its own for browsers, the **site CA**, and each
+device that uses the installation trusts it once. It is only for `PRIVATE=yes`, on a private
+`LISTEN_ADDRESS`; a public installation keeps publicly trusted certificates, and the installer refuses
+`private-ca` without `PRIVATE=yes`. There is no fallback between modes, in either direction.
+
+```text
+PROXY=caddy
+CERTIFICATES=private-ca
+LISTEN_ADDRESS=192.168.1.10
+PRIVATE=yes
+```
+
+**The site CA** is made by the first install, in `<ETC_ROOT>/<instance>/routing/site-ca/`:
+- It is a CA of its own, never the installation CA that the database, object storage and the routing
+  hops verify each other with.
+- Its certificate is named *Site CA for* the installation's first host name, and lasts 10 years. A
+  certificate's name holds at most 64 characters, so a longer one is cut at its end behind `...`; its
+  Name Constraints, below, always name every host name in full.
+- It carries a critical **Name Constraints** extension permitting exactly the installation's host
+  names. A device that trusts it trusts it for those names alone, so its key, if it were ever stolen,
+  could not impersonate any other site to the church's devices. By the X.509 rules a name constraint
+  also covers names *under* each host name (`x.ekklesia.example.org`), which are the installation's
+  own names anyway.
+- Its key is root's, mode 600, in a 700 directory. The installer alone uses it, to issue the site
+  certificate. It is never mounted into a container, never exported, and never printed.
+- It is made once. If it is ever missing or damaged, the installer stops and says to restore it from a
+  backup: a new one would have to be trusted again by every device. Backups keep it, as trust state,
+  with the site certificate (`routing/` is backed up; only `routing/dns/` never is).
+
+**The site certificate** (`routing/site/`) is for exactly the installation's host names, for 397 days,
+never past the site CA's end. The installer renews it, as it renews the installation's own
+certificates: in the last third of its life, by every install run and by
+`maintenance certificates` (the daily task), restarting the routing service and checking the new
+certificate through the listener by name and against the site CA alone. A renewal that fails keeps the
+certificate in use, and is reported at once. The routing service reads `routing/site/` alone,
+read-only, and never sees `routing/site-ca/`.
+
+**Before `publish`, nothing at all:** nothing answers on port 80 or 443. At `publish` the sites open
+with the site certificate, checked first from its file and then through the listener, and port 80
+redirects to HTTPS.
+
+**Reports.** Every install run, `status` and Doctor show the site CA's end date and its fingerprint:
+a warning from 12 months before its end, an error from 3 months before it. Its rotation, with the old
+and new CA trusted side by side until every device trusts the new one
+(`ekklesia-install ca-rotate --site`), comes with a later part of the installer; until then that
+command is refused. `certificates.public` and `certificates.internal` in Doctor show the site
+certificate, and `certificates.internal` the site CA.
+
+##### Getting the site CA onto devices, securely
+
+Export its **public certificate**, on the server:
+
+```sh
+sudo deploy/ekklesia-install site-ca export --instance main --out /root/site-ca.crt
+```
+
+It writes the certificate alone, never the key, and prints its **SHA-256 fingerprint** on the server's
+terminal. Copy the file to each device by any means (a USB drive, email, a file share): the file is
+public. **Before trusting it on a device, check that the fingerprint the device shows is the one the
+server printed**, ignoring spaces, colons and letter case. Never trust a certificate whose fingerprint
+you have not checked against the server's: anyone could hand a device a certificate with the same
+name. Never copy the site CA's key anywhere.
+
+Trust it **for websites only**. Each platform, roughly (menu names change between versions):
+
+- **Windows:** check the fingerprint with `certutil -dump site-ca.crt` (its `Cert Hash(sha256)` line).
+  Then, as an administrator, `certutil -addstore -f Root site-ca.crt`, or open the file, choose
+  *Install Certificate*, *Local Machine*, and place it in *Trusted Root Certification Authorities*.
+  Remove it from `certlm.msc`, under *Trusted Root Certification Authorities*.
+- **macOS:** open the file in Keychain Access, add it to the *System* keychain, check its SHA-256
+  fingerprint in its details, then under *Trust* set *Secure Sockets Layer (SSL)* to *Always Trust*.
+  Or: `sudo security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain site-ca.crt`
+  after checking `openssl x509 -noout -fingerprint -sha256 -in site-ca.crt`. Remove it from Keychain
+  Access.
+- **iPhone and iPad:** open the file (AirDrop or Mail), then *Settings*, *Profile Downloaded*,
+  *Install*; its details show the SHA-256 fingerprint before you install it. Then turn on full trust
+  for it in *Settings*, *General*, *About*, *Certificate Trust Settings*. Remove it in *Settings*,
+  *General*, *VPN & Device Management*.
+- **Android:** *Settings*, *Security* (or *Security & privacy*), *Encryption & credentials*, *Install a
+  certificate*, *CA certificate*. Check its fingerprint afterwards under *Trusted credentials*, *User*,
+  and remove it there. Browsers trust it; many apps on Android 7 and later trust only the system's own
+  CAs, so an app may still refuse the installation.
+- **ChromeOS:** *Settings*, *Privacy and security*, *Security*, *Manage certificates*, *Authorities*
+  (or *Local certificates*), *Import*, and tick *Trust this certificate for identifying websites*
+  alone. Remove it there.
+- **Linux:** Debian and Ubuntu: copy it to `/usr/local/share/ca-certificates/site-ca.crt` and run
+  `sudo update-ca-certificates`; Fedora: copy it to `/etc/pki/ca-trust/source/anchors/` and run
+  `sudo update-ca-trust`. Chrome and Chromium read their own store:
+  `certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "Site CA" -i site-ca.crt` (from `libnss3-tools`).
+  Remove it the same ways (`--fresh`, `-D -n "Site CA"`).
+- **Firefox**, which may keep a store of its own: *Settings*, *Privacy & Security*, *Certificates*,
+  *View Certificates*, *Authorities*, *Import*, and tick *Trust this CA to identify websites* alone.
+  Remove it there.
+- **Many devices at once:** a device-management service can install it as a trusted root on the
+  devices it manages; give it the exported file, and check the fingerprint the service shows.
+- **Displays:** a screen that shows Signage must trust the site CA the same way, by its own platform,
+  before it can reach the installation.
+
+**When the site CA is rotated**, every device that trusts it must trust its successor: export and check
+it the same way, and remove the old one once the rotation finishes.
+
+**Which clients enforce the Name Constraints** on a CA you installed yourself is not yet confirmed for
+every platform. The installer suite confirms that OpenSSL 3 and Node refuse a certificate from the site
+CA for any other name; each platform above is confirmed in the attended acceptance (S11). Until a
+platform is confirmed, treat the constraint as defence in depth: install the site CA only on devices
+the church manages, and keep its key where the installer keeps it.
 
 ### DNS-01
 
