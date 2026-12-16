@@ -2070,17 +2070,18 @@ These need Docker and build images locally; nothing is pushed or published.
     It leaves nothing behind but the lock file after interruptions at four points, and refuses once
     an owner exists.
 
-  CI runs the suite in five parts at once, one `installer-part` job each, on its own runner:
+  CI runs the suite in six parts at once, one `installer-part` job each, on its own runner:
   `lifecycle` (the refusals, instance A killed at every step, B beside it, credentials and limits,
   discard, and the damaged installation), `builder` (the image builder, and a proxy on this host
-  with its certificates), `tunnel` (an existing Cloudflare Tunnel), `remote` (a proxy on another
-  machine), and `releases` (release composition, first modules, first use, and networking). Each
-  part makes every instance it uses.
+  with its certificates), `tunnel` (an existing Cloudflare Tunnel), `managed` (a tunnel the
+  installer makes, through a TEST-ONLY fake of Cloudflare's API that the part starts, never
+  Cloudflare), `remote` (a proxy on another machine), and `releases` (release composition, first
+  modules, first use, and networking). Each part makes every instance it uses.
   The required check is `installer`, which passes only when every part has, so branch
   protection names one check. `EKKLESIA_INSTALLER_PART=builder pnpm test:installer` runs one part;
   without it, every part runs in one go, as CI ran it before the split. Each part prints its
   duration and its number of installer runs, and the parts' runs add up to one full run's, but for
-  H's install, which `tunnel` and `remote` each make again when they run without `builder`. A sixth
+  H's install, which `tunnel` and `remote` each make again when they run without `builder`. A seventh
   leg, `upgrade`, runs `scripts/test-upgrade-host.sh` (below) instead of a part of the suite.
 
   It prints the services' memory peaks under their limits.

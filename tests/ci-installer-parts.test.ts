@@ -5,7 +5,7 @@ import { parse } from "yaml";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
- * The installer suite (scripts/test-installer.sh) runs in CI as five parts at once, one
+ * The installer suite (scripts/test-installer.sh) runs in CI as six parts at once, one
  * `installer-part` job each: as one job it took 23 to 37 minutes and alone set how long CI took.
  * Branch protection still requires one check, `installer`, which passes only when every part has.
  * What must hold: every section of the suite runs in exactly one part, the parts the workflow runs
@@ -31,7 +31,7 @@ const workflow = async () =>
   (parse(await read(".github/workflows/ci.yml")) as { jobs: Record<string, Job> }).jobs;
 const script = () => read("scripts/test-installer.sh");
 
-const PARTS = ["lifecycle", "builder", "tunnel", "remote", "releases"];
+const PARTS = ["lifecycle", "builder", "tunnel", "managed", "remote", "releases"];
 /** The leg that runs scripts/test-upgrade-host.sh as root on its runner, not a part of the suite. */
 const UPGRADE = "upgrade";
 
@@ -60,7 +60,7 @@ describe("the installer suite's parts", () => {
   it("are the parts the script accepts, and it runs every part without one named", async () => {
     const text = await script();
     expect(text).toContain('part="${EKKLESIA_INSTALLER_PART:-all}"');
-    expect(text).toContain("all | lifecycle | builder | tunnel | remote | releases) ;;");
+    expect(text).toContain("all | lifecycle | builder | tunnel | managed | remote | releases) ;;");
     expect(text).toContain('runs_part() { [[ "$part" == all || "$part" == "$1" ]]; }');
   });
 
@@ -99,6 +99,8 @@ describe("the installer suite's parts", () => {
     // Its own part too: with it, the builder part took about 26 minutes and alone set how long CI
     // took. It makes H again there, as the remote part does.
     expect(partOf("An existing Cloudflare Tunnel")).toBe("tunnel");
+    // Its own part: it builds its own instance's image, and talks to its own fake of Cloudflare's API.
+    expect(partOf("A tunnel the installer makes")).toBe("managed");
     // Its own instance, P, in the remote part, which had minutes to spare (ADR 0112, S3b-2).
     expect(partOf("The managed proxy (ADR 0112)")).toBe("remote");
   });

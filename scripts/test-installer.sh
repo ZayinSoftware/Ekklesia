@@ -46,6 +46,14 @@
 #     within 12 s of the guard's last renewal (measured and printed), the gate's watchdog, restarts, the
 #     host binding, interrupted runs, tunnel-remove, tunnel-provision and discard; and installations
 #     from before part 2b taking the new steps as no-ops;
+#   - a tunnel the installer makes (TUNNEL=managed, ADR 0109), through a TEST-ONLY fake of Cloudflare's
+#     API, never Cloudflare: its token file checked through its descriptor and never printed; status 4
+#     with no remote call while the administrative token is missing; another account's zone refused
+#     before any change; the client killed after a creation or before its ingress write, and the
+#     installer killed before storing the connector token, each run after resuming with one tunnel in
+#     all; the routes the catch-all rule alone and the path open through the gate, nothing public; a
+#     re-run reading it back and changing nothing; drift refused, repairing nothing; and publication,
+#     discard and tunnel-remove refused until S3c's later parts;
 #   - a proxy on another machine (PROXY_LISTEN, ADR 0104 §13, ADR 0114), with stand-in sources holding
 #     TEST-ONLY documentation addresses inside the test's own containers, never a firewall change: the
 #     refusals of ADR 0114 §2; one binding on exactly PROXY_LISTEN; closed until the attended check;
@@ -72,13 +80,14 @@ source "$repository_root/scripts/lib/ci-project.sh"
 # shellcheck source=scripts/lib/listing.sh
 source "$repository_root/scripts/lib/listing.sh"
 
-# The suite has five parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
+# The suite has six parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
 # and its own Docker daemon. Each part makes every instance it uses itself:
 #   lifecycle  the refusals; instance A killed at every step and re-run; B beside A; credentials and
 #              limits; discard (B and C); and the damaged installation E, with A's owner last;
 #   builder    the image builder (F and G), and a proxy on this host (H and K), with H's certificates;
 #   tunnel     an existing Cloudflare Tunnel (T and U, and H, made again here when the builder part
 #              does not run);
+#   managed    a tunnel the installer makes (N), against a fake of Cloudflare's API;
 #   remote     a proxy on another machine (H, made again here when the builder part does not run),
 #              and the managed proxy (P);
 #   releases   a disposable GitHub, release composition (R), first modules and first use (M), and
@@ -86,9 +95,9 @@ source "$repository_root/scripts/lib/listing.sh"
 # EKKLESIA_INSTALLER_PART names one; unset, or `all`, runs every part in one run, in the order below.
 part="${EKKLESIA_INSTALLER_PART:-all}"
 case "$part" in
-all | lifecycle | builder | tunnel | remote | releases) ;;
+all | lifecycle | builder | tunnel | managed | remote | releases) ;;
 *)
-  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder, tunnel, remote or releases." >&2
+  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder, tunnel, managed, remote or releases." >&2
   exit 2
   ;;
 esac
@@ -127,9 +136,11 @@ k_group=4343
 # PROXY=tunnel's two, each an existing Cloudflare Tunnel's (ADR 0113): T published, U discarded.
 t="${base}-t"
 u="${base}-u"
+# PROXY=tunnel with a tunnel the installer makes (ADR 0109), against a fake of Cloudflare's API.
+n="${base}-n"
 # PROXY=caddy's one, the managed proxy with certificates from a test ACME server (ADR 0112).
 p="${base}-p"
-instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$p" "$r" "$t" "$u" "$x" "$y")
+instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$r" "$t" "$u" "$x" "$y")
 # The builders the installer creates (named, so a CI sweep finds them by this run's prefix): the shared
 # one, one too small to build with, and one a test plants without the installer's mark.
 builder="${project}-b"
@@ -433,8 +444,7 @@ network_refusal caddy-dns "CERTIFICATES=dns-01 comes with a later part of the in
 network_refusal caddy-elsewhere "CERTIFICATES is only for PROXY=caddy" PROXY=existing CERTIFICATES=http-01
 network_refusal caddy-address-elsewhere "LISTEN_ADDRESS is only for PROXY=caddy" PROXY=existing LISTEN_ADDRESS=192.0.2.10
 network_refusal tunnel-kind "TUNNEL is required" PROXY=tunnel PRIVATE=no
-network_refusal tunnel-managed "TUNNEL=managed, a tunnel the installer provisions through Cloudflare's API, comes with a later part of the installer" \
-  PROXY=tunnel TUNNEL=managed PRIVATE=no
+network_refusal tunnel-managed "CLOUDFLARE_ACCOUNT_ID is required" PROXY=tunnel TUNNEL=managed PRIVATE=no
 network_refusal tunnel-private "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes" \
   PROXY=tunnel TUNNEL=existing PRIVATE=yes
 network_refusal tunnel-elsewhere "TUNNEL is only for PROXY=tunnel." PROXY=existing TUNNEL=existing
@@ -452,7 +462,7 @@ network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this inst
   PROXY=existing PRIVATE=no "PUBLIC_HOSTNAMES=${d}.installer.test"
 network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
-pass "networking answers are refused before anything is made: the managed proxy without its CERTIFICATES, with HTTP-01 in private mode, with DNS-01 (a later part), or its answers for another path; a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed, private, unnamed, for another path or without its token file"
+pass "networking answers are refused before anything is made: the managed proxy without its CERTIFICATES, with HTTP-01 in private mode, with DNS-01 (a later part), or its answers for another path; a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed without its Cloudflare account, private, unnamed, for another path or without its token file"
 installer upgrade 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
 expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]"
 installer rollback 1 rollback --answers "${stage}/answers/d.env"
@@ -1833,6 +1843,260 @@ harness_mounts=()
 pass "a tunnel installation's discard closes its path first and leaves nothing of it, never touching Cloudflare or the operator's token file; the other installations are as they were"
 
 fi # tunnel
+if runs_part managed; then
+
+# --- Networking: a tunnel the installer makes (PROXY=tunnel, TUNNEL=managed) -----------------------
+
+step "A tunnel the installer makes (ADR 0109): provisioned through a disposable Cloudflare API, its routes closed"
+# Nothing real: no Cloudflare account, token or DNS. The installer's API client talks to a fake of
+# Cloudflare's API (scripts/lib/cloudflare-fake-server.mjs), TEST-ONLY, in a container of its own on
+# Docker's default bridge, where the client's container is too. The installer runs from a copy of the
+# staged commit in which deploy/scripts/cloudflare-endpoint.mjs, alone, names that fake and its
+# TEST-ONLY CA, committed there because the installer refuses a checkout with uncommitted changes
+# (ADR 0109 §10). The connector token the fake gives is random bytes, not a connector token's JSON:
+# the pinned cloudflared refuses it at once and never leaves this host, and Docker starts it again,
+# harmlessly, as for T.
+harness_mounts=(--mount type=bind,source=/etc/machine-id,target=/etc/machine-id,readonly)
+n_files="${stage}/managed"
+hrun install -d -m 700 "$n_files" "${n_files}/tls"
+n_admin="TEST-ONLY-cloudflare-administrative-token-$(openssl rand -hex 8)"
+printf '%s\n' "$n_admin" | put "${n_files}/admin"
+cf_account=0123456789abcdef0123456789abcdef
+cf_zone=00112233445566778899aabbccddeeff
+cf_other_account=fedcba9876543210fedcba9876543210
+cf_other_zone=ffeeddccbbaa99887766554433221100
+node_image="$(sed -n 's/^FROM \(node:[^ ]*\) AS base$/\1/p' deploy/Dockerfile)"
+[[ "$node_image" == node:*@sha256:* ]] || fail "deploy/Dockerfile's pinned Node image was not found."
+docker run --detach --name "${project}-cloudflare" --network bridge --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --user 0:0 "${label[@]}" \
+  -v "${stage}/src/scripts/lib:/fake:ro" -v "${n_files}:/files:ro" --entrypoint node "$node_image" \
+  /fake/cloudflare-fake-server.mjs serve --tls /files/tls --token-file /files/admin \
+  --accounts "[{\"id\":\"${cf_account}\",\"zones\":[{\"id\":\"${cf_zone}\",\"name\":\"installer.test\"}]},{\"id\":\"${cf_other_account}\",\"zones\":[{\"id\":\"${cf_other_zone}\",\"name\":\"installer.test\"}]}]" \
+  >/dev/null || fail "the Cloudflare fake could not be started."
+cf_address="$(docker inspect --format '{{.NetworkSettings.Networks.bridge.IPAddress}}' "${project}-cloudflare")"
+[[ "$cf_address" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the Cloudflare fake has no address on the default bridge."
+# Its TEST-ONLY CA and certificate, for its address: the key first, the certificate last, each renamed
+# into place, since the fake starts serving once both are there.
+hrun sh -c 'cd "$1" && umask 077 &&
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=TEST-ONLY Cloudflare fake CA" \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout ca.key -out ca.crt 2>/dev/null &&
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=TEST-ONLY Cloudflare fake" \
+    -keyout server.key.next -out server.csr 2>/dev/null &&
+  printf "subjectAltName=IP:%s\n" "$2" >server.ext &&
+  openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile server.ext -out server.crt.next 2>/dev/null &&
+  mv server.key.next server.key && mv server.crt.next server.crt' tls "${n_files}/tls" "$cf_address" ||
+  fail "the Cloudflare fake's TEST-ONLY certificate could not be made."
+for _ in $(seq 1 30); do
+  [[ "$(docker logs "${project}-cloudflare" 2>&1)" == *"cloudflare fake: serving"* ]] && break
+  sleep 1
+done
+[[ "$(docker logs "${project}-cloudflare" 2>&1)" == *"cloudflare fake: serving"* ]] || {
+  docker logs --tail 20 "${project}-cloudflare" >&2
+  fail "the Cloudflare fake did not start serving."
+}
+# cf <command> [JSON]: one control request to the fake, from inside its container. cf_get <jq filter>:
+# a fact of its state.
+cf() { docker exec "${project}-cloudflare" node /fake/cloudflare-fake-server.mjs control "$@"; }
+cf_get() { cf state | hrun jq -r "$1"; }
+
+# The commit under test, with the endpoint module alone replaced, committed in a copy of its own.
+hrun cp -a "${stage}/src" "${stage}/managed-src"
+{
+  echo "// TEST-ONLY: the installer suite's disposable Cloudflare API (scripts/test-installer.sh, part managed)."
+  echo "export const ORIGIN = \"https://${cf_address}:8443\";"
+  echo 'export const API_PATH = "/client/v4";'
+  echo "export const TRUST = Object.freeze([$(hrun jq -Rs . "${n_files}/tls/ca.crt")]);"
+} | hrun sh -c 'cat >"$1"' endpoint "${stage}/managed-src/deploy/scripts/cloudflare-endpoint.mjs"
+hrun git -c safe.directory="${stage}/managed-src" -C "${stage}/managed-src" -c user.name="Installer test" \
+  -c user.email=test@installer.test commit --quiet -am "TEST-ONLY: the Cloudflare fake's endpoint" ||
+  fail "the fake's endpoint could not be committed in the copy."
+harness_checkout="${stage}/managed-src"
+
+n_answers() { # n_answers <zone> [extra lines]
+  answers_for "$n" "PROXY=tunnel"$'\n'"TUNNEL=managed"$'\n'"PRIVATE=no"$'\n'"PUBLIC_HOSTNAMES=${n}.installer.test storage.${n}.installer.test"$'\n'"CLOUDFLARE_ACCOUNT_ID=${cf_account}"$'\n'"CLOUDFLARE_ZONE_ID=$1"$'\n'"${2:-}"
+}
+n_answers "$cf_zone" "CLOUDFLARE_API_TOKEN_FILE=${n_files}/admin"$'\n' | put "${stage}/answers/n.env"
+n_answers "$cf_zone" | put "${stage}/answers/n-run.env"
+n_answers "$cf_other_zone" | put "${stage}/answers/n-other-zone-run.env"
+n_answers "$cf_other_zone" "CLOUDFLARE_API_TOKEN_FILE=${n_files}/admin"$'\n' | put "${stage}/answers/n-other-zone.env"
+
+# Refused before anything is made: a connector token file, which only TUNNEL=existing takes, and an
+# administrative token file of another mode or behind a link, checked through its descriptor on this
+# host's kernel, never printed.
+n_answers "$cf_zone" "TUNNEL_TOKEN_FILE=${n_files}/admin"$'\n' | put "${stage}/answers/n-connector-token.env"
+installer n-connector-token 1 install --answers "${stage}/answers/n-connector-token.env"
+expect_output "a connector token file" "TUNNEL_TOKEN_FILE is only for TUNNEL=existing: a managed tunnel's connector token comes from Cloudflare's API."
+printf '%s\n' "$n_admin" | put "${n_files}/loose"
+hrun chmod 644 "${n_files}/loose"
+hrun ln -s "${n_files}/admin" "${n_files}/link"
+for refusal in "loose:its mode is 644: it must be 600 or stricter" "link:its path is a symbolic link"; do
+  name="${refusal%%:*}"
+  n_answers "$cf_zone" "CLOUDFLARE_API_TOKEN_FILE=${n_files}/${name}"$'\n' | put "${stage}/answers/n-${name}.env"
+  installer "n-admin-${name}" 1 install --answers "${stage}/answers/n-${name}.env"
+  expect_output "a ${name} administrative token file" "${refusal#*:}"
+  grep -qF "$n_admin" <<<"$output" && fail "a refusal printed the administrative token."
+done
+hrun test ! -e "${etc_root}/${n}" || fail "a refused run made N's directory."
+[[ "$(cf_get .requests)" == 0 ]] || fail "a refused run reached the Cloudflare fake."
+pass "a connector token file, and an administrative token file of another mode or behind a link, are refused before anything is made, without the token, and nothing reaches Cloudflare"
+
+# Without the administrative token: everything local, then status 4 at the tunnel step, no remote call.
+installer n-no-token 4 install --answers "${stage}/answers/n-other-zone-run.env"
+expect_output "N, no token" "tunnel is not provisioned at Cloudflare yet, or its provisioning was interrupted, which needs Cloudflare's administrative token."
+expect_output "N, no token" "Nothing was changed at Cloudflare; a later run resumes from here."
+[[ "$(cf_get .requests)" == 0 ]] || fail "N's run without the administrative token reached the Cloudflare fake."
+n_ledger="${etc_root}/${n}/tunnel/cloudflare/ledger"
+n_journal="${etc_root}/${n}/tunnel/journal"
+hrun test ! -e "$n_ledger" -a ! -e "$n_journal" || fail "N's run without the token made a ledger or a journal."
+n_image="$(image_of "$n")"
+pass "without the administrative token, N is installed up to its tunnel step and exits 4, saying the token is needed, with no remote call"
+
+# A zone of another account: the client stops at its read-only zone check, before any change.
+installer n-other-zone 1 install --answers "${stage}/answers/n-other-zone.env"
+expect_output "another account's zone" "stopped (zone): the zone CLOUDFLARE_ZONE_ID names belongs to another account than CLOUDFLARE_ACCOUNT_ID."
+expect_output "another account's zone" "the tunnel's provisioning stopped at Cloudflare (see above). Nothing more was changed there"
+grep -qF "$n_admin" <<<"$output" && fail "the client's refusal printed the administrative token."
+[[ "$(cf_get .changes)" == 0 ]] || fail "the zone check of another account's zone changed something at the Cloudflare fake."
+hrun test ! -e "$n_ledger" || fail "the refused zone left a ledger."
+pass "a zone of another account is refused by the client's zone check, changing nothing at Cloudflare and leaving no ledger; with no ledger yet, the zone answer can still be corrected"
+
+# Interrupted: the client killed once Cloudflare had made the tunnel but before its id was recorded,
+# then before its ingress write; then the installer killed after the client finished, before storing
+# the connector token. Each next run resumes: one tunnel in all, never a second.
+fault=cloudflare:tunnel:answered
+installer n-killed-created 1 install --answers "${stage}/answers/n.env"
+fault=""
+expect_output "N, client killed" "the tunnel's provisioning: the API client did not finish (status 137). What it began is in the tunnel's ledger"
+[[ "$(cf_get '.tunnels | length')" == 1 ]] || fail "the killed client left $(cf_get '.tunnels | length') tunnels."
+hrun test -f "$n_ledger" -a ! -e "$n_journal" || fail "the killed client left no ledger, or a journal."
+fault=cloudflare:ingress:intended
+installer n-killed-ingress 1 install --answers "${stage}/answers/n.env"
+fault=""
+expect_output "N, client killed before its ingress" "the API client did not finish (status 137)"
+[[ "$(cf_get '.tunnels | length')" == 1 ]] || fail "the resumed client made another tunnel."
+[[ "$(cf_get '.tunnels[0].config')" == null ]] || fail "the client killed before its ingress write wrote it."
+fault=tunnel:provisioned
+installer n-killed-provisioned 137 install --answers "${stage}/answers/n.env"
+fault=""
+hrun test ! -e "$n_journal" -a ! -e "${etc_root}/${n}/tunnel/connector/token" ||
+  fail "the installer killed before storing the connector token left a journal or a stored token."
+requests="$(cf_get .requests)"
+installer n-interrupted-no-token 4 install --answers "${stage}/answers/n-run.env"
+expect_output "N, interrupted, no token" "tunnel is not provisioned at Cloudflare yet, or its provisioning was interrupted"
+[[ "$(cf_get .requests)" == "$requests" ]] || fail "a run without the token reached the Cloudflare fake."
+pass "killed after Cloudflare made the tunnel, before its ingress write, or after the client finished, each next run resumes, making no second tunnel; without the token an interrupted provisioning exits 4"
+
+# With the token: provisioned, its routes closed, the connector's token stored, and the path open
+# through the gate, while nothing is public. The owner is pending: status 3.
+installer n-install 3 install --answers "${stage}/answers/n.env"
+expect_output "N" "tunnel: your tunnel at Cloudflare, its routes closed until publish, its connector's token, its journal and the exposure gate"
+expect_output "N" "zone installer.test: the account's, and every host name is in it"
+expect_output "N" "ingress: closed, the catch-all rule alone"
+expect_output "N" "The connector token from Cloudflare is stored, root's and readable by root alone"
+expect_output "N" "Nothing is public: the tunnel's routes at Cloudflare hold the catch-all rule alone until publish."
+expect_output "N" "Local readiness: verified through the exposure gate, where the tunnel's connector reaches the installation."
+expect_output "N" "Public DNS and TLS: not checked: nothing is published yet."
+expect_output "N" "publish: not yet: nothing is published before the initial owner exists"
+n_tunnel="$(cf_get '.tunnels[0].id')"
+n_tunnel_name="$(cf_get '.tunnels[0].name')"
+[[ "$(cf_get '.tunnels | length')" == 1 && "$n_tunnel_name" =~ ^ekklesia-[0-9a-f-]{36}-[0-9a-f]{32}$ ]] ||
+  fail "N's tunnel at the fake is not one, named for its installation: ${n_tunnel_name}."
+[[ "$(cf_get '.tunnels[0].config | tojson')" == '{"ingress":[{"service":"http_status:404"}]}' ]] ||
+  fail "N's routes at the fake are not the catch-all rule alone."
+[[ "$(cf tunnel "{\"id\":\"${n_tunnel}\"}" | hrun jq -r .token)" == "$(hrun cat "${etc_root}/${n}/tunnel/connector/token")" ]] ||
+  fail "N's stored connector token is not the one the fake gives."
+[[ "$(hrun stat -c '%u:%g %a' "${etc_root}/${n}/tunnel/connector/token" "$n_ledger" "${etc_root}/${n}/tunnel/cloudflare")" == $'0:0 400\n0:0 600\n0:0 700' ]] ||
+  fail "N's stored token, ledger or Cloudflare directory is not root's alone."
+[[ -z "$(hrun ls -A "${etc_root}/${n}/tunnel/cloudflare/staging")" ]] || fail "N's staged connector token was left behind."
+[[ "$(hrun sed -n 's/^kind=//p' "$n_journal")" == managed ]] || fail "N's journal is not a managed tunnel's."
+n_prefix="$(hrun sed -n 's/^tunnel-subnet=\(.*\)\.0\/24$/\1/p' "${etc_root}/${n}/network")"
+n_container() { printf 'ekklesia-%s-%s-1' "$n" "$1"; }
+# n_ready: the Dashboard and the API's readiness through N's gate, as its connector reaches them.
+n_ready() {
+  docker run --rm --network "ekklesia-${n}_tunnel" --read-only --cap-drop ALL "${label[@]}" \
+    -v "${stage}/src/deploy/scripts/ingress-check.mjs:/check/ingress-check.mjs:ro" \
+    -v "${etc_root}/${n}/tls/ca.crt:/check/ca.crt:ro" \
+    -e "CHECK_API_ORIGIN=https://${n}.installer.test" -e "CHECK_DASHBOARD_ORIGIN=https://${n}.installer.test" \
+    -e "CHECK_ADDRESS=${n_prefix}.126" -e CHECK_PORT=8443 -e CHECK_CA_FILE=/check/ca.crt \
+    --entrypoint node "$n_image" /check/ingress-check.mjs >/dev/null 2>&1
+}
+n_ready || fail "N is not ready through its exposure gate."
+hrun test -f "${etc_root}/${n}/tunnel/state/clear" || fail "N has no clearance."
+# N's facts, for a re-run's comparison. Its connector, given a token it refuses, exits and is started
+# again by Docker all along: that container is compared by its identity alone.
+n_facts() { instance_state "$n" | sed "s#^\(/ekklesia-${n}-tunnel-1 [^ ]*\) .*#\1#"; }
+pass "with the token, N's tunnel is made once, its routes the catch-all rule alone, its connector token stored root's and 400; the path is open through the gate, nothing is public, and the owner is pending (status 3)"
+
+# Again with the token: read back at Cloudflare, nothing changed there or here. Without it: no remote
+# call at all, the step verified locally.
+changes="$(cf_get .changes)"
+requests="$(cf_get .requests)"
+n_before="$(n_facts)"
+installer n-again-token 3 install --answers "${stage}/answers/n.env"
+expect_output "N, again with the token" "The path is open, as an earlier run opened it"
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a re-run with the token changed something at the Cloudflare fake."
+(($(cf_get .requests) > requests)) || fail "a re-run with the token did not read N's tunnel back."
+[[ "$(n_facts)" == "$n_before" ]] || fail "a re-run with the token changed N's files or containers."
+requests="$(cf_get .requests)"
+installer n-again 3 install --answers "${stage}/answers/n-run.env"
+expect_output "N, again" "tunnel: done, and verified again"
+[[ "$(cf_get .requests)" == "$requests" ]] || fail "a re-run without the token reached the Cloudflare fake."
+[[ "$(n_facts)" == "$n_before" ]] || fail "a re-run without the token changed N's files or containers."
+pass "a re-run with the token reads the tunnel back and changes nothing there or here; without it, no remote call is made and nothing changes"
+
+# Drift: the tunnel renamed outside the installation stops the next run with the token, which repairs
+# nothing; put back, the run goes on.
+cf change-tunnel "{\"id\":\"${n_tunnel}\",\"changes\":{\"name\":\"renamed-in-the-dashboard\"}}" >/dev/null
+changes="$(cf_get .changes)"
+installer n-drift 1 install --answers "${stage}/answers/n.env"
+expect_output "N, drift" "drift, which is never repaired or replaced"
+[[ "$(cf_get .changes)" == "$changes" && "$(cf_get '.tunnels | length')" == 1 ]] || fail "the run that found drift changed something at the Cloudflare fake."
+n_ready || fail "the run that found drift closed N's path."
+cf change-tunnel "{\"id\":\"${n_tunnel}\",\"changes\":{\"name\":\"${n_tunnel_name}\"}}" >/dev/null
+installer n-drift-gone 3 install --answers "${stage}/answers/n.env"
+pass "a tunnel renamed outside the installation is drift: the run with the token stops, changing nothing at Cloudflare and closing nothing here; put back, the next run goes on"
+
+# The administrative token is in no output, record, answers, state, log, argument or environment; the
+# connector token only in its stored file.
+leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null || true' \
+  leaks "${stage}/runs" "${etc_root}/${n}" "${state_root}/${n}" "$n_admin")"
+[[ -z "$leaks" ]] || fail "the administrative token appears in ${leaks//$'\n'/, }."
+n_token="$(hrun cat "${etc_root}/${n}/tunnel/connector/token")"
+leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null | grep -v "^$2/tunnel/connector/token\$" || true' \
+  leaks "${stage}/runs" "${etc_root}/${n}" "${state_root}/${n}" "$n_token")"
+[[ -z "$leaks" ]] || fail "N's connector token appears in ${leaks//$'\n'/, }."
+hrun grep -q '^CLOUDFLARE_API_TOKEN_FILE=' "${etc_root}/${n}/answers" && fail "N's saved answers keep the administrative token's file."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${n}"); do
+  facts="$(docker inspect --format '{{json .Config.Env}} {{json .Config.Cmd}} {{json .Args}}' "$id")"
+  [[ "$facts" != *"$n_admin"* && "$facts" != *"$n_token"* ]] || fail "a token is in a container's environment or arguments."
+  logs="$(docker logs "$id" 2>&1)"
+  [[ "$logs" != *"$n_admin"* && "$logs" != *"$n_token"* ]] || fail "a token is in a container's log."
+done
+# The client's containers are the installer's own, outside Compose: none may remain.
+! listing_has_line "project=" docker ps --all --filter "label=org.ekklesia.install.instance=${n}" \
+  --format 'project={{.Label "com.docker.compose.project"}}' || fail "an API client's container was left behind."
+pass "the administrative token appears in no output, record, answers, state, log, argument or environment, the connector token only in its stored file, and no API client's container is left behind"
+
+# The owner: publish then needs the token (status 4 without it); with it, publication is refused until
+# a later part, as is everything that would change or forget what is at Cloudflare.
+n_password="$(openssl rand -hex 24)"
+installer_with_password n-owner 4 "$n_password" install --answers "${stage}/answers/n-run.env"
+expect_output "N, its owner" "tunnel is provisioned but not published: none of its host names is public yet, which needs Cloudflare's administrative token."
+changes="$(cf_get .changes)"
+installer n-publish 1 install --answers "${stage}/answers/n.env"
+expect_output "N, publish" "publishing a managed tunnel's host names at Cloudflare comes with a later part of the installer"
+installer n-discard 1 discard --answers "${stage}/answers/n-run.env" --confirm "$n"
+expect_output "N, discard" "Discard never changes anything at Cloudflare, and never forgets it"
+installer n-remove 1 tunnel-remove --answers "${stage}/answers/n-run.env" --confirm "$n"
+expect_output "N, tunnel-remove" "removing and reprovisioning it there comes with a later part of the installer"
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a refused publish, discard or tunnel-remove changed something at the Cloudflare fake."
+n_ready || fail "a refused discard or tunnel-remove closed N's path."
+docker rm --force "${project}-cloudflare" >/dev/null
+harness_checkout="${stage}/src"
+harness_mounts=()
+pass "with its owner, N's publish waits for the token (status 4); publication, discard and tunnel-remove are refused until the later parts, changing nothing at Cloudflare and closing nothing here"
+
+fi # managed
 if runs_part remote; then
 
 # --- Networking: a proxy on another machine (PROXY=other with PROXY_LISTEN; ADR 0104 §13, ADR 0114) --
