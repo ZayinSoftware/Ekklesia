@@ -8,7 +8,9 @@
 //   - its issuer: the one the endpoint names;
 //   - its dates, against §6's thresholds, which are relative to the certificate's own lifetime so they
 //     hold at 90, 64 and 45 days: a warning once less than a third of it remains, an error under 7
-//     days, and expired.
+//     days, and expired. Under 45 days' lifetime the error comes at the same share of it, 7 in 45, so
+//     a short-lived certificate (a CA's six-day profile, the installer suite's Pebble) is not an error
+//     from the moment it is issued.
 //
 //   node acme-check.mjs <endpoint file> stored <directory> <host name>...
 //       <directory>/<host name>.crt: the chain as the routing service stored it, the certificate first.
@@ -30,6 +32,8 @@ import { connect, rootCertificates } from "node:tls";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const ERROR_WITHIN_MS = 7 * DAY_MS;
+// The shortest lifetime §6 names; below it the error threshold shrinks with the lifetime.
+const ERROR_LIFETIME_MS = 45 * DAY_MS;
 const TIMEOUT_MS = 10_000;
 const HOST_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/u;
 const ENDPOINT_KEYS = new Set([
@@ -99,12 +103,18 @@ export function chainsTo(leaf, intermediates, roots, now) {
   return false;
 }
 
+/** How long before its end a certificate of this lifetime is an error: 7 days at every lifetime §6
+ * names (90, 64 and 45 days) and above, and 7/45 of a shorter one. */
+export function errorWithin(lifetime) {
+  return Math.min(ERROR_WITHIN_MS, (lifetime * ERROR_WITHIN_MS) / ERROR_LIFETIME_MS);
+}
+
 /** The state of a certificate's dates now, by §6's thresholds. */
 export function datesState(notBefore, notAfter, now) {
   if (now < notBefore) return "not-yet-valid";
   const remaining = notAfter - now;
   if (remaining <= 0) return "expired";
-  if (remaining < ERROR_WITHIN_MS) return "error";
+  if (remaining < errorWithin(notAfter - notBefore)) return "error";
   if (remaining * 3 < notAfter - notBefore) return "warning";
   return "valid";
 }

@@ -2752,6 +2752,14 @@ served="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_versio
 [[ "$served" == "200 2" ]] || fail "the API's readiness through the listener answered ${served}, not 200 over HTTP/2."
 pass "publish waits for both certificates, checks them from storage and again through the listener, then serves the sites over HTTP/2 with Pebble's chain verified, port 80 redirecting"
 
+# Doctor's reading (S3b-2b): the report's managedProxy section, each site by its place, never its name.
+p_report="${state_root}/${p}/report/installation-report.json"
+hrun jq -e '.managedProxy | .phase == "published" and .clientAddresses == "unverified" and (.sites | length == 2) and
+  all(.sites[]; (.state == "valid" or .state == "warning" or .state == "error") and has("notAfter"))' "$p_report" >/dev/null ||
+  fail "P's report does not carry both published certificates."
+! hrun grep -q 'installer\.test' "$p_report" || fail "P's report names a host."
+pass "P's installation report carries each site's certificate for Doctor, by its place, naming no host"
+
 # A re-run changes nothing, and restarts nothing.
 p_before="$(instance_state "$p")"
 installer p-again 0 install --answers "${stage}/answers/p.env"
@@ -2808,6 +2816,16 @@ installer p-expired-status 0 status --answers "${stage}/answers/p.env"
 expect_output "P expired" "${p}.installer.test: EXPIRED on"
 expect_output "P expired" "${p}.installer.test: its last attempt failed: the CA could not be reached from this host."
 pass "with the CA gone, P's certificate expires and stays in service as it is, port 80 still redirects, and status says EXPIRED and why"
+
+# The hourly task (S3b-2b): `maintenance certificates`, which an installation without backups runs from
+# its operator's timer, reports each failed renewal once, as it occurs, and the expired certificate.
+installer p-maintenance 1 maintenance certificates --answers "${stage}/answers/p.env"
+expect_output "P maintenance" "${p}.installer.test: an attempt at"
+expect_output "P maintenance" "failed: the CA could not be reached from this host."
+expect_output "P maintenance" "Public certificates need the operator: see above."
+hrun jq -e '[.managedProxy.sites[] | select(.state == "expired" and .lastFailure.reason == "ca-unreachable")] | length >= 1' \
+  "$p_report" >/dev/null || fail "P's report does not say the expired certificate and why its renewal failed."
+pass "the hourly task reports P's failed renewals as they occur, and its expired certificate, in its output and Doctor's report"
 harness_checkout="${stage}/src"
 
 fi # remote

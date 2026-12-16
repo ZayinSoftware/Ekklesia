@@ -1006,6 +1006,8 @@ forward, so the timer doesn't name the backup's time. It is
   before it starts like the backup. The service shows a failure when the backup failed or the
   certificates need you, but only until the next tick, 15 minutes later, succeeds: `status` keeps
   both, the last run's result and what the certificates last found.
+- **Hourly, with the managed proxy.** Once an hour (UTC), the public certificates' task: each failed
+  attempt to obtain or renew one is reported as it occurs ([The managed proxy](#the-managed-proxy)).
 
 `status` shows the schedule, what the certificates last found, and the last run; the installation report gives Doctor the limit, the
 last run's identifier, result and end, the last success, and whether a stopped run had left its
@@ -1743,12 +1745,15 @@ restore check. It:
 
 - finishes any replacement an interruption left;
 - renews what is due;
-- reports the CA's end, and writes what Doctor reads.
+- reports the CA's end, and writes what Doctor reads;
+- with the [managed proxy](#the-managed-proxy), does the hourly task's work for its public
+  certificates too.
 
 It exits 1 when you are needed: a failed or pending renewal, damaged material, or a CA within 3
-months of its end. Otherwise it exits 0, with any warning printed. With a backup share, the
+months of its end (and, with the managed proxy, a public certificate's failed attempt, or one under 7
+days from its end). Otherwise it exits 0, with any warning printed. With a backup share, the
 [nightly backup's schedule](#the-nightly-backup) runs it once a night, after the backup. Without
-one (`BACKUP_SHARE=later`), run it daily from a timer of your own.
+one (`BACKUP_SHARE=later`), run it daily from a timer of your own, or hourly with the managed proxy.
 
 ```sh
 sudo deploy/ekklesia-install maintenance certificates --instance main
@@ -3923,12 +3928,34 @@ Encrypt's renewal information says to, or when a third of its lifetime remains, 
 as it is. Every install run and `status` list each certificate's state:
 - **valid**, with its end date;
 - **warning** once less than a third of its lifetime remains;
-- **error** under 7 days, or once expired.
+- **error** under 7 days, or once expired. A certificate whose whole lifetime is under 45 days (a
+  six-day profile, say) is an error in the same share of it instead, its last 7/45, not from the
+  moment it is issued.
 
 An expired certificate stays in service as it is until a renewal succeeds: the installation is never
 served over plain HTTP, or with an unverified certificate, instead. Each host name whose last attempt
-failed is named, with why. The installation report, Doctor and an hourly check of renewal failures
-come with the next part of the installer.
+failed is named, with why.
+
+**Reports.** Every install run (before Doctor, and at its end), `status`, and the hourly task write what
+they read into the installation report, and Doctor reads it there:
+- `certificates.public`: each site's certificate, by its place in `PUBLIC_HOSTNAMES` (the report names
+  no host). A warning with a third of its lifetime left, or when an attempt to obtain or renew it
+  failed, at once, until one succeeds. Once published, a **failure** (`NOT READY`) under 7 days, once
+  expired, or when the listener does not serve it as it must. Before `publish` nothing is served, so
+  what would fail is a warning, and `publish` is the gate.
+- `network.managed-proxy`: before `publish` or published, and *client addresses unverified* (a
+  warning, below).
+
+**The hourly task** reads the routing service's certificate events (its own log, in its ACME volume,
+from where it last read) and reports each failed attempt **once, as it occurs**, not when a threshold is
+reached: its run fails, so its systemd unit shows the failure, and `status` keeps the outcome. Every
+failed attempt is kept until the hourly task has reported it, so one that a success followed within the
+hour is still reported, and two attempts for one host name are two reports, whatever an install run or
+`status` read in between. At most the newest 1,000 wait; the report says how many earlier ones it let go. It also
+fails while a certificate is under 7 days from its end, expired, or not served as it must be. With
+backups, `maintenance due` runs it once an hour. Without backups, run
+`sudo deploy/ekklesia-install maintenance certificates --instance NAME` hourly from a timer of your own:
+it also does the installation's own certificates' daily work, and exits 1 when someone is needed.
 
 **What the routing service runs with:**
 - One CA, explicitly: Let's Encrypt's production directory, from `deploy/acme-endpoint.conf` in the

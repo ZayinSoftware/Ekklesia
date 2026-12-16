@@ -5870,6 +5870,8 @@ report_managed_readiness() {
   say_certificates "  " "$output"
   say_failures "  "
   say "Client addresses: $(managed_client_address_words)."
+  managed_record_events || true
+  refresh_managed_report "$output"
   managed_published || return 0
   if ! ((managed_published_now)); then
     if output="$(managed_ingress_check)"; then
@@ -5912,9 +5914,275 @@ status_managed() {
   local output
   say "Managed proxy: $(managed_status_words)"
   output="$(managed_check_lines)"
+  managed_record_events || true
+  refresh_managed_report "$output"
   say_certificates "               " "$output"
   say_failures "               "
   say "               $(managed_client_address_words)."
+}
+
+# --- The managed proxy in the report, and its renewal failures (ADR 0112 §6; slice S3b-2b) ----------
+# Doctor runs in a container that sees neither the routing service's storage nor the listener, so the
+# installer writes what it read into the installation report's `managedProxy` section
+# (installation-report.ts): each site's certificate, by its place in PUBLIC_HOSTNAMES (no host name or
+# address is in the report), with the last attempt that failed, kept until one succeeds. Every install
+# run (before Doctor, and at its end), `status`, and the hourly task write it.
+#   - The routing service's certificate events are read from its own log (managed_events), from a
+#     cursor in <STATE_ROOT>/<instance>/managed-proxy/, and kept there twice over. `failures` is the
+#     current problem: each host name's newest failure, until an event says its certificate was
+#     obtained or renewed (the report, so Doctor; status). `events` holds the cursor and every failure
+#     read since the hourly task last reported, each on its own line: a later success never removes
+#     one, and two failures of one host name stay two.
+#   - The hourly task (`maintenance due`'s, or `maintenance certificates`, which the operator's own timer
+#     runs hourly when there are no backups) reports each failure once, as it occurs (§6), not at a
+#     threshold, and only then removes it from `events`: its unit fails, and `status` keeps the
+#     outcome. It also fails while a certificate is under 7 days from its end, expired, or not served
+#     as it must be. A warning (a third of the lifetime left) is the routing service's to renew, and
+#     needs nobody.
+#   - `status` reads the events without the instance's lock, so every read and write of `events` and
+#     `failures` holds a lock of their own (take_managed_events_lock).
+
+managed_state_directory() { printf '%s/managed-proxy' "$state_directory"; }
+managed_section_file() { printf '%s/report-section.json' "$(managed_state_directory)"; }
+managed_events_file() { printf '%s/events' "$(managed_state_directory)"; }
+managed_failures_file() { printf '%s/failures' "$(managed_state_directory)"; }
+# The most failures kept unreported: past it the oldest go, and the next report says how many.
+readonly MANAGED_UNREPORTED_MOST=1000
+readonly MANAGED_EVENTS_LOCK_SECONDS=30
+managed_events_lock_fd=""
+
+# take_managed_events_lock: the lock on `events` and `failures`, waited for at most
+# MANAGED_EVENTS_LOCK_SECONDS, tried every second (BusyBox's flock has no -w); status 1 when it is not
+# had. Each holder only reads and writes those files, so it is held briefly.
+take_managed_events_lock() {
+  local waited=0
+  ensure_directory 700 root:root "$(managed_state_directory)"
+  exec {managed_events_lock_fd}>>"$(managed_state_directory)/events.lock"
+  until flock -n "$managed_events_lock_fd"; do
+    if ((waited >= MANAGED_EVENTS_LOCK_SECONDS)); then
+      release_managed_events_lock
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+release_managed_events_lock() {
+  [[ -z "$managed_events_lock_fd" ]] || exec {managed_events_lock_fd}>&-
+  managed_events_lock_fd=""
+}
+
+# managed_events_value <cursor|dropped>: from `events`; 0 when it has none, or one of another form.
+managed_events_value() {
+  local value
+  value="$(KEY="$1" awk '$1 == ENVIRON["KEY"] && NF == 2 { print $2; exit }' "$(managed_events_file)" 2>/dev/null)" || true
+  [[ "$value" =~ ^[0-9]{1,12}(\.[0-9]{1,9})?$ ]] || value=0
+  printf '%s' "$value"
+}
+
+# managed_unreported: the failures read and not yet reported, `<seconds> <host name> <reason>`, oldest
+# first.
+managed_unreported() {
+  awk 'NF == 3 && $1 ~ /^[0-9]+(\.[0-9]+)?$/ && $2 ~ /^[a-z0-9.-]+$/' "$(managed_events_file)" 2>/dev/null || true
+}
+
+# managed_write_events <cursor> <dropped> <unreported lines>: `events`, in one write.
+managed_write_events() {
+  {
+    printf 'cursor %s\n' "$1"
+    [[ "$2" == 0 ]] || printf 'dropped %s\n' "$2"
+    [[ -z "$3" ]] || printf '%s\n' "$3"
+  } | write_file "$(managed_events_file)" 600 root:root
+}
+
+# managed_moment <seconds since the epoch, with a fraction>: RFC 3339 in UTC, to the second.
+managed_moment() { date -u -d "@${1%.*}" +%Y-%m-%dT%H:%M:%SZ; }
+
+# managed_record_events: the events since the cursor, kept (above): read without the lock, which only
+# the files' own read and write hold. Another record may have kept some of them since; only those past
+# the cursor as `events` says it, with the lock held, are taken.
+managed_record_events() {
+  local cursor events status=0
+  volume_exists "$(managed_volume)" || return 0
+  ensure_directory 700 root:root "$(managed_state_directory)"
+  cursor="$(managed_events_value cursor)"
+  events="$(managed_events "$cursor")" || return 1
+  [[ -n "$events" ]] || return 0
+  take_managed_events_lock || return 1
+  managed_keep_events "$events" || status=1
+  release_managed_events_lock
+  return "$status"
+}
+
+# managed_keep_events <events>: with the lock held. `failures` first, then `events`, whose one write
+# holds the cursor with the failures it read: an interrupted record reads the same events again and
+# comes to the same files.
+managed_keep_events() {
+  local cursor dropped unreported count ts host kind reason moment
+  local -A failed=() failed_at=()
+  cursor="$(managed_events_value cursor)"
+  dropped="$(managed_events_value dropped)"
+  dropped="${dropped%%.*}"
+  unreported="$(managed_unreported)"
+  while read -r host reason moment; do
+    [[ -n "$host" ]] || continue
+    failed[$host]="${reason} ${moment}"
+  done < <(cat -- "$(managed_failures_file)" 2>/dev/null || true)
+  while read -r ts host kind reason; do
+    [[ -n "$host" ]] || continue
+    cursor="$ts"
+    if [[ "$kind" == failed ]]; then
+      failed[$host]="$reason"
+      failed_at[$host]="$ts"
+      unreported+="${unreported:+$'\n'}${ts} ${host} ${reason}"
+    else
+      unset "failed[$host]" "failed_at[$host]"
+    fi
+  done < <(CURSOR="$cursor" awk '$1 + 0 > ENVIRON["CURSOR"] + 0' <<<"$1")
+  count="$(grep -c . <<<"$unreported" || true)"
+  if ((count > MANAGED_UNREPORTED_MOST)); then
+    dropped=$((dropped + count - MANAGED_UNREPORTED_MOST))
+    unreported="$(tail -n "$MANAGED_UNREPORTED_MOST" <<<"$unreported")"
+  fi
+  # A failure kept before is `<reason> <moment>` already; one read now, its reason and the moment it
+  # gets here, once for each host name.
+  for host in "${!failed[@]}"; do
+    if [[ -n "${failed_at[$host]:-}" ]]; then
+      printf '%s %s %s\n' "$host" "${failed[$host]}" "$(managed_moment "${failed_at[$host]}")"
+    else
+      printf '%s %s\n' "$host" "${failed[$host]}"
+    fi
+  done | sort | write_file "$(managed_failures_file)" 600 root:root
+  managed_write_events "$cursor" "$dropped" "$unreported"
+}
+
+# managed_recorded_failure <host name>: `<reason> <moment>` of its newest failure, if it has one.
+managed_recorded_failure() {
+  HOST="$1" awk '$1 == ENVIRON["HOST"] && $2 ~ /^(connection|dns|unauthorized|rate-limited|rejected|caa|ca-unreachable|other)$/ &&
+    $3 ~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/ { print $2, $3; exit }' \
+    "$(managed_failures_file)" 2>/dev/null || true
+}
+
+# managed_report_section <check lines>: the report's `managedProxy` section, one line of JSON: when, the
+# phase, and each host name's certificate in PUBLIC_HOSTNAMES' order, by its place. Dates and fixed
+# words only.
+managed_report_section() {
+  local lines="$1" host line state reason start end first=1 phase=challenge-only
+  local moment_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+  ! managed_published || phase=published
+  printf '{"inspectedAt":"%s","phase":"%s","clientAddresses":"unverified","sites":[' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$phase"
+  for host in $(leaf_hostnames); do
+    ((first)) || printf ','
+    first=0
+    line="$(HOST="$host" awk '$2 == ENVIRON["HOST"] { print; exit }' <<<"$lines")"
+    state="" reason="" start="" end=""
+    read -r state _ start end <<<"$line" || true
+    case "$state" in
+    valid | warning | error | expired)
+      if [[ "$start" =~ $moment_pattern && "$end" =~ $moment_pattern ]]; then
+        printf '{"state":"%s","notBefore":"%s","notAfter":"%s"' "$state" "$start" "$end"
+      else
+        printf '{"state":"unavailable","reason":"unchecked"'
+      fi
+      ;;
+    failed)
+      reason="$start"
+      [[ "$reason" =~ ^(missing|unreadable|names|issuer|chain|not-yet-valid|timeout|handshake|refused)$ ]] ||
+        reason=unchecked
+      printf '{"state":"unavailable","reason":"%s"' "$reason"
+      ;;
+    *) printf '{"state":"unavailable","reason":"unchecked"' ;;
+    esac
+    read -r reason start <<<"$(managed_recorded_failure "$host")" || true
+    [[ -z "$reason" ]] || printf ',"lastFailure":{"reason":"%s","at":"%s"}' "$reason" "$start"
+    printf '}'
+  done
+  printf ']}'
+}
+
+# refresh_managed_report <check lines>: the section kept, and the report written again with it.
+refresh_managed_report() {
+  ensure_directory 700 root:root "$(managed_state_directory)"
+  managed_report_section "$1" | write_file "$(managed_section_file)" 600 root:root
+  write_certificates_report
+}
+
+# managed_report_content: the kept section, for report_content; nothing without the managed proxy.
+managed_report_content() {
+  local section
+  [[ "$(recorded_network proxy)" == caddy ]] || return 0
+  section="$(cat -- "$(managed_section_file)" 2>/dev/null)" || return 0
+  [[ "$section" == '{"inspectedAt":'*']}' ]] || return 0
+  printf '%s' "$section"
+}
+
+# maintenance_public_certificates: the hourly task, for a caller that holds the instance's lock. Like
+# maintenance_certificates, it returns 0 and leaves public_certificate_problems 1 when someone is
+# needed: each failure not reported before, and a certificate under 7 days from its end, expired, or
+# not served as it must be.
+public_certificate_problems=0
+maintenance_public_certificates() {
+  local lines ts host reason dropped
+  public_certificate_problems=0
+  managed_proxy || return 0
+  say "Public certificates of instance ${instance} (the managed proxy, ADR 0112 §6), $(date -u +%Y-%m-%dT%H:%M:%SZ):"
+  if ! managed_record_events; then
+    note "the routing service's certificate events could not be read."
+    public_certificate_problems=1
+  fi
+  lines="$(managed_check_lines)"
+  refresh_managed_report "$lines"
+  say_certificates "    " "$lines"
+  # Every failure read since the last report, each once, whatever came after it; removed only now that
+  # it is said, with the lock held, so a record in between is never lost.
+  if take_managed_events_lock; then
+    while read -r ts host reason; do
+      [[ -n "$host" ]] || continue
+      note "${host}: an attempt at $(managed_moment "$ts") to obtain or renew its certificate failed: $(managed_failure_words "$reason"). The routing service tries again on its own."
+      public_certificate_problems=1
+    done < <(managed_unreported)
+    dropped="$(managed_events_value dropped)"
+    if [[ "$dropped" != 0 ]]; then
+      note "${dropped%%.*} earlier failed attempts are not listed: more than ${MANAGED_UNREPORTED_MOST} came before this report."
+      public_certificate_problems=1
+    fi
+    managed_write_events "$(managed_events_value cursor)" 0 ""
+    release_managed_events_lock
+  else
+    note "the record of certificate events is held by another run; its failures are reported next time."
+    public_certificate_problems=1
+  fi
+  if grep -qE '^(error|expired) ' <<<"$lines" ||
+    { managed_published && grep -q '^failed ' <<<"$lines"; } ||
+    grep -qE '^failed [^ ]+ (names|issuer|chain|not-yet-valid|unreadable)$' <<<"$lines"; then
+    note "a public certificate is under 7 days from its end, expired, or not as it must be: see above."
+    public_certificate_problems=1
+  fi
+  if ((public_certificate_problems)); then
+    say "Public certificates need the operator: see above."
+  else
+    say "Public certificates: nothing needs the operator."
+  fi
+}
+
+# maintenance_public_certificates_hourly: `maintenance due`'s, once an hour (UTC), its outcome kept as
+# `public-certificates-result` (`<hour> started`, then `ok` or `needed`).
+maintenance_public_certificates_hourly() {
+  local slot
+  managed_proxy || return 0
+  slot="$(date -u +%Y-%m-%dT%H)"
+  [[ "$(marker_get "$(maintenance_state_file)" public-certificates-hour)" != "$slot" ]] || return 0
+  maintenance_record public-certificates-hour "$slot"
+  maintenance_record public-certificates-result "${slot} started"
+  maintenance_public_certificates
+  if ((public_certificate_problems)); then
+    maintenance_record public-certificates-result "${slot} needed"
+    maintenance_failed=1
+  else
+    maintenance_record public-certificates-result "${slot} ok"
+  fi
 }
 
 # --- Step: ingress ---------------------------------------------------------------------------------
@@ -9231,6 +9499,10 @@ maintenance_certificates() {
   renew_due_certificates
   report_certificates
   write_certificates_report
+  # With the managed proxy, its public certificates too: an operator without backups runs this task
+  # hourly from a timer of their own, for §6's failure reports.
+  maintenance_public_certificates
+  ((public_certificate_problems == 0)) || certificate_problems=1
   if ((certificate_problems)); then
     say "Certificates need the operator: see above."
   else
@@ -10697,13 +10969,15 @@ backup_section() {
 }
 
 # report_content <report>: an installation report with the backups section added, then the
-# certificates section, then the remote proxy's (with_remote_section). Every report the installer
+# certificates section, the managed proxy's, then the remote proxy's (with_remote_section). Every report the installer
 # writes goes through here, so whatever writes its storage-encryption part keeps these.
 report_content() {
   local section="" report
   report="$(printf '%s,"backups":%s}' "${1%\}}" "$(backup_section)")"
   [[ ! -d "$(tls_directory)" ]] || section="$(certificates_section)" || section=""
   [[ -z "$section" ]] || report="$(printf '%s,"certificates":%s}' "${report%\}}" "$section")"
+  section="$(managed_report_content)"
+  [[ -z "$section" ]] || report="$(printf '%s,"managedProxy":%s}' "${report%\}}" "$section")"
   # The remote proxy's section last: refresh_remote_report replaces it at the end of the file.
   with_remote_section "$report"
 }
@@ -10912,6 +11186,14 @@ maintenance_certificates_status() {
   needed) say "  certificates        checked after the backup of ${slot}: NEED THE OPERATOR; run ekklesia-install maintenance certificates to see why" ;;
   started) say "  certificates        the task after the backup of ${slot} stopped before it finished; run ekklesia-install maintenance certificates" ;;
   *) say "  certificates        checked nightly, after the backup; not yet" ;;
+  esac
+  managed_proxy || return 0
+  read -r slot outcome <<<"$(marker_get "$(maintenance_state_file)" public-certificates-result)" || true
+  case "$outcome" in
+  ok) say "  public certificates checked at ${slot}:00 UTC (hourly): nothing needed the operator" ;;
+  needed) say "  public certificates checked at ${slot}:00 UTC (hourly): NEED THE OPERATOR; run ekklesia-install maintenance certificates to see why" ;;
+  started) say "  public certificates the task of ${slot}:00 UTC stopped before it finished; run ekklesia-install maintenance certificates" ;;
+  *) say "  public certificates checked hourly; not yet" ;;
   esac
 }
 
@@ -12206,6 +12488,7 @@ maintenance_due() {
   ((resume_failed == 0)) || maintenance_failed=1
   maintenance_backup
   maintenance_certificates_nightly
+  maintenance_public_certificates_hourly
   maintenance_check
   ((maintenance_failed == 0)) || exit 1
 }
@@ -17762,6 +18045,11 @@ act_doctor() {
     without_lock sleep 5
     waited=$((waited + 5))
   done
+  # The managed proxy's certificates as they are now, for Doctor's certificates.public (S3b-2b).
+  if managed_proxy; then
+    managed_record_events || true
+    refresh_managed_report "$(managed_check_lines)"
+  fi
   output="$(compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require "$gate" 2>&1)" || status=$?
   printf '%s\n' "$output" | sed 's/^/    /'
   ((status == 0)) || die "Doctor did not pass the checks an installation needs (${gate})${doctor_refusal_note}."
