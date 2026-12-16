@@ -706,22 +706,219 @@ describe("site-ca export", () => {
     expect(inside.output).toContain("--out names a file inside the installation's own directories");
   });
 
-  it("is a command of its own, and rotating the site CA waits for its slice", async () => {
+  it("is a command of its own", async () => {
     const installer = await readFile(installerFile, "utf8");
     expect(installer).toContain(
       "ekklesia-install site-ca export --out FILE [--answers FILE] [--instance NAME]",
     );
-    const rotate = await withInstaller(
+  });
+});
+
+// --- Rotating the site CA (§8; slice S3b-4b) ------------------------------------------------------------
+
+describe("ca-rotate --site", () => {
+  const command = [
+    "require_root() { :; }; take_lock() { :; }; owned_directory() { :; }",
+    'installation_id() { printf "%s" "$install_id"; }; set_installation_id() { :; }',
+    "step_recorded_inputs() { printf recorded; }; add_ingress_overlay() { :; }",
+    "write_certificates_report() { :; }",
+    // Unprivileged, as CI runs it: ownership is the host's, never what these tests prove.
+    'install() { local a=(); while (($#)); do case "$1" in -o | -g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; command install "${a[@]}"; }',
+    "rotate_ca=site; rotate_confirm=''; rotate_finish=0",
+  ].join("\n");
+  const endpoint = async () => {
+    const directory = await temporary();
+    const file = path.join(directory, "endpoint.conf");
+    await writeFile(
+      file,
+      "directory=https://acme-v02.api.letsencrypt.org/directory\nissuer=O=Let's Encrypt\n",
+    );
+    return file;
+  };
+
+  it("puts the new site CA beside the old, exports it, reissues once confirmed, then trusts it alone", async () => {
+    const work = await temporary();
+    const step = (script: string) =>
+      withInstaller([base(), stubs, command, script].join("\n"), work);
+    const ca = path.join(work, "etc", "main", "routing", "site-ca");
+    const site = path.join(work, "etc", "main", "routing", "site", "site.crt");
+    const fingerprint = async (file: string) =>
+      new X509Certificate(await readFile(file)).fingerprint256;
+    const count = async (file: string) =>
+      (await readFile(file, "utf8")).split("BEGIN CERTIFICATE").length - 1;
+    const file = await endpoint();
+    const judged = async (authority: string) => {
+      const stored = await temporary();
+      for (const host of HOSTS) {
+        await writeFile(path.join(stored, `${host}.crt`), await readFile(site));
+      }
+      return execFileAsync("node", [
+        checkScript,
+        "--site",
+        authority,
+        file,
+        "stored",
+        stored,
+        ...HOSTS,
+      ]).then(
+        ({ stdout }) => ({ code: 0, stdout }),
+        (error: { code?: number; stdout?: string }) => ({
+          code: error.code ?? 1,
+          stdout: error.stdout ?? "",
+        }),
+      );
+    };
+
+    expect((await withInstaller([base(), stubs, made].join("\n"), work)).code).toBe(0);
+    const old = await fingerprint(path.join(ca, "ca.crt"));
+    const before = await readFile(site);
+
+    // Begin: the new CA beside the old in the site CA's trust, the site certificate still the old one's.
+    const begin = await step("command_ca_rotate\nrotation_phase site; echo");
+    expect(begin.code).toBe(0);
+    expect(begin.output).toContain("ekklesia-install site-ca export --instance main --out FILE");
+    expect(begin.output).toContain(
+      "ekklesia-install ca-rotate --site --instance main --confirm main",
+    );
+    expect(begin.output).toMatch(/begun\n$/u);
+    expect(await count(path.join(ca, "ca.crt"))).toBe(2);
+    const next = await fingerprint(path.join(ca, "rotation", "ca.crt"));
+    expect(next).not.toBe(old);
+    expect(await readFile(site)).toEqual(before);
+    // The new CA is constrained, critically, to the same host names, and named with its date.
+    const text = await openssl(
+      "x509",
+      "-noout",
+      "-text",
+      "-in",
+      path.join(ca, "rotation", "ca.crt"),
+    );
+    expect(text).toContain("X509v3 Name Constraints: critical");
+    for (const host of HOSTS) expect(text).toContain(`DNS:${host}`);
+    expect(text).toMatch(/Subject: CN *= *Site CA for ekklesia\.example\.org \d{4}-\d{2}-\d{2}\n/u);
+    // The checks read the bundle: the old CA's certificate is valid against it.
+    const during = await judged(path.join(ca, "ca.crt"));
+    expect(during.code).toBe(0);
+
+    // Export gives the new CA, and says its fingerprint; status says both.
+    const exported = await step(
+      `site_ca_out="$WORK/new-site-ca.crt"; command_site_ca_export; site_words`,
+    );
+    expect(exported.code).toBe(0);
+    expect(await fingerprint(path.join(work, "new-site-ca.crt"))).toBe(next);
+    expect(exported.output).toContain("wrote the NEW site CA's certificate");
+    expect(exported.output).toContain(next);
+    expect(exported.output).toContain(`SHA-256 fingerprint ${old}.`);
+    expect(exported.output).toContain(`the new site CA too, SHA-256 fingerprint ${next}`);
+
+    // Finishing before the reissue is refused, and changes nothing.
+    const early = await step("rotate_finish=1; rotate_confirm=main; command_ca_rotate");
+    expect(early.code).not.toBe(0);
+    expect(early.output).toContain(
+      "confirm it first (ekklesia-install ca-rotate --site --confirm main)",
+    );
+    expect(await count(path.join(ca, "ca.crt"))).toBe(2);
+
+    // Confirm: the site certificate is reissued from the new CA; nothing needs the old one after that.
+    const confirm = await step("rotate_confirm=main; command_ca_rotate\nrotation_phase site; echo");
+    expect(confirm.code).toBe(0);
+    expect(confirm.output).toContain("every device that trusts the site CA trusts the new one too");
+    expect(confirm.output).toContain("finish the rotation now");
+    expect(confirm.output).toMatch(/reissued\n$/u);
+    expect(await readFile(site)).not.toEqual(before);
+    await openssl("verify", "-CAfile", path.join(ca, "rotation", "ca.crt"), site);
+    // Through the bundle still in place, the new CA's certificate is valid too: its issuer is one of them.
+    const reissued = await judged(path.join(ca, "ca.crt"));
+    expect(reissued.code).toBe(0);
+    expect(reissued.stdout).toMatch(/^valid ekklesia\.example\.org /u);
+
+    // Published, with the routing service not running: finishing would end the old CA's trust without
+    // verifying what the sites serve, so it is refused, and changes nothing.
+    const stopped = await step(
       [
-        base(),
+        'mkdir -p "$(managed_directory)"; : >"$(managed_published_file)"',
+        "service_container() { :; }",
+        "( rotate_finish=1; rotate_confirm=main; command_ca_rotate ) || echo REFUSED",
+        "rotation_phase site; echo",
+      ].join("\n"),
+    );
+    expect(stopped.output).toContain(
+      "site: the routing service is not running, so what the sites serve cannot be verified",
+    );
+    expect(stopped.output).toContain("REFUSED\nreissued\n");
+    expect(stopped.output).toContain("so the old CA stays trusted.");
+    expect(await count(path.join(ca, "ca.crt"))).toBe(2);
+    expect((await stat(path.join(ca, "rotation", "ca.crt"))).isFile()).toBe(true);
+
+    // Finish, with the routing service running again and serving the new CA's certificate: at once (the
+    // overlap was the devices'), the new CA alone, the old one archived.
+    const finish = await step(
+      [
+        "service_container() { [[ $1 == routing ]] && printf 'c0ffee\\n'; }",
+        'verify_served() { printf "served %s against %s\\n" "$1" "${2#"$(site_ca_directory)/"}"; [[ $1 == site ]]; }',
+        "rotate_finish=1; rotate_confirm=main; command_ca_rotate",
+        "rotation_phase site; echo",
+      ].join("\n"),
+    );
+    // Verified served against the new CA alone before the old one left the trust.
+    expect(finish.output).toContain("served site against rotation/ca.crt");
+    expect(finish.code).toBe(0);
+    expect(finish.output).toContain(
+      "every device that trusts the site CA: it may now drop the old CA, and must keep the new one.",
+    );
+    expect(finish.output).toMatch(/none\n$/u);
+    expect(await count(path.join(ca, "ca.crt"))).toBe(1);
+    expect(await fingerprint(path.join(ca, "ca.crt"))).toBe(next);
+    const archived = await execFileAsync("find", [path.join(ca, "archive"), "-type", "f"]);
+    const files = archived.stdout
+      .trim()
+      .split("\n")
+      .map((name) => path.basename(name))
+      .sort();
+    // The old CA and its key, the rotation's record, and the new CA's public certificate; never the key
+    // that signs now.
+    expect(files).toEqual(["ca.crt", "previous.crt", "previous.key", "state"]);
+    expect((await judged(path.join(ca, "ca.crt"))).code).toBe(0);
+  });
+
+  it("is refused without private-ca, and judged against no more than the old CA and the new", async () => {
+    const recorded = await withInstaller(
+      [
+        base(RECORDED.replace("certificates=private-ca", "certificates=http-01")),
         stubs,
-        "rotate_ca=site; rotate_confirm=''; rotate_finish=0",
+        command,
         "command_ca_rotate",
       ].join("\n"),
     );
-    expect(rotate.code).not.toBe(0);
-    expect(rotate.output).toContain(
-      "rotating the site CA comes with a later part of the installer",
+    expect(recorded.code).not.toBe(0);
+    expect(recorded.output).toContain(
+      "instance main does not use CERTIFICATES=private-ca, so it has no site CA to rotate",
+    );
+    // A trust file of three CAs is never the site CA's.
+    const three = await temporary();
+    const authorities = [];
+    for (const index of [1, 2, 3]) {
+      const made = await withInstaller(
+        [base(), stubs, "ensure_site_authority >/dev/null"].join("\n"),
+      );
+      authorities.push(
+        await readFile(path.join(made.work, "etc", "main", "routing", "site-ca", "ca.crt"), "utf8"),
+      );
+      expect(index).toBeGreaterThan(0);
+    }
+    await writeFile(path.join(three, "ca.crt"), authorities.join(""));
+    const judged = await execFileAsync("node", [
+      checkScript,
+      "--site",
+      path.join(three, "ca.crt"),
+      await endpoint(),
+      "stored",
+      three,
+      ...HOSTS,
+    ]).catch((error: { code?: number; stdout?: string }) => error);
+    expect((judged as { code?: number }).code).toBe(2);
+    expect((judged as { stdout?: string }).stdout).toBe(
+      "failed the site CA's certificate could not be read\n",
     );
   });
 });

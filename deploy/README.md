@@ -4144,11 +4144,9 @@ with the site certificate, checked first from its file and then through the list
 redirects to HTTPS.
 
 **Reports.** Every install run, `status` and Doctor show the site CA's end date and its fingerprint:
-a warning from 12 months before its end, an error from 3 months before it. Its rotation, with the old
-and new CA trusted side by side until every device trusts the new one
-(`ekklesia-install ca-rotate --site`), comes with a later part of the installer; until then that
-command is refused. `certificates.public` and `certificates.internal` in Doctor show the site
-certificate, and `certificates.internal` the site CA.
+a warning from 12 months before its end, an error from 3 months before it: rotate it before then
+(below, "Rotating the site CA"). `certificates.public` and `certificates.internal` in Doctor show the
+site certificate, and `certificates.internal` the site CA.
 
 ##### Getting the site CA onto devices, securely
 
@@ -4200,8 +4198,51 @@ Trust it **for websites only**. Each platform, roughly (menu names change betwee
 - **Displays:** a screen that shows Signage must trust the site CA the same way, by its own platform,
   before it can reach the installation.
 
-**When the site CA is rotated**, every device that trusts it must trust its successor: export and check
-it the same way, and remove the old one once the rotation finishes.
+##### Rotating the site CA
+
+The site CA lasts 10 years. Rotate it before then, when `status` or Doctor warns that its end is near,
+or whenever you want a new one. Its devices are the ones that must take part, so the rotation waits
+for you between its steps, and every device keeps working throughout: each trusts the old CA and the
+new side by side until the site certificate comes from the new one.
+
+1. **Begin**, on the server:
+
+   ```bash
+   sudo deploy/ekklesia-install ca-rotate --site --instance <instance>
+   ```
+
+   This makes the new site CA, constrained to the same host names. The site certificate still comes
+   from the old one, so nothing changes for any device yet.
+2. **Give every device the new CA.** `site-ca export` now writes the **new** CA, and says its
+   fingerprint:
+
+   ```bash
+   sudo deploy/ekklesia-install site-ca export --instance <instance> --out site-ca-new.crt
+   ```
+
+   Install it on each device exactly as above, checking its fingerprint first, and **keep the old one**
+   for now. `status` shows both fingerprints while the rotation is under way.
+3. **Confirm**, once every device trusts the new CA, by typing the instance's name:
+
+   ```bash
+   sudo deploy/ekklesia-install ca-rotate --site --instance <instance> --confirm <instance>
+   ```
+
+   The site certificate is reissued from the new CA, served by the routing service, and checked
+   through the listener against the new CA alone. A device that does not trust the new CA stops
+   trusting the sites from here, so confirm only once every device does.
+4. **Finish**, right after:
+
+   ```bash
+   sudo deploy/ekklesia-install ca-rotate --site --instance <instance> --finish --confirm <instance>
+   ```
+
+   The old CA leaves the installation's trust, and is archived, root-only, in
+   `routing/site-ca/archive/`. Then remove the old site CA from every device, as above.
+
+Each step can be interrupted and run again. A step run out of order is refused and changes nothing.
+Replacing the site CA after a compromise of the server, at once and without this overlap, is not part
+of the compromise recovery (`ekklesia-install rotate`) yet; it comes with a later part of the installer.
 
 **Which clients enforce the Name Constraints** on a CA you installed yourself is not yet confirmed for
 every platform. The installer suite confirms that OpenSSL 3 and Node refuse a certificate from the site
