@@ -64,6 +64,14 @@
   fence, the gate's configuration and the client's staging (`tunnel/connector`, `tunnel/state`,
   `tunnel/gate`, `tunnel/cloudflare/staging`).
 - **C1's journal is not backed up:** C1 has nothing at Cloudflare that the installation made.
+- **The backup proves them usable before it completes.** With `TUNNEL=managed` and a journal, the run
+  stops, its manifest unwritten, when the journal is damaged or not this installation's, when the
+  ledger is missing (lost state, not an unprovisioned tunnel), or when the staged ledger is not one
+  `tunnel-provision` can work from: exactly its format, this installation's in the account and zone of
+  the network answers, recording the journal's generation or the one before it (a `tunnel-provision`
+  stopped after it bound a new generation and before it recorded it). Read by the client's ledger-only
+  `verify` phase, with no token and no remote call. A backup that left them out would be taken over as
+  if nothing had been made at Cloudflare.
 
 ### 3. A takeover puts them back, bound to the host they came from
 
@@ -73,6 +81,9 @@
   - the journal and the ledger, as the backup holds them;
   - a record of the account and zone the ledger was made in, from the backup's network answers:
     `<etc>/tunnel/cloudflare/restored`.
+- **The takeover proves the ledger usable** with the same check, at its `restore-check` step, once
+  the installation's image is there and before anything of the restore starts or it is recorded as
+  verified. A ledger that fails it stops the restore.
 - **A proof restore never puts them back.** It never leaves isolation, and its discard must not be
   held by resources it never made. An in-place restore keeps the live installation's own.
 - **Never restored:** the clearance and the connector's token. A restore still never removes a fence
