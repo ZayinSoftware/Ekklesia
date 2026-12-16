@@ -9,6 +9,8 @@ export declare const LOOKUP_INTERVAL_MS: number;
 export declare const CLOCK_SKEW_MS: number;
 export declare const CLOSED_RULES: readonly IngressRule[];
 export declare const PHASES: readonly string[];
+export declare const GATE_SERVICE: string;
+export declare const CA_POOL: string;
 
 export declare class Stop extends Error {
   readonly kind: string;
@@ -34,6 +36,7 @@ export interface PhaseOptions {
   staging: string | null;
   fresh: boolean;
   fault: string | null;
+  connector: string | null;
   hostnames: string[];
 }
 
@@ -74,3 +77,20 @@ export declare function runPhase(
   client: Client,
   hooks: { say: (line: string) => void } & Hooks,
 ): Promise<void>;
+export declare function openRules(hostnames: readonly string[]): IngressRule[];
+export declare function recordTarget(tunnel: string): string;
+export declare function checkConnectors(
+  client: Client,
+  options: { account: string; tunnel: string; connector: string },
+): Promise<void>;
+export declare function publish(
+  client: Client,
+  store: Store,
+  options: PhaseOptions & { zoneName: string },
+  hooks: { say: (line: string) => void } & Hooks,
+): Promise<void>;
+/** Throws Stop (ledger) when the ledger is missing or its latest generation is not `generation`. */
+export declare function ledgerStatus(
+  ledger: Ledger | null,
+  options: { generation: number; hostnames: readonly string[] },
+): string[];

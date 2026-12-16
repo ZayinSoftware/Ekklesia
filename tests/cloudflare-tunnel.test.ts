@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import {
   chmod,
   mkdir,
@@ -11,6 +12,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { type Client, createClient, LIMITS } from "../deploy/scripts/cloudflare-api.mjs";
 import {
@@ -27,7 +30,9 @@ import {
   CLOSED_RULES,
   checkZone,
   inZone,
+  ledgerStatus,
   loadLedger,
+  openRules,
   type PhaseOptions,
   parseArguments,
   runPhase,
@@ -105,6 +110,7 @@ async function world(fakeOptions: { nameFilter?: "exact" | "prefix" } = {}): Pro
     staging,
     fresh: true,
     fault: null,
+    connector: null,
     hostnames: HOSTS,
   };
   const lines: string[] = [];
@@ -517,6 +523,291 @@ describe("configuration writes (ADR 0109 §6): read just before, read back after
   });
 });
 
+describe("publication (ADR 0109 §6 publish step, §9): the ingress opened, then one record per host name", () => {
+  const CONNECTOR = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const OTHER_CONNECTOR = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
+  const RECORDS = `/zones/${ZONE}/dns_records`;
+  const changes = (w: World) => w.fake.requests.filter((r) => r.method !== "GET").length;
+  /** A world whose tunnel is provisioned, its connector connected, the next run publishing. */
+  async function provisioned(connect = true): Promise<World & { primary: string }> {
+    const w = await world();
+    await w.run();
+    const primary = nth((await generationOf(w)).tunnels).id as string;
+    w.options.phase = "publish";
+    w.options.fresh = false;
+    w.options.connector = CONNECTOR;
+    w.lines.length = 0;
+    if (connect) w.fake.connect(primary, { connector: CONNECTOR });
+    return Object.assign(w, { primary });
+  }
+  const ingressOf = (w: World & { primary: string }) =>
+    (w.fake.tunnel(w.primary).config as { ingress: unknown }).ingress;
+
+  it("opens the ingress to the gate for each host name, then makes one proxied CNAME each, and changes nothing again", async () => {
+    const w = await provisioned();
+    await w.run();
+    expect(ingressOf(w)).toEqual(openRules(HOSTS));
+    expect(nth(openRules(HOSTS))).toEqual({
+      hostname: HOST,
+      service: "https://tunnel-gate:8443",
+      originRequest: { originServerName: HOST, caPool: "/etc/ekklesia/ca.crt", noTLSVerify: false },
+    });
+    const records = w.fake.records(ZONE);
+    expect(records.map((r) => [r.name, r.type, r.content, r.proxied])).toEqual(
+      HOSTS.map((host) => [host, "CNAME", `${w.primary}.cfargotunnel.com`, true]),
+    );
+    const generation = await generationOf(w);
+    expect(generation.records.map((r) => [r.hostname, r.state, r.id])).toEqual(
+      HOSTS.map((host, i) => [host, "confirmed", nth(records, i).id]),
+    );
+    for (const record of generation.records) {
+      expect(record.comment).toBe(recordComment(INSTALLATION, record.nonce));
+      expect(records.find((r) => r.id === record.id)?.comment).toBe(record.comment);
+    }
+    expect(w.lines).toContain(`connector ${CONNECTOR}: the one connector Cloudflare lists`);
+    expect(w.lines).toContain("ingress: opened, one rule per host name");
+    expect(w.lines).toContain("published: 2 of 2 host names");
+
+    // Again: everything read back, nothing changed.
+    const before = changes(w);
+    w.lines.length = 0;
+    await w.run();
+    expect(changes(w)).toBe(before);
+    expect(w.lines).toContain("ingress: open, as written");
+    expect(w.lines).toContain("published: 2 of 2 host names");
+  });
+
+  it("publishes nothing unless the installation's connector is the one connector Cloudflare lists (§9)", async () => {
+    const absent = await provisioned(false);
+    const stop = await stopped(absent.run());
+    expect([stop.kind, stop.message]).toEqual([
+      "connector",
+      `the installation's connector (${CONNECTOR}) is not connected to Cloudflare yet: nothing is published.`,
+    ]);
+    expect(puts(absent)).toBe(1); // the closed ingress, when it was provisioned
+    expect(absent.fake.records(ZONE)).toEqual([]);
+
+    const replica = await provisioned();
+    replica.fake.connect(replica.primary, { connector: OTHER_CONNECTOR, originIp: "198.51.100.7" });
+    const refused = await stopped(replica.run());
+    expect(refused.kind).toBe("replica");
+    expect(refused.message).toContain(`(${OTHER_CONNECTOR})`);
+    expect(refused.message).toContain("never disconnected automatically");
+    expect(ingressOf(replica)).toEqual(CLOSED_RULES);
+    expect(replica.fake.records(ZONE)).toEqual([]);
+  });
+
+  it("refuses any record already at a host name, of any type, before opening anything, and reports a covering wildcard", async () => {
+    const w = await provisioned();
+    w.fake.addRecord(ZONE, {
+      name: "*.installer.test",
+      type: "CNAME",
+      content: "elsewhere.example",
+    });
+    const foreign = w.fake.addRecord(ZONE, { name: nth(HOSTS, 1), type: "TXT", content: "theirs" });
+    const stop = await stopped(w.run());
+    expect([stop.kind, stop.message]).toEqual([
+      "exposure",
+      `a TXT record already exists at ${nth(HOSTS, 1)}, which the installation did not make: it is never overwritten or adopted. Nothing more is published.`,
+    ]);
+    expect(w.lines).toContain(
+      `wildcard *.installer.test: covers ${HOST}, which resolves through it until the installation's own record exists, and again once it is removed; it is never changed`,
+    );
+    expect(ingressOf(w)).toEqual(CLOSED_RULES);
+    expect(w.fake.records(ZONE).map((r) => r.id)).toContain(foreign.id);
+    expect(w.fake.records(ZONE)).toHaveLength(2);
+  });
+
+  it("stops part way when a record is refused, reports which host names remain, and the next run resumes", async () => {
+    const w = await provisioned();
+    w.fake.inject({ paging: {} }, { method: "POST", path: RECORDS });
+    w.fake.inject({ status: 400, codes: [9005] }, { method: "POST", path: RECORDS });
+    const stop = await stopped(w.run());
+    expect(stop.kind).toBe("refused");
+    expect(w.lines).toContain(`record ${HOST}: published (1 of 2)`);
+    const ledger = (await readLedger(w.options.ledger)) as Ledger;
+    expect(ledgerStatus(ledger, w.options)).toEqual([
+      `tunnel ${w.primary}: provisioned`,
+      "ingress: open",
+      `record ${HOST}: published`,
+      `record ${nth(HOSTS, 1)}: not published`,
+      "published: 1 of 2 host names",
+    ]);
+    w.lines.length = 0;
+    await w.run();
+    expect(w.lines).toContain("published: 2 of 2 host names");
+    expect(w.fake.records(ZONE)).toHaveLength(2);
+    expect((await generationOf(w)).records.map((r) => r.state)).toEqual([
+      "confirmed",
+      "refused",
+      "confirmed",
+    ]);
+  });
+
+  it("binds a record whose creation answer was lost, or whose run was killed once it was made, by its comment", async () => {
+    const lost = await provisioned();
+    lost.fake.inject("lose-response", { method: "POST", path: RECORDS });
+    await lost.run();
+    expect(lost.fake.records(ZONE)).toHaveLength(2);
+    expect(
+      lost.fake.requests.filter((r) => r.method === "POST" && r.path.endsWith("/dns_records")),
+    ).toHaveLength(2);
+    expect((await generationOf(lost)).records.map((r) => r.state)).toEqual([
+      "confirmed",
+      "confirmed",
+    ]);
+
+    const killed = await provisioned();
+    await killed
+      .run({ kill: "record:answered" })
+      .catch((error) => expect(error).toBeInstanceOf(Killed));
+    expect(killed.fake.records(ZONE)).toHaveLength(1);
+    expect(nth((await generationOf(killed)).records).state).toBe("intended");
+    // Without the token, the record that may exist is never said to be absent.
+    const unknown = ledgerStatus(
+      (await readLedger(killed.options.ledger)) as Ledger,
+      killed.options,
+    );
+    expect(unknown).toContain(`record ${HOST}: its creation's outcome not known yet`);
+    expect(unknown.at(-1)).toBe("published: 0 of 2 host names");
+    await killed.run();
+    expect(killed.fake.records(ZONE)).toHaveLength(2);
+    expect((await generationOf(killed)).records.map((r) => r.state)).toEqual([
+      "confirmed",
+      "confirmed",
+    ]);
+
+    // Killed once the record's id was recorded: it is public, so published, before it is read back.
+    const made = await provisioned();
+    await made
+      .run({ kill: "record:created" })
+      .catch((error) => expect(error).toBeInstanceOf(Killed));
+    expect(ledgerStatus((await readLedger(made.options.ledger)) as Ledger, made.options)).toEqual([
+      `tunnel ${made.primary}: provisioned`,
+      "ingress: open",
+      `record ${HOST}: published`,
+      `record ${nth(HOSTS, 1)}: not published`,
+      "published: 1 of 2 host names",
+    ]);
+    await made.run();
+    expect(made.fake.records(ZONE)).toHaveLength(2);
+    expect((await generationOf(made)).records.map((r) => r.state)).toEqual([
+      "confirmed",
+      "confirmed",
+    ]);
+  });
+
+  it("stops on a record changed or deleted outside the installation, repairing nothing (drift)", async () => {
+    const w = await provisioned();
+    await w.run();
+    const first = nth(w.fake.records(ZONE));
+    const second = nth(w.fake.records(ZONE), 1);
+    w.fake.changeRecord(ZONE, first.id, { proxied: false });
+    const changed = await stopped(w.run());
+    expect(changed.kind).toBe("drift");
+    w.fake.changeRecord(ZONE, first.id, { proxied: true });
+    w.fake.deleteRecord(ZONE, second.id);
+    const before = changes(w);
+    const deleted = await stopped(w.run());
+    expect(deleted.kind).toBe("drift");
+    expect(deleted.message).toContain(
+      `at ${nth(HOSTS, 1)} is gone or no longer as the installation made it`,
+    );
+    expect(changes(w)).toBe(before);
+  });
+
+  it("says what the ledger records with no token and no remote call (status)", async () => {
+    const w = await provisioned();
+    const ledger = (await readLedger(w.options.ledger)) as Ledger;
+    expect(ledgerStatus(ledger, w.options)).toEqual([
+      `tunnel ${w.primary}: provisioned`,
+      "ingress: closed",
+      `record ${HOST}: not published`,
+      `record ${nth(HOSTS, 1)}: not published`,
+      "published: 0 of 2 host names",
+    ]);
+    // This generation recorded, no tunnel of it confirmed: positive evidence that nothing is routed.
+    const unconfirmed = structuredClone(ledger);
+    Object.assign(nth(unconfirmed.generations), { primary: null });
+    expect(ledgerStatus(unconfirmed, w.options)).toEqual(["tunnel: not provisioned"]);
+  });
+
+  it("never reads a missing ledger, or one without this generation, as nothing made (status)", async () => {
+    const w = await provisioned();
+    const ledger = (await readLedger(w.options.ledger)) as Ledger;
+    const statusOf = (value: Ledger | null, generation: number) => {
+      try {
+        return ledgerStatus(value, { generation, hostnames: HOSTS });
+      } catch (error) {
+        expect(error).toBeInstanceOf(Stop);
+        return `stopped (${(error as Stop).kind}): ${(error as Stop).message}`;
+      }
+    };
+    expect(statusOf(null, 1)).toBe(
+      "stopped (ledger): the tunnel's Cloudflare ledger is missing, so what was made at Cloudflare is not known: a missing ledger is lost state, not proof that nothing was made.",
+    );
+    // The journal names a generation the ledger has not recorded yet, or an earlier one.
+    expect(statusOf(ledger, 2)).toBe(
+      "stopped (ledger): the ledger records generation 1 last, not generation 2, the journal's, so what this generation made at Cloudflare is not known.",
+    );
+    const later = structuredClone(ledger);
+    Object.assign(nth(later.generations), { generation: 3 });
+    expect(statusOf(later, 2)).toBe(
+      "stopped (ledger): the ledger records generation 3 last, not generation 2, the journal's, so what this generation made at Cloudflare is not known.",
+    );
+    expect(statusOf({ ...ledger, generations: [] }, 1)).toBe(
+      "stopped (ledger): the ledger records no generation, not generation 1, the journal's, so what this generation made at Cloudflare is not known.",
+    );
+  });
+
+  it("stops the status phase, status 1, on a missing ledger and on another generation, apart from a damaged one", async () => {
+    const w = await provisioned();
+    const script = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "deploy",
+      "scripts",
+      "cloudflare-tunnel.mjs",
+    );
+    const status = async (generation: string) => {
+      const argv = ["status", "--installation", INSTALLATION, "--account", ACCOUNT];
+      argv.push("--zone", ZONE, "--generation", generation, "--ledger", w.options.ledger);
+      try {
+        const { stdout } = await promisify(execFile)(
+          process.execPath,
+          [script, ...argv, "--", ...HOSTS],
+          { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+        );
+        return { code: 0, stdout };
+      } catch (error) {
+        const failure = error as { code?: number; stdout?: string };
+        return { code: failure.code ?? -1, stdout: failure.stdout ?? "" };
+      }
+    };
+    expect(await status("1")).toEqual({
+      code: 0,
+      stdout: `tunnel ${w.primary}: provisioned\ningress: closed\nrecord ${HOST}: not published\nrecord ${nth(HOSTS, 1)}: not published\npublished: 0 of 2 host names\n`,
+    });
+    const mismatch = await status("2");
+    expect(mismatch.code).toBe(1);
+    expect(mismatch.stdout).toBe(
+      "stopped (ledger): the ledger records generation 1 last, not generation 2, the journal's, so what this generation made at Cloudflare is not known.\n",
+    );
+    await writeFile(w.options.ledger, "{");
+    const damaged = await status("1");
+    expect(damaged.code).toBe(1);
+    expect(damaged.stdout).toBe(
+      "stopped (ledger): the tunnel's Cloudflare ledger is damaged or not this installation's (the ledger is not JSON).\n",
+    );
+    await rm(w.options.ledger);
+    const missing = await status("1");
+    expect(missing.code).toBe(1);
+    expect(missing.stdout).toBe(
+      "stopped (ledger): the tunnel's Cloudflare ledger is missing, so what was made at Cloudflare is not known: a missing ledger is lost state, not proof that nothing was made.\n",
+    );
+  });
+});
+
 describe("the ledger (ADR 0109 §5): exactly its format, written atomically, failing closed", () => {
   function ledger(): Ledger {
     const value = emptyLedger({ installation: INSTALLATION, account: ACCOUNT, zone: ZONE });
@@ -704,6 +995,27 @@ describe("the client's arguments", () => {
       [...base.slice(0, -1), "Church.installer.test"],
       base.filter((_a, i) => i !== 11 && i !== 12),
       [...base.slice(0, 1), "--other", "x", ...base.slice(1)],
+    ];
+    for (const argv of bad) expect(parseArguments(argv), argv.join(" ")).toBeNull();
+  });
+
+  it("takes the connector's id for publish alone, and --new for provision alone", () => {
+    const connector = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const publish = ["publish", ...base.slice(1, 11), "--connector", connector, ...base.slice(13)];
+    expect(parseArguments(publish)).toMatchObject({
+      phase: "publish",
+      connector,
+      hostnames: HOSTS,
+    });
+    const status = ["status", ...base.slice(1, 11), ...base.slice(13)];
+    expect(parseArguments(status)).toMatchObject({ phase: "status", connector: null });
+    const bad: string[][] = [
+      publish.filter((a) => a !== "--connector" && a !== connector),
+      publish.map((a) => (a === connector ? "not-a-connector" : a)),
+      [...base.slice(0, 1), "--connector", connector, ...base.slice(1)],
+      [...status.slice(0, 1), "--connector", connector, ...status.slice(1)],
+      [...publish.slice(0, 1), "--new", ...publish.slice(1)],
+      [...status.slice(0, 1), "--new", ...status.slice(1)],
     ];
     for (const argv of bad) expect(parseArguments(argv), argv.join(" ")).toBeNull();
   });
