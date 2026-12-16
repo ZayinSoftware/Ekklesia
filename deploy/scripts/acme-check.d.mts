@@ -25,5 +25,5 @@ export declare function judge(
   chained: boolean,
   issuer: string,
   now: number,
-  site?: { authority: X509Certificate; hosts: string[] },
+  site?: { authorities: X509Certificate[]; hosts: string[] },
 ): string;

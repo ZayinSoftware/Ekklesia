@@ -22,6 +22,8 @@
 //       CERTIFICATES=private-ca (§3a; slice S3b-4): the site certificate, judged against the site CA
 //       alone. Its chain to that CA and no other root, its issuer that CA's subject, and its names
 //       exactly the host names given, all of them, since one site certificate serves every host name.
+//       While the site CA rotates (§8; slice S3b-4b), the file is its trust bundle, the old CA and the
+//       new, and either is that CA; never more than those two.
 //
 // One line per host name: `<state> <host name> <not before> <not after>`, the state valid, warning,
 // error or expired, or `failed <host name> <reason>`, the reason a fixed word (missing, unreadable,
@@ -141,8 +143,8 @@ export function namesAre(leaf, hosts) {
 /**
  * Judges one certificate for one host name: names, issuer and dates; its chain is judged by the caller
  * (`chained`), offline from storage or by the handshake. Returns the line to print. With `site` (the
- * site CA's certificate and every host name, private-ca), the names must be all of them, and the issuer
- * that CA's subject.
+ * site CA's certificates, one or, while it rotates, the old and the new, and every host name;
+ * private-ca), the names must be all of them, and the issuer one of those CAs' subjects.
  */
 export function judge(host, leaf, chained, issuer, now, site) {
   if (site === undefined) {
@@ -150,7 +152,8 @@ export function judge(host, leaf, chained, issuer, now, site) {
     if (!issuerMatches(leaf.issuer, issuer)) return `failed ${host} issuer`;
   } else {
     if (!namesAre(leaf, site.hosts)) return `failed ${host} names`;
-    if (leaf.issuer !== site.authority.subject) return `failed ${host} issuer`;
+    if (!site.authorities.some((authority) => leaf.issuer === authority.subject))
+      return `failed ${host} issuer`;
   }
   const notBefore = Date.parse(leaf.validFrom);
   const notAfter = Date.parse(leaf.validTo);
@@ -256,6 +259,7 @@ async function main(argv) {
   }
   let roots = testRoots === undefined ? [...rootCertificates] : [testRoots];
   // private-ca: the site CA is the one root, for storage and the handshake alike; never a public one.
+  // While it rotates, its trust bundle: the old CA and the new, both roots, and no third.
   let site;
   if (siteFile !== undefined) {
     let pem;
@@ -265,13 +269,18 @@ async function main(argv) {
       pem = "";
     }
     const read = certificates(pem);
-    if (read === null || read.length !== 1 || !read[0].ca) {
+    if (
+      read === null ||
+      read.length === 0 ||
+      read.length > 2 ||
+      !read.every((certificate) => certificate.ca)
+    ) {
       console.log("failed the site CA's certificate could not be read");
       return 2;
     }
     roots = [pem];
     testRoots = pem;
-    site = { authority: read[0], hosts: [] };
+    site = { authorities: read, hosts: [] };
   }
   let lines;
   if (

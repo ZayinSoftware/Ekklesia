@@ -52,6 +52,7 @@ import {
   mainProtection,
   type ReleaseAsset,
   type ReleaseObject,
+  releaseRefRulesetProblems,
   repositoryRoute,
   request,
   rulesetVerdict,
@@ -4392,6 +4393,60 @@ function settleFromProcess(): FinalizeOptions["settle"] {
   };
 }
 
+const STAGE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+
+/**
+ * The run summary's account of the release's packages on npm, for the maintainer who approves them
+ * (ADR 0108 §9): the release commit and the `main` commit it was made from, and for each package its
+ * version, its state and stage ID as this run's staging evidence records them, and its SHASUM
+ * (SHA-1, which npm's Staged Packages page shows) and integrity (SHA-512), computed from the sealed
+ * tarball itself. Only the run writes its summary, so nobody with Write can change what it says.
+ * A SHASUM that matches identifies the submission; `scripts/inspect-staged.ts` compares every byte.
+ */
+export function stagedPackagesSummary(
+  state: ReleaseState,
+  manifest: PackageTrainManifest,
+  tarballs: ReadonlyMap<string, Uint8Array>,
+  evidence: Uint8Array,
+): string[] {
+  let recorded = new Map<string, { state?: unknown; stageId?: unknown }>();
+  try {
+    const parsed = JSON.parse(Buffer.from(evidence).toString("utf8")) as { packages?: unknown };
+    if (Array.isArray(parsed.packages)) {
+      recorded = new Map(
+        parsed.packages
+          .filter(
+            (entry): entry is { name: string; state?: unknown; stageId?: unknown } =>
+              typeof entry === "object" && entry !== null && typeof entry.name === "string",
+          )
+          .map((entry) => [entry.name, entry]),
+      );
+    }
+  } catch {
+    // The evidence was checked before it was kept; a table without its states still helps.
+  }
+  const rows = manifest.packages.map((entry) => {
+    const bytes = tarballs.get(entry.file);
+    const shasum = bytes === undefined ? "missing" : createHash("sha1").update(bytes).digest("hex");
+    const kept = recorded.get(entry.name);
+    const where =
+      kept?.state === "staged" || kept?.state === "published" ? kept.state : "not staged";
+    const stageId =
+      typeof kept?.stageId === "string" && STAGE_ID.test(kept.stageId)
+        ? `\`${kept.stageId}\``
+        : "none";
+    return `| \`${entry.name}\` | ${entry.version} | ${where} | ${stageId} | \`${shasum}\` | \`${entry.integrity}\` |`;
+  });
+  return [
+    `Packages of ${state.tag}, built from the release commit \`${state.commit}\` (\`main\` at \`${state.parent}\` plus the version edit). Approve on npm only a submission whose package, version, stage ID and SHASUM are listed here; \`scripts/inspect-staged.ts\` compares every byte:`,
+    "",
+    "| Package | Version | On npm | Stage ID | SHASUM (SHA-1) | Integrity (SHA-512) |",
+    "| --- | --- | --- | --- | --- | --- |",
+    ...rows,
+    "",
+  ];
+}
+
 /**
  * Lines for the run's summary, which only the run writes: what the maintainer checks the draft's
  * files against before inspecting staged packages (`scripts/inspect-staged.ts`, ADR 0108 §9).
@@ -4428,7 +4483,9 @@ const USAGE =
 /**
  * `release.ts rulesets`: a repository administrator's step, never the workflow's. It needs only
  * GitHub and the administrator's token, and only the record goes to stdout, to be set as the
- * `release` environment's variable (§20, issue #179).
+ * `release` environment's variable (§20, issue #179). It also checks the rulesets of the release
+ * tags and branches (§4), which the workflow cannot fully read, and prints nothing to set unless
+ * those hold too.
  */
 async function printVerifiedRulesets(): Promise<void> {
   const github = gitHubFromProcess();
@@ -4442,8 +4499,14 @@ async function printVerifiedRulesets(): Promise<void> {
       "RELEASE_TOKEN must be a repository administrator's token: only that is shown who may bypass a ruleset.",
     ]);
   }
-  const { problems, record } = await verifyAuthorizationRulesets(github, appIdFromProcess());
-  if (problems.length > 0) throw new ReleaseRefusal([...problems, "Nothing to set was printed."]);
+  const appId = appIdFromProcess();
+  const refProblems = await releaseRefRulesetProblems(github, appId);
+  const { problems, record } = await verifyAuthorizationRulesets(github, appId);
+  const all = [...new Set([...refProblems, ...problems])];
+  if (all.length > 0) throw new ReleaseRefusal([...all, "Nothing to set was printed."]);
+  process.stderr.write(
+    "Every v* tag, release/v* branch and release-authorization/v* branch is created only by the release App and never moved or deleted, as ADR 0108 §4 and §20 need.\n",
+  );
   for (const entry of record) {
     process.stderr.write(
       `Ruleset ${entry.id} stops ${entry.holds.join(", ")} of ${authorizationRef("*")} as ADR 0108 §20 needs (last changed ${entry.updatedAt}).\n`,
@@ -4534,6 +4597,7 @@ async function main(argv: readonly string[]): Promise<void> {
       });
       await writeSummary([
         `Release manifest of ${state.tag} (${RELEASE_MANIFEST}): SHA-256 \`${state.releaseManifest.sha256}\``,
+        `Release commit of ${state.tag}: \`${state.commit}\`, \`main\` at \`${state.parent}\` plus the version edit`,
       ]);
       break;
     }
@@ -4588,8 +4652,21 @@ async function main(argv: readonly string[]): Promise<void> {
         process.stdout.write(
           `Staging evidence for ${state.tag}: ${outcome}, SHA-256 ${sha256(data)}.\n`,
         );
+        const trainDirectory = path.join(out, state.trainDirectory);
+        const manifest = JSON.parse(
+          await readFile(path.join(trainDirectory, PACKAGE_TRAIN_MANIFEST), "utf8"),
+        ) as PackageTrainManifest;
+        const tarballs = new Map<string, Uint8Array>();
+        for (const entry of manifest.packages) {
+          const bytes = await readFile(path.join(trainDirectory, entry.file)).catch(
+            () => undefined,
+          );
+          if (bytes !== undefined) tarballs.set(entry.file, bytes);
+        }
         await writeSummary([
           `Staging evidence of ${state.tag} kept in the draft (${STAGING_EVIDENCE}): SHA-256 \`${sha256(data)}\``,
+          "",
+          ...stagedPackagesSummary(state, manifest, tarballs, data),
         ]);
       } else {
         throw new ReleaseRefusal([USAGE]);

@@ -86,6 +86,12 @@ export interface RulesetRule {
 export interface Ruleset {
   readonly id: number;
   readonly name: string;
+  /**
+   * "Organization" for one of the organization's rulesets that applies to the repository: GitHub
+   * lists it among the repository's (`includes_parents`), and shows its bypass list only to those who
+   * may edit it, the organization's owners.
+   */
+  readonly source_type: "Repository" | "Organization";
   readonly target: "branch" | "tag";
   readonly enforcement: "active" | "disabled" | "evaluate";
   readonly conditions: {
