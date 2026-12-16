@@ -4001,7 +4001,9 @@ PRIVATE=yes
 **The site CA** is made by the first install, in `<ETC_ROOT>/<instance>/routing/site-ca/`:
 - It is a CA of its own, never the installation CA that the database, object storage and the routing
   hops verify each other with.
-- Its certificate is named *Site CA for* the installation's first host name, and lasts 10 years.
+- Its certificate is named *Site CA for* the installation's first host name, and lasts 10 years. A
+  certificate's name holds at most 64 characters, so a longer one is cut at its end behind `...`; its
+  Name Constraints, below, always name every host name in full.
 - It carries a critical **Name Constraints** extension permitting exactly the installation's host
   names. A device that trusts it trusts it for those names alone, so its key, if it were ever stolen,
   could not impersonate any other site to the church's devices. By the X.509 rules a name constraint

@@ -196,6 +196,49 @@ describe("the site CA", () => {
     expect(text).not.toContain("installation CA");
   });
 
+  it("is made for a host name too long for a certificate's name, its name cut to fit and its constraints exact", async () => {
+    // 66 characters: "Site CA for " and it are 78, past the 64 a certificate's common name may hold.
+    const long = `${"a".repeat(32)}-${"b".repeat(16)}.church.example.org`;
+    const recorded = RECORDED.replace(
+      `hostnames=${HOSTS.join(" ")}`,
+      `hostnames=${long} storage.example.org`,
+    );
+    const result = await withInstaller(
+      [
+        base(recorded),
+        stubs,
+        made,
+        "echo made",
+        // A rotation's new CA is named with its date, which stays whole.
+        `dated="$(fitted_common_name "$(site_ca_common_name)" " 2026-12-16")"`,
+        'printf "dated=%s|%s\\n" "${#dated}" "$dated"',
+      ].join("\n"),
+    );
+    expect(result.output).toContain("made");
+    const text = await openssl(
+      "x509",
+      "-noout",
+      "-text",
+      "-in",
+      path.join(result.work, "etc", "main", "routing", "site-ca", "ca.crt"),
+    );
+    const expected = `Site CA for ${long}`.slice(0, 61);
+    expect(text).toContain(`Subject: CN = ${expected}...\n`);
+    expect(`${expected}...`).toHaveLength(64);
+    expect(text).toMatch(
+      new RegExp(
+        `Permitted:\\n\\s+DNS:${long.replaceAll(".", "\\.")}\\n\\s+DNS:storage\\.example\\.org\\n`,
+        "u",
+      ),
+    );
+    expect(result.output).toContain(`dated=64|${`Site CA for ${long}`.slice(0, 50)}... 2026-12-16`);
+    // The site certificate, issued from it, names the host name in full where browsers read it.
+    const site = new X509Certificate(
+      await readFile(path.join(result.work, "etc", "main", "routing", "site", "site.crt")),
+    );
+    expect(site.subjectAltName).toBe(`DNS:${long}, DNS:storage.example.org`);
+  });
+
   it("signs the site certificate for exactly the host names, for at most 397 days, renewed in its last third", async () => {
     const result = await withInstaller([base(), stubs, made].join("\n"));
     expect(result.code).toBe(0);

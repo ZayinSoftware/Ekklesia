@@ -2998,7 +2998,11 @@ expect_output "V" "SHA-256 fingerprint ${v_fingerprint}."
 for name in $v_hosts; do expect_output "V" " ${name}: valid until"; done
 # The site CA: its own, critically constrained to exactly V's host names, its key root's alone.
 v_text="$(hrun openssl x509 -noout -text -in "${v_site_ca}/ca.crt")"
-grep -qE "Subject: CN ?= ?Site CA for ${v}\.installer\.test$" <<<"$v_text" || fail "V's site CA is not named for its first host name."
+# Named for its first host name, cut at its end behind "..." to the 64 characters a certificate's name
+# holds: CI's instance names are long enough to need it.
+v_ca_name="Site CA for ${v}.installer.test"
+((${#v_ca_name} <= 64)) || v_ca_name="${v_ca_name:0:61}..."
+[[ "$(sed -n 's/^ *Subject: CN *= *//p' <<<"$v_text")" == "$v_ca_name" ]] || fail "V's site CA is not named ${v_ca_name}."
 # Its last extension: the lines from it to the signature, which name each permitted subtree.
 v_constraints="$(sed -n '/X509v3 Name Constraints: critical/,/Signature Algorithm/p' <<<"$v_text" | sed '1d;$d;s/^ *//' | paste -sd ' ' -)"
 [[ "$v_constraints" == "Permitted: DNS:${v}.installer.test DNS:storage.${v}.installer.test" ]] ||

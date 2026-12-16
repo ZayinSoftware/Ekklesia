@@ -6311,11 +6311,23 @@ managed_private_ca() { managed_proxy && [[ "${answers[CERTIFICATES]:-$(recorded_
 site_ca_directory() { printf '%s/site-ca' "$(routing_directory)"; }
 site_directory() { printf '%s/site' "$(routing_directory)"; }
 # The site CA's name, as a member's device shows it among its trusted certificates: the installation's
-# first host name, never the product's (ADR 0046).
+# first host name, never the product's (ADR 0046). A CA's name is made with fitted_common_name, which a
+# long host name needs.
 site_ca_common_name() {
   local names
   mapfile -t names < <(leaf_hostnames)
   printf 'Site CA for %s' "${names[0]}"
+}
+
+# fitted_common_name <name> [<suffix>]: the name, then the suffix, within the 64 characters a
+# certificate's common name may hold (RFC 5280's ub-common-name; OpenSSL refuses more). A name that
+# leaves no room is cut at its end, behind "...". A host name may hold 253: the CA's constraints, never
+# its name, say exactly which names it covers.
+fitted_common_name() {
+  local name="$1" suffix="${2:-}" room
+  room=$((64 - ${#suffix}))
+  ((${#name} <= room)) || name="${name:0:room-3}..."
+  printf '%s%s' "$name" "$suffix"
 }
 
 # ensure_site_authority: the site CA, made by the first install's tls step; nothing when it exists.
@@ -6327,7 +6339,8 @@ ensure_site_authority() {
   ca_spec site
   [[ ! -e "$ca_directory/ca.crt" ]] || return 0
   ensure_directory 700 root:root "$ca_directory"
-  certificate_script new-authority "$ca_directory" "$ca_common_name" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
+  certificate_script new-authority "$ca_directory" "$(fitted_common_name "$ca_common_name")" "${ca_permitted[@]}" \
+    >>"$(certificate_log)" 2>&1 ||
     die "the site CA could not be made (see $(certificate_log)); nothing in service was changed."
   say "    The site CA was made, for the installation's host names alone (ADR 0112 §3a). Each device trusts it"
   say "    once, after checking its fingerprint: ekklesia-install site-ca export --instance ${instance} --out FILE."
@@ -8620,7 +8633,8 @@ leaf_spec() {
     leaf_directory="$(site_directory)"
     leaf_service=routing
     mapfile -t leaf_names < <(leaf_hostnames)
-    leaf_common_name="${leaf_names[0]}"
+    # Browsers read its host names, never this: a name past a certificate's 64 characters is cut.
+    leaf_common_name="$(fitted_common_name "${leaf_names[0]}")"
     leaf_owner=0
     ;;
   *) die "leaf_spec: no certificate named $1." ;;
@@ -9624,7 +9638,7 @@ rotation_begin() {
     fi
     install -d -m 700 -o root -g root -- "$work"
     without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$work" \
-      "${ca_common_name} $(date -u +%Y-%m-%d)" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
+      "$(fitted_common_name "$ca_common_name" " $(date -u +%Y-%m-%d)")" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
       die "the new CA could not be made."
     cp -- "$directory/ca.crt" "$work/previous.crt"
     {
@@ -19385,7 +19399,7 @@ rotate_stage() {
   ensure_directory 700 root:root "$staging/trust"
   ca_spec installation
   without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$staging/trust/installation" \
-    "${ca_common_name} $(date -u +%Y-%m-%d)" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
+    "$(fitted_common_name "$ca_common_name" " $(date -u +%Y-%m-%d)")" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
     die "a new installation CA could not be made (see $(certificate_log)); nothing in service was changed."
   if rotation_backups; then
     ensure_directory 700 root:root "$staging/trust/backup"
