@@ -30,6 +30,7 @@ import {
   type Release,
   type ReleaseAsset,
   type Repository,
+  type Ruleset,
   recordActivity,
   refViolations,
   rulesetsFor,
@@ -359,6 +360,13 @@ interface Route {
 
 const REPO = "/repos/([^/]+)/([^/]+)";
 
+/** Who owns a ruleset: the repository, or the organization it inherits the ruleset from. */
+function rulesetSource(repository: Repository, ruleset: Ruleset): string {
+  return ruleset.source_type === "Organization"
+    ? (repository.fullName.split("/")[0] as string)
+    : repository.fullName;
+}
+
 const routes: readonly Route[] = [
   {
     method: "GET",
@@ -377,8 +385,8 @@ const routes: readonly Route[] = [
         ruleset.rules.map((rule) => ({
           type: rule.type,
           ...(rule.parameters === undefined ? {} : { parameters: rule.parameters }),
-          ruleset_source_type: "Repository",
-          ruleset_source: repository.fullName,
+          ruleset_source_type: ruleset.source_type,
+          ruleset_source: rulesetSource(repository, ruleset),
           ruleset_id: ruleset.id,
         })),
       );
@@ -396,8 +404,8 @@ const routes: readonly Route[] = [
           id: ruleset.id,
           name: ruleset.name,
           target: ruleset.target,
-          source_type: "Repository",
-          source: repository.fullName,
+          source_type: ruleset.source_type,
+          source: rulesetSource(repository, ruleset),
           enforcement: ruleset.enforcement,
           created_at: ruleset.created_at,
           updated_at: ruleset.updated_at,
@@ -412,18 +420,22 @@ const routes: readonly Route[] = [
     handler: (state, request, match, repository) => {
       const ruleset = repository.rulesets.find((candidate) => candidate.id === Number(match[3]));
       if (ruleset === undefined) throw notFound();
-      const admin = permissionOf(repository, request.actor, state.users) === "admin";
+      // GitHub shows the bypass list only to those who can edit the ruleset: the repository's
+      // administrators for its own, the organization's owners for the organization's.
+      const editor =
+        ruleset.source_type === "Organization"
+          ? request.actor.kind === "user" && state.users.get(request.actor.login)?.orgAdmin === true
+          : permissionOf(repository, request.actor, state.users) === "admin";
       return json(200, {
         id: ruleset.id,
         name: ruleset.name,
         target: ruleset.target,
-        source_type: "Repository",
-        source: repository.fullName,
+        source_type: ruleset.source_type,
+        source: rulesetSource(repository, ruleset),
         enforcement: ruleset.enforcement,
         conditions: ruleset.conditions,
         rules: ruleset.rules,
-        // GitHub shows the bypass list only to those who can edit the ruleset.
-        ...(admin ? { bypass_actors: ruleset.bypass_actors } : {}),
+        ...(editor ? { bypass_actors: ruleset.bypass_actors } : {}),
         current_user_can_bypass: canBypass(ruleset, request.actor, repository, state.users)
           ? "always"
           : "never",

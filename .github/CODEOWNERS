@@ -10,7 +10,9 @@
 
 /.github/CODEOWNERS @jpeet1218
 
-# Release paths
+# Release paths. Every workflow is one: once on main, any workflow could ask for the release
+# environment, which admits main only.
+/.github/workflows/ @jpeet1218
 /.github/workflows/release.yml @jpeet1218
 /.github/release-maintainers.txt @jpeet1218
 /.github/earlier-releases.txt @jpeet1218

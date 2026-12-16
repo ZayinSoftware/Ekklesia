@@ -912,7 +912,7 @@ describe("the protected main the release must work around", () => {
     expect((await serverRefs())["refs/heads/main"]).toBe(currentMain);
   });
 
-  it("verifies the kept copy's rulesets only with an administrator's token, and prints only the record (#179)", async () => {
+  it("verifies the release refs' rulesets and the kept copy's only with an administrator's token, and prints only the record (#179)", async () => {
     // The release App's token and a job's are not shown who may bypass a ruleset: nothing to set.
     for (const token of [appToken(), jobToken()]) {
       const refused = await verifyRulesets(token);
@@ -932,8 +932,28 @@ describe("the protected main the release must work around", () => {
       "update",
     ]);
     expect(verified.stderr).toContain(
+      "Every v* tag, release/v* branch and release-authorization/v* branch is created only by the release App and never moved or deleted",
+    );
+    expect(verified.stderr).toContain(
       "Set the release environment's variable EKKLESIA_RELEASE_AUTHORIZATION_RULESETS",
     );
+
+    // A release ruleset that covers only some versions: nothing to set, and the record is withheld.
+    const tagsNeverMoved = github
+      .repositoryState(REPOSITORY)
+      .rulesets.find((ruleset) => ruleset.name === "release tags: never moved")?.id as number;
+    github.updateRuleset(REPOSITORY, tagsNeverMoved, { include: ["refs/tags/v0.*"] });
+    try {
+      const partial = await verifyRulesets(admin);
+      expect(partial.code).toBe(1);
+      expect(partial.stdout).toBe("");
+      expect(partial.stderr).toContain(
+        'Ruleset "release tags: never moved" may protect only some of the v* tags',
+      );
+      expect(partial.stderr).toContain("Nothing to set was printed.");
+    } finally {
+      github.updateRuleset(REPOSITORY, tagsNeverMoved, { include: ["refs/tags/v*"] });
+    }
   });
 });
 
