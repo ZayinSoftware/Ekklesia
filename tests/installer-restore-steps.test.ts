@@ -1324,3 +1324,212 @@ describe("restore: an instance a restore made", () => {
     }
   });
 });
+
+describe("restore: the site CA (CERTIFICATES=private-ca, ADR 0112 §3a, §7, §8)", () => {
+  /** A real site CA in the run's routing/site-ca, as server-certificate.sh new-authority makes one. */
+  async function siteCa(installation: Installation): Promise<string> {
+    const directory = path.join(
+      installation.work,
+      STAGED,
+      "configuration",
+      "etc",
+      "routing",
+      "site-ca",
+    );
+    await mkdir(path.dirname(directory), { recursive: true });
+    await execFileAsync("sh", [
+      path.join(repositoryRoot, "deploy", "scripts", "server-certificate.sh"),
+      "new-authority",
+      directory,
+      "Site CA for ekklesia.example.org",
+      "ekklesia.example.org",
+      "storage.example.org",
+    ]);
+    return directory;
+  }
+  // The key and its directory, root's alone as the restore leaves them: CI runs the tests as an ordinary
+  // user, whose files read as root's here.
+  const OWNED = `eval "restore_stat() $(declare -f stat | sed 1d)"
+stat() { if [[ "$2" == "%u %a" ]]; then command stat -c "0 %a" "\${@:3}"; else restore_stat "$@"; fi; }
+mkdir -p "$scripts_directory" && cp "$checkout/deploy/scripts/server-certificate.sh" "$scripts_directory/"`;
+  const answers = {
+    ...HOST_ANSWERS,
+    OWNER_EMAIL: "owner@example.org",
+    PASSWORD_BREACH_CHECK: "off",
+  };
+
+  it("puts the run's site CA back whole, root's alone, so the install run taking it over finds no missing material", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    const run = await siteCa(installation);
+    const result = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        OWNED,
+        "act_restore_configuration && verify_restore_configuration && echo CONFIGURATION-VERIFIED",
+        'stat -c "%a" "$(site_ca_directory)"',
+        // The install run that takes it over, with private-ca: its tls step finds the site CA whole (this
+        // run's other material is stood in for, so only the site CA's line is read).
+        'answers[PROXY]=caddy; answers[CERTIFICATES]=private-ca; damaged_material | grep "site CA" || echo no-site-damage',
+      ].join("\n"),
+      { answers },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("CONFIGURATION-VERIFIED\n700\nno-site-damage\n");
+    for (const file of ["ca.crt", "ca.key"]) {
+      expect(await installation.read(`new/etc/restored/routing/site-ca/${file}`)).toBe(
+        await readFile(path.join(run, file), "utf8"),
+      );
+    }
+    // Never the site certificate: the takeover issues it again from the site CA.
+    expect(await installation.exists("new/etc/restored/routing/site")).toBe(false);
+    expect(await installation.exists("new/etc/restored/routing/.site-ca.restoring")).toBe(false);
+  });
+
+  it("stops, keeping no part of it, when the run's site CA is not whole, and never makes one again", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    const run = await siteCa(installation);
+    await execFileAsync("openssl", [
+      "genpkey",
+      "-algorithm",
+      "ed25519",
+      "-out",
+      path.join(run, "ca.key"),
+    ]);
+    const result = await installation.run(
+      [TARGET, TRUST, OWNED, "act_restore_configuration"].join("\n"),
+      { answers },
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `run ${RUN}'s site CA is not whole (its key is missing or is not its certificate's, or is not root's alone). Every device trusts it, so a new one is never made silently`,
+    );
+    expect(await installation.exists("new/etc/restored/routing/site-ca")).toBe(false);
+    expect(await installation.exists("new/etc/restored/env")).toBe(false);
+  });
+
+  it("verifies the run's site CA in place byte for byte, and leaves none where the run had none", async () => {
+    const installation = await Installation.create();
+    await staged(installation);
+    await siteCa(installation);
+    const result = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        OWNED,
+        "act_restore_configuration && verify_restore_configuration || exit 1",
+        `run="$WORK/${STAGED}/configuration/etc/routing/site-ca"`,
+        'judge() { cp -a "$run" "$WORK/run.saved"; cp -a "$(site_ca_directory)" "$WORK/site.saved"',
+        '  if (eval "$1"; verify_restore_configuration) >/dev/null 2>&1; then echo "verified: $1"; else echo "not verified: $1"; fi',
+        '  rm -rf "$run" "$(site_ca_directory)"; mv "$WORK/run.saved" "$run"; mv "$WORK/site.saved" "$(site_ca_directory)"; }',
+        "judge :",
+        'judge "rm -r -- \\$(site_ca_directory)"',
+        'judge "rm -- \\$(site_ca_directory)/ca.key"',
+        'judge "chmod 644 \\$(site_ca_directory)/ca.key"',
+        'judge "openssl genpkey -algorithm ed25519 -out \\$(site_ca_directory)/ca.key"',
+        'judge "openssl genpkey -algorithm ed25519 -out \\$run/ca.key"',
+        // The run had none: none is verified in place, whatever is here.
+        'judge "rm -r -- \\$run"',
+      ].join("\n"),
+      { answers },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output.trim().split("\n")).toEqual([
+      "verified: :",
+      "not verified: rm -r -- $(site_ca_directory)",
+      "not verified: rm -- $(site_ca_directory)/ca.key",
+      "not verified: chmod 644 $(site_ca_directory)/ca.key",
+      "not verified: openssl genpkey -algorithm ed25519 -out $(site_ca_directory)/ca.key",
+      "not verified: openssl genpkey -algorithm ed25519 -out $run/ca.key",
+      "verified: rm -r -- $run",
+    ]);
+    const none = await Installation.create();
+    await staged(none);
+    const without = await none.run(
+      [
+        TARGET,
+        TRUST,
+        OWNED,
+        "act_restore_configuration && verify_restore_configuration && echo VERIFIED",
+      ].join("\n"),
+      { answers },
+    );
+    expect(without.code, without.output).toBe(0);
+    expect(without.output).toContain("VERIFIED");
+    expect(await none.exists("new/etc/restored/routing/site-ca")).toBe(false);
+  });
+
+  it("in a compromise recovery, makes a new site CA for the installation's names, never the run's, and keeps it once the credentials are committed", async () => {
+    const installation = await Installation.create();
+    await staged(installation, { realCa: true });
+    const run = await siteCa(installation);
+    const result = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        OWNED,
+        "act_restore_configuration && verify_restore_configuration && echo CONFIGURATION-VERIFIED",
+        "restore_compromise_held_elsewhere",
+      ].join("\n"),
+      { answers },
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("CONFIGURATION-VERIFIED");
+    const made = (await installation.read("new/etc/restored/routing/site-ca/ca.crt")) ?? "";
+    const runCa = await readFile(path.join(run, "ca.crt"), "utf8");
+    expect(caIdentity(made)).not.toBe(caIdentity(runCa));
+    // Constrained, critically, to exactly this installation's names, as a first install makes it.
+    const text = (
+      await execFileAsync("openssl", [
+        "x509",
+        "-noout",
+        "-text",
+        "-in",
+        path.join(installation.work, "new/etc/restored/routing/site-ca/ca.crt"),
+      ])
+    ).stdout;
+    expect(text).toContain("X509v3 Name Constraints: critical");
+    expect(text).toContain("DNS:proof.example.org");
+    expect(text).toContain("DNS:storage.proof.example.org");
+    expect(text).not.toContain("DNS:ekklesia.example.org");
+    // Listed with what is held elsewhere: every device trusts the new one, by its fingerprint.
+    const fingerprint = new X509Certificate(made).fingerprint256;
+    expect(result.output).toContain(
+      `The site CA on every device that trusted the old host's: remove it, and trust the new one after checking its SHA-256 fingerprint ${fingerprint}`,
+    );
+    // Resumed once the credentials are committed: the new one is kept, never made again.
+    const again = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        OWNED,
+        "act_restore_configuration && verify_restore_configuration && echo VERIFIED",
+      ].join("\n"),
+      { answers },
+    );
+    expect(again.code, again.output).toBe(0);
+    expect(await installation.read("new/etc/restored/routing/site-ca/ca.crt")).toBe(made);
+    // The run's own put in its place is never taken for a new one.
+    const restored = await installation.run(
+      [
+        TARGET,
+        TRUST,
+        COMPROMISE,
+        OWNED,
+        `cp "$WORK/${STAGED}/configuration/etc/routing/site-ca/ca.crt" "$WORK/${STAGED}/configuration/etc/routing/site-ca/ca.key" "$(site_ca_directory)/"`,
+        "act_restore_configuration",
+      ].join("\n"),
+      { answers },
+    );
+    expect(restored.code).toBe(1);
+    expect(restored.output).toContain(
+      "new site CA is not whole, is run " +
+        RUN +
+        "'s own, or could not be told apart from the run's",
+    );
+  });
+});
